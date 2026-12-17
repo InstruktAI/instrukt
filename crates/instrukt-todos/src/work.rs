@@ -47,6 +47,7 @@ mod _reflection_session;
 mod _session;
 mod _stamps;
 mod _store;
+mod _tasks;
 mod _withdrawal;
 mod _worktrees;
 

@@ -1,5 +1,5 @@
 ---
-source_sha256: ee2d2b678f4cb570ddf10eee100c48e74ec497cb71144d1ab79633ab1f4fa3cd
+source_sha256: a2abe86b56ad080118808dc04eb0540c52cf7847e3d6b467243b9b9f8a258bcd
 model: gpt-6.3-astra
 ---
 - MUST independently verify committed candidate HEAD on real user/runtime surface; builder claims insufficient. `todo-orchestrator` supplies slug and clean SHA, reserves/binds `verifier` shared child in `<slug>/work` after `build-reviewer` releases. Work at captured HEAD; session distinct from orchestrator and every writer for admitted `pass`, `fail` or `blocked` (`general/principle/verification-independence`).
@@ -24,7 +24,7 @@ model: gpt-6.3-astra
 - MUST recheck briefly if no publication or detached post-merge lag; persistent lag -> BLOCKED citing published vs canonical fill commits. Never infer absence/use stale fill/sync separately; runner and git hooks own canonical publication (`sdlc/procedure/lifecycle/integrate`). Once current, read delivered fill without `--target`, report absence if unlisted.
 
 ### 1. Ground intent, diff and fills
-- MUST list via `instrukt todo artifacts list {slug}`, explicitly read full present bodies via `instrukt todo artifacts read {slug} <name>` (`input`, `log`, and `prd` / `diagnosis` / `implementation-plan` when present); read both resolved fills in full; check HEAD against supplied SHA and read full diff, nonzero -> BLOCKED:
+- MUST list via `instrukt todo artifacts list {slug}`, explicitly read full present bodies via `instrukt todo artifacts read {slug} <name>` (`input`, `log`, and `prd` / `diagnosis` / `implementation-plan` when present; `implementation-plan` = build context only, NEVER authority over `verification-plan`, oracle, or disposition); read both resolved fills in full; check HEAD against supplied SHA and read full diff, nonzero -> BLOCKED:
   git rev-parse HEAD &&
   base=$(git merge-base HEAD "<canonical-ref>") && [ -n "$base" ] &&
   git diff "$base..HEAD" --stat &&
@@ -66,7 +66,7 @@ model: gpt-6.3-astra
 - MUST 3. classify candidate-caused/exposed change-surface defects as blocking, `Verdict: FAIL` with actionable records compatible with `sdlc/procedure/lifecycle/fix-review-findings`; separate pre-existing unrelated observations with sanitized repro for `deferrer` / `bug` intake.
 
 ### 6. Tear down, record findings and disposition
-- MUST 1. local: end every spawned process group (declared container teardown) and managed temp holder per Layer 1; confirm slot/raw evidence removed, zero orphans and empty `git status --porcelain` in `<slug>/work`.
+- MUST 1. local: end every spawned process group (declared container teardown) and managed temp holder per Layer 1; confirm slot/raw evidence removed, the processes the run started have ended and empty `git status --porcelain` in `<slug>/work`.
 - MUST 2. enforce `sdlc/policy/live-verification` and `sdlc/policy/security-awareness` publication boundary; strip local absolute paths, raw boot/environment dumps, unredacted payloads/headers and sandbox credentials from all written artifacts and public CI uploads; findings identify authorized home of retained CI evidence.
 - MUST 3. write sanitized publishable Tier 1/2 `verification-plan` and all-tier `verification-findings` via `instrukt todo artifacts write {slug} verification-plan '<content>'` and `instrukt todo artifacts write {slug} verification-findings '<content>'`. Findings bind exact SHA in text, list missing fills, fired triggers, evidence references/summaries, Driver honesty, blocking defects on FAIL and pre-existing observations.
 - MUST 4. from clean `<slug>/work` at captured HEAD match report's `Verdict:` via `instrukt todo stamp {slug} --verification pass|fail|blocked|tier_0_skip`; one disposition binds HEAD and just-written findings version and releases attempt. On refusal restore named missing condition (clean tree, captured HEAD, report) and retry; if outside ownership report refusal to orchestrator to resolve attempt.

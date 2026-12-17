@@ -21,8 +21,11 @@ parameters:
 
 Turn a `kind=task` todo's raw `input` into a `task-plan` — the durable,
 authorized instruction set the task executes on every run — and then request
-the human's authorization. This procedure does not execute the task or
-create other todos. It is the task route of `instrukt todo work {slug}`.
+the human's authorization. Do not execute the task during
+preparation or create other todos. On a runner occurrence addressed to
+you as the plan writer, skip drafting and follow
+`sdlc/procedure/lifecycle/task/run-task`
+in this conversation. It is the task route of `instrukt todo work {slug}`.
 A task is non-SDLC: no PRD, architecture, implementation-plan, or reviewer
 verdict applies.
 
@@ -86,12 +89,16 @@ Use `instrukt <command> -h` for individual commands.
    - the operations the run performs;
    - the result handoff the human asked for, if any — what to produce and where it
      goes — an output artifact or destination supported by the configured
-     tooling. Questions needing the human are asked in the run session's
-     thread; the plan claims no external messaging capability;
+     tooling. Questions needing the human are asked in this conversation; the plan claims no external messaging capability;
    - whether the run reports its `log`.
-     The plan is the _what_; the run agent decides the _how_ with its own tooling.
+     The plan is the _what_; you decide the _how_ at execution.
 
-5. **Write the `task-plan`.** `instrukt todo artifacts write {slug} task-plan "…"`.
+5. **Record requested timing before releasing preparation.** If the
+   request specifies timing, use `instrukt todo update {slug} --schedule <value>`
+   with the ISO-8601 instant or `cron:<minute hour day month weekday>`.
+   Leave an ordinary one-off unscheduled. Never add a schedule to get
+   pickup. Write the `task-plan` yourself so the record identifies your
+   conversation as its preparer. `instrukt todo artifacts write {slug} task-plan "…"`.
 
 6. **Request the human's authorization.** Inspect `instrukt todo show {slug}`.
    When running as a dispatched `task-preparer` child, stamp
@@ -120,16 +127,12 @@ Use `instrukt <command> -h` for individual commands.
    Authorization binds `task_plan.digest` through `task_approved.target_digest`
    and retains `task_approved.by`; writing the plan never authorizes it.
 
-   When scheduling is requested, retain the input's timing on the task record
-   using `instrukt todo update {slug} --schedule <value>`: an ISO-8601 instant
-   or `cron:<minute hour day month weekday>`. The runner owns due-time and
-   missed-run decisions; scheduling never substitutes for authorization.
-
-7. **Hand off to the runner.** Once the record carries the current `task-plan`
-   and authorization stamp and the claim is released, the runner automatically
-   dispatches `sdlc/procedure/lifecycle/task/run-task` when the task is
-   authorized, not held, eligible under pickup policy, and due with its
-   dependency gate satisfied.
+7. **Wait for pickup.** You may settle. Completion of a delegated attempt
+   releases that attempt only. The runner wakes this conversation for the
+   first eligible run and every recurrence. Approval and delivery of all
+   prerequisites may arrive in either order. The runner applies holds,
+   pickup controls, optional timing and missed-run policy. Never ask for
+   approval again merely because you waited.
 
 ## Outputs
 
@@ -155,10 +158,8 @@ Use `instrukt <command> -h` for individual commands.
 
 ## Discipline
 
-You draft and request approval; you never execute the task and never authorize it
-yourself. The `task-plan` is the durable contract a run agent will
-execute repeatedly across firings — write it so it
-stands on its own across many future firings, not as a one-time script. Sliding from
-"classify this as task" into drafting a plan for repo-touching or duplicate work
-without checking Steps 2 and 3 first, or from "draft the plan" into "do the work,"
-are the failure modes here.
+Never authorize your own plan. Keep the plan usable across firings and
+check classification and duplication before drafting. Execute only on
+the runner's eligible occurrence in this conversation. If the original
+session is lost, surface the interruption for recovery. Never substitute
+another executor.

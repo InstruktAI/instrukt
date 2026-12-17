@@ -33,7 +33,7 @@ runtime (`project/instrukt/spec/feature/runtime/adapter`; how global
 | --- | --- |
 | Standing agents (`runner.runtime` configured) | `start_or_wake`, `send`, `read_state`, and the delivery/continuation capabilities required by the subscription. Steering is optional; missing steering is a supported degradation, not a validation finding. |
 | Todo pickup (`modules.todos`) | Keyed `start`, `send`, `read_state`, `caller_identity`, and the workspace capabilities declared by the workflow's typed `requires` (`project/instrukt/spec/feature/workflow/workflow-definition`). |
-| Recurring tasks (within `modules.todos`) | Keyed `start`, `read_state`, and start/recovery evidence. |
+| Task execution | `read_state`, verified placement, addressed delivery and input evidence. |
 | History extraction (`modules.history`) | Optional cold text source (`project/instrukt/spec/feature/runner/history`); an unsupported runtime reports extraction unavailable without blocking configuration. |
 | Thread retention | Optional thread archiving (`finished_threads` and `archive`, `project/instrukt/spec/feature/runner/thread-retention`). |
 | Default anomaly notification | Optional `notify`; an explicit `runner.notify` command is independent (`project/instrukt/spec/feature/runner/anomaly-notification`). |
@@ -77,19 +77,20 @@ through retries and succession. Unknown or contradictory ownership evidence
 fails visibly; publication never replaces unknown initialized settings.
 
 The opening brief carries the procedure's closure read, bound parameters,
-optional task `occurrence: <RFC 3339>`, and supplied briefing text. The runner
+and supplied briefing text. The runner
 binds procedure parameters before dispatch. User text travels as separate
 process arguments or standard input, never as executable shell text.
 
 For subscribed procedures, the opening input establishes the assignment before
 its separately identified event data. All instrukt-owned delivery kinds —
-`event`, `approval`, `github_mention`, and runner-owned `recovery` — share the one session-wide waiting
+`event`, `approval`, `github_mention`, `task`, and runner-owned `recovery` — share the one session-wide waiting
 slot, delivery intents, delivery-log composition, and input consumption
 observation owned by
 `project/instrukt/spec/feature/runner/procedure-event-delivery`. Native agent
 messages and child reports belong to the runtime and never occupy this
 instrukt-owned waiting slot. Recovery here concerns only instrukt-started
-orchestrators and tasks, never their natively delegated workers.
+orchestrators and task runs. A completed preparation attempt can supply
+the address for a run without reopening or watching the child attempt.
 
 ### Start keys, locks, and human-facing titles
 
@@ -112,7 +113,7 @@ only through a send, which carries that turn's files.
 | Standing procedure | `instrukt:standing:<encoded-procedure>@<encoded-home>[:subject:<encoded-subject>][:generation:<n>]` |
 | Runner-owned todo orchestrator | `instrukt:todo:<encoded-project>/<todo-id>:<encoded-role>:<attempt>` |
 | Native child assignment | The same role-attempt semantic key supplied to native delegation and retained by work; not an adapter-discovery key. |
-| Task occurrence | `instrukt:task:<encoded-project>/<todo-id>:<encoded-occurrence>` |
+| Task occurrence (input identity only) | `instrukt:task:<encoded-project>/<todo-id>:<encoded-occurrence>` |
 | Other unattended starts | `instrukt:run:<encoded-project>:<request-id>` |
 | Conversation session (per conversation) | `instrukt:conversation:<encoded-company>:<connector>:<encoded-conversation>` |
 | Conversation session (company-scoped) | `instrukt:conversation:<encoded-company>:<connector>` |
@@ -146,7 +147,7 @@ a second launcher. Elapsed time never changes the generation.
 
 Every start freezes a readable title without an object-key suffix: `<role> ·
 <todo-slug>` for todo roles, procedure name and optional typed subject for
-standing procedures, `task · <task-slug>` for tasks, `run ·
+standing procedures, `run ·
 <procedure-name>` for ad-hoc runs, and company-formatted titles for
 conversations (`project/instrukt/spec/feature/company/conversations`). Titles
 are presentation only; existing native titles are never rewritten by startup or
@@ -170,6 +171,20 @@ identifies project authority, not a replacement for native working placement.
 After resumption the agent verifies its actual workspace before continuing.
 Replacing a closed or misplaced standing thread remains the existing succession
 operation; it is distinct from moving the same open conversation.
+
+Task execution stays with the exact native session that wrote the approved
+version (`project/instrukt/spec/feature/work/todos`). The succession rules
+below exclude task runs, including their recovery and delivery retries.
+Verify the selected runtime, identity and project even for a released
+child. Settlement leaves a session reachable. Wake it in place at entry,
+preserving its title, selection and conversation. While it works or waits
+for human input, leave it undisturbed. Recheck unavailable observations.
+
+Missing or conflicting identity, confirmed loss, archive or wrong placement
+leaves the work outstanding. Surface the obstruction for recovery through
+runner attention, with a session reference when known. Neither a successor
+nor a new preparer receives that run. Reconcile any uncertain effects before
+resuming in the original conversation.
 
 Every placement runs in the checkout's own runtime project. Whenever the runner
 adopts, wakes, succeeds, or delivers input to an instrukt-owned session —
@@ -233,7 +248,7 @@ of effort or settings. The inventory for usage windows is the union of
 models referenced by the effective default and all role lists, including
 company-only entries, grouped by profile.
 
-A new start, a new generation and a fresh task firing select for the
+A new start or generation selects for the
 applicable role. Continuing a session or reconciling an uncertain native
 start preserves its captured identity and selection, even after an edit or
 upgrade. Recovery never interprets a former task preference as a candidate.
@@ -405,7 +420,7 @@ read.
 For every other runner-owned execution, a present session ending `input-ready`
 without workflow advancement receives one recovery send; a repeated ending
 raises an anomaly (`project/instrukt/spec/feature/runner/anomaly-notification`).
-Confirmed native archive or deletion with an eligible active assignment runs
+Confirmed native archive or deletion with an eligible active assignment other than a task run invokes
 the successor and work-claim transaction. Observation failure retries
 observation instead. Unrecovered executions remain listed in
 `instrukt events status` until workflow state advances.
@@ -602,13 +617,13 @@ Then the event reaches the same session by its retained ID within the retained n
 But if the native project changed, the event stays pending and status reports the conflict
 ```
 
-### UC-SS24: A developer replaces a deleted task session consistently
+### UC-SS24: Recover a task whose preparer is unavailable
 
 ```gherkin
-Given a task's bound session is deleted or archived while its assignment is eligible
-When ordinary runner pickup resumes its outstanding work
-Then the runtime binding, work binding and claim move to one successor atomically
-And a lost acknowledgement replays that successor with the same IDs
+Given a developer's approved task has an outstanding run
+When the runtime confirms that its preparing conversation was deleted
+Then the developer can identify the stalled task and its missing conversation
+And no other conversation receives the run
 ```
 
 ### UC-SS25

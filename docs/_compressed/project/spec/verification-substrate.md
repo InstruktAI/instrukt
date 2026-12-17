@@ -1,5 +1,5 @@
 ---
-source_sha256: 3a15003d00590235fea64b1c7a6c5716c876564d977f46ee385d4bbe034fc357
+source_sha256: 6d010221bad5a73d14015fcf65caed15378217cdef832ff60fc1dff6f050ba53
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -11,6 +11,9 @@ model: gpt-6.3-astra
 ### Outside contributions
 - local daemon = disposable Git repository with pull refs, loopback GitHub and screening APIs, disposable runtime in same isolated slot; synthetic submitter, owner and App; MUST use existing signed ingress + NATS for change notices. Pinned local placement boundary = `project/instrukt/spec/feature/runtime/t3-contract`.
 - first-time fork visibility, protection source enforcement, hosted rendering and notifications require sandbox repository with GitHub App test installation. Loopback model proves sent data and reply effects only, never provider isolation or retention (`sdlc/policy/security-awareness`).
+### Conversation links in GitHub reflection
+- MUST use isolated local slot, candidate tick, disposable runtime, loopback GitHub API and synthetic identities; observe issue description and comments across claim changes -- proves outbound content.
+- blind spots = GitHub rendering and hosted client experience with/without access; those checks need disposable conversation and separate access contexts.
 ### Machine MCP sign-in
 - MUST use synthetic host client, loopback OAuth and MCP service, candidate receiver and ephemeral NATS in one isolated slot; follow CLI link through receiver, check identity seen by service on subsequent invocation in separate process with same isolated home -- prove persisted login across processes (`project/instrukt/spec/feature/runner/mcp-access`).
 - blind spots = vendor registration, real browser consent and reach of remote revocation.

@@ -46,6 +46,15 @@ a reply. It cannot establish the remote provider's isolation or retention
 (`sdlc/policy/security-awareness`).
 <!-- /planned:outside-pr-intake -->
 
+### Conversation links in GitHub reflection
+
+In an isolated local slot, run the candidate tick with a disposable runtime
+and a loopback GitHub API. Observe the issue description and comments at
+that API across claim changes. Use synthetic identities. The loopback
+surface proves what leaves instrukt. It cannot establish how GitHub renders
+the link or what a connected or unconnected reader sees in a hosted client.
+Those checks need a disposable conversation and separate access contexts.
+
 ### Machine MCP sign-in
 
 The local CLI and loopback ingress surfaces meet across separate command

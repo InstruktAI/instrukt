@@ -171,8 +171,8 @@ review (`review.automatic`).
 `prep` and `work`. When `runner.autostart.enabled: true`, `runner.autostart.prep`
 governs automatic pickup into preparation (subject to holds, prerequisites and
 approvals), and `runner.autostart.work` governs entry into build/implementation
-and scheduled task execution — both on fresh runner pickup and inside a
-continuing `todo-orchestrator` transitioning from preparation to build. When
+and task execution. A disabled task gate defers pickup. For repository work
+the gate also applies inside a continuing orchestrator. When repository
 preparation completes (or build entry is attempted) while `runner.autostart.work`
 is disabled for the todo's kind, `instrukt` places an automatic build-entry hold
 on the prepared todo and releases its execution claim so work stops cleanly.
@@ -181,7 +181,7 @@ any phase, and releasing a hold (including an automatic build-entry hold, via
 CLI `--release` or removing the GitHub `on-hold` label) lets the next eligible
 phase proceed on pickup while `runner.autostart.enabled` is true.
 
-In automatic mode the runner dispatches eligible work: for a todo's lane it
+In automatic mode the runner dispatches eligible work: for an orchestrator lane it
 starts the procedure that declares the flavor's `orchestrator` role (`todo-orchestrator`,
 `project/instrukt/spec/feature/workflow/workflow-definition`), and that
 session holds the claim and routes primitives in prose from the factual ledger.
@@ -198,9 +198,13 @@ the runner does not replace workflow facts with a second state machine. A
 project executes through either instrukt's workflow engine or another engine,
 never both.
 
-Time determines whether an authorized task is due; due status does not replace
-the todo pickup policy. Task timing belongs to
-`project/instrukt/spec/feature/runner/task-timing`.
+Task execution uses the work phase of pickup. Workflow supplies the
+authorized plan and dependency standing. The runner applies
+`project/instrukt/spec/feature/runner/task-timing` and asks work to reserve
+that occurrence for its recorded preparer. Recheck eligibility at delivery,
+including after a retry. Preserve foreign claims, holds and live attempts.
+A pending runner claim can resume only its own reservation. Neither approval
+attention nor a GitHub mention authorizes a firing.
 
 ### Agent selection
 
@@ -234,9 +238,14 @@ reservations follow `project/instrukt/spec/feature/work/todos`.
 
 ### Dispatch evidence
 
-The runner starts or reuses lane orchestrators and due tasks through the adapter
-selected by `runner.runtime`. Event activation, keyed singleton discovery and
-instrukt event/approval delivery use that same selection.
+The runner starts or reuses lane orchestrators through the selected
+runtime. A task occurrence continues the plan writer through the same
+adapter, without candidate selection or a session start. An already
+approved task follows this path on upgrade using its retained evidence.
+If the preparer cannot be established, surface the obstruction under
+`project/instrukt/spec/feature/runner/session-continuity`.
+Event activation, keyed singleton discovery and event or approval delivery
+use the selected runtime too.
 
 <!-- planned-change:outside-pr-intake -->
 instrukt derives the single todo branch `<slug>/work`; T3 creates and owns its
@@ -266,19 +275,21 @@ Completion and release commit together; the next role reviews or writes the
 current shared todo head. The orchestrator coordinates only and keeps that
 worktree clean between roles.
 
-The runtime owns native parent linkage and results. Ambiguous child starts stay
-outstanding for recovery from native task evidence. Tick and run never observe
-children, compose their ending notices or turn stamps/verdicts into dispatch events.
+The runtime owns native parent linkage and results. Ambiguous child starts
+stay outstanding for recovery from native task evidence. Tick and run do
+not observe child attempts or compose ending notices. After preparation
+ends, a new task occurrence can address that same conversation in its
+capacity as the task's preparer.
 
 ### Deliberate pickup and switched-off modules
 
 With `runner.autostart.enabled` false, a session picks up work deliberately with
 `instrukt todo work <slug>`, which records the claim as automatic dispatch does.
-Deliberate work entry ensures the `<slug>/work` branch and uses configured
+Deliberate repository work entry ensures the `<slug>/work` branch and uses configured
 `runtime.start_thread` to place its orchestrator in the todo's one managed
 worktree, or wakes its existing bound orchestrator; invoking the record command
-from an unrelated checkout does not place a workspace. A due task keeps its own
-task execution placement.
+from an unrelated checkout does not place a workspace. Deliberate task pickup cannot redirect a run
+to the invoking session or bypass its occurrence and approval checks.
 
 Once the work record passes this computer's unassigned claim to a resuming
 recorded orchestrator (`project/instrukt/spec/feature/work/dependencies-and-holds`),

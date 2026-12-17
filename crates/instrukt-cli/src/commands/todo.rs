@@ -421,13 +421,13 @@ struct StampArgs {
     /// The tracked follow-up todo a hotfix deferral names.
     #[arg(long, value_name = "SLUG", requires = "verification")]
     follow_up: Option<TodoSlug>,
-    /// A task firing starts: the run of `--occurrence`, or now.
+    /// A task firing starts: the unambiguous current occurrence, or `--occurrence`.
     #[arg(long)]
     task_firing_started: bool,
-    /// A task execution's result.
+    /// A task execution's result (success delivers a one-off task; error holds it).
     #[arg(long, value_name = "success|error")]
     task_outcome: Option<OutcomeArg>,
-    /// The scheduled occurrence associated with a firing start or outcome.
+    /// The occurrence associated with a task firing start or outcome.
     #[arg(long, value_name = "RFC 3339")]
     occurrence: Option<jiff::Timestamp>,
 }
@@ -1476,6 +1476,16 @@ fn render_view(
                     .unwrap_or_else(|| "start pending".into())
             ));
             out.push(format!("    key: {}", a.semantic_key));
+            if let Some(occurrence) = a.occurrence {
+                out.push(format!("    occurrence: {}", time(occurrence)));
+            }
+            if let Some(instrukt_runner::interfaces::TaskRunAuthorization::Authorized {
+                plan,
+                ..
+            }) = &a.task_run
+            {
+                out.push(format!("    plan: {} (#{})", plan.digest, plan.sequence));
+            }
             if let Some(branch) = &a.branch {
                 out.push(format!(
                     "    branch: {branch}; base: {}",

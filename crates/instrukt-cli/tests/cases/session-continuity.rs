@@ -255,44 +255,48 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS24
 #[test]
-fn replacing_a_deleted_task_updates_the_work_binding_and_claim_atomically() {
+fn a_deleted_preparer_leaves_its_task_visibly_stalled() {
     let mut p = Tracked::new(true);
-    p.authorized_task("weekly-status", "2030-01-06T09:00:00Z", &[]);
+    let preparer = p.authorized_task("weekly-status", "2030-01-06T09:00:00Z", &[]);
     p.tick_at("2030-01-06T09:00:20Z");
+    assert_eq!(p.rt.started_count(), 1);
+    assert_eq!(p.rt.sent_count(&preparer), 1);
+
     let fake = FakeT3::create(&p.env);
-    let old = fake.native_id("s1");
-    let key = fake.key("s1");
-    let predecessor = role_help(&p, p.repo.path(), &old);
-    let initial_model = fake.model("s1");
-    std::fs::write(p.env.instrukt_home().join("agents.yaml"),"schema_version: 5\nroles: {task-runner: {candidates: [{profile: codex, model: gpt-6.1-sol, effort: high}]}}").unwrap();
-    fake.delete("s1");
-    p.rt.kill_runner_on_next_start();
-    p.env.set_env("INSTRUKT_NOW", "2030-01-06T09:01:20Z");
-    p.env.run(p.env.home(), ["tick"]).failure();
-    p.env.remove_env("INSTRUKT_NOW");
-    // The successor T3 already runs reads the task's assignment before work
-    // moves the attempt and claim from the deleted thread to it.
-    let successor = fake.native_id("s2");
-    assert_ne!(fake.model("s2"), initial_model);
-    let first_turn = role_help(&p, p.repo.path(), &successor);
-    assert_eq!(first_turn, predecessor);
-    insta::assert_snapshot!("successor-task-role", first_turn);
-    p.env
-        .instrukt(p.repo.path())
-        .env("T3CODE_THREAD_ID", &successor)
-        .args(["todo", "show", "weekly-status"])
-        .assert()
+    let native = fake.native_id(&preparer);
+    fake.delete(&preparer);
+
+    p.tick_at("2030-01-06T09:01:20Z");
+    p.tick_at("2030-01-06T09:02:20Z");
+    assert!(
+        fake.threads().is_empty(),
+        "no replacement conversation may receive a deleted preparer's task run: {:?}",
+        fake.threads()
+    );
+    let status_out = p
+        .env
+        .run(p.repo.path(), ["events", "status", "--json"])
         .success();
-    p.tick_at("2030-01-06T09:01:40Z");
+    let status: serde_json::Value =
+        serde_json::from_slice(&status_out.get_output().stdout).unwrap();
+    let stopped = status["stopped_executions"].as_array().unwrap();
+    assert_eq!(stopped.len(), 1, "{status}");
+    assert_eq!(stopped[0]["todo"], "weekly-status");
+    assert_eq!(stopped[0]["session"], format!("t3:{native}"));
     let db = state_db(&p);
-    let (binding,claim,runtime,accepted):(String,String,String,bool)=db.query_row(
-        "SELECT b.session,t.claim_session,r.session,r.accepted FROM session_bindings b JOIN todos t ON t.id=b.todo_id JOIN runtime_bindings r ON r.semantic_key=b.semantic_key WHERE b.semantic_key=?1",[&key],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).unwrap();
-    assert_ne!(runtime, format!("t3:{old}"));
-    assert_eq!(binding, runtime);
-    assert_eq!(claim, runtime);
-    assert!(accepted);
-    assert_eq!(fake.threads().len(), 1);
-    assert_eq!(fake.message_count("s2"), 1);
+    let mut stmt = db
+        .prepare("SELECT payload FROM events WHERE name='runner.attention.execution_stalled'")
+        .unwrap();
+    let stalled_events: usize = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|row| serde_json::from_str::<serde_json::Value>(&row.unwrap()).unwrap())
+        .filter(|payload| payload["todo"] == "weekly-status" && payload["cause"] == "gone")
+        .count();
+    assert_eq!(
+        stalled_events, 1,
+        "deleted preparer must raise stalled attention once without replacement"
+    );
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS1

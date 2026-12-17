@@ -101,7 +101,7 @@ pub enum NonWakingReason {
     AutostartWithheld {
         kind: TodoKind,
     },
-    ScheduledTask,
+    ApprovedTask,
     Finalized,
 }
 
@@ -545,8 +545,8 @@ pub fn format_non_waking_reply(slug: &TodoSlug, reason: &NonWakingReason) -> Str
         NonWakingReason::AutostartWithheld { kind } => format!(
             "Todo `{slug}` ({kind}) has not been picked up yet because `runner.autostart` withholds automatic pickup, so its agent was not woken."
         ),
-        NonWakingReason::ScheduledTask => format!(
-            "Todo `{slug}` is an approved scheduled task running on its configured schedule, so its agent was not woken by mention."
+        NonWakingReason::ApprovedTask => format!(
+            "Todo `{slug}` is an approved task; its execution is governed by task pickup and timing, so its agent was not woken by mention."
         ),
         NonWakingReason::Finalized => format!(
             "Todo `{slug}` is finalized and awaiting integration, so its agent was not woken."

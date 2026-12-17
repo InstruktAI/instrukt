@@ -109,13 +109,30 @@ is neither delivered nor removed, with its slug, status and phase. Like
 
 ### Task schedule
 
-A task record holds a one-off `at` or recurring `cron` schedule and its
+A task record may hold a one-off `at` or recurring `cron` schedule and its
 missed-run policy, `catch_up: once` by default or `skip`, set at creation with
 `--catch-up once|skip`. Creation sets the
 schedule with `--schedule <value>`; `instrukt todo update <slug> --schedule <value>` changes it afterwards (an empty value clears it). Values use an
 ISO-8601 instant for `at` or `cron:<minute hour day month weekday>` for `cron`.
 Timing and firing decisions belong to the runner; work retains the schedule
 and task-firing stamps.
+
+### Task execution identity
+
+Resolve the current plan version's writer against the task's retained
+session evidence, including the direct driver and a released child that
+completed preparation. The writer's scoped native identity survives
+unclaim, settlement, an approval recorded elsewhere and upgrade. An
+unambiguous recorded session writer is evidence even on a task without
+a separate preparation attempt. Preserve it for thread retention while
+the task is open. An approver, creator or latest role binding alone cannot
+identify the preparer. Missing or contradictory evidence stays unresolved.
+
+An occurrence reserves the execution claim for that writer without
+reactivating preparation. Keep the approved version, occurrence and
+session together until the run is resolved. Unclaim or a changed plan
+cannot silently transfer outstanding work. Reconcile uncertain delivery
+before retiring a superseded reservation.
 
 A task has no model preference. Creation and updates accept neither
 `--agent` nor `--tier`. The selection returned for a worker assignment

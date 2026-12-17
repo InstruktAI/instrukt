@@ -1,6 +1,6 @@
 ---
-source_sha256: ca8f10192b7f596c5d683234d2936a4cc26ee8ff117c98b2af93d9793ef5bd13
-model: gpt-6.3-astra
+source_sha256: 55588c83096702f7e123a6ea98c21093c718c84a719b7b751f00ede95f4e3c78
+model: gemini-4-hydrogen
 ---
 - MUST validate `implementation-plan` against approved PRD, optional architecture, in-scope feature-spec scenarios, policies, DoD gates and lanes -- builder no guessing, reviewer no surprises.
 - no-PRD change/bug Intent & scope = inspectable authorized horizon and situation-specific shaping, preparation quality not DoD lane.
@@ -77,6 +77,7 @@ model: gpt-6.3-astra
 - process-change hard gate = per `sdlc/policy/process-change-authority`, process-layer behavior delta (lifecycle state machines/gate composition/review lanes/procedures/todo/state semantics) requires current/pending contract binding every implemented behavior, material reason and before/after guarantee; excess Requirement-Violation -> prepare-time authoring; relaxation of validation/delivery control -> verify todo allowed and independent approval on commit carrying relaxation into contract, merits belong to commit reviewer; classify human consequences per `general/policy/human-contract`, never human approval of mechanics; descriptive/restoration edits exempt.
 - config surface = key, wizard entry, sample line, spec section each with delivering task.
 - browser frontend/web UI = changed flow task; live browser verification downstream `verifier` (`sdlc/policy/live-verification`).
+- layer 3 verification boundary = Critical if `implementation-plan` prescribes `verifier` Layer 3 `verification-plan` or oracle, invents external credentials absent from Layer 1 (`project/<project>/spec/verification-substrate`), or dictates `BLOCKED` (`sdlc/policy/live-verification`).
 - reuse/duplication (`code` Duplication item 4, `paradigm` Component reuse item 2, `simplify`) = no deliverable, verdict against `referenced-paths`; task re-derives/mirrors/reimplements cited existing symbol instead of extract once/reuse -> Important.
 - MUST for `simplify` independently construct smallest alternative via existing paths before reading plan's; extra task/file/mechanism without grounded reason or missing size budget or budget exceeding alternative without per-part reason -> Important (`sdlc/procedure/lifecycle/prepare/plan-draft`).
 - domain ownership (`ownership`) = map every changed rule to domain spec/layer, name cross-context contracts, reject local implementation of other context's rule; adjacent pattern not sufficient.

@@ -139,7 +139,9 @@ Read in full:
 - Available artifact names via `instrukt todo artifacts list {slug}`, then read
   each present artifact body explicitly via
   `instrukt todo artifacts read {slug} <name>` (`input`, `log`, and `prd` /
-  `diagnosis` / `implementation-plan` when present).
+  `diagnosis` / `implementation-plan` when present). Treat
+  `implementation-plan` strictly as context for what the build changed — never
+  as authority over `verification-plan`, oracle selection, or disposition.
 - Exact candidate HEAD and diff from the checked `$base` against the supplied
   candidate SHA (any non-zero exit returns `Verdict: BLOCKED`):
   ```bash
@@ -431,7 +433,7 @@ intent, and any firing Layer 2 triggers:
 1. For local runs, end each slot as Layer 1's recipe names: stop every process
    group the run spawned (for a container stack, its declared teardown) and the
    process holding the slot's managed temporary location, which removes the
-   slot and its raw evidence with it. Confirm zero orphaned processes remain
+   slot and its raw evidence with it. Confirm the processes the run started have ended
    and that `git status --porcelain` in `<slug>/work` prints nothing.
 2. Enforce the publication boundary (`sdlc/policy/live-verification`,
    `sdlc/policy/security-awareness`): strip machine-local absolute paths, raw

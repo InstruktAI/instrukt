@@ -437,6 +437,51 @@ impl<'a> Executions<'a> {
     ) -> Result<(), ObserveError> {
         let bindings = work.bindings.as_ref();
         let mut executions = self.load()?;
+        // Reconstruct any missing watch for an active task run whose binding and
+        // claim are already held (e.g., crash between acceptance and execution write).
+        let active_tasks = match bindings.active_task_bindings(project) {
+            Ok(active) => active,
+            Err(err) => {
+                tracing::warn!(
+                    event = "active_task_bindings_unreadable",
+                    project = %project.slug,
+                    error = %err
+                );
+                Vec::new()
+            }
+        };
+        for active in active_tasks {
+            if executions
+                .iter()
+                .any(|e| e.project == project.slug && e.todo == active.todo)
+                || offered.iter().any(|c| c.todo == active.todo)
+            {
+                continue;
+            }
+            match workflow.assignment(project, &active.todo) {
+                Ok(Some(assignment)) if assignment.holder.as_ref() == Some(&active.session) => {
+                    executions.push(Execution {
+                        project: project.slug.clone(),
+                        todo: active.todo,
+                        role: active.role,
+                        session: active.session,
+                        state: assignment.state,
+                        recovery_sent: false,
+                        anomaly_raised: false,
+                    });
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        event = "task_watch_unreconstructable",
+                        project = %project.slug,
+                        todo = %active.todo,
+                        session = %active.session,
+                        error = %err
+                    );
+                }
+            }
+        }
         let env = cx.env;
         let sessions = Sessions::new(self.state.home(), config, env, cx.runtimes);
         let mut kept = Vec::with_capacity(executions.len());
@@ -478,34 +523,83 @@ impl<'a> Executions<'a> {
                     .alive(&execution.session)
                     .unwrap_or_else(|err| Observation::Unobservable(err.to_string()))
             };
-            let key=self.state.read(|conn,path| {
-                use instrukt_core::state_db::rusqlite::OptionalExtension;
-                conn.query_row("SELECT semantic_key FROM session_bindings WHERE session=?1 AND released_at IS NULL",[execution.session.to_string()],|row|row.get::<_,String>(0)).optional().map_err(state::sql(path))
-            })?.flatten();
+            let active_binding =
+                match bindings.active_session_binding(project, &execution.todo, &execution.session)
+                {
+                    Ok(binding) => binding,
+                    Err(err) => {
+                        tracing::warn!(
+                            event = "execution_binding_unreadable",
+                            project = %execution.project,
+                            todo = %execution.todo,
+                            session = %execution.session,
+                            error = %err
+                        );
+                        kept.push(execution);
+                        continue;
+                    }
+                };
+            let is_task_execution = active_binding
+                .as_ref()
+                .is_some_and(|b| b.assignment == crate::interfaces::AssignmentKind::Task);
+            let key = active_binding.map(|b| b.semantic_key);
+            if is_task_execution && observed == Observation::State(SessionState::Gone) {
+                let reported = execution.anomaly_raised;
+                execution.recovery_sent = true;
+                execution.anomaly_raised = true;
+                if !reported {
+                    tracing::warn!(
+                        event = "execution_incomplete",
+                        todo = %execution.todo,
+                        session = %execution.session,
+                        "task preparing session is gone; stalling in place without replacement"
+                    );
+                    anomaly::notify(
+                        self.state.home(),
+                        config,
+                        env,
+                        cx.company,
+                        &execution.session.to_string(),
+                        None,
+                        cx.now,
+                    );
+                    transitions.push(Transition::Stalled {
+                        execution: execution.clone(),
+                        cause: StalledCause::Gone,
+                    });
+                }
+                transitions.push(Transition::Wait {
+                    execution: execution.clone(),
+                    waiting: false,
+                });
+                kept.push(execution);
+                continue;
+            }
             // Besides a confirmed gone thread, an idle one in another runtime
-            // project than its checkout's own is succeeded.
-            let succeed = observed == Observation::State(SessionState::Gone)
-                || (matches!(
-                    observed,
-                    Observation::State(SessionState::InputReady | SessionState::EndedFailed)
-                ) && key.as_ref().is_some_and(|key| {
-                    sessions.adapter().is_ok_and(|adapter| {
-                        crate::keyed::request(self.state.home(), adapter.as_ref(), key)
-                            .and_then(|request| {
-                                let thread = adapter.read_state(&execution.session)?;
-                                crate::keyed::idle_misplaced(
-                                    adapter.as_ref(),
-                                    &request.checkout,
-                                    &thread,
-                                    Some(key),
-                                )
-                            })
-                            .unwrap_or_else(|error| {
-                                tracing::warn!(event="execution_placement_unverified",%key,%error);
-                                false
-                            })
-                    })
-                }));
+            // project than its checkout's own is succeeded (never for tasks).
+            let succeed = !is_task_execution
+                && (observed == Observation::State(SessionState::Gone)
+                    || (matches!(
+                        observed,
+                        Observation::State(SessionState::InputReady | SessionState::EndedFailed)
+                    ) && key.as_ref().is_some_and(|key| {
+                        sessions.adapter().is_ok_and(|adapter| {
+                            crate::keyed::request(self.state.home(), adapter.as_ref(), key)
+                                .and_then(|request| {
+                                    let thread = adapter.read_state(&execution.session)?;
+                                    crate::keyed::idle_misplaced(
+                                        adapter.as_ref(),
+                                        &request.checkout,
+                                        &thread,
+                                        Some(key),
+                                    )
+                                })
+                                .unwrap_or_else(|error| {
+                                    tracing::warn!(event="execution_placement_unverified",%key,%error);
+                                    false
+                                })
+                        })
+                    })));
             if succeed && let Some(key) = key {
                 match sessions.adapter().and_then(|adapter| {
                     let mut request =
@@ -580,9 +674,27 @@ impl<'a> Executions<'a> {
                 unconfirmed,
                 observed,
             };
+            let task_wake_pending = is_task_execution
+                && self
+                    .state
+                    .read(|conn, path| {
+                        conn.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND kind='task' AND state IN ('pending','selected','accepted'))",
+                            params![
+                                execution.session.runtime.as_str(),
+                                execution.session.id.as_str(),
+                            ],
+                            |r| r.get::<_, bool>(0),
+                        )
+                        .map_err(state::sql(path))
+                    })?
+                    .unwrap_or(false);
             let reported = execution.anomaly_raised;
             let mut gone_on_send = false;
-            let next = step(&execution, &look);
+            let next = match step(&execution, &look) {
+                Step::Recover if task_wake_pending => Step::Wait,
+                other => other,
+            };
             match next {
                 Step::Wait | Step::Reported => {}
                 Step::Progressed => {

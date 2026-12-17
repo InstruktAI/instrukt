@@ -43,12 +43,13 @@ impl RuntimeRegistry {
         self.factories.is_empty()
     }
 
+    pub fn adapter_if_registered(&self, name: &str, env: &Env) -> Option<Arc<dyn RuntimeAdapter>> {
+        self.factories.get(name).map(|factory| factory.create(env))
+    }
+
     pub fn adapter(&self, name: &str, env: &Env) -> Result<Arc<dyn RuntimeAdapter>, RuntimeError> {
-        let factory = self
-            .factories
-            .get(name)
-            .ok_or_else(|| RuntimeError::UnknownRuntime(name.to_owned()))?;
-        Ok(factory.create(env))
+        self.adapter_if_registered(name, env)
+            .ok_or_else(|| RuntimeError::UnknownRuntime(name.to_owned()))
     }
 
     pub fn long_lived(

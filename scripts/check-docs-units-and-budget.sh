@@ -13,17 +13,11 @@
 # owned by that todo is evaluated as delivered. On `push`, release,
 # `integrate`, non-todo, malformed, or local runs, both checks evaluate the
 # current contract without `--target`.
+#
+#   scripts/check-docs-units-and-budget.sh           run units and budget checks
+#   scripts/check-docs-units-and-budget.sh --scope   print canonical or pre-fold
 set -eu
-instrukt="${INSTRUKT_CHECK_BIN:-}"
-if [ -z "$instrukt" ]; then
-    cargo build --locked --quiet --bin instrukt
-    target="${CARGO_TARGET_DIR:-target}"
-    case "$target" in
-    /*) ;;
-    *) target="$(pwd)/$target" ;;
-    esac
-    instrukt="$target/debug/instrukt"
-fi
+
 todo_target=""
 if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
     case "${GITHUB_HEAD_REF:-}" in
@@ -35,6 +29,35 @@ if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
         esac
         ;;
     esac
+fi
+
+case "${1:-}" in
+--scope)
+    [ "$#" -eq 1 ] || { echo "usage: scripts/check-docs-units-and-budget.sh [--scope]" >&2; exit 2; }
+    if [ -n "$todo_target" ]; then
+        printf '%s\n' pre-fold
+    else
+        printf '%s\n' canonical
+    fi
+    exit 0
+    ;;
+'')
+    ;;
+*)
+    echo "usage: scripts/check-docs-units-and-budget.sh [--scope]" >&2
+    exit 2
+    ;;
+esac
+
+instrukt="${INSTRUKT_CHECK_BIN:-}"
+if [ -z "$instrukt" ]; then
+    cargo build --locked --quiet --bin instrukt
+    target="${CARGO_TARGET_DIR:-target}"
+    case "$target" in
+    /*) ;;
+    *) target="$(pwd)/$target" ;;
+    esac
+    instrukt="$target/debug/instrukt"
 fi
 if [ -n "$todo_target" ]; then
     python3 scripts/with-runtime-homes.py "$instrukt" docs units --target "$todo_target"

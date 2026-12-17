@@ -19,7 +19,7 @@ const KIND_KEYS: [&str; 4] = ["feature", "change", "bug", "task"];
 pub enum AutostartPhase {
     /// Automatic pickup into preparation.
     Prep,
-    /// Entry into build/implementation and scheduled task execution.
+    /// Entry into build/implementation and approved task execution.
     Work,
 }
 
@@ -415,7 +415,7 @@ pub(super) fn json_schema() -> serde_json::Value {
                 "Automatic pickup controls for entering preparation; omitted kind booleans default to true under this phase gate."
             ),
             "work": phase_json_schema(
-                "Automatic pickup and continuing-orchestrator entry controls for build/implementation and scheduled task execution; omitted kind booleans default to true under this phase gate."
+                "Automatic pickup and continuing-orchestrator entry controls for build/implementation and approved task execution; omitted kind booleans default to true under this phase gate."
             )
         },
         "additionalProperties": false

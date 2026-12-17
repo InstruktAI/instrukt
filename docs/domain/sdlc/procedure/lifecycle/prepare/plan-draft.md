@@ -686,7 +686,7 @@ lane-coverage report and doc reflection under steps 4 and 4b.
 
 If the todo stays one delivery, write (using the approved intent artifact and the optional reviewer-approved architecture — the delivery-reasoning artifact plus the pending design snippets authored in `<slug>/work` — as inputs):
 
-- `instrukt todo artifacts write {slug} implementation-plan <content>` — the full plan with tasks, rationale, and verification.
+- `instrukt todo artifacts write {slug} implementation-plan <content>` — the full plan with tasks, rationale, and build-time verification (unit/integration tests, static checks, and Layer 1/Layer 2 substrate readiness). Never prescribe `verifier`'s Layer 3 `verification-plan`, oracle selection, credential demands absent from `project/<project>/spec/verification-substrate`, or `BLOCKED` conditions; `verifier` derives Layer 3 dynamically at verification time (`sdlc/policy/live-verification`).
   Each task references the intent criteria it delivers and, for Category A work, the feature-spec scenarios it satisfies (`sdlc/policy/preparation-artifact-quality`).
 
 Do not write grounding fields directly. The work record captures provenance; the fact provider derives grounding

@@ -1,5 +1,5 @@
 ---
-source_sha256: f777bfac0079d919cebffb611b2cccdc3ea95d2659c0d0270f106696b47780ca
+source_sha256: c78cdaadea060aa9f4fa7c939e6052be2ee80eb3a9b5d8f9e6538a571f6afea8
 model: gemini-4-neon
 ---
 - goal = autonomous repeatable isolated live verification substrate + initial Layer 1/2 fills, no manual first-run prototyping.
@@ -26,7 +26,7 @@ model: gemini-4-neon
 - MUST after workflow lands default branch run trusted default-branch ref `workflow_dispatch` with explicit `candidate_ref` / `candidate_sha` and per-todo Layer 3 read-only handoff (`sdlc/procedure/lifecycle/work/verify`).
 - 4. MUST exercise one real E2E flow on every declared surface and verify persisted state afterward.
 - 5. MUST absorb every missing package/browser binary/font/boot step directly into `verification/Dockerfile.verify`, `verification/docker-compose.verify.yml` or `verification/seed/`, rerun clean until one command/CI run boots, seeds, passes.
-- 6. MUST tear down local slot entirely: Compose `docker compose -p verify-<slot> -f verification/docker-compose.verify.yml down -v`; native/temp-home kill process groups/remove temp dirs; confirm zero orphans.
+- 6. MUST tear down each local probe slot through its declared lifecycle: Compose `docker compose -p verify-<slot> -f verification/docker-compose.verify.yml down -v`; native/temp-home kill process groups/remove temp dirs; confirm its processes have ended.
 ## 4. Layer 1/2 fills
 - MUST follow `general/procedure/doc-snippet-authoring`, `general/policy/documentation-discipline`, extension points `sdlc/procedure/lifecycle/work/verify`.
 - 1. MUST author `docs/project/spec/verification-substrate.md` (`project/<project>/spec/verification-substrate`): archetypes, observable surfaces, `execution_host` (`ci` | `local`), isolation, exact invoke/teardown commands, max parallel concurrency, content-hashed build/pull and deterministic seed entrypoints when applicable, org sandbox pool references secret names only, explicit blind spots (non-relocatable runtime home, external paid/legal SaaS lacking emulator and pool credential).

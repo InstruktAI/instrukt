@@ -186,17 +186,6 @@ pub(super) fn require_irreversibility_sign_off(
     }
     Ok(())
 }
-/// Invariant 3: enforce human task-plan approval before executing a task firing.
-pub(super) fn require_task_approval(record: &TodoRecord) -> Result<(), WorkError> {
-    let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
-    if !crate::workflow::task_approval_satisfied(&evidence) {
-        return Err(WorkError::refused(format!(
-            "task approval is required before starting a task firing; record it with `instrukt todo stamp {} --task-approved --by human`",
-            record.slug
-        )));
-    }
-    Ok(())
-}
 fn native_selection(
     s: &Session<'_>,
     role: &RoleName,

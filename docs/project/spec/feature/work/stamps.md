@@ -74,6 +74,20 @@ holder accepts completion or replay of its own bound attempt through
 
 ### Stamp forms
 
+Task starts and outcomes are scoped to one occurrence and its preparing
+session. The runner's confirmed delivery and the preparer's start stamp
+converge on one start even if the stamp arrives first. A start checks the
+current approval, reservation, holder and eligibility. Reject stale or
+foreign evidence without releasing a claim. Omitted occurrence arguments
+can identify only an unambiguous current run. An accepted start alone
+never establishes the effect.
+
+The matching outcome closes that run and releases its claim and occurrence
+binding together. Success delivers a one-off task without a repository
+commit and leaves a recurring task active. Error retains the reason for
+the existing failure hold and notification path. A late receipt cannot
+reopen a closed run or change a subsequent claim.
+
 | Command suffix after `instrukt todo stamp <slug>` | Bound evidence and result |
 | --- | --- |
 | `--verdict approve\|needs_work --phase prd_review\|architecture_review\|plan_review` | Current phase target and findings digest. |

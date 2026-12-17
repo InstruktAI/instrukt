@@ -38,6 +38,12 @@ shared delegation keeps all workers in that single recorded workspace.
 
 ### Facts-only ledger
 
+The task execution assignment continues the approved version's writer
+under the existing role. The shipped workflow uses the task preparation
+entry procedure's occurrence route for execution. Its run instructions
+are supporting knowledge. No separate execution role is selected or
+delegated.
+
 `instrukt todo show <slug> [--json]` and `instrukt todo work <slug> [--json]`
 derive current facts directly from the work record and repository without
 persisting a phase or dictating a next step:
