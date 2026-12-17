@@ -38,6 +38,9 @@ pub(crate) struct Given<'a> {
     pub projects: Option<&'a [(std::path::PathBuf, Option<Value>)]>,
     /// The judged company's secrets file, read once.
     pub secrets: Option<&'a super::_secrets::SecretSnapshot>,
+    /// When true (`Admitted::load`), local conversation-route binding and
+    /// secret resolution run once after company admission rather than twice.
+    pub admit_routes_separately: bool,
 }
 
 /// [`findings_for`], with what was read already.
@@ -133,15 +136,28 @@ fn findings_in_scope(
         let llm = value
             .get(super::_llm::LLM_KEY)
             .filter(|v| !v.is_null() && super::_llm::needs_secret_snapshot(v));
+        let mut machine_secrets = None;
         if backup.is_some() || llm.is_some() {
-            let machine_secrets =
-                super::_secrets::SecretSnapshot::read(home, &super::SecretSource::Machine);
+            let loaded = super::_secrets::SecretSnapshot::read(home, &super::SecretSource::Machine);
             if let Some(backup) = backup {
-                super::_backup::check_secrets(backup, &machine_secrets, &mut found);
+                super::_backup::check_secrets(backup, &loaded, &mut found);
             }
             if let Some(llm) = llm {
-                super::_llm::check_secrets(llm, &machine_secrets, &mut found);
+                super::_llm::check_secrets(llm, &loaded, &mut found);
             }
+            machine_secrets = Some(loaded);
+        }
+        if !given.admit_routes_separately {
+            found.extend(
+                super::_conversation_routes::admit_local_bindings(
+                    home,
+                    value,
+                    this.as_ref(),
+                    None,
+                    machine_secrets.as_ref(),
+                )
+                .1,
+            );
         }
     }
     if layer.kind() == LayerKind::Global
@@ -683,6 +699,7 @@ pub(crate) fn judge(
         }
         LayerKind::Global => {
             super::_mcp::check_client_refs(value, Some(value), &mut found);
+            super::_conversation_routes::check_cross_keys(value, &mut found);
             runner_runtime(value, &effective, &mut found);
             found.extend(thread_retention_unavailable(&effective));
         }

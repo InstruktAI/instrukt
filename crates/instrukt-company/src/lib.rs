@@ -17,6 +17,7 @@ pub type BuildKind =
         instrukt_outside::Gate,
         instrukt_outside::CallMeter,
         &str,
+        instrukt_connector::CallMode,
     ) -> Result<Box<dyn instrukt_connector::Kind>, instrukt_connector::ConnectorError>;
 
 /// One connector kind registered in a binary: its static declaration paired
@@ -26,4 +27,51 @@ pub type BuildKind =
 pub struct RegisteredKind {
     pub declaration: &'static instrukt_connector::Declaration,
     pub build: BuildKind,
+}
+
+#[cfg(test)]
+pub(crate) fn install_test_connectors() {
+    use instrukt_connector::{Declaration, Field, IdentifierFormat, Rule, Transport};
+
+    const PUSH_FIELDS: &[Field] = &[
+        Field {
+            name: "tenant_id",
+            rule: Rule::Identifier {
+                required: true,
+                default: None,
+                format: IdentifierFormat::Plain,
+                meaning: "tenant id",
+            },
+        },
+        Field {
+            name: "app_id",
+            rule: Rule::Identifier {
+                required: true,
+                default: None,
+                format: IdentifierFormat::Plain,
+                meaning: "app id",
+            },
+        },
+    ];
+    const PUSH_REG_FIELDS: &[&str] = &["tenant_id", "app_id"];
+    static SLACK_DECL: Declaration = Declaration {
+        key: "slack",
+        transport: Transport::Connection,
+        message_chars: 12_000,
+        fields: &[],
+        setup: "",
+        manifest: None,
+    };
+    static TEAMS_TEST_DECL: Declaration = Declaration {
+        key: "teams_test",
+        transport: Transport::Push {
+            registration_fields: PUSH_REG_FIELDS,
+        },
+        message_chars: 3_500,
+        fields: PUSH_FIELDS,
+        setup: "",
+        manifest: None,
+    };
+    static TEST_CONNECTORS: [&Declaration; 2] = [&SLACK_DECL, &TEAMS_TEST_DECL];
+    instrukt_core::config::install_connector_declarations(&TEST_CONNECTORS);
 }

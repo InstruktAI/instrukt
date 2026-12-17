@@ -26,6 +26,12 @@ changes this map in the same delivery.
 | A fact for a todo's orchestrator, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to on a runner-enabled host, or the runner's pickup and input log for `modules.todos`-local inputs (an admitted GitHub mention, an authorized task occurrence wake, or the runner's one recovery input). |
 | An addressed company member message for a company conversation session | Published by the thin protocol connector to the isolated local NATS JetStream conversation stream (`INSTRUKT_CONVERSATIONS`) and delivered by the runner's shared keyed-concurrency consumer (`company-conversations`), structurally separate from domain event streams so `procedure-activation` never receives conversation traffic. |
 
+The single ingress receiver also serves providers that push conversation
+messages. Runner carries a verified submission to the declaring computer
+for local acceptance (`project/instrukt/spec/domain/runner`). Retention starts
+at the local conversation stream. The connector supplies the translation at
+both ends (`project/instrukt/spec/domain/company`).
+
 ### Homes
 
 | Concern | Home | Specified in |

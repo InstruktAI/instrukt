@@ -504,6 +504,12 @@ computer validates only its own settings. No shared
 configuration layer exists, and no key routes facts per project, per home or to
 a project's owner computer.
 
+Global `ingress.conversations` pairs each inbound conversation route with
+the destination and provider registration in
+`project/instrukt/spec/domain/configuration`. Its target selects a home for
+that request only. Event reaction placement is independent. A connector
+that opens its own connection requires no route.
+
 Project identities and checkouts and company homes needed for activation must
 exist on the activating computer: the emitting computer for its own events, the
 reacting computer for external facts. The ingress needs each declaring home's

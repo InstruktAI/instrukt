@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/configuration-editing.rs
+expression: validation
+---
+[TMP]/home/.instrukt/companies/acme/company.yaml: connectors: company `acme` declares connectors and needs local messaging transport (`nats`), which is not declared in the global layer; run `instrukt install`
+[TMP]/home/.instrukt/companies/acme/company.yaml: connectors: company `acme` needs a published procedure declaring the company-agent role

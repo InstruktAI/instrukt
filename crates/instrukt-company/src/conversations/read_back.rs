@@ -14,7 +14,7 @@ use instrukt_runner::interfaces::{CompanyPorts, ConversationPublisher};
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::{SignedDuration, Timestamp};
 
-use super::_intake::{InboundConversationMessage, message_id};
+use super::_intake::retain_incoming;
 use super::_store::{
     TurnKey, advance_watermark, micros, read_watermark, record_watermark_failure, turn_exists,
 };
@@ -110,7 +110,7 @@ fn failed(error: impl std::fmt::Display) -> ConnectorError {
 
 /// Runs synchronous SQLite/filesystem work off a multi-thread Tokio worker
 /// without panicking if called under a `current_thread` test runtime.
-fn blocking<R>(work: impl FnOnce() -> R) -> R {
+pub(super) fn blocking<R>(work: impl FnOnce() -> R) -> R {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(work)
@@ -240,18 +240,12 @@ pub(crate) async fn scan(args: ScanArgs<'_>) -> Result<Scanned, ConnectorError> 
                     if quit() {
                         return Ok(Scanned::Done);
                     }
-                    let msg_id = message_id(company.as_str(), &item);
-                    let payload = serde_json::to_vec(&InboundConversationMessage {
-                        company: company.to_string(),
-                        incoming: item,
-                    })
-                    .map_err(failed)?;
-                    if let Err(error) = blocking(|| publisher.publish(&msg_id, payload)) {
+                    if let Err(error) = retain_incoming(publisher, company, item) {
                         let cause = error.to_string();
                         let _ = blocking(|| {
                             record_watermark_failure(&state, company, key, &cause, clock())
                         });
-                        return Err(failed(error));
+                        return Err(error);
                     }
                 }
                 let completed_at = clock();
@@ -323,6 +317,7 @@ mod tests {
             _: &str,
             _: &str,
             text: &str,
+            _: instrukt_connector::RequestContext<'_>,
             _: &mut dyn ContextSelector,
         ) -> Result<CapturedSource, ConnectorError> {
             Ok(CapturedSource {
@@ -330,6 +325,7 @@ mod tests {
                 fallback_label: None,
                 text: text.to_owned(),
                 selected_newest_first: Vec::new(),
+                attachments: None,
             })
         }
         async fn answer(
@@ -337,10 +333,16 @@ mod tests {
             _: &str,
             _: &str,
             _: Option<&PostOrigin>,
+            _: instrukt_connector::RequestContext<'_>,
         ) -> Result<AnswerReceipt, AnswerError> {
             Ok(AnswerReceipt::default())
         }
-        async fn turn_away(&self, _: &str, _: &str) -> Result<(), ConnectorError> {
+        async fn turn_away(
+            &self,
+            _: &str,
+            _: &str,
+            _: instrukt_connector::RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
         async fn unavailable_notice(
@@ -348,13 +350,19 @@ mod tests {
             _: &str,
             _: &str,
             _: &str,
+            _: instrukt_connector::RequestContext<'_>,
         ) -> Result<(), ConnectorError> {
             Ok(())
         }
         fn place(&self, c: &str, m: &str) -> Place {
             Place(c.into(), m.into())
         }
-        async fn status(&self, _: &Place, _: Option<&str>) -> Result<(), ConnectorError> {
+        async fn status(
+            &self,
+            _: &Place,
+            _: Option<&str>,
+            _: instrukt_connector::RequestContext<'_>,
+        ) -> Result<(), ConnectorError> {
             Ok(())
         }
     }
@@ -386,6 +394,8 @@ mod tests {
             is_direct: false,
             thread: None,
             attachments: Vec::new(),
+            registration: None,
+            reply_reference: None,
         }
     }
 

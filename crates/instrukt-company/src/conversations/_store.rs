@@ -9,6 +9,9 @@ use instrukt_runner::keyed;
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::{SignedDuration, Timestamp};
 
+use super::_binding::{
+    company_scope_conversation, company_sentinel_for_storage_conversation, semantic_company_key,
+};
 use super::{ConversationError, LOG_TARGET};
 
 /// Lifecycle state of one addressed turn attempt in `conversation_turns`.
@@ -65,10 +68,6 @@ pub(super) fn micros(at: Timestamp) -> i64 {
     at.as_microsecond()
 }
 
-/// SQL predicate restricting a company-scoped binding to turns without their own
-/// `session_scope = 'conversation'` binding.
-pub(super) const COMPANY_OWNED_TURNS: &str = "NOT EXISTS (SELECT 1 FROM connected_conversations cc WHERE cc.company=conversation_turns.company AND cc.connector=conversation_turns.connector AND cc.conversation=conversation_turns.conversation AND cc.session_scope='conversation')";
-
 #[derive(Debug, Clone)]
 pub(super) struct Conversation {
     pub(super) company: ProjectSlug,
@@ -114,6 +113,7 @@ pub(super) struct DispatchedTurn<'a> {
     pub(super) dispatch_command_id: Option<&'a str>,
     pub(super) boundary: &'a str,
     pub(super) packet_ref: Option<&'a str>,
+    pub(super) reply_reference: Option<&'a str>,
     pub(super) now: Timestamp,
 }
 
@@ -217,20 +217,26 @@ pub(super) fn reread(
 }
 
 /// Resolve the semantic binding key for `(company, connector, conversation)`,
-/// preserving disjoint ownership across `session_scope` transitions.
+/// preserving disjoint ownership across `session_scope` transitions and
+/// push-registration boundaries.
 pub(super) fn binding_key_for(
     state: &RunnerState,
     company: &ProjectSlug,
     connector: &str,
-    conversation: &str,
+    storage_conversation: &str,
+    registration: Option<&str>,
     configured_scope: SessionScope,
 ) -> Result<String, StateError> {
+    let company_sentinel = match registration {
+        Some(reg) => company_scope_conversation(Some(reg)),
+        None => company_sentinel_for_storage_conversation(storage_conversation),
+    };
     let existing = state
         .read(|conn, path| {
             let conv_owned: bool = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='conversation')",
-                    params![company.as_str(), connector, conversation],
+                    params![company.as_str(), connector, storage_conversation],
                     |row| row.get(0),
                 )
                 .map_err(state::sql(path))?;
@@ -240,7 +246,7 @@ pub(super) fn binding_key_for(
             let comp_owned: bool = conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company') AND EXISTS(SELECT 1 FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?4)",
-                    params![company.as_str(), connector, COMPANY_SCOPE_CONVERSATION, conversation],
+                    params![company.as_str(), connector, company_sentinel, storage_conversation],
                     |row| row.get(0),
                 )
                 .map_err(state::sql(path))?;
@@ -248,21 +254,24 @@ pub(super) fn binding_key_for(
         })?
         .flatten();
     Ok(match existing.unwrap_or(configured_scope) {
-        SessionScope::Conversation => key(company, connector, conversation),
-        SessionScope::Company => company_key(company, connector),
+        SessionScope::Conversation => key(company, connector, storage_conversation),
+        SessionScope::Company => semantic_company_key(company, connector, registration),
     })
 }
 
 /// Ensure the `connected_conversations` binding row exists, preserving disjoint
-/// binding ownership across `session_scope` transitions.
+/// binding ownership across `session_scope` transitions and push-registration
+/// namespaces.
 pub(super) fn ensure_binding(
     state: &RunnerState,
     company: &ProjectSlug,
     connector: &str,
-    conversation: &str,
+    storage_conversation: &str,
+    registration: Option<&str>,
     role: &RoleName,
     session_scope: SessionScope,
 ) -> Result<Conversation, ConversationError> {
+    let company_sentinel = company_scope_conversation(registration);
     let binding_conv = state.write::<_, StateError>(|tx| {
         let path = state::db_path(tx);
         match session_scope {
@@ -270,37 +279,37 @@ pub(super) fn ensure_binding(
                 let owned: bool = tx
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='conversation')",
-                        params![company.as_str(), connector, conversation],
+                        params![company.as_str(), connector, storage_conversation],
                         |row| row.get(0),
                     )
                     .map_err(state::sql(&path))?;
                 if owned {
-                    return Ok(conversation.to_owned());
+                    return Ok(storage_conversation.to_owned());
                 }
-                let semantic = company_key(company, connector);
+                let semantic = semantic_company_key(company, connector, registration);
                 tx.execute(
                     "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT DO NOTHING",
-                    params![company.as_str(), connector, COMPANY_SCOPE_CONVERSATION, semantic, role.as_str(), SessionScope::Company.as_str()],
+                    params![company.as_str(), connector, company_sentinel, semantic, role.as_str(), SessionScope::Company.as_str()],
                 ).map_err(state::sql(&path))?;
-                Ok(COMPANY_SCOPE_CONVERSATION.to_owned())
+                Ok(company_sentinel)
             }
             SessionScope::Conversation => {
                 let owned: bool = tx
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company') AND EXISTS(SELECT 1 FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?4) AND NOT EXISTS(SELECT 1 FROM connected_conversations WHERE company=?1 AND connector=?2 AND conversation=?4 AND session_scope='conversation')",
-                        params![company.as_str(), connector, COMPANY_SCOPE_CONVERSATION, conversation],
+                        params![company.as_str(), connector, company_sentinel, storage_conversation],
                         |row| row.get(0),
                     )
                     .map_err(state::sql(&path))?;
                 if owned {
-                    return Ok(COMPANY_SCOPE_CONVERSATION.to_owned());
+                    return Ok(company_sentinel);
                 }
-                let semantic = key(company, connector, conversation);
+                let semantic = key(company, connector, storage_conversation);
                 tx.execute(
                     "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT DO NOTHING",
-                    params![company.as_str(), connector, conversation, semantic, role.as_str(), SessionScope::Conversation.as_str()],
+                    params![company.as_str(), connector, storage_conversation, semantic, role.as_str(), SessionScope::Conversation.as_str()],
                 ).map_err(state::sql(&path))?;
-                Ok(conversation.to_owned())
+                Ok(storage_conversation.to_owned())
             }
         }
     })?;
@@ -369,7 +378,7 @@ pub(super) fn set_binding_display_title(
         SessionScope::Company => exec(
             state,
             "UPDATE connected_conversations SET display_title=?4 WHERE company=?1 AND connector=?2 AND conversation=?3 AND session_scope='company' AND display_title IS NULL",
-            params![c.company.as_str(), c.connector, COMPANY_SCOPE_CONVERSATION, company_title],
+            params![c.company.as_str(), c.connector, c.conversation, company_title],
         ),
     }
     .map(|_| ())
@@ -493,8 +502,8 @@ pub(super) fn record_dispatched(
 ) -> Result<(), StateError> {
     exec(
         state,
-        "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,is_direct,attempt_status,retry_count,dispatch_command_id,observed_run_id,boundary,packet_ref,failure,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'dispatched',0,?10,NULL,?11,?12,NULL,?13) ON CONFLICT(company,connector,conversation,message) DO UPDATE SET sender=excluded.sender,sender_name=excluded.sender_name,sender_email=excluded.sender_email,sender_is_admin=excluded.sender_is_admin,is_direct=excluded.is_direct,attempt_status='dispatched',dispatch_command_id=coalesce(excluded.dispatch_command_id,conversation_turns.dispatch_command_id),observed_run_id=NULL,boundary=excluded.boundary,packet_ref=excluded.packet_ref,failure=NULL,updated_at=excluded.updated_at WHERE conversation_turns.settled_at IS NULL",
-        params![turn.key.company.as_str(), turn.key.connector, turn.key.conversation, turn.key.message, turn.sender, turn.sender_name, turn.sender_email, i32::from(turn.sender_is_admin), i32::from(turn.is_direct), turn.dispatch_command_id, turn.boundary, turn.packet_ref, stamp(turn.now)],
+        "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,is_direct,attempt_status,retry_count,dispatch_command_id,observed_run_id,boundary,packet_ref,reply_reference,failure,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'dispatched',0,?10,NULL,?11,?12,?13,NULL,?14) ON CONFLICT(company,connector,conversation,message) DO UPDATE SET sender=excluded.sender,sender_name=excluded.sender_name,sender_email=excluded.sender_email,sender_is_admin=excluded.sender_is_admin,is_direct=excluded.is_direct,attempt_status='dispatched',dispatch_command_id=coalesce(excluded.dispatch_command_id,conversation_turns.dispatch_command_id),observed_run_id=NULL,boundary=excluded.boundary,packet_ref=excluded.packet_ref,reply_reference=coalesce(excluded.reply_reference,conversation_turns.reply_reference),failure=NULL,updated_at=excluded.updated_at WHERE conversation_turns.settled_at IS NULL",
+        params![turn.key.company.as_str(), turn.key.connector, turn.key.conversation, turn.key.message, turn.sender, turn.sender_name, turn.sender_email, i32::from(turn.sender_is_admin), i32::from(turn.is_direct), turn.dispatch_command_id, turn.boundary, turn.packet_ref, turn.reply_reference, stamp(turn.now)],
     )
     .map(|_| ())
 }
@@ -688,29 +697,32 @@ pub(super) fn record_watermark_failure(
 pub fn prune_settled_turns(home: &Home, now: Timestamp) -> Result<usize, ConversationError> {
     let state = RunnerState::new(home);
     let cutoff = stamp(now - SETTLED_TURN_RETENTION);
+    let company_match =
+        super::_binding::company_binding_matches_turn_sql("c.conversation", "t.conversation");
+    let query = format!(
+        "WITH resolved AS (
+            SELECT t.rowid AS rid, t.company, t.connector, t.settled_at,
+                   coalesce((SELECT c.conversation FROM connected_conversations c
+                    WHERE c.company=t.company AND c.connector=t.connector
+                      AND (c.conversation=t.conversation
+                           OR (c.session_scope='company' AND {company_match}))
+                    ORDER BY c.session_scope='conversation' DESC LIMIT 1), t.conversation) AS bconv
+            FROM conversation_turns t WHERE t.settled_at IS NOT NULL
+        ), ranked AS (
+            SELECT rid, company, connector, bconv, settled_at,
+                   ROW_NUMBER() OVER (PARTITION BY company, connector, bconv ORDER BY settled_at DESC, rid DESC) AS brank
+            FROM resolved
+        )
+        SELECT rid, company, connector, bconv FROM ranked
+        WHERE settled_at < ?1 OR brank > ?2 ORDER BY settled_at ASC, rid ASC LIMIT ?3"
+    );
     let candidates: Vec<(i64, String, String, String)> = state
         .read(|conn, path| {
-            let mut stmt = conn
-                .prepare(
-                    "WITH resolved AS (
-                        SELECT t.rowid AS rid, t.company, t.connector, t.settled_at,
-                               coalesce((SELECT c.conversation FROM connected_conversations c
-                                WHERE c.company=t.company AND c.connector=t.connector
-                                  AND (c.conversation=t.conversation OR (c.session_scope='company' AND c.conversation=''))
-                                ORDER BY c.session_scope='conversation' DESC LIMIT 1), t.conversation) AS bconv
-                        FROM conversation_turns t WHERE t.settled_at IS NOT NULL
-                    ), ranked AS (
-                        SELECT rid, company, connector, bconv, settled_at,
-                               ROW_NUMBER() OVER (PARTITION BY company, connector, bconv ORDER BY settled_at DESC, rid DESC) AS brank
-                        FROM resolved
-                    )
-                    SELECT rid, company, connector, bconv FROM ranked
-                    WHERE settled_at < ?1 OR brank > ?2 ORDER BY settled_at ASC, rid ASC LIMIT ?3",
-                )
-                .map_err(state::sql(path))?;
-            stmt.query_map(params![cutoff, MAX_SETTLED_TURNS_PER_BINDING, PRUNE_BATCH_LIMIT], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })
+            let mut stmt = conn.prepare(&query).map_err(state::sql(path))?;
+            stmt.query_map(
+                params![cutoff, MAX_SETTLED_TURNS_PER_BINDING, PRUNE_BATCH_LIMIT],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
             .map_err(state::sql(path))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(state::sql(path))

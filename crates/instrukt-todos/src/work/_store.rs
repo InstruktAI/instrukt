@@ -2980,8 +2980,9 @@ mod tests {
         let home = Home::at_user_home(tmp.path().to_path_buf());
         let db_store = instrukt_core::state_db::Store::state(&home);
         std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
-        // Open a migrated DB, then rewind user_version to 58 and insert a
-        // golden pre-change v58 `task-runner` session_bindings row lacking `task_run`.
+        // Open a migrated DB, then rewind it to the v58 shape (dropping what
+        // later versions add) and insert a golden pre-change v58 `task-runner`
+        // session_bindings row lacking `task_run`.
         let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
         let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
         let old_evidence = r#"{"role":"task-runner","session":"t3:legacy-task-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
@@ -2993,6 +2994,7 @@ mod tests {
              VALUES ('44444444444444444444444444444444', 'task-runner', 1,
                      'instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z',
                      't3', 't3:legacy-task-1', '{old_evidence}');
+             ALTER TABLE conversation_turns DROP COLUMN reply_reference;
              PRAGMA user_version = 58;"
         ))
         .unwrap();

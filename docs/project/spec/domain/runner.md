@@ -20,10 +20,11 @@ and the runner's shared keyed-concurrency JetStream consumer
 consumer daemon beside the runner; with a company's connector declared, an
 owned service keeps `instrukt run` itself running alongside the local NATS
 server.
-A separate opt-in loopback webhook receiver accepts signed external events,
-and the returns of people's sign-ins to MCP servers, on the designated ingress
-computer. The work context owns work content, artifacts
-and stamps; workflow owns authorization and derived workflow state.
+
+A separate opt-in loopback receiver on the designated ingress computer
+accepts signed external events, MCP sign-in returns and conversation requests.
+The work context owns work content, artifacts and stamps. Workflow owns
+authorization and derived workflow state.
 
 ## Ubiquitous language
 
@@ -934,6 +935,32 @@ reach a successor only through a send, which carries that turn's files
 (`project/instrukt/spec/domain/company`,
 `project/instrukt/spec/feature/company/message-attachments`).
 
+
+#### Conversation intake through ingress
+
+The receiver serves bounded requests on a distinct path under the public
+edge of `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`.
+It resolves one current route (`project/instrukt/spec/domain/configuration`)
+and asks the company context to verify and translate the request.
+Rejected or ignored requests end there. Only addressed messages proceed.
+Intake neither consults event reaction placement nor activates a procedure.
+
+On the declaring computer the destination is local. For a remote destination,
+the receiver makes one expiring Core NATS request on the existing cluster
+connection to that computer's route. Request and reply subjects lie outside
+the fleet and event streams. Broker permissions restrict both directions.
+Only the paired endpoints can open the authenticated, encrypted payloads,
+even if another subscriber receives them. Each binds direction, route, destination,
+expiry and a fresh request identity. Neither is retained. The long-lived
+runner answers only for its own current route. The receiving side checks
+the binding through the company interface before publishing to the local conversation
+stream in either case (`project/instrukt/spec/domain/company`).
+
+Only confirmed local retention, including a recognized repeat, earns
+acceptance. A missing responder, timeout, uncertain result or unavailable
+stream leaves retry with the provider. No other computer takes over.
+Intake bounds concurrent work and waiting independently of other receiver
+paths (`sdlc/principle/architectural-defaults`, `sdlc/policy/security-awareness`).
 
 ### Event-platform boundary
 

@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use instrukt_connector::{
-    Attachment, AttachmentFetchError, ConnectorError, Declared, Kind, SecretResolver,
+    Attachment, AttachmentFetchError, ConnectorError, Declared, Kind, RequestContext,
+    SecretResolver,
 };
 use instrukt_connector_slack::{SlackEndpoint, SlackKind};
 use instrukt_outside::{Gate, Report};
@@ -154,7 +155,7 @@ async fn fetch_attachment_enforces_host_redirect_html_size_and_files_info_fallba
     };
     assert_eq!(
         connector
-            .fetch_attachment("D1", "1.0", &oversized, 32)
+            .fetch_attachment("D1", "1.0", &oversized, 32, RequestContext::default())
             .await,
         Err(AttachmentFetchError::TooLarge)
     );
@@ -169,7 +170,9 @@ async fn fetch_attachment_enforces_host_redirect_html_size_and_files_info_fallba
         locator: Some("https://evil.example/evil.m4a".into()),
     };
     assert_eq!(
-        connector.fetch_attachment("D1", "1.0", &foreign, 32).await,
+        connector
+            .fetch_attachment("D1", "1.0", &foreign, 32, RequestContext::default())
+            .await,
         Err(AttachmentFetchError::NotPermitted)
     );
     assert_eq!(stub.hits.load(Ordering::SeqCst), 0);
@@ -181,7 +184,9 @@ async fn fetch_attachment_enforces_host_redirect_html_size_and_files_info_fallba
         ..foreign.clone()
     };
     assert_eq!(
-        connector.fetch_attachment("D1", "1.0", &redir, 32).await,
+        connector
+            .fetch_attachment("D1", "1.0", &redir, 32, RequestContext::default())
+            .await,
         Err(AttachmentFetchError::NotPermitted)
     );
 
@@ -191,7 +196,9 @@ async fn fetch_attachment_enforces_host_redirect_html_size_and_files_info_fallba
         ..redir.clone()
     };
     assert_eq!(
-        connector.fetch_attachment("D1", "1.0", &html, 32).await,
+        connector
+            .fetch_attachment("D1", "1.0", &html, 32, RequestContext::default())
+            .await,
         Err(AttachmentFetchError::NotPermitted)
     );
 
@@ -201,7 +208,9 @@ async fn fetch_attachment_enforces_host_redirect_html_size_and_files_info_fallba
         ..redir.clone()
     };
     assert_eq!(
-        connector.fetch_attachment("D1", "1.0", &big_body, 32).await,
+        connector
+            .fetch_attachment("D1", "1.0", &big_body, 32, RequestContext::default())
+            .await,
         Err(AttachmentFetchError::TooLarge)
     );
 
@@ -210,7 +219,9 @@ async fn fetch_attachment_enforces_host_redirect_html_size_and_files_info_fallba
         locator: Some(format!("{base}/ok")),
         ..redir.clone()
     };
-    let fetched = connector.fetch_attachment("D1", "1.0", &ok, 32).await?;
+    let fetched = connector
+        .fetch_attachment("D1", "1.0", &ok, 32, RequestContext::default())
+        .await?;
     assert_eq!(fetched.bytes, b"audio-bytes");
     assert_eq!(fetched.media_type.as_deref(), Some("audio/mp4"));
 
@@ -223,7 +234,7 @@ async fn fetch_attachment_enforces_host_redirect_html_size_and_files_info_fallba
         locator: None,
     };
     let fetched = connector
-        .fetch_attachment("D1", "1.0", &fallback, 32)
+        .fetch_attachment("D1", "1.0", &fallback, 32, RequestContext::default())
         .await?;
     assert_eq!(fetched.bytes, b"audio-bytes");
 
@@ -234,7 +245,7 @@ async fn fetch_attachment_enforces_host_redirect_html_size_and_files_info_fallba
     };
     assert_eq!(
         connector
-            .fetch_attachment("D1", "1.0", &missing_scope, 32)
+            .fetch_attachment("D1", "1.0", &missing_scope, 32, RequestContext::default())
             .await,
         Err(AttachmentFetchError::NotPermitted)
     );
@@ -245,7 +256,9 @@ async fn fetch_attachment_enforces_host_redirect_html_size_and_files_info_fallba
         ..redir
     };
     assert!(matches!(
-        connector.fetch_attachment("D1", "1.0", &busy, 32).await,
+        connector
+            .fetch_attachment("D1", "1.0", &busy, 32, RequestContext::default())
+            .await,
         Err(AttachmentFetchError::Unavailable(err)) if err.wait.is_some()
     ));
 

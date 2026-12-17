@@ -6,9 +6,13 @@ use std::sync::LazyLock;
 use instrukt_company::{BuildKind, RegisteredKind};
 use instrukt_connector::Declaration;
 use instrukt_connector_slack::{SLACK_DECLARATION, SlackKind};
+use instrukt_connector_teams::{TEAMS_DECLARATION, TeamsKind};
 
 /// Every connector kind of this build.
-pub static REGISTRY: [(&Declaration, BuildKind); 1] = [(&SLACK_DECLARATION, SlackKind::build)];
+pub static REGISTRY: [(&Declaration, BuildKind); 2] = [
+    (&SLACK_DECLARATION, SlackKind::build),
+    (&TEAMS_DECLARATION, TeamsKind::build),
+];
 
 /// The declarations of [`REGISTRY`], as configuration takes them.
 pub static DECLARATIONS: LazyLock<Vec<&'static Declaration>> = LazyLock::new(|| {

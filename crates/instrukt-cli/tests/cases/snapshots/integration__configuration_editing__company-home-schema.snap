@@ -6,8 +6,10 @@ company (string, required) — The company's identity on this computer: the name
 connectors (object, optional) — The connectors the company's people reach its agent through, one named entry each; an entry under a kind's own key, such as `slack`, is of that kind.
 connectors.slack (object, optional) — Each company's workspace has its own Slack app, named `office`: Slack shows that name as the sender of every answer and in front of the status line. Create the app from the manifest below and install it to the workspace.
     A further connector of this kind has an app of its own, created from the same manifest with both names in it replaced by that connector's handle without the `@`.
+    The manifest includes `channels:read`, `groups:read`, and `im:read` to read public channels, private channels, and direct messages alongside `files:read` and the history scopes.
     The app token is generated in the app's settings as an app-level token with the scope `connections:write`; its reference goes into `app_token`.
     The bot token is issued when the app is installed to the workspace; its reference goes into `bot_token`.
+    After any scope change (including upgrading an existing app for `channels:read`, `groups:read`, `im:read`, or `files:read`), reinstall the app to the workspace and enter the newly issued bot token through private entry (`instrukt secrets set <NAME> --company <name>`).
     The agent hears a channel only once it has been invited to it.
     Manifest:
     display_information:
@@ -54,6 +56,112 @@ connectors.slack.kind (one of: slack, optional, default "slack") — registered 
 connectors.slack.purpose (string, optional) — short plain-language description of what this agent handles
 connectors.slack.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
 connectors.slack.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
+connectors.teams (object, optional) — Each named Teams connector uses its own dedicated single-tenant Microsoft Entra application and Azure Bot registration (matching `tenant_id` and `app_id`), with the Microsoft Teams channel enabled in Azure Bot. A further connector of this kind uses a separate Entra app, Azure Bot, and packaged app with `office` replaced by that connector's handle without the `@`.
+    Messaging endpoint and edge: expose `POST https://<ingress-host>/hooks/inbound/conversations/<route>` over public HTTPS (never plaintext HTTP) pointing to `instrukt webhooks serve` on `ingress.computer`. Keep edge limits at or below 256 KiB JSON bodies, 64 headers, 16 KiB per header, and an 8s total response budget inside Teams' 10-15s webhook timeout.
+    Routing and pairing: declare the route under `ingress.conversations.<route>` with `kind: teams`, `company`, `connector`, `computer` (destination computer ID), and `registration: {tenant_id, app_id}`. Local routes (`ingress.computer == route.computer`) publish directly to local `INSTRUKT_CONVERSATIONS`. Paired remote routes (`ingress.computer != route.computer`) require a TLS-first `nats.cluster.url` (`tls://`), a dedicated reciprocal NATS XKey pair (`ingress_public_key` / `ingress_private_key` and `destination_public_key` / `destination_private_key`), directional Core NATS ACLs allowing ingress to publish `instrukt.relay.conversations.v1.submit.<destination-computer>.<route>` and subscribe to `instrukt.relay.conversations.v1.reply.<ingress-computer>.<route>.*` (and the destination to do the reverse), verification before cutover, and independent rotation of route keys.
+    Credentials and secret custody (never display secret values in guidance, logs, or diagnostics):
+    - Machine-local secrets (`instrukt secrets set <NAME>`): store `ingress_private_key` (only on the ingress computer for paired remote routes).
+    - Company secrets (`instrukt secrets set <NAME> --company <name>`): store `app_secret` (the bot Entra client password used for `https://api.botframework.com/.default` and `https://graph.microsoft.com/.default` via the tenant token endpoint), `destination_private_key` (on the destination computer for paired remote routes), and optional `site_reader_private_key` (PEM RSA private key for PS256 client assertions of the dedicated SharePoint site-reader app).
+    Dedicated SharePoint site-reader app (optional; required to resolve team site groups on standard channel uploads): register a separate single-tenant Entra app with certificate credentials only. Upload only its public certificate in Entra; set `site_reader_app_id`, `site_reader_cert_thumbprint` (base64url SHA-256 `x5t#S256`), `site_reader_private_key` (`${NAME}` in company `secrets.env`), `sharepoint_origin` (exact approved HTTPS tenant SharePoint origin), and `allowed_site_ids` (pinned team site GUIDs).
+    Permissions (grant, exposure, approver, resource, and proof):
+    - `User.Read.All` (Microsoft Graph application permission): exposes tenant user profiles, enabled state, and member vs guest type; approved by an Entra tenant administrator in Entra; required for every speaker check; proved at startup and per question.
+    - `GroupMember.Read.All` (Microsoft Graph application permission): exposes tenant security and M365 group memberships; approved by an Entra tenant administrator in Entra; required for `admin_group_ids`, group-derived role assignments, and channel SharePoint team-group member expansion (even when administrator mapping does not use groups); proved at startup and on standing/file checks.
+    - `RoleManagement.Read.Directory` (Microsoft Graph application permission): exposes active Entra directory role assignments; approved by an Entra tenant administrator in Entra; required when `admin_role_ids` is configured, constrained to `admin_role_scope` (default `/`).
+    - `Member.Read.Hidden` (Microsoft Graph application permission): exposes hidden group memberships; approved by an Entra tenant administrator in Entra; grant only when a designated administrator group uses hidden membership.
+    - `Files.Read.All` (Microsoft Graph application permission): exposes read access to tenant OneDrive/SharePoint drive item metadata, effective sharing permissions, and file content (the connector exposes no general URL or file browser to sessions); approved by an Entra tenant administrator in Entra; required for file delivery and audience verification. Note Microsoft's January 2027 manifest transition to read-only `File.ReadSelected.User` for personal bot downloads; it does not replace Graph `Files.Read.All`.
+    - `Sites.Selected` on the SharePoint Online resource (application permission on the dedicated site-reader app only; never grant tenant-wide SharePoint read, write, role management, or `FullControl`): exposes read access to each explicitly granted site; approved by an Entra tenant administrator in Entra, and an authorized site administrator grants that reader app `Read` on each pinned team site outside the connector; proved with a normal channel upload and denial of a restricted upload.
+    - Resource-Specific Consent (RSC) in the app package: `ChannelMessage.Read.Group` and `ChannelMember.Read.Group` (team channels) and `ChatMessage.Read.Chat` and `ChatMember.Read.Chat` (group chats). Approved by the team owner or chat owner at app installation or reinstall under tenant policy. Installing RSC makes **unmentioned messages** in consented channels and group chats accessible to build conversation context. Inspect installed grants through the installing administrator's own surface; do not add permanent app-management permissions.
+    App package and installation: package `app-manifest.json` with `color.png` (192x192) and `outline.png` (32x32) after replacing `<teams-app-id>`, `<bot-app-id>`, and `<company-*>` placeholders. Keep `personal`, `groupChat`, and `team` scopes, `supportsFiles: true`, `webApplicationInfo`, and the RSC permissions intact. Upload and install into each target personal chat, group chat, or team; reinstall after any manifest or permission change.
+    Administrator designations: configure explicit Entra `admin_group_ids` and/or `admin_role_ids` (with `admin_role_scope`). Guest access, team ownership, and granting consent confer no administrator standing.
+    Completion checks (schema validity alone establishes none of these): before reporting setup complete, confirm startup readiness reports no missing grants, verify positive and negative checks in every installed scope, verify a normal upload succeeds while a restricted or cross-audience document is refused, verify role/group revocation takes effect on the next question, and verify shared-space Adaptive Card `TextBlock` origin-marker round trips succeed.
+    Manifest:
+    {
+      "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.19/MicrosoftTeams.schema.json",
+      "manifestVersion": "1.19",
+      "version": "1.0.0",
+      "id": "<teams-app-id>",
+      "developer": {
+        "name": "<company-name>",
+        "websiteUrl": "https://<company-domain>",
+        "privacyUrl": "https://<company-domain>/privacy",
+        "termsOfUseUrl": "https://<company-domain>/terms"
+      },
+      "icons": {
+        "color": "color.png",
+        "outline": "outline.png"
+      },
+      "name": {
+        "short": "office",
+        "full": "office"
+      },
+      "description": {
+        "short": "The company's agent in Microsoft Teams.",
+        "full": "Message the agent directly or mention it in a consented group chat or channel."
+      },
+      "accentColor": "#2563EB",
+      "bots": [
+        {
+          "botId": "<bot-app-id>",
+          "scopes": [
+            "personal",
+            "team",
+            "groupChat"
+          ],
+          "supportsFiles": true,
+          "isNotificationOnly": false
+        }
+      ],
+      "permissions": [
+        "identity",
+        "messageTeamMembers"
+      ],
+      "validDomains": [],
+      "webApplicationInfo": {
+        "id": "<bot-app-id>",
+        "resource": "api://botid-<bot-app-id>"
+      },
+      "authorization": {
+        "permissions": {
+          "resourceSpecific": [
+            {
+              "name": "ChannelMessage.Read.Group",
+              "type": "Application"
+            },
+            {
+              "name": "ChannelMember.Read.Group",
+              "type": "Application"
+            },
+            {
+              "name": "ChatMessage.Read.Chat",
+              "type": "Application"
+            },
+            {
+              "name": "ChatMember.Read.Chat",
+              "type": "Application"
+            }
+          ]
+        }
+      }
+    }
+connectors.teams.admin_group_ids (list of string, optional) — Entra security-enabled group object IDs whose current full tenant members qualify as company administrators
+connectors.teams.admin_role_ids (list of string, optional) — Entra directory role definition IDs whose active assignments designate company administrators
+connectors.teams.admin_role_scope (string, optional, default "/") — Entra directory scope for active admin role assignments (defaults to tenant-wide `/`)
+connectors.teams.admit (one of: members | admins_only, optional, default "members") — who is admitted to address this connector
+connectors.teams.allowed_site_ids (list of string, optional) — Pinned SharePoint site IDs granted Sites.Selected read access for channel file resolution
+connectors.teams.app_id (string, required) — Single-tenant Entra application (client) and Azure Bot Microsoft App ID (GUID)
+connectors.teams.app_secret (${NAME} secret reference, required) — Entra client secret for the bot application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.teams.context_messages (integer, optional, default 25) — the largest number of earlier discussion messages that accompany an addressed message: a positive whole number; 25 when omitted
+connectors.teams.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
+connectors.teams.kind (one of: teams, optional, default "teams") — registered connector kind; defaults to the map key when omitted
+connectors.teams.purpose (string, optional) — short plain-language description of what this agent handles
+connectors.teams.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
+connectors.teams.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
+connectors.teams.sharepoint_origin (string, optional) — Approved tenant SharePoint HTTPS origin (for example `https://contoso.sharepoint.com`) for site-group lookups and file redirects
+connectors.teams.site_reader_app_id (string, optional) — Dedicated single-tenant SharePoint site-reader Entra application ID for channel file siteGroup resolution
+connectors.teams.site_reader_cert_thumbprint (string, optional) — SHA-256 certificate thumbprint (base64url x5t#S256) registered on the SharePoint site-reader application
+connectors.teams.site_reader_private_key (${NAME} secret reference, optional) — PEM-encoded RSA private key for PS256 client assertions of the SharePoint site-reader application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.teams.tenant_id (string, required) — Microsoft Entra tenant ID (GUID) that owns this Teams workspace and bot registration
+connectors.<name> (union, optional)
 connectors.<name> (object, optional) — a further `slack` connector under its own name; set it up as `connectors.slack` shows
 connectors.<name>.admit (one of: members | admins_only, optional, default "members") — who is admitted to address this connector
 connectors.<name>.app_token (${NAME} secret reference, required) — the app-level token with the scope `connections:write`, generated in the Slack app's settings; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
@@ -64,6 +172,25 @@ connectors.<name>.kind (one of: slack, required, default "slack") — registered
 connectors.<name>.purpose (string, optional) — short plain-language description of what this agent handles
 connectors.<name>.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
 connectors.<name>.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
+connectors.<name> (object, optional) — a further `teams` connector under its own name; set it up as `connectors.teams` shows
+connectors.<name>.admin_group_ids (list of string, optional) — Entra security-enabled group object IDs whose current full tenant members qualify as company administrators
+connectors.<name>.admin_role_ids (list of string, optional) — Entra directory role definition IDs whose active assignments designate company administrators
+connectors.<name>.admin_role_scope (string, optional, default "/") — Entra directory scope for active admin role assignments (defaults to tenant-wide `/`)
+connectors.<name>.admit (one of: members | admins_only, optional, default "members") — who is admitted to address this connector
+connectors.<name>.allowed_site_ids (list of string, optional) — Pinned SharePoint site IDs granted Sites.Selected read access for channel file resolution
+connectors.<name>.app_id (string, required) — Single-tenant Entra application (client) and Azure Bot Microsoft App ID (GUID)
+connectors.<name>.app_secret (${NAME} secret reference, required) — Entra client secret for the bot application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.<name>.context_messages (integer, optional, default 25) — the largest number of earlier discussion messages that accompany an addressed message: a positive whole number; 25 when omitted
+connectors.<name>.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
+connectors.<name>.kind (one of: teams, required, default "teams") — registered connector kind; defaults to the map key when omitted
+connectors.<name>.purpose (string, optional) — short plain-language description of what this agent handles
+connectors.<name>.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
+connectors.<name>.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
+connectors.<name>.sharepoint_origin (string, optional) — Approved tenant SharePoint HTTPS origin (for example `https://contoso.sharepoint.com`) for site-group lookups and file redirects
+connectors.<name>.site_reader_app_id (string, optional) — Dedicated single-tenant SharePoint site-reader Entra application ID for channel file siteGroup resolution
+connectors.<name>.site_reader_cert_thumbprint (string, optional) — SHA-256 certificate thumbprint (base64url x5t#S256) registered on the SharePoint site-reader application
+connectors.<name>.site_reader_private_key (${NAME} secret reference, optional) — PEM-encoded RSA private key for PS256 client assertions of the SharePoint site-reader application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.<name>.tenant_id (string, required) — Microsoft Entra tenant ID (GUID) that owns this Teams workspace and bot registration
 mcp (object, optional) — The MCP servers whose tools the company's agent calls, one named declaration each; a declaration here replaces the machine-wide one of the same name for this company.
 mcp.<name> (object, optional) — One server, under a name following the grammar of a project slug.
 mcp.<name>.credential (string, optional) — With `speaker_login: stored`, the credential key under `members.<member>.credentials`.

@@ -31,6 +31,8 @@ pub mod s3;
 pub mod slack;
 #[path = "support/t3.rs"]
 pub mod t3;
+#[path = "support/teams.rs"]
+pub mod teams;
 #[path = "support/webhooks.rs"]
 pub mod webhooks;
 #[path = "support/work.rs"]

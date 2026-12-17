@@ -1,0 +1,374 @@
+//! Microsoft Teams Bot Connector REST client: chat sends, channel thread
+//! replies, typing indicator, team details, and Connector media downloads.
+
+use std::sync::Arc;
+
+use http::HeaderMap;
+use http::header::{AUTHORIZATION, CONTENT_TYPE};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use url::Url;
+
+use crate::_auth::{AccessToken, BotCredentials, TokenAudience, TokenProvider};
+use crate::_http::{
+    HttpMethod, HttpRequest, HttpTransport, MAX_JSON_RESPONSE_BYTES, ProtocolError, RequestKind,
+    encode_segment, map_http_status, map_transport_error, validate_id, validate_service_url,
+};
+
+/// Outbound Bot Connector message payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutboundPayload {
+    /// Native extended Markdown text for personal chats, carrying optional
+    /// opaque activity metadata (`channelData`).
+    PersonalText {
+        text: String,
+        channel_data: Option<Value>,
+    },
+    /// Adaptive Card with a single wrapped `TextBlock` whose non-visible `id`
+    /// carries the caller's opaque authorship marker for shared spaces.
+    SharedCard { text: String, text_block_id: String },
+}
+
+/// Receipt returned by Bot Connector after posting a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityReceipt {
+    pub id: String,
+}
+
+/// Teams team details returned by `GET /v3/teams/{teamId}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamDetails {
+    pub id: String,
+    pub name: Option<String>,
+    pub aad_group_id: String,
+}
+
+/// Bounded media bytes returned from Connector media or Graph downloads.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DownloadedMedia {
+    pub bytes: Vec<u8>,
+    pub content_type: Option<String>,
+}
+
+impl std::fmt::Debug for DownloadedMedia {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DownloadedMedia")
+            .field("bytes_len", &self.bytes.len())
+            .field("content_type", &self.content_type)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+struct SendReceiptRaw {
+    id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TeamDetailsRaw {
+    id: Option<String>,
+    name: Option<String>,
+    #[serde(rename = "aadGroupId")]
+    aad_group_id: Option<String>,
+}
+
+/// Narrow Bot Connector REST client over an injected single-attempt transport.
+pub struct ConnectorClient {
+    transport: Arc<dyn HttpTransport>,
+    tokens: Arc<TokenProvider>,
+}
+
+impl ConnectorClient {
+    pub fn new(transport: Arc<dyn HttpTransport>, tokens: Arc<TokenProvider>) -> Self {
+        Self { transport, tokens }
+    }
+
+    /// Post a message to a personal chat or group chat conversation.
+    /// Single attempt: uncertain post-send failures return
+    /// [`ProtocolError::UncertainWrite`] and are never retried internally.
+    pub async fn send_chat_message(
+        &self,
+        creds: &BotCredentials,
+        service_url: &Url,
+        conversation_id: &str,
+        payload: &OutboundPayload,
+    ) -> Result<ActivityReceipt, ProtocolError> {
+        let base = validate_service_url(service_url.as_str())?;
+        let conv_seg = encode_segment(conversation_id)?;
+        let url = join_connector_path(&base, &format!("/v3/conversations/{conv_seg}/activities"))?;
+        let token = self
+            .tokens
+            .bot_token(creds, TokenAudience::BotFramework)
+            .await?;
+        self.post_activity(&token, url, build_outbound_body(payload))
+            .await
+    }
+
+    /// Post a reply strictly inside a Teams channel thread
+    /// (`{channel_id};messageid={root_message_id}`). Never falls back to a
+    /// top-level channel post.
+    pub async fn reply_to_channel_thread(
+        &self,
+        creds: &BotCredentials,
+        service_url: &Url,
+        channel_id: &str,
+        root_message_id: &str,
+        payload: &OutboundPayload,
+    ) -> Result<ActivityReceipt, ProtocolError> {
+        let base = validate_service_url(service_url.as_str())?;
+        if channel_id.trim().is_empty() || root_message_id.trim().is_empty() {
+            return Err(ProtocolError::InvalidInput(
+                "channel_id and root_message_id must be nonempty",
+            ));
+        }
+        let thread_conv = format!("{channel_id};messageid={root_message_id}");
+        let conv_seg = encode_segment(&thread_conv)?;
+        let root_seg = encode_segment(root_message_id)?;
+        let url = join_connector_path(
+            &base,
+            &format!("/v3/conversations/{conv_seg}/activities/{root_seg}"),
+        )?;
+        let token = self
+            .tokens
+            .bot_token(creds, TokenAudience::BotFramework)
+            .await?;
+        self.post_activity(&token, url, build_outbound_body(payload))
+            .await
+    }
+
+    /// Send a transient typing indicator activity (best-effort; no persistent post).
+    pub async fn send_typing(
+        &self,
+        creds: &BotCredentials,
+        service_url: &Url,
+        conversation_id: &str,
+    ) -> Result<(), ProtocolError> {
+        let base = validate_service_url(service_url.as_str())?;
+        let conv_seg = encode_segment(conversation_id)?;
+        let url = join_connector_path(&base, &format!("/v3/conversations/{conv_seg}/activities"))?;
+        let token = self
+            .tokens
+            .bot_token(creds, TokenAudience::BotFramework)
+            .await?;
+        let body = serde_json::to_vec(&json!({ "type": "typing" }))
+            .map_err(|_| ProtocolError::InvalidInput("typing serialization failed"))?;
+        let mut headers = bearer_headers(&token)?;
+        headers.insert(
+            CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        let resp = self
+            .transport
+            .send(HttpRequest {
+                kind: RequestKind::ConnectorTyping,
+                method: HttpMethod::Post,
+                url,
+                headers,
+                body: Some(body),
+                max_response_bytes: MAX_JSON_RESPONSE_BYTES,
+            })
+            .await
+            .map_err(|e| map_transport_error(RequestKind::ConnectorTyping, e))?;
+        if !(200..300).contains(&resp.status) {
+            return Err(map_http_status(RequestKind::ConnectorTyping, resp.status));
+        }
+        Ok(())
+    }
+
+    /// Resolve a Teams `team_id` (`19:...@thread.tacv2`) to its Entra group GUID
+    /// (`aadGroupId`) via `GET /v3/teams/{teamId}`.
+    pub async fn get_team_details(
+        &self,
+        creds: &BotCredentials,
+        service_url: &Url,
+        team_id: &str,
+    ) -> Result<TeamDetails, ProtocolError> {
+        let base = validate_service_url(service_url.as_str())?;
+        let team_seg = encode_segment(team_id)?;
+        let url = join_connector_path(&base, &format!("/v3/teams/{team_seg}"))?;
+        let token = self
+            .tokens
+            .bot_token(creds, TokenAudience::BotFramework)
+            .await?;
+        let resp = self
+            .transport
+            .send(HttpRequest {
+                kind: RequestKind::ConnectorTeamDetails,
+                method: HttpMethod::Get,
+                url,
+                headers: bearer_headers(&token)?,
+                body: None,
+                max_response_bytes: MAX_JSON_RESPONSE_BYTES,
+            })
+            .await
+            .map_err(|e| map_transport_error(RequestKind::ConnectorTeamDetails, e))?;
+        if resp.status != 200 {
+            return Err(map_http_status(
+                RequestKind::ConnectorTeamDetails,
+                resp.status,
+            ));
+        }
+        let raw: TeamDetailsRaw =
+            serde_json::from_slice(&resp.body).map_err(|_| ProtocolError::Decode {
+                operation: RequestKind::ConnectorTeamDetails.as_str(),
+            })?;
+        let aad_group_id = raw
+            .aad_group_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or(ProtocolError::Decode {
+                operation: RequestKind::ConnectorTeamDetails.as_str(),
+            })?;
+        validate_id(aad_group_id, "team aadGroupId")?;
+        Ok(TeamDetails {
+            id: raw.id.unwrap_or_else(|| team_id.to_owned()),
+            name: raw.name,
+            aad_group_id: aad_group_id.to_owned(),
+        })
+    }
+
+    /// Download a bounded Bot Connector media attachment by its verified
+    /// attachment ID (`GET /v3/attachments/{attachment_id}/views/{view_id}`).
+    pub async fn download_attachment_view(
+        &self,
+        creds: &BotCredentials,
+        service_url: &Url,
+        attachment_id: &str,
+        view_id: &str,
+        max_bytes: usize,
+    ) -> Result<DownloadedMedia, ProtocolError> {
+        let base = validate_service_url(service_url.as_str())?;
+        let att_seg = encode_segment(validate_id(attachment_id, "attachment id")?)?;
+        let view_seg = encode_segment(validate_id(view_id, "attachment view id")?)?;
+        let url = join_connector_path(
+            &base,
+            &format!("/v3/attachments/{att_seg}/views/{view_seg}"),
+        )?;
+        let token = self
+            .tokens
+            .bot_token(creds, TokenAudience::BotFramework)
+            .await?;
+        let resp = self
+            .transport
+            .send(HttpRequest {
+                kind: RequestKind::ConnectorAttachment,
+                method: HttpMethod::Get,
+                url,
+                headers: bearer_headers(&token)?,
+                body: None,
+                max_response_bytes: max_bytes,
+            })
+            .await
+            .map_err(|e| map_transport_error(RequestKind::ConnectorAttachment, e))?;
+        if resp.status != 200 {
+            return Err(map_http_status(
+                RequestKind::ConnectorAttachment,
+                resp.status,
+            ));
+        }
+        if resp.body.len() > max_bytes {
+            return Err(ProtocolError::TooLarge { max_bytes });
+        }
+        let content_type = resp
+            .headers
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        Ok(DownloadedMedia {
+            bytes: resp.body,
+            content_type,
+        })
+    }
+
+    async fn post_activity(
+        &self,
+        token: &AccessToken,
+        url: Url,
+        body: Value,
+    ) -> Result<ActivityReceipt, ProtocolError> {
+        let bytes = serde_json::to_vec(&body)
+            .map_err(|_| ProtocolError::InvalidInput("activity serialization failed"))?;
+        let mut headers = bearer_headers(token)?;
+        headers.insert(
+            CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+        let resp = self
+            .transport
+            .send(HttpRequest {
+                kind: RequestKind::ConnectorSend,
+                method: HttpMethod::Post,
+                url,
+                headers,
+                body: Some(bytes),
+                max_response_bytes: MAX_JSON_RESPONSE_BYTES,
+            })
+            .await
+            .map_err(|e| map_transport_error(RequestKind::ConnectorSend, e))?;
+        if !(200..300).contains(&resp.status) {
+            return Err(map_http_status(RequestKind::ConnectorSend, resp.status));
+        }
+        // HTTP 2xx confirms Teams accepted the post; returning a decode error
+        // here would prompt callers to retry and double-post to users, so an
+        // empty or undecodable receipt body yields an empty receipt ID.
+        let raw: SendReceiptRaw =
+            serde_json::from_slice(&resp.body).unwrap_or(SendReceiptRaw { id: None });
+        Ok(ActivityReceipt {
+            id: raw.id.unwrap_or_default(),
+        })
+    }
+}
+
+/// Build the JSON Bot Connector activity body for an [`OutboundPayload`].
+fn build_outbound_body(payload: &OutboundPayload) -> Value {
+    match payload {
+        OutboundPayload::PersonalText { text, channel_data } => {
+            let mut body = json!({
+                "type": "message",
+                "textFormat": "markdown",
+                "text": text,
+            });
+            if let Some(cd) = channel_data
+                && let Some(obj) = body.as_object_mut()
+            {
+                obj.insert("channelData".to_owned(), cd.clone());
+            }
+            body
+        }
+        OutboundPayload::SharedCard {
+            text,
+            text_block_id,
+        } => json!({
+            "type": "message",
+            "attachments": [{
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "type": "AdaptiveCard",
+                    "version": "1.4",
+                    "body": [{
+                        "type": "TextBlock",
+                        "id": text_block_id,
+                        "text": text,
+                        "wrap": true,
+                    }],
+                },
+            }],
+        }),
+    }
+}
+
+fn join_connector_path(base: &Url, suffix: &str) -> Result<Url, ProtocolError> {
+    let base_str = base.as_str().trim_end_matches('/');
+    Url::parse(&format!("{base_str}{suffix}"))
+        .map_err(|_| ProtocolError::InvalidInput("malformed connector path"))
+}
+
+pub(crate) fn bearer_headers(token: &AccessToken) -> Result<HeaderMap, ProtocolError> {
+    let mut headers = HeaderMap::new();
+    let value = http::HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+        .map_err(|_| ProtocolError::InvalidInput("invalid bearer header"))?;
+    headers.insert(AUTHORIZATION, value);
+    Ok(headers)
+}

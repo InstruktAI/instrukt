@@ -21,7 +21,11 @@ use tokio::sync::watch;
 use crate::connector_host::Connectors;
 
 use super::_attachments::{PreparedAttachment, turn_files};
-use super::_context::{CaptureScope, Captured, capture as capture_context};
+use super::_binding::{
+    ValidatedIncoming, current_push_registration, provider_conversation, storage_conversation,
+    validate_incoming_context,
+};
+use super::_context::{CaptureScope, Captured, capture as capture_context, effective_attachments};
 use super::_delivery::{
     DeliveryContext, DispatchStep, ReplaySend, diagnostic_for, dispatch_once_blocking,
     execute_succeed, frame_delivery, is_rejected_send, replay_dispatched_send,
@@ -109,6 +113,16 @@ impl ConversationHandler {
             .map(|entry| (entry.role.clone(), entry.admit, entry.session_scope))
     }
 
+    pub(super) fn validate_incoming(
+        &self,
+        admitted: &Admitted,
+        company: &ProjectSlug,
+        incoming: &Incoming,
+    ) -> Result<ValidatedIncoming, ConversationError> {
+        let expected_reg = current_push_registration(admitted, company, &incoming.connector)?;
+        validate_incoming_context(incoming, expected_reg.as_deref())
+    }
+
     fn clear_ephemeral(&self, k: &TurnKey<'_>) {
         self.ephemeral
             .clear_message(k.company, k.connector, k.conversation, k.message);
@@ -172,20 +186,28 @@ impl ConversationHandler {
         k: &TurnKey<'_>,
         incoming: &Incoming,
         shutdown: &mut watch::Receiver<bool>,
-    ) -> Option<Option<Sender>> {
+    ) -> AdmitOutcome {
         let state = RunnerState::new(&self.home);
         loop {
             if *shutdown.borrow() {
-                return None;
+                return AdmitOutcome::Interrupted;
             }
             let admitted_gen = self.current.get();
             let Some((_, admit_policy, _)) =
                 self.connector_policy(&admitted_gen, k.company, k.connector)
             else {
                 if sleep_or_stop(Instant::now() + READY_POLL, shutdown).await {
-                    return None;
+                    return AdmitOutcome::Interrupted;
                 }
                 continue;
+            };
+            let validated = match self.validate_incoming(&admitted_gen, k.company, incoming) {
+                Ok(validated) => validated,
+                Err(error) => {
+                    let _ = delete_undispatched_turn(&state, k);
+                    self.clear_ephemeral(k);
+                    return AdmitOutcome::Invalid(error.to_string());
+                }
             };
             let connector = match self.connectors.open(&admitted_gen, k.company, k.connector) {
                 Ok(connector) => connector,
@@ -199,13 +221,13 @@ impl ConversationHandler {
                         self.now(),
                     );
                     if sleep_or_stop(wait_until(error.wait.as_ref()), shutdown).await {
-                        return None;
+                        return AdmitOutcome::Interrupted;
                     }
                     continue;
                 }
             };
             match classify_admission(connector.admit(&incoming.sender).await, admit_policy) {
-                AdmitDecision::Admitted(sender) => return Some(Some(sender)),
+                AdmitDecision::Admitted(sender) => return AdmitOutcome::Admitted(sender),
                 AdmitDecision::Refused(reason) => {
                     let _ = delete_undispatched_turn(&state, k);
                     self.clear_ephemeral(k);
@@ -220,12 +242,19 @@ impl ConversationHandler {
                             RefusalReason::NotOwn => TURN_AWAY,
                             RefusalReason::NotAdmin => TURN_AWAY_NOT_ADMIN,
                         };
-                        if let Err(error) = connector.turn_away(k.conversation, text).await {
+                        if let Err(error) = connector
+                            .turn_away(
+                                &validated.provider_conversation,
+                                text,
+                                validated.request_context(),
+                            )
+                            .await
+                        {
                             tracing::warn!(target: LOG_TARGET, event = "conversation_refusal_post_failed", company = %k.company, connector = k.connector, conversation = k.conversation, reason = reason.as_str(), %error);
                         }
                     }
                     tracing::info!(target: LOG_TARGET, event = "conversation_sender_refused", company = %k.company, connector = k.connector, conversation = k.conversation, reason = reason.as_str());
-                    return Some(None);
+                    return AdmitOutcome::Refused;
                 }
                 AdmitDecision::Waiting(error) => {
                     let _ = record_waiting_failure(
@@ -237,7 +266,7 @@ impl ConversationHandler {
                         self.now(),
                     );
                     if sleep_or_stop(wait_until(error.wait.as_ref()), shutdown).await {
-                        return None;
+                        return AdmitOutcome::Interrupted;
                     }
                 }
             }
@@ -246,24 +275,30 @@ impl ConversationHandler {
 
     async fn capture_cached(
         &self,
+        admitted_gen: &Arc<Admitted>,
         k: &TurnKey<'_>,
         incoming: &Incoming,
         receiving_session: Option<&SessionRef>,
         cached: &mut Option<CachedCapture>,
         shutdown: &mut watch::Receiver<bool>,
-    ) -> Option<Captured> {
+    ) -> CaptureOutcome {
         if let Some(entry) = cached.as_ref()
+            && Arc::ptr_eq(&entry.admitted, admitted_gen)
             && entry.receiver.as_ref() == receiving_session
         {
-            return Some(entry.captured.clone());
+            return CaptureOutcome::Captured(entry.captured.clone());
         }
         let state = RunnerState::new(&self.home);
         loop {
             if *shutdown.borrow() {
-                return None;
+                return CaptureOutcome::Interrupted;
             }
-            let admitted_gen = self.current.get();
-            let result = match self.connectors.open(&admitted_gen, k.company, k.connector) {
+            let current_gen = self.current.get();
+            let validated = match self.validate_incoming(&current_gen, k.company, incoming) {
+                Ok(validated) => validated,
+                Err(error) => return CaptureOutcome::Invalid(error.to_string()),
+            };
+            let result = match self.connectors.open(&current_gen, k.company, k.connector) {
                 Ok(connector) => {
                     capture_context(
                         connector.as_ref(),
@@ -275,6 +310,9 @@ impl ConversationHandler {
                             receiving_session,
                         },
                         &incoming.text,
+                        validated
+                            .request_context()
+                            .with_incoming_attachments(&incoming.attachments),
                     )
                     .await
                 }
@@ -283,10 +321,11 @@ impl ConversationHandler {
             match result {
                 Ok(captured) => {
                     *cached = Some(CachedCapture {
+                        admitted: current_gen,
                         receiver: receiving_session.cloned(),
                         captured: captured.clone(),
                     });
-                    return Some(captured);
+                    return CaptureOutcome::Captured(captured);
                 }
                 Err(error) => {
                     let now = self.now();
@@ -300,7 +339,7 @@ impl ConversationHandler {
                         now,
                     );
                     if sleep_or_stop(wait_until(error.wait.as_ref()), shutdown).await {
-                        return None;
+                        return CaptureOutcome::Interrupted;
                     }
                 }
             }
@@ -346,7 +385,7 @@ impl ConversationHandler {
     ) -> DispatchLoopOutcome {
         let state = RunnerState::new(&self.home);
         let mut cached_capture: Option<CachedCapture> = None;
-        let mut cached_attachments: Option<Arc<[PreparedAttachment]>> = None;
+        let mut cached_attachments: Option<CachedAttachments> = None;
 
         loop {
             if *shutdown.borrow() {
@@ -360,6 +399,15 @@ impl ConversationHandler {
                     return DispatchLoopOutcome::Interrupted;
                 }
                 continue;
+            };
+            let validated = match self.validate_incoming(&admitted_gen, k.company, incoming) {
+                Ok(validated) => validated,
+                Err(error) => {
+                    self.clear_ephemeral(k);
+                    return DispatchLoopOutcome::Finish(KeyedOutcome::DeadLetter {
+                        failure: error.to_string(),
+                    });
+                }
             };
             let adapter = match self.adapter(&admitted_gen) {
                 Ok(adapter) => adapter,
@@ -378,6 +426,7 @@ impl ConversationHandler {
                 k.company,
                 k.connector,
                 k.conversation,
+                validated.registration.as_deref(),
                 &role,
                 scope,
             ) {
@@ -444,8 +493,9 @@ impl ConversationHandler {
                 }
             }
 
-            let Some(captured) = self
+            let captured = match self
                 .capture_cached(
+                    &admitted_gen,
                     k,
                     incoming,
                     binding.session.as_ref(),
@@ -453,16 +503,25 @@ impl ConversationHandler {
                     shutdown,
                 )
                 .await
-            else {
-                return DispatchLoopOutcome::Interrupted;
+            {
+                CaptureOutcome::Captured(captured) => captured,
+                CaptureOutcome::Invalid(failure) => {
+                    self.clear_ephemeral(k);
+                    return DispatchLoopOutcome::Finish(KeyedOutcome::DeadLetter { failure });
+                }
+                CaptureOutcome::Interrupted => return DispatchLoopOutcome::Interrupted,
             };
+            let effective = effective_attachments(&captured, incoming);
             let attachments = match self
                 .prepare_attachments_cached(
-                    delivery,
-                    &admitted_gen,
-                    &binding,
-                    k,
-                    incoming,
+                    _observe::AttachmentPrepRequest {
+                        delivery,
+                        admitted_gen: &admitted_gen,
+                        binding: &binding,
+                        k,
+                        incoming,
+                        effective,
+                    },
                     &mut cached_attachments,
                 )
                 .await
@@ -582,7 +641,7 @@ impl ConversationHandler {
         &self,
         args: ReattachArgs<'_>,
         cached_capture: &mut Option<CachedCapture>,
-        cached_attachments: &mut Option<Arc<[PreparedAttachment]>>,
+        cached_attachments: &mut Option<CachedAttachments>,
         shutdown: &mut watch::Receiver<bool>,
     ) -> ReattachDecision {
         let ReattachArgs {
@@ -621,8 +680,12 @@ impl ConversationHandler {
             };
         if thread.presence() != Presence::Present {
             if matches!(thread.presence(), Presence::Archived | Presence::Absent) {
-                self.trigger_succession(admitted_gen.clone(), Arc::clone(adapter), binding.clone())
-                    .await;
+                self.trigger_succession(
+                    (**admitted_gen).clone(),
+                    Arc::clone(adapter),
+                    binding.clone(),
+                )
+                .await;
                 let _ = clear_rejected_dispatch(
                     state,
                     k,
@@ -652,8 +715,9 @@ impl ConversationHandler {
         let Some(cmd_id) = turn.dispatch_command_id.clone() else {
             return ReattachDecision::Attached(binding.clone());
         };
-        let Some(captured) = self
+        let captured = match self
             .capture_cached(
+                admitted_gen,
                 k,
                 incoming,
                 binding.session.as_ref(),
@@ -661,16 +725,25 @@ impl ConversationHandler {
                 shutdown,
             )
             .await
-        else {
-            return ReattachDecision::Interrupted;
+        {
+            CaptureOutcome::Captured(captured) => captured,
+            CaptureOutcome::Invalid(failure) => {
+                self.clear_ephemeral(k);
+                return ReattachDecision::Finish(KeyedOutcome::DeadLetter { failure });
+            }
+            CaptureOutcome::Interrupted => return ReattachDecision::Interrupted,
         };
+        let effective = effective_attachments(&captured, incoming);
         let attachments = match self
             .prepare_attachments_cached(
-                delivery,
-                admitted_gen,
-                binding,
-                k,
-                incoming,
+                _observe::AttachmentPrepRequest {
+                    delivery,
+                    admitted_gen,
+                    binding,
+                    k,
+                    incoming,
+                    effective,
+                },
                 cached_attachments,
             )
             .await
@@ -800,11 +873,15 @@ impl KeyedHandler for ConversationHandler {
         let scope = self
             .connector_policy(&admitted, &company, &wire.incoming.connector)
             .map_or(SessionScope::Conversation, |(_, _, scope)| scope);
+        let registration = wire.incoming.registration.as_deref();
+        let storage_conv = storage_conversation(&wire.incoming.conversation, registration)
+            .map_err(|err| err.to_string())?;
         binding_key_for(
             &RunnerState::new(&self.home),
             &company,
             &wire.incoming.connector,
-            &wire.incoming.conversation,
+            &storage_conv,
+            registration,
             scope,
         )
         .map_err(|err| err.to_string())
@@ -837,16 +914,25 @@ impl KeyedHandler for ConversationHandler {
                     };
                 }
             };
-            let incoming = wire.incoming;
+            let mut incoming = wire.incoming;
+            if let Some(reg) = incoming.registration.as_deref() {
+                match storage_conversation(&incoming.conversation, Some(reg)) {
+                    Ok(storage) => incoming.conversation = storage,
+                    Err(error) => {
+                        return KeyedOutcome::DeadLetter {
+                            failure: error.to_string(),
+                        };
+                    }
+                }
+            }
             let state = RunnerState::new(&self.home);
-            let k = TurnKey {
+            let tentative_key = TurnKey {
                 company: &company,
                 connector: &incoming.connector,
                 conversation: &incoming.conversation,
                 message: &incoming.message,
             };
-
-            let existing = match load_turn(&state, &k) {
+            let existing = match load_turn(&state, &tentative_key) {
                 Ok(turn) => turn,
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, event = "conversation_turn_load_failed", %error);
@@ -856,7 +942,7 @@ impl KeyedHandler for ConversationHandler {
             if let Some(ref turn) = existing
                 && turn.attempt_status == AttemptStatus::Settled
             {
-                self.clear_ephemeral(&k);
+                self.clear_ephemeral(&tentative_key);
                 return KeyedOutcome::Ack;
             }
             if !self
@@ -864,6 +950,40 @@ impl KeyedHandler for ConversationHandler {
                 .await
             {
                 return KeyedOutcome::Interrupted;
+            }
+            let validated = match self.validate_incoming(&self.current.get(), &company, &incoming) {
+                Ok(validated) => validated,
+                Err(error) => {
+                    self.clear_ephemeral(&tentative_key);
+                    return KeyedOutcome::DeadLetter {
+                        failure: error.to_string(),
+                    };
+                }
+            };
+            let normalized_changed = incoming.conversation != validated.storage_conversation;
+            incoming.conversation = validated.storage_conversation.clone();
+            let k = TurnKey {
+                company: &company,
+                connector: &incoming.connector,
+                conversation: &incoming.conversation,
+                message: &incoming.message,
+            };
+            let existing = if normalized_changed {
+                match load_turn(&state, &k) {
+                    Ok(turn) => turn,
+                    Err(error) => {
+                        tracing::warn!(target: LOG_TARGET, event = "conversation_turn_load_failed", %error);
+                        return KeyedOutcome::Interrupted;
+                    }
+                }
+            } else {
+                existing
+            };
+            if let Some(ref turn) = existing
+                && turn.attempt_status == AttemptStatus::Settled
+            {
+                self.clear_ephemeral(&k);
+                return KeyedOutcome::Ack;
             }
 
             let sender = if let Some(ref turn) = existing
@@ -873,12 +993,10 @@ impl KeyedHandler for ConversationHandler {
                 if turn.replied_at.is_some() {
                     self.clear_ephemeral(&k);
                 } else {
-                    self.ephemeral.register_admitted(
-                        &company,
-                        &incoming.connector,
-                        &incoming.conversation,
-                        &incoming.message,
+                    self.ephemeral.register_admitted_with_context(
+                        &k,
                         &incoming.sender,
+                        validated.request_context(),
                         turn.updated_at,
                     );
                 }
@@ -889,19 +1007,18 @@ impl KeyedHandler for ConversationHandler {
                 }
             } else {
                 match self.admit_sender(&k, &incoming, &mut shutdown).await {
-                    Some(Some(sender)) => {
-                        self.ephemeral.register_admitted(
-                            &company,
-                            &incoming.connector,
-                            &incoming.conversation,
-                            &incoming.message,
+                    AdmitOutcome::Admitted(sender) => {
+                        self.ephemeral.register_admitted_with_context(
+                            &k,
                             &incoming.sender,
+                            validated.request_context(),
                             self.now(),
                         );
                         sender
                     }
-                    Some(None) => return KeyedOutcome::Ack,
-                    None => return KeyedOutcome::Interrupted,
+                    AdmitOutcome::Refused => return KeyedOutcome::Ack,
+                    AdmitOutcome::Invalid(failure) => return KeyedOutcome::DeadLetter { failure },
+                    AdmitOutcome::Interrupted => return KeyedOutcome::Interrupted,
                 }
             };
 
@@ -939,7 +1056,12 @@ impl KeyedHandler for ConversationHandler {
         let Ok(company) = ProjectSlug::parse(&wire.company) else {
             return;
         };
-        let incoming = wire.incoming;
+        let mut incoming = wire.incoming;
+        if let Some(reg) = incoming.registration.as_deref()
+            && let Ok(storage) = storage_conversation(&incoming.conversation, Some(reg))
+        {
+            incoming.conversation = storage;
+        }
         let k = TurnKey {
             company: &company,
             connector: &incoming.connector,
@@ -951,15 +1073,28 @@ impl KeyedHandler for ConversationHandler {
         {
             return;
         }
-        let reference = format!("{company}:{}:{}", incoming.connector, incoming.conversation);
+        let reference = format!(
+            "{company}:{}:{}",
+            incoming.connector,
+            provider_conversation(&incoming.conversation)
+        );
         let (admitted, now) = (self.current.get(), self.now());
         let post_err = self
-            .connectors
-            .open(&admitted, k.company, k.connector)
-            .map_err(ConversationError::from)
-            .and_then(|connector| {
+            .validate_incoming(&admitted, k.company, &incoming)
+            .and_then(|validated| {
+                let connector = self
+                    .connectors
+                    .open(&admitted, k.company, k.connector)
+                    .map_err(ConversationError::from)?;
                 let parts = split(STANDARD_ERROR_REPLY, connector.limits().message_chars);
-                post_direct_pieces(connector.as_ref(), k.conversation, &parts, None, now)
+                post_direct_pieces(
+                    connector.as_ref(),
+                    &validated.provider_conversation,
+                    &parts,
+                    None,
+                    validated.request_context(),
+                    now,
+                )
             })
             .err();
         let _ = self
@@ -968,14 +1103,34 @@ impl KeyedHandler for ConversationHandler {
 }
 
 struct CachedCapture {
+    admitted: Arc<Admitted>,
     receiver: Option<SessionRef>,
     captured: Captured,
+}
+
+pub(super) struct CachedAttachments {
+    admitted: Arc<Admitted>,
+    effective: Vec<instrukt_connector::Attachment>,
+    prepared: Arc<[PreparedAttachment]>,
+}
+
+enum AdmitOutcome {
+    Admitted(Sender),
+    Refused,
+    Invalid(String),
+    Interrupted,
+}
+
+enum CaptureOutcome {
+    Captured(Captured),
+    Invalid(String),
+    Interrupted,
 }
 
 struct ReattachArgs<'a> {
     delivery: &'a KeyedDelivery,
     state: &'a RunnerState,
-    admitted_gen: &'a Admitted,
+    admitted_gen: &'a Arc<Admitted>,
     adapter: &'a Arc<dyn RuntimeAdapter>,
     binding: &'a Conversation,
     turn: &'a TurnRecord,

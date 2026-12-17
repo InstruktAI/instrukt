@@ -87,6 +87,8 @@ strictly one way:
 - `instrukt-blueprint` → `instrukt-core`
 - `instrukt-core` → `instrukt-connector` (for connector declaration data)
 - `instrukt-connector-slack` → `instrukt-connector`, `instrukt-outside`
+- `instrukt-connector-teams` → `instrukt-connector`, `instrukt-outside`, `teams-protocol`
+- `teams-protocol` → no other workspace crate
 - `instrukt-connector` → `instrukt-outside`
 - `instrukt-outside` → nothing of instrukt
 
@@ -107,6 +109,13 @@ keeping keyed orchestration, `SessionsError`, and runner delivery-log framing
 inside `instrukt-runner`. Legacy history migrations invoke each runtime's
 static normalizer hook through `RuntimeDeclaration` without requiring a live
 `ColdTextSource` instance.
+
+The CLI wires the company context's intake implementation into the receiver through a
+runner interface. Only the Teams adapter translates between Microsoft's
+protocol and the connector interface. The protocol library takes its HTTP
+transport from its caller. The adapter supplies the outside gate and call
+meter at that boundary. The library, including its tests, builds independently
+of instrukt (`sdlc/principle/architecture-boundary-purity`).
 
 Where core needs an answer only an optional module has (whether a todo slug
 named by a pending doc exists), core declares the interface and the CLI wires

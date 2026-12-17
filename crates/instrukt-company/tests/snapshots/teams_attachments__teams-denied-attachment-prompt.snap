@@ -1,0 +1,9 @@
+---
+source: crates/instrukt-company/tests/teams-attachments.rs
+expression: normalize_prompt(&turn.prompt)
+---
+[Member (<normalized>)]
+Please review
+
+Attached file: private-notes.pdf (application/pdf) — not delivered (the connector is not permitted to fetch it)
+[/Member (<normalized>)]

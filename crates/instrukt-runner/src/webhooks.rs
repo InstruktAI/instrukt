@@ -1,5 +1,6 @@
 //! Signed, project- and company-scoped loopback intake. Acceptance ends at
 //! cluster append.
+mod _conversations;
 mod _github;
 mod _protocol;
 
@@ -53,6 +54,9 @@ pub struct ServeRequest<'a> {
     pub clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     pub socket_activation: bool,
     pub prepared: Option<PreparedReceiver>,
+    pub conversation_intake: Arc<dyn crate::interfaces::ConversationIntake>,
+    pub meter: instrukt_outside::CallMeter,
+    pub shutdown: Option<tokio::sync::watch::Receiver<bool>>,
 }
 pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
     let ServeRequest {
@@ -60,6 +64,9 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
         clock,
         socket_activation,
         prepared,
+        conversation_intake,
+        meter,
+        shutdown,
     } = request;
     let inspection = home.clone();
     let computer = machine_id(home)?;
@@ -68,7 +75,10 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
     if ingress.computer != computer {
         return Err(WebhookError::Placement);
     }
-    if !global.events_active(&inspection)? {
+    let has_conversation_routes = global
+        .conversation_routes()
+        .is_ok_and(|routes| !routes.is_empty());
+    if !has_conversation_routes && !global.events_active(&inspection)? {
         return Err(WebhookError::NoSources);
     }
     let mut demand = false;
@@ -96,7 +106,7 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
             }
         }
     }
-    if ingress.url.is_some() {
+    if ingress.url.is_some() || has_conversation_routes {
         demand = true;
     }
     for (name, config) in company_homes(&inspection)? {
@@ -151,12 +161,30 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
         .map_err(WebhookError::Listen)?;
     let server = Server::from_listener(listener, None)
         .map_err(|_| WebhookError::Listen(std::io::Error::other("cannot create HTTP server")))?;
+    let conversation_supervisor = _conversations::ConversationIngressSupervisor::new(
+        home.clone(),
+        computer.as_str().to_owned(),
+        Arc::clone(&clock),
+        conversation_intake,
+        meter,
+    );
+    struct DrainGuard<'a>(&'a _conversations::ConversationIngressSupervisor);
+    impl Drop for DrainGuard<'_> {
+        fn drop(&mut self) {
+            self.0.shutdown_and_drain();
+        }
+    }
+    let _drain_guard = DrainGuard(&conversation_supervisor);
+
     tracing::info!(
         event = "webhooks_listening",
         port = ingress.port,
         "signed webhook receiver ready on loopback"
     );
     loop {
+        if shutdown.as_ref().is_some_and(|stop| *stop.borrow()) {
+            return Ok(());
+        }
         // A valid placement change withdraws this receiver even when no requests arrive.
         match Configuration::load_global(&inspection).and_then(|config| config.ingress()) {
             Ok(current) if current.computer != computer => return Err(WebhookError::Placement),
@@ -164,11 +192,18 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
             Err(error) => tracing::warn!(event = "webhook_configuration_invalid", error = %error),
         }
         let Some(mut request) = server
-            .recv_timeout(Duration::from_secs(1))
+            .recv_timeout(Duration::from_millis(200))
             .map_err(WebhookError::Listen)?
         else {
             continue;
         };
+        if request
+            .url()
+            .starts_with(_conversations::CONVERSATION_INGRESS_PREFIX)
+        {
+            conversation_supervisor.dispatch(request);
+            continue;
+        }
         let reply = if request.method() == &Method::Get
             && request.url() == crate::installation::_launch::PROBE_PATH
         {

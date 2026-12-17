@@ -210,6 +210,20 @@ pub fn company(
     ))
 }
 
+/// Provider-neutral conversation ingress port for `webhooks serve`, built
+/// directly from the binary's connector registry and process meter
+/// (independently of `Ports.hosted`).
+pub fn conversation_intake(
+    ctx: &Ctx,
+) -> std::sync::Arc<dyn instrukt_runner::interfaces::ConversationIntake> {
+    instrukt_company::conversations::conversation_intake(
+        crate::connectors::builders(),
+        instrukt_core::config::Env::from_process(),
+        ctx.meter.clone(),
+        ctx.clock.shared(),
+    )
+}
+
 /// Work's lock-free todo workspace/branch ownership lookup, wired
 /// unconditionally for ad-hoc submission and reclamation.
 pub fn todo_ownership(
