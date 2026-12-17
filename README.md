@@ -549,6 +549,8 @@ Work in progress is on the [public project board](https://github.com/orgs/Instru
 
 ## Development
 
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for how outside pull requests are evaluated and adopted.
+
 One Cargo workspace ([`Cargo.toml`](Cargo.toml)), Rust 2024, MSRV 1.94.1, `unsafe` code forbidden, one binary.
 
 ```sh

@@ -28,7 +28,9 @@ computers, use the installed command help for their supported behavior:
 - project/instrukt/spec/feature/configuration/roles-and-capabilities
 - project/instrukt/spec/feature/configuration/owned-files
 - project/instrukt/spec/feature/runner/module-installation
+- project/instrukt/spec/feature/runner/outside-contributions
 - project/instrukt/spec/feature/runner/single-ingress-webhook-termination
+- project/instrukt/spec/feature/work/contribution-adoption
 
 If the binary or a required command is unavailable, report that prerequisite
 for the affected work. Keep configuration success separate from
@@ -77,6 +79,11 @@ and project paths from local project metadata; never invent an ID.
   that reacts to external facts, or left out everywhere so the ingress reacts.
   instrukt does not detect computers that disagree, so compare what each
   computer's `instrukt events status` reads.
+- `runner.contribution_hosts.<project>` (global schema 17) names the agreed
+  existing stable instrukt machine ID of the one computer serving sweep-only
+  outside contribution intake for a project that has no shared reacting host.
+  Read it from the target computer's `instrukt events status`; never invent an
+  ID.
 - `instrukt install` writes each participant's `nats` entry. Every events,
   merged-history, fleet or sign-in participant's `nats.cluster.url` names the
   same cluster NATS server; a computer that names none carries cluster
@@ -136,6 +143,38 @@ missing command/API capabilities or credentials as incomplete setup with their
 repair door; verification remains pending until observed. Board setup and repair
 run automatically with reflection, including when a project has no `board`
 reference yet. Preserve unrelated project fields and existing matching resources.
+
+### Outside contribution intake
+
+For a project opting in to outside contribution intake, verify three parts
+before committing the project declaration:
+
+1. **Serving host and screening endpoint (global layer, schema 17):**
+   Record `runner.contribution_hosts.<project>` when sweep-only intake needs an
+   explicit serving machine ID, and confirm `llm.screening` is configured with
+   a plain tool-less model (no built-in search or browsing) over loopback or
+   `https`.
+2. **Project App permissions:** Confirm the project App installation on the
+   repository grants the narrow permissions its four contribution operations
+   use: `contents: read`, `metadata: read`, `checks: write`, `issues: write`,
+   and `pull_requests: write`. Keep authoring and native review on their
+   distinct Apps.
+3. **Human-reviewed project declaration (project layer, schema 10):**
+   `github.contribution_bar` requires all five fields: `max_changed_bytes`,
+   `required_headings`, `protected_paths`, `judged_requirements`, and
+   `dependency_bots`. `max_changed_bytes` has no default — ask the human for
+   their reviewed declaration and never invent a limit to make the file valid.
+   A `schema_version: 9` project remains readable in memory with intake off;
+   keep shared repositories at `schema_version: 9` until every serving reader
+   supports project schema `10` and the human declaration is ready, and never
+   write `github.contribution_bar` under a `schema_version: 9` header. Write
+   changes through `instrukt config patch` (or pre-commit conversion) and
+   verify with `instrukt config validate`, `instrukt config show`, and
+   `instrukt status`. Only after demonstrating the project App's
+   `instrukt/contribution-bar` check on a first-time fork and an integration
+   candidate should an administrator require that check from the verified
+   project App in branch protection (`instrukt` never modifies branch
+   protection).
 
 ## Route the work
 

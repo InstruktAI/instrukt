@@ -2,6 +2,74 @@
 
 ## 0.1.0
 
+### Outside contribution intake and adoption (global config v17, project config v10, state v61)
+
+Opted-in projects can now evaluate outside pull requests with model-free checks
+(`instrukt/contribution-bar`), untrusted-text screening, and a tool-less
+assessment before asking project owners to adopt or decline the current head.
+Intake stays disabled on every project until explicitly declared.
+
+1. **Upgrade every serving computer through the release installer and `instrukt install`.**
+   Run `instrukt install --check` first to inspect pending conversions, then
+   `instrukt install`. Installation backs up the existing configuration and
+   database under `~/.instrukt/backups/pre-migrate-<time>/` before advancing:
+   - global configuration `~/.instrukt/instrukt.yaml` from `schema_version: 16`
+     to `schema_version: 17` (admitting optional `runner.contribution_hosts`);
+   - state database `~/.instrukt/state/instrukt.db` from schema `v60` to `v61`
+     (adding `contribution_settlements`, `contribution_action_cursors`,
+     `contribution_observations`, the `'contribution'` read-head channel,
+     `WorktreeResolution`, and `AdoptedContribution`).
+   Keep shared repositories at project `schema_version: 9` (readable in memory
+   with intake off) until every serving reader across participating computers
+   supports project schema `10` and a human owner has reviewed the project's
+   complete `github.contribution_bar` declaration. Never write v10 keys behind
+   a `schema_version: 9` header or invent a `max_changed_bytes` limit.
+2. **Verify prerequisites before enabling a project.**
+   - **Serving host agreement**: When a project runs sweep-only outside intake
+     without a shared reacting host, agree on one serving computer and record
+     its existing stable instrukt machine ID under
+     `runner.contribution_hosts.<project>` in global config.
+   - **Dependency bot identities**: Declare verified bot identities under
+     `github.contribution_bar.dependency_bots` so automated dependency-update
+     pull requests keep their dependency path instead of entering outside
+     intake.
+   - **Pending raw webhook routes**: Drain or settle any pending raw GitHub
+     webhook activations for opted-in projects. Once a project declares
+     `github.contribution_bar`, raw GitHub webhook events for that project are
+     withheld from session delivery so untrusted pull-request text cannot reach
+     tool-capable agents before adoption.
+   - **Screening endpoint and project App readiness**: Confirm `llm.screening`
+     uses a plain tool-less model with no built-in search or browsing over
+     loopback or `https`, and confirm the project App installation on the
+     repository grants the narrow permissions its four contribution operations
+     need (`contents: read`, `metadata: read`, `checks: write`,
+     `issues: write`, `pull_requests: write`).
+   - **Hosted CI and canonical write boundaries**: Confirm hosted CI for forks
+     and same-repository outsiders runs read-only without project secrets and
+     without privileged execution of pull-request outputs, and that canonical
+     branch writes remain sole-integrator protected.
+3. **Activate safely and pin the required check only after demonstration.**
+   Prove the contribution-bar evaluator on synthetic inputs first. Commit the
+   human-reviewed `schema_version: 10` `instrukt.yaml` opt-in on one project,
+   then demonstrate the verified project App publishing
+   `instrukt/contribution-bar` on both a first-time fork pull request and an
+   integration candidate head (verifying a same-name check from any other App
+   cannot satisfy it). Only after observing both, have a repository
+   administrator require `instrukt/contribution-bar` from that verified project
+   App in branch protection — preserving existing CI checks and the distinct
+   reviewer status. `instrukt` never modifies branch protection.
+4. **Containment, operator repair, and rollback.**
+   On an unsafe result, pause intake and settlement immediately. Coordinate
+   removing only `instrukt/contribution-bar` from branch protection alongside
+   disabling `github.contribution_bar` in `instrukt.yaml` so integration does
+   not stall. Revoke unused grants or compromised credentials and stop
+   dependent execution. Keep local custody pins, recorded decisions, admitted
+   todos, and outstanding disposition reflections intact under a compatible
+   reader, and reconcile remote receipts before resuming. Use the
+   `backups/pre-migrate-*` backup and forward repair without overwriting newer
+   records, and never run a pre-v61 reader against a v61 database. Reversion
+   cannot recall data, notices, or reliance already sent externally.
+
 ### Feature intake by the todo-orchestrator
 
 The `todo-orchestrator` now performs a feature's intake itself, and the
