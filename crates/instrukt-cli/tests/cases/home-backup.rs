@@ -1096,7 +1096,7 @@ llm:
         v16_yaml
     );
 
-    // 2. Live-home restore backs up the restored v16 file before converting it to v17 list shape.
+    // 2. Live-home restore backs up the restored v16 file before converting it to the current ordered-list shape.
     let restored = fx
         .env
         .run(

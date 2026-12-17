@@ -28,8 +28,8 @@ pub const LLM_SCREENING_KEY: &str = "screening";
 pub const LLM_TRANSCRIPTION_KEY: &str = "transcription";
 
 /// Declared capability-free purposes whose canonical shape is a non-empty
-/// ordered list of endpoint mappings (used by validation, admission, and v16→v17
-/// global schema migration).
+/// ordered list of endpoint mappings (used by validation, admission, and
+/// forward global schema migration).
 pub(super) const CAPABILITY_FREE_PURPOSES: [&str; 1] = [LLM_SCREENING_KEY];
 
 /// Default per-request HTTP timeout (seconds) when `llm.screening.<index>.timeout` is omitted.

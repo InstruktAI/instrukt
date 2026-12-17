@@ -2346,7 +2346,7 @@ fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing(
     );
     assert_eq!(std::fs::read_to_string(&global_path)?, v16);
 
-    // Diagnostic validation inspects as 17 without rewriting.
+    // Diagnostic validation inspects at the current global schema without rewriting.
     let validated = env
         .run(env.home(), ["config", "validate", "--global"])
         .success();
@@ -2356,7 +2356,7 @@ fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing(
     );
     assert_eq!(std::fs::read_to_string(&global_path)?, v16);
 
-    // Protected upgrade converts v16 -> v17, preserves settings, leaves omitted key absent.
+    // Protected upgrade converts v16 to the current global schema, preserves settings, and leaves omitted key absent.
     let upgraded = env
         .run(
             env.home(),
