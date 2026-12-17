@@ -661,16 +661,11 @@ fn create_repo(state: &mut State, org: &str, input: &Value) -> Result<Reply> {
         let remote = remotes.join(org).join(format!("{name}.git"));
         instrukt_core::fsx::create_dir_all(&remote).map_err(failure("create bare remote"))?;
         // The real git client pushes to this bare repository.
-        let initialised = std::process::Command::new("git")
-            .args(["init", "--bare", "--quiet", "--initial-branch=main"])
-            .arg(&remote)
-            .status()
-            .map_err(failure("initialize bare remote"))?;
-        if !initialised.success() {
-            return Err(failure("initialize bare remote")(format!(
-                "git exited with {initialised}"
-            )));
-        }
+        crate::repo::git(
+            &remote,
+            ["init", "--bare", "--quiet", "--initial-branch=main"],
+        )
+        .map_err(failure("initialize bare remote"))?;
     }
     Ok(Reply::created(body))
 }

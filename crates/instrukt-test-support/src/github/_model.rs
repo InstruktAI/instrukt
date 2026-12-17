@@ -488,16 +488,20 @@ impl Repo {
     /// branches from, else as set on the fake.
     pub(super) fn branch_head(&self, name: &str) -> Option<String> {
         let pushed = self.branch_source.as_ref().and_then(|source| {
-            let out = std::process::Command::new("git")
-                .arg("--git-dir")
-                .arg(source)
-                .args(["rev-parse", "--verify", "--quiet"])
-                .arg(format!("refs/heads/{name}"))
-                .output()
-                .ok()?;
-            out.status
-                .success()
-                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            let target = format!("refs/heads/{name}");
+            instrukt_core::git::run(
+                source,
+                [
+                    std::ffi::OsStr::new("--git-dir"),
+                    source.as_os_str(),
+                    std::ffi::OsStr::new("rev-parse"),
+                    std::ffi::OsStr::new("--verify"),
+                    std::ffi::OsStr::new("--quiet"),
+                    std::ffi::OsStr::new(&target),
+                ],
+            )
+            .ok()
+            .map(|sha| sha.trim().to_owned())
         });
         pushed.or_else(|| self.branches.get(name).cloned())
     }
