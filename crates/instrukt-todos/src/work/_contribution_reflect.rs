@@ -320,6 +320,84 @@ fn reflect_adopted(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeclineStep {
+    /// Head moved while PR is still open (or already merged): clear the
+    /// superseded decline so the replacement head re-enters intake.
+    ClearSuperseded,
+    /// Head moved while PR is closed (not merged), e.g. a prior close overtook
+    /// a push and its corrective reopen failed: reopen the PR first and clear
+    /// the decline only once open is confirmed.
+    ReopenThenClearSuperseded,
+    /// Head still matches and PR is open: close and re-observe for a racing push.
+    CloseAndReobserve,
+    /// Head still matches and PR is already closed: record terminal closed state.
+    MarkClosed,
+}
+
+fn decide_decline_step(
+    expected_head: &CommitSha,
+    live: &instrukt_runner::interfaces::ObservedContributionPull,
+) -> DeclineStep {
+    if live.head_sha.as_ref() != Some(expected_head) {
+        if live.state == PullState::Closed && !live.merged {
+            DeclineStep::ReopenThenClearSuperseded
+        } else {
+            DeclineStep::ClearSuperseded
+        }
+    } else if live.state == PullState::Open {
+        DeclineStep::CloseAndReobserve
+    } else {
+        DeclineStep::MarkClosed
+    }
+}
+
+fn reopen_displaced_decline(
+    home: &Home,
+    port: &dyn ContributionGitHub,
+    settlement: &ContributionSettlementRecord,
+    clock: &dyn Fn() -> Timestamp,
+) -> Result<(), WorkError> {
+    let repo = settlement.repository.as_str();
+    let pr = settlement.pull_request;
+    let reopened = match port.set_pull_state(repo, pr, PullStateAction::Reopen, clock) {
+        Ok(view) => view,
+        Err(err) => {
+            tracing::warn!(
+                event = "contribution_decline_reopen_failed",
+                project = %settlement.project,
+                repository = %repo,
+                pull = pr,
+                head = %settlement.head_sha,
+                error = %err,
+            );
+            return Err(WorkError::refused(err.to_string()));
+        }
+    };
+    if reopened.state != PullState::Open {
+        tracing::warn!(
+            event = "contribution_decline_reopen_failed",
+            project = %settlement.project,
+            repository = %repo,
+            pull = pr,
+            head = %settlement.head_sha,
+            error = "pull request remained closed after reopen request",
+        );
+        return Err(WorkError::refused(
+            "pull request remained closed after reopen request",
+        ));
+    }
+    tracing::info!(
+        event = "contribution_pull_reopened",
+        project = %settlement.project,
+        repository = %repo,
+        pull = pr,
+        head = %settlement.head_sha,
+    );
+    reopen_superseded_decline(home, &settlement.project, repo, pr, &settlement.head_sha)?;
+    Ok(())
+}
+
 fn reflect_declined(
     home: &Home,
     port: &dyn ContributionGitHub,
@@ -358,58 +436,42 @@ fn reflect_declined(
             (published.comment_id, published.html_url)
         };
 
-    // 2. Recheck live PR head BEFORE closing: leave a newer push open for
-    //    fresh intake instead of closing the replacement head.
+    // 2. Recheck live PR head and state BEFORE closing: leave a newer push open
+    //    for fresh intake, and if a prior close displaced a push and left it
+    //    closed, confirm reopen before clearing the superseded decline row.
     let live = port
         .fetch_pull(repo, pr, clock)
         .map_err(|err| WorkError::refused(err.to_string()))?;
-    if live.head_sha.as_ref() != Some(&settlement.head_sha) {
-        reopen_superseded_decline(home, &settlement.project, repo, pr, &settlement.head_sha)?;
-        return Ok(());
-    }
-
-    // 3. Close only when still open, then re-observe to detect if the close
-    //    overtook a concurrent push; reopen and clear the superseded decline
-    //    only after reopen succeeds so a failed reopen stays pending for retry.
-    if live.state == PullState::Open {
-        let closed_view = port
-            .set_pull_state(repo, pr, PullStateAction::Close, clock)
-            .map_err(|err| WorkError::refused(err.to_string()))?;
-        let reobserved = port
-            .fetch_pull(repo, pr, clock)
-            .map_err(|err| WorkError::refused(err.to_string()))?;
-        let displaced = closed_view.head_sha.as_ref() != Some(&settlement.head_sha)
-            || reobserved.head_sha.as_ref() != Some(&settlement.head_sha);
-        if displaced {
-            if let Err(err) = port.set_pull_state(repo, pr, PullStateAction::Reopen, clock) {
-                tracing::warn!(
-                    event = "contribution_decline_reopen_failed",
-                    project = %settlement.project,
-                    repository = %repo,
-                    pull = pr,
-                    head = %settlement.head_sha,
-                    error = %err,
-                );
-                return Err(WorkError::refused(err.to_string()));
+    match decide_decline_step(&settlement.head_sha, &live) {
+        DeclineStep::ClearSuperseded => {
+            reopen_superseded_decline(home, &settlement.project, repo, pr, &settlement.head_sha)?;
+            return Ok(());
+        }
+        DeclineStep::ReopenThenClearSuperseded => {
+            return reopen_displaced_decline(home, port, settlement, clock);
+        }
+        DeclineStep::CloseAndReobserve => {
+            let closed_view = port
+                .set_pull_state(repo, pr, PullStateAction::Close, clock)
+                .map_err(|err| WorkError::refused(err.to_string()))?;
+            let reobserved = port
+                .fetch_pull(repo, pr, clock)
+                .map_err(|err| WorkError::refused(err.to_string()))?;
+            let displaced = closed_view.head_sha.as_ref() != Some(&settlement.head_sha)
+                || reobserved.head_sha.as_ref() != Some(&settlement.head_sha);
+            if displaced {
+                return reopen_displaced_decline(home, port, settlement, clock);
             }
             tracing::info!(
-                event = "contribution_pull_reopened",
+                event = "contribution_pull_closed",
                 project = %settlement.project,
                 repository = %repo,
                 pull = pr,
                 head = %settlement.head_sha,
+                reason = "declined",
             );
-            reopen_superseded_decline(home, &settlement.project, repo, pr, &settlement.head_sha)?;
-            return Ok(());
         }
-        tracing::info!(
-            event = "contribution_pull_closed",
-            project = %settlement.project,
-            repository = %repo,
-            pull = pr,
-            head = %settlement.head_sha,
-            reason = "declined",
-        );
+        DeclineStep::MarkClosed => {}
     }
 
     mark_settlement_closed(
@@ -458,7 +520,6 @@ mod tests {
         comments: Mutex<Vec<ContributionComment>>,
         pulls: Mutex<VecDeque<ObservedContributionPull>>,
         state_actions: Mutex<Vec<PullStateAction>>,
-        fail_reopen: bool,
         posted: Mutex<Vec<String>>,
         delay_hook: Option<Arc<dyn Fn() + Send + Sync>>,
     }
@@ -474,7 +535,6 @@ mod tests {
                 comments: Mutex::new(Vec::new()),
                 pulls: Mutex::new(pulls.into()),
                 state_actions: Mutex::new(Vec::new()),
-                fail_reopen: false,
                 posted: Mutex::new(Vec::new()),
                 delay_hook: None,
             }
@@ -639,11 +699,6 @@ mod tests {
                 .lock()
                 .map_err(|_| ContributionPortError::Unavailable("lock".into()))?;
             actions.push(action);
-            if self.fail_reopen && action == PullStateAction::Reopen {
-                return Err(ContributionPortError::Unavailable(
-                    "transient reopen failure".into(),
-                ));
-            }
             let q = self
                 .pulls
                 .lock()
@@ -958,62 +1013,43 @@ mod tests {
     }
 
     #[test]
-    fn failed_reopen_after_displaced_decline_retains_settlement_row()
+    fn decide_decline_step_requires_reopen_when_displaced_head_is_closed_unmerged()
     -> Result<(), Box<dyn std::error::Error>> {
-        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        let project = ProjectSlug::parse("demo")?;
         let head_a = CommitSha::parse(HEAD_A)?;
         let head_b = CommitSha::parse(HEAD_B)?;
-        let base_a = CommitSha::parse(BASE_A)?;
-        let now: Timestamp = "2026-12-17T12:00:00Z".parse()?;
-        let clock = move || now;
-        let offer_13 = instrukt_core::ids::OfferId::parse("0000000000000013")?;
-        let cmp_13 = instrukt_core::ids::ComparisonDigest::parse(
-            "sha256:1313131313131313131313131313131313131313131313131313131313131313",
-        )?;
-        {
-            let mut db = StateDb::open(&home)?;
-            let tx = db.transaction()?;
-            insert_decline_settlement_in_tx(
-                &tx,
-                &home.state_db_file(),
-                &DeclineSettlementInput {
-                    project: &project,
-                    repository: "acme/demo",
-                    pull_request: 13,
-                    offer_id: &offer_13,
-                    comparison_digest: &cmp_13,
-                    head_sha: &head_a,
-                    comparison_base_sha: &base_a,
-                    target_branch: "main",
-                    source_url: "https://github.com/acme/demo/pull/13",
-                    contributor_login: "outsider",
-                    owner_actor: "owner-alice",
-                    decision_comment_key: "issuecomment:13",
-                    decision_comment_url: None,
-                    decision_writers: &["owner-alice".into()],
-                    decided_at: now,
-                    now,
-                },
-            )?;
-            tx.commit()?;
-        }
-        let mut port = StubContributionPort::new(vec![
-            pull_view(13, PullState::Open, &head_a),
-            pull_view(13, PullState::Closed, &head_b),
-        ]);
-        port.fail_reopen = true;
-        let settlement = load_settlement_for_source(&home, &project, "acme/demo", 13)?
-            .ok_or("missing settlement 13")?;
-        let err = reflect_one_settlement(&home, &port, &settlement, None, now, &clock);
-        assert!(
-            err.is_err(),
-            "reopen failure must be propagated instead of silently dropping the settlement"
+        let closed_displaced = pull_view(13, PullState::Closed, &head_b);
+        assert_eq!(
+            decide_decline_step(&head_a, &closed_displaced),
+            DeclineStep::ReopenThenClearSuperseded
         );
-        let retained = load_settlement_for_source(&home, &project, "acme/demo", 13)?
-            .ok_or("settlement must stay in SQLite so the next pass retries reopen")?;
-        assert_eq!(retained.disposition_state, DispositionState::Pending);
+        Ok(())
+    }
+
+    #[test]
+    fn decide_decline_step_clears_superseded_when_displaced_head_is_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head_a = CommitSha::parse(HEAD_A)?;
+        let head_b = CommitSha::parse(HEAD_B)?;
+        let open_displaced = pull_view(13, PullState::Open, &head_b);
+        assert_eq!(
+            decide_decline_step(&head_a, &open_displaced),
+            DeclineStep::ClearSuperseded
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn decide_decline_step_closes_open_matching_head_and_marks_closed_matching_head()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head_a = CommitSha::parse(HEAD_A)?;
+        assert_eq!(
+            decide_decline_step(&head_a, &pull_view(13, PullState::Open, &head_a)),
+            DeclineStep::CloseAndReobserve
+        );
+        assert_eq!(
+            decide_decline_step(&head_a, &pull_view(13, PullState::Closed, &head_a)),
+            DeclineStep::MarkClosed
+        );
         Ok(())
     }
 }
