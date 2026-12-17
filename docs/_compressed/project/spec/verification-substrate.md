@@ -1,5 +1,5 @@
 ---
-source_sha256: 7c896087a01d42a767e9a5454fda28ed910c74a036d4002b0156ec8f3c9c4651
+source_sha256: c7787d844b79e165bfe521ec19c5985d4656b52b175addd058b8d031c17bd8b8
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -8,6 +8,9 @@ model: gpt-6.3-astra
 - daemon concurrency, SQLite locking, git hooks, release install, relocatable runtime publication -> built candidate binary (`./target/debug/instrukt`), real temp git repo hooks, live `instrukt tick` / `instrukt run`, isolated relocatable runtime roots -> Tier 1/2 (isolated-root live smoke executing exact built candidate binary, inspecting filesystem/hook/lock/rendered output effects).
 - inbound webhooks and company Slack connector -> local loopback webhook receiver + ephemeral local NATS server as event transport -> Tier 1/2 (isolated-root smoke with candidate binary + ephemeral local NATS server + signed webhook payloads, or org sandbox Slack credential pool for live Slack delivery).
 - CI macOS-runner-only behavior (defects or checks reproducing only on GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) -> GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at pushed candidate commit -> Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep): trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs.
+### GitHub issue types and relationships
+- isolated tick + loopback GitHub API, one local work record across invocations -> types, labels, descriptions, parent membership, blockers. Request count distinguishes idle pass from sweep or write. Synthetic repositories cover missing targets and refused or silently ignored changes.
+- hosted organization settings, permission enforcement and GitHub presentation require disposable repository under sandbox installation.
 ### Conversation links in GitHub reflection
 - MUST use isolated local slot, candidate tick, disposable runtime, loopback GitHub API and synthetic identities; observe issue description and comments across claim changes -- proves outbound content.
 - blind spots = GitHub rendering and hosted client experience with/without access; those checks need disposable conversation and separate access contexts.

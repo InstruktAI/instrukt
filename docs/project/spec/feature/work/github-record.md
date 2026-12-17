@@ -221,6 +221,55 @@ type retired `/instrukt approve` commands). Delivery closes it as completed and
 names the delivery evidence; removal closes it as withdrawn; restoration
 reopens it.
 
+The local group completion in
+`project/instrukt/spec/feature/work/dependencies-and-holds` reaches the
+holder's issue and board card through ordinary delivery reflection.
+The issue closes as completed and the card shows `delivered`. Each child
+keeps its own issue and delivery evidence. Neither a pull request merge
+nor the state of GitHub sub-issues determines local completion.
+
+**Kind and relationships.** A developer can filter issues by the
+organization's Issue Type matching the todo kind (`Feature`, `Change`,
+`Bug` or `Task`). When GitHub applies the type, reflection removes stale
+`kind:*` labels. Only when the repository cannot apply that type does
+reflection use the corresponding kind label. Output-label repair makes
+the same choice and preserves unrelated labels.
+
+The child's issue is a sub-issue of its direct group holder. Moving the
+child replaces that link and leaving the group removes it. Each direct
+prerequisite blocks the dependent's issue, including when the prerequisite
+is itself a holder. Replacing or clearing prerequisites removes just the
+links the record drops. Reflection leaves unrelated dependencies alone.
+
+Each link waits for both issues in the project's repository. An issue
+number alone cannot identify a target across repository moves. A target
+that still awaits issue creation can acquire its link without another
+edit to the source. When a target is missing from this repository or
+GitHub refuses a link, reflection records the reason against that link
+and continues with the other links and the rest of the issue. Only an
+unavailable or refused relationship appears in the description, under
+**Group** or **Prerequisites**. A list includes only those prerequisites
+and an empty line of this kind disappears. An outage or rate limit
+leaves the operation outstanding.
+
+The next ordinary reflection pass considers existing live todos and
+structural holders even when their record revisions already match.
+Delivery and withdrawal still reach the issue through their ordinary
+writes. Missing historical issues of delivered work need no recreation.
+Settled fallback choices survive restart. An unchanged refusal costs
+no repeat attempt, and a changed target binding reopens its own link.
+
+Under `sdlc/policy/outside-call-cost`, a settled pass adds no calls,
+including at a sweep. A change costs at most one type assignment per
+affected issue — plus one type clear when a fallback to the kind label
+must remove a contradicting remote Issue Type — and one mutation per
+link added, replaced or removed. An unavailable replacement can also
+require removing the old parent. Allow one identity read per distinct
+unresolved endpoint, one parent read and one read per page of blockers
+per affected child to settle uncertain results, and the ordinary issue
+read and update for changed presentation. Cost grows with affected
+issues, changed links and pages.
+
 The issue description gives a reader one Markdown link to the conversation
 of the last todo orchestrator to hold the claim. Releasing the claim leaves
 that conversation identifiable through the retained driver binding
@@ -902,6 +951,58 @@ And the orchestrator has released the claim and its runtime supplies a publishab
 When the developer reads the updated issue
 Then the description links once to that orchestrator's conversation
 And no comment announces the link
+```
+
+### UC-GR20: Follow a todo through its group on GitHub
+
+```gherkin
+Given a developer groups a todo before its parent has a GitHub issue
+When both issues have been reflected
+Then the developer can follow the child as a sub-issue of that parent
+And the child description omits the group line
+When the developer moves the todo to another group and reflection runs
+Then only the new parent lists it as a sub-issue
+When the developer removes the grouping and reflection runs
+Then the child has neither a parent nor a group line
+But when GitHub refuses a new grouping
+Then the child description names that group
+```
+
+### UC-GR21: See what blocks a todo on GitHub
+
+```gherkin
+Given a developer follows a todo with two prerequisites
+And one prerequisite has no issue in the current repository
+When the todo is reflected
+Then the available issue blocks the todo on GitHub
+And the prerequisite line names only the missing prerequisite
+And the developer can see which link failed in the local reflection report
+When the developer replaces both prerequisites with another reflected todo
+Then after reflection only the replacement blocks the issue and the prerequisite line is gone
+When the developer clears the prerequisites and reflection runs
+Then neither a blocker nor a prerequisite line remains
+```
+
+### UC-GR22: Find reflected work by kind on GitHub
+
+```gherkin
+Given a developer has a change whose GitHub issue still carries a kind label
+And the organization supports the Change issue type
+When the next reflection runs without a local edit
+Then the developer can find the issue by its Change type
+And the issue retains its collaborator labels and has no kind label
+But when the organization lacks the matching type for another todo
+Then the developer can find that issue by its kind label
+And reflection of that todo completes
+```
+
+### UC-GR23: See a finished group on GitHub
+
+```gherkin
+Given a developer still sees an open group issue and an active board card for a group whose children were all delivered locally
+When ordinary reflection runs without another edit
+Then the group issue closes as completed and its card shows delivered
+And the developer can still follow the group's links to its children
 ```
 
 ## Known caveats

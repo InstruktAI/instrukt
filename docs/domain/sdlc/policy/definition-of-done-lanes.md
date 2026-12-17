@@ -404,7 +404,7 @@ Apply the policy, not a per-function reflex:
 - **Superseded owned-data shapes (`sdlc/policy/backward-compatibility-hygiene`):** reject any test that pins an old config, artifact, or persisted-aggregate schema meant to migrate forward, even when a `TQ-11` migration and golden-fixture test already exist; schema-evolution coverage belongs in the `vN → vN+1` migration test asserting the current shape.
 - **Refactor leftovers and filesystem-inventory snapshots:** reject refactor-leftover existence checks asserting a removed source path remains absent, and reject filesystem-inventory snapshots produced by walking a directory tree (assert a direct condition such as "no files written to this root" instead).
 - **String-assertion exemption list:** an untouched test file on the project's string-assertion exemption list is acceptable; if the change touches a listed file, it must migrate to snapshots and be removed from the exemption list in the same change.
-- **Apply `TQ-01`–`TQ-13` from `sdlc/policy/quality-predicate-registry` and the weak-test, snapshot, and reservation rules in `sdlc/policy/testing`** (including rejecting unreserved or colliding scenario bindings at plan review via `instrukt specs reserve`, placeholder/xfail spec tests, static-property meta-tests `TQ-08`, missing migration golden fixtures `TQ-11`, and unreviewed snapshot deltas `TQ-12`).
+- **Apply `TQ-01`–`TQ-14` from `sdlc/policy/quality-predicate-registry` and the weak-test, snapshot, isolation, and reservation rules in `sdlc/policy/testing`** (including rejecting unreserved or colliding scenario bindings at plan review via `instrukt specs reserve`, placeholder/xfail spec tests, static-property meta-tests `TQ-08`, language placement breaches `TQ-10`, missing migration golden fixtures `TQ-11`, unreviewed snapshot deltas `TQ-12`, and test or hook-boundary isolation breaches `TQ-14`).
 - **Browser / web UI changes without downstream live verification:** verify observable behavior independently via review browser smoke, CI browser verification, or a separate `verifier` pass per `sdlc/procedure/lifecycle/review`.
 
 Severity guidance:
@@ -412,7 +412,7 @@ Severity guidance:
 - Weakening or deleting prepare-delivered spec assertions → **Critical**.
 - Unreserved or colliding scenario binding at plan review → **Requirement-Violation**.
 - An unbound in-scope scenario this change delivers (absent a project opt-out) → **Important**.
-- Weak test, unnameable killing mutation, `functional`-marked non-boundary unit test (**Critical** if weakening/replacing a prepare-delivered assertion), unreviewed snapshot delta, or other `TQ-01`–`TQ-13` / `sdlc/policy/testing` breach → **Important**.
+- Weak test, unnameable killing mutation, `functional`-marked non-boundary unit test (**Critical** if weakening/replacing a prepare-delivered assertion), unreviewed snapshot delta, or other `TQ-01`–`TQ-14` / `sdlc/policy/testing` breach → **Important**.
 - Missing browser-smoke verification on a browser/UI change carrying no downstream `verifier` pass (`HOTFIX_DEFERRED` or ad-hoc commit) → **Important**.
 - Supplemental cleanup observations where a strong behavioral test already exists → **drop the observation; it is not a finding**.
 

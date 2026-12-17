@@ -348,8 +348,8 @@ impl<'w> Session<'w> {
         }
         let transfer = self.pending_transfer.take();
         let written = self.write_change(&changed, write_related, transfer.as_ref());
-        let docs = match written {
-            Ok(docs) => docs,
+        let (docs, propagated) = match written {
+            Ok(written) => written,
             Err(err) => {
                 self.restore(before, &bases_before);
                 return Err(err);
@@ -368,23 +368,29 @@ impl<'w> Session<'w> {
                 "work record changed"
             );
         }
+        for id in propagated {
+            if let Some(index) = self.find_id(&id) {
+                _store::log_completed_holder(&self.items[index]);
+            }
+        }
         Ok(value)
     }
 
-    /// Writes the changed items, related runner rows and documentation
-    /// transfer in one transaction; returns the documentation files the transfer
-    /// rewrote. Each item commits against its live row, re-read inside the
-    /// transaction (`_store::commit_local`). Nothing commits unless
-    /// everything succeeded: documentation moves only once every row is
-    /// written, and a failing transfer writes nothing of its own. A change
-    /// that moves waiting edges is refused whole when the graph the
-    /// transaction holds would wait on itself through them.
+    /// Writes the changed items, qualifying ancestor holders, related runner
+    /// rows and documentation transfer in one transaction; returns the
+    /// documentation files the transfer rewrote and any propagated holder IDs.
+    /// Each item commits against its live row, re-read inside the transaction
+    /// (`_store::commit_local`). Nothing commits unless everything succeeded:
+    /// documentation moves only once every row is written, and a failing
+    /// transfer writes nothing of its own. A change that moves waiting edges
+    /// is refused whole when the graph the transaction holds would wait on
+    /// itself through them.
     fn write_change(
         &mut self,
         changed: &[usize],
         write_related: impl FnOnce(&Transaction<'_>) -> Result<(), WorkError>,
         transfer: Option<&(TodoSlug, TodoSlug)>,
-    ) -> Result<Vec<std::path::PathBuf>, WorkError> {
+    ) -> Result<(Vec<std::path::PathBuf>, Vec<TodoId>), WorkError> {
         let others: Vec<TodoId> = changed
             .iter()
             .map(|&index| self.items[index].record.id.clone())
@@ -406,26 +412,19 @@ impl<'w> Session<'w> {
             })
             .map(|mine| mine.id.clone())
             .collect();
-        // The references the change newly records, as it writes them: the
-        // slug on each new prerequisite edge or group, with the status this
-        // command judged the target by (`None` for a todo it holds no record
-        // of). What it records — the slug on an edge, an iceboxed
-        // prerequisite's warning — follows from them, so a target another
-        // command renamed, parked, released or withdrawn meanwhile refuses
-        // the change whole. The todos the change itself writes are judged by
-        // their own commit.
+        // The references the change newly records, judged independently for
+        // prerequisites and group membership so an existing `after` edge never
+        // suppresses validation of a newly attached `group` target.
         let known = self.known_records();
         let mut referenced: Vec<(TodoId, TodoSlug, Option<TodoStatus>)> = Vec::new();
+        let mut new_memberships: Vec<(TodoId, TodoSlug)> = Vec::new();
+        let mut reactivating_grouped: Vec<usize> = Vec::new();
         for &index in changed {
             let record = &self.items[index].record;
             let base = self.bases.get(&record.id).map(|base| &base.record);
-            for target in record.after.iter().chain(record.group.iter()) {
-                let recorded = base.is_some_and(|base| {
-                    base.after
-                        .iter()
-                        .chain(base.group.iter())
-                        .any(|r| r.id == target.id)
-                });
+            for target in &record.after {
+                let recorded =
+                    base.is_some_and(|base| base.after.iter().any(|r| r.id == target.id));
                 if recorded
                     || others.contains(&target.id)
                     || referenced.iter().any(|(id, _, _)| id == &target.id)
@@ -434,6 +433,23 @@ impl<'w> Session<'w> {
                 }
                 let status = known.iter().find(|r| r.id == target.id).map(|r| r.status);
                 referenced.push((target.id.clone(), target.slug.clone(), status));
+            }
+            if let Some(target) = &record.group {
+                let recorded =
+                    base.is_some_and(|base| base.group.as_ref().is_some_and(|g| g.id == target.id));
+                let reactivating =
+                    base.is_some_and(|base| base.status == TodoStatus::Removed) && record.is_live();
+                if reactivating {
+                    reactivating_grouped.push(index);
+                } else if !recorded && !others.contains(&target.id) {
+                    if !new_memberships.iter().any(|(id, _)| id == &target.id) {
+                        new_memberships.push((target.id.clone(), target.slug.clone()));
+                    }
+                    if !referenced.iter().any(|(id, _, _)| id == &target.id) {
+                        let status = known.iter().find(|r| r.id == target.id).map(|r| r.status);
+                        referenced.push((target.id.clone(), target.slug.clone(), status));
+                    }
+                }
             }
         }
         // The todos the change renames: every local row that refers to one
@@ -461,9 +477,62 @@ impl<'w> Session<'w> {
             })
             .collect();
         let result = self.store.write(|tx, path, project| {
+            // Check membership admission and reactivation detachment against
+            // live transaction state before saving new members so a stale
+            // attachment cannot join a completed/qualifying group and a
+            // concurrent completion detaches a returning child cleanly.
+            let mut detached_on_reactivate = std::collections::BTreeSet::new();
+            if !new_memberships.is_empty() || !reactivating_grouped.is_empty() {
+                let pre_nodes = _store::load_project_nodes(tx, path, project)?;
+                let pre_protected = _store::load_withdrawing_ids(tx, path, project)?;
+                let pre_group_nodes: Vec<super::_graph::GroupNode> = pre_nodes
+                    .iter()
+                    .map(_store::ProjectNode::as_group_node)
+                    .collect();
+                let pre_qualifying: std::collections::BTreeSet<TodoId> =
+                    super::_graph::completable_holders(&pre_group_nodes, &pre_protected, None)
+                        .into_iter()
+                        .collect();
+                for (target_id, target_slug) in &new_memberships {
+                    if pre_protected.contains(target_id) {
+                        return Err(withdrawing_refusal(target_slug));
+                    }
+                    if let Some(node) = pre_nodes.iter().find(|n| &n.id == target_id) {
+                        if node.status == TodoStatus::Delivered {
+                            return Err(WorkError::refused(format!(
+                                "`{target_slug}` is delivered; a completed group admits no new members"
+                            )));
+                        }
+                        if node.status == TodoStatus::StructuralHolder
+                            && pre_qualifying.contains(target_id)
+                        {
+                            return Err(WorkError::refused(format!(
+                                "`{target_slug}` has already completed through its delivered children; a completed group admits no new members"
+                            )));
+                        }
+                    }
+                }
+                for &index in &reactivating_grouped {
+                    if let Some(group) = &self.items[index].record.group
+                        && pre_nodes.iter().find(|n| n.id == group.id).is_some_and(|node| {
+                            node.status == TodoStatus::Delivered
+                                || pre_qualifying.contains(&node.id)
+                        })
+                    {
+                        detached_on_reactivate.insert(index);
+                    }
+                }
+            }
             let mut rows = Vec::new();
             for &index in changed {
-                let mine = &self.items[index];
+                let mut detached;
+                let mine = if detached_on_reactivate.contains(&index) {
+                    detached = self.items[index].clone();
+                    detached.record.group = None;
+                    &detached
+                } else {
+                    &self.items[index]
+                };
                 let base = self.bases.get(&mine.record.id);
                 match _store::commit_local(tx, path, project, base, mine, &others)? {
                     Ok(row) => rows.push((index, row)),
@@ -517,18 +586,62 @@ impl<'w> Session<'w> {
                     }
                 }
             }
+            let mut completion_seeds: Vec<TodoId> = Vec::new();
+            for (_, row) in &rows {
+                let base = self.bases.get(&row.record.id).map(|b| &b.record);
+                let base_group = base.and_then(|b| b.group.as_ref()).map(|g| &g.id);
+                let cur_group = row.record.group.as_ref().map(|g| &g.id);
+                let became = |status| {
+                    row.record.status == status && base.is_none_or(|b| b.status != status)
+                };
+                if became(TodoStatus::StructuralHolder) {
+                    completion_seeds.push(row.record.id.clone());
+                }
+                if became(TodoStatus::Delivered)
+                    || became(TodoStatus::StructuralHolder)
+                    || base_group != cur_group
+                {
+                    completion_seeds.extend([base_group, cur_group].into_iter().flatten().cloned());
+                }
+            }
             // The change was judged against the graph as this command read
             // it; what commits is the graph this transaction holds, with
             // every edge and membership other commands committed since.
-            if !rewired.is_empty()
-                && let Some(cycle) = _store::cycle_in(tx, path, project, &rewired)?
-            {
-                let names: Vec<String> = cycle.iter().map(ToString::to_string).collect();
-                return Err(WorkError::refused(format!(
-                    "this change makes `{}` wait on itself: {}; nothing of it was written",
-                    names[0],
-                    names.join(" → ")
-                )));
+            let mut propagated: Vec<(TodoRecord, LocalItem)> = Vec::new();
+            if !rewired.is_empty() || !completion_seeds.is_empty() {
+                let post_nodes = _store::load_project_nodes(tx, path, project)?;
+                if !rewired.is_empty()
+                    && let Some(cycle) = _store::cycle_in(tx, path, project, &post_nodes, &rewired)?
+                {
+                    let names: Vec<String> = cycle.iter().map(ToString::to_string).collect();
+                    return Err(WorkError::refused(format!(
+                        "this change makes `{}` wait on itself: {}; nothing of it was written",
+                        names[0],
+                        names.join(" → ")
+                    )));
+                }
+                // Propagate holder completion after cycle/reference checks and
+                // before fleet facts, related writes and documentation transfer
+                // so any refusal rolls back the entire transaction cleanly.
+                if !completion_seeds.is_empty() {
+                    for (prior, completed) in _store::complete_holders_in_tx(
+                        tx,
+                        path,
+                        project,
+                        &post_nodes,
+                        Some(&completion_seeds),
+                        &others,
+                    )? {
+                        if let Some((_, existing)) = rows
+                            .iter_mut()
+                            .find(|(_, row)| row.record.id == completed.record.id)
+                        {
+                            *existing = completed;
+                        } else {
+                            propagated.push((prior, completed));
+                        }
+                    }
+                }
             }
             _store::fleet_record(
                 tx,
@@ -536,10 +649,16 @@ impl<'w> Session<'w> {
                 project,
                 self.work.home(),
                 self.now,
-                rows.iter().map(|(_, row)| {
-                    let before = self.bases.get(&row.record.id).map(|base| &base.record);
-                    (before, &row.record)
-                }),
+                rows.iter()
+                    .map(|(_, row)| {
+                        let before = self.bases.get(&row.record.id).map(|base| &base.record);
+                        (before, &row.record)
+                    })
+                    .chain(
+                        propagated
+                            .iter()
+                            .map(|(prior, after)| (Some(prior), &after.record)),
+                    ),
             )?;
             write_related(tx)?;
             let docs = match transfer {
@@ -548,13 +667,25 @@ impl<'w> Session<'w> {
                 }
                 None => Vec::new(),
             };
-            Ok((rows, docs))
+            let propagated_rows: Vec<LocalItem> =
+                propagated.into_iter().map(|(_, row)| row).collect();
+            Ok((rows, propagated_rows, docs))
         });
-        let (rows, docs) = result?;
+        let (rows, propagated_rows, docs) = result?;
         for (index, row) in rows {
             self.take_row(index, row);
         }
-        Ok(docs)
+        let mut propagated_ids = Vec::with_capacity(propagated_rows.len());
+        for row in propagated_rows {
+            propagated_ids.push(row.record.id.clone());
+            if let Some(index) = self.find_id(&row.record.id) {
+                self.take_row(index, row);
+            } else {
+                self.bases.insert(row.record.id.clone(), row.clone());
+                self.items.push(row);
+            }
+        }
+        Ok((docs, propagated_ids))
     }
 
     /// Item `index`'s row as the state database holds it now, `None` when
@@ -850,22 +981,20 @@ pub(crate) fn status_of(item: &LocalItem) -> ReflectionStatus {
     // Content GitHub refused stays outstanding, with GitHub's reason, until
     // it changes: for an artifact version, until a later version of that
     // artifact is on GitHub (`github-record`, Writer and convergence).
-    let outstanding: Vec<&_store::KeptRefusal> = reflection
+    let mut refused: Vec<String> = reflection
         .refusals
         .iter()
         .filter(|kept| !superseded(&item.record, &kept.target))
+        .map(|kept| {
+            format!(
+                "GitHub refused {}: {}",
+                refused_target(&kept.target),
+                kept.detail
+            )
+        })
         .collect();
-    if !outstanding.is_empty() {
-        let refused: Vec<String> = outstanding
-            .iter()
-            .map(|kept| {
-                format!(
-                    "GitHub refused {}: {}",
-                    refused_target(&kept.target),
-                    kept.detail
-                )
-            })
-            .collect();
+    refused.extend(reflection.native_issue.active_refusal_reasons(&item.record));
+    if !refused.is_empty() {
         return ReflectionStatus::Pending(PendingReason::Failed(refused.join("; ")));
     }
     if let Some(error) = &reflection.failure {

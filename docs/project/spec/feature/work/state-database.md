@@ -378,6 +378,16 @@ point to the commits recorded by the attempt.
 **`reflections`** — what this computer knows of each item's GitHub
 reflection. Key: `todo_id`.
 
+The row's `native_issue` holds compact results for the current issue in
+its repository. It distinguishes an applied type from an unavailable one,
+retains the confirmed parent and blockers by durable todo and issue
+identity, and keeps unresolved outcomes and refusals separately for each
+affected relationship. A refused removal retains the last confirmed link
+until its absence is established. Superseded results expire with their
+bindings. An empty result means no native outcome is known. Upgrading
+preserves the issue address, reflected revision and existing refusals
+and starts with no native outcomes. The reconciliation contract belongs
+to `project/instrukt/spec/feature/work/github-record`.
 
 | Column | Meaning |
 | --- | --- |

@@ -2436,6 +2436,7 @@ dependencies = [
  "instrukt-core",
  "instrukt-outside",
  "instrukt-runtime",
+ "instrukt-test-support",
  "jiff 0.2.39",
  "jsonwebtoken 9.3.1",
  "nkeys",

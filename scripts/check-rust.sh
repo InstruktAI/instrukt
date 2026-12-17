@@ -5,7 +5,8 @@
 # a path the commit removed selects the crate it was in. Run it under the build
 # lock (scripts/with-build-lock.sh), so what is already compiled is reused.
 set -eu
-packages=$(python3 "$(dirname "$0")/rust-crates.py" "$@")
+script_dir=$(dirname "$0")
+packages=$(python3 "$script_dir/rust-crates.py" "$@")
 all=$(printf '%s\n' "$packages" | sed -n 1p)
 libs=$(printf '%s\n' "$packages" | sed -n 2p)
 bins=$(printf '%s\n' "$packages" | sed -n 3p)
@@ -14,9 +15,9 @@ bins=$(printf '%s\n' "$packages" | sed -n 3p)
 cargo clippy $all --all-targets --locked -- -D warnings
 if [ -n "$libs" ]; then
     # shellcheck disable=SC2086
-    cargo test $libs --locked --lib
+    python3 "$script_dir/with-runtime-homes.py" cargo test $libs --locked --lib
 fi
 if [ -n "$bins" ]; then
     # shellcheck disable=SC2086
-    cargo test $bins --locked --bins
+    python3 "$script_dir/with-runtime-homes.py" cargo test $bins --locked --bins
 fi

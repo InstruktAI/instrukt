@@ -1231,20 +1231,37 @@ pub(super) fn expand(s: &Session<'_>, record: &TodoRecord) -> Vec<Prerequisite> 
             out.push(Prerequisite::Todo(reference.slug));
             continue;
         };
-        if prerequisite.status != TodoStatus::StructuralHolder {
-            out.push(Prerequisite::Todo(prerequisite.slug));
-            continue;
+        match prerequisite.status {
+            TodoStatus::StructuralHolder => {
+                let children: Vec<TodoRecord> = s
+                    .items
+                    .iter()
+                    .map(|it| it.record.clone())
+                    .filter(|r| {
+                        r.group.as_ref().is_some_and(|g| g.id == prerequisite.id)
+                            && super::_graph::counts_as_member(r.status)
+                    })
+                    .collect();
+                if children.is_empty() {
+                    out.push(Prerequisite::EmptyHolder(prerequisite.slug));
+                }
+                stack.extend(children.into_iter().rev().map(|c| c.reference()));
+            }
+            TodoStatus::Delivered
+                if super::_graph::is_completed_holder(
+                    &prerequisite,
+                    s.items.iter().map(|it| &it.record),
+                ) =>
+            {
+                out.push(Prerequisite::DeliveredHolder {
+                    id: prerequisite.id,
+                    slug: prerequisite.slug,
+                });
+            }
+            _ => {
+                out.push(Prerequisite::Todo(prerequisite.slug));
+            }
         }
-        let children: Vec<TodoRecord> = s
-            .items
-            .iter()
-            .map(|it| it.record.clone())
-            .filter(|r| r.group.as_ref().is_some_and(|g| g.id == prerequisite.id))
-            .collect();
-        if children.is_empty() {
-            out.push(Prerequisite::EmptyHolder(prerequisite.slug));
-        }
-        stack.extend(children.into_iter().rev().map(|c| c.reference()));
     }
     out
 }

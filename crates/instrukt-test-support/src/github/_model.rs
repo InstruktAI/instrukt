@@ -2,7 +2,7 @@
 //! requests, comments, labels, statuses, check runs and artifacts, each
 //! with the JSON GitHub's REST API shows for it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender};
 
 use serde_json::{Value, json};
@@ -154,6 +154,7 @@ impl State {
                 body: body.to_owned(),
                 state: "open".into(),
                 state_reason: None,
+                issue_type: None,
                 labels: labels.to_vec(),
                 login: login.to_owned(),
                 created_at: now.clone(),
@@ -307,6 +308,12 @@ pub(super) struct Repo {
     statuses: BTreeMap<String, Vec<Status>>,
     pub(super) check_runs: BTreeMap<String, Vec<(String, u64, CheckRun)>>,
     pub(super) releases: BTreeMap<String, Release>,
+    /// Native issue type names configured for this repository's organization.
+    /// Empty by default so unconfigured repositories exercise label fallback.
+    pub(super) supported_issue_types: BTreeSet<String>,
+    /// When true, PATCHing an unsupported `type` returns 422; when false
+    /// (default), PATCH silently ignores the unsupported `type` field.
+    pub(super) refuse_unsupported_issue_types: bool,
 }
 
 pub(super) struct ReleaseAssetData {
@@ -348,6 +355,7 @@ pub(super) struct Issue {
     pub(super) body: String,
     pub(super) state: String,
     pub(super) state_reason: Option<String>,
+    pub(super) issue_type: Option<String>,
     pub(super) labels: Vec<String>,
     pub(super) login: String,
     created_at: String,
@@ -480,16 +488,20 @@ impl Repo {
     /// branches from, else as set on the fake.
     pub(super) fn branch_head(&self, name: &str) -> Option<String> {
         let pushed = self.branch_source.as_ref().and_then(|source| {
-            let out = std::process::Command::new("git")
-                .arg("--git-dir")
-                .arg(source)
-                .args(["rev-parse", "--verify", "--quiet"])
-                .arg(format!("refs/heads/{name}"))
-                .output()
-                .ok()?;
-            out.status
-                .success()
-                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            let target = format!("refs/heads/{name}");
+            instrukt_core::git::run(
+                source,
+                [
+                    std::ffi::OsStr::new("--git-dir"),
+                    source.as_os_str(),
+                    std::ffi::OsStr::new("rev-parse"),
+                    std::ffi::OsStr::new("--verify"),
+                    std::ffi::OsStr::new("--quiet"),
+                    std::ffi::OsStr::new(&target),
+                ],
+            )
+            .ok()
+            .map(|sha| sha.trim().to_owned())
         });
         pushed.or_else(|| self.branches.get(name).cloned())
     }
@@ -518,6 +530,8 @@ impl Repo {
             statuses: BTreeMap::new(),
             check_runs: BTreeMap::new(),
             releases: BTreeMap::new(),
+            supported_issue_types: BTreeSet::new(),
+            refuse_unsupported_issue_types: false,
         }
     }
 
@@ -571,6 +585,7 @@ impl Repo {
             "body": issue.body,
             "state": issue.state,
             "state_reason": issue.state_reason,
+            "type": issue.issue_type.as_ref().map(|name| json!({"name": name})),
             "labels": issue.labels.iter().map(|l| self.label_json(l)).collect::<Vec<_>>(),
             "user": actor(&issue.login),
             "comments": comments,

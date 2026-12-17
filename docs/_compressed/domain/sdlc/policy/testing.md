@@ -1,6 +1,6 @@
 ---
-source_sha256: f7d1609a29293b041301dd53af1ab61fa58f399126fe69d322b5d496a6b0c182
-model: gpt-6.3-astra
+source_sha256: 12e7cbd4dcb1eb937ea8302442772bf43524a77dd42997379742ae4feb9e21b2
+model: gemini-4-neon
 ---
 - MUST default test authorship for every SDLC delivery adding/changing scenario-bound behavior; all mandates apply unless explicit project-scope opt-out (`general/policy/conflict-resolution`): frozen corpus (no new tests) | no corpus.
 - one-off scripts and outside-lifecycle work without feature-spec scenarios = no scenario-bound tests owed.
@@ -55,6 +55,7 @@ model: gpt-6.3-astra
 - MUST person | agent read snapshot diff before acceptance, match intent, check omissions, empty results, unresolved placeholders, stale values and garbled output; no re-derivation needed. NEVER update snapshots in CI; report change and why (`sdlc/policy/quality-predicate-registry` `TQ-12`), unexplained delta unreviewed.
 - MUST synchronize on observable condition with bounded timeout and clear error, not guessed real sleep or shrunk production timeout raced against real delay; timing behavior uses deterministic controlled clock/timer advance; no real-clock correctness races or padding sleeps; language policy owns waiting idiom; controlled clock only timing under test, lock/I/O waits always monotonic real time.
 - MUST isolation for test/check/script use narrowest exact-location variable: tool variable first (`INSTRUKT_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `T3CODE_HOME`), otherwise one location-specific variable defaulting normal place; NEVER override broad variables (`HOME`, XDG base directories, `TMPDIR`) to isolate; production resolves each location same way, not constructed from broad base.
+- NEVER let ambient VCS hook vars reach disposable test repo: git hooks (`pre-commit`) invoking test suites or disposable-repository checks MUST dynamically clear Git's current repository-local variable set (`GIT_DIR`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, etc., queried from Git, never hardcoded) at that test-runner boundary while leaving checks inspecting the host commit's staged index untouched; VCS-subprocess tests and test fixtures MUST use project isolated VCS helper or shared test-repo fixture (NEVER ad-hoc raw VCS command) and obey language placement boundary between fast unit tests and subprocess integration tests (`sdlc/policy/quality-predicate-registry`, `TQ-10`, `TQ-14`).
 
 - scope = all repositories, behavior-changing work, languages; language policy owns idioms/runners/paths/internal-test eligibility and exact placement.
-- enforcement = per-language binding completeness (bound/unbound/duplicate/orphan) checks, unit stance; review spec structure and binding completeness/honesty (real system, no mock of subject); test-quality lane enforces synthetic fixtures and rejects real-clock margins (condition or controlled clock remedy, never widen).
+- enforcement = per-language binding completeness (bound/unbound/duplicate/orphan) checks, unit stance; review spec structure and binding completeness/honesty (real system, no mock of subject); test-quality lane enforces synthetic fixtures, rejects real-clock margins (condition or controlled clock remedy, never widen), and enforces test placement and isolation (`sdlc/policy/quality-predicate-registry`, `TQ-10`, `TQ-14`).
