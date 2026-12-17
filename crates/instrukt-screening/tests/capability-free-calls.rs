@@ -1,6 +1,7 @@
 //! Focused integration tests for capability-free calls over ordered
 //! endpoints (`project/instrukt/spec/feature/screening/capability-free-calls`).
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,10 +33,64 @@ fn isolated_home(
     Ok((dir, home))
 }
 
-type StubResponse = (u16, Vec<(&'static str, &'static str)>, Vec<u8>);
+type StubResponse = (u16, Vec<(&'static str, String)>, Vec<u8>);
 type SeenRequest = (String, Option<String>, serde_json::Value);
 type SeenLog = Arc<Mutex<Vec<SeenRequest>>>;
 type ScriptedServer = (u16, SeenLog, std::thread::JoinHandle<Result<(), String>>);
+
+struct LiveServer {
+    port: u16,
+    hits: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    handle: std::thread::JoinHandle<Result<(), String>>,
+}
+
+impl LiveServer {
+    fn spawn<F>(on_request: F) -> Result<Self, String>
+    where
+        F: Fn(usize) -> (u16, Vec<u8>) + Send + 'static,
+    {
+        let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let port = server
+            .server_addr()
+            .to_ip()
+            .ok_or_else(|| "expected IP listener".to_owned())?
+            .port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let hits_c = Arc::clone(&hits);
+        let stop_c = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || -> Result<(), String> {
+            while !stop_c.load(Ordering::Acquire) {
+                match server.recv_timeout(Duration::from_millis(20)) {
+                    Ok(Some(req)) => {
+                        let hit = hits_c.fetch_add(1, Ordering::SeqCst) + 1;
+                        let (status, body) = on_request(hit);
+                        let resp = tiny_http::Response::from_data(body).with_status_code(status);
+                        req.respond(resp).map_err(|e| e.to_string())?;
+                    }
+                    Ok(None) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            Ok(())
+        });
+        Ok(Self {
+            port,
+            hits,
+            stop,
+            handle,
+        })
+    }
+
+    fn finish(self) -> Result<usize, String> {
+        self.stop.store(true, Ordering::Release);
+        self.handle
+            .join()
+            .map_err(|_| "live server thread panicked".to_owned())??;
+        Ok(self.hits.load(Ordering::SeqCst))
+    }
+}
 
 fn spawn_scripted_server(responses: Vec<StubResponse>) -> Result<ScriptedServer, String> {
     let server = tiny_http::Server::http("127.0.0.1:0").map_err(|e| e.to_string())?;
@@ -95,7 +150,11 @@ fn oversized_prompt_reaches_third_then_small_prompt_uses_primary() {
     let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
     let (port, seen, handle) = spawn_scripted_server(vec![
         (413, vec![], b"payload too large".to_vec()),
-        (429, vec![("Retry-After", "60")], b"rate limited".to_vec()),
+        (
+            429,
+            vec![("Retry-After", "60".into())],
+            b"rate limited".to_vec(),
+        ),
         (200, vec![], ok_completion("third-complete-answer")),
         (200, vec![], ok_completion("primary-small-answer")),
     ])
@@ -232,9 +291,17 @@ fn temporary_408_425_503_and_connect_failures_fail_over_and_hold_across_calls() 
     };
     let (port, seen, handle) = spawn_scripted_server(vec![
         // Call 1: 408 (promoted to endpoint hold), 425 (promoted), 503, then 200 on slot 4.
-        (408, vec![("Retry-After", "60")], b"timeout".to_vec()),
-        (425, vec![("Retry-After", "60")], b"too early".to_vec()),
-        (503, vec![("Retry-After", "60")], b"unavailable".to_vec()),
+        (408, vec![("Retry-After", "60".into())], b"timeout".to_vec()),
+        (
+            425,
+            vec![("Retry-After", "60".into())],
+            b"too early".to_vec(),
+        ),
+        (
+            503,
+            vec![("Retry-After", "60".into())],
+            b"unavailable".to_vec(),
+        ),
         (200, vec![], ok_completion("slot4-first")),
         // Call 2: slots 0..3 are ALL cooling down -> goes directly to slot 4!
         (200, vec![], ok_completion("slot4-second")),
@@ -302,19 +369,30 @@ llm:
 #[test]
 fn redirects_are_not_followed_and_auth_quota_500_fail_over_with_distinct_credentials() {
     let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
+    // Live decoy that returns 200 OK if a redirect is ever followed.
+    let decoy = LiveServer::spawn(|_| (200, ok_completion("hijacked-by-redirect"))).unwrap();
+    let decoy_location = format!("http://127.0.0.1:{}/hijack", decoy.port);
     let (port, seen, handle) = spawn_scripted_server(vec![
         (
             302,
-            vec![("Location", "http://127.0.0.1:1/hijack")],
+            vec![("Location", decoy_location)],
             b"redirect".to_vec(),
         ),
-        (401, vec![("Retry-After", "60")], b"unauthorized".to_vec()),
+        (
+            401,
+            vec![("Retry-After", "60".into())],
+            b"unauthorized".to_vec(),
+        ),
         (
             402,
-            vec![("Retry-After", "60")],
+            vec![("Retry-After", "60".into())],
             b"payment required".to_vec(),
         ),
-        (500, vec![("Retry-After", "60")], b"internal error".to_vec()),
+        (
+            500,
+            vec![("Retry-After", "60".into())],
+            b"internal error".to_vec(),
+        ),
         (200, vec![], ok_completion("recovered-at-5")),
     ])
     .unwrap();
@@ -359,6 +437,8 @@ llm:
     assert_eq!(out, CallOutcome::Answered("recovered-at-5".into()));
 
     handle.join().unwrap().unwrap();
+    let decoy_hits = decoy.finish().unwrap();
+    assert_eq!(decoy_hits, 0, "302 redirect target must never be requested");
     let reqs = seen.lock().unwrap();
     assert_eq!(reqs.len(), 5);
     assert_eq!(reqs[0].1.as_deref(), Some("Bearer sk-alpha-synth"));
@@ -451,7 +531,7 @@ fn duplicate_slots_survive_scope_cooldown_independently_and_mixed_exhaustion_ret
     let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
     let (port, seen, handle) = spawn_scripted_server(vec![
         // Call 1: slot 0 gets 503 (cooldown), duplicate slot 1 gets 200!
-        (503, vec![("Retry-After", "60")], b"down".to_vec()),
+        (503, vec![("Retry-After", "60".into())], b"down".to_vec()),
         (200, vec![], ok_completion("dup-slot-1-ok")),
         // Call 2: slot 0 is still cooling, slot 1 gets 403 -> Call 2 is Waiting (slot 0 still temporary).
         (403, vec![], b"forbidden".to_vec()),
@@ -612,24 +692,23 @@ fn is_safe_shares_one_positive_budget_across_checks_and_retry_skips_retired_term
         Report::to(|_| {}),
     );
 
-    // 1) Check 1 succeeds while the server advances monotonic past the 5s budget;
-    //    Check 2 MUST NOT reset time or open a second pass -> returns Waiting(TimedOut)
-    //    with only 1 HTTP call!
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let port = server.server_addr().to_ip().unwrap().port();
-    let seen_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen_c = seen_count.clone();
+    // 1) Check 1 succeeds while the server advances monotonic past the 5s budget.
+    //    The server stays alive and would answer `200 OK` benign to any second request,
+    //    so Check 2 MUST NOT reset time or open a second pass -> returns Waiting with
+    //    only 1 HTTP call!
     let mono_srv = mono.clone();
-    let handle = std::thread::spawn(move || {
-        let req = server.recv().unwrap();
-        seen_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        *mono_srv.lock().unwrap() += Duration::from_secs(10);
-        let resp = tiny_http::Response::from_data(ok_completion(r#"{"verdict":"benign"}"#))
-            .with_status_code(200);
-        req.respond(resp).unwrap();
-    });
+    let server = LiveServer::spawn(move |hit| {
+        if hit == 1
+            && let Ok(mut guard) = mono_srv.lock()
+        {
+            *guard += Duration::from_secs(10);
+        }
+        (200, ok_completion(r#"{"verdict":"benign"}"#))
+    })
+    .unwrap();
     let yaml = format!(
-        "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:{port}/p0\n      model: m0\n"
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:{}/p0\n      model: m0\n",
+        server.port
     );
     let (_dir, home) = isolated_home(&yaml, &[]).unwrap();
     let adm = inspect_global_screening(&home).unwrap();
@@ -641,12 +720,12 @@ fn is_safe_shares_one_positive_budget_across_checks_and_retry_skips_retired_term
         &|| false,
     )
     .unwrap();
-    handle.join().unwrap();
+    let seen_count = server.finish().unwrap();
     assert!(
         matches!(out, instrukt_screening::SafeOutcome::Waiting(_)),
         "got {out:?}"
     );
-    assert_eq!(seen_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(seen_count, 1);
 
     // 2) Retry after temporary wait skips retired terminal entry (401 on slot 0) and succeeds
     //    when slot 1 recovers after its backoff.
