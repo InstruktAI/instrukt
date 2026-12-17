@@ -24,8 +24,8 @@ the contributor's fork. No other path merges an outside pull request as it is.
 
 | Decision | Outcome |
 | --- | --- |
-| Adopt | A todo is created for the contribution. The contributor is told on their pull request where the work continues. |
-| Decline | The contributor is told the owner's decision on their pull request. No todo is created. |
+| Adopt | A todo is created for the contribution. The contributor is told on their pull request where the work continues, and the pull request stays open until the work is delivered. |
+| Decline | The contributor is told the owner's decision on their pull request, and the pull request is closed with it. No todo is created. |
 | None yet | The pull request waits. Nothing is created. |
 
 Only the project's owners decide, as
@@ -49,7 +49,10 @@ in their place.
 | Lifecycle | Continues from independent review of the adopted head. Where an adopted todo's lifecycle starts is workflow's (`project/instrukt/spec/domain/workflow`). |
 
 When the work is delivered, the contributor's commits reach the canonical
-branch with the contributor as their author.
+branch with the contributor as their author, and the outside pull request is
+closed with a link to the delivered change. A push to the contributor's fork
+after adoption reaches nothing: the pull request is bound to the todo, and the
+link on their pull request says where the work now continues.
 
 ## Use cases
 
@@ -60,10 +63,21 @@ Given an outside contributor's pull request has been assessed and put to the pro
 When an owner adopts its current head
 Then a todo exists whose intent is the pull request and whose work carries the contributor's commits with the contributor as author
 And the contributor is told on their pull request where the work continues
+And the pull request stays open
 But when someone who is not an owner adopts it
 Then no todo is created and the pull request is unchanged
 But when the contributor has pushed a newer head that has not been assessed and decided
 Then the owner's decision on the earlier head creates no todo
+```
+
+### UC-CA3: An adopted contribution is delivered
+
+```gherkin
+Given an owner adopted an outside contribution and its pull request stays open
+When the adopted todo's work reaches the canonical branch
+Then the outside pull request is closed with a link to the delivered change
+But when the contributor pushes to the fork after adoption
+Then no agent reads the push and no new assessment is made
 ```
 
 ### UC-CA2: An owner declines an outside contribution
@@ -72,6 +86,7 @@ Then the owner's decision on the earlier head creates no todo
 Given an outside contributor's pull request has been assessed and put to the project's owners
 When an owner declines it
 Then the contributor is told the owner's decision on their pull request
+And the pull request is closed with that decision
 And no todo is created
 ```
 

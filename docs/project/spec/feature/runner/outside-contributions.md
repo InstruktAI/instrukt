@@ -44,9 +44,12 @@ kinds keep their own paths and are not outside pull requests here:
 - a pull request a todo's work lifecycle owns
   (`project/instrukt/spec/feature/work/github-record`).
 
-A draft waits until it is marked ready. Each new head is a new contribution
-state and goes through every stage again. Nothing an earlier head earned
-carries over to it.
+A draft waits until it is marked ready. Until an owner adopts one of its heads,
+each new head is a new contribution state and goes through every stage again.
+Nothing an earlier head earned carries over to it. Once an owner has adopted a
+head, the pull request is bound to the adopted todo: a later push to it starts
+no intake and reaches no agent
+(`project/instrukt/spec/feature/work/contribution-adoption`).
 
 ### The contribution bar
 
