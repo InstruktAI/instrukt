@@ -27,7 +27,8 @@ pub struct ContributionIdentity {
 }
 
 /// Conclusion published on a completed GitHub Check Run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CheckRunConclusion {
     Success,
     Failure,
@@ -54,7 +55,8 @@ impl CheckRunConclusion {
 }
 
 /// Status of a GitHub Check Run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CheckRunStatus {
     Queued,
     InProgress,

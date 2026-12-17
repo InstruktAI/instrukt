@@ -537,17 +537,55 @@ fn repeated_incomplete_outside_head_and_new_neutral_head_publish_once() -> TestR
     );
     assert_eq!(neutral_runs_0[0]["conclusion"].as_str(), Some("neutral"));
 
-    // 3. Second sweep while the outside head stays incomplete must NOT create a
-    //    duplicate check run on stale_head or re-publish neutral_head.
+    let reqs_0 = project.github.requests()?;
+    let pre_list_for_neutral = reqs_0
+        .iter()
+        .filter(|r| {
+            r.method == "GET"
+                && r.path
+                    .contains(&format!("/commits/{neutral_head}/check-runs"))
+        })
+        .count();
+    assert_eq!(
+        pre_list_for_neutral, 0,
+        "new neutral head must publish via one POST with zero prior check-runs GETs"
+    );
+    let pre_list_for_incomplete = reqs_0
+        .iter()
+        .filter(|r| {
+            r.method == "GET"
+                && r.path
+                    .contains(&format!("/commits/{stale_head}/check-runs"))
+        })
+        .count();
+    assert_eq!(
+        pre_list_for_incomplete, 0,
+        "brand-new incomplete outside head must publish via one POST with zero prior check-runs GETs"
+    );
+
+    // 3. Second sweep while the outside head stays incomplete must cost ZERO
+    //    check-runs GETs and ZERO check writes for both stale_head and neutral_head.
+    let before_t1 = reqs_0.len();
     let t1 = t0 + jiff::SignedDuration::from_mins(31);
     project.tick_at(t1);
 
-    let inc_runs_1 = project.github.check_runs_for(REPOSITORY, stale_head)?;
-    assert_eq!(
-        inc_runs_1.len(),
-        1,
-        "repeated incomplete sweeps must correlate the existing GitHub run without duplicate POSTs"
+    let reqs_t1 = &project.github.requests()?[before_t1..];
+    let check_calls_t1: Vec<_> = reqs_t1
+        .iter()
+        .filter(|r| {
+            r.path
+                .contains(&format!("/commits/{stale_head}/check-runs"))
+                || r.path
+                    .contains(&format!("/commits/{neutral_head}/check-runs"))
+                || ((r.method == "POST" || r.method == "PATCH") && r.path.contains("/check-runs"))
+        })
+        .collect();
+    assert!(
+        check_calls_t1.is_empty(),
+        "unchanged incomplete outside head and unchanged neutral head must make zero check-run HTTP calls on later wakes: {check_calls_t1:?}"
     );
+    let inc_runs_1 = project.github.check_runs_for(REPOSITORY, stale_head)?;
+    assert_eq!(inc_runs_1.len(), 1);
     let neutral_runs_1 = project.github.check_runs_for(REPOSITORY, neutral_head)?;
     assert_eq!(neutral_runs_1.len(), 1);
     Ok(())
@@ -574,8 +612,8 @@ fn draft_ready_reentry_correlates_existing_check_run_without_duplicate() -> Test
     let original_id = runs0[0]["id"].as_u64().ok_or("missing check run id")?;
     assert_eq!(runs0[0]["conclusion"].as_str(), Some("failure"));
 
-    // Move PR to draft (leaves active outside set and prunes observation), then back to ready
-    // with the same SHA and an updated passing description.
+    // Move PR to draft (prunes observation while retaining the per-SHA check
+    // record), then back to ready with the same SHA and a passing description.
     project.github.set_pull_draft(REPOSITORY, pr_number, true)?;
     let t1 = t0 + jiff::SignedDuration::from_mins(31);
     project.tick_at(t1);
@@ -599,5 +637,97 @@ fn draft_ready_reentry_correlates_existing_check_run_without_duplicate() -> Test
     );
     assert_eq!(runs2[0]["id"].as_u64(), Some(original_id));
     assert_eq!(runs2[0]["conclusion"].as_str(), Some("success"));
+
+    let check_lists = project
+        .github
+        .requests()?
+        .into_iter()
+        .filter(|r| r.method == "GET" && r.path.contains(&format!("/commits/{head}/check-runs")))
+        .count();
+    assert_eq!(
+        check_lists, 0,
+        "surviving per-SHA check record must update across draft/ready transitions with zero check-runs GETs"
+    );
+    Ok(())
+}
+
+#[test]
+fn lost_check_creation_outcome_recovers_existing_run_without_duplicate() -> TestResult {
+    let mut project = ContributionProject::opted_in(true, 500)?;
+
+    let (_pr_number, head) = project.open_outside_pr(
+        "outside-lost-create",
+        &[("src.txt", "baseline line\nlost create fix\n")],
+        "feat: lost create fix",
+        "Lost creation outcome test",
+        "## Problem\nFixes an issue.\n\n## Verification\n<!-- TODO -->\n",
+        "outsider-lost",
+    )?;
+
+    // GitHub accepts POST /check-runs and creates the run, then answers 502 so
+    // instrukt cannot know whether creation succeeded and marks it Uncertain.
+    project.github.accept_then_respond_once(
+        "POST",
+        &format!("/repos/{REPOSITORY}/check-runs"),
+        instrukt_test_support::github::CannedResponse {
+            status: 502,
+            headers: Vec::new(),
+            body: serde_json::json!({"message": "bad gateway after accept"}),
+        },
+    )?;
+    let t0: jiff::Timestamp = "2026-12-17T10:00:00Z".parse()?;
+    project.tick_at(t0);
+
+    let runs0 = project.github.check_runs_for(REPOSITORY, &head)?;
+    assert_eq!(
+        runs0.len(),
+        1,
+        "GitHub accepted the initial creation before returning 502"
+    );
+    let created_id = runs0[0]["id"].as_u64().ok_or("missing created check id")?;
+
+    // Wake 2: Uncertain record triggers one recovery GET, correlates the
+    // verified run by external_id, writes no duplicate, and confirms the record.
+    let before_t1 = project.github.requests()?.len();
+    let t1 = t0 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t1);
+
+    let reqs_t1 = &project.github.requests()?[before_t1..];
+    let recovery_gets = reqs_t1
+        .iter()
+        .filter(|r| r.method == "GET" && r.path.contains(&format!("/commits/{head}/check-runs")))
+        .count();
+    let recovery_writes = reqs_t1
+        .iter()
+        .filter(|r| (r.method == "POST" || r.method == "PATCH") && r.path.contains("/check-runs"))
+        .count();
+    assert_eq!(
+        recovery_gets, 1,
+        "uncertain creation must list check runs once to correlate the lost POST"
+    );
+    assert_eq!(
+        recovery_writes, 0,
+        "correlating an already-matching run must make zero writes"
+    );
+    let runs1 = project.github.check_runs_for(REPOSITORY, &head)?;
+    assert_eq!(runs1.len(), 1);
+    assert_eq!(runs1[0]["id"].as_u64(), Some(created_id));
+
+    // Wake 3: once confirmed, unchanged wakes make zero check-run HTTP calls.
+    let before_t2 = project.github.requests()?.len();
+    let t2 = t1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t2);
+    let reqs_t2_all = project.github.requests()?;
+    let check_calls_t2: Vec<_> = reqs_t2_all[before_t2..]
+        .iter()
+        .filter(|r| {
+            r.path.contains(&format!("/commits/{head}/check-runs"))
+                || ((r.method == "POST" || r.method == "PATCH") && r.path.contains("/check-runs"))
+        })
+        .collect();
+    assert!(
+        check_calls_t2.is_empty(),
+        "after recovery confirms the record, unchanged wakes must make zero check-run calls: {check_calls_t2:?}"
+    );
     Ok(())
 }

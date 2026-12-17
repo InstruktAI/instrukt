@@ -31,6 +31,10 @@ pub use _contributions::{
     delete_contribution_observation, load_project_contribution_observations,
     upsert_contribution_observation,
 };
+pub(crate) use _contributions::{
+    PublishedCheckState, PublishedContributionCheck, contribution_check_key,
+    load_project_contribution_checks, upsert_contribution_check,
+};
 pub use _read_heads::{
     ReadSubjectKind, load_read_heads, prune_read_heads, read_heads_need_prune, record_read_heads,
 };

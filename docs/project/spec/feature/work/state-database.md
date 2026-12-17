@@ -1314,10 +1314,10 @@ Change notices and the sweep; added in schema migration 55). Key:
 | --- | --- |
 | `project` | Project slug. |
 | `subject_kind` | Closed subject kind: `candidate`, `canonical`, `dependency`, `proposal` or `contribution`. |
-| `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. Repository and source pull (`<repository>#<pull>`) or neutral head marker (`neutral:<sha>`) for `contribution`. |
+| `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. Repository and source pull (`<repository>#<pull>`) or per-SHA check record (`check:<repository>:<sha>`) for `contribution`. |
 | `head` | Full 40-character commit SHA whose GitHub read (or proposal opening or unmet readiness check) last finished. |
 | `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished. |
-| `contribution_coordinates` | JSON object carrying current comparison identity (`comparison_digest`, `comparison_base_sha`, `target_branch`, `source_url`, `contributor_login`, `bar_passed`), confirmed check-run ID, and atomic published-offer coordinates for per-PR `contribution` subjects (`NULL` for neutral-head markers and all other subject kinds). |
+| `contribution_coordinates` | JSON object carrying current comparison identity (`comparison_digest`, `comparison_base_sha`, `target_branch`, `source_url`, `contributor_login`, `bar_passed`), confirmed check-run ID, and atomic published-offer coordinates for `<repository>#<pull>` subjects, or the confirmed check-run ID, typed status/conclusion, and output title/summary (or `uncertain` recovery state after an unknown-outcome creation failure) for `check:<repository>:<sha>` subjects (`NULL` for all other subject kinds). |
 <!-- /planned-change:outside-pr-intake -->
 
 <!-- planned-change:outside-pr-intake -->
@@ -1329,15 +1329,18 @@ replaced, dependency branch deleted, proposal merged or closed) are removed.
 <!-- change:outside-pr-intake -->
 Rows are written in one short transaction under `state/writer.lock` after the
 GitHub read (or proposal opening or unmet readiness check) finishes, never
-spanning network I/O. Contribution observation rows retain the current
-observation until superseded, moved to draft, or closed and settled;
-neutral-head markers remain while that head is an active non-outside pull
-request or integrate candidate with no outside pull request on the same SHA.
-Check-run state lives exclusively on GitHub and is correlated live by
-`(repository, sha, verified App, external_id)`. Conditional reads use
-`request_validators`. Neither store archives proposal bodies or advice. For
-other subjects one row exists per subject Git observation currently finds; rows
-for subjects Git observation no longer finds (candidate promoted or replaced,
+spanning network I/O. Contribution observation rows (`<repository>#<pull>`)
+retain the current observation until superseded, moved to draft, or closed and
+settled. Per-SHA check records (`check:<repository>:<sha>`) are written only
+after GitHub confirms a check write (or after a creation fails with an unknown
+outcome, marking `uncertain` so the retry correlates via `list_check_runs`
+before creating), remain while any open pull request (including draft or
+settled) or the active integrate candidate carries that SHA, and are pruned
+once no open pull request or integrate candidate carries that SHA. Conditional
+reads use `request_validators`. Neither store archives proposal bodies or
+advice. For other subjects one row exists per subject Git observation currently
+finds; rows for subjects Git observation no longer finds (candidate promoted or
+replaced,
 dependency branch deleted, proposal merged or closed) are removed.
 <!-- /planned-change:outside-pr-intake -->
 

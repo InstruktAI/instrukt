@@ -15,11 +15,64 @@ use serde::{Deserialize, Serialize};
 
 use super::_read_heads::ReadSubjectKind;
 use super::{RunnerState, StateError, db_path, invalid, sql};
+use crate::interfaces::{CheckRunConclusion, CheckRunStatus};
+
+/// Prefix for per-SHA published check-run records stored in `read_heads` under
+/// [`ReadSubjectKind::Contribution`].
+pub(crate) const CONTRIBUTION_CHECK_KEY_PREFIX: &str = "check:";
 
 /// Returns the `read_heads.subject_key` for one source PR's comparison and
 /// publication coordinates.
 pub fn contribution_observation_key(repository: &str, pull_request: u64) -> String {
     format!("{repository}#{pull_request}")
+}
+
+/// Returns the `read_heads.subject_key` for one `(repository, sha)` check-run
+/// publication record.
+pub(crate) fn contribution_check_key(repository: &str, sha: &CommitSha) -> String {
+    format!("{CONTRIBUTION_CHECK_KEY_PREFIX}{repository}:{sha}")
+}
+
+/// Runner-owned state of the last `instrukt/contribution-bar` check publication
+/// for one `(repository, sha)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum PublishedCheckState {
+    /// GitHub confirmed `check_run_id` with this exact typed verdict and output.
+    Confirmed {
+        check_run_id: u64,
+        status: CheckRunStatus,
+        conclusion: Option<CheckRunConclusion>,
+        title: String,
+        summary: String,
+    },
+    /// A creation POST failed with a transient/unknown outcome (for example a
+    /// 5xx or transport drop), so the next wake must list and correlate by
+    /// verified App and `external_id` before writing.
+    Uncertain,
+}
+
+/// Persisted per-SHA check-run publication record for one `(project, repository, sha)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PublishedContributionCheck {
+    pub(crate) project: ProjectSlug,
+    pub(crate) repository: String,
+    pub(crate) head_sha: CommitSha,
+    pub(crate) state: PublishedCheckState,
+    pub(crate) updated_at: Timestamp,
+}
+
+impl PublishedContributionCheck {
+    pub(crate) fn is_neutral(&self) -> bool {
+        matches!(
+            self.state,
+            PublishedCheckState::Confirmed {
+                status: CheckRunStatus::Completed,
+                conclusion: Some(CheckRunConclusion::Neutral),
+                ..
+            }
+        )
+    }
 }
 
 /// Confirmed owner offer publication for one compared contribution state.
@@ -179,6 +232,7 @@ pub fn load_project_contribution_observations(
                  FROM read_heads
                  WHERE project = ?1 AND subject_kind = ?2
                    AND contribution_coordinates IS NOT NULL
+                   AND subject_key NOT LIKE 'check:%'
                  ORDER BY subject_key",
             )
             .map_err(&on_sql)?;
@@ -275,6 +329,118 @@ pub fn delete_contribution_observation(
                 project.as_str(),
                 ReadSubjectKind::Contribution.as_str(),
                 key
+            ],
+        )
+        .map_err(&on_sql)?;
+        Ok(())
+    })
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredCheckCoordinates {
+    repository: String,
+    state: PublishedCheckState,
+}
+
+fn decode_check_row(
+    path: &std::path::Path,
+    project: &ProjectSlug,
+    head_raw: &str,
+    observed_raw: &str,
+    coords_json: &str,
+) -> Result<PublishedContributionCheck, StateError> {
+    let head_sha = CommitSha::parse(head_raw).map_err(|e| invalid(path, e))?;
+    let updated_at = observed_raw
+        .parse::<Timestamp>()
+        .map_err(|e| invalid(path, e))?;
+    let coords: StoredCheckCoordinates =
+        serde_json::from_str(coords_json).map_err(|e| invalid(path, e))?;
+    Ok(PublishedContributionCheck {
+        project: project.clone(),
+        repository: coords.repository,
+        head_sha,
+        state: coords.state,
+        updated_at,
+    })
+}
+
+/// Lock-free read of all per-SHA published check-run records for `project`.
+pub(crate) fn load_project_contribution_checks(
+    state: &RunnerState,
+    project: &ProjectSlug,
+) -> Result<Vec<PublishedContributionCheck>, StateError> {
+    let loaded = state.read(|conn, path| {
+        let on_sql = sql(path);
+        let mut stmt = conn
+            .prepare(
+                "SELECT head, observed_at, contribution_coordinates
+                 FROM read_heads
+                 WHERE project = ?1 AND subject_kind = ?2
+                   AND contribution_coordinates IS NOT NULL
+                   AND subject_key LIKE 'check:%'
+                 ORDER BY subject_key",
+            )
+            .map_err(&on_sql)?;
+        let rows = stmt
+            .query_map(
+                params![project.as_str(), ReadSubjectKind::Contribution.as_str()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .map_err(&on_sql)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (head_raw, observed_raw, coords_json) = row.map_err(&on_sql)?;
+            out.push(decode_check_row(
+                path,
+                project,
+                &head_raw,
+                &observed_raw,
+                &coords_json,
+            )?);
+        }
+        Ok(out)
+    })?;
+    Ok(loaded.unwrap_or_default())
+}
+
+/// Persists a per-SHA check-run publication record in `read_heads` under
+/// `subject_kind = 'contribution'` and key `check:<repository>:<sha>`.
+pub(crate) fn upsert_contribution_check(
+    state: &RunnerState,
+    record: &PublishedContributionCheck,
+) -> Result<(), StateError> {
+    let key = contribution_check_key(&record.repository, &record.head_sha);
+    let coords = StoredCheckCoordinates {
+        repository: record.repository.clone(),
+        state: record.state.clone(),
+    };
+    let coords_json =
+        serde_json::to_string(&coords).map_err(|e| invalid(&state.home().state_db_file(), e))?;
+    state.write(|tx| {
+        let path = db_path(tx);
+        let on_sql = sql(&path);
+        tx.execute(
+            "INSERT INTO read_heads (
+                 project, subject_kind, subject_key, head, observed_at, contribution_coordinates
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (project, subject_kind, subject_key) DO UPDATE SET
+                 head = excluded.head,
+                 observed_at = excluded.observed_at,
+                 contribution_coordinates = excluded.contribution_coordinates",
+            params![
+                record.project.as_str(),
+                ReadSubjectKind::Contribution.as_str(),
+                key,
+                record.head_sha.as_str(),
+                record.updated_at.to_string(),
+                coords_json,
             ],
         )
         .map_err(&on_sql)?;
