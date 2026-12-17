@@ -190,6 +190,17 @@ the authoring session.
     state. Production code resolves each location the same way, never by constructing it from a
     broad base.
 
+    **Ambient VCS hook variables never reach a disposable test repository.** When a git hook
+    (such as `pre-commit`) invokes a test suite or disposable-repository check, clear Git's own
+    current repository-local environment variable set (queried dynamically from Git rather than
+    hardcoded) at that test-runner boundary so a test subprocess cannot inherit `GIT_DIR`,
+    `GIT_INDEX_FILE`, or `GIT_COMMON_DIR` and mutate the host repository, while leaving checks
+    that intentionally inspect the host commit's staged index untouched. Every test and test
+    fixture that drives a real VCS subprocess uses the project's isolated VCS helper or shared
+    test-repository fixture rather than an ad-hoc raw VCS command, and obeys the language testing
+    policy's placement boundary between fast unit tests and subprocess integration tests
+    (`sdlc/policy/quality-predicate-registry`, `TQ-10`, `TQ-14`).
+
 ## Rationale
 
 - Verification independence (`general/principle/verification-independence`) is
@@ -230,6 +241,7 @@ the authoring session.
   arbitrary sleep, or a shrunk timeout raced against a real delay; the remedy is condition-based
   synchronization or a controlled clock, never a widened margin.
 - The test-quality review lane enforces the synthetic-fixture boundary (rule 1).
+- The test-quality review lane enforces test placement and isolation (`sdlc/policy/quality-predicate-registry`, `TQ-10`, `TQ-14`).
 
 ## Exceptions
 

@@ -1,6 +1,6 @@
 ---
-source_sha256: 4f6808016c62d409081239ec6205d6fbb58da6fca6fac0bab0fed71dd8b51e65
-model: gpt-6.3-astra
+source_sha256: dd884bdb8edab7341c9145ae983807fc1c3b378baa026addafac68ddd2965b91
+model: gemini-4-neon
 ---
 - lanes = review-time enforcement of DoD gates (scope = requirement contract); single catalog; new DoD gate should grow a lane naming its authority.
 - MUST execute applicable lanes in `sdlc/procedure/lifecycle/work/review-build`, `sdlc/procedure/lifecycle/work/review-commits` (resolves scope intent basis), `sdlc/procedure/lifecycle/prepare/review-prd` and `sdlc/procedure/lifecycle/prepare/review-architecture` through `sdlc/procedure/lifecycle/review`; `sdlc/procedure/lifecycle/prepare/plan-draft` and `sdlc/procedure/lifecycle/prepare/review-plan` MUST anticipate/pre-satisfy build checks.
@@ -81,7 +81,7 @@ model: gpt-6.3-astra
 - MUST reject tests pinning superseded owned config/artifact/aggregate shape even with `TQ-11` migration/golden fixture (`sdlc/policy/backward-compatibility-hygiene`); migration test asserts current shape.
 - MUST reject refactor-leftover checks asserting removed source path absent and directory-walk filesystem inventory snapshots; assert direct condition instead.
 - MUST migrate touched string-assertion-exempt test file to snapshots and remove from exemption list same change; untouched exempt file acceptable.
-- MUST apply `TQ-01`-`TQ-13` and weak-test/snapshot/reservation rules, including unreserved/colliding bindings at plan review via `instrukt specs reserve`, placeholder/xfail spec tests, static-property meta-tests `TQ-08`, missing migration golden fixtures `TQ-11`, unreviewed snapshot deltas `TQ-12`.
+- MUST apply `TQ-01`-`TQ-14` and weak-test/snapshot/isolation/reservation rules, including unreserved/colliding bindings at plan review via `instrukt specs reserve`, placeholder/xfail spec tests, static-property meta-tests `TQ-08`, language placement breaches `TQ-10`, missing migration golden fixtures `TQ-11`, unreviewed snapshot deltas `TQ-12`, and test/hook-boundary isolation breaches `TQ-14`.
 - MUST browser/web UI changes without downstream live verification independently verify observable behavior via review browser smoke, CI browser verification | separate `verifier` pass per `sdlc/procedure/lifecycle/review`.
 - Requirement-Violation = unreserved/colliding scenario binding at plan review.
 - Important = unbound in-scope delivered scenario absent opt-out, weak test/unnameable mutation, `functional` non-boundary unit test (Critical if replacing/weakening prepare-delivered assertion), unreviewed snapshot delta, other registry/testing breach, missing browser smoke without downstream `verifier` (`HOTFIX_DEFERRED` | ad-hoc commit); drop supplemental cleanup where strong behavioral test already exists.
