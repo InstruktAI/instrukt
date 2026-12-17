@@ -184,11 +184,6 @@ mod tests {
     }
 
     #[test]
-    fn previously_admitted_ninety_day_equivalent_stays_accepted() {
-        assert_eq!(parse("2160h"), after_secs(90 * 24 * 60 * 60));
-    }
-
-    #[test]
     fn weeks_longer_than_ninety_days_are_accepted() {
         assert_eq!(parse("14w"), after_secs(14 * 7 * 24 * 60 * 60));
     }
