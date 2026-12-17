@@ -12,6 +12,7 @@ use instrukt_core::state_db;
 use jiff::Timestamp;
 
 use super::_participants::{Inspected, Work};
+use super::_rotation::{BackupGeneration, MAX_BACKUP_ATTEMPTS};
 use super::{BackupStep, MigrationError, UnsafePath};
 
 /// What the boundary did.
@@ -21,6 +22,10 @@ pub struct Upgraded {
     pub migrated: bool,
     /// The backup's location and each completed migration.
     pub notices: Vec<String>,
+    /// Fresh live-work snapshot eligible for predecessor retirement after
+    /// healthy convergence (`None` when no live backup was written or earlier
+    /// copies needed credential repair on this upgrade).
+    pub(super) rotation_snapshot: Option<BackupGeneration>,
 }
 
 pub(super) fn migrate(
@@ -28,6 +33,7 @@ pub(super) fn migrate(
     mut pending: Inspected<'_>,
     now: Timestamp,
 ) -> Result<Upgraded, MigrationError> {
+    let had_earlier_copies = pending.has_earlier_copies();
     let work = pending.prepare(home)?;
     let mut notices = Vec::new();
     if work == Work::None {
@@ -35,21 +41,22 @@ pub(super) fn migrate(
         return Ok(Upgraded {
             migrated: false,
             notices,
+            rotation_snapshot: None,
         });
     }
     let backup = if work == Work::Live {
-        let backup = back_up(home, now, &pending)?;
+        let (generation, path) = back_up(home, now, &pending)?;
         notices.push(format!(
             "pre-migration backup written to {}",
-            backup.display()
+            path.display()
         ));
-        Some(backup)
+        Some((generation, path))
     } else {
         None
     };
     let mut completed = Vec::new();
     if let Err(source) = pending.migrate(home, &mut completed) {
-        if let Some(backup) = backup {
+        if let Some((_, backup)) = backup {
             tracing::error!(
                 event = "live_home_migration_failed",
                 backup = %backup.display(),
@@ -67,9 +74,13 @@ pub(super) fn migrate(
     }
     notices.extend(completed);
     pending.cleanup(home, &mut notices);
+    let rotation_snapshot = backup
+        .filter(|_| !had_earlier_copies)
+        .map(|(generation, _)| generation);
     Ok(Upgraded {
         migrated: true,
         notices,
+        rotation_snapshot,
     })
 }
 
@@ -77,11 +88,10 @@ fn back_up(
     home: &Home,
     now: Timestamp,
     pending: &Inspected<'_>,
-) -> Result<PathBuf, MigrationError> {
+) -> Result<(BackupGeneration, PathBuf), MigrationError> {
     let backups_root = home.root().join("backups");
     ensure_owner_dir(&backups_root)?;
-    let stamp = now.strftime("%Y%m%dT%H%M%SZ").to_string();
-    let backup_dir = allocate_backup_dir(&backups_root, &stamp)?;
+    let (generation, backup_dir) = allocate_backup_dir(&backups_root, now)?;
 
     let targets = pending.targets();
     let mut seen = BTreeSet::new();
@@ -93,8 +103,19 @@ fn back_up(
 
     let mut seen = BTreeSet::new();
     for (name, source) in targets.inputs.into_iter().chain(targets.databases) {
-        if !seen.insert(source.clone()) || std::fs::symlink_metadata(&source).is_err() {
+        if !seen.insert(source.clone()) {
             continue;
+        }
+        match std::fs::symlink_metadata(&source) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(MigrationError::BackupIo {
+                    step: BackupStep::Inspect,
+                    path: source,
+                    source: error,
+                });
+            }
         }
         state_db::refuse_link(name, &source)?;
         let destination = backup_destination(home, &backup_dir, &source);
@@ -121,20 +142,31 @@ fn back_up(
         path = %backup_dir.display(),
         "the home was backed up before its migration"
     );
-    Ok(backup_dir)
+    Ok((generation, backup_dir))
 }
 
-fn allocate_backup_dir(backups_root: &Path, stamp: &str) -> Result<PathBuf, MigrationError> {
-    for attempt in 1u32..=1000 {
-        let name = if attempt == 1 {
-            format!("pre-migrate-{stamp}")
-        } else {
-            format!("pre-migrate-{stamp}-{attempt}")
+fn allocate_backup_dir(
+    backups_root: &Path,
+    now: Timestamp,
+) -> Result<(BackupGeneration, PathBuf), MigrationError> {
+    for attempt in 1u32..=MAX_BACKUP_ATTEMPTS {
+        let Some(generation) = BackupGeneration::new(now, attempt) else {
+            break;
         };
-        let candidate = backups_root.join(name);
-        if std::fs::symlink_metadata(&candidate).is_err() {
-            ensure_owner_dir(&candidate)?;
-            return Ok(candidate);
+        let candidate = backups_root.join(generation.dir_name());
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                ensure_owner_dir(&candidate)?;
+                return Ok((generation, candidate));
+            }
+            Err(source) => {
+                return Err(MigrationError::BackupIo {
+                    step: BackupStep::Inspect,
+                    path: candidate,
+                    source,
+                });
+            }
         }
     }
     Err(MigrationError::BackupName {
@@ -150,22 +182,26 @@ fn ensure_owner_dir(dir: &Path) -> Result<(), MigrationError> {
             source,
         }
     };
-    if let Ok(meta) = std::fs::symlink_metadata(dir) {
-        let reason = if meta.file_type().is_symlink() {
-            Some(UnsafePath::SymbolicLink)
-        } else if !meta.is_dir() {
-            Some(UnsafePath::NotADirectory)
-        } else {
-            None
-        };
-        if let Some(reason) = reason {
-            return Err(MigrationError::UnsafeBackupPath {
-                path: dir.to_path_buf(),
-                reason,
-            });
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            let reason = if meta.file_type().is_symlink() {
+                Some(UnsafePath::SymbolicLink)
+            } else if !meta.is_dir() {
+                Some(UnsafePath::NotADirectory)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return Err(MigrationError::UnsafeBackupPath {
+                    path: dir.to_path_buf(),
+                    reason,
+                });
+            }
         }
-    } else {
-        fsx::create_dir_all(dir).map_err(failed(BackupStep::Create))?;
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            fsx::create_dir_all(dir).map_err(failed(BackupStep::Create))?;
+        }
+        Err(source) => return Err(failed(BackupStep::Inspect)(source)),
     }
     fsx::set_permissions(dir, Permissions::from_mode(0o700)).map_err(failed(BackupStep::Protect))
 }

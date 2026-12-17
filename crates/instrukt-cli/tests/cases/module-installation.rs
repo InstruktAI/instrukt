@@ -5418,3 +5418,51 @@ expires_at: 2030-01-11T00:00:00Z
         )
     );
 }
+
+#[test]
+fn upgrade_preserves_older_backups_when_self_update_bookkeeping_is_unreadable() {
+    let mut env = TestEnv::new();
+    let home = env.home().to_path_buf();
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        env.instrukt_home().join("agents.yaml"),
+        "schema_version: 4\nroles: {planner: {tier: light}}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.instrukt_home().join("state/self-update.json"),
+        b"{not valid json",
+    )
+    .unwrap();
+    let backups = env.instrukt_home().join("backups");
+    let older = backups.join("pre-migrate-20250101T000000Z");
+    std::fs::create_dir_all(&older).unwrap();
+    std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&older, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(older.join("instrukt.yaml"), "older-kept\n").unwrap();
+    std::fs::set_permissions(
+        older.join("instrukt.yaml"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+
+    env.set_env("INSTRUKT_NOW", "2030-01-05T12:00:00Z");
+    env.run(&home, ["install"]).success();
+
+    assert_eq!(
+        std::fs::read_to_string(older.join("instrukt.yaml")).unwrap(),
+        "older-kept\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(backups.join("pre-migrate-20300105T120000Z/agents.yaml")).unwrap(),
+        "schema_version: 4\nroles: {planner: {tier: light}}\n"
+    );
+}

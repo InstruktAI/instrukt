@@ -12,6 +12,7 @@ mod _package;
 mod _participants;
 mod _proposals;
 mod _retired;
+pub(crate) mod _rotation;
 mod _services;
 mod _stores;
 mod _transcription;
@@ -288,12 +289,20 @@ pub fn install<C, E>(
         upgraded
     };
     let mut report = apply(context, &|request| {
-        converge(&Request {
+        let mut report = converge(&Request {
             check,
             migrated: upgraded.migrated,
             defer_runner_restart,
             ..request.clone()
-        })
+        })?;
+        if !check
+            && !defer_runner_restart
+            && report.healthy()
+            && let Some(snapshot) = upgraded.rotation_snapshot.as_ref()
+        {
+            _rotation::retire_after_direct_install(request, snapshot, &mut report.notices);
+        }
+        Ok(report)
     })?;
     report.notices.splice(0..0, upgraded.notices);
     Ok(report)
