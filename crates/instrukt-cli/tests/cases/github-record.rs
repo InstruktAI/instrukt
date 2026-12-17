@@ -5754,6 +5754,63 @@ fn finds_existing_work_by_issue_type() {
 }
 
 #[test]
+fn refused_issue_type_patch_settles_to_kind_label_fallback() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change"])
+        .unwrap();
+    project
+        .github
+        .set_refuse_unsupported_issue_types(REPOSITORY, true)
+        .unwrap();
+
+    project.create(
+        "refused-bug",
+        "bug",
+        "Bug when GitHub refuses unsupported Issue Type with 422.",
+    );
+    project.tick();
+
+    let bug_issue = issue_by_title(&project, "refused-bug")["number"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        project
+            .github
+            .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{bug_issue}"))
+            .unwrap()
+            .iter()
+            .any(|req| req.status == 422),
+        "unsupported Issue Type assignment must exercise GitHub 422 refusal"
+    );
+    assert_eq!(
+        project.github.issue_type(REPOSITORY, bug_issue).unwrap(),
+        None
+    );
+    insta::assert_debug_snapshot!(
+        issue_label_set(
+            &project
+                .github
+                .issue(REPOSITORY, bug_issue)
+                .unwrap()
+                .unwrap(),
+        ),
+        @r#"
+    {
+        "instrukt",
+        "kind:bug",
+        "status:active",
+    }
+    "#
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "refused-bug"])),
+        @"reflection: reflected to GitHub"
+    );
+}
+
+#[test]
 fn structural_holder_converges_issue_type_on_upgrade() {
     let project = Project::new();
     project.create("parent-holder", "feature", "Holder parent.");
