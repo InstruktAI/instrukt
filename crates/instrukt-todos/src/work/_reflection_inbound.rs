@@ -92,19 +92,16 @@ impl ReflectionSession<'_> {
         if let Some(issue) = self.session.items[index].reflection.issue {
             let kind = self.session.items[index].record.kind;
             let mut native = self.session.items[index].reflection.native_issue.clone();
-            let reopened = super::_native_issue::observe_remote_type(
+            super::_native_issue::observe_remote_type(
                 &mut native,
                 &self.repository,
                 issue,
                 kind,
                 &fresh.issue,
             );
-            if native != self.session.items[index].reflection.native_issue || reopened {
+            if native != self.session.items[index].reflection.native_issue {
                 self.session.amend(index, |r| {
                     r.native_issue = native.clone();
-                    if reopened {
-                        r.pending = true;
-                    }
                 })?;
             }
         }
@@ -141,16 +138,21 @@ impl ReflectionSession<'_> {
     ) -> Result<(), WorkError> {
         let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
         let item = &self.session.items[index];
-        let emit_kind_label = super::_native_issue::inbound_emit_kind_label(
+        let kind_choice = super::_native_issue::settled_kind_label_choice(
             &item.reflection.native_issue,
             item.record.kind,
         );
         let expected = super::_envelope::expected_output_labels(
             &item.record,
             irreversible_sign_off,
-            emit_kind_label,
+            kind_choice.unwrap_or(false),
         );
-        if output_labels_drifted(&expected, snapshot, defer_bidirectional_labels) {
+        if output_labels_drifted(
+            &expected,
+            snapshot,
+            defer_bidirectional_labels,
+            kind_choice.is_none(),
+        ) {
             self.session
                 .amend(index, |reflection| reflection.pending = true)?;
         }
@@ -536,10 +538,12 @@ fn output_labels_drifted(
     expected_labels: &[String],
     snapshot: &serde_json::Value,
     defer_bidirectional_labels: bool,
+    defer_kind_label: bool,
 ) -> bool {
     let include = |label: &str| {
-        !defer_bidirectional_labels
-            || (label != "on-hold" && label != _reflect::NEEDS_SIGN_OFF_LABEL)
+        (!defer_bidirectional_labels
+            || (label != "on-hold" && label != _reflect::NEEDS_SIGN_OFF_LABEL))
+            && (!defer_kind_label || !label.starts_with("kind:"))
     };
     let expected: std::collections::BTreeSet<&str> = expected_labels
         .iter()
@@ -764,11 +768,13 @@ mod tests {
         assert!(!output_labels_drifted(
             &expected,
             &snapshot_with_unverified_bidirectional,
-            true
+            true,
+            false
         ));
         assert!(output_labels_drifted(
             &expected,
             &snapshot_with_unverified_bidirectional,
+            false,
             false
         ));
 
@@ -783,7 +789,8 @@ mod tests {
         assert!(output_labels_drifted(
             &expected,
             &snapshot_with_other_output_drift,
-            true
+            true,
+            false
         ));
     }
 
@@ -848,6 +855,7 @@ mod tests {
         assert!(!output_labels_drifted(
             &expected_holder,
             &matching_holder_snapshot,
+            false,
             false
         ));
     }
@@ -867,6 +875,7 @@ mod tests {
         assert!(output_labels_drifted(
             &expected_holder,
             &holder_missing_status,
+            false,
             false
         ));
     }
@@ -886,6 +895,7 @@ mod tests {
         assert!(output_labels_drifted(
             &expected_active,
             &active_with_stray_holder,
+            false,
             false
         ));
     }

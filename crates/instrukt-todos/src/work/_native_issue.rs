@@ -427,24 +427,31 @@ pub(crate) fn presentation_for(
     }
 }
 
-/// Whether inbound output-label drift checks expect `kind:<kind>` for `record`:
-/// omit it once a native Issue Type is confirmed applied; expect it otherwise
-/// so fallback labels are repaired and unobserved upgraded rows wait for flush.
-pub(crate) fn inbound_emit_kind_label(state: &NativeIssueState, kind: TodoKind) -> bool {
-    !matches!(state.kind, Some(NativeKindOutcome::Applied { kind: k }) if k == kind)
+/// The settled `kind:<kind>` label expectation for inbound output-label drift
+/// checks: `Some(false)` when native Issue Type is confirmed applied,
+/// `Some(true)` when native Issue Type is confirmed unavailable, and `None`
+/// when the type decision is unsettled or reopened so `native_sync_owed`
+/// reconciles the type without forcing a redundant presentation PATCH.
+pub(crate) fn settled_kind_label_choice(state: &NativeIssueState, kind: TodoKind) -> Option<bool> {
+    match state.kind {
+        Some(NativeKindOutcome::Applied { kind: k }) if k == kind => Some(false),
+        Some(NativeKindOutcome::Unavailable { kind: k }) if k == kind => Some(true),
+        _ => None,
+    }
 }
 
 /// Updates `state.kind` from a fresh inbound issue snapshot:
 /// - An observed matching type confirms `Applied` (superseding cached `Unavailable`).
 /// - A confirmed `Applied` type that changed or cleared on GitHub reopens
-///   `state.kind = None` and returns `true` so the next flush re-applies it.
+///   `state.kind = None` so `native_sync_owed` re-applies it on flush without
+///   forcing a body/labels PATCH when presentation is unchanged.
 pub(crate) fn observe_remote_type(
     state: &mut NativeIssueState,
     repository: &str,
     issue: IssueRef,
     kind: TodoKind,
     snapshot: &Value,
-) -> bool {
+) {
     let expected = github_type_name(kind);
     let observed = snapshot["type"]["name"].as_str();
     if observed == Some(expected) {
@@ -455,14 +462,10 @@ pub(crate) fn observe_remote_type(
             });
             state.kind = Some(NativeKindOutcome::Applied { kind });
         }
-        false
     } else if state.is_bound_to(repository, issue)
         && state.kind == Some(NativeKindOutcome::Applied { kind })
     {
         state.kind = None;
-        true
-    } else {
-        false
     }
 }
 
