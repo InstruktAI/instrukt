@@ -311,8 +311,8 @@ mod tests {
     }
 
     #[test]
-    fn nested_holders_complete_bottom_up_regardless_of_input_order_and_idempotently() {
-        let mut forward = vec![
+    fn nested_holders_complete_bottom_up_regardless_of_input_order() {
+        let forward = vec![
             gnode("ou", TodoStatus::StructuralHolder, None),
             gnode("in", TodoStatus::StructuralHolder, Some("ou")),
             gnode("c1", TodoStatus::Delivered, Some("in")),
@@ -324,27 +324,38 @@ mod tests {
         let first = completable_holders(&forward, &none, None);
         assert_eq!(first, vec![gid("in"), gid("ou")]);
         assert_eq!(completable_holders(&reversed, &none, None), first);
-
-        // Applying Delivered to returned holders yields an empty second pass.
-        for node in &mut forward {
-            if first.contains(&node.id) {
-                node.status = TodoStatus::Delivered;
-            }
-        }
-        assert!(completable_holders(&forward, &none, None).is_empty());
     }
 
     #[test]
-    fn empty_and_all_removed_subtrees_stay_open_and_block_ancestors() {
-        let none = BTreeSet::new();
+    fn already_delivered_holders_are_not_returned_again() {
+        let nodes = vec![
+            gnode("ou", TodoStatus::Delivered, None),
+            gnode("in", TodoStatus::Delivered, Some("ou")),
+            gnode("c1", TodoStatus::Delivered, Some("in")),
+            gnode("c2", TodoStatus::Delivered, Some("ou")),
+        ];
+        assert!(completable_holders(&nodes, &BTreeSet::new(), None).is_empty());
+    }
+
+    #[test]
+    fn empty_holder_stays_open_and_blocks_outer_holder() {
         let nodes = vec![
             gnode("ou", TodoStatus::StructuralHolder, None),
             gnode("em", TodoStatus::StructuralHolder, Some("ou")),
+            gnode("d1", TodoStatus::Delivered, Some("ou")),
+        ];
+        assert!(completable_holders(&nodes, &BTreeSet::new(), None).is_empty());
+    }
+
+    #[test]
+    fn holder_with_only_removed_children_stays_open_and_blocks_outer_holder() {
+        let nodes = vec![
+            gnode("ou", TodoStatus::StructuralHolder, None),
             gnode("rm", TodoStatus::StructuralHolder, Some("ou")),
             gnode("r1", TodoStatus::Removed, Some("rm")),
             gnode("d1", TodoStatus::Delivered, Some("ou")),
         ];
-        assert!(completable_holders(&nodes, &none, None).is_empty());
+        assert!(completable_holders(&nodes, &BTreeSet::new(), None).is_empty());
         assert!(!counts_as_member(TodoStatus::Removed));
         assert!(counts_as_member(TodoStatus::Delivered));
         assert!(counts_as_member(TodoStatus::Active));
@@ -353,29 +364,40 @@ mod tests {
     }
 
     #[test]
-    fn mixed_siblings_and_blocked_inner_groups_require_all_counted_members_delivered() {
-        let none = BTreeSet::new();
-        // Delivered + Removed completes; Active or Iceboxed blocks.
-        let mixed_with_removed = vec![
+    fn removed_sibling_does_not_block_holder_completion() {
+        let nodes = vec![
             gnode("h1", TodoStatus::StructuralHolder, None),
             gnode("d1", TodoStatus::Delivered, Some("h1")),
             gnode("r1", TodoStatus::Removed, Some("h1")),
         ];
         assert_eq!(
-            completable_holders(&mixed_with_removed, &none, None),
+            completable_holders(&nodes, &BTreeSet::new(), None),
             vec![gid("h1")]
         );
+    }
 
-        for blocking in [TodoStatus::Active, TodoStatus::Iceboxed] {
-            let blocked_inner = vec![
-                gnode("ou", TodoStatus::StructuralHolder, None),
-                gnode("in", TodoStatus::StructuralHolder, Some("ou")),
-                gnode("d1", TodoStatus::Delivered, Some("in")),
-                gnode("b1", blocking, Some("in")),
-                gnode("d2", TodoStatus::Delivered, Some("ou")),
-            ];
-            assert!(completable_holders(&blocked_inner, &none, None).is_empty());
-        }
+    #[test]
+    fn active_inner_child_blocks_nested_holder_completion() {
+        let nodes = vec![
+            gnode("ou", TodoStatus::StructuralHolder, None),
+            gnode("in", TodoStatus::StructuralHolder, Some("ou")),
+            gnode("d1", TodoStatus::Delivered, Some("in")),
+            gnode("b1", TodoStatus::Active, Some("in")),
+            gnode("d2", TodoStatus::Delivered, Some("ou")),
+        ];
+        assert!(completable_holders(&nodes, &BTreeSet::new(), None).is_empty());
+    }
+
+    #[test]
+    fn iceboxed_inner_child_blocks_nested_holder_completion() {
+        let nodes = vec![
+            gnode("ou", TodoStatus::StructuralHolder, None),
+            gnode("in", TodoStatus::StructuralHolder, Some("ou")),
+            gnode("d1", TodoStatus::Delivered, Some("in")),
+            gnode("b1", TodoStatus::Iceboxed, Some("in")),
+            gnode("d2", TodoStatus::Delivered, Some("ou")),
+        ];
+        assert!(completable_holders(&nodes, &BTreeSet::new(), None).is_empty());
     }
 
     #[test]
@@ -398,8 +420,22 @@ mod tests {
     }
 
     #[test]
-    fn scoped_chains_ignore_unrelated_qualifying_holders_and_unknown_parents() {
-        let none = BTreeSet::new();
+    fn scoped_chains_ignore_unrelated_qualifying_holders() {
+        let nodes = vec![
+            gnode("u1", TodoStatus::StructuralHolder, None),
+            gnode("ud", TodoStatus::Delivered, Some("u1")),
+            gnode("t1", TodoStatus::StructuralHolder, None),
+            gnode("td", TodoStatus::Delivered, Some("t1")),
+        ];
+        let scope = ancestor_chains(&nodes, &[gid("t1")]);
+        assert_eq!(
+            completable_holders(&nodes, &BTreeSet::new(), Some(&scope)),
+            vec![gid("t1")]
+        );
+    }
+
+    #[test]
+    fn unscoped_completion_includes_all_qualifying_holders_and_ignores_unknown_parents() {
         let nodes = vec![
             gnode("u1", TodoStatus::StructuralHolder, None),
             gnode("ud", TodoStatus::Delivered, Some("u1")),
@@ -407,20 +443,14 @@ mod tests {
             gnode("td", TodoStatus::Delivered, Some("t1")),
             gnode("or", TodoStatus::Delivered, Some("zz")),
         ];
-        let scope = ancestor_chains(&nodes, &[gid("t1")]);
         assert_eq!(
-            completable_holders(&nodes, &none, Some(&scope)),
-            vec![gid("t1")]
-        );
-        // Unscoped catches both qualifying holders and ignores unknown parent `zz`.
-        assert_eq!(
-            completable_holders(&nodes, &none, None),
+            completable_holders(&nodes, &BTreeSet::new(), None),
             vec![gid("t1"), gid("u1")]
         );
     }
 
     #[test]
-    fn protected_holders_stay_open_and_keep_ancestors_waiting_and_cycles_never_complete() {
+    fn protected_inner_holder_stays_open_and_keeps_outer_waiting() {
         let nested = vec![
             gnode("ou", TodoStatus::StructuralHolder, None),
             gnode("in", TodoStatus::StructuralHolder, Some("ou")),
@@ -428,14 +458,24 @@ mod tests {
         ];
         let inner_protected = BTreeSet::from([gid("in")]);
         assert!(completable_holders(&nested, &inner_protected, None).is_empty());
+    }
 
+    #[test]
+    fn protected_outer_holder_stays_open_while_unprotected_inner_completes() {
+        let nested = vec![
+            gnode("ou", TodoStatus::StructuralHolder, None),
+            gnode("in", TodoStatus::StructuralHolder, Some("ou")),
+            gnode("d1", TodoStatus::Delivered, Some("in")),
+        ];
         let outer_protected = BTreeSet::from([gid("ou")]);
         assert_eq!(
             completable_holders(&nested, &outer_protected, None),
             vec![gid("in")]
         );
+    }
 
-        // Two holders grouped under each other (or self-grouped) never complete.
+    #[test]
+    fn cyclic_holders_never_complete() {
         let cyclic = vec![
             gnode("a1", TodoStatus::StructuralHolder, Some("b1")),
             gnode("b1", TodoStatus::StructuralHolder, Some("a1")),

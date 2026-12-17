@@ -413,10 +413,108 @@ impl Fixture {
         )?;
         Ok(pending != 0)
     }
+
+    fn run_task_to_success(
+        &self,
+        group_slug: &str,
+        task_slug: &str,
+        session_id: &str,
+        schedule: TaskSchedule,
+    ) -> Result<(TodoRecord, TodoRecord), Box<dyn std::error::Error>> {
+        let human_work = self.work();
+        let occurrence: Timestamp = "2026-12-17T12:00:00Z".parse()?;
+        let role = RoleName::parse("task-preparer")?;
+        let preparer: SessionRef = session_id.parse()?;
+        let agent_work = self.work_as(&preparer);
+        let holder = self.create(&human_work, group_slug, TodoKind::Change, None, &[])?;
+        let task = self.create_task(&human_work, task_slug, group_slug, schedule.clone())?;
+        agent_work.write_artifact(
+            &self.project,
+            &task.slug,
+            artifact_names::TASK_PLAN,
+            "Run the prepared command once.",
+        )?;
+        human_work.stamp(
+            &self.project,
+            &task.slug,
+            &StampRequest::Approval {
+                gate: ApprovalGate::Task,
+                session: None,
+                reasoning: None,
+            },
+            &self.project.root,
+            None,
+        )?;
+        let evidence = instrukt_todos::evidence::WorkEvidence::evidence(
+            &human_work,
+            &self.project,
+            &task.slug,
+        )?
+        .ok_or("missing task evidence")?;
+        let plan = authorized_task_plan(&evidence).ok_or("task plan not authorized")?;
+        human_work.reserve_task_run(
+            &self.project,
+            &task.slug,
+            &TaskRunReservationRequest {
+                occurrence,
+                writer: preparer.clone(),
+                role,
+                plan,
+                timing_basis: TaskTimingBasis::from_schedule(Some(&schedule)),
+            },
+        )?;
+        human_work.record_firing_started(&self.project, &task.slug, occurrence, &preparer)?;
+        agent_work.stamp(
+            &self.project,
+            &task.slug,
+            &StampRequest::TaskOutcome {
+                result: TaskResult::Success,
+                reason: None,
+                occurrence: Some(occurrence),
+            },
+            &self.project.root,
+            None,
+        )?;
+        Ok((
+            self.record_by_id(&human_work, &task.id)?,
+            self.record_by_id(&human_work, &holder.id)?,
+        ))
+    }
+
+    fn bind_orchestrator(
+        &self,
+        work: &Work,
+        slug: &TodoSlug,
+        session_id: &str,
+        worktree: &Path,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let orch_role = RoleName::parse("todo-orchestrator")?;
+        work.record_claim(&self.project, slug, &Claimant::Runner)?;
+        let key = match work.reserve_dispatch(&self.project, slug, &orch_role, &Lane::Work)? {
+            DispatchReservation::Start { key, .. } => key,
+            _ => return Err("expected start reservation".into()),
+        };
+        let session: SessionRef = session_id.parse()?;
+        work.record_dispatch(
+            &self.project,
+            slug,
+            &AcceptedDispatch {
+                role: orch_role,
+                key: key.clone(),
+                binding: SessionBinding {
+                    session,
+                    key,
+                    worktree: Some(worktree.to_path_buf()),
+                    title: None,
+                },
+            },
+        )?;
+        Ok(())
+    }
 }
 
 #[test]
-fn delivery_and_attachment_serialization_orders_and_rollback()
+fn attachment_before_last_delivery_blocks_holder_completion()
 -> Result<(), Box<dyn std::error::Error>> {
     let f = Fixture::new()?;
     let work = f.work();
@@ -458,6 +556,14 @@ fn delivery_and_attachment_serialization_orders_and_rollback()
         f.exact_view(&work, &holder_after)?.record.status,
         TodoStatus::Delivered
     );
+    Ok(())
+}
+
+#[test]
+fn concurrent_delivery_before_stale_attachment_refuses_in_transaction()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let work = f.work();
 
     // Order B: attacher reads `group-b` while still open (passing session-level
     // `live_ref` and `join_group`), then a concurrent delivery completes `group-b`
@@ -515,6 +621,14 @@ fn delivery_and_attachment_serialization_orders_and_rollback()
         f.record_by_id(&work, &group_b.id)?.status,
         TodoStatus::Delivered
     );
+    Ok(())
+}
+
+#[test]
+fn concurrent_qualifying_holder_before_attachment_refuses_in_transaction()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let work = f.work();
 
     // Concurrent qualifying holder: attacher reads `group-q` open with active `q1`;
     // right before `write_change`, `q1` delivers while `group-q` remains in its
@@ -586,6 +700,14 @@ fn delivery_and_attachment_serialization_orders_and_rollback()
     );
     assert_eq!(f.record_by_id(&work, &dep_q.id)?, dep_q_before);
     assert!(!f.pending_reflection(&group_q.id)?);
+    Ok(())
+}
+
+#[test]
+fn failed_documentation_transfer_rolls_back_propagated_holder_completion()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let work = f.work();
 
     // Whole-transaction rollback after holder propagation: moving `x2` out of
     // `group-x` (leaving only delivered `x1`) into active `new-parent` passes all
@@ -642,12 +764,11 @@ fn delivery_and_attachment_serialization_orders_and_rollback()
 }
 
 #[test]
-fn withdrawal_restoration_reparenting_and_ungrouping_lifecycle()
--> Result<(), Box<dyn std::error::Error>> {
+fn withdrawing_last_unfinished_sibling_completes_holder() -> Result<(), Box<dyn std::error::Error>>
+{
     let f = Fixture::new()?;
     let work = f.work();
 
-    // Withdrawal leaving only delivered siblings completes the holder.
     let h1 = f.create(&work, "h1", TodoKind::Change, None, &[])?;
     let c1 = f.create(&work, "c1", TodoKind::Change, Some("h1"), &[])?;
     let c2 = f.create(&work, "c2", TodoKind::Change, Some("h1"), &[])?;
@@ -658,14 +779,35 @@ fn withdrawal_restoration_reparenting_and_ungrouping_lifecycle()
     assert_eq!(h1_done.status, TodoStatus::Delivered);
     assert_eq!(h1_done.revision, h1_rev + 1);
     assert!(f.pending_reflection(&h1.id)?);
+    Ok(())
+}
 
-    // Restoring `c2` after `h1` closed returns `c2` ungrouped while `h1` stays delivered.
+#[test]
+fn restoring_child_after_closure_detaches_from_delivered_holder()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let work = f.work();
+
+    let h1 = f.create(&work, "h1", TodoKind::Change, None, &[])?;
+    let c1 = f.create(&work, "c1", TodoKind::Change, Some("h1"), &[])?;
+    let c2 = f.create(&work, "c2", TodoKind::Change, Some("h1"), &[])?;
+    work.deliver(&f.project, &c1.slug, &f.head)?;
+    work.remove(&f.project, &c2.slug)?;
+    let h1_done = f.record_by_id(&work, &h1.id)?;
+    assert_eq!(h1_done.status, TodoStatus::Delivered);
+
     let restored_c2 = work.reactivate(&f.project, c2.id.as_str())?.value;
     assert_eq!(restored_c2.status, TodoStatus::Active);
     assert_eq!(restored_c2.group, None);
     assert_eq!(f.record_by_id(&work, &h1.id)?, h1_done);
+    Ok(())
+}
 
-    // Removing every child leaves the holder open (zero remaining members).
+#[test]
+fn withdrawing_every_child_leaves_holder_open() -> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let work = f.work();
+
     let h2 = f.create(&work, "h2", TodoKind::Change, None, &[])?;
     let d1 = f.create(&work, "d1", TodoKind::Change, Some("h2"), &[])?;
     let d2 = f.create(&work, "d2", TodoKind::Change, Some("h2"), &[])?;
@@ -675,25 +817,51 @@ fn withdrawal_restoration_reparenting_and_ungrouping_lifecycle()
         f.record_by_id(&work, &h2.id)?.status,
         TodoStatus::StructuralHolder
     );
+    Ok(())
+}
 
-    // Restoring a child before closure preserves unfinished membership.
+#[test]
+fn restoring_child_before_closure_preserves_group_membership()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let work = f.work();
+
+    let h2 = f.create(&work, "h2", TodoKind::Change, None, &[])?;
+    let d1 = f.create(&work, "d1", TodoKind::Change, Some("h2"), &[])?;
+    let d2 = f.create(&work, "d2", TodoKind::Change, Some("h2"), &[])?;
+    work.remove(&f.project, &d1.slug)?;
+    work.remove(&f.project, &d2.slug)?;
+
     let restored_d1 = work.reactivate(&f.project, d1.id.as_str())?.value;
     assert_eq!(restored_d1.status, TodoStatus::Active);
     assert_eq!(restored_d1.group.as_ref().map(|g| &g.id), Some(&h2.id));
+    Ok(())
+}
 
-    // Reactivating a withdrawn holder whose children were all delivered while
-    // it was withdrawn transitions it to Delivered with exactly one revision bump.
+#[test]
+fn reactivating_withdrawn_holder_with_all_delivered_children_completes_in_one_revision()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let work = f.work();
+
     let h3 = f.create(&work, "h3", TodoKind::Change, None, &[])?;
     let e1 = f.create(&work, "e1", TodoKind::Change, Some("h3"), &[])?;
     work.remove(&f.project, &h3.slug)?;
     work.deliver(&f.project, &e1.slug, &f.head)?;
     let h3_removed_rev = f.record_by_id(&work, &h3.id)?.revision;
+
     let h3_reactivated = work.reactivate(&f.project, h3.id.as_str())?.value;
     assert_eq!(h3_reactivated.status, TodoStatus::Delivered);
     assert_eq!(h3_reactivated.revision, h3_removed_rev + 1);
     assert_eq!(f.record_by_id(&work, &h3.id)?.status, TodoStatus::Delivered);
+    Ok(())
+}
 
-    // Ungrouping the only unfinished sibling completes the old group.
+#[test]
+fn ungrouping_last_unfinished_sibling_completes_holder() -> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let work = f.work();
+
     let h4 = f.create(&work, "h4", TodoKind::Change, None, &[])?;
     let g1 = f.create(&work, "g1", TodoKind::Change, Some("h4"), &[])?;
     let g2 = f.create(&work, "g2", TodoKind::Change, Some("h4"), &[])?;
@@ -711,9 +879,15 @@ fn withdrawal_restoration_reparenting_and_ungrouping_lifecycle()
     let h4_done = f.record_by_id(&work, &h4.id)?;
     assert_eq!(h4_done.status, TodoStatus::Delivered);
     assert_eq!(h4_done.revision, h4_rev + 1);
+    Ok(())
+}
 
-    // Reparenting the only unfinished sibling completes the source group while
-    // keeping the destination group open.
+#[test]
+fn reparenting_last_unfinished_sibling_completes_source_and_keeps_destination_open()
+-> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let work = f.work();
+
     let h5 = f.create(&work, "h5", TodoKind::Change, None, &[])?;
     let k1 = f.create(&work, "k1", TodoKind::Change, Some("h5"), &[])?;
     let k2 = f.create(&work, "k2", TodoKind::Change, Some("h5"), &[])?;
@@ -741,92 +915,32 @@ fn withdrawal_restoration_reparenting_and_ungrouping_lifecycle()
 }
 
 #[test]
-fn one_off_and_recurring_task_outcomes_propagate_group_completion()
--> Result<(), Box<dyn std::error::Error>> {
+fn one_off_task_success_completes_parent_holder() -> Result<(), Box<dyn std::error::Error>> {
     let f = Fixture::new()?;
-    let human_work = f.work();
     let occurrence: Timestamp = "2026-12-17T12:00:00Z".parse()?;
-    let role = RoleName::parse("task-preparer")?;
-
-    let drive_task = |group_slug: &str,
-                      task_slug: &str,
-                      session_id: &str,
-                      schedule: TaskSchedule|
-     -> Result<(TodoRecord, TodoRecord), Box<dyn std::error::Error>> {
-        let preparer: SessionRef = session_id.parse()?;
-        let agent_work = f.work_as(&preparer);
-        let holder = f.create(&human_work, group_slug, TodoKind::Change, None, &[])?;
-        let task = f.create_task(&human_work, task_slug, group_slug, schedule.clone())?;
-        agent_work.write_artifact(
-            &f.project,
-            &task.slug,
-            artifact_names::TASK_PLAN,
-            "Run the prepared command once.",
-        )?;
-        human_work.stamp(
-            &f.project,
-            &task.slug,
-            &StampRequest::Approval {
-                gate: ApprovalGate::Task,
-                session: None,
-                reasoning: None,
-            },
-            &f.project.root,
-            None,
-        )?;
-        let evidence =
-            instrukt_todos::evidence::WorkEvidence::evidence(&human_work, &f.project, &task.slug)?
-                .ok_or("missing task evidence")?;
-        let plan = authorized_task_plan(&evidence).ok_or("task plan not authorized")?;
-        human_work.reserve_task_run(
-            &f.project,
-            &task.slug,
-            &TaskRunReservationRequest {
-                occurrence,
-                writer: preparer.clone(),
-                role: role.clone(),
-                plan,
-                timing_basis: TaskTimingBasis::from_schedule(Some(&schedule)),
-            },
-        )?;
-        human_work.record_firing_started(&f.project, &task.slug, occurrence, &preparer)?;
-        agent_work.stamp(
-            &f.project,
-            &task.slug,
-            &StampRequest::TaskOutcome {
-                result: TaskResult::Success,
-                reason: None,
-                occurrence: Some(occurrence),
-            },
-            &f.project.root,
-            None,
-        )?;
-        Ok((
-            f.record_by_id(&human_work, &task.id)?,
-            f.record_by_id(&human_work, &holder.id)?,
-        ))
-    };
-
-    // One-off task delivers on success and completes its structural holder.
-    let (oneoff_task, oneoff_holder) = drive_task(
+    let (task, holder) = f.run_task_to_success(
         "oneoff-group",
         "oneoff-task",
         "t3:task-preparer-oneoff",
         TaskSchedule::At(occurrence),
     )?;
-    assert_eq!(oneoff_task.status, TodoStatus::Delivered);
-    assert_eq!(oneoff_holder.status, TodoStatus::Delivered);
-    assert_eq!(oneoff_holder.delivery, None);
+    assert_eq!(task.status, TodoStatus::Delivered);
+    assert_eq!(holder.status, TodoStatus::Delivered);
+    assert_eq!(holder.delivery, None);
+    Ok(())
+}
 
-    // Recurring task stays Active on success, keeping its structural holder open.
-    let (recurring_task, recurring_holder) = drive_task(
+#[test]
+fn recurring_task_success_keeps_parent_holder_open() -> Result<(), Box<dyn std::error::Error>> {
+    let f = Fixture::new()?;
+    let (task, holder) = f.run_task_to_success(
         "recurring-group",
         "recurring-task",
         "t3:task-preparer-recurring",
         TaskSchedule::Cron(CronExpr::parse("0 12 * * *")?),
     )?;
-    assert_eq!(recurring_task.status, TodoStatus::Active);
-    assert_eq!(recurring_holder.status, TodoStatus::StructuralHolder);
+    assert_eq!(task.status, TodoStatus::Active);
+    assert_eq!(holder.status, TodoStatus::StructuralHolder);
     Ok(())
 }
 
@@ -844,35 +958,8 @@ fn completed_holder_retains_workspace_exclusion_across_ownership_evidence_and_re
     let holder = f.create(&work, "holder-ws", TodoKind::Change, None, &[])?;
     let regular = f.create(&work, "regular-done", TodoKind::Change, None, &[])?;
 
-    let orch_role = RoleName::parse("todo-orchestrator")?;
-    let bind_driver = |slug: &TodoSlug,
-                       session_id: &str,
-                       wt: &std::path::Path|
-     -> Result<(), Box<dyn std::error::Error>> {
-        work.record_claim(&f.project, slug, &Claimant::Runner)?;
-        let key = match work.reserve_dispatch(&f.project, slug, &orch_role, &Lane::Work)? {
-            DispatchReservation::Start { key, .. } => key,
-            _ => return Err("expected start reservation".into()),
-        };
-        let session: SessionRef = session_id.parse()?;
-        work.record_dispatch(
-            &f.project,
-            slug,
-            &AcceptedDispatch {
-                role: orch_role.clone(),
-                key: key.clone(),
-                binding: SessionBinding {
-                    session,
-                    key,
-                    worktree: Some(wt.to_path_buf()),
-                    title: None,
-                },
-            },
-        )?;
-        Ok(())
-    };
-    bind_driver(&holder.slug, "t3:holder-orch-1", &holder_wt)?;
-    bind_driver(&regular.slug, "t3:regular-orch-1", &regular_wt)?;
+    f.bind_orchestrator(&work, &holder.slug, "t3:holder-orch-1", &holder_wt)?;
+    f.bind_orchestrator(&work, &regular.slug, "t3:regular-orch-1", &regular_wt)?;
 
     // Also populate `todos.branch` on the holder before splitting to verify both
     // `owns_branch` arms exclude a completed holder.
@@ -938,7 +1025,11 @@ fn completed_holder_retains_workspace_exclusion_across_ownership_evidence_and_re
             }),
         },
     );
-    assert!(release.is_err());
+    let err_msg = release.unwrap_err().to_string();
+    assert!(
+        err_msg.contains("is not a delivered todo here"),
+        "expected completed-holder reclamation refusal, got: {err_msg}"
+    );
     assert!(holder_wt.exists());
     Ok(())
 }
