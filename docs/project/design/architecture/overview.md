@@ -291,9 +291,11 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `cache/git/<host>/<owner>/<repo>/` | regenerable external git repository clones (`general/procedure/git-repo-ingestion`, declared below) | a fresh clone |
 | `state/machine-id` | this computer's id, created once; the holder of its claims | re-created on first use (deleting it orphans this computer's live claims until they are released) |
 
-`backups/pre-migrate-<time>/` holds the copies the upgrade boundary writes
-before it migrates anything, kept until the operator removes them
-(`project/instrukt/spec/feature/runner/module-installation`).
+The upgrade boundary owns the recovery copies in `backups/pre-migrate-<time>/`
+and their retirement (`project/instrukt/spec/feature/runner/module-installation`).
+During self-update the runner supplies the final assessment outcome across
+the installation process and any service restart
+(`project/instrukt/spec/feature/runner/self-update`).
 
 
 

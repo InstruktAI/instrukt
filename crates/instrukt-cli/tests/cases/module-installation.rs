@@ -2887,6 +2887,8 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let agents = c.env.instrukt_home().join("agents.yaml");
     let previous = "schema_version: 4\nroles: {planner: {tier: light}}\n";
     std::fs::write(&agents, previous).unwrap();
+    let deployment = r#"{"schema_version":1,"digest":"earlier"}"#;
+    std::fs::write(state.join("agents-deployment.json"), deployment).unwrap();
     let state_version = |path: &std::path::Path| -> u32 {
         Connection::open(path)
             .unwrap()
@@ -3007,11 +3009,41 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     );
     std::fs::remove_file(&backups).unwrap();
 
+    // Seed superseded private recovery copies (plain + numbered UTC), an
+    // invalid-timestamp lookalike, and unrelated operator files under backups/.
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let older_plain = backups.join("pre-migrate-20250101T000000Z");
+    let older_numbered = backups.join("pre-migrate-20250101T000000Z-2");
+    let lookalike = backups.join("pre-migrate-20250230T000000Z");
+    for (dir, body) in [
+        (&older_plain, "schema_version: 9\n"),
+        (&older_numbered, "schema_version: 9\n"),
+        (&lookalike, "keep-lookalike\n"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cfg = dir.join("instrukt.yaml");
+        std::fs::write(&cfg, body).unwrap();
+        std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let older_state = older_numbered.join("state");
+    std::fs::create_dir_all(&older_state).unwrap();
+    std::fs::set_permissions(&older_state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let older_db = older_state.join("instrukt.db");
+    Connection::open(&older_db)
+        .unwrap()
+        .execute_batch("CREATE TABLE marker(id INT); PRAGMA journal_mode=DELETE;")
+        .unwrap();
+    std::fs::set_permissions(&older_db, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let operator_file = backups.join("operator-notes.txt");
+    std::fs::write(&operator_file, b"keep-operator-bytes\n").unwrap();
+
     assert_eq!(std::fs::read_to_string(&agents).unwrap(), previous);
     // Installing one module backs the home up as found, migrates every pending
     // store and legacy proposal DB, removes retired satellite files, migrates
-    // global config (surfacing retention_notice), and only then starts the
-    // runner service onto it.
+    // global config (surfacing retention_notice), retires superseded snapshots,
+    // and only then starts the runner service onto it.
     let before = manager.launches().len();
     let installed = c
         .env
@@ -3038,15 +3070,41 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
       "consolidated legacy review stores into [DB] (1 settlements, 1 exemptions, 1 derived approvals) and removed retired files"
     ]
     "#);
+    assert!(!older_plain.exists(), "superseded snapshot must be retired");
+    assert!(
+        !older_numbered.exists(),
+        "superseded numbered snapshot must be retired"
+    );
+    assert_eq!(
+        std::fs::read(lookalike.join("instrukt.yaml")).unwrap(),
+        b"keep-lookalike\n"
+    );
+    assert_eq!(
+        std::fs::read(&operator_file).unwrap(),
+        b"keep-operator-bytes\n"
+    );
     let taken: Vec<_> = std::fs::read_dir(&backups)
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
-    assert_eq!(taken.len(), 1);
-    let backup = &taken[0];
+    assert_eq!(
+        taken.len(),
+        3,
+        "expected new backup + lookalike + operator file, got {taken:?}"
+    );
+    let new_backups: Vec<_> = taken
+        .iter()
+        .filter(|path| *path != &lookalike && *path != &operator_file)
+        .collect();
+    assert_eq!(new_backups.len(), 1);
+    let backup = new_backups[0];
     assert_eq!(
         std::fs::read_to_string(backup.join("agents.yaml")).unwrap(),
         previous
+    );
+    assert_eq!(
+        std::fs::read_to_string(backup.join("state/agents-deployment.json")).unwrap(),
+        deployment
     );
     assert_ne!(std::fs::read_to_string(&agents).unwrap(), previous);
     assert_eq!(
@@ -5364,5 +5422,53 @@ expires_at: 2030-01-11T00:00:00Z
         format!(
             "Refused v1 show:\n{refused_err}\n---\nInstall --check:\n{check_out}\n---\nMigrated live show:\n{shown_out}\n---\nMigrated restore:\n{restored_out}"
         )
+    );
+}
+
+#[test]
+fn upgrade_preserves_older_backups_when_self_update_bookkeeping_is_unreadable() {
+    let mut env = TestEnv::new();
+    let home = env.home().to_path_buf();
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        env.instrukt_home().join("agents.yaml"),
+        "schema_version: 4\nroles: {planner: {tier: light}}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.instrukt_home().join("state/self-update.json"),
+        b"{not valid json",
+    )
+    .unwrap();
+    let backups = env.instrukt_home().join("backups");
+    let older = backups.join("pre-migrate-20250101T000000Z");
+    std::fs::create_dir_all(&older).unwrap();
+    std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&older, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(older.join("instrukt.yaml"), "older-kept\n").unwrap();
+    std::fs::set_permissions(
+        older.join("instrukt.yaml"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+
+    env.set_env("INSTRUKT_NOW", "2030-01-05T12:00:00Z");
+    env.run(&home, ["install"]).success();
+
+    assert_eq!(
+        std::fs::read_to_string(older.join("instrukt.yaml")).unwrap(),
+        "older-kept\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(backups.join("pre-migrate-20300105T120000Z/agents.yaml")).unwrap(),
+        "schema_version: 4\nroles: {planner: {tier: light}}\n"
     );
 }

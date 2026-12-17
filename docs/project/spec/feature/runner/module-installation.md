@@ -124,20 +124,30 @@ older configuration converted in memory and report an older store with the
 - **Caller.** The boundary admits or refuses its caller as on a current home
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`),
   before anything is backed up or migrated.
-- **Backups kept.** `<home>/backups/pre-migrate-<time>/` holds one owner-only
-  directory per upgrade that migrated something. Nature: authoritative, the
-  only local copy of the migrated stores, machine-owned configuration
-  documents and converted workspace envelopes as they were before that
-  upgrade. Owner: the upgrade boundary, its only writer; instrukt never prunes
-  them, and reads or updates them only at the upgrade boundary to replace
-  plaintext stored credentials left by pre-schema-56 releases with encrypted
-  values in place while preserving each directory and its non-credential
-  records. Loss cost: nothing for the migrated home; the state from before that
-  upgrade is lost, unless an offsite home backup taken earlier still holds it,
-  at the cost of a transfer over the network
-  (`project/instrukt/spec/feature/runner/home-backup`). Scope and retirement:
-  this home; the operator removes a directory once the upgrade it precedes is
-  verified.
+- **Recovery copies.** The upgrade boundary owns this home's private
+  `backups/pre-migrate-<time>/` directories, including numbered copies made
+  in the same second. Each is the authoritative local record of the stores,
+  machine configuration and workspace envelopes it saved. Retirement loses
+  that exact earlier state without changing the live home. Home backup
+  excludes these directories
+  (`project/instrukt/spec/feature/runner/home-backup`). An operator who needs
+  a particular copy beyond the next upgrade keeps it separately.
+- **Retirement.** A writing install keeps the new recovery copy and retires
+  superseded copies only once migration and convergence succeed without
+  findings and inspection confirms the upgraded stores and configuration
+  are current and readable. During automatic update this also requires
+  recorded healthy post-install assessment, including across a service
+  restart (`project/instrukt/spec/feature/runner/self-update`). Copies whose
+  credentials the upgrade repairs stay available through that upgrade.
+  Inspection alone, live restore, repair without a new snapshot and failed
+  upgrades retire nothing.
+- **Safe removal.** Only unambiguously older, installer-owned snapshot
+  directories qualify. Other files, lookalike names and links are never
+  removal targets. If the inventory, the new copy or the upgrade outcome
+  cannot be established, all copies stay. The boundary withdraws each
+  retired directory in one rename before reclaiming its contents. A cleanup
+  failure is reported separately from the healthy upgrade and can leave
+  extra copies or detached contents on disk.
 
 Runner declares `state/history.db` alongside `state/instrukt.db` to this
 upgrade boundary for lock-free `instrukt install --check` inspection,
@@ -844,6 +854,7 @@ When the operator installs, whichever module the install names
 Then an owner-only backup of the state and machine configuration as found is written before anything migrates
 And the state and the machine configuration are at the current schema
 And the runner service is restarted onto the home only once every migration has completed
+And after successful convergence the new backup remains, superseded backups are gone and the operator's other files are untouched
 But when that backup cannot be written
 Then nothing migrates and installation reports why
 ```
