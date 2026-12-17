@@ -111,6 +111,7 @@ pub(crate) struct FlushOptions<'a> {
     pub preserve_remote_bidirectional_labels: bool,
     pub issue_sync_owed: bool,
     pub orchestrator_link: Option<&'a str>,
+    pub native: Option<super::_native_issue::NativeFlushContext<'a>>,
 }
 
 /// Writes the item's pending changes to GitHub: its issue, any artifact
@@ -122,7 +123,7 @@ pub(crate) fn flush(
     item: &mut LocalItem,
     root: &std::path::Path,
     base: &str,
-    opts: &FlushOptions<'_>,
+    opts: &mut FlushOptions<'_>,
 ) -> Result<(), GitHubError> {
     if item.reflection.pending || opts.issue_sync_owed {
         let mut fields = _envelope::issue_with_orchestrator_link(
@@ -141,6 +142,17 @@ pub(crate) fn flush(
             upload_artifacts(gh, item, issue, issue_newly_bound)?;
         }
         let snapshot = gh.read(&format!("/issues/{}", issue.number))?;
+        if let Some(native) = opts.native.as_mut() {
+            super::_native_issue::reconcile_native(
+                gh,
+                &item.record,
+                &mut item.reflection.native_issue,
+                issue,
+                &snapshot,
+                native.catalog,
+                native.validated,
+            )?;
+        }
         fields.labels = merge_issue_labels(
             fields.labels,
             &snapshot,
@@ -377,7 +389,12 @@ fn refused_before(refusals: &[KeptRefusal], target: &RefusedTarget, identity: &s
 
 /// The identity of a request: a digest of its method, path and body, and of
 /// the branch head it concerns when it concerns one.
-fn request_identity(method: &str, path: &str, body: &Value, head: Option<&str>) -> String {
+pub(super) fn request_identity(
+    method: &str,
+    path: &str,
+    body: &Value,
+    head: Option<&str>,
+) -> String {
     digest_of(&format!(
         "{method} {path}\n{}\n{}",
         head.unwrap_or_default(),
@@ -399,7 +416,7 @@ fn find_issue(gh: &GitHub, record: &TodoRecord) -> Result<Option<IssueRef>, GitH
     Ok(None)
 }
 
-fn issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
+pub(super) fn issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
     match (value["number"].as_u64(), value["id"].as_u64()) {
         (Some(number), Some(id)) => Ok(IssueRef { number, id }),
         _ => Err(GitHubError::Decode {
@@ -407,6 +424,18 @@ fn issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
             message: "an issue without number or id".to_owned(),
         }),
     }
+}
+
+/// Validates that `value` is a non-pull-request GitHub issue with both numeric
+/// `number` and REST `id`.
+pub(super) fn validated_issue_ref(value: &Value, path: &str) -> Result<IssueRef, GitHubError> {
+    if value.get("pull_request").is_some_and(|pr| !pr.is_null()) {
+        return Err(GitHubError::Decode {
+            path: path.to_owned(),
+            message: "expected an issue, found a pull request".to_owned(),
+        });
+    }
+    issue_ref(value, path)
 }
 
 enum UploadError {

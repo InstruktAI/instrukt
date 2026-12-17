@@ -640,7 +640,10 @@ impl<'w> ReflectionSession<'w> {
         self.board_setup_failure = board_error.clone();
         let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
         let mut link_cache: HashMap<SessionRef, Option<String>> = HashMap::new();
-        for loaded in self.session.store.items()? {
+        let items = self.session.store.items()?;
+        let catalog = super::_native_issue::TargetCatalog::from_items(&items, &self.repository);
+        let mut validated: HashMap<u64, super::_native_issue::EndpointCheck> = HashMap::new();
+        for loaded in items {
             let id = loaded.record.id.clone();
             let mut reflected = loaded.clone();
             if !reflected.reflection.pending {
@@ -686,7 +689,7 @@ impl<'w> ReflectionSession<'w> {
                     } else {
                         None
                     };
-                    let flush_opts = _reflect::FlushOptions {
+                    let mut flush_opts = _reflect::FlushOptions {
                         board: card.map(|(board, _)| board),
                         needs_you: card.is_some_and(|(_, needs_you)| needs_you),
                         irreversible_sign_off,
@@ -694,6 +697,10 @@ impl<'w> ReflectionSession<'w> {
                         preserve_remote_bidirectional_labels,
                         issue_sync_owed,
                         orchestrator_link,
+                        native: Some(super::_native_issue::NativeFlushContext {
+                            catalog: &catalog,
+                            validated: &mut validated,
+                        }),
                     };
                     let result = match self.remote.as_ref() {
                         Some(Remote::Client { gh, down: None }) => Some(_reflect::flush(
@@ -701,7 +708,7 @@ impl<'w> ReflectionSession<'w> {
                             &mut reflected,
                             &self.session.project.root,
                             &self.session.base,
-                            &flush_opts,
+                            &mut flush_opts,
                         )),
                         _ => None,
                     };

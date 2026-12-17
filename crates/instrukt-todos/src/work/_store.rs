@@ -125,7 +125,7 @@ pub(crate) enum RefusedTarget {
     Artifact { name: ArtifactName, sequence: u64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct IssueRef {
     pub number: u64,
     pub id: u64,
