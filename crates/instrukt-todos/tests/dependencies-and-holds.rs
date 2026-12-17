@@ -2,11 +2,13 @@
 //! transaction ordering, recovery, task outcomes, and workspace protection
 //! (`project/instrukt/spec/feature/work/dependencies-and-holds`).
 
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use instrukt_core::config::{
-    Env, GLOBAL_SCHEMA_VERSION, NativeCapabilities, PROJECT_SCHEMA_VERSION, RuntimeDeclaration,
-    install_runtime_declarations,
+    AgentSelection, Env, GLOBAL_SCHEMA_VERSION, NativeCapabilities, PROJECT_SCHEMA_VERSION,
+    RuntimeDeclaration, install_runtime_declarations,
 };
 use instrukt_core::fsx;
 use instrukt_core::git;
@@ -20,14 +22,178 @@ use instrukt_runner::interfaces::{
     TaskFirings as _, TaskRunReservationRequest, TaskSchedule, TaskTimingBasis, TodoKind,
     TodoWorkspaceOwnership as _, TodoWorktree, WorktreeReclamation as _, WorktreeStanding,
 };
+use instrukt_runtime::{
+    Capability, Conversation, DeliveryRealization, DispatchError, ExecutionRootMode,
+    ExecutionRootStatus, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory,
+    RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, Thread, TurnFile,
+};
 use instrukt_todos::evidence::{
     ApprovalGate, ListedResources, TaskResult, TodoStatus, WorkEvidence as _, artifact_names,
 };
 use instrukt_todos::work::{
     CreateRequest, Selection, StampRequest, TodoAddress, TodoId, TodoRecord, UpdateRequest, Work,
+    WorkError,
 };
 use instrukt_todos::workflow::authorized_task_plan;
 use jiff::Timestamp;
+
+type MidOpHook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+/// Test `RuntimeAdapter` whose `read_state` invokes a one-shot callback right
+/// after `apply_update` passes session-level checks and immediately before
+/// `Session::write_change` opens `Store::write`, allowing deterministic
+/// writer-boundary race proofs without sleeps or production hooks.
+struct InterleavingAdapter {
+    on_read_state: MidOpHook,
+}
+
+impl CallerIdentityLookup for InterleavingAdapter {
+    fn lookup_caller(&self, _env: &Env) -> Option<CallerIdentity> {
+        None
+    }
+
+    fn caller_variables(&self) -> &'static [&'static str] {
+        &[]
+    }
+}
+
+impl RuntimeAdapter for InterleavingAdapter {
+    fn runtime_name(&self) -> &'static str {
+        "t3"
+    }
+
+    fn provider_snapshot(&self, _home: &Home) -> Result<ProviderSnapshot, RuntimeError> {
+        Err(RuntimeError::UnknownRuntime("stub".into()))
+    }
+
+    fn selection_realization(&self, _operation: SelectionOperation) -> String {
+        String::new()
+    }
+
+    fn native_selection(&self, selection: &AgentSelection) -> AgentSelection {
+        selection.clone()
+    }
+
+    fn launch_scope(&self, _home: &Home) -> String {
+        String::new()
+    }
+
+    fn resolve_launch(
+        &self,
+        _request: &RuntimeStart,
+        _existing: Option<&SessionRef>,
+    ) -> Result<RuntimeStart, RuntimeError> {
+        Err(RuntimeError::UnknownRuntime("stub".into()))
+    }
+
+    fn accepted_start(&self, _request: &RuntimeStart) -> Result<bool, RuntimeError> {
+        Ok(false)
+    }
+
+    fn create_thread(
+        &self,
+        _request: &RuntimeStart,
+        _files: &[TurnFile],
+    ) -> Result<SessionRef, RuntimeError> {
+        Err(RuntimeError::UnknownRuntime("stub".into()))
+    }
+
+    fn verify_start(&self, _request: &RuntimeStart, _thread: &Thread) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn verify_placement(
+        &self,
+        _request: &RuntimeStart,
+        _thread: &Thread,
+    ) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn verify_thread_project(
+        &self,
+        _checkout: &Path,
+        _thread: &Thread,
+        _key: Option<&str>,
+    ) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
+    fn execution_root(
+        &self,
+        _root: &Path,
+        _mode: ExecutionRootMode,
+    ) -> Result<ExecutionRootStatus, RuntimeError> {
+        Err(RuntimeError::UnknownRuntime("stub".into()))
+    }
+
+    fn delivery_realization(&self) -> DeliveryRealization {
+        DeliveryRealization::Queued
+    }
+
+    fn supports(&self, _capability: Capability) -> bool {
+        false
+    }
+
+    fn observe_send(
+        &self,
+        _session: &SessionRef,
+        _text: &str,
+        _command_id: Option<&str>,
+    ) -> Result<SendEvidence, RuntimeError> {
+        Err(RuntimeError::UnknownRuntime("stub".into()))
+    }
+
+    fn list(&self, _checkout: &Path) -> Result<Vec<Thread>, RuntimeError> {
+        Ok(Vec::new())
+    }
+
+    fn dispatch_send(
+        &self,
+        _session: &SessionRef,
+        _command_id: &str,
+        _text: &str,
+        _files: &[TurnFile],
+        _before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+    ) -> Result<(), DispatchError> {
+        Err(DispatchError::BeforeWrite(RuntimeError::UnknownRuntime(
+            "stub".into(),
+        )))
+    }
+
+    fn send(&self, _session: &SessionRef, _text: &str) -> Result<(), RuntimeError> {
+        Err(RuntimeError::UnknownRuntime("stub".into()))
+    }
+
+    fn read_state(&self, _session: &SessionRef) -> Result<Thread, RuntimeError> {
+        if let Ok(mut guard) = self.on_read_state.lock()
+            && let Some(hook) = guard.take()
+        {
+            hook();
+        }
+        Err(RuntimeError::UnknownRuntime("stub".into()))
+    }
+
+    fn read_conversation(&self, _session: &SessionRef) -> Result<Conversation, RuntimeError> {
+        Err(RuntimeError::UnknownRuntime("stub".into()))
+    }
+}
+
+struct InterleavingFactory {
+    on_read_state: MidOpHook,
+}
+
+impl RuntimeFactory for InterleavingFactory {
+    fn runtime_name(&self) -> &'static str {
+        "t3"
+    }
+
+    fn create(&self, _env: &Env) -> Arc<dyn RuntimeAdapter> {
+        Arc::new(InterleavingAdapter {
+            on_read_state: Arc::clone(&self.on_read_state),
+        })
+    }
+}
 
 struct SyntheticCaller {
     session: SessionRef,
@@ -134,7 +300,21 @@ impl Fixture {
         self.work_with_env(env)
     }
 
+    fn work_as_with_hook(&self, session: &SessionRef, hook: MidOpHook) -> Work {
+        let env = Env::default().with_caller(&SyntheticCaller {
+            session: session.clone(),
+        });
+        let registry = RuntimeRegistry::new().with(Arc::new(InterleavingFactory {
+            on_read_state: hook,
+        }));
+        self.work_with_env_and_registry(env, registry)
+    }
+
     fn work_with_env(&self, env: Env) -> Work {
+        self.work_with_env_and_registry(env, RuntimeRegistry::default())
+    }
+
+    fn work_with_env_and_registry(&self, env: Env, registry: RuntimeRegistry) -> Work {
         let clock = Arc::clone(&self.clock);
         Work::new(
             self.home.clone(),
@@ -145,7 +325,7 @@ impl Fixture {
                     .map(|guard| *guard)
                     .unwrap_or(Timestamp::UNIX_EPOCH)
             }),
-            instrukt_runtime::RuntimeRegistry::default(),
+            registry,
         )
     }
 
@@ -279,17 +459,37 @@ fn delivery_and_attachment_serialization_orders_and_rollback()
         TodoStatus::Delivered
     );
 
-    // Order B: delivery wins first -> stale attachment (including through a
-    // pre-existing `after` edge) is refused leaving both records untouched.
+    // Order B: attacher reads `group-b` while still open (passing session-level
+    // `live_ref` and `join_group`), then a concurrent delivery completes `group-b`
+    // immediately before `Session::write_change` opens `Store::write`. Because
+    // `dep-b` already had `after: [group-b]`, this also proves `new_memberships`
+    // checks prior `group` independently of `after` and hits the transaction-level
+    // `Delivered` refusal.
     let group_b = f.create(&work, "group-b", TodoKind::Change, None, &[])?;
     let b1 = f.create(&work, "b1", TodoKind::Change, Some("group-b"), &[])?;
     let dep_b = f.create(&work, "dep-b", TodoKind::Change, None, &["group-b"])?;
-    work.deliver(&f.project, &b1.slug, &f.head)?;
-    let group_b_done = f.record_by_id(&work, &group_b.id)?;
-    assert_eq!(group_b_done.status, TodoStatus::Delivered);
     let dep_b_before = f.record_by_id(&work, &dep_b.id)?;
-
-    let err = work.update(
+    let race_b_fired = Arc::new(AtomicBool::new(false));
+    let race_b_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let hook_b: MidOpHook = {
+        let other_work = f.work();
+        let project = f.project.clone();
+        let b1_slug = b1.slug.clone();
+        let head = f.head.clone();
+        let fired = Arc::clone(&race_b_fired);
+        let err_slot = Arc::clone(&race_b_err);
+        Arc::new(Mutex::new(Some(Box::new(move || {
+            fired.store(true, Ordering::SeqCst);
+            if let Err(err) = other_work.deliver(&project, &b1_slug, &head)
+                && let Ok(mut slot) = err_slot.lock()
+            {
+                *slot = Some(err.to_string());
+            }
+        }))))
+    };
+    let attacher_b: SessionRef = "t3:attacher-order-b".parse()?;
+    let racing_work_b = f.work_as_with_hook(&attacher_b, hook_b);
+    let err_b = racing_work_b.update(
         &f.project,
         &dep_b.slug,
         UpdateRequest {
@@ -299,30 +499,67 @@ fn delivery_and_attachment_serialization_orders_and_rollback()
         },
         None,
     );
-    assert!(err.is_err());
+    assert!(race_b_fired.load(Ordering::SeqCst));
+    assert_eq!(race_b_err.lock().unwrap().as_deref(), None);
+    match err_b {
+        Err(WorkError::Refused(msg)) => {
+            assert!(
+                msg.contains("is delivered; a completed group admits no new members"),
+                "expected transaction-level delivered-group refusal, got: {msg}"
+            );
+        }
+        other => return Err(format!("expected WorkError::Refused, got: {other:?}").into()),
+    }
     assert_eq!(f.record_by_id(&work, &dep_b.id)?, dep_b_before);
-    assert_eq!(f.record_by_id(&work, &group_b.id)?, group_b_done);
+    assert_eq!(
+        f.record_by_id(&work, &group_b.id)?.status,
+        TodoStatus::Delivered
+    );
 
-    // Still-open qualifying group (prior-version state before catch-up) also
-    // refuses attachment through a pre-existing `after` edge.
+    // Concurrent qualifying holder: attacher reads `group-q` open with active `q1`;
+    // right before `write_change`, `q1` delivers while `group-q` remains in its
+    // `StructuralHolder` status (so the generic `referenced` status check passes),
+    // leaving `write_change`'s `pre_qualifying` check as the sole refusal.
     let group_q = f.create(&work, "group-q", TodoKind::Change, None, &[])?;
     let q1 = f.create(&work, "q1", TodoKind::Change, Some("group-q"), &[])?;
     let dep_q = f.create(&work, "dep-q", TodoKind::Change, None, &["group-q"])?;
-    work.deliver(&f.project, &q1.slug, &f.head)?;
-    {
-        let db = StateDb::open(&f.home)?;
-        db.conn().execute(
-            "UPDATE todos SET status = 'structural_holder' WHERE id = ?1",
-            [group_q.id.as_str()],
-        )?;
-        db.conn().execute(
-            "UPDATE reflections SET pending = 0 WHERE todo_id = ?1",
-            [group_q.id.as_str()],
-        )?;
-    }
-    let group_q_before = f.record_by_id(&work, &group_q.id)?;
     let dep_q_before = f.record_by_id(&work, &dep_q.id)?;
-    let attach_qualifying = work.update(
+    let race_q_fired = Arc::new(AtomicBool::new(false));
+    let race_q_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let hook_q: MidOpHook = {
+        let other_work = f.work();
+        let home = f.home.clone();
+        let project = f.project.clone();
+        let q1_slug = q1.slug.clone();
+        let group_q_id = group_q.id.clone();
+        let head = f.head.clone();
+        let fired = Arc::clone(&race_q_fired);
+        let err_slot = Arc::clone(&race_q_err);
+        Arc::new(Mutex::new(Some(Box::new(move || {
+            fired.store(true, Ordering::SeqCst);
+            let step = (|| -> Result<(), Box<dyn std::error::Error>> {
+                other_work.deliver(&project, &q1_slug, &head)?;
+                let db = StateDb::open(&home)?;
+                db.conn().execute(
+                    "UPDATE todos SET status = 'structural_holder' WHERE id = ?1",
+                    [group_q_id.as_str()],
+                )?;
+                db.conn().execute(
+                    "UPDATE reflections SET pending = 0 WHERE todo_id = ?1",
+                    [group_q_id.as_str()],
+                )?;
+                Ok(())
+            })();
+            if let Err(err) = step
+                && let Ok(mut slot) = err_slot.lock()
+            {
+                *slot = Some(err.to_string());
+            }
+        }))))
+    };
+    let attacher_q: SessionRef = "t3:attacher-qualifying".parse()?;
+    let racing_work_q = f.work_as_with_hook(&attacher_q, hook_q);
+    let attach_qualifying = racing_work_q.update(
         &f.project,
         &dep_q.slug,
         UpdateRequest {
@@ -332,18 +569,35 @@ fn delivery_and_attachment_serialization_orders_and_rollback()
         },
         None,
     );
-    assert!(attach_qualifying.is_err());
-    assert_eq!(f.record_by_id(&work, &group_q.id)?, group_q_before);
+    assert!(race_q_fired.load(Ordering::SeqCst));
+    assert_eq!(race_q_err.lock().unwrap().as_deref(), None);
+    match attach_qualifying {
+        Err(WorkError::Refused(msg)) => {
+            assert!(
+                msg.contains("has already completed through its delivered children"),
+                "expected transaction-level qualifying-holder refusal, got: {msg}"
+            );
+        }
+        other => return Err(format!("expected WorkError::Refused, got: {other:?}").into()),
+    }
+    assert_eq!(
+        f.record_by_id(&work, &group_q.id)?.status,
+        TodoStatus::StructuralHolder
+    );
     assert_eq!(f.record_by_id(&work, &dep_q.id)?, dep_q_before);
     assert!(!f.pending_reflection(&group_q.id)?);
 
-    // Refused grouped mutation rolls back atomically: moving `x2` out of
-    // `group-x` would leave only delivered `x1`, but a cycle in `--after`
-    // must abort the whole transaction without completing `group-x`.
+    // Whole-transaction rollback after holder propagation: moving `x2` out of
+    // `group-x` (leaving only delivered `x1`) into active `new-parent` passes all
+    // session checks and runs `complete_holders_in_tx` inside `write_change`, then
+    // fails during `transfer_documentation` because `new-parent` has an
+    // unrewritable pending doc carrier. The aborted transaction must roll back
+    // `group-x`'s propagated `Delivered` transition, revision bump, and pending
+    // reflection atomically.
     let group_x = f.create(&work, "group-x", TodoKind::Change, None, &[])?;
     let x1 = f.create(&work, "x1", TodoKind::Change, Some("group-x"), &[])?;
     let x2 = f.create(&work, "x2", TodoKind::Change, Some("group-x"), &[])?;
-    let blocker = f.create(&work, "blocker", TodoKind::Change, None, &["x2"])?;
+    let new_parent = f.create(&work, "new-parent", TodoKind::Change, None, &[])?;
     work.deliver(&f.project, &x1.slug, &f.head)?;
     {
         let db = StateDb::open(&f.home)?;
@@ -352,22 +606,37 @@ fn delivery_and_attachment_serialization_orders_and_rollback()
             [group_x.id.as_str()],
         )?;
     }
+    let unrewritable = f.project.root.join("docs/project/spec/unrewritable.md");
+    fsx::create_dir_all(unrewritable.parent().ok_or("missing parent")?)?;
+    fsx::write(
+        &unrewritable,
+        "---\n{description: unrewritable, delivered_by: [new-parent]}\n---\nbody\n",
+    )?;
     let group_x_before = f.record_by_id(&work, &group_x.id)?;
     let x2_before = f.record_by_id(&work, &x2.id)?;
+    let new_parent_before = f.record_by_id(&work, &new_parent.id)?;
 
-    let cyclic = work.update(
+    let transfer_failed = work.update(
         &f.project,
         &x2.slug,
         UpdateRequest {
-            group: Some(None),
-            after: Some(vec![blocker.slug.clone()]),
+            group: Some(Some(new_parent.slug.clone())),
             ..UpdateRequest::default()
         },
         None,
     );
-    assert!(cyclic.is_err());
+    match transfer_failed {
+        Err(WorkError::Refused(msg)) => {
+            assert!(
+                msg.contains("its pending documentation cannot move"),
+                "expected transfer_documentation refusal after propagation, got: {msg}"
+            );
+        }
+        other => return Err(format!("expected WorkError::Refused, got: {other:?}").into()),
+    }
     assert_eq!(f.record_by_id(&work, &group_x.id)?, group_x_before);
     assert_eq!(f.record_by_id(&work, &x2.id)?, x2_before);
+    assert_eq!(f.record_by_id(&work, &new_parent.id)?, new_parent_before);
     assert!(!f.pending_reflection(&group_x.id)?);
     Ok(())
 }
