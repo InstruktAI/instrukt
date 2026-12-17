@@ -12,7 +12,7 @@ use instrukt_core::config::{
 };
 use instrukt_outside::{
     CallMeter, CallerWait, Gate, Key, Ordered, OrderedBudget, OrderedDecision, OrderedFailure,
-    Settings, Wait,
+    Settings, Tried, Wait,
 };
 
 use self::attempt::{AttemptCompletion, AttemptTarget, PostCallRefusal};
@@ -289,13 +289,29 @@ pub(crate) async fn call_with_budget(
         completed: false,
     };
 
+    let multi_endpoint = targets.len() > 1;
     let ordered = gate
         .call_ordered_async(
             &keys,
             &settings,
             budget,
             stop,
-            |idx| targets[idx].execute(prompt, max_tokens, gate, &settings),
+            |idx| {
+                let target = &targets[idx];
+                async move {
+                    let tried = target.execute(prompt, max_tokens, gate, &settings).await;
+                    if multi_endpoint && let Tried::Defect(ref defect) = tried {
+                        tracing::warn!(
+                            target: "instrukt_screening",
+                            event = "capability_free_endpoint_defect",
+                            purpose = LLM_SCREENING_KEY,
+                            endpoint_index = idx,
+                            error = %defect,
+                        );
+                    }
+                    tried
+                }
+            },
             |_, completion| match completion {
                 AttemptCompletion::Answered(answer) => OrderedDecision::Accept(answer),
                 AttemptCompletion::Refused(refusal) => OrderedDecision::Continue(refusal),
