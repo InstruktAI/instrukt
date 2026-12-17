@@ -37,7 +37,9 @@ pub mod capabilities;
 /// What this binary was compiled as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildIdentity {
-    /// Built by the release workflow, with `INSTRUKT_RELEASE_BUILD=1`.
+    /// Built with release identity by CI release automation
+    /// (`INSTRUKT_RELEASE_BUILD=1`) or the installed runner's verified local
+    /// build path (`INSTRUKT_RELEASE_BUILD=local`).
     Release,
     /// Every other build: local `cargo build`, `cargo test`, `cargo run` and
     /// local `cargo build --release` alike.
@@ -52,7 +54,8 @@ pub const BUILD: BuildIdentity = if cfg!(instrukt_release_build) {
 };
 
 /// This binary's compiled release version identity: workspace SemVer on stable
-/// builds, or `<version>+edge.<sha12>` when compiled with `INSTRUKT_EDGE_SHA`.
+/// builds, `<version>+edge.<sha12>` when compiled with `INSTRUKT_EDGE_SHA`, or
+/// `<version>+local.<sha40>` when compiled with `INSTRUKT_LOCAL_SHA`.
 pub const BUILD_VERSION: &str = env!("INSTRUKT_BUILD_VERSION");
 
 /// The installer command printed when stored state requires a newer release.
