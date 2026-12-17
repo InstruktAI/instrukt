@@ -5754,7 +5754,7 @@ fn finds_existing_work_by_issue_type() {
 }
 
 #[test]
-fn native_issue_live_holder_at_upgrade_and_fresh_process_reuse() {
+fn structural_holder_converges_issue_type_on_upgrade() {
     let project = Project::new();
     project.create("parent-holder", "feature", "Holder parent.");
     project.ok([
@@ -5834,31 +5834,21 @@ fn native_issue_live_holder_at_upgrade_and_fresh_process_reuse() {
 }
 
 #[test]
-fn native_issue_interrupted_relationship_write_and_unowned_blocker_preservation() {
+fn interrupted_blocker_post_reconciles_via_get_without_duplicate_post() {
     let project = Project::new();
     project
         .github
         .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
         .unwrap();
     project.create("managed-blocker", "change", "Managed blocker.");
-    project.create("manual-blocker", "change", "Unowned manual blocker.");
-    project.create("watched-item", "change", "Item with blockers.");
+    project.create("watched-item", "change", "Item with interrupted blocker.");
     project.tick();
 
     let managed = issue_by_title(&project, "managed-blocker")["number"]
         .as_u64()
         .unwrap();
-    let manual = issue_by_title(&project, "manual-blocker")["number"]
-        .as_u64()
-        .unwrap();
     let watched = issue_by_title(&project, "watched-item")["number"]
         .as_u64()
-        .unwrap();
-
-    // Seed an unowned manual blocker directly on GitHub.
-    project
-        .github
-        .seed_blocked_by(REPOSITORY, watched, manual)
         .unwrap();
 
     // Add managed-blocker locally, then drop the TCP connection after GitHub accepts POST.
@@ -5872,7 +5862,7 @@ fn native_issue_interrupted_relationship_write_and_unowned_blocker_preservation(
         .unwrap();
     project.tick();
 
-    // GitHub already has both blockers; next tick reconciles via GET without a second POST.
+    // GitHub already has the blocker; next tick reconciles via GET without a second POST.
     let posts_before = project
         .github
         .requests_to(
@@ -5894,6 +5884,44 @@ fn native_issue_interrupted_relationship_write_and_unowned_blocker_preservation(
         posts_before,
         "reconciliation after interrupted POST must detect already-present blocker via GET"
     );
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, watched).unwrap(),
+        vec![managed]
+    );
+}
+
+#[test]
+fn clearing_managed_prerequisites_preserves_unowned_github_blockers() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    project.create("managed-blocker", "change", "Managed blocker.");
+    project.create("manual-blocker", "change", "Unowned manual blocker.");
+    project.create(
+        "watched-item",
+        "change",
+        "Item with managed and manual blockers.",
+    );
+    project.tick();
+
+    let managed = issue_by_title(&project, "managed-blocker")["number"]
+        .as_u64()
+        .unwrap();
+    let manual = issue_by_title(&project, "manual-blocker")["number"]
+        .as_u64()
+        .unwrap();
+    let watched = issue_by_title(&project, "watched-item")["number"]
+        .as_u64()
+        .unwrap();
+
+    project
+        .github
+        .seed_blocked_by(REPOSITORY, watched, manual)
+        .unwrap();
+    project.ok(["update", "watched-item", "--after", "managed-blocker"]);
+    project.tick();
     let blockers: BTreeSet<u64> = project
         .github
         .blocked_by(REPOSITORY, watched)
@@ -5902,7 +5930,6 @@ fn native_issue_interrupted_relationship_write_and_unowned_blocker_preservation(
         .collect();
     assert_eq!(blockers, BTreeSet::from([manual, managed]));
 
-    // Clearing local prerequisites removes only the managed blocker, leaving manual intact.
     project.ok(["update", "watched-item", "--after", ""]);
     project.tick();
     assert_eq!(
@@ -6179,7 +6206,76 @@ fn stale_parent_identity_mismatch_refuses_detach_without_mutating() {
 }
 
 #[test]
-fn native_issue_rate_limit_retries_instead_of_settling_fallback_or_refusal() {
+fn rate_limited_type_patch_retries_without_settling_kind_label() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("rl-typed", "change", "Todo hit by rate limit on type.");
+    let reset_at = (t0 + jiff::SignedDuration::from_secs(60))
+        .as_second()
+        .to_string();
+    project
+        .github
+        .respond_once(
+            "PATCH",
+            "/issues/1",
+            CannedResponse {
+                status: 403,
+                headers: vec![
+                    ("x-ratelimit-remaining".into(), "0".into()),
+                    ("x-ratelimit-reset".into(), reset_at),
+                ],
+                body: serde_json::json!({"message": "API rate limit exceeded"}),
+            },
+        )
+        .unwrap();
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(5));
+    let issue_num = issue_by_title(&project, "rl-typed")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.issue_type(REPOSITORY, issue_num).unwrap(),
+        None
+    );
+    insta::assert_debug_snapshot!(
+        issue_label_set(
+            &project
+                .github
+                .issue(REPOSITORY, issue_num)
+                .unwrap()
+                .unwrap(),
+        ),
+        @r#"
+    {
+        "instrukt",
+        "status:active",
+    }
+    "#
+    );
+
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(90));
+    assert_eq!(
+        project
+            .github
+            .issue_type(REPOSITORY, issue_num)
+            .unwrap()
+            .as_deref(),
+        Some("Change"),
+        "after rate limit clears, native type must retry and apply"
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "rl-typed"])),
+        @"reflection: reflected to GitHub"
+    );
+}
+
+#[test]
+fn rate_limited_group_link_post_retries_without_settling_fallback_line() {
     let mut project = Project::new();
     project
         .github
@@ -6196,7 +6292,7 @@ fn native_issue_rate_limit_retries_instead_of_settling_fallback_or_refusal() {
     project.ok([
         "create",
         "rl-child",
-        "Child hit by rate limits on type and link.",
+        "Child hit by rate limit on link.",
         "--kind",
         "change",
         "--approved",
@@ -6204,50 +6300,6 @@ fn native_issue_rate_limit_retries_instead_of_settling_fallback_or_refusal() {
         "rl-parent",
     ]);
     let reset_at = (t0 + jiff::SignedDuration::from_secs(60))
-        .as_second()
-        .to_string();
-    // Rate-limit the type PATCH first.
-    project
-        .github
-        .respond_once(
-            "PATCH",
-            "/issues/2",
-            CannedResponse {
-                status: 403,
-                headers: vec![
-                    ("x-ratelimit-remaining".into(), "0".into()),
-                    ("x-ratelimit-reset".into(), reset_at.clone()),
-                ],
-                body: serde_json::json!({"message": "API rate limit exceeded"}),
-            },
-        )
-        .unwrap();
-    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(5));
-    let child_num = issue_by_title(&project, "rl-child")["number"]
-        .as_u64()
-        .unwrap();
-    assert_eq!(
-        project.github.issue_type(REPOSITORY, child_num).unwrap(),
-        None
-    );
-    insta::assert_debug_snapshot!(
-        issue_label_set(
-            &project
-                .github
-                .issue(REPOSITORY, child_num)
-                .unwrap()
-                .unwrap(),
-        ),
-        @r#"
-    {
-        "instrukt",
-        "status:active",
-    }
-    "#
-    );
-
-    // After the rate-limit window passes, type succeeds; rate-limit sub_issues next.
-    let reset_2 = (t0 + jiff::SignedDuration::from_secs(180))
         .as_second()
         .to_string();
     project
@@ -6259,22 +6311,16 @@ fn native_issue_rate_limit_retries_instead_of_settling_fallback_or_refusal() {
                 status: 403,
                 headers: vec![
                     ("x-ratelimit-remaining".into(), "0".into()),
-                    ("x-ratelimit-reset".into(), reset_2),
+                    ("x-ratelimit-reset".into(), reset_at),
                 ],
                 body: serde_json::json!({"message": "API rate limit exceeded"}),
             },
         )
         .unwrap();
-    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(90));
-    assert_eq!(
-        project
-            .github
-            .issue_type(REPOSITORY, child_num)
-            .unwrap()
-            .as_deref(),
-        Some("Change"),
-        "after rate limit clears, native type must retry and apply"
-    );
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(5));
+    let child_num = issue_by_title(&project, "rl-child")["number"]
+        .as_u64()
+        .unwrap();
     assert_eq!(
         project.github.issue_parent(REPOSITORY, child_num).unwrap(),
         None
@@ -6295,12 +6341,11 @@ fn native_issue_rate_limit_retries_instead_of_settling_fallback_or_refusal() {
 
         ## Intent
 
-        Child hit by rate limits on type and link.
+        Child hit by rate limit on link.
         "
     );
 
-    // After the second window clears, sub_issues retries and succeeds.
-    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(210));
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(90));
     assert_eq!(
         project.github.issue_parent(REPOSITORY, child_num).unwrap(),
         Some(parent_num)
@@ -6312,7 +6357,7 @@ fn native_issue_rate_limit_retries_instead_of_settling_fallback_or_refusal() {
 }
 
 #[test]
-fn native_issue_interrupted_presentation_stays_owed_and_refusal_survives_body_write() {
+fn interrupted_final_presentation_patch_stays_owed_after_native_links_converge() {
     let mut project = Project::new();
     project
         .github
@@ -6321,7 +6366,6 @@ fn native_issue_interrupted_presentation_stays_owed_and_refusal_survives_body_wr
     let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
     project.env.set_env("INSTRUKT_NOW", &t0.to_string());
 
-    // 1. Interrupted final presentation PATCH after all native changes converged.
     project.create("pres-prereq", "change", "Prerequisite.");
     project
         .github
@@ -6371,8 +6415,6 @@ fn native_issue_interrupted_presentation_stays_owed_and_refusal_survives_body_wr
         "
     );
 
-    // Now allow pres-prereq to create its issue, while interrupting child's final
-    // presentation PATCH after its native blocked_by link succeeds.
     project.ok([
         "artifacts",
         "write",
@@ -6451,11 +6493,22 @@ fn native_issue_interrupted_presentation_stays_owed_and_refusal_survives_body_wr
         Child whose fallback line disappears on link.
         "
     );
+}
 
-    // 2. A refused link survives a subsequent successful body & type write.
+#[test]
+fn refused_group_link_survives_subsequent_body_update() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Feature", "Change", "Bug", "Task"])
+        .unwrap();
     project.create("refused-parent", "feature", "Refused parent.");
-    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(130));
+    project.create("pres-child", "change", "Initial intent.");
+    project.tick();
     let refused_parent = issue_by_title(&project, "refused-parent")["number"]
+        .as_u64()
+        .unwrap();
+    let child_num = issue_by_title(&project, "pres-child")["number"]
         .as_u64()
         .unwrap();
     project.ok(["update", "pres-child", "--group", "refused-parent"]);
@@ -6471,7 +6524,8 @@ fn native_issue_interrupted_presentation_stays_owed_and_refusal_survives_body_wr
             },
         )
         .unwrap();
-    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(140));
+    project.tick();
+
     // Edit intent (a successful body PATCH): refused link must survive untouched.
     project.ok([
         "artifacts",
@@ -6480,7 +6534,7 @@ fn native_issue_interrupted_presentation_stays_owed_and_refusal_survives_body_wr
         "input",
         "Updated intent while link remains refused.",
     ]);
-    tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(150));
+    project.tick();
     let body = project
         .github
         .issue(REPOSITORY, child_num)
@@ -6508,35 +6562,18 @@ fn native_issue_interrupted_presentation_stays_owed_and_refusal_survives_body_wr
 }
 
 #[test]
-fn native_issue_sweep_reopens_changed_type_supersedes_unavailable_and_concurrent_edit_merges() {
+fn sweep_reopens_cleared_remote_issue_type_without_body_patch() {
     let mut project = Project::new();
     project
         .github
         .set_issue_types(REPOSITORY, &["Change"])
         .unwrap();
-    project
-        .github
-        .set_refuse_unsupported_issue_types(REPOSITORY, true)
-        .unwrap();
     let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
     project.env.set_env("INSTRUKT_NOW", &t0.to_string());
 
     project.create("swept-change", "change", "Change with native type.");
-    project.create("swept-bug", "bug", "Bug initially unavailable.");
-    project.create("conc-parent", "change", "Parent for concurrent edit.");
-    project.create("conc-prereq", "change", "Prereq added mid-flush.");
     tick_at(&mut project, t0);
-
     let change_num = issue_by_title(&project, "swept-change")["number"]
-        .as_u64()
-        .unwrap();
-    let bug_num = issue_by_title(&project, "swept-bug")["number"]
-        .as_u64()
-        .unwrap();
-    let parent_num = issue_by_title(&project, "conc-parent")["number"]
-        .as_u64()
-        .unwrap();
-    let prereq_num = issue_by_title(&project, "conc-prereq")["number"]
         .as_u64()
         .unwrap();
     assert_eq!(
@@ -6547,6 +6584,56 @@ fn native_issue_sweep_reopens_changed_type_supersedes_unavailable_and_concurrent
             .as_deref(),
         Some("Change")
     );
+
+    // Collaborator clears the Issue Type on GitHub while leaving labels/body intact.
+    project
+        .github
+        .set_issue_type(REPOSITORY, change_num, None)
+        .unwrap();
+    let patches_before = project
+        .github
+        .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{change_num}"))
+        .unwrap()
+        .len();
+
+    // Sweep reopens and re-applies the native type in one type-only PATCH,
+    // sending zero extra body/labels PATCHes when presentation is unchanged.
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(35));
+    assert_eq!(
+        project
+            .github
+            .issue_type(REPOSITORY, change_num)
+            .unwrap()
+            .as_deref(),
+        Some("Change"),
+        "sweep detecting cleared remote type must reopen and restore it"
+    );
+    assert_eq!(
+        project
+            .github
+            .requests_to("PATCH", &format!("/repos/{REPOSITORY}/issues/{change_num}"))
+            .unwrap()
+            .len(),
+        patches_before + 1,
+        "restoring a cleared remote type with unchanged presentation must cost exactly 1 PATCH (no redundant body/labels PATCH)"
+    );
+}
+
+#[test]
+fn sweep_observing_matching_remote_type_supersedes_unavailable_and_strips_kind_label() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Change"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("swept-bug", "bug", "Bug initially unavailable.");
+    tick_at(&mut project, t0);
+    let bug_num = issue_by_title(&project, "swept-bug")["number"]
+        .as_u64()
+        .unwrap();
     insta::assert_debug_snapshot!(
         issue_label_set(&project.github.issue(REPOSITORY, bug_num).unwrap().unwrap()),
         @r#"
@@ -6558,11 +6645,7 @@ fn native_issue_sweep_reopens_changed_type_supersedes_unavailable_and_concurrent
     "#
     );
 
-    // Externally clear swept-change's type, and grant+set Bug type on swept-bug.
-    project
-        .github
-        .set_issue_type(REPOSITORY, change_num, None)
-        .unwrap();
+    // Organization adds Bug type and GitHub now reports Bug on the issue.
     project
         .github
         .set_issue_types(REPOSITORY, &["Change", "Bug"])
@@ -6572,18 +6655,7 @@ fn native_issue_sweep_reopens_changed_type_supersedes_unavailable_and_concurrent
         .set_issue_type(REPOSITORY, bug_num, Some("Bug"))
         .unwrap();
 
-    // Advance past the 30-minute sweep interval: sweep reopens swept-change (restoring
-    // Change) and supersedes swept-bug's cached Unavailable (stripping stale kind:bug).
     tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(35));
-    assert_eq!(
-        project
-            .github
-            .issue_type(REPOSITORY, change_num)
-            .unwrap()
-            .as_deref(),
-        Some("Change"),
-        "sweep detecting cleared remote type must reopen and restore it"
-    );
     insta::assert_debug_snapshot!(
         issue_label_set(&project.github.issue(REPOSITORY, bug_num).unwrap().unwrap()),
         @r#"
@@ -6593,8 +6665,28 @@ fn native_issue_sweep_reopens_changed_type_supersedes_unavailable_and_concurrent
     }
     "#
     );
+}
 
-    // Concurrent local edit during an in-flight native link flush schedules only the new diff.
+#[test]
+fn concurrent_local_prerequisite_edit_during_native_flush_schedules_only_new_link() {
+    let mut project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Change"])
+        .unwrap();
+    let t0: jiff::Timestamp = "2030-01-10T12:00:00Z".parse().unwrap();
+    project.env.set_env("INSTRUKT_NOW", &t0.to_string());
+
+    project.create("conc-parent", "change", "Parent for concurrent edit.");
+    project.create("conc-prereq", "change", "Prereq added mid-flush.");
+    tick_at(&mut project, t0);
+    let parent_num = issue_by_title(&project, "conc-parent")["number"]
+        .as_u64()
+        .unwrap();
+    let prereq_num = issue_by_title(&project, "conc-prereq")["number"]
+        .as_u64()
+        .unwrap();
+
     project.ok([
         "create",
         "conc-child",
@@ -6605,7 +6697,7 @@ fn native_issue_sweep_reopens_changed_type_supersedes_unavailable_and_concurrent
         "--group",
         "conc-parent",
     ]);
-    let t_conc = t0 + jiff::SignedDuration::from_mins(36);
+    let t_conc = t0 + jiff::SignedDuration::from_mins(1);
     project.env.set_env("INSTRUKT_NOW", &t_conc.to_string());
     let paused = project
         .github
@@ -6621,7 +6713,6 @@ fn native_issue_sweep_reopens_changed_type_supersedes_unavailable_and_concurrent
         paused.wait_until_received(std::time::Duration::from_secs(30)),
         "in-flight tick never reached POST /sub_issues"
     );
-    // While the first tick is paused mid-native-flush, add a prerequisite locally.
     let edit = exited_within(
         project
             .env
@@ -6662,7 +6753,7 @@ fn native_issue_sweep_reopens_changed_type_supersedes_unavailable_and_concurrent
         )
         .unwrap()
         .len();
-    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(37));
+    tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(2));
     assert_eq!(
         project.github.blocked_by(REPOSITORY, conc_child).unwrap(),
         vec![prereq_num],
