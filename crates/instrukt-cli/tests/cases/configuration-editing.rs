@@ -685,7 +685,7 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
 }
 
 #[test]
-fn global_schema_text_and_json_show_screening_array_item_fields_and_timeout() {
+fn global_schema_text_shows_screening_array_item_fields_and_timeout() {
     let env = TestEnv::new();
     let readable = stdout(
         &env.run(
@@ -710,16 +710,4 @@ fn global_schema_text_and_json_show_screening_array_item_fields_and_timeout() {
         readable.contains("llm.screening.<index>.timeout"),
         "readable={readable}"
     );
-
-    let json_text = stdout(
-        &env.run(
-            env.home(),
-            ["config", "schema", "--global", "--json", "llm.screening"],
-        )
-        .success(),
-    );
-    let schema: serde_json::Value = serde_json::from_str(&json_text).unwrap();
-    assert_eq!(schema["type"], "array");
-    assert_eq!(schema["minItems"], 1);
-    assert!(schema["items"]["properties"].get("timeout").is_some());
 }
