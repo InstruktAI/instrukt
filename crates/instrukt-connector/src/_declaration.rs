@@ -112,9 +112,9 @@ pub enum IdentifierFormat {
     Guid,
     /// Slash-prefixed directory scope (for example `/` or `/<id>`).
     DirectoryScope,
-    /// Exact `https://<host>` origin without credentials, non-default port,
-    /// path, query, fragment, or IP literal. When `allowed_host_suffixes` is
-    /// non-empty, the host must match one of those suffixes (exact or subdomain).
+    /// Canonical lowercase `https://<host>` origin (optional trailing `/`)
+    /// under one of `allowed_host_suffixes`, without credentials, explicit
+    /// port, path, query, fragment, whitespace, or IP literal.
     HttpsOrigin {
         allowed_host_suffixes: &'static [&'static str],
     },
@@ -138,7 +138,7 @@ impl IdentifierFormat {
             }
             Self::HttpsOrigin {
                 allowed_host_suffixes,
-            } => is_https_origin(trimmed, allowed_host_suffixes),
+            } => is_https_origin(value, allowed_host_suffixes),
         }
     }
 
@@ -153,18 +153,14 @@ impl IdentifierFormat {
             Self::HttpsOrigin {
                 allowed_host_suffixes,
             } => {
-                if allowed_host_suffixes.is_empty() {
-                    Cow::Borrowed("^https://[A-Za-z0-9.-]+/?$")
-                } else {
-                    let escaped: Vec<String> = allowed_host_suffixes
-                        .iter()
-                        .map(|suffix| suffix.replace('.', "\\."))
-                        .collect();
-                    Cow::Owned(format!(
-                        "^https://([A-Za-z0-9-]+\\.)*({})/?$",
-                        escaped.join("|")
-                    ))
-                }
+                let escaped: Vec<String> = allowed_host_suffixes
+                    .iter()
+                    .map(|suffix| suffix.to_ascii_lowercase().replace('.', "\\."))
+                    .collect();
+                Cow::Owned(format!(
+                    "^https://([a-z0-9-]+\\.)*({})/?$",
+                    escaped.join("|")
+                ))
             }
         }
     }
@@ -177,16 +173,10 @@ impl IdentifierFormat {
             Self::DirectoryScope => Cow::Borrowed("a directory scope starting with `/`"),
             Self::HttpsOrigin {
                 allowed_host_suffixes,
-            } => {
-                if allowed_host_suffixes.is_empty() {
-                    Cow::Borrowed("an exact HTTPS origin (`https://<host>`)")
-                } else {
-                    Cow::Owned(format!(
-                        "an approved HTTPS origin (`https://<host>` under {})",
-                        allowed_host_suffixes.join(", ")
-                    ))
-                }
-            }
+            } => Cow::Owned(format!(
+                "an approved lowercase HTTPS origin (`https://<host>` under {})",
+                allowed_host_suffixes.join(", ")
+            )),
         }
     }
 }
@@ -225,17 +215,25 @@ fn is_https_origin(s: &str, allowed_host_suffixes: &[&str]) -> bool {
     let Some(Host::Domain(domain)) = url.host() else {
         return false;
     };
-    let lower = domain.to_ascii_lowercase();
-    if lower.is_empty() || lower.starts_with('.') || lower.ends_with('.') {
+    // Reject inputs `Url::parse` normalizes away (uppercase scheme/host,
+    // explicit `:443`, empty `@`, trailing `:`, leading/trailing whitespace,
+    // or non-ASCII punycode) so validation matches `json_schema_pattern`.
+    let canonical = format!("https://{domain}");
+    if s != canonical && s.strip_suffix('/') != Some(canonical.as_str()) {
         return false;
     }
-    if allowed_host_suffixes.is_empty() {
-        return true;
+    if !domain.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    }) {
+        return false;
     }
     allowed_host_suffixes.iter().any(|suffix| {
         let suffix = suffix.to_ascii_lowercase();
-        lower == suffix
-            || lower
+        domain == suffix
+            || domain
                 .strip_suffix(&suffix)
                 .is_some_and(|prefix| prefix.ends_with('.'))
     })

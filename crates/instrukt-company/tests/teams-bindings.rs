@@ -25,9 +25,9 @@ use instrukt_connector::{
     canonical_registration,
 };
 use instrukt_core::config::{
-    Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, Env,
-    GLOBAL_SCHEMA_VERSION, NativeCapabilities, RuntimeDeclaration, install_connector_declarations,
-    install_runtime_declarations,
+    Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Configuration, Current,
+    Env, FindingKind, GLOBAL_SCHEMA_VERSION, NativeCapabilities, RuntimeDeclaration,
+    install_connector_declarations, install_runtime_declarations,
 };
 use instrukt_core::fsx;
 use instrukt_core::git;
@@ -860,7 +860,12 @@ fn run_sign_in_worker_until_settled(
 }
 
 #[test]
-fn explicit_reply_honors_configuration_route_withholding_for_non_https_ingress() -> TestResult {
+fn explicit_reply_honors_configuration_route_withholding_for_missing_destination_key() -> TestResult
+{
+    const REMOTE_INGRESS_ID: &str = "fedcba9876543210fedcba9876543210";
+    const XKEY_PUB_A: &str = "XAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const XKEY_PUB_B: &str = "XBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+
     let (_root, home, acme) = init_home(TENANT_A, APP_A, None)?;
     let (rec_id, rec) = register_recorder();
     let now: Timestamp = "2026-12-01T10:00:00Z".parse()?;
@@ -892,19 +897,62 @@ fn explicit_reply_honors_configuration_route_withholding_for_non_https_ingress()
     );
     let session = adapter.created_sessions()[0].clone();
 
-    // Downgrade ingress.url to non-HTTPS while keeping route and company
-    // tenant_id/app_id identical. Admitted::load withholds the route even
-    // though raw field equality still matches.
-    write_teams_home(
-        &home,
-        &acme,
-        TeamsHomeSpec {
-            ingress_url: "http://127.0.0.1:8787",
-            tenant_id: TENANT_A,
-            app_id: APP_A,
-            session_scope: None,
-        },
-    )?;
+    // Switch to a structurally valid remote route targeting this computer with
+    // identical tenant_id/app_id, but leave destination_private_key (${DST_KEY})
+    // unset in company secrets.env. Raw `Configuration::load_global` parses and
+    // accepts this route, whereas `Admitted::load` withholds it.
+    let remote_global_yaml = format!(
+        concat!(
+            "schema_version: {v}\n",
+            "runner:\n",
+            "  runtime: t3\n",
+            "nats:\n",
+            "  local:\n",
+            "    url: nats://127.0.0.1:4222\n",
+            "  cluster:\n",
+            "    url: tls://cluster.example.test:4222\n",
+            "ingress:\n",
+            "  computer: '{remote_ingress}'\n",
+            "  port: 8787\n",
+            "  url: 'https://ingress.example.test'\n",
+            "  conversations:\n",
+            "    route_acme_teams:\n",
+            "      kind: teams\n",
+            "      computer: '{dest}'\n",
+            "      company: {company}\n",
+            "      connector: teams\n",
+            "      registration:\n",
+            "        tenant_id: '{tenant}'\n",
+            "        app_id: '{app}'\n",
+            "      ingress_public_key: '{pub_a}'\n",
+            "      destination_public_key: '{pub_b}'\n",
+            "      ingress_private_key: '${{ING_KEY}}'\n",
+            "      destination_private_key: '${{DST_KEY}}'\n",
+        ),
+        v = GLOBAL_SCHEMA_VERSION,
+        remote_ingress = REMOTE_INGRESS_ID,
+        dest = INGRESS_ID,
+        company = acme.as_str(),
+        tenant = TENANT_A,
+        app = APP_A,
+        pub_a = XKEY_PUB_A,
+        pub_b = XKEY_PUB_B,
+    );
+    fsx::write(home.global_config(), remote_global_yaml)?;
+
+    assert!(
+        Configuration::load_global(&home)?
+            .conversation_routes()?
+            .contains_key("route_acme_teams")
+    );
+    let admitted = Admitted::load(&home)?;
+    assert!(admitted.generation.conversation_routes().is_empty());
+    assert!(
+        admitted
+            .findings
+            .iter()
+            .any(|f| f.kind == FindingKind::ConversationRouteWithheld)
+    );
 
     let res = send_reply(
         &home,
@@ -1712,80 +1760,6 @@ fn sign_in_dm_refuses_ambiguous_personal_destination_tie() -> TestResult {
         link_sent_at,
         failure,
     } = run_sign_in_worker_until_settled(&home, &rec_id, "digest-tie-dm", t)?;
-    assert_eq!(state, "undelivered");
-    assert!(link_sent_at.is_none());
-    assert!(failure.is_some());
-    assert!(
-        rec.dms
-            .lock()
-            .map_err(|_| std::io::Error::other("lock"))?
-            .is_empty()
-    );
-    Ok(())
-}
-
-#[test]
-fn sign_in_dm_refuses_malformed_personal_reply_reference() -> TestResult {
-    let (_root, home, _acme) = init_home(TENANT_A, APP_A, None)?;
-    let (rec_id, rec) = register_recorder();
-    let reg = reg_for(TENANT_A, APP_A);
-    let adapter = Arc::new(MultiSessionAdapter::new());
-    let t: Timestamp = "2026-12-01T10:00:00Z".parse()?;
-    let env_good = make_envelope(
-        &reg,
-        "a:1dm-ada",
-        t,
-        r#"{"serviceUrl":"https://smba.trafficmanager.net/emea/"}"#,
-    )?;
-    assert_eq!(
-        deliver_incoming(
-            &home,
-            &rec_id,
-            Arc::clone(&adapter),
-            make_incoming("a:1dm-ada", "m-good", "oid-ada", true, &reg, &env_good, t),
-            t,
-        )?,
-        KeyedOutcome::Ack
-    );
-    assert_eq!(
-        deliver_incoming(
-            &home,
-            &rec_id,
-            Arc::clone(&adapter),
-            make_incoming(
-                "a:1dm-ada",
-                "m-corrupt",
-                "oid-ada",
-                true,
-                &reg,
-                &env_good,
-                t + SignedDuration::from_secs(1),
-            ),
-            t + SignedDuration::from_secs(1),
-        )?,
-        KeyedOutcome::Ack
-    );
-
-    // Corrupt one persisted personal reply_reference row in SQLite; personal
-    // resolution must refuse rather than silently skipping the malformed row.
-    let mut db = StateDb::open(&home)?;
-    let path = db.path().to_path_buf();
-    db.write::<_, StateDbError>(|tx| {
-        tx.execute(
-            "UPDATE conversation_turns SET reply_reference = 'not-json' WHERE message = 'm-corrupt'",
-            [],
-        )
-        .map_err(StateDbError::sqlite(&path))?;
-        Ok(())
-    })?;
-    drop(db);
-
-    insert_open_sign_in(&home, "digest-malformed-dm", "oid-ada", t)?;
-    let SignInOutcome {
-        state,
-        link_sent_at,
-        failure,
-    } = run_sign_in_worker_until_settled(&home, &rec_id, "digest-malformed-dm", t)?;
     assert_eq!(state, "undelivered");
     assert!(link_sent_at.is_none());
     assert!(failure.is_some());

@@ -721,9 +721,8 @@ fn route_validation_refuses_identical_remote_xkey_public_keys() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn route_validation_refuses_literal_private_key_and_redacts_on_get() -> TestResult {
-    let global_yaml = global_with_local_route(&format!(
+fn global_with_literal_route_private_key() -> String {
+    global_with_local_route(&format!(
         concat!(
             "    route_lit_key:\n",
             "      kind: push_fixture\n",
@@ -741,14 +740,24 @@ fn route_validation_refuses_literal_private_key_and_redacts_on_get() -> TestResu
         other_app = OTHER_APP_GUID,
         pub_a = XKEY_PUB_A,
         pub_b = XKEY_PUB_B,
-    ));
-    let (_dir, home) = setup_home(INGRESS_ID, &global_yaml)?;
+    ))
+}
+
+#[test]
+fn route_validation_refuses_literal_private_key() -> TestResult {
+    let (_dir, home) = setup_home(INGRESS_ID, &global_with_literal_route_private_key())?;
     let found = validate(&home, &Layer::Global)?;
     assert!(
         found
             .iter()
-            .any(|f| { f.key == "ingress.conversations.route_lit_key.ingress_private_key" })
+            .any(|f| f.key == "ingress.conversations.route_lit_key.ingress_private_key")
     );
+    Ok(())
+}
+
+#[test]
+fn configuration_get_redacts_literal_route_private_key() -> TestResult {
+    let (_dir, home) = setup_home(INGRESS_ID, &global_with_literal_route_private_key())?;
     let cfg = Configuration::load_global(&home)?;
     let shown = cfg.get(
         Some("ingress.conversations.route_lit_key.ingress_private_key"),
@@ -872,5 +881,49 @@ fn company_layer_rejects_ingress_conversations() -> TestResult {
     assert!(company_findings.iter().any(|f| {
         f.key == "ingress.conversations" && f.kind == FindingKind::NotPermittedInLayer
     }));
+    Ok(())
+}
+
+#[test]
+fn sharepoint_origin_json_schema_pattern_matches_validator() -> TestResult {
+    let format = IdentifierFormat::HttpsOrigin {
+        allowed_host_suffixes: &["sharepoint.com", "sharepoint.us", "sharepoint-mil.us"],
+    };
+    let pattern = format.json_schema_pattern();
+    let regex = regress::Regex::with_flags(&pattern, "u")
+        .map_err(|err| format!("invalid ECMA-262 pattern {pattern}: {err}"))?;
+    let cases = [
+        ("https://contoso.sharepoint.com", true),
+        ("https://contoso.sharepoint.com/", true),
+        ("https://sharepoint.com", true),
+        ("https://a.b.sharepoint-mil.us", true),
+        ("https://Contoso.SharePoint.com", false),
+        ("HTTPS://contoso.sharepoint.com", false),
+        ("https://contoso.sharepoint.com:443", false),
+        ("https://contoso.sharepoint.com:8443", false),
+        ("https://contoso.sharepoint.com:", false),
+        ("https://@contoso.sharepoint.com", false),
+        ("https://user@contoso.sharepoint.com", false),
+        ("https://contoso.sharepoint.com/sites/eng", false),
+        ("https://contoso.sharepoint.com?k=v", false),
+        ("https://contoso.sharepoint.com#frag", false),
+        (" https://contoso.sharepoint.com ", false),
+        ("http://contoso.sharepoint.com", false),
+        ("https://evil.example.com", false),
+        ("https://evilsharepoint.com", false),
+        ("https://127.0.0.1", false),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            format.is_valid(input),
+            expected,
+            "validator mismatch for {input:?}"
+        );
+        assert_eq!(
+            regex.find(input).is_some(),
+            expected,
+            "schema pattern {pattern} mismatch for {input:?}"
+        );
+    }
     Ok(())
 }
