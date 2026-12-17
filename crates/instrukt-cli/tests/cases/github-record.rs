@@ -5650,19 +5650,21 @@ fn finds_existing_work_by_issue_type() {
             .as_deref(),
         Some("Change")
     );
-    let change_labels = issue_label_set(
-        &project
-            .github
-            .issue(REPOSITORY, change_issue)
-            .unwrap()
-            .unwrap(),
-    );
-    assert!(change_labels.contains("team-owned"));
-    assert!(change_labels.contains("instrukt"));
-    assert!(change_labels.contains("status:active"));
-    assert!(
-        !change_labels.contains("kind:change"),
-        "stale kind label must be removed once native type is applied: {change_labels:?}"
+    insta::assert_debug_snapshot!(
+        issue_label_set(
+            &project
+                .github
+                .issue(REPOSITORY, change_issue)
+                .unwrap()
+                .unwrap(),
+        ),
+        @r#"
+    {
+        "instrukt",
+        "status:active",
+        "team-owned",
+    }
+    "#
     );
 
     // Another todo whose kind is unsupported (silently omitted on 200 PATCH)
@@ -5676,16 +5678,22 @@ fn finds_existing_work_by_issue_type() {
         project.github.issue_type(REPOSITORY, bug_issue).unwrap(),
         None
     );
-    let bug_labels = issue_label_set(
-        &project
-            .github
-            .issue(REPOSITORY, bug_issue)
-            .unwrap()
-            .unwrap(),
+    insta::assert_debug_snapshot!(
+        issue_label_set(
+            &project
+                .github
+                .issue(REPOSITORY, bug_issue)
+                .unwrap()
+                .unwrap(),
+        ),
+        @r#"
+    {
+        "instrukt",
+        "kind:bug",
+        "status:active",
+    }
+    "#
     );
-    assert!(bug_labels.contains("kind:bug"));
-    assert!(bug_labels.contains("instrukt"));
-    assert!(bug_labels.contains("status:active"));
     insta::assert_snapshot!(
         reflection_line(&project.ok(["show", "unsupported-bug"])),
         @"reflection: reflected to GitHub"
@@ -5785,16 +5793,22 @@ fn native_issue_live_holder_at_upgrade_and_fresh_process_reuse() {
             .as_deref(),
         Some("Feature")
     );
-    let holder_labels = issue_label_set(
-        &project
-            .github
-            .issue(REPOSITORY, holder_issue)
-            .unwrap()
-            .unwrap(),
+    insta::assert_debug_snapshot!(
+        issue_label_set(
+            &project
+                .github
+                .issue(REPOSITORY, holder_issue)
+                .unwrap()
+                .unwrap(),
+        ),
+        @r#"
+    {
+        "instrukt",
+        "status:holder",
+        "team-owned",
+    }
+    "#
     );
-    assert!(holder_labels.contains("status:holder"));
-    assert!(holder_labels.contains("team-owned"));
-    assert!(!holder_labels.contains("kind:feature"));
 
     let patches_after = project
         .github
@@ -6218,16 +6232,20 @@ fn native_issue_rate_limit_retries_instead_of_settling_fallback_or_refusal() {
         project.github.issue_type(REPOSITORY, child_num).unwrap(),
         None
     );
-    assert!(
-        !issue_label_set(
+    insta::assert_debug_snapshot!(
+        issue_label_set(
             &project
                 .github
                 .issue(REPOSITORY, child_num)
                 .unwrap()
-                .unwrap()
-        )
-        .contains("kind:change"),
-        "rate limit on type PATCH must not settle fallback kind:change label"
+                .unwrap(),
+        ),
+        @r#"
+    {
+        "instrukt",
+        "status:active",
+    }
+    "#
     );
 
     // After the rate-limit window passes, type succeeds; rate-limit sub_issues next.
@@ -6531,9 +6549,15 @@ fn native_issue_sweep_reopens_changed_type_supersedes_unavailable_and_concurrent
             .as_deref(),
         Some("Change")
     );
-    assert!(
-        issue_label_set(&project.github.issue(REPOSITORY, bug_num).unwrap().unwrap())
-            .contains("kind:bug")
+    insta::assert_debug_snapshot!(
+        issue_label_set(&project.github.issue(REPOSITORY, bug_num).unwrap().unwrap()),
+        @r#"
+    {
+        "instrukt",
+        "kind:bug",
+        "status:active",
+    }
+    "#
     );
 
     // Externally clear swept-change's type, and grant+set Bug type on swept-bug.
@@ -6562,10 +6586,14 @@ fn native_issue_sweep_reopens_changed_type_supersedes_unavailable_and_concurrent
         Some("Change"),
         "sweep detecting cleared remote type must reopen and restore it"
     );
-    assert!(
-        !issue_label_set(&project.github.issue(REPOSITORY, bug_num).unwrap().unwrap())
-            .contains("kind:bug"),
-        "sweep observing matching remote type must supersede cached Unavailable and strip kind:bug"
+    insta::assert_debug_snapshot!(
+        issue_label_set(&project.github.issue(REPOSITORY, bug_num).unwrap().unwrap()),
+        @r#"
+    {
+        "instrukt",
+        "status:active",
+    }
+    "#
     );
 
     // Concurrent local edit during an in-flight native link flush schedules only the new diff.
