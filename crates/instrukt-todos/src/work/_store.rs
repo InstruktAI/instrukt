@@ -3141,7 +3141,7 @@ mod tests {
         assert_eq!(loaded.reflection.remote_revision, Some(4));
         assert!(!loaded.reflection.pending);
         assert_eq!(loaded.reflection.refusals.len(), 1);
-        assert_eq!(loaded.reflection.refusals[0].detail, "body rejected");
+        insta::assert_snapshot!(loaded.reflection.refusals[0].detail, @"body rejected");
         assert!(loaded.reflection.native_issue.is_empty());
 
         // Persist a populated NativeIssueState and verify round-trip + concurrent merge.

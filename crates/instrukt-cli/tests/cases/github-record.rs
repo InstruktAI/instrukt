@@ -5642,13 +5642,13 @@ fn finds_existing_work_by_issue_type() {
 
     // Next reflection runs WITHOUT any local edit to upgrade-change.
     tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(1));
-    assert_eq!(
-        project
-            .github
-            .issue_type(REPOSITORY, change_issue)
-            .unwrap()
-            .as_deref(),
-        Some("Change")
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, change_issue).unwrap(),
+        @r#"
+    Some(
+        "Change",
+    )
+    "#
     );
     insta::assert_debug_snapshot!(
         issue_label_set(
@@ -5842,13 +5842,13 @@ fn structural_holder_converges_issue_type_on_upgrade() {
         .unwrap();
     // Fresh CLI tick process converges the existing structural holder with no local edit.
     project.tick();
-    assert_eq!(
-        project
-            .github
-            .issue_type(REPOSITORY, holder_issue)
-            .unwrap()
-            .as_deref(),
-        Some("Feature")
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, holder_issue).unwrap(),
+        @r#"
+    Some(
+        "Feature",
+    )
+    "#
     );
     insta::assert_debug_snapshot!(
         issue_label_set(
@@ -6352,14 +6352,13 @@ fn rate_limited_type_patch_retries_without_settling_kind_label() {
     );
 
     tick_at(&mut project, t0 + jiff::SignedDuration::from_secs(90));
-    assert_eq!(
-        project
-            .github
-            .issue_type(REPOSITORY, issue_num)
-            .unwrap()
-            .as_deref(),
-        Some("Change"),
-        "after rate limit clears, native type must retry and apply"
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, issue_num).unwrap(),
+        @r#"
+    Some(
+        "Change",
+    )
+    "#
     );
     insta::assert_snapshot!(
         reflection_line(&project.ok(["show", "rl-typed"])),
@@ -6669,13 +6668,13 @@ fn sweep_reopens_cleared_remote_issue_type_without_body_patch() {
     let change_num = issue_by_title(&project, "swept-change")["number"]
         .as_u64()
         .unwrap();
-    assert_eq!(
-        project
-            .github
-            .issue_type(REPOSITORY, change_num)
-            .unwrap()
-            .as_deref(),
-        Some("Change")
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, change_num).unwrap(),
+        @r#"
+    Some(
+        "Change",
+    )
+    "#
     );
 
     // Collaborator clears the Issue Type on GitHub while leaving labels/body intact.
@@ -6692,14 +6691,13 @@ fn sweep_reopens_cleared_remote_issue_type_without_body_patch() {
     // Sweep reopens and re-applies the native type in one type-only PATCH,
     // sending zero extra body/labels PATCHes when presentation is unchanged.
     tick_at(&mut project, t0 + jiff::SignedDuration::from_mins(35));
-    assert_eq!(
-        project
-            .github
-            .issue_type(REPOSITORY, change_num)
-            .unwrap()
-            .as_deref(),
-        Some("Change"),
-        "sweep detecting cleared remote type must reopen and restore it"
+    insta::assert_debug_snapshot!(
+        project.github.issue_type(REPOSITORY, change_num).unwrap(),
+        @r#"
+    Some(
+        "Change",
+    )
+    "#
     );
     assert_eq!(
         project
