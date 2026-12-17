@@ -7112,3 +7112,98 @@ fn changing_kind_to_unsupported_type_clears_stale_remote_issue_type() {
         @"reflection: reflected to GitHub"
     );
 }
+
+#[test]
+fn clearing_multiple_absent_blockers_lists_blocked_by_once() {
+    let project = Project::new();
+    project
+        .github
+        .set_issue_types(REPOSITORY, &["Change"])
+        .unwrap();
+
+    project.create("memo-p1", "change", "First prerequisite.");
+    project.create("memo-p2", "change", "Second prerequisite.");
+    project.tick();
+    let p1 = issue_by_title(&project, "memo-p1");
+    let p2 = issue_by_title(&project, "memo-p2");
+    let p1_num = p1["number"].as_u64().unwrap();
+    let p2_num = p2["number"].as_u64().unwrap();
+    let p1_id = p1["id"].as_u64().unwrap();
+    let p2_id = p2["id"].as_u64().unwrap();
+
+    project.ok([
+        "create",
+        "memo-child",
+        "Child with two prerequisites.",
+        "--kind",
+        "change",
+        "--approved",
+        "--after",
+        "memo-p1,memo-p2",
+    ]);
+    project.tick();
+    let child_num = issue_by_title(&project, "memo-child")["number"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        project.github.blocked_by(REPOSITORY, child_num).unwrap(),
+        vec![p1_num, p2_num]
+    );
+
+    // Simulate both blocker links already removed on GitHub (both DELETEs return 404
+    // and GET /blocked_by returns empty). Per-pass memoization must list blocked_by once.
+    project.ok(["update", "memo-child", "--after", ""]);
+    for blocker_id in [p1_id, p2_id] {
+        project
+            .github
+            .respond_once(
+                "DELETE",
+                &format!("/issues/{child_num}/dependencies/blocked_by/{blocker_id}"),
+                CannedResponse {
+                    status: 404,
+                    headers: Vec::new(),
+                    body: serde_json::json!({"message": "Not Found"}),
+                },
+            )
+            .unwrap();
+    }
+    project
+        .github
+        .respond_once(
+            "GET",
+            &format!("/issues/{child_num}/dependencies/blocked_by"),
+            CannedResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: serde_json::json!([]),
+            },
+        )
+        .unwrap();
+    let lists_before = project
+        .github
+        .requests_to(
+            "GET",
+            &format!("/repos/{REPOSITORY}/issues/{child_num}/dependencies/blocked_by"),
+        )
+        .unwrap()
+        .len();
+    project.tick();
+
+    let lists_after = project
+        .github
+        .requests_to(
+            "GET",
+            &format!("/repos/{REPOSITORY}/issues/{child_num}/dependencies/blocked_by"),
+        )
+        .unwrap()
+        .len();
+    assert_eq!(
+        lists_after - lists_before,
+        1,
+        "settling two 404 blocker DELETEs in one pass must perform at most 1 GET /blocked_by"
+    );
+    insta::assert_snapshot!(
+        reflection_line(&project.ok(["show", "memo-child"])),
+        @"reflection: reflected to GitHub"
+    );
+}

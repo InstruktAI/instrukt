@@ -795,11 +795,19 @@ pub(crate) fn reconcile_native(
         issue: source_issue,
     };
     reconcile_kind(gh, source, record.kind, state, source_snapshot)?;
+    let mut cached_blockers: Option<BTreeSet<IssueRef>> = None;
     if state.uncertain_parent {
         resolve_uncertain_parent(gh, record, state, source_issue, catalog)?;
     }
     if state.uncertain_blockers {
-        resolve_uncertain_blockers(gh, record, state, source_issue, catalog)?;
+        resolve_uncertain_blockers(
+            gh,
+            record,
+            state,
+            source_issue,
+            catalog,
+            &mut cached_blockers,
+        )?;
     }
 
     let plan = plan_native(record, state, repository, source_issue, catalog);
@@ -811,10 +819,13 @@ pub(crate) fn reconcile_native(
         gh,
         source,
         state,
-        plan.blocker_detaches,
-        plan.blocker_attaches,
-        plan.blocker_missing,
+        BlockerOps {
+            detaches: plan.blocker_detaches,
+            attaches: plan.blocker_attaches,
+            missing: plan.blocker_missing,
+        },
         validated,
+        &mut cached_blockers,
     )
 }
 
@@ -1022,8 +1033,9 @@ fn resolve_uncertain_blockers(
     state: &mut NativeIssueState,
     source_issue: IssueRef,
     catalog: &TargetCatalog,
+    cached_blockers: &mut Option<BTreeSet<IssueRef>>,
 ) -> Result<(), GitHubError> {
-    let remote = list_blocker_refs(gh, source_issue)?;
+    let remote = cached_blocker_refs(gh, source_issue, cached_blockers)?;
     state.blockers.retain(|b| remote.contains(&b.issue));
     for prereq in distinct_prerequisites(&record.after) {
         if let TargetState::Bound { issue, .. } = catalog.state(&prereq.id)
@@ -1034,6 +1046,17 @@ fn resolve_uncertain_blockers(
     }
     state.uncertain_blockers = false;
     Ok(())
+}
+
+fn cached_blocker_refs<'a>(
+    gh: &GitHub,
+    source_issue: IssueRef,
+    cache: &'a mut Option<BTreeSet<IssueRef>>,
+) -> Result<&'a BTreeSet<IssueRef>, GitHubError> {
+    match cache {
+        Some(set) => Ok(set),
+        None => Ok(cache.insert(list_blocker_refs(gh, source_issue)?)),
+    }
 }
 
 fn list_blocker_refs(
@@ -1361,27 +1384,38 @@ fn detach_parent(
     }
 }
 
+struct BlockerOps {
+    detaches: Vec<(ConfirmedLink, TodoSlug)>,
+    attaches: Vec<(TodoId, TodoSlug, IssueRef, bool)>,
+    missing: Vec<(TodoId, TodoSlug)>,
+}
+
 fn reconcile_blockers(
     gh: &GitHub,
     source: SourceRef<'_>,
     state: &mut NativeIssueState,
-    detaches: Vec<(ConfirmedLink, TodoSlug)>,
-    attaches: Vec<(TodoId, TodoSlug, IssueRef, bool)>,
-    missing: Vec<(TodoId, TodoSlug)>,
+    ops: BlockerOps,
     validated: &mut HashMap<u64, EndpointCheck>,
+    cached_blockers: &mut Option<BTreeSet<IssueRef>>,
 ) -> Result<(), GitHubError> {
     let source_issue = source.issue;
     // Remove dropped managed blockers before adding replacements.
-    for (confirmed, target_slug) in detaches {
+    for (confirmed, target_slug) in ops.detaches {
         let identity = blocker_detach_id(source_issue, confirmed.issue);
         let path = format!(
             "/issues/{}/dependencies/blocked_by/{}",
             source_issue.number, confirmed.issue.id
         );
         match gh.delete(&path, None) {
-            Ok(_) => state.clear_blocker(&confirmed),
+            Ok(_) => {
+                state.clear_blocker(&confirmed);
+                if let Some(set) = cached_blockers.as_mut() {
+                    set.remove(&confirmed.issue);
+                }
+            }
             Err(GitHubError::NotFound { .. } | GitHubError::Status { status: 410, .. })
-                if !list_blocker_refs(gh, source_issue)?.contains(&confirmed.issue) =>
+                if !cached_blocker_refs(gh, source_issue, cached_blockers)?
+                    .contains(&confirmed.issue) =>
             {
                 state.clear_blocker(&confirmed);
             }
@@ -1409,7 +1443,7 @@ fn reconcile_blockers(
         }
     }
 
-    for (target_id, target_slug, target_issue, verified) in attaches {
+    for (target_id, target_slug, target_issue, verified) in ops.attaches {
         let identity = blocker_attach_id(source_issue, target_issue);
         match validate_endpoint(gh, source, target_issue, verified, validated)? {
             EndpointCheck::Valid(_) => {}
@@ -1432,9 +1466,15 @@ fn reconcile_blockers(
         }
         let path = format!("/issues/{}/dependencies/blocked_by", source_issue.number);
         match gh.post(&path, &json!({"issue_id": target_issue.id})) {
-            Ok(_) => state.confirm_blocker(target_id, target_issue),
+            Ok(_) => {
+                state.confirm_blocker(target_id, target_issue);
+                if let Some(set) = cached_blockers.as_mut() {
+                    set.insert(target_issue);
+                }
+            }
             Err(GitHubError::Invalid { .. })
-                if list_blocker_refs(gh, source_issue)?.contains(&target_issue) =>
+                if cached_blocker_refs(gh, source_issue, cached_blockers)?
+                    .contains(&target_issue) =>
             {
                 state.confirm_blocker(target_id, target_issue);
             }
@@ -1462,7 +1502,7 @@ fn reconcile_blockers(
         }
     }
 
-    for (target_id, target_slug) in missing {
+    for (target_id, target_slug) in ops.missing {
         let identity = missing_id(NativeRelation::Prerequisite, source_issue, &target_id);
         record_link_refusal(
             state,
