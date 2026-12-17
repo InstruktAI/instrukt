@@ -1027,7 +1027,11 @@ mod tests {
         ));
     }
 
-    fn prior_executor_binding(occ: jiff::Timestamp, number: u64) -> Binding {
+    fn prior_executor_binding(
+        occ: jiff::Timestamp,
+        number: u64,
+        released_at: Option<jiff::Timestamp>,
+    ) -> Binding {
         Binding {
             role: RoleName::parse("task-runner").unwrap(),
             session: Some(SessionRef::parse("t3:legacy-task-1").unwrap()),
@@ -1043,57 +1047,10 @@ mod tests {
                 ),
                 lane: Some(instrukt_runner::interfaces::Lane::TaskRun),
                 task_run: Some(instrukt_runner::interfaces::TaskRunAuthorization::PriorExecutor),
-                released_at: None,
+                released_at,
                 ..Default::default()
             },
         }
-    }
-
-    fn outcome_stamp(
-        occ: jiff::Timestamp,
-        result: crate::evidence::TaskResult,
-        sequence: u64,
-    ) -> crate::evidence::StampRecord {
-        crate::evidence::StampRecord {
-            source_comment_key: None,
-            fact: crate::evidence::StampFact::TaskOutcome {
-                occurrence: occ,
-                result,
-                reason: (result == crate::evidence::TaskResult::Error).then(|| "failed".into()),
-            },
-            at: ts(),
-            actor: Actor::Session(SessionRef::parse("t3:legacy-task-1").unwrap()),
-            model: None,
-            eval_fingerprint: None,
-            role: Some(RoleName::parse("task-runner").unwrap()),
-            human_involved: None,
-            sequence,
-            model_provenance: crate::evidence::ModelProvenance::Reported,
-        }
-    }
-
-    #[test]
-    fn completed_prior_executor_binding_is_not_outstanding() {
-        let t3 = RuntimeName::parse("t3").unwrap();
-        let prep_sess = SessionRef::parse("t3:prep-1").unwrap();
-        let occ1: jiff::Timestamp = "2030-01-06T09:00:00Z".parse().unwrap();
-        let occ2: jiff::Timestamp = "2030-01-06T09:15:00Z".parse().unwrap();
-        let mut record = task_record(
-            Actor::Session(prep_sess),
-            vec![
-                prior_executor_binding(occ1, 1),
-                prior_executor_binding(occ2, 2),
-            ],
-        );
-        record
-            .stamps
-            .push(outcome_stamp(occ1, crate::evidence::TaskResult::Success, 3));
-        record
-            .stamps
-            .push(outcome_stamp(occ2, crate::evidence::TaskResult::Error, 4));
-
-        assert!(super::outstanding_task_run(&record).is_none());
-        assert!(timing(&record, Some(&t3)).unwrap().outstanding.is_none());
     }
 
     #[test]
@@ -1105,14 +1062,27 @@ mod tests {
         let mut record = task_record(
             Actor::Session(prep_sess),
             vec![
-                prior_executor_binding(occ1, 1),
-                prior_executor_binding(occ2, 2),
+                prior_executor_binding(occ1, 1, Some(ts())),
+                prior_executor_binding(occ2, 2, None),
             ],
         );
-        // Only occ1 has an outcome; occ2 has started without a terminal outcome.
-        record
-            .stamps
-            .push(outcome_stamp(occ1, crate::evidence::TaskResult::Success, 3));
+        // occ1 was released on outcome; occ2 started without a terminal outcome.
+        record.stamps.push(crate::evidence::StampRecord {
+            source_comment_key: None,
+            fact: crate::evidence::StampFact::TaskOutcome {
+                occurrence: occ1,
+                result: crate::evidence::TaskResult::Success,
+                reason: None,
+            },
+            at: ts(),
+            actor: Actor::Session(SessionRef::parse("t3:legacy-task-1").unwrap()),
+            model: None,
+            eval_fingerprint: None,
+            role: Some(RoleName::parse("task-runner").unwrap()),
+            human_involved: None,
+            sequence: 3,
+            model_provenance: crate::evidence::ModelProvenance::Reported,
+        });
         record.stamps.push(crate::evidence::StampRecord {
             source_comment_key: None,
             fact: crate::evidence::StampFact::TaskFiringStarted { occurrence: occ2 },

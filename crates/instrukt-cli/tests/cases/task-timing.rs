@@ -1027,16 +1027,12 @@ fn recurring_occurrences_move_with_the_computers_current_timezone() {
     ));
 }
 
-fn insert_v59_prior_executor_binding(
-    project: &Tracked,
+fn insert_prior_executor_rows(
+    db: &instrukt_core::state_db::rusqlite::Connection,
     slug: &str,
     occ: &str,
     with_outcome: Option<&str>,
 ) {
-    let db = instrukt_core::state_db::rusqlite::Connection::open(
-        project.env.instrukt_home().join("state/instrukt.db"),
-    )
-    .unwrap();
     let (todo_id, seq): (String, u64) = db
         .query_row(
             "SELECT id, sequence FROM todos WHERE slug=?1",
@@ -1112,16 +1108,38 @@ fn insert_v59_prior_executor_binding(
     .unwrap();
 }
 
+/// Seeds a golden schema-v59 completed `prior_executor` binding (unreleased
+/// binding + matching `task_outcome` stamp), then upgrades the database through
+/// the real `instrukt install` v59 → v60 migration boundary before any current-
+/// schema runtime reads occur.
+fn seed_v59_completed_prior_executor_and_upgrade(project: &Tracked, slug: &str, occ: &str) {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    insert_prior_executor_rows(&db, slug, occ, Some("success"));
+    db.pragma_update(None, "user_version", 59).unwrap();
+    drop(db);
+    project.env.upgrade().success();
+}
+
+fn insert_unresolved_prior_executor_binding(project: &Tracked, slug: &str, occ: &str) {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    insert_prior_executor_rows(&db, slug, occ, None);
+}
+
 #[test]
 fn completed_prior_executor_one_off_task_does_not_stall_on_tick() {
     let mut project = Tracked::new(true);
     let preparer =
         project.authorized_task_in("legacy-one-off-done", Some("2030-01-06T09:00:00Z"), &[]);
-    insert_v59_prior_executor_binding(
+    seed_v59_completed_prior_executor_and_upgrade(
         &project,
         "legacy-one-off-done",
         "2030-01-06T09:00:00Z",
-        Some("success"),
     );
 
     let threads_before = project.rt.started_count();
@@ -1151,11 +1169,10 @@ fn completed_prior_executor_recurring_task_advances_to_next_occurrence_without_s
     let mut project = Tracked::new(true);
     let preparer =
         project.authorized_task_in("legacy-recurring-done", Some("cron:*/15 * * * *"), &[]);
-    insert_v59_prior_executor_binding(
+    seed_v59_completed_prior_executor_and_upgrade(
         &project,
         "legacy-recurring-done",
         "2030-01-06T09:00:00Z",
-        Some("success"),
     );
 
     let threads_before = project.rt.started_count();
@@ -1181,7 +1198,7 @@ fn completed_prior_executor_recurring_task_advances_to_next_occurrence_without_s
 fn unresolved_prior_executor_task_binding_stalls_without_launching_replacement() {
     let mut project = Tracked::new(true);
     let preparer = project.authorized_task_in("legacy-prior-open", Some("cron:*/15 * * * *"), &[]);
-    insert_v59_prior_executor_binding(&project, "legacy-prior-open", "2030-01-06T09:00:00Z", None);
+    insert_unresolved_prior_executor_binding(&project, "legacy-prior-open", "2030-01-06T09:00:00Z");
 
     let threads_before = project.rt.started_count();
     project.tick_at("2030-01-06T09:15:20Z");
