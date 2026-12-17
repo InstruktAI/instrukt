@@ -913,22 +913,25 @@ mod tests {
     #[test]
     fn related_evidence_resolves_delivered_holder_by_id_despite_slug_reuse() {
         let shared = TodoSlug::parse("shared-group").unwrap();
-        let mut completed = todo(TodoKind::Change).status(TodoStatus::Delivered).build();
-        completed.id = crate::work::TodoId::parse(&"11".repeat(16)).unwrap();
-        completed.slug = shared.clone();
-
+        // Order `reused` before `completed` in `MemStore`'s `BTreeMap` so a
+        // regression calling `store.evidence(project, slug)` returns `reused`
+        // and fails this test.
         let mut reused = todo(TodoKind::Change).build();
-        reused.id = crate::work::TodoId::parse(&"22".repeat(16)).unwrap();
+        reused.id = crate::work::TodoId::parse(&"11".repeat(16)).unwrap();
         reused.slug = shared.clone();
+
+        let mut completed = todo(TodoKind::Change).status(TodoStatus::Delivered).build();
+        completed.id = crate::work::TodoId::parse(&"22".repeat(16)).unwrap();
+        completed.slug = shared.clone();
 
         let mut subject = todo(TodoKind::Change).build();
         subject.prerequisites = vec![crate::evidence::Prerequisite::DeliveredHolder {
             id: completed.id.clone(),
-            slug: shared,
+            slug: shared.clone(),
         }];
 
         let mut map = BTreeMap::new();
-        map.insert(reused.id.clone(), reused);
+        map.insert(reused.id.clone(), reused.clone());
         map.insert(completed.id.clone(), completed.clone());
         let store = MemStore(map);
         let project = ProjectRef {
@@ -936,6 +939,10 @@ mod tests {
             root: PathBuf::from("/tmp/demo"),
         };
 
+        assert_eq!(
+            store.evidence(&project, &shared).unwrap().unwrap().id,
+            reused.id
+        );
         let related = related_evidence(&store, &project, &subject).unwrap();
         assert_eq!(related.len(), 1);
         assert_eq!(related[0].id, completed.id);
