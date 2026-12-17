@@ -28,6 +28,18 @@ concurrency cap, and declared blind spots (`sdlc/policy/live-verification`).
 | Inbound webhooks and company Slack connector | Local loopback webhook receiver and an ephemeral local NATS server as event transport | Tier 1/2 — isolated-root smoke with candidate binary + an ephemeral local NATS server and signed webhook payloads (or org sandbox Slack credential pool when exercising live Slack delivery) |
 | CI macOS-runner-only behavior (defects or checks that reproduce only on the GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) | GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at the pushed candidate commit | Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep) — trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs |
 
+<!-- planned:github-native-issue-links-and-types -->
+### GitHub issue types and relationships
+
+The isolated tick and loopback GitHub API expose issue types, labels,
+descriptions, parent membership and blockers across invocations sharing
+one local work record. The API's request count distinguishes an idle
+pass from a sweep or a write. Synthetic repositories can exercise missing
+targets and refused or silently ignored changes. Hosted organization
+settings, permission enforcement and GitHub's presentation require a
+disposable repository under the sandbox installation.
+<!-- /planned:github-native-issue-links-and-types -->
+
 ### Conversation links in GitHub reflection
 
 In an isolated local slot, run the candidate tick with a disposable runtime
