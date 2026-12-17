@@ -95,8 +95,8 @@ where
 }
 
 /// Clones `source` into `destination` in a clean machine environment free of
-/// Instrukt (`PATH=/usr/bin:/bin`, empty global config, system config disabled,
-/// inherited `HOME`), preserving the standalone checkout check.
+/// Instrukt (minimal system `PATH`, empty global config, disabled system
+/// config, and inherited `HOME`), preserving the standalone checkout check.
 pub fn clean_clone(source: &Path, destination: &Path) -> Result<(), GitError> {
     let empty_home = temp_dir()?;
     let args = [
