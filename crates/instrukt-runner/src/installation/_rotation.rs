@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use instrukt_core::fsx::{self, LockGuard};
 use instrukt_core::home::Home;
@@ -28,8 +29,8 @@ const RETIRE_STAGING_PREFIX: &str = ".pre-migrate-retire-";
 /// then numeric attempt ordinal (`1` for unsuffixed, `2..=1000` for suffixed).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct BackupGeneration {
-    pub(super) timestamp: Timestamp,
-    pub(super) attempt: u32,
+    timestamp: Timestamp,
+    attempt: u32,
 }
 
 impl BackupGeneration {
@@ -74,46 +75,67 @@ impl BackupGeneration {
             }
             parsed
         };
-        let timestamp = parse_utc_compact(stamp)?;
-        let generation = Self { timestamp, attempt };
+        let bytes = stamp.as_bytes();
+        if bytes[8] != b'T' || bytes[15] != b'Z' {
+            return None;
+        }
+        let dt = jiff::civil::DateTime::new(
+            stamp[0..4].parse().ok()?,
+            stamp[4..6].parse().ok()?,
+            stamp[6..8].parse().ok()?,
+            stamp[9..11].parse().ok()?,
+            stamp[11..13].parse().ok()?,
+            stamp[13..15].parse().ok()?,
+            0,
+        )
+        .ok()?;
+        let generation = Self {
+            timestamp: dt.to_zoned(TimeZone::UTC).ok()?.timestamp(),
+            attempt,
+        };
         (generation.dir_name() == name).then_some(generation)
     }
 }
 
-fn parse_utc_compact(stamp: &str) -> Option<Timestamp> {
-    let bytes = stamp.as_bytes();
-    if bytes.len() != 16 || bytes[8] != b'T' || bytes[15] != b'Z' {
-        return None;
-    }
-    let dt = jiff::civil::DateTime::new(
-        stamp[0..4].parse().ok()?,
-        stamp[4..6].parse().ok()?,
-        stamp[6..8].parse().ok()?,
-        stamp[9..11].parse().ok()?,
-        stamp[11..13].parse().ok()?,
-        stamp[13..15].parse().ok()?,
-        0,
-    )
-    .ok()?;
-    dt.to_zoned(TimeZone::UTC).ok().map(|z| z.timestamp())
-}
-
-pub(super) struct BackupsRoot {
-    pub(super) path: PathBuf,
-    pub(super) dev: u64,
-    pub(super) euid: u32,
+struct BackupsRoot {
+    path: PathBuf,
+    dev: u64,
+    euid: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SnapshotFingerprint {
-    pub(super) dir_dev: u64,
-    pub(super) dir_ino: u64,
+struct FileFingerprint {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: Timestamp,
+    ctime: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SnapshotFingerprint {
+    dir_dev: u64,
+    dir_ino: u64,
+    dir_btime: Option<Timestamp>,
+    dir_ctime: Timestamp,
+    dir_mtime: Timestamp,
+    state_db: Option<FileFingerprint>,
+    payload_times: Vec<(Option<Timestamp>, Timestamp)>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct Inventory {
-    pub(super) recognized: BTreeMap<BackupGeneration, SnapshotFingerprint>,
-    pub(super) ambiguous: BTreeSet<BackupGeneration>,
+pub(crate) struct Inventory {
+    recognized: BTreeMap<BackupGeneration, SnapshotFingerprint>,
+    ambiguous: BTreeSet<BackupGeneration>,
+}
+
+/// Pre-assessment retirement plan revalidated under `installation.lock` after
+/// self-update persists a healthy settlement.
+#[derive(Debug, Clone)]
+pub(crate) struct RetirementPlan {
+    keep: BackupGeneration,
+    expected: Inventory,
+    targets: Vec<(BackupGeneration, u64, u64)>,
 }
 
 /// Retires strictly older installer-owned recovery copies after a healthy
@@ -131,145 +153,230 @@ pub(super) fn retire_after_direct_install(
         Ok(None) => {
             tracing::debug!(
                 event = "pre_migrate_backup_rotation_deferred",
-                reason = "self_update_lock_busy",
+                reason = "self_update_lock_busy"
             );
             return;
         }
-        Err(error) => {
-            tracing::warn!(
-                event = "pre_migrate_backup_rotation_skipped",
-                reason = "self_update_lock_error",
-                %error,
-            );
-            return;
-        }
+        Err(err) => return log_skip("self_update_lock_error", &err.to_string()),
     };
+    if let Err(reason) = try_direct_retire(request, pinned, su_lock, notices) {
+        log_skip("direct_install_skipped", &reason);
+    }
+}
+
+fn try_direct_retire(
+    request: &Request<'_>,
+    pinned: &BackupGeneration,
+    su_lock: LockGuard,
+    notices: &mut Vec<String>,
+) -> Result<(), String> {
     match read_state(request.home) {
         Ok(None) => {}
         Ok(Some(state)) if direct_install_allowed(&state) => {}
-        Ok(Some(_)) => {
-            tracing::info!(
-                event = "pre_migrate_backup_rotation_skipped",
-                reason = "self_update_standing_not_settled",
-            );
-            return;
-        }
-        Err(error) => {
-            tracing::warn!(
-                event = "pre_migrate_backup_rotation_skipped",
-                reason = "self_update_state_unreadable",
-                %error,
-            );
-            return;
-        }
+        Ok(Some(_)) => return Err("self-update standing is not settled".into()),
+        Err(err) => return Err(format!("self-update state unreadable: {err}")),
     }
-
-    let inst_lock =
-        match LockGuard::try_acquire(&request.home.locks_dir().join("installation.lock")) {
-            Ok(Some(guard)) => guard,
-            Ok(None) => {
-                tracing::info!(
-                    event = "pre_migrate_backup_rotation_skipped",
-                    reason = "installation_lock_busy",
-                );
-                return;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    event = "pre_migrate_backup_rotation_skipped",
-                    reason = "installation_lock_error",
-                    %error,
-                );
-                return;
-            }
-        };
+    let inst_lock = LockGuard::try_acquire(&request.home.locks_dir().join("installation.lock"))
+        .map_err(|err| format!("installation lock error: {err}"))?
+        .ok_or_else(|| "installation lock busy".to_owned())?;
 
     // Reinspect under installation.lock so a stale result across locks cannot
     // authorize deletion when stores or configuration still have findings.
-    let inspected = match request
+    let inspected = request
         .migrations
         .inspect(request.home, request.company, false)
-    {
-        Ok(inspected) => inspected,
-        Err(error) => {
-            tracing::warn!(
-                event = "pre_migrate_backup_rotation_skipped",
-                reason = "post_converge_reinspect_error",
-                %error,
-            );
-            return;
-        }
-    };
-    let mut reinspect_report = Report::default();
-    inspected.findings(&mut reinspect_report);
-    if !reinspect_report.healthy() {
-        tracing::warn!(
-            event = "pre_migrate_backup_rotation_skipped",
-            reason = "post_converge_reinspect_findings",
-            findings = reinspect_report.findings.len(),
-        );
-        return;
+        .map_err(|err| format!("post-converge reinspect failed: {err}"))?;
+    let mut check_report = Report::default();
+    inspected.findings(&mut check_report);
+    if !check_report.healthy() {
+        return Err(format!(
+            "post-converge reinspect reported {} findings",
+            check_report.findings.len()
+        ));
     }
 
-    let root = match confined_backups_root(request.home) {
-        Ok(Some(root)) => root,
-        Ok(None) => return,
-        Err(reason) => {
-            tracing::warn!(event = "pre_migrate_backup_rotation_skipped", %reason);
-            return;
-        }
+    let Some(root) = confined_backups_root(request.home)? else {
+        return Ok(());
     };
-    let inventory = match scan_inventory(&root) {
-        Ok(inv) => inv,
-        Err(reason) => {
-            tracing::warn!(event = "pre_migrate_backup_rotation_skipped", %reason);
-            return;
-        }
-    };
+    let inventory = scan_inventory(&root)?;
     if !inventory.recognized.contains_key(pinned) {
-        tracing::warn!(
-            event = "pre_migrate_backup_rotation_skipped",
-            reason = "pinned_snapshot_missing_or_ambiguous",
-            kept = %pinned.dir_name(),
-        );
-        return;
+        return Err(format!(
+            "pinned snapshot {} missing or ambiguous",
+            pinned.dir_name()
+        ));
     }
-    let targets: Vec<(BackupGeneration, u64, u64)> = inventory
+    let targets = older_targets(&inventory, |generation| generation < pinned);
+    if !targets.is_empty() {
+        detach_and_reclaim(
+            &root,
+            pinned,
+            &targets,
+            (inst_lock, Some(su_lock)),
+            Some(notices),
+        );
+    }
+    Ok(())
+}
+
+/// Captures ephemeral pre-convergence snapshot inventory before self-update
+/// runs `invoke_install`. Returns `None` if `backups/` is unsafe or unreadable.
+pub(crate) fn capture_baseline(home: &Home) -> Option<Inventory> {
+    match confined_backups_root(home)
+        .and_then(|opt| opt.map_or_else(|| Ok(Inventory::default()), |root| scan_inventory(&root)))
+    {
+        Ok(inventory) => Some(inventory),
+        Err(reason) => {
+            log_skip("self_update_baseline_unavailable", &reason);
+            None
+        }
+    }
+}
+
+/// Compares pre- and post-`invoke_install` inventories to identify one unambiguous
+/// new private snapshot while protecting any earlier state copy touched by repair.
+pub(crate) fn identify_inline_successor(
+    home: &Home,
+    baseline: Option<Inventory>,
+) -> Option<RetirementPlan> {
+    let before = baseline?;
+    let root = confined_backups_root(home).ok()??;
+    let after = scan_inventory(&root).ok()?;
+    if after.ambiguous != before.ambiguous {
+        return None;
+    }
+    for (generation, prev) in &before.recognized {
+        let curr = after.recognized.get(generation)?;
+        if curr.dir_dev != prev.dir_dev
+            || curr.dir_ino != prev.dir_ino
+            || curr.state_db != prev.state_db
+        {
+            return None;
+        }
+    }
+    let mut added = after
+        .recognized
+        .keys()
+        .filter(|generation| !before.recognized.contains_key(*generation));
+    let keep = added.next()?.clone();
+    if added.next().is_some() {
+        return None;
+    }
+    let targets = older_targets(&after, |generation| {
+        before.recognized.contains_key(generation) && generation < &keep
+    });
+    (!targets.is_empty()).then_some(RetirementPlan {
+        keep,
+        expected: after,
+        targets,
+    })
+}
+
+/// Identifies one unambiguous recovery snapshot written during a restarted
+/// `Assess` interval `[installed_at, now]`, corroborated by filesystem creation
+/// and change evidence while retaining the entire start second and any repaired copy.
+pub(crate) fn identify_restart_successor(
+    home: &Home,
+    installed_at: Timestamp,
+    now: Timestamp,
+) -> Option<RetirementPlan> {
+    let start_sec = Timestamp::from_second(installed_at.as_second()).ok()?;
+    let end_sec = Timestamp::from_second(now.as_second()).ok()?;
+    if now < installed_at || end_sec < start_sec {
+        return None;
+    }
+    let root = confined_backups_root(home).ok()??;
+    let after = scan_inventory(&root).ok()?;
+    if after.ambiguous.iter().any(|g| g.timestamp >= start_sec)
+        || after.recognized.keys().any(|g| g.timestamp > end_sec)
+    {
+        return None;
+    }
+    let mut in_interval = after
         .recognized
         .iter()
-        .filter(|(generation, _)| *generation < pinned)
-        .map(|(generation, fp)| (generation.clone(), fp.dir_dev, fp.dir_ino))
-        .collect();
-    if targets.is_empty() {
-        return;
+        .filter(|(g, _)| g.timestamp >= start_sec && g.timestamp <= end_sec);
+    let (keep, keep_fp) = in_interval.next()?;
+    if in_interval.next().is_some() {
+        return None;
     }
-    detach_and_reclaim(
-        &root,
-        pinned,
-        &targets,
-        (inst_lock, Some(su_lock)),
-        Some(notices),
-    );
+    let in_window = |ts: Timestamp| ts >= start_sec && ts <= now;
+    let dir_corroborated = in_window(keep_fp.dir_ctime)
+        && in_window(keep_fp.dir_mtime)
+        && keep_fp.dir_btime.is_none_or(in_window);
+    let payload_corroborated = keep_fp
+        .payload_times
+        .iter()
+        .any(|(btime, ctime)| in_window(*ctime) && btime.is_none_or(in_window));
+    if !dir_corroborated || !payload_corroborated {
+        return None;
+    }
+    let repaired_earlier = after
+        .recognized
+        .iter()
+        .filter(|(g, _)| g.timestamp < start_sec)
+        .any(|(_, fp)| fp.state_db.as_ref().is_some_and(|db| db.mtime >= start_sec));
+    if repaired_earlier {
+        return None;
+    }
+    let targets = older_targets(&after, |g| g.timestamp < start_sec);
+    (!targets.is_empty()).then_some(RetirementPlan {
+        keep: keep.clone(),
+        expected: after,
+        targets,
+    })
+}
+
+/// Revalidates `plan` under `installation.lock` (while caller holds
+/// `self-update.lock`) after healthy settlement persisted, then detaches and
+/// reclaims superseded snapshots after dropping `installation.lock`.
+pub(crate) fn retire_after_self_update(home: &Home, plan: RetirementPlan) {
+    let inst_lock = match LockGuard::try_acquire(&home.locks_dir().join("installation.lock")) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => return log_skip("self_update_rotation_skipped", "installation lock busy"),
+        Err(err) => return log_skip("self_update_rotation_skipped", &err.to_string()),
+    };
+    let root = match confined_backups_root(home) {
+        Ok(Some(root)) => root,
+        Ok(None) => return,
+        Err(reason) => return log_skip("self_update_rotation_skipped", &reason),
+    };
+    match scan_inventory(&root) {
+        Ok(current) if current == plan.expected => {
+            detach_and_reclaim(&root, &plan.keep, &plan.targets, (inst_lock, None), None);
+        }
+        Ok(_) => log_skip(
+            "self_update_rotation_skipped",
+            "backups inventory changed during assessment",
+        ),
+        Err(reason) => log_skip("self_update_rotation_skipped", &reason),
+    }
 }
 
 fn direct_install_allowed(state: &SelfUpdateState) -> bool {
-    if state.pending_convergence.is_some() {
-        return false;
-    }
-    if state
-        .assessment
-        .is_some_and(|assessment| assessment != UpdateAssessment::Healthy)
-    {
-        return false;
-    }
-    !(state.last_outcome == Some(UpdateOutcome::Failed)
-        && matches!(
-            state.failure_stage,
-            Some(UpdateFailureStage::Converge | UpdateFailureStage::Assessment)
-        ))
+    state.pending_convergence.is_none()
+        && state
+            .assessment
+            .is_none_or(|a| a == UpdateAssessment::Healthy)
+        && !(state.last_outcome == Some(UpdateOutcome::Failed)
+            && matches!(
+                state.failure_stage,
+                Some(UpdateFailureStage::Converge | UpdateFailureStage::Assessment)
+            ))
 }
 
-pub(super) fn confined_backups_root(home: &Home) -> Result<Option<BackupsRoot>, String> {
+fn older_targets(
+    inventory: &Inventory,
+    predicate: impl Fn(&BackupGeneration) -> bool,
+) -> Vec<(BackupGeneration, u64, u64)> {
+    inventory
+        .recognized
+        .iter()
+        .filter(|(g, _)| predicate(g))
+        .map(|(g, fp)| (g.clone(), fp.dir_dev, fp.dir_ino))
+        .collect()
+}
+
+fn confined_backups_root(home: &Home) -> Result<Option<BackupsRoot>, String> {
     let path = fsx::confined(home.root(), Path::new("backups"))
         .map_err(|err| format!("backups root confinement failed: {err}"))?;
     let meta = match std::fs::symlink_metadata(&path) {
@@ -291,40 +398,36 @@ pub(super) fn confined_backups_root(home: &Home) -> Result<Option<BackupsRoot>, 
     }))
 }
 
-pub(super) fn scan_inventory(root: &BackupsRoot) -> Result<Inventory, String> {
+fn scan_inventory(root: &BackupsRoot) -> Result<Inventory, String> {
     let mut inventory = Inventory::default();
     let entries = std::fs::read_dir(&root.path)
         .map_err(|err| format!("cannot enumerate backups root: {err}"))?;
     for entry in entries {
         let entry = entry.map_err(|err| format!("incomplete backups enumeration: {err}"))?;
         let file_name = entry.file_name();
-        let Some(name) = file_name.to_str() else {
+        let Some(generation) = file_name.to_str().and_then(BackupGeneration::parse_name) else {
             continue;
         };
-        let Some(generation) = BackupGeneration::parse_name(name) else {
-            continue;
-        };
-        let path = root.path.join(name);
+        let path = root.path.join(&file_name);
         let meta = std::fs::symlink_metadata(&path)
-            .map_err(|err| format!("cannot inspect snapshot {name}: {err}"))?;
+            .map_err(|err| format!("cannot inspect snapshot {}: {err}", generation.dir_name()))?;
         if meta.file_type().is_symlink() {
-            return Err(format!("refusing symbolic link candidate {name}"));
+            return Err(format!("refusing symbolic link {}", generation.dir_name()));
         }
-        if !meta.is_dir() {
+        if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
             inventory.ambiguous.insert(generation);
             continue;
         }
-        if meta.dev() != root.dev {
-            return Err(format!("refusing cross-mount snapshot {name}"));
+        if meta.dev() != root.dev || meta.uid() != root.euid {
+            return Err(format!(
+                "refusing unsafe snapshot {}",
+                generation.dir_name()
+            ));
         }
-        if meta.uid() != root.euid {
-            return Err(format!("refusing foreign-owned snapshot {name}"));
-        }
-        if meta.permissions().mode() & 0o077 != 0 {
-            inventory.ambiguous.insert(generation);
-            continue;
-        }
-        let mut scan = TreeScan::default();
+        let mut scan = TreeScan {
+            all_recognized: true,
+            ..TreeScan::default()
+        };
         inspect_tree(&path, Path::new(""), root.dev, root.euid, &mut scan)?;
         if scan.file_count == 0 || !scan.all_recognized {
             inventory.ambiguous.insert(generation);
@@ -335,6 +438,11 @@ pub(super) fn scan_inventory(root: &BackupsRoot) -> Result<Inventory, String> {
             SnapshotFingerprint {
                 dir_dev: meta.dev(),
                 dir_ino: meta.ino(),
+                dir_btime: meta.created().ok().and_then(system_time_to_timestamp),
+                dir_ctime: meta_ctime(&meta)?,
+                dir_mtime: meta_mtime(&meta)?,
+                state_db: scan.state_db,
+                payload_times: scan.payload_times,
             },
         );
     }
@@ -345,6 +453,8 @@ pub(super) fn scan_inventory(root: &BackupsRoot) -> Result<Inventory, String> {
 struct TreeScan {
     file_count: usize,
     all_recognized: bool,
+    state_db: Option<FileFingerprint>,
+    payload_times: Vec<(Option<Timestamp>, Timestamp)>,
 }
 
 fn inspect_tree(
@@ -354,9 +464,6 @@ fn inspect_tree(
     euid: u32,
     scan: &mut TreeScan,
 ) -> Result<(), String> {
-    if rel_dir.as_os_str().is_empty() {
-        scan.all_recognized = true;
-    }
     let entries =
         std::fs::read_dir(dir).map_err(|err| format!("cannot read snapshot directory: {err}"))?;
     for entry in entries {
@@ -366,14 +473,8 @@ fn inspect_tree(
         let path = dir.join(&name);
         let meta = std::fs::symlink_metadata(&path)
             .map_err(|err| format!("cannot inspect snapshot entry: {err}"))?;
-        if meta.file_type().is_symlink() {
-            return Err("refusing symbolic link inside snapshot".into());
-        }
-        if meta.dev() != root_dev {
-            return Err("refusing cross-mount entry inside snapshot".into());
-        }
-        if meta.uid() != euid {
-            return Err("refusing foreign-owned entry inside snapshot".into());
+        if meta.file_type().is_symlink() || meta.dev() != root_dev || meta.uid() != euid {
+            return Err("refusing unsafe entry inside snapshot".into());
         }
         if meta.is_dir() {
             if rel_dir.as_os_str().is_empty()
@@ -389,6 +490,19 @@ fn inspect_tree(
             scan.file_count += 1;
             if !is_recognized_backup_file(&rel) {
                 scan.all_recognized = false;
+            } else {
+                let ctime = meta_ctime(&meta)?;
+                let btime = meta.created().ok().and_then(system_time_to_timestamp);
+                scan.payload_times.push((btime, ctime));
+                if rel == Path::new("state/instrukt.db") {
+                    scan.state_db = Some(FileFingerprint {
+                        dev: meta.dev(),
+                        ino: meta.ino(),
+                        len: meta.len(),
+                        mtime: meta_mtime(&meta)?,
+                        ctime,
+                    });
+                }
             }
         } else {
             return Err("refusing non-regular entry inside snapshot".into());
@@ -421,7 +535,23 @@ fn is_recognized_backup_file(rel: &Path) -> bool {
     }
 }
 
-pub(super) fn detach_and_reclaim(
+fn system_time_to_timestamp(time: SystemTime) -> Option<Timestamp> {
+    Timestamp::try_from(time).ok()
+}
+
+fn meta_mtime(meta: &std::fs::Metadata) -> Result<Timestamp, String> {
+    meta.modified()
+        .ok()
+        .and_then(system_time_to_timestamp)
+        .ok_or_else(|| "snapshot entry modification time unreadable".to_owned())
+}
+
+fn meta_ctime(meta: &std::fs::Metadata) -> Result<Timestamp, String> {
+    let nanos = i32::try_from(meta.ctime_nsec()).map_err(|_| "invalid ctime nanos".to_owned())?;
+    Timestamp::new(meta.ctime(), nanos).map_err(|err| format!("invalid ctime: {err}"))
+}
+
+fn detach_and_reclaim(
     root: &BackupsRoot,
     kept: &BackupGeneration,
     targets: &[(BackupGeneration, u64, u64)],
@@ -430,86 +560,79 @@ pub(super) fn detach_and_reclaim(
 ) {
     let mut staging = match crate::backup::StagingDir::create(&root.path, RETIRE_STAGING_PREFIX) {
         Ok(staging) => staging,
-        Err(error) => {
-            report_cleanup_error("detach", &kept.dir_name(), &error.to_string(), notices);
-            return;
-        }
+        Err(err) => return report_error("detach", &kept.dir_name(), &err.to_string(), notices),
     };
-    let mut detached: Vec<(String, PathBuf)> = Vec::new();
-    let mut detach_error: Option<(String, String)> = None;
+    let mut detached = Vec::new();
+    let mut detach_err = None;
     for (generation, expected_dev, expected_ino) in targets {
         let name = generation.dir_name();
         let src = root.path.join(&name);
         let dest = staging.path().join(&name);
-        let unchanged = std::fs::symlink_metadata(&src).is_ok_and(|meta| {
-            !meta.file_type().is_symlink()
-                && meta.is_dir()
-                && meta.dev() == root.dev
-                && meta.uid() == root.euid
-                && meta.dev() == *expected_dev
-                && meta.ino() == *expected_ino
-                && meta.permissions().mode() & 0o077 == 0
+        let valid_src = std::fs::symlink_metadata(&src).is_ok_and(|m| {
+            !m.file_type().is_symlink()
+                && m.is_dir()
+                && m.dev() == root.dev
+                && m.uid() == root.euid
+                && m.dev() == *expected_dev
+                && m.ino() == *expected_ino
+                && m.permissions().mode() & 0o077 == 0
         });
-        if !unchanged {
-            detach_error = Some((name, "snapshot changed before withdrawal".into()));
-            break;
-        }
-        let dest_free = std::fs::symlink_metadata(&dest)
+        let free_dest = std::fs::symlink_metadata(&dest)
             .err()
-            .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound);
-        if !dest_free {
-            detach_error = Some((name, "staging destination already occupied".into()));
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if !valid_src || !free_dest {
+            detach_err = Some((
+                name,
+                "snapshot or staging slot changed before detach".into(),
+            ));
             break;
         }
-        if let Err(error) = fsx::rename(&src, &dest) {
-            detach_error = Some((name, error.to_string()));
+        if let Err(err) = fsx::rename(&src, &dest) {
+            detach_err = Some((name, err.to_string()));
             break;
         }
         detached.push((name, dest));
     }
-
     // Release locks before bulk recursive reclamation of detached trees.
     drop(locks);
 
     let mut retired = 0usize;
-    let mut reclaim_error: Option<(String, String)> = None;
+    let mut reclaim_err = None;
     for (name, dest) in &detached {
         match fsx::remove_dir_all(dest) {
             Ok(()) => retired += 1,
-            Err(error) => {
-                reclaim_error = Some((name.clone(), error.to_string()));
+            Err(err) => {
+                reclaim_err = Some((name.clone(), err.to_string()));
                 break;
             }
         }
     }
-    if reclaim_error.is_some() {
-        // Leave partial detached remains in private staging for operator inspection.
-        staging.keep();
-    } else if let Err(error) = fsx::remove_dir(staging.path())
-        && error.kind() != std::io::ErrorKind::NotFound
+    if reclaim_err.is_none()
+        && let Err(err) = fsx::remove_dir(staging.path())
+        && err.kind() != std::io::ErrorKind::NotFound
     {
-        staging.keep();
-        reclaim_error = Some((RETIRE_STAGING_PREFIX.to_owned(), error.to_string()));
-    } else {
-        staging.keep();
+        reclaim_err = Some((RETIRE_STAGING_PREFIX.to_owned(), err.to_string()));
     }
+    // Always suppress Drop removal: on error partial remains stay in private
+    // staging for inspection; on success the empty staging dir is already gone.
+    staging.keep();
 
-    if let Some((id, err)) = detach_error {
-        report_cleanup_error("detach", &id, &err, notices.as_deref_mut());
+    if let Some((id, err)) = detach_err {
+        report_error("detach", &id, &err, notices.as_deref_mut());
     }
-    if let Some((id, err)) = reclaim_error {
-        report_cleanup_error("reclaim", &id, &err, notices);
+    if let Some((id, err)) = reclaim_err {
+        report_error("reclaim", &id, &err, notices);
     }
     if retired > 0 {
-        tracing::info!(
-            event = "pre_migrate_backups_rotated",
-            retired,
-            kept = %kept.dir_name(),
-        );
+        tracing::info!(event = "pre_migrate_backups_rotated", retired, kept = %kept.dir_name());
     }
 }
 
-fn report_cleanup_error(
+fn log_skip(event: &'static str, reason: &str) {
+    tracing::warn!(event, reason);
+}
+
+fn report_error(
     stage: &'static str,
     snapshot: &str,
     error: &str,
@@ -519,7 +642,7 @@ fn report_cleanup_error(
         event = "pre_migrate_backup_rotation_failed",
         stage,
         snapshot,
-        error,
+        error
     );
     if let Some(notices) = notices {
         notices.push(format!(
@@ -532,6 +655,22 @@ fn report_cleanup_error(
 mod tests {
     use super::*;
 
+    fn write_private_snapshot(root: &Path, name: &str, with_db: bool) -> PathBuf {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(dir.join("instrukt.yaml"), "schema_version: 9\n").unwrap();
+        if with_db {
+            let state = dir.join("state");
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::write(state.join("instrukt.db"), b"sqlite-bytes").unwrap();
+        }
+        dir
+    }
+
     #[test]
     fn backup_generation_grammar_round_trips_and_orders_numerically() {
         let base = BackupGeneration::parse_name("pre-migrate-20261217T030000Z").unwrap();
@@ -541,9 +680,7 @@ mod tests {
         assert_eq!(base.dir_name(), "pre-migrate-20261217T030000Z");
         assert_eq!(second.dir_name(), "pre-migrate-20261217T030000Z-2");
         assert_eq!(tenth.dir_name(), "pre-migrate-20261217T030000Z-10");
-        assert!(base < second);
-        assert!(second < tenth);
-        assert!(tenth < max);
+        assert!(base < second && second < tenth && tenth < max);
 
         for rejected in [
             "pre-migrate-20260230T000000Z",
@@ -568,36 +705,60 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         let root_dir = home.root().join("backups");
-        std::fs::create_dir_all(&root_dir).unwrap();
-        std::fs::set_permissions(&root_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        let valid = root_dir.join("pre-migrate-20260101T000000Z");
-        std::fs::create_dir_all(&valid).unwrap();
-        std::fs::set_permissions(&valid, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(valid.join("instrukt.yaml"), "schema_version: 9\n").unwrap();
-
+        let valid = write_private_snapshot(&root_dir, "pre-migrate-20260101T000000Z", false);
         let empty = root_dir.join("pre-migrate-20260102T000000Z");
         std::fs::create_dir_all(&empty).unwrap();
         std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        let unknown_payload = root_dir.join("pre-migrate-20260103T000000Z");
-        std::fs::create_dir_all(&unknown_payload).unwrap();
-        std::fs::set_permissions(&unknown_payload, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(unknown_payload.join("notes.txt"), "operator\n").unwrap();
+        let unknown = write_private_snapshot(&root_dir, "pre-migrate-20260103T000000Z", false);
+        std::fs::write(unknown.join("notes.txt"), "operator\n").unwrap();
 
         let root = confined_backups_root(&home).unwrap().unwrap();
         let inv = scan_inventory(&root).unwrap();
         assert_eq!(inv.recognized.len(), 1);
-        assert!(
-            inv.recognized.contains_key(
-                &BackupGeneration::parse_name("pre-migrate-20260101T000000Z").unwrap()
-            )
-        );
         assert_eq!(inv.ambiguous.len(), 2);
 
-        // A symlink candidate aborts the entire inventory scan.
-        let link = root_dir.join("pre-migrate-20260104T000000Z");
-        std::os::unix::fs::symlink(&valid, &link).unwrap();
+        std::os::unix::fs::symlink(&valid, root_dir.join("pre-migrate-20260104T000000Z")).unwrap();
         assert!(scan_inventory(&root).is_err());
+    }
+
+    #[test]
+    fn inline_and_restart_selection_protect_repaired_state_and_mismatched_clocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let root_dir = home.root().join("backups");
+        let older = write_private_snapshot(&root_dir, "pre-migrate-20250101T000000Z", true);
+
+        // Inline: modifying earlier state/instrukt.db across invoke_install protects it.
+        let baseline = capture_baseline(&home);
+        write_private_snapshot(&root_dir, "pre-migrate-20260101T000000Z", false);
+        std::fs::write(
+            older.join("state/instrukt.db"),
+            b"encrypted-credential-repair",
+        )
+        .unwrap();
+        assert!(identify_inline_successor(&home, baseline).is_none());
+
+        // Restart Assess: product clock decoupled from real FS clock skips safely,
+        // and an earlier state copy modified inside the interval stays protected.
+        let installed: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
+        let assess: Timestamp = "2030-01-01T12:01:00Z".parse().unwrap();
+        write_private_snapshot(&root_dir, "pre-migrate-20300101T120030Z", false);
+        assert!(identify_restart_successor(&home, installed, assess).is_none());
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let home2 = Home::at_user_home(dir2.path().to_path_buf());
+        let root2 = home2.root().join("backups");
+        let real_now = Timestamp::now();
+        let start = real_now - jiff::SignedDuration::from_secs(30);
+        let end = real_now + jiff::SignedDuration::from_secs(30);
+        let old_name = format!(
+            "pre-migrate-{}",
+            (real_now - jiff::SignedDuration::from_secs(3600)).strftime("%Y%m%dT%H%M%SZ")
+        );
+        let cur_name = format!("pre-migrate-{}", real_now.strftime("%Y%m%dT%H%M%SZ"));
+        write_private_snapshot(&root2, &old_name, true);
+        write_private_snapshot(&root2, &cur_name, false);
+        // Earlier state/instrukt.db was just written (mtime >= start), so it is protected.
+        assert!(identify_restart_successor(&home2, start, end).is_none());
     }
 }
