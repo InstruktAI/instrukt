@@ -1681,19 +1681,13 @@ fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and
 
     // (c) Verify `task-wait` rollover created ZERO git worktree for `task-wait` (F-4),
     // while `feat-wait` used its `feat-wait/work` worktree!
-    let wt_branches: Vec<String> = String::from_utf8(
-        std::process::Command::new("git")
-            .current_dir(project.repo.path())
-            .args(["worktree", "list", "--porcelain"])
-            .output()
+    let wt_branches: Vec<String> =
+        instrukt_core::git::run(project.repo.path(), ["worktree", "list", "--porcelain"])
             .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .lines()
-    .filter_map(|line| line.strip_prefix("branch "))
-    .map(str::to_owned)
-    .collect();
+            .lines()
+            .filter_map(|line| line.strip_prefix("branch "))
+            .map(str::to_owned)
+            .collect();
     assert!(
         wt_branches.iter().any(|b| b == "refs/heads/feat-wait/work"),
         "repository todo feat-wait must run in feat-wait/work: {wt_branches:?}"
