@@ -1,5 +1,5 @@
 ---
-description: Opt-in one-way product feedback submission, receive-only ingress intake into a bounded cluster stream, and nightly capability-free curation into a domain-grouped Markdown digest surfaced in an idle runtime thread with a deep-link operator alert.
+description: Opt-in one-way product feedback submission, receive-only ingress intake into a bounded cluster stream, and nightly safety-screened curation handed to a runtime agent thread that publishes a domain-grouped Markdown digest and raises a deep-link operator alert.
 delivered_by:
   - upstream-feedback-loop
 ---
@@ -11,7 +11,7 @@ delivered_by:
 Product feedback closes the loop between day-to-day agent operation across
 company and platform sessions and upstream platform craft without coupling
 company homes to platform internals, inventing a new notification transport, or
-running untrusted public input through tool-bearing agents
+exposing tool-bearing agents to unscreened public input
 (`system/principle/security-under-compromise`,
 `project/instrukt/principle/one-home-per-concern`).
 
@@ -32,18 +32,18 @@ The flow has three separated stages:
    JSON shape, and optional shared secret, publishes immediately to a dedicated
    bounded cluster NATS JetStream stream (`INSTRUKT_FEEDBACK`), and returns
    accepted (`202`). It stores nothing locally and runs no model on ingress.
-3. **Nightly capability-free curation.** On the reacting computer, a scheduled
+3. **Nightly safety-screened curation.** On the reacting computer, a scheduled
    nightly job pulls pending messages from `INSTRUKT_FEEDBACK` through a
-   durable consumer. On empty days it finishes silently without invoking a
-   model or sending any notification. When pending submissions exist, it runs a
-   capability-free model call (zero tools, no safety pre-screening) to
-   deduplicate and group cross-company and platform observations by owning
-   domain into one plain Markdown digest, persists the digest locally and
-   places it into an idle runtime thread (running no autonomous tool-bearing
-   agent turn on the untrusted text), sends one concise operator alert carrying
-   the item count and that thread's deep link through the existing operator
-   notification path, and acknowledges consumed messages only after delivery
-   succeeds.
+   durable consumer. On empty days it finishes silently without screening,
+   starting a thread, or notifying. When pending submissions exist, it screens
+   each submission through `instrukt-screening` (`is_safe`) first, discarding
+   unsafe entries before any agent sees them; when safe submissions remain, it
+   hands the screened batch to a runtime agent thread (model selected through
+   `agents.yaml`) and acknowledges consumed messages only after handoff
+   succeeds. That agent groups the observations by owning domain into a plain
+   Markdown digest in its own thread and calls `instrukt events alert` so the
+   platform administrator receives a concise notification with the deep link
+   back to that thread.
 
 Global configuration ownership and validation live in
 `project/instrukt/spec/feature/configuration/layered-configuration`; role
@@ -52,10 +52,11 @@ roles while withholding focused unattended builder/worker roles) lives in
 `project/instrukt/spec/feature/configuration/roles-and-capabilities`; ingress
 placement and loopback edge termination live in
 `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`;
+untrusted-text safety screening lives in
+`project/instrukt/spec/feature/screening/untrusted-text-screening`; runtime
+session launch lives in `project/instrukt/spec/feature/runtime/adapter`; and
 concise reference-and-link operator alerting lives in
-`project/instrukt/spec/feature/runner/anomaly-notification`; and
-capability-free model calls live in
-`project/instrukt/spec/feature/screening/capability-free-calls`.
+`project/instrukt/spec/feature/runner/anomaly-notification`.
 
 ## Canonical fields
 
@@ -114,39 +115,35 @@ capability-free model calls live in
   no model. Unavailability of the cluster messaging endpoint returns a
   transient failure (`503`) rather than buffering locally.
 
-### Nightly curator contract
+### Nightly curation contract
 
 - **Scheduled execution on reacting computer:** Runs on a nightly schedule on
   the reacting computer (`ingress.reactions`, or the ingress computer when
   unset), pulling pending submissions from `INSTRUKT_FEEDBACK` through a
   durable JetStream consumer. When no pending submissions exist, the run
-  finishes silently without invoking a model, creating a thread, or sending any
-  notification (`sdlc/policy/outside-call-cost`).
-- **Capability-free synthesis:** Invokes the configured capability-free model
-  client (`project/instrukt/spec/feature/screening/capability-free-calls`) with
-  zero tools and no `instrukt is-safe` pre-pass (because no autonomous
-  tool-bearing agent turn reads the untrusted submissions).
-- **Digest structure:** Produces one daily plain Markdown digest that:
-  - deduplicates and groups cross-company and platform patterns by owning
-    domain (`general`, `company`, `marketing`, `erpnext`, `sdlc`, or
-    `unserved domain demand`);
-  - distinguishes autonomous structural friction/gaps from human-approved
-    upstream donations;
-  - preserves original observations alongside synthesis so the administrator
-    can verify raw wording; and
-  - includes a short filtered-out tail for noise/irrelevant entries to support
-    brief tuning.
-- **Idle runtime thread and deep-link operator alert:** Persists the Markdown
-  digest locally on the reacting computer, places it in an idle runtime thread
-  (starting no autonomous agent turn on the untrusted digest), and sends one
-  concise alert carrying the item count and that thread's deep link through the
-  existing operator-notification path
-  (`project/instrukt/spec/feature/runner/anomaly-notification`) without placing
-  raw untrusted feedback text in the alert.
-- **At-least-once delivery acknowledgement:** Acknowledges consumed
-  `INSTRUKT_FEEDBACK` messages only after the digest is persisted/posted and
-  the operator alert succeeds. A failed model call, thread creation, or alert
-  delivery leaves messages unacknowledged for the next run.
+  finishes silently without screening, launching a thread, or notifying
+  (`sdlc/policy/outside-call-cost`).
+- **Mandatory safety screening before agent handoff:** Every pending submission
+  is screened through `instrukt-screening` (`is_safe`,
+  `project/instrukt/spec/feature/screening/untrusted-text-screening`) before
+  any tool-bearing agent sees it; unsafe or flagged entries are excluded
+  (`system/principle/security-under-compromise`). If all pending submissions
+  are excluded as unsafe, the batch is acknowledged and no agent thread is
+  started.
+- **Runtime agent curation and deep-link alert:** When safe submissions remain,
+  the runner hands the screened batch to a normal runtime agent thread (using
+  its configured role/model selection in `agents.yaml` and curation procedure)
+  and acknowledges consumed `INSTRUKT_FEEDBACK` messages only after that
+  handoff succeeds (leaving them unacknowledged on screening or launch failure
+  so the next run retries). The agent deduplicates and groups observations by
+  owning domain (`general`, `company`, `marketing`, `erpnext`, `sdlc`, or
+  `unserved domain demand`), distinguishes autonomous structural friction/gaps
+  from human-approved upstream donations, preserves original observations
+  alongside synthesis, includes a short filtered-out tail for brief tuning,
+  presents the plain Markdown digest in its own runtime thread, and calls
+  `instrukt events alert` so the platform administrator receives one concise
+  alert carrying the deep link back into that thread
+  (`project/instrukt/spec/feature/runner/anomaly-notification`).
 
 ## Use cases
 
@@ -175,18 +172,18 @@ And when a request uses another method, exceeds the size bound, has an invalid p
 Then the receiver rejects it without publishing
 ```
 
-### UC-PF3: Curate pending feedback nightly into a domain-grouped digest surfaced in an idle thread with a deep-link alert
+### UC-PF3: Screen pending feedback nightly and hand safe observations to a curation agent thread
 
 ```gherkin
 Given pending feedback submissions are queued in the cluster feedback stream
-And the reacting computer is configured with a capability-free model endpoint, a runtime, and operator notification
+And the reacting computer is configured with untrusted-text screening and a runtime
 When the nightly feedback curation run executes
-Then it pulls the pending submissions, synthesizes them through a capability-free model call into one plain Markdown digest grouped by owning domain, distinguishing structural friction from human-approved donations, preserving original observations alongside synthesis, and including a short filtered-out tail
-And it persists the digest, places it in an idle runtime thread without running an autonomous agent turn, sends one concise operator alert with the thread's deep link and no raw feedback text, and acknowledges the consumed submissions only after delivery succeeds
-But when digest posting or operator alerting fails
+Then it pulls the pending submissions and screens each through untrusted-text screening before any agent reads them, excluding unsafe entries
+And when safe submissions remain it hands only the safe batch to a runtime agent thread whose procedure produces a domain-grouped plain Markdown digest in that thread and raises a concise deep-link operator alert, acknowledging the consumed submissions only after handoff succeeds
+But when screening or thread launch fails
 Then the consumed submissions remain unacknowledged for the next run
 And when no submissions are pending
-Then the run finishes silently without invoking a model, creating a thread, or sending a notification
+Then the run finishes silently without screening, launching a thread, or notifying
 ```
 
 ## Known caveats
@@ -199,11 +196,10 @@ Then the run finishes silently without invoking a model, creating a thread, or s
 - Stream retention bounds (`max_messages` and `max_age`) cap pending volume;
   submissions that expire before a successful nightly run are dropped by
   JetStream retention.
-- Because the nightly curator runs capability-free and places the digest in an
-  idle runtime thread for the human administrator to read first, no
-  `instrukt is-safe` pre-pass runs on submissions; if a future change ever
-  starts an autonomous tool-bearing agent turn directly on curated digests,
-  safety screening must be added before that agent reads them.
+- Because the curation agent runs in a normal tool-bearing runtime thread so
+  the administrator can read the digest and delegate follow-up work directly,
+  untrusted-text screening (`is_safe`) is a mandatory gate before any
+  submission reaches that thread.
 
 ## See Also
 
@@ -211,7 +207,8 @@ Then the run finishes silently without invoking a model, creating a thread, or s
 - project/instrukt/design/architecture/homes
 - project/instrukt/spec/feature/runner/single-ingress-webhook-termination
 - project/instrukt/spec/feature/runner/anomaly-notification
+- project/instrukt/spec/feature/runtime/adapter
 - project/instrukt/spec/feature/configuration/layered-configuration
 - project/instrukt/spec/feature/configuration/roles-and-capabilities
-- project/instrukt/spec/feature/screening/capability-free-calls
+- project/instrukt/spec/feature/screening/untrusted-text-screening
 - system/policy/public-surface-privacy
