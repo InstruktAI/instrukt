@@ -18,7 +18,7 @@ pub struct EventsArgs {
 
 #[derive(Debug, clap::Subcommand)]
 enum EventsCommand {
-    /// Inspect module infrastructure, scoped transport, retained readers and failures.
+    /// Inspect module infrastructure, scoped transport, retained readers, local installation standing (including disk headroom), and failures.
     Status {
         #[arg(long)]
         json: bool,

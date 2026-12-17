@@ -114,7 +114,10 @@ pub(crate) fn consumer(
         },
         scopes: vec![EventScope::Local, EventScope::Cluster],
         reaction: Arc::new(move |event, now| {
-            if event.home == EventHome::Unknown {
+            if event.home == EventHome::Unknown
+                || event.event_type == crate::maintenance::UpkeepArea::DiskHeadroom.stalled_type()
+                || event.event_type == crate::maintenance::UpkeepArea::DiskHeadroom.recovered_type()
+            {
                 return Ok(json!({"activations": 0}));
             }
             let subscriptions = subscriptions(&home)?.selected;
@@ -458,5 +461,51 @@ mod tests {
         let consumer = consumer(&home, &state, tx).unwrap();
         let now: jiff::Timestamp = "2026-12-06T12:00:01Z".parse().unwrap();
         let _err = (consumer.reaction)(&event, now).unwrap_err();
+    }
+
+    #[test]
+    fn disk_headroom_transitions_are_excluded_before_reading_subscriptions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        // Corrupt the subscription index and plant a wildcard subscriber in a second home:
+        // both stalled and recovered disk-headroom transitions must return 0 without reading
+        // subscriptions or creating any activation.
+        let index = home.index_file();
+        if let Some(parent) = index.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&index, "invalid: [")?;
+        let state = RunnerState::new(&home);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let consumer = consumer(&home, &state, tx)?;
+        let now: jiff::Timestamp = "2026-12-06T12:00:01Z".parse()?;
+
+        for event_type in [
+            crate::maintenance::UpkeepArea::DiskHeadroom.stalled_type(),
+            crate::maintenance::UpkeepArea::DiskHeadroom.recovered_type(),
+        ] {
+            let envelope = EventEnvelope::decode(
+                &json!({
+                    "id": format!("occ-{event_type}"),
+                    "type": event_type,
+                    "source": "computer-1",
+                    "subject": "install:computer-1/instrukt",
+                    "time": "2026-12-06T12:00:00Z",
+                    "data": {},
+                    "home": "none",
+                    "home_owner": "none",
+                    "related": []
+                })
+                .to_string(),
+            )?;
+            let result = (consumer.reaction)(&envelope, now)?;
+            assert_eq!(result["activations"], json!(0), "for {event_type}");
+        }
+        assert!(matches!(
+            rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        Ok(())
     }
 }
