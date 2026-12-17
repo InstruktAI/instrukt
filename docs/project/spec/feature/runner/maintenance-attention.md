@@ -47,10 +47,11 @@ decides none of it again (`sdlc/policy/domain-ownership`).
 <!-- planned:disk-headroom-guard -->
 Disk pressure is an installation obstruction when
 `project/instrukt/spec/feature/runner/host-resource-admission` confirms a
-shortage after reclamation. One episode spans all affected devices. Changes
-in readings or the limiting device leave the open obstruction unchanged.
-Recovery closes it once. These events go to no standing procedure. Only the
-open stall calls for operator notification
+shortage after reclamation. One episode spans all affected devices; changes
+in readings or the limiting device leave the open obstruction unchanged, and
+recovery closes it once. Procedure routing excludes both transitions
+(`project/instrukt/spec/feature/runner/procedure-subscription-routing`), and
+only the open stall notifies the operator
 (`project/instrukt/spec/feature/runner/anomaly-notification`).
 <!-- /planned:disk-headroom-guard -->
 

@@ -57,9 +57,7 @@ throttling are not performed.
 - When any monitored volume remains below the configured floor after owned
   self-reclamation, the runner pauses picking up new unattended `work`-phase
   autostart dispatches (`project/instrukt/spec/feature/runner/work-dispatch`).
-- In-flight builds and running sessions are never killed or frozen; stopping
-  a live build mid-flight frees no disk and risks corrupting active work
-  (`general/policy/shared-machine-resources`).
+- In-flight builds and running sessions are never killed or frozen.
 - Standing agents, runner maintenance upkeep, and preparation (`prep`)
   continue unaffected while unattended `work`-phase pickup is paused.
 - Once every monitored volume reaches or exceeds the recovery mark, the runner
@@ -69,15 +67,13 @@ throttling are not performed.
 
 ### Lifecycle transitions and direct operator alerting
 
-- On a persistent breach after self-reclamation, the runner emits a
-  deduplicated maintenance stalled transition once per breach episode
+- On a persistent breach after self-reclamation, the runner records one
+  deduplicated stalled maintenance transition
   (`project/instrukt/spec/feature/runner/maintenance-attention`) and routes a
-  direct operator alert through the pure-code operator-alert consumer
-  (`project/instrukt/spec/feature/runner/anomaly-notification`).
-- The alert identifies the least available confirmed low volume and gives
-  available space, floor and a bounded ranking of owned and project
-  directories in GiB. The operator can match references locally through
-  `instrukt events status` (`project/instrukt/spec/feature/runner/module-installation`).
+  direct pure-code operator alert
+  (`project/instrukt/spec/feature/runner/anomaly-notification`) whose opaque
+  references resolve locally through `instrukt events status`
+  (`project/instrukt/spec/feature/runner/module-installation`).
 - Repeated ticks while the breach persists publish no duplicate stalled
   transitions or duplicate alerts.
 - When all devices reach or exceed the recovery mark, the runner records

@@ -1020,14 +1020,9 @@ outside gate and is never an obstruction, however long it lasts.
 ### Mechanical worktree reclamation
 
 <!-- planned:disk-headroom-guard -->
-Before pickup, disk admission can request one bounded pass over the idle
-todo and waiting submitted worktrees below. Only admitted regenerable output
-and its owned staging remnants qualify. The same ownership, activity,
-exclusion and staging checks apply. The pass attempts deletion outside the
-work record section and runtime dispatch lock. Busy or unverified resources
-stay in place. This partial pass makes no project upkeep determination.
-Whole worktree and branch release remain with the regular pass
-(`general/policy/shared-machine-resources`).
+Before pickup, host-resource admission can request one bounded output-only
+reclamation pass; its eligibility, safeguards and release boundaries follow
+`project/instrukt/spec/feature/runner/worktree-reclamation`.
 <!-- /planned:disk-headroom-guard -->
 
 On each invocation, after its dispatch and event work, the runner reclaims
@@ -2150,25 +2145,18 @@ ranking pairs a `label` for an owned directory or project root on that
 device with its estimated `size_bytes`. The `partial` flag covers incomplete
 or unavailable results. The `recovered` fact carries the `stuck_state` it ends.
 
-The home and its owned directories have fixed labels. Project references
-identify the registered directory on its device independently of registry
-order. The alert identifies the stall by occurrence and points to
-`instrukt events status` on the emitting computer. Its read-only
-`disk_headroom` section identifies the latest local stall by the same
-occurrence and resolves its volume and ranked labels to home directories and
-registered project slugs and checkout locations. A missing, changed,
-ambiguous or unreadable match is marked unresolved. Inspection never
-reclaims output or changes admission. Project names and paths stay local
-to inspection. Neither the fact nor its deliveries carry those names,
-paths, file contents, secrets or raw errors
-(`system/policy/information-boundaries`, `sdlc/policy/security-awareness`).
+The home and its owned directories have fixed labels; project references
+identify each registered directory on its device independently of registry
+order. Neither the fact nor its deliveries carry project names, paths, file
+contents, secrets or raw errors (`system/policy/information-boundaries`,
+`sdlc/policy/security-awareness`); local `instrukt events status` resolves
+those references on the emitting computer
+(`project/instrukt/spec/feature/runner/module-installation`).
 
-Only the emitting computer's retained `operator-alert` reaction delivers
-the stall, through `project/instrukt/spec/feature/runner/anomaly-notification`.
-The operator reference identifies the affected device and gives available
-space, floor and ranked estimates in GiB. Recovery closes the episode
-silently. Both types are outside procedure activation, including wildcard
-subscriptions (`project/instrukt/spec/feature/runner/host-resource-admission`).
+Only the emitting computer's retained `operator-alert` consumer delivers
+the open stall (`project/instrukt/spec/feature/runner/anomaly-notification`);
+recovery is silent. Both types are excluded from procedure activation
+(`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
 <!-- /planned:disk-headroom-guard -->
 
 The installation upkeep families of Maintenance attention,
