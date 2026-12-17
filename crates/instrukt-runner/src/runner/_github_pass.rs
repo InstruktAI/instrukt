@@ -26,6 +26,7 @@ const CANONICAL_SUBJECT_KEY: &str = "";
 pub(super) struct CandidateObservation<'a> {
     pub(super) observed: &'a sources::MainObservation,
     pub(super) gate_hold: Option<crate::events::GateHoldCause>,
+    pub(super) contributions_raw_route_ready: bool,
 }
 
 /// What triggered this project's GitHub pass: safety sweep, coalesced
@@ -184,8 +185,10 @@ pub(super) fn github_pass(
     };
 
     // Single-owner local planners built once before `port.readiness` and
-    // consumed directly by `ci_read` and `review::pass`.
-    let ci_plan = plan_ci_reads(state, &project.slug, observed, dependencies, trigger);
+    // consumed directly by `ci_read`, `review::pass`, and `contributions::pass`.
+    let ci_plan = considered
+        .events
+        .then(|| plan_ci_reads(state, &project.slug, observed, dependencies, trigger));
     let prepared_review = if considered.review {
         Some(crate::review::prepare(
             cx,
@@ -198,27 +201,40 @@ pub(super) fn github_pass(
     } else {
         None
     };
-    let ci_owed = !ci_plan.wanted.is_empty();
+    let mut prepared_contributions = crate::contributions::prepare(
+        cx,
+        state,
+        considered,
+        &repository,
+        candidate_obs.contributions_raw_route_ready,
+        trigger,
+    );
+    let ci_owed = ci_plan.as_ref().is_some_and(|plan| !plan.wanted.is_empty());
     let review_owed = prepared_review
         .as_ref()
         .is_some_and(|prepared| prepared.github_owed);
-    if considered.review && !ci_owed && !review_owed {
+    let contributions_owed = prepared_contributions.active && prepared_contributions.github_owed;
+
+    if !ci_owed && !review_owed && !contributions_owed {
         let unmet = trigger.owed.review_readiness_unmet;
-        let ci_ok = ci_read(
-            cx,
-            state,
-            log,
-            considered,
-            observed,
-            ci_plan,
-            !unmet,
-            gate_hold,
-            trigger,
-            &api_url,
-            &repository,
-            clock,
-            now,
-        );
+        let ci_ok = match ci_plan {
+            Some(plan) => ci_read(
+                cx,
+                state,
+                log,
+                considered,
+                observed,
+                plan,
+                considered.review && !unmet,
+                gate_hold,
+                trigger,
+                &api_url,
+                &repository,
+                clock,
+                now,
+            ),
+            None => true,
+        };
         let review_ok = if unmet {
             true
         } else if let Some(prepared) = prepared_review {
@@ -243,7 +259,10 @@ pub(super) fn github_pass(
     // An opted-in project's admission is asked once, before CI is read: a
     // project not admitted here has its CI read as one that did not opt in
     // (`layered-configuration`, Automatic review enablement).
-    let readiness = match (considered.review, &cx.wiring.review) {
+    let readiness = match (
+        considered.review && (ci_owed || review_owed),
+        &cx.wiring.review,
+    ) {
         // Readiness issues credentials, so it reads the clock as CI
         // issuance does: discovery above may have spent seconds.
         (true, Some(port)) => Some(port.readiness(&repository, clock())),
@@ -253,21 +272,27 @@ pub(super) fn github_pass(
         }
         (false, _) => None,
     };
-    let ci_ok = ci_read(
-        cx,
-        state,
-        log,
-        considered,
-        observed,
-        ci_plan,
-        readiness.as_ref().is_some_and(gates_ci),
-        gate_hold,
-        trigger,
-        &api_url,
-        &repository,
-        clock,
-        now,
-    );
+    let ci_ok = match ci_plan {
+        Some(plan) => ci_read(
+            cx,
+            state,
+            log,
+            considered,
+            observed,
+            plan,
+            readiness.as_ref().is_some_and(gates_ci)
+                || (considered.review
+                    && !(ci_owed || review_owed)
+                    && !trigger.owed.review_readiness_unmet),
+            gate_hold,
+            trigger,
+            &api_url,
+            &repository,
+            clock,
+            now,
+        ),
+        None => true,
+    };
     let maintenance_cx = crate::maintenance::EvalContext::new(
         cx.home,
         state,
@@ -275,12 +300,58 @@ pub(super) fn github_pass(
         now,
         crate::maintenance::AnnouncePolicy::DeferToWake,
     );
-    crate::maintenance::observe_review_readiness(
-        &maintenance_cx,
-        &project.slug,
-        readiness.as_ref(),
-    );
-    let review_ok = match readiness {
+    if considered.review && (ci_owed || review_owed) {
+        crate::maintenance::observe_review_readiness(
+            &maintenance_cx,
+            &project.slug,
+            readiness.as_ref(),
+        );
+    }
+
+    // Check outside-contribution readiness under the project App once when
+    // contribution work is owed on this serving computer.
+    let (contributions_read_token, contributions_read_ok) = if contributions_owed {
+        if let Some(port) = &cx.wiring.contributions {
+            match port.read_token(&repository, clock()) {
+                Ok(token) => {
+                    trigger.owed.contributions_readiness_unmet = false;
+                    (Some(token), true)
+                }
+                Err(crate::interfaces::ContributionPortError::Unready(finding)) => {
+                    trigger.owed.contributions_readiness_unmet = true;
+                    tracing::warn!(
+                        event = "contributions_readiness_unmet",
+                        project = %project.slug,
+                        finding = %finding
+                    );
+                    (None, true)
+                }
+                Err(error) => {
+                    trigger
+                        .owed
+                        .retain_contribution_notices(trigger.notices, trigger.sweep);
+                    tracing::warn!(
+                        event = "contributions_readiness_unavailable",
+                        project = %project.slug,
+                        error = %error
+                    );
+                    (None, false)
+                }
+            }
+        } else {
+            (None, true)
+        }
+    } else {
+        (None, true)
+    };
+
+    // Open company-home proposals before the shared pull-request listing when
+    // automatic review is admitted and ready.
+    let mut review_ready_token: Option<std::sync::Arc<instrukt_core::github::Credential>> = None;
+    let mut review_ok = true;
+    let mut review_prepared_for_pass = None;
+    let mut opened_proposals = crate::review::OpenedProposals::default();
+    match readiness {
         Some(instrukt_core::interfaces::ReviewReadiness::Met { observation }) => {
             trigger.owed.review_readiness_unmet = false;
             if let Some(mut prepared) = prepared_review {
@@ -293,72 +364,25 @@ pub(super) fn github_pass(
                     repository: &repository,
                     clock,
                 };
-                let opened = match crate::review::open_proposals(
-                    &pass_inputs,
-                    &mut prepared,
-                    trigger,
-                ) {
-                    Ok(opened) => opened,
+                match crate::review::open_proposals(&pass_inputs, &mut prepared, trigger) {
+                    Ok(opened) => {
+                        opened_proposals = opened;
+                        review_ready_token = Some(observation);
+                        review_prepared_for_pass = Some(prepared);
+                    }
                     Err(error) => {
                         trigger
                             .owed
                             .retain_review_notices(trigger.notices, trigger.sweep);
                         tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
-                        return false;
+                        review_ok = false;
                     }
-                };
-                let obs_request = crate::review::ObservationRequest {
-                    state,
-                    project: &project.slug,
-                    api_url: &api_url,
-                    repository: &repository,
-                    token: observation.token(),
-                    now,
-                    meter: cx.meter,
-                    credentials: cx.wiring.github_credentials.as_deref(),
-                };
-                let pulls = if crate::review::needs_live_listing(trigger, opened.pulls_changed)
-                    || !prepared.has_classified()
-                {
-                    let cached = prepared.take_cached_observation();
-                    match crate::review::observe_pulls(
-                        &obs_request,
-                        cached,
-                        opened.pulls_changed,
-                        trigger,
-                    ) {
-                        Ok(pulls) => Some(pulls),
-                        Err(error) => {
-                            trigger
-                                .owed
-                                .retain_review_notices(trigger.notices, trigger.sweep);
-                            tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
-                            return false;
-                        }
-                    }
-                } else {
-                    None
-                };
-                crate::review::pass(
-                    cx,
-                    state,
-                    log,
-                    considered,
-                    observed.candidate.as_ref(),
-                    crate::review::PassObservation { pulls, opened },
-                    &repository,
-                    prepared,
-                    trigger,
-                    clock,
-                )
-            } else {
-                true
+                }
             }
         }
         Some(instrukt_core::interfaces::ReviewReadiness::Unmet(finding)) => {
             trigger.owed.review_readiness_unmet = true;
             tracing::warn!(event = "review_readiness_unmet", project = %project.slug, finding = %finding);
-            true
         }
         Some(instrukt_core::interfaces::ReviewReadiness::CannotAsk(cause)) => {
             // Recorded after the CI read, which would otherwise clear it.
@@ -369,20 +393,133 @@ pub(super) fn github_pass(
                 .owed
                 .retain_review_notices(trigger.notices, trigger.sweep);
             tracing::warn!(event = "review_readiness_unavailable", project = %project.slug, cause = %cause);
-            false
+            review_ok = false;
         }
         None => {
-            if considered.review {
+            if considered.review && (ci_owed || review_owed) {
                 trigger
                     .owed
                     .retain_review_notices(trigger.notices, trigger.sweep);
-                false
-            } else {
-                true
+                review_ok = false;
             }
         }
+    }
+
+    let contributions_ready = contributions_owed && contributions_read_token.is_some();
+    let review_needs_pulls = review_prepared_for_pass.as_ref().is_some_and(|prepared| {
+        crate::review::needs_live_listing(trigger, opened_proposals.pulls_changed)
+            || !prepared.has_classified()
+    });
+    let shared_listing_needed = review_needs_pulls || contributions_ready;
+
+    // One shared conditional pull-request listing serves automatic review,
+    // outside contribution intake, or both without duplicate page reads.
+    let mut shared_pulls = if shared_listing_needed {
+        let listing_token = review_ready_token
+            .as_deref()
+            .map(instrukt_core::github::Credential::token)
+            .or_else(|| {
+                contributions_read_token
+                    .as_deref()
+                    .map(instrukt_core::github::Credential::token)
+            });
+        if let Some(token) = listing_token {
+            let obs_request = crate::review::ObservationRequest {
+                state,
+                project: &project.slug,
+                api_url: &api_url,
+                repository: &repository,
+                token,
+                now,
+                meter: cx.meter,
+                credentials: cx.wiring.github_credentials.as_deref(),
+            };
+            let cached = review_prepared_for_pass
+                .as_mut()
+                .and_then(crate::review::PreparedReview::take_cached_observation)
+                .or_else(|| prepared_contributions.take_cached_observation());
+            let force_live = opened_proposals.pulls_changed
+                || (contributions_ready && trigger.owed.contributions_listing);
+            match crate::review::observe_pulls(&obs_request, cached, force_live, trigger) {
+                Ok(pulls) => {
+                    trigger.owed.contributions_listing = false;
+                    Some(pulls)
+                }
+                Err(error) => {
+                    if review_prepared_for_pass.is_some() {
+                        trigger
+                            .owed
+                            .retain_review_notices(trigger.notices, trigger.sweep);
+                        tracing::warn!(event = "review_observation_failed", project = %project.slug, error = %error);
+                        review_ok = false;
+                    }
+                    if contributions_ready {
+                        trigger
+                            .owed
+                            .retain_contribution_notices(trigger.notices, trigger.sweep);
+                        tracing::warn!(event = "contributions_observation_failed", project = %project.slug, error = %error);
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
     };
-    ci_ok && review_ok
+
+    if let Some(prepared) = review_prepared_for_pass
+        && (shared_pulls.is_some() || !review_needs_pulls)
+    {
+        let review_pulls = if contributions_ready {
+            shared_pulls.clone()
+        } else {
+            shared_pulls.take()
+        };
+        review_ok = crate::review::pass(
+            cx,
+            state,
+            log,
+            considered,
+            observed.candidate.as_ref(),
+            crate::review::PassObservation {
+                pulls: review_pulls,
+                opened: opened_proposals,
+            },
+            &repository,
+            prepared,
+            trigger,
+            clock,
+        );
+    }
+
+    let contributions_ok = if contributions_ready {
+        match (shared_pulls.as_ref(), cx.wiring.contributions.as_deref()) {
+            (Some(pulls), Some(port)) => {
+                let pass_inputs = crate::contributions::ContributionPassInputs {
+                    state,
+                    considered,
+                    repository: &repository,
+                    pulls,
+                    port,
+                    read_token: contributions_read_token
+                        .as_deref()
+                        .map(instrukt_core::github::Credential::token),
+                    now,
+                };
+                let pass_result =
+                    crate::contributions::pass(&pass_inputs, prepared_contributions, trigger);
+                pass_result.completed
+            }
+            (None, _) => false,
+            (_, None) => true,
+        }
+    } else {
+        contributions_read_ok
+    };
+
+    ci_ok && review_ok && contributions_ok
 }
 
 /// Whether the CI read sets the review status apart and holds the candidate

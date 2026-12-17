@@ -67,6 +67,8 @@ url = "2"
 percent-encoding = "2"
 uuid = { version = "1", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
+similar = { version = "2.7.0", default-features = false }
+icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 clap = { version = "4", features = ["derive", "wrap_help"] }
 hex = "0.4"
 include_dir = { version = "0.7.4", default-features = false }

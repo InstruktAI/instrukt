@@ -8,8 +8,11 @@
 //! never used for contribution intake, check publication, offers, or
 //! disposition.
 
-use instrukt_core::github::Bot;
-use instrukt_core::ids::CommitSha;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use instrukt_core::github::{Bot, Credential};
+use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::interfaces::ContributionReadinessReport;
 use jiff::Timestamp;
 
@@ -216,6 +219,27 @@ pub trait ContributionGitHub: Send + Sync {
 
     /// Verified configured project App identity and all configured App bots.
     fn project_identity(&self) -> Result<ContributionIdentity, ContributionPortError>;
+
+    /// Issues a scoped `Operation::ContributionRead` installation token for
+    /// shared conditional PR observation and isolated Git reads.
+    fn read_token(
+        &self,
+        repository: &str,
+        now: Timestamp,
+    ) -> Result<Arc<Credential>, ContributionPortError>;
+
+    /// Work's currently tracked todo pull-request numbers for `project`, read
+    /// locally without GitHub HTTP.
+    fn todo_pulls(&self, project: &ProjectSlug) -> Result<BTreeSet<u64>, ContributionPortError>;
+
+    /// Work's already-settled (adopted or declined) outside-contribution
+    /// pull-request numbers for `(project, repository)`, read locally without
+    /// GitHub HTTP.
+    fn settled_pulls(
+        &self,
+        project: &ProjectSlug,
+        repository: &str,
+    ) -> Result<BTreeSet<u64>, ContributionPortError>;
 
     /// Lists check runs for `(repository, sha)` filtered by `check_name`
     /// under `Operation::ContributionRead`, failing closed if paginated pages

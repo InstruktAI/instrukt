@@ -43,6 +43,9 @@ instrukt-runtime.workspace = true
 jiff.workspace = true
 jsonwebtoken.workspace = true
 nkeys = { workspace = true, features = ["xkeys"] }
+pulldown-cmark.workspace = true
+similar.workspace = true
+icu_properties.workspace = true
 ring.workspace = true
 semver.workspace = true
 serde.workspace = true

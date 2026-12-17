@@ -26,7 +26,8 @@ use crate::state::RunnerState;
 
 pub use _held::{HeldCandidate, HeldCommit, PresenceAnswer, SessionPresence};
 pub(crate) use _observation::{
-    ObservationRequest, PullObservation, needs_live_listing, observe as observe_pulls,
+    ObservationRequest, PullObservation, load_cached as load_cached_pulls, needs_live_listing,
+    observe as observe_pulls,
 };
 pub(crate) use _prepare::{PreparedReview, classify_eligible_heads, prepare, publish_trigger_from};
 pub use _presence::RuntimePresence;

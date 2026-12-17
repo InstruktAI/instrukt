@@ -1050,6 +1050,9 @@ pub(crate) struct ProjectOwedSources {
     pub(crate) proposals: bool,
     pub(crate) sweep: bool,
     pub(crate) review_readiness_unmet: bool,
+    pub(crate) contributions_listing: bool,
+    pub(crate) contribution_pulls: std::collections::BTreeSet<u64>,
+    pub(crate) contributions_readiness_unmet: bool,
 }
 
 impl ProjectOwedSources {
@@ -1060,6 +1063,9 @@ impl ProjectOwedSources {
             && !self.proposals
             && !self.sweep
             && !self.review_readiness_unmet
+            && !self.contributions_listing
+            && self.contribution_pulls.is_empty()
+            && !self.contributions_readiness_unmet
     }
 
     pub(crate) fn retain_review_notices(
@@ -1079,9 +1085,25 @@ impl ProjectOwedSources {
         }
     }
 
+    pub(crate) fn retain_contribution_notices(
+        &mut self,
+        notices: &consumers::ProjectNotices,
+        sweep: bool,
+    ) {
+        if !notices.pull_requests.is_empty() {
+            self.contributions_listing = true;
+            self.contribution_pulls
+                .extend(notices.pull_requests.iter().copied());
+        }
+        if sweep {
+            self.sweep = true;
+        }
+    }
+
     pub(crate) fn retain_notices(&mut self, notices: &consumers::ProjectNotices, sweep: bool) {
         self.ci_commits.extend(notices.commits.iter().cloned());
         self.retain_review_notices(notices, sweep);
+        self.retain_contribution_notices(notices, sweep);
     }
 }
 
@@ -1516,7 +1538,11 @@ impl EventWake<'_, '_> {
         let ready = self
             .platform
             .is_none_or(|platform| platform.runtime.prepare_scope(EventScope::Local));
-        for project in self.considered.iter().filter(|project| project.events) {
+        for project in self
+            .considered
+            .iter()
+            .filter(|project| project.events || project.contributions.is_admitted())
+        {
             self.read_sources(&log, project);
         }
         if let Err(error) = standing::observe_waiting(
@@ -1541,7 +1567,9 @@ impl EventWake<'_, '_> {
 
     /// Reads one project's event sources and appends what they found.
     fn read_sources(&self, log: &DbEventLog, considered: &Considered) {
-        read_upstream(self.state, log, considered, self.now);
+        if considered.events {
+            read_upstream(self.state, log, considered, self.now);
+        }
         let empty_notices = consumers::ProjectNotices::default();
         let notices = self
             .notices
@@ -1550,26 +1578,35 @@ impl EventWake<'_, '_> {
         let mut owed = self.owed.take_project(&considered.project.slug);
         let effective_sweep = self.sweep || std::mem::take(&mut owed.sweep);
         if let Some(observed) = self.mains.get(&considered.project.slug) {
+            let mut contributions_raw_route_ready = false;
             if considered.contributions.is_admitted()
                 && let Some(admitted_project) = self
                     .admitted
                     .projects()
                     .iter()
                     .find(|project| project.slug == considered.project.slug)
-                && let Err(reason) = consumers::contribution_raw_route_ready(
+            {
+                match consumers::contribution_raw_route_ready(
                     self.cx.home,
                     self.admitted,
                     admitted_project,
-                )
-            {
-                tracing::warn!(
-                    event = "contribution_intake_suspended_raw_route",
-                    project = %considered.project.slug,
-                    reason = %reason,
-                    "outside contribution intake suspended because active subscriptions would receive raw GitHub webhooks"
-                );
+                ) {
+                    Ok(()) => contributions_raw_route_ready = true,
+                    Err(reason) => {
+                        tracing::warn!(
+                            event = "contribution_intake_suspended_raw_route",
+                            project = %considered.project.slug,
+                            reason = %reason,
+                            "outside contribution intake suspended because active subscriptions would receive raw GitHub webhooks"
+                        );
+                    }
+                }
             }
-            let gate_hold = check_local_candidate_gate_holds(self.cx, log, considered, observed);
+            let gate_hold = if considered.events {
+                check_local_candidate_gate_holds(self.cx, log, considered, observed)
+            } else {
+                None
+            };
             let mut trigger = _github_pass::RoundTrigger {
                 sweep: effective_sweep,
                 notices,
@@ -1583,6 +1620,7 @@ impl EventWake<'_, '_> {
                 _github_pass::CandidateObservation {
                     observed,
                     gate_hold,
+                    contributions_raw_route_ready,
                 },
                 &mut trigger,
                 self.clock,

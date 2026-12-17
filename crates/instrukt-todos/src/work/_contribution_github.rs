@@ -7,12 +7,15 @@
 //! `ContributionNotice`, `ContributionDisposition`). No personal credential,
 //! author App, or reviewer App is ever used here.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use instrukt_core::github::AppError;
-use instrukt_core::ids::CommitSha;
+use instrukt_core::github::{AppError, Credential};
+use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::interfaces::{ContributionReadiness as _, ContributionReadinessReport};
+use instrukt_core::state_db::StateRead;
+use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::interfaces::{
     CheckRunPublishRequest, ContributionActorRole, ContributionComment, ContributionGitHub,
     ContributionIdentity, ContributionPortError, ObservedCheckRun, ObservedContributionPull,
@@ -55,6 +58,62 @@ impl ContributionGitHub for WorkContributionGitHub {
             project_bot,
             configured_bots,
         })
+    }
+
+    fn read_token(
+        &self,
+        repository: &str,
+        now: Timestamp,
+    ) -> Result<Arc<Credential>, ContributionPortError> {
+        self.access
+            .contribution_read_token(repository, now)
+            .map_err(map_app_error)
+    }
+
+    fn todo_pulls(&self, project: &ProjectSlug) -> Result<BTreeSet<u64>, ContributionPortError> {
+        let Some(db) = StateRead::open(self.access.home())
+            .map_err(|err| ContributionPortError::Unavailable(err.to_string()))?
+        else {
+            return Ok(BTreeSet::new());
+        };
+        let mut stmt = db
+            .conn()
+            .prepare(
+                "SELECT r.pull_number FROM reflections r JOIN todos t ON t.id = r.todo_id
+                 WHERE t.project = ?1 AND r.pull_number IS NOT NULL",
+            )
+            .map_err(|err| ContributionPortError::Unavailable(err.to_string()))?;
+        let rows = stmt
+            .query_map([project.as_str()], |row| row.get::<_, u64>(0))
+            .map_err(|err| ContributionPortError::Unavailable(err.to_string()))?;
+        rows.collect::<Result<BTreeSet<_>, _>>()
+            .map_err(|err| ContributionPortError::Unavailable(err.to_string()))
+    }
+
+    fn settled_pulls(
+        &self,
+        project: &ProjectSlug,
+        repository: &str,
+    ) -> Result<BTreeSet<u64>, ContributionPortError> {
+        let Some(db) = StateRead::open(self.access.home())
+            .map_err(|err| ContributionPortError::Unavailable(err.to_string()))?
+        else {
+            return Ok(BTreeSet::new());
+        };
+        let mut stmt = db
+            .conn()
+            .prepare(
+                "SELECT pull_request FROM contribution_settlements
+                 WHERE project = ?1 AND repository = ?2",
+            )
+            .map_err(|err| ContributionPortError::Unavailable(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![project.as_str(), repository], |row| {
+                row.get::<_, u64>(0)
+            })
+            .map_err(|err| ContributionPortError::Unavailable(err.to_string()))?;
+        rows.collect::<Result<BTreeSet<_>, _>>()
+            .map_err(|err| ContributionPortError::Unavailable(err.to_string()))
     }
 
     fn list_check_runs(

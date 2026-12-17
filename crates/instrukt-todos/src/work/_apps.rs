@@ -262,6 +262,21 @@ impl GitHubAccess {
     pub(crate) fn project_app_id(&self) -> Result<u64, AppError> {
         Ok(self.load_identity()?.selected(None).app_id)
     }
+    pub(crate) fn home(&self) -> &Home {
+        &self.home
+    }
+    pub(crate) fn contribution_read_token(
+        &self,
+        repository: &str,
+        now: Timestamp,
+    ) -> Result<Arc<Credential>, AppError> {
+        self.issue(
+            repository,
+            None,
+            Operation::ContributionRead,
+            Clock::starting(now),
+        )
+    }
     pub(crate) fn contribution_read_client(
         &self,
         repository: &str,
