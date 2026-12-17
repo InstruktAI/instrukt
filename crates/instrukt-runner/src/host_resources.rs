@@ -6,7 +6,10 @@
 pub(crate) mod _directories;
 pub(crate) mod _measure;
 
-use instrukt_core::config::{Admitted, BYTES_PER_GIB, DiskHeadroomThresholds, Env};
+use instrukt_core::config::{
+    Admitted, BYTES_PER_GIB, DISK_HEADROOM_RECOVERY_MARGIN_GIB, DiskHeadroomThresholds, Env,
+    RUNNER_DISK_HEADROOM_FLOOR_KEY,
+};
 use instrukt_core::home::Home;
 use instrukt_core::publication::PublishedRecord;
 use jiff::Timestamp;
@@ -43,7 +46,7 @@ pub enum HostDeferReason {
     /// At least one monitored volume remained below the configured floor.
     BelowFloor,
     /// A disk-headroom episode is open and at least one monitored volume is
-    /// still below the recovery mark (`floor + 5 GiB`).
+    /// still below [`DiskHeadroomThresholds::recovery_bytes`].
     AwaitingRecovery,
     /// Volume sampling could not complete cleanly, so admission failed closed.
     MeasurementIncomplete,
@@ -341,18 +344,6 @@ pub fn format_alert_reference(
     }
     validate_disk_headroom_stalled_payload(payload)?;
 
-    let core = format!(
-        "disk-headroom occ={occurrence_id} dev={} root={} avail={} floor={} partial={} inspect=instrukt events status",
-        payload.volume.device,
-        payload.volume.root,
-        format_gib_floor(payload.available_bytes),
-        format_gib_floor(payload.floor_bytes),
-        payload.partial,
-    );
-    if payload.directories.is_empty() {
-        return Ok(core.chars().take(MAX_ALERT_REFERENCE_CHARS).collect());
-    }
-
     let suffix = format!(
         " partial={} inspect=instrukt events status",
         payload.partial
@@ -523,10 +514,9 @@ pub fn events_status_json(home: &Home) -> Value {
         .collect();
 
     let repair_door = if is_open {
-        Value::String(
-            "free disk space on the affected volume above the configured floor plus 5 GiB recovery margin, or adjust global `runner.disk_headroom_floor`"
-                .to_owned(),
-        )
+        Value::String(format!(
+            "free disk space on the affected volume above the configured floor plus {DISK_HEADROOM_RECOVERY_MARGIN_GIB} GiB recovery margin, or adjust global `{RUNNER_DISK_HEADROOM_FLOOR_KEY}`"
+        ))
     } else {
         Value::Null
     };

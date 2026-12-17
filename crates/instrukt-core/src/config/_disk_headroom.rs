@@ -43,7 +43,8 @@ pub struct DiskHeadroomThresholds {
 }
 
 impl DiskHeadroomThresholds {
-    /// Default thresholds (30 GiB floor, 35 GiB recovery mark).
+    /// Default thresholds derived from [`DEFAULT_DISK_HEADROOM_FLOOR_GIB`] and
+    /// [`DISK_HEADROOM_RECOVERY_MARGIN_GIB`].
     pub const fn default_thresholds() -> Self {
         let floor_gib = DEFAULT_DISK_HEADROOM_FLOOR_GIB;
         let recovery_gib = floor_gib + DISK_HEADROOM_RECOVERY_MARGIN_GIB;

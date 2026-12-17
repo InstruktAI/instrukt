@@ -137,24 +137,17 @@ pub fn resolve_local_root(
                 Err(_) => had_unreadable = true,
             }
         }
-        return match matches.len() {
-            1 => {
-                if let Some((project, checkout)) = matches.into_iter().next() {
-                    ResolvedRoot::Project { project, checkout }
-                } else {
-                    ResolvedRoot::Unresolved {
-                        reason: "no current registered checkout matches this reference".into(),
-                    }
-                }
-            }
-            0 => ResolvedRoot::Unresolved {
+        let mut matched = matches.into_iter();
+        return match (matched.next(), matched.next()) {
+            (Some((project, checkout)), None) => ResolvedRoot::Project { project, checkout },
+            (None, _) => ResolvedRoot::Unresolved {
                 reason: if had_unreadable {
                     "no readable registered checkout on this device matches this reference".into()
                 } else {
                     "no current registered checkout on this device matches this reference".into()
                 },
             },
-            _ => ResolvedRoot::Unresolved {
+            (Some(_), Some(_)) => ResolvedRoot::Unresolved {
                 reason: "multiple registered checkouts match this reference".into(),
             },
         };
