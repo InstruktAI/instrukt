@@ -65,6 +65,7 @@ INSTRUKT_HOME>/secrets.env`): an absent, invalid, or secret-missing
 
 ### Destructive runtime retention
 
+<!-- planned-change:configurable-thread-retention-window -->
 `runner.purge_finished_after` is global-only and off until explicitly enabled.
 It supplies one shared finished-and-quiet window for human-dialogue and
 background-only threads. Configuration admits its value under its own
@@ -74,6 +75,20 @@ permitted-window validation and the setting's one-way conversion are
 `project/instrukt/spec/domain/configuration`, Destructive-retention
 configuration. Retention eligibility and capture/extraction decisions belong
 to `project/instrukt/spec/feature/runner/thread-retention`.
+<!-- change:configurable-thread-retention-window -->
+`runner.purge_finished_after` is global-only. Purging stays off until the
+operator explicitly sets a duration. The retention policy admits every
+representable positive whole-unit duration in the published global schema
+grammar, down to a single second. The schema describes the grammar with a
+pattern and declares the disabled default. Validation also checks that the
+span fits the supported time range.
+
+One setting covers both human dialogue and background-only work. There are
+no category-specific overrides. Configuration owns conversion of earlier
+settings (`project/instrukt/spec/domain/configuration`). The runner applies
+the window and determines eligibility under
+`project/instrukt/spec/feature/runner/thread-retention`.
+<!-- /planned-change:configurable-thread-retention-window -->
 
 An enabled setting requires compiled guarded-purge support, distinct from
 archive support. Configuration admission does not certify an installed server;
@@ -669,6 +684,7 @@ with `--global` answers from the global layer alone. Writes address one layer
 `instrukt config validate` checks the project layer, or the global layer with
 `--global`. Findings:
 
+<!-- planned-change:configurable-thread-retention-window -->
 - a key in a layer that does not permit it, naming the key and its layer;
 - a value of the wrong type or outside its allowed values;
 - a missing `schema_version`;
@@ -703,6 +719,42 @@ else runs unchanged. Other findings at `runner.purge_finished_after`, including
 an invalid duration or disallowed window, remain ordinary machine-layer
 findings. An unavailable or incompatible installed realization is a runtime
 operation result, not a claim that configuration validation proved purge safe.
+<!-- change:configurable-thread-retention-window -->
+- a key in a layer that does not permit it, naming the key and its layer;
+- a value of the wrong type or outside its allowed values;
+- a missing `schema_version`;
+- `ingress.reactions` set while `ingress.computer` is not;
+- a feature switched on whose required capabilities the chosen adapter's
+  `RuntimeDeclaration` lacks, or switched on while `runner.runtime` names no
+  compiled adapter, naming each missing capability and the selected runtime
+  (`project/instrukt/spec/feature/runtime/adapter`). A write that would switch
+  such a feature on is refused with the same naming. Events on a computer that
+  is the ingress and not the reacting computer need no runtime: receiving and
+  publishing need no agent;
+- in a project, `modules.todos` on in the effective configuration while the
+  project's code is not on GitHub, saying in plain words that todos need the
+  project's code on GitHub
+  (`project/instrukt/spec/feature/work/github-record`). A write to the
+  project layer that would switch todos on there is refused with the same
+  reason.
+- `runner.purge_finished_after` enabled while the selected runtime's compiled
+  declaration lacks guarded purge support, naming the runtime and missing
+  capability (`project/instrukt/spec/domain/runtime`). A write enabling that
+  setting, or selecting such a runtime while enabled, is refused with the same
+  finding;
+- a malformed purge window, naming the setting and expected grammar, or a
+  span outside the representable range, naming the setting and range failure; or
+- the retired `runner.archive_finished_after` key in a current-shape document,
+  directing the operator to the explicit destructive-retention setting.
+
+The compiled-capability finding withholds only thread retention: wherever the
+machine layer is admitted, a layer whose only findings are that capability
+finding is admitted with purge off, the finding is reported, and everything
+else runs unchanged. Other findings at `runner.purge_finished_after`, including
+malformed or unrepresentable durations, remain ordinary machine-layer
+findings. An unavailable or incompatible installed realization is a runtime
+operation result, not a claim that configuration validation proved purge safe.
+<!-- /planned-change:configurable-thread-retention-window -->
 
 Every finding names the document and key; the exit status is non-zero when
 there is at least one finding. Validation judges the document as written;

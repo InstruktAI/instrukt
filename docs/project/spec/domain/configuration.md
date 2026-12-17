@@ -254,6 +254,7 @@ Adding a company extends this boundary
 
 ### Destructive-retention configuration
 
+<!-- planned-change:configurable-thread-retention-window -->
 Configuration owns the global-only `runner.purge_finished_after` setting,
 the deliberate retention policy, its off state, admission and one-way
 conversion. Its typed policy declaration owns the settled T3 duration and
@@ -263,6 +264,16 @@ not retention-duration policy. Category-specific settings are not part of the
 shape. Configuration validates compiled purge support; runtime independently
 checks the installed realization under
 `project/instrukt/spec/domain/runtime` before mutation.
+<!-- change:configurable-thread-retention-window -->
+Configuration owns the global-only `runner.purge_finished_after` setting,
+its off state, duration validation and one-way conversion. It supplies the
+runner with one operator-selected window for all dialogue categories.
+The admitted values are defined in
+`project/instrukt/spec/feature/configuration/layered-configuration`.
+Configuration checks the selected runtime's compiled purge capability.
+The runtime checks the installed realization before mutation under
+`project/instrukt/spec/domain/runtime`.
+<!-- /planned-change:configurable-thread-retention-window -->
 
 The global schema's forward conversion consumes
 `runner.archive_finished_after` and removes it from the owned current shape.
