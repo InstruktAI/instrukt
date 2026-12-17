@@ -28,6 +28,7 @@ mod _crypto;
 mod _schema;
 mod _snapshot;
 mod _upgrade;
+mod _v61;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -2528,7 +2529,19 @@ mod tests {
         //    double-encryption under matching key, and fails closed under foreign key.
         plain
             .execute_batch(
-                "ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+                "DROP TABLE IF EXISTS contribution_settlements;
+        DROP TABLE IF EXISTS contribution_action_cursors;
+        DROP TABLE IF EXISTS contribution_observations;
+        DROP TABLE IF EXISTS read_heads;
+        CREATE TABLE read_heads (
+            project      TEXT NOT NULL,
+            subject_kind TEXT NOT NULL CHECK (subject_kind IN ('candidate', 'canonical', 'dependency', 'proposal')),
+            subject_key  TEXT NOT NULL,
+            head         TEXT NOT NULL,
+            observed_at  TEXT NOT NULL,
+            PRIMARY KEY (project, subject_kind, subject_key)
+        );
+        ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;",
             )

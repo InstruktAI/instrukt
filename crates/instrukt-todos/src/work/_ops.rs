@@ -262,6 +262,7 @@ impl Work {
             branch: None,
             delivery: None,
             removal: None,
+            adopted_contribution: None,
         };
         // The todo created is the command's target, whatever todo its
         // checks entered first: a refusal of a change to its group or a
@@ -2446,6 +2447,7 @@ mod tests {
             branch: None,
             delivery: None,
             removal: None,
+            adopted_contribution: None,
         }
     }
 

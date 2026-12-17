@@ -30,6 +30,10 @@ pub const REVIEW_PREFIX: &str = "review:";
 /// from CI polling validators in `request_validators`.
 pub const COREVIEW_PREFIX: &str = "coreview:";
 
+/// Key prefix isolating outside-contribution observation and action discussion
+/// conditional validators in `request_validators`.
+pub const CONTRIBUTIONS_PREFIX: &str = "contributions:";
+
 /// One cached conditional HTTP response: its `ETag` validator and response body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedValidator {

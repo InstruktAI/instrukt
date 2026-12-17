@@ -1234,6 +1234,7 @@ mod tests {
                         branch: None,
                         delivery: None,
                         removal: None,
+                        adopted_contribution: None,
                     };
                     for label in super::_envelope::issue(&record, true).labels {
                         assert!(

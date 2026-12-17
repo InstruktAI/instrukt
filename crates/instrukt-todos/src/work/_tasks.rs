@@ -888,6 +888,7 @@ mod tests {
             stamps: Vec::new(),
             delivery: None,
             removal: None,
+            adopted_contribution: None,
             sequence: 2,
         }
     }

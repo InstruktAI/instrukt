@@ -22,6 +22,7 @@ pub enum ReadSubjectKind {
     Canonical,
     Dependency,
     Proposal,
+    Contribution,
 }
 
 impl ReadSubjectKind {
@@ -31,6 +32,7 @@ impl ReadSubjectKind {
             Self::Canonical => "canonical",
             Self::Dependency => "dependency",
             Self::Proposal => "proposal",
+            Self::Contribution => "contribution",
         }
     }
 
@@ -40,6 +42,7 @@ impl ReadSubjectKind {
             "canonical" => Some(Self::Canonical),
             "dependency" => Some(Self::Dependency),
             "proposal" => Some(Self::Proposal),
+            "contribution" => Some(Self::Contribution),
             _ => None,
         }
     }
@@ -186,6 +189,7 @@ mod tests {
         let d1 = sha('b')?;
         let d2 = sha('c')?;
         let p1 = sha('d')?;
+        let k1 = sha('e')?;
 
         let first = RunnerState::new(&home);
         assert!(load_read_heads(&first, &project)?.is_empty());
@@ -199,6 +203,7 @@ mod tests {
                 (ReadSubjectKind::Dependency, "renovate/foo", &d1),
                 (ReadSubjectKind::Dependency, "renovate/bar", &d2),
                 (ReadSubjectKind::Proposal, "proposal/one", &p1),
+                (ReadSubjectKind::Contribution, "acme/demo#42", &k1),
             ],
             now,
         )?;

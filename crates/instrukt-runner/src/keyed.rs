@@ -1053,6 +1053,7 @@ fn succeed_claimed(
             from: branch.trim().into(),
             branch: branch.trim().into(),
             base: base.trim().into(),
+            resolution: crate::runtime::WorktreeResolution::Unspecified,
         });
     }
     request.native_launch = Some(native);

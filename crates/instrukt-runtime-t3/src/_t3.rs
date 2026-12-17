@@ -1047,7 +1047,7 @@ fn failure(operation: &str, detail: impl Into<String>) -> RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use instrukt_runtime::{NativeLaunch, WorktreeRequest};
+    use instrukt_runtime::{NativeLaunch, WorktreeRequest, WorktreeResolution};
 
     fn new_worktree_request() -> RuntimeStart {
         RuntimeStart {
@@ -1068,6 +1068,7 @@ mod tests {
                 from: "origin/main".into(),
                 base: "base".into(),
                 branch: "parser/work".into(),
+                resolution: WorktreeResolution::Unspecified,
             }),
             candidates: None,
         }

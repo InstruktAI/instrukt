@@ -104,6 +104,35 @@ pub struct TodoEvidence {
     /// Raw pull-request owner-gate facts from `state/instrukt.db` and
     /// `review.owner_approval`, when applicable.
     pub owner_gate: Option<PullRequestOwnerGate>,
+    /// Recorded provenance when this todo was created by adopting an outside
+    /// contribution (`project/instrukt/spec/feature/work/contribution-adoption`).
+    pub adopted_contribution: Option<AdoptedContribution>,
+}
+
+/// Recorded provenance of an adopted outside contribution.
+///
+/// Carries typed source coordinates, comparison identity, and owner decision
+/// evidence only — never raw proposal text, so outside text stays out of
+/// evaluation and read models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptedContribution {
+    pub repository: String,
+    pub pull_request: u64,
+    pub source_url: String,
+    pub offer_id: String,
+    pub comparison_digest: ContentDigest,
+    pub head: CommitSha,
+    pub comparison_base: CommitSha,
+    pub target_branch: String,
+    pub contributor_login: String,
+    pub owner_actor: String,
+    pub decision_comment_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_comment_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decision_writers: Vec<String>,
+    pub decided_at: Timestamp,
+    pub input_digest: ContentDigest,
 }
 
 /// Raw pull-request owner-gate facts for a todo: whether an owner gate applies

@@ -10,8 +10,8 @@ pub use instrukt_runtime::{
     OpeningInput, Presence, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, Readiness,
     ReportedModel, ResolvedLaunchModes, RuntimeAdapter, RuntimeError, RuntimeFactory,
     RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread,
-    ThreadLifecycle, TurnFile, TurnState, UsageWindow, WorktreeRequest, diagnose, reference,
-    thread_title,
+    ThreadLifecycle, TurnFile, TurnState, UsageWindow, WorktreeRequest, WorktreeResolution,
+    diagnose, reference, thread_title,
 };
 pub use instrukt_runtime::{cold_text, purge};
 

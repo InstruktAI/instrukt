@@ -533,6 +533,10 @@ impl SessionBindings for Work {
                         .as_ref()
                         .ok_or_else(|| WorkError::refused("retained starting head is missing"))?
                         .to_string(),
+                    resolution: pending
+                        .attempt
+                        .placement_resolution
+                        .unwrap_or(instrukt_runner::runtime::WorktreeResolution::Unspecified),
                 }));
             }
             if instrukt_core::git::succeeds(
@@ -553,6 +557,7 @@ impl SessionBindings for Work {
                 branch,
                 base: base.to_string(),
                 from,
+                resolution: instrukt_runner::runtime::WorktreeResolution::Unspecified,
             }))
         })()?;
         let selected_runtime = instrukt_core::ids::RuntimeName::parse(
@@ -644,6 +649,7 @@ impl SessionBindings for Work {
                     })
                     .transpose()?,
                 start_from: placement.as_ref().map(|p| p.from.clone()),
+                placement_resolution: placement.as_ref().map(|p| p.resolution),
                 assignment: AssignmentKind::Driver,
                 ..Default::default()
             },
@@ -1358,6 +1364,7 @@ pub(crate) fn to_evidence_with_gate(
         prerequisites,
         delivery: record.delivery.map(|d| d.commit),
         owner_gate,
+        adopted_contribution: record.adopted_contribution,
     }
 }
 

@@ -1688,6 +1688,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         .map_err(&sql)?;
     }
     save_artifacts(tx, path, r)?;
+    super::_store_contributions::save_adopted_contribution(tx, path, r)?;
     for stamp in &r.stamps {
         let (fact, evidence) = split_fact(&stamp.fact)?;
         tx.execute(
@@ -2085,6 +2086,9 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
         branch: row.branch,
         delivery,
         removal,
+        adopted_contribution: super::_store_contributions::load_adopted_contribution(
+            conn, path, &id,
+        )?,
     };
     let holds = query(
         conn,
@@ -2540,6 +2544,7 @@ mod tests {
                 branch: None,
                 delivery: None,
                 removal: None,
+                adopted_contribution: None,
             },
             reflection: ReflectionState {
                 issue: Some(IssueRef { number: 1, id: 101 }),
@@ -2963,6 +2968,7 @@ mod tests {
                 branch: None,
                 delivery: None,
                 removal: None,
+                adopted_contribution: None,
             },
             reflection: ReflectionState::default(),
         };
@@ -2994,6 +3000,18 @@ mod tests {
              VALUES ('44444444444444444444444444444444', 'task-runner', 1,
                      'instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z',
                      't3', 't3:legacy-task-1', '{old_evidence}');
+             DROP TABLE IF EXISTS contribution_settlements;
+             DROP TABLE IF EXISTS contribution_action_cursors;
+             DROP TABLE IF EXISTS contribution_observations;
+             DROP TABLE IF EXISTS read_heads;
+             CREATE TABLE read_heads (
+                 project      TEXT NOT NULL,
+                 subject_kind TEXT NOT NULL CHECK (subject_kind IN ('candidate', 'canonical', 'dependency', 'proposal')),
+                 subject_key  TEXT NOT NULL,
+                 head         TEXT NOT NULL,
+                 observed_at  TEXT NOT NULL,
+                 PRIMARY KEY (project, subject_kind, subject_key)
+             );
              ALTER TABLE conversation_turns DROP COLUMN reply_reference;
              PRAGMA user_version = 58;"
         ))

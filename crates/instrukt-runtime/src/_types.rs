@@ -161,11 +161,27 @@ pub struct ObservedTurn {
     pub state: TurnState,
 }
 
+/// How a new worktree request resolves its starting commit
+/// (`project/instrukt/spec/domain/runtime`, "Local commit placement").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeResolution {
+    /// Preserves the runtime's own default origin-resolution policy (used by
+    /// ordinary starts and migrated pre-v61 requests).
+    Unspecified,
+    /// Explicitly resolve the starting ref from its remote tracking ref.
+    Remote,
+    /// Resolve from an exact full commit object ID already present locally in
+    /// the registered checkout, without fetching or substituting from origin.
+    LocalCommit,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeRequest {
     pub from: String,
     pub base: String,
     pub branch: String,
+    pub resolution: WorktreeResolution,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

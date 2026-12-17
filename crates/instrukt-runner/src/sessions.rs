@@ -374,6 +374,7 @@ impl<'c> Sessions<'c> {
                     from,
                     base,
                     branch: branch.to_owned(),
+                    resolution: crate::runtime::WorktreeResolution::Unspecified,
                 })
             })
             .transpose()?;

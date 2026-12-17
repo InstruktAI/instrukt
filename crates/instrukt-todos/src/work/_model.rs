@@ -11,8 +11,8 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::evidence::{
-    Actor, ArtifactName, ContentDigest, Grounding, HoldRecord, StampFact, StampRecord, TodoStatus,
-    Upstream,
+    Actor, AdoptedContribution, ArtifactName, ContentDigest, Grounding, HoldRecord, StampFact,
+    StampRecord, TodoStatus, Upstream,
 };
 
 /// The record schema this build writes and reads.
@@ -155,6 +155,10 @@ pub struct TodoRecord {
     /// window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removal: Option<Removal>,
+    /// Recorded provenance when this todo was created by adopting an outside
+    /// contribution (`project/instrukt/spec/feature/work/contribution-adoption`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted_contribution: Option<AdoptedContribution>,
 }
 
 /// A processed inbound action; identity survives reconstruction on another computer.
@@ -438,6 +442,8 @@ pub struct Attempt {
     pub no_start_reason: Option<String>,
     pub branch: Option<String>,
     pub base_head: Option<CommitSha>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement_resolution: Option<instrukt_runner::runtime::WorktreeResolution>,
     pub completion_sequence: Option<u64>,
     pub completed_head: Option<CommitSha>,
     pub failure_reason: Option<String>,
