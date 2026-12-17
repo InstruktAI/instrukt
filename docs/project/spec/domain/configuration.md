@@ -252,6 +252,25 @@ Adding a company extends this boundary
 
 ## Canonical fields
 
+<!-- planned:outside-pr-intake -->
+### Outside contributions
+
+The project layer admits a contribution bar for a GitHub project with
+todos. Absence leaves intake off. The declaration supplies a positive size
+limit with its unit, required template headings, protected paths, the
+judged requirements and the identities of dependency automation the
+project uses. An incomplete declaration withholds intake with a finding.
+The runner consumes one admitted, committed bar as a whole
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+Automatic review and todo pickup keep their own switches.
+
+Work answers for App readiness
+(`project/instrukt/spec/feature/work/github-apps`). The configured
+screening endpoint receives contribution material under the same audience
+and secret rules as other screening calls
+(`system/policy/information-boundaries`).
+<!-- /planned:outside-pr-intake -->
+
 ### Destructive-retention configuration
 
 Configuration owns the global-only `runner.purge_finished_after` setting,

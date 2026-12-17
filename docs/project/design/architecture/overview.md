@@ -906,6 +906,7 @@ branch advances carries the reviewer bot's review status, obtained without
 anyone asking: an eligible pull request's current head and the integrator's
 candidate.
 
+<!-- planned-change:outside-pr-intake -->
 Whether a commit owes independent review is its author's decision, made when
 committing and kept as review evidence (`general/policy/commits`); instrukt
 asks for a review on its own initiative only where no author of ours can
@@ -935,6 +936,33 @@ review itself belongs to the procedure that answers the request.
 | work | Review evidence, authoritative forge-agnostic co-review state (`review_gates`, `review_owner_approvals`, `review_pull_heads`) and `review_input_cursors`, live co-review reading/replying/owner-approval recording with reviewer-App role and independence admission, revision admission, publication (including idempotent `pending` owner-gate status and gate-held derived-approval withdrawal), transfer, protected reviewer sessions, and aligned App readiness (`ReviewObserve`/`ReviewPublish`/`ReviewReply`/`ReviewRead`) | `project/instrukt/spec/feature/work/github-apps`, `project/instrukt/spec/feature/work/review-conversation` |
 | workflow | Whether a candidate is held by a revised change request or pull-request owner gate (via local PR ancestry on every project regardless of `review.automatic`), whether its remaining content is covered commit by commit, `--finalize-ready` owner-gate refusal, `waiting_for_human_approval` for owner-gated todos awaiting owner approval, and what follows an uncovered commit | `project/instrukt/spec/feature/workflow/integration-gate`, `project/instrukt/spec/feature/workflow/delivery-cycle` |
 | configuration | Per-project `review.automatic` opt-in (with its prerequisites) and forge-agnostic `review.owner_approval` | `project/instrukt/spec/feature/configuration/layered-configuration` |
+<!-- change:outside-pr-intake -->
+Whether a commit owes independent review is its author's decision, made
+when committing and kept as review evidence (`general/policy/commits`).
+Where no author of ours can decide, the coverage rule in
+`project/instrukt/spec/feature/workflow/integration-gate` applies.
+The outside contribution path joins the todo row through work's adoption
+record.
+
+| Author kind | Who decides review | The review | A revised head | Where the verdict reaches | The human gate |
+| --- | --- | --- | --- | --- | --- |
+| Todo (a session of ours in a todo's lifecycle) | The lifecycle: every delivery is build-reviewed, and each commit carries its author's choice from the commit (`project/instrukt/spec/feature/repository/attributed-commit`) | Build review of the finalized head (`project/instrukt/spec/feature/workflow/delivery-cycle`), plus co-review and pre-delivery revision on the todo's pull request (`project/instrukt/spec/feature/work/review-conversation`) | The lifecycle's fix and re-review loop (`sdlc/procedure/lifecycle/fix-review-findings`); a revised `changes_requested` clears finalize readiness and returns work to `todo-orchestrator` | The todo's record, reflected on its pull request (`project/instrukt/spec/feature/work/github-record`); the finalized head's approval covers it in the candidate unless held by revision or owner gate | Workflow's approval gates, plus the pull-request owner gate when an owner is involved or `review.owner_approval` is on |
+| One-off worktree (a session of ours outside a todo) | Its author, per commit, when committing: it delegates an independent `commit-reviewer` child sub-thread for a head that contains the commit, or records the exemption with its basis (`general/procedure/repository-authoring`) | A natively delegated `commit-reviewer` child sub-thread with shared workspace isolation running `sdlc/procedure/lifecycle/work/review-commits` | The authoring session continues the same child reviewer with coordinates only (falling back to a fresh `commit-reviewer` child on re-review only if the prior child is unavailable) | Work's head verdict in `state/instrukt.db` (`project/instrukt/spec/feature/work/github-apps`) and native runtime completion delivery to the delegating session | None of its own (outside a pull request) |
+| Trusted pull request no session of ours authored | instrukt: the runner asks for every eligible head (`project/instrukt/spec/feature/runner/pull-request-review`) | A standing reviewer answering `runner.review_needed`, plus co-review and pre-delivery revision (`project/instrukt/spec/feature/work/review-conversation`) | A new push is a new head, reviewed in its own right; co-review can revise the current head's verdict until it reaches the canonical branch | The reviewer bot's pull-request review and commit status (`project/instrukt/spec/feature/work/github-apps`; `pending` status while owner-gated without owner approval) | Branch protection requiring the review status, plus the pull-request owner gate when an owner is involved or `review.owner_approval` is on |
+| Outside pull request | The runner routes it under `project/instrukt/spec/feature/runner/outside-contributions` | An adopted head enters the todo row | The runner observes the source until work settles it | A check and an owner notice on the source pull request | The owner's decision under `project/instrukt/spec/feature/work/contribution-adoption` |
+| Integration gate (the candidate) | The record: each commit the candidate adds is checked against revised-change-request and pull-request owner-gate holds first, then covered by evidence or returned to its author; instrukt decides only for uncovered commits no author of ours can decide (`project/instrukt/spec/feature/workflow/integration-gate`) | A review of the exact candidate, asked only when no commit is gate-held and no uncovered commit has an author of ours who can decide | A changed candidate is a new commit, derived afresh; a post-green revision or owner-gate hold withdraws an already-published derived approval and notifies the integrator | The derived approval, or the candidate's own verdict, as its review status (`project/instrukt/spec/feature/work/github-apps`), replaced by `failure` or `pending` when gate-held | Branch protection's required checks and review status |
+
+The review itself belongs to the procedure that answers the request.
+
+| Context | Decides | Contract |
+| --- | --- | --- |
+| repository | Commit routing and the handoff of author exemptions to work | `project/instrukt/spec/feature/repository/attributed-commit` |
+| runner | Pull request routing, contribution checks and advice, review requests, session and co-review delivery, held candidate notices and requests to authors | `project/instrukt/spec/feature/runner/pull-request-review`, `project/instrukt/spec/feature/runner/outside-contributions` |
+| screening | Stateless screening and capability-free model calls | `project/instrukt/spec/domain/screening` |
+| work | Contribution decisions and reflection, App readiness, review admission, evidence, co-review, revision, publication, transfer and reviewer protection | `project/instrukt/spec/feature/work/contribution-adoption`, `project/instrukt/spec/feature/work/github-apps`, `project/instrukt/spec/feature/work/review-conversation` |
+| workflow | Entry with an adopted contribution, handoff eligibility, owner waits, candidate holds and coverage | `project/instrukt/spec/domain/workflow`, `project/instrukt/spec/feature/workflow/integration-gate`, `project/instrukt/spec/feature/workflow/delivery-cycle` |
+| configuration | Admission of the project contribution bar, automatic review and owner approval settings | `project/instrukt/spec/domain/configuration`, `project/instrukt/spec/feature/configuration/layered-configuration` |
+<!-- /planned-change:outside-pr-intake -->
 
 ```mermaid
 sequenceDiagram
@@ -1041,6 +1069,23 @@ reviewers read admitted input via `instrukt review read`, reply in-thread as
 the reviewer bot via `instrukt review reply`, and record verbal or carried
 owner approvals via `instrukt review owner-approve` (never using user-credential
 runtime PR tools for bot writes or untrusted-text screening).
+
+<!-- planned:outside-pr-intake -->
+### Outside contributions at the review gate
+
+The runner's GitHub source feeds both paths from the same observation.
+CLI wiring supplies runner-declared ports for work's GitHub operations
+and screening's two calls. The runner presents only contribution data
+to screening. Work publishes the runner's result through the project
+App. A decision returns through the source as a pull request to read.
+The runner gives work the current comparison for that decision.
+
+Work's adoption record feeds workflow's assignment derivation and the
+runner's ordinary todo pickup. Work reflects the result back to the
+source using the todo's delivery evidence. The source and the todo's
+review conversation have distinct identities throughout
+(`project/instrukt/spec/domain/context-map`).
+<!-- /planned:outside-pr-intake -->
 
 ### Home backup and restore
 

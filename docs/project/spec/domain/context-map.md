@@ -167,6 +167,19 @@ Automatic review adds these crossings; their composition is the review gate in
 | runner → workflow | Customer / Supplier | Whether the selected runtime holds a named session (composed by runner over runtime's `read_state` and project-verification checks with runner's delivery-eligibility rules), consulted for each uncovered commit's authoring session when coverage is derived |
 | runner → workflow | Published language | `runner.candidate_held` tells the integrator which candidate is held and for whose decisions |
 
+<!-- planned:outside-pr-intake -->
+The outside contribution path composes through the review gate in
+`project/instrukt/design/architecture/overview`.
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → runner | Customer / Supplier | Admitted project contribution bar and dependency automation identities |
+| screening → runner | Customer / Supplier | Stateless screening and capability-free calls through the runner's host |
+| work → runner | Customer / Supplier | GitHub identity, readiness, publication, source disposition and decision admission |
+| runner → work | Published language | Current contribution comparison and offer identity |
+| work → workflow | Customer / Supplier | Adopted head and attributed intent in the todo record |
+<!-- /planned:outside-pr-intake -->
+
 The commit-time review-routing choice adds one crossing, whether or not the
 project opted in to automatic review
 (`project/instrukt/spec/feature/repository/attributed-commit`, Review routing).

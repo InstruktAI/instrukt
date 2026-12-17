@@ -347,6 +347,45 @@ installation credentials under
   preparation and execution; delivered read-only, withdrawn with recovery, or
   converted into a structural holder before preparation completes.
 
+<!-- planned:outside-pr-intake -->
+#### Contribution decision
+
+Work admits an owner decision against a published offer from the runner
+(`project/instrukt/spec/domain/runner`). An offer identifies the project
+repository, outside pull request and comparison, including the complete
+head identity. The project App addresses owners from work's live GitHub
+identity boundary. The owner chooses an explicit action bound to that
+offer. Work verifies the source comment, all writers and the current
+pull request at admission under the owner rule of
+`project/instrukt/spec/feature/work/github-record`. Only the current
+offer can settle. A screening flag carries no decision authority
+(`system/policy/information-boundaries`).
+
+The first admitted decision settles that offer once. Work retains the
+source identity, owner attribution, action and comparison. A decline
+belongs to that proposal. An adoption binds the outside pull request to
+one durable todo identity, even after a rename, another push or repeated
+delivery. Work records adoption and creates the change todo with its
+intent and immutable Git starting point in one local transaction
+(`project/instrukt/spec/feature/work/contribution-adoption`). The work
+record separates the contributor's material from the owner's authorization.
+
+The initial workspace is based on the adopted commit itself. Work keeps
+the Git objects reachable until the todo's own workspace takes custody.
+An unavailable or conflicting starting point leaves placement unresolved.
+The source pull request remains distinct from the todo's reflected pull
+request, including when both name the same commit. Work reflects the
+decision and delivery to the source from its record. Only the todo's own
+pull request participates in its review conversation
+(`project/instrukt/spec/feature/work/review-conversation`).
+
+Decision facts belong to the project's work record on its owning computer
+(`project/instrukt/spec/feature/work/state-database`). Adoption provenance
+follows the todo's retention. A decline needs only its current source
+identity and attribution until reflected closure. Publication receipts
+follow the corresponding subject. GitHub owns the source discussion.
+<!-- /planned:outside-pr-intake -->
+
 #### Project work graph
 
 - **Root entity:** a project's set of dependency and group relationships.
@@ -480,6 +519,10 @@ record changes lead to are the runner's (`project/instrukt/spec/domain/runner`).
 
 - **Todos** — `project/instrukt/spec/feature/work/todos` — record work
   with its kind and recover withdrawn intent and evidence.
+<!-- planned:outside-pr-intake -->
+- **Contribution adoption** — [project/instrukt/spec/feature/work/contribution-adoption](../feature/work/contribution-adoption.md) — settle an offered proposal and identify its work.
+<!-- /planned:outside-pr-intake -->
+
 - **GitHub Apps** — [project/instrukt/spec/feature/work/github-apps](../feature/work/github-apps.md) — role-selected project/author/reviewer bots, installation credentials, bot trust and visible bot authorship.
 - **GitHub record** — `project/instrukt/spec/feature/work/github-record`
   — retain local progress through outages, discuss and decide on a todo's

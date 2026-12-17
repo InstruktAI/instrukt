@@ -713,6 +713,51 @@ responsibility is distinct from its configured role class.
 
 ### Aggregates
 
+<!-- planned:outside-pr-intake -->
+#### Outside contribution
+
+An observation belongs to one project repository and pull request. The
+runner classifies the pull request once for intake and automatic review
+(`project/instrukt/spec/feature/runner/outside-contributions`,
+`project/instrukt/spec/feature/runner/pull-request-review`). It uses work's
+answer about ownership, prior disposition and verified App identities.
+Dependency automation is identified by its actor. A branch name alone
+says nothing about who opened a pull request.
+
+A check concerns an immutable comparison. Its identity covers the head,
+base target and comparison origin, the title and description supplied for
+assessment and the applicable bar. A changed input invalidates the result,
+including an edit without a push. Repeated observations of the same
+current comparison share its result. Only the current ready comparison can
+be offered to work for an owner decision.
+
+The runner reads the contribution as data. It evaluates mechanical rules
+against a complete comparison under the project's admitted definition.
+An incomplete read, stale definition or unavailable dependency leaves
+the observation outstanding under the change-notice and sweep contract.
+A failed requirement requires positive evidence. Only a completed pass admits the same
+material to screening. Screening owns both model operations and their
+outcomes (`project/instrukt/spec/domain/screening`). The runner owns the
+assessment request and which advice, flag or absence of assessment the
+owners see.
+
+The required check belongs to a commit on GitHub. Its output identifies
+the pull request for each failure when several share the commit. The
+runner derives that one result across applicable comparisons, preserving
+each pull request's own admission and outstanding work. For a project
+head with no applicable comparison it reports that the bar does not apply.
+The check conveys no review evidence. The decision surface is the
+individual offer on the pull request (`project/instrukt/spec/domain/work`).
+
+The runner keeps the current source identity and confirmed GitHub
+publication coordinates through its source bookkeeping, scoped to the
+project on its work computer. It replaces stale observations and releases
+closed subjects after settlement. GitHub owns the published result. A
+cold read can recover it from the verified App's publication. Working
+comparisons, model calls and outstanding reads stay in memory
+(`sdlc/policy/state-storage`).
+<!-- /planned:outside-pr-intake -->
+
 #### Runner invocation
 
 - **Root entity:** The current invocation.
@@ -2116,6 +2161,10 @@ concern this computer's installation, `install:<computer>/instrukt`, with
   — load a server's tools on demand under the right login. The operator
   receives a sign-in link on the command surface. A company speaker
   receives it privately and can get the result in the same turn.
+
+<!-- planned:outside-pr-intake -->
+- **Outside contributions** — [project/instrukt/spec/feature/runner/outside-contributions](../feature/runner/outside-contributions.md) — find out whether a contribution meets the bar and give owners advice on each eligible proposal.
+<!-- /planned:outside-pr-intake -->
 
 - **Pull-request review** — [project/instrukt/spec/feature/runner/pull-request-review](../feature/runner/pull-request-review.md)
   — have trusted authors' pull-request heads reviewed independently without anyone asking.
