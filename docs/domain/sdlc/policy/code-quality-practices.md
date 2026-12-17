@@ -10,20 +10,11 @@ visibility: internal
 
 ### Structure and dependencies
 
-- Follow project configuration and conventions. Introduce patterns only
-  when the intent requires them. Apply `sdlc/principle/design-fundamentals` to
-  structure and dependencies. Keep a single reason to change per module,
-  function or class. Split responsibilities joined by "and".
-- Separate core logic from interfaces and operations. Group code by domain
-  concern. Never create generic `utils` or `helpers` modules. Compose simple
-  components instead of extending inheritance hierarchies.
-- Keep high-level shapes in the core and their implementations in adapters.
-  Pass dependencies as arguments or inject them at construction. Never
-  import singletons or import an adapter into the core. Talk only to
-  immediate collaborators and prefer one dot over a chain. Preserve explicit
-  contracts, boundary invariants and signatures throughout each call chain (`sdlc/policy/code-quality`).
-- Prefer simple, explicit designs that are easy to verify and reason about.
-  Justify essential complexity and remove accidental complexity.
+Apply `sdlc/policy/code-quality` to project conventions and contracts.
+For decisions about responsibilities, dependencies, composition and reuse,
+apply `sdlc/principle/design-fundamentals` with its qualifications. When
+those principles pull in different directions, judge the effect on callers
+under `sdlc/principle/module-depth`.
 
 ### State and Data
 
@@ -35,12 +26,6 @@ visibility: internal
 - A fixed set of related identifiers (states, modes, tab/section names, dispatch keys) is owned by one named, namespaced closed type and referenced by member — never inlined as a literal at call sites. Inlined copies drift (casing, typos) and make illegal states representable. The applicable language policy owns the concrete representation.
 - **A runtime string gets a named owner only when it is shared knowledge** (**DRY**): the same value is used in more than one place, or another module consumes it. It is then declared once, in the module that owns its meaning, and every user imports it. A string with a single use stays inline where it is used. A constant that names one use — an empty string, a message one log call writes, a path one request sends — removes no duplication, adds a hop for every reader, and is a finding. Language policies define where an owner is declared. Test inputs and fixtures follow the testing policy and do not acquire production ownership merely by being moved into test-local constants.
 - **Enforce an invariant at the strongest layer that can express it**, in order: ① make the illegal state unrepresentable in the language's type system; ② use a native type checker or linter rule; ③ add a custom lint or guard **only** when ①–② provably cannot express it, with justification; ④ never use a runtime test for a static property. An invariant a type can express is enforced **by the type** — reaching for a lint, guardrail, regex, or meta-test to police what the type would make unrepresentable is the **lint-as-type-substitute** anti-pattern. It is also a separation-of-concerns violation: domain vocabulary (the values and their canonical owner) lives in the type, never embedded in generic tooling.
-
-### Duplication and abstraction
-
-Keep shared knowledge with one owner (`sdlc/principle/design-fundamentals`).
-Wait for a second real consumer before abstracting. Tolerate repeated code
-when sharing it would couple unrelated domains.
 
 ### Presentation and enrichment
 

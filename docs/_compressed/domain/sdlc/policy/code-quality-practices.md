@@ -1,11 +1,8 @@
 ---
-source_sha256: f5280f8c84938c8adff7ffa0f3279c90313c628fc6626abbabb34cb31fe8d207
+source_sha256: 28c0535ebf00ba6d1d68edb884dd7ecf2879b746bcf91191b22913cfb20adc88
 model: gpt-6.3-astra
 ---
-- MUST follow project configuration and conventions; new patterns only when intent requires. Apply `sdlc/principle/design-fundamentals` to structure/dependencies; one reason to change per module/function/class, split responsibilities joined by "and".
-- MUST separate core from interfaces and operations, group by domain concern, never generic `utils` or `helpers` modules; compose simple components over extending inheritance hierarchies.
-- MUST core define high-level shapes, adapters implement; dependencies as arguments | constructor injection; never import singletons or import adapter into core; talk only to immediate collaborators, prefer one dot over chain; preserve explicit contracts, boundary invariants and signatures across calls (`sdlc/policy/code-quality`).
-- PREFER simple, explicit, verifiable, understandable designs; justify essential complexity and remove accidental complexity.
+- MUST apply `sdlc/policy/code-quality` to project conventions and contracts; responsibilities, dependencies, composition and reuse -> apply `sdlc/principle/design-fundamentals` with qualifications; conflicting principles -> judge effect on callers under `sdlc/principle/module-depth`.
 - MUST structured models make illegal states unrepresentable; explicit owner for state and lifecycle (Encapsulation).
 - PREFER immutable data; mutable state single owner.
 - MUST avoid implicit global state and import-time side effects.
@@ -13,7 +10,6 @@ model: gpt-6.3-astra
 - MUST fixed related identifiers (states, modes, tab/section names, dispatch keys) owned by one named namespaced closed type, use members never inline literals at production call sites; representation owned by language policy -- drift and illegal states.
 - MUST name runtime string owner only for shared knowledge (multiple uses or another module consumes); declare once in module owning meaning, every consumer imports it; single use stays inline, single-use constant is finding; language policy owns location; test fixtures follow testing policy, no production ownership by hoisting test-local constants.
 - MUST enforce invariant at strongest expressible layer in order: type system makes illegal states unrepresentable -> native typechecker/linter -> custom lint/guard only if prior layers provably cannot express, with justification; NEVER runtime test for static property or lint/guardrail/regex/meta-test substituting for type; domain vocabulary and canonical owner in type, never generic tooling.
-- MUST keep shared knowledge with one owner (`sdlc/principle/design-fundamentals`); wait for second real consumer before abstraction; tolerate duplicate code when sharing couples unrelated domains.
 - MUST before designing, changing or reviewing display fact lookup, caching or rendering read `sdlc/policy/presentation-enrichment` -- hidden lookup repeats per record.
 - MUST fail fast on contract violations with clear diagnostics, validate at boundaries and trust within.
 - MUST catch only actionable specific failures inside operation; others propagate to owning boundary.

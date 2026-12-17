@@ -38,8 +38,8 @@ concluding that a symbol or file has no dependents.
 5. Name the applicable blind spots and inspect them directly. Check dynamic
    dispatch, registry or string keys, configuration, reflection and calls
    across languages. Treat thin or empty answers, including TypeScript
-   results, as low confidence. Investigate doubtful candidates because
-   overlooking a caller costs more than an extra read.
+   results, as inconclusive (`sdlc/spec/codebase-blueprint`). Investigate
+   doubtful candidates because overlooking a caller costs more than an extra read.
 
 ## Outputs
 
@@ -50,8 +50,6 @@ State gaps and the manual investigation used to cover them.
 
 For unknown files, unsupported languages or an unavailable graph, inspect
 the affected source and callers manually. Leave generation to automation.
-An empty result cannot establish that a change is safe
-(`sdlc/principle/design-fundamentals`).
 
 ## See Also
 
