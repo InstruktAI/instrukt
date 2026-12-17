@@ -1,12 +1,12 @@
 ---
-source_sha256: 4a219438c5bdd31a0003769dd97de11381b0af323d0a7e59eaa466a121a979c0
-model: gpt-6.3-astra
+source_sha256: 520729f463ec2386089e32fb787703714f5e3d375f7e6e1f1c73ddb223d3397f
+model: claude-opus-5-5
 ---
 - MUST determine scope before creating any doc snippet; exactly one position.
 - System = `docs/system/`, minimal always-on bootstrap principles and policies every agent session on every adopting computer must hold before loading any domain (context retrieval, message framing, per-runtime `agents` corrections).
-- Domain = `docs/domain/<x>/`, one body of knowledge with one authoritative publisher, read on domain entry (incl. shared operating doctrine in `docs/domain/general/` and `docs/domain/sdlc/`).
+- Domain = `docs/domain/<x>/`, one body of knowledge with one authoritative publisher, read on domain entry (e.g. shared operating doctrine in `docs/domain/general/`).
 - Project = `docs/project/`, project-specific knowledge; committed main published to and served from `~/.instrukt/docs/project/<slug>/...`.
-- position = serving location and identity prefix (`project/<slug>/` | `system/` | domain name such as `general/` or `sdlc/`); project identity reachable anywhere.
+- position = serving location and identity prefix (`project/<slug>/` | `system/` | domain name such as `general/`); project identity reachable anywhere.
 - NEVER let position decide readership; `visibility` decides audience (`local` < `internal` (default) < `public`, cross-position reading, and mechanical visibility closure defined in `general/spec/snippet-authoring-schema`, enforced by construction across publication targets and retrieval rather than asking an agent to hide text -- keeps identity stable while preventing leakage); to keep a snippet from some agents on the computer, change where it is filed.
 - MUST classify `visibility` semantically (author/reviewer judgment, NEVER type validator, `general/principle/intelligence-boundaries`):
   1. Voice decides `public` (written for an outsider, not taxonomy type).

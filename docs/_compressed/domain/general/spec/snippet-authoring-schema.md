@@ -1,6 +1,6 @@
 ---
-source_sha256: 0e8d9b75d7a3fdf91aba17ba428b63c44df34657a9178fc509edf51a5dee0546
-model: claude-fable-5-2
+source_sha256: 26f610a22f1bf0b8ec2c71ec94065618ee9c09b593559690e5a310d65958faf9
+model: claude-opus-5-5
 ---
 - Feature specs MAY carry `binding_reservations: {UC-id: todo-slug}`; each entry owns one scenario binding independent of pending visibility; fold clears only delivered test bindings, retains others until attached tests deliver.
 ## Positions and identity
@@ -67,7 +67,7 @@ model: claude-fable-5-2
 ## Layout
 - position = service location/identity, never readership (`general/policy/artifact-scope`).
 - `{position}/{taxonomy}/` = `docs/system/{taxonomy}/`, `docs/domain/{domain}/{taxonomy}/`, `docs/project/{taxonomy}/`; `{position}/index.yaml` and `{position}/schema.yaml` root only; `docs/domain/{domain}/workflow/` per workflow spec; same relative paths across positions distinct ids.
-- `docs/project/spec/domain/{context}.md` = bounded-context spec one/context; `{position}/spec/feature/{context}/{concept-name}.md` = concept-named hub in hub-and-spoke model, owning bounded context position (project common not sole), Gherkin acceptance scenarios + business value, many-to-many todos via `delivered_by`.
+- `docs/project/spec/domain/{context}.md` = bounded-context spec one/context; `{position}/spec/feature/{context}/{concept-name}.md` = concept-named, owning bounded context position (project common not sole), Gherkin acceptance scenarios + business value, many-to-many todos via `delivered_by`.
 - `docs/project/design/architecture/<topic>/overview.md` = canonical composite architecture design; named sibling facets independently useful, topic-owned non-Markdown companions allowed.
 - `<stem>.<slug>.md` sibling to `<stem>.md` = delivering todo complete next version, nonempty full snippet shares parent's derived `id`, validator detects sibling filename exempts id/path and collision checks; empty zero-byte companion retirement, accepted without snippet checks, `instrukt docs get <id> --target <slug>` empty pending view.
 - companion link only filename, never indexed, default readers parent; delivery replaces parent with nonempty companion then deletes companion | deletes both for retirement; bounded additions `&lt;!-- planned:slug --&gt;`, replacements/removals `&lt;!-- planned-change:slug --&gt;`; all three carriers contribute parent's superseded suffix.
