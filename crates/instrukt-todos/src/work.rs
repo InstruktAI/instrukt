@@ -22,6 +22,7 @@ mod _attempts;
 mod _board;
 mod _company_repos;
 mod _contribution_github;
+mod _contribution_reflect;
 mod _contributions;
 mod _diff;
 mod _envelope;

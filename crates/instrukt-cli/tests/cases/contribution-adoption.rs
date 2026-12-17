@@ -132,7 +132,7 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         "contrib-feature",
         &[("src.txt", "baseline line\ncontrib v2\n")],
         "feat: second outside commit",
-        "## Problem\nFixes an observed gap cleanly.\n\n## Verification\nVerified v2 with tests.\n",
+        "## Problem\nFixes an observed gap cleanly.\n\nUNSAFE_PROPOSAL_SENTINEL [bait](https://evil.example) @everyone\n\n## Verification\nVerified v2 with tests.\n",
     )?;
     project.github.seed_comment(
         REPOSITORY,
@@ -274,7 +274,59 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         "pin_released_at must be recorded after confirmed placement"
     );
 
-    // Check source PR remains open (not closed on adoption).
+    // Check reflected todo issue and its uploaded `input` artifact version
+    // project safe source reference + digest only (NEVER replaying contributed
+    // proposal Markdown onto GitHub!).
+    let issues = project.github.issues(REPOSITORY)?;
+    let todo_issue = issues
+        .iter()
+        .find(|iss| iss["title"].as_str() == Some(slug.as_str()))
+        .ok_or("expected reflected todo issue for adopted contribution")?;
+    let todo_issue_num = todo_issue["number"]
+        .as_u64()
+        .ok_or("todo issue missing number")?;
+    let todo_issue_body = todo_issue["body"].as_str().unwrap_or_default();
+    assert!(
+        !todo_issue_body.contains("UNSAFE_PROPOSAL_SENTINEL"),
+        "reflected todo issue must not replay contributed proposal Markdown: {todo_issue_body}"
+    );
+    assert!(
+        todo_issue_body.contains(&head2),
+        "reflected todo issue must carry safe source reference and adopted head: {todo_issue_body}"
+    );
+    let issue_artifacts = project.github.artifacts(REPOSITORY, todo_issue_num)?;
+    for art in &issue_artifacts {
+        if art["name"].as_str() == Some("input") {
+            let serialized = art.to_string();
+            assert!(
+                !serialized.contains("UNSAFE_PROPOSAL_SENTINEL"),
+                "uploaded input artifact must not replay contributed proposal Markdown: {serialized}"
+            );
+        }
+    }
+
+    // Check adoption link comment posted once on source PR naming the
+    // reflected todo issue and explaining that later fork pushes are not read,
+    // while the source PR stays OPEN.
+    let pr_comments_after = project.github.comments(REPOSITORY, pr_number)?;
+    let adoption_notices: Vec<&str> = pr_comments_after
+        .iter()
+        .filter_map(|c| c["body"].as_str())
+        .filter(|body| body.contains("instrukt:contribution:adopted:"))
+        .collect();
+    assert_eq!(
+        adoption_notices.len(),
+        1,
+        "expected exactly one adoption link comment: {adoption_notices:?}"
+    );
+    assert!(
+        adoption_notices[0].contains(&format!("#{todo_issue_num}"))
+            && adoption_notices[0]
+                .contains("Later pushes to the contributor's fork branch are not read"),
+        "adoption notice must link todo issue and explain fork push quietness: {}",
+        adoption_notices[0]
+    );
+
     let pr_json = project
         .github
         .issue(REPOSITORY, pr_number)?
@@ -284,6 +336,17 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         Some("open"),
         "adopted outside PR must remain open until delivery"
     );
+
+    // Second tick posts no duplicate adoption notice.
+    let t4 = t3_tick + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t4);
+    let pr_comments_again = project.github.comments(REPOSITORY, pr_number)?;
+    let adoption_notices_again = pr_comments_again
+        .iter()
+        .filter_map(|c| c["body"].as_str())
+        .filter(|body| body.contains("instrukt:contribution:adopted:"))
+        .count();
+    assert_eq!(adoption_notices_again, 1);
 
     Ok(())
 }
@@ -361,13 +424,235 @@ fn owner_declines_without_creating_work() -> TestResult {
     );
     let home = Home::at_user_home(project.env.home().to_path_buf());
     let db = StateRead::open(&home)?.ok_or("missing state db")?;
-    let (decision, todo_id): (String, Option<String>) = db.conn().query_row(
-        "SELECT decision, todo_id FROM contribution_settlements WHERE pull_request = ?1",
+    let (decision, todo_id, disposition_state): (String, Option<String>, String) =
+        db.conn().query_row(
+            "SELECT decision, todo_id, disposition_state FROM contribution_settlements WHERE pull_request = ?1",
+            [pr_number as i64],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+    assert_eq!(decision, "decline");
+    assert_eq!(todo_id, None);
+    assert_eq!(disposition_state, "closed");
+
+    // Verify decline notice posted once and source PR closed.
+    let comments_after = project.github.comments(REPOSITORY, pr_number)?;
+    let decline_notices: Vec<&str> = comments_after
+        .iter()
+        .filter_map(|c| c["body"].as_str())
+        .filter(|body| body.contains("instrukt:contribution:declined:"))
+        .collect();
+    assert_eq!(
+        decline_notices.len(),
+        1,
+        "expected exactly one decline notice: {decline_notices:?}"
+    );
+    let pr_after = project
+        .github
+        .issue(REPOSITORY, pr_number)?
+        .ok_or("declined PR missing")?;
+    assert_eq!(
+        pr_after["state"].as_str(),
+        Some("closed"),
+        "declined outside PR must be closed"
+    );
+
+    // Another tick posts no duplicate decline notice.
+    let t3 = t2 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t3);
+    let decline_notices_again = project
+        .github
+        .comments(REPOSITORY, pr_number)?
+        .iter()
+        .filter_map(|c| c["body"].as_str())
+        .filter(|body| body.contains("instrukt:contribution:declined:"))
+        .count();
+    assert_eq!(decline_notices_again, 1);
+
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/work/contribution-adoption UC-CA3
+#[test]
+fn delivery_links_the_preserved_contribution() -> TestResult {
+    let (mut project, t3) = ContributionProject::opted_in_for_adoption(true, 500)?;
+    project
+        .github
+        .set_collaborator_permission(REPOSITORY, "owner-alice", "admin")?;
+
+    let (pr_number, head1) = project.open_outside_pr(
+        "contrib-deliver",
+        &[("src.txt", "baseline line\ncontrib preserved\n")],
+        "feat: preserved outside commit",
+        "Deliverable outside change",
+        "## Problem\nImproves src.txt.\n\n## Verification\nChecked with cargo test.\n",
+        "outsider-ca3",
+    )?;
+    enqueue_benign_assessment(&project, "adopt");
+
+    let t0: jiff::Timestamp = "2026-12-17T15:00:00Z".parse()?;
+    project.tick_at(t0);
+    let comments0 = project.github.comments(REPOSITORY, pr_number)?;
+    let offer1 = parse_offer_marker(comments0[0]["body"].as_str().ok_or("missing offer1")?)
+        .ok_or("missing offer1 marker")?;
+
+    // Owner adopts the current offer.
+    project.github.seed_comment(
+        REPOSITORY,
+        pr_number,
+        "owner-alice",
+        "OWNER",
+        &format!("adopt {head1} {}", offer1.offer_id),
+    )?;
+    let t1 = t0 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t1);
+
+    let todos = list_stored_todos(&project)?;
+    assert_eq!(todos.len(), 1);
+    let slug = &todos[0].slug;
+    let threads = t3.threads();
+    assert_eq!(threads.len(), 1);
+    let worktree = t3.worktree(&threads[0]);
+    assert_eq!(project.env.git(&worktree, ["rev-parse", "HEAD"]), head1);
+    assert_eq!(
+        project.env.git(&worktree, ["log", "-1", "--format=%an"]),
+        "outsider-ca3"
+    );
+
+    // 1. Contributor pushes a later fork update while adopted work continues ->
+    //    must reach ZERO models and ZERO agents.
+    let model_calls_before = project.model.request_count();
+    let _later_fork_sha = project.push_replacement_head_as(
+        pr_number,
+        "contrib-deliver",
+        &[("src.txt", "baseline line\nignored later fork push\n")],
+        "feat: late fork push after adoption",
+        "## Problem\nLate push.\n\n## Verification\nNone.\n",
+        "outsider-ca3",
+    )?;
+    let t2 = t1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t2);
+    assert_eq!(
+        project.model.request_count(),
+        model_calls_before,
+        "post-adoption fork push must reach zero models"
+    );
+    assert_eq!(
+        t3.threads().len(),
+        1,
+        "post-adoption fork push must start no new agent thread"
+    );
+
+    // 2. Make a follow-up local fix commit on `<slug>/work` preserving `head1`.
+    std::fs::write(
+        worktree.join("src.txt"),
+        "baseline line\ncontrib preserved\nlocal fix\n",
+    )?;
+    project.env.git(&worktree, ["add", "src.txt"]);
+    project.env.git(
+        &worktree,
+        ["commit", "--quiet", "-m", "fix: refine adopted change"],
+    );
+    let branch_head = project.env.git(&worktree, ["rev-parse", "HEAD"]);
+    project.env.git(
+        &worktree,
+        ["push", "--quiet", "origin", &format!("{slug}/work")],
+    );
+
+    // 3. A same-tree rewritten commit on canonical (lacking `head1` in ancestry)
+    //    must be REFUSED by `instrukt todo deliver`.
+    project
+        .repo
+        .git(["checkout", "--quiet", "-b", "rewritten-check", "main"]);
+    project
+        .repo
+        .write("src.txt", "baseline line\ncontrib preserved\nlocal fix\n");
+    let rewritten_sha = project.repo.commit("squash: drops original commit");
+    project.repo.git(["checkout", "--quiet", "main"]);
+    project.repo.git(["branch", "-D", "rewritten-check"]);
+    let bad_deliver = project
+        .env
+        .instrukt(project.repo.path())
+        .args(["todo", "deliver", "--commit", &rewritten_sha, slug])
+        .output()?;
+    assert!(
+        !bad_deliver.status.success(),
+        "deliver must refuse a same-tree commit lacking adopted head in ancestry"
+    );
+    let bad_deliver_err = String::from_utf8_lossy(&bad_deliver.stderr);
+    assert!(
+        bad_deliver_err.contains(&head1) || bad_deliver_err.contains("ancestor"),
+        "expected ancestry refusal mentioning adopted commit {head1}, got: {bad_deliver_err}"
+    );
+
+    // 4. Integrate `<slug>/work` onto `main` preserving original contributor
+    //    commit (`--no-ff`), push canonical `main`, and record delivery.
+    project.repo.git([
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "-m",
+        &format!("Merge {slug}/work"),
+        &branch_head,
+    ]);
+    let delivered_sha = project.repo.head();
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    project
+        .github
+        .set_branch(REPOSITORY, "main", &delivered_sha)?;
+    let authors_on_main = project.repo.git(["log", "--format=%an", "main"]);
+    assert!(
+        authors_on_main.lines().any(|a| a == "outsider-ca3"),
+        "canonical main must preserve original contributor authorship: {authors_on_main}"
+    );
+    let deliver_out = project
+        .env
+        .instrukt(project.repo.path())
+        .args(["todo", "deliver", "--commit", &delivered_sha, slug])
+        .output()?;
+    assert!(
+        deliver_out.status.success(),
+        "deliver with preserved ancestry must succeed: {}",
+        String::from_utf8_lossy(&deliver_out.stderr)
+    );
+
+    // 5. Reflection pass publishes the delivery link naming `delivered_sha`
+    //    and closes the source PR!
+    let t3_tick = t2 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t3_tick);
+    let final_comments = project.github.comments(REPOSITORY, pr_number)?;
+    let delivery_notices: Vec<&str> = final_comments
+        .iter()
+        .filter_map(|c| c["body"].as_str())
+        .filter(|body| body.contains("instrukt:contribution:delivered:"))
+        .collect();
+    assert_eq!(
+        delivery_notices.len(),
+        1,
+        "expected exactly one delivery link comment: {delivery_notices:?}"
+    );
+    assert!(
+        delivery_notices[0].contains(&delivered_sha),
+        "delivery comment must link actual delivered SHA {delivered_sha}: {}",
+        delivery_notices[0]
+    );
+    let final_pr = project
+        .github
+        .issue(REPOSITORY, pr_number)?
+        .ok_or("source PR missing")?;
+    assert_eq!(
+        final_pr["state"].as_str(),
+        Some("closed"),
+        "source PR must be closed once adopted change is delivered"
+    );
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let db = StateRead::open(&home)?.ok_or("missing state db")?;
+    let (disp, recorded_commit): (String, Option<String>) = db.conn().query_row(
+        "SELECT disposition_state, delivery_commit FROM contribution_settlements WHERE pull_request = ?1",
         [pr_number as i64],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    assert_eq!(decision, "decline");
-    assert_eq!(todo_id, None);
+    assert_eq!(disp, "delivered");
+    assert_eq!(recorded_commit.as_deref(), Some(delivered_sha.as_str()));
 
     Ok(())
 }

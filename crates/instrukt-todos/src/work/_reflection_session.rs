@@ -745,6 +745,13 @@ impl<'w> ReflectionSession<'w> {
             };
             self.session.learned(row);
         }
+        if let Err(err) = super::_contribution_reflect::reflect_dispositions(self) {
+            tracing::warn!(
+                event = "contribution_disposition_reflect_failed",
+                project = %self.session.project.slug,
+                error = %err
+            );
+        }
         drop(lock);
         Ok(())
     }

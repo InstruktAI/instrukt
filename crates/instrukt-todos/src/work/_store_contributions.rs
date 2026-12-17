@@ -436,6 +436,214 @@ pub(crate) fn insert_decline_settlement_in_tx(
     Ok(())
 }
 
+/// Lock-free indexed query of outstanding contribution settlements for `project`
+/// (`disposition_state NOT IN ('closed', 'delivered')`), backed by
+/// `contribution_settlements_outstanding`.
+pub(crate) fn load_outstanding_settlements(
+    home: &Home,
+    project: &ProjectSlug,
+) -> Result<Vec<ContributionSettlementRecord>, WorkError> {
+    let Some(db) = StateRead::open(home)? else {
+        return Ok(Vec::new());
+    };
+    let path = home.state_db_file();
+    let on_sql = StateDbError::sqlite(&path);
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT project, repository, pull_request, decision, offer_id, comparison_digest,
+                    head_sha, comparison_base_sha, target_branch, source_url, contributor_login,
+                    owner_actor, decision_comment_key, decision_comment_url, decision_writers,
+                    decided_at, todo_id, input_digest, pin_ref, pin_released_at,
+                    disposition_state, notice_comment_id, notice_comment_url, delivery_commit,
+                    delivery_comment_id, closed_at, updated_at
+             FROM contribution_settlements
+             WHERE project = ?1 AND disposition_state NOT IN ('closed', 'delivered')
+             ORDER BY decided_at ASC, pull_request ASC",
+        )
+        .map_err(&on_sql)?;
+    let rows = stmt
+        .query_map(params![project.as_str()], |r| {
+            Ok(decode_settlement_row(&path, r))
+        })
+        .map_err(&on_sql)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(&on_sql)??);
+    }
+    Ok(out)
+}
+
+/// Records that an adoption notice was posted (or reconciled) on the source PR.
+pub(crate) fn mark_settlement_noticed(
+    home: &Home,
+    project: &ProjectSlug,
+    repository: &str,
+    pull_request: u64,
+    comment_id: u64,
+    comment_url: &str,
+    now: Timestamp,
+) -> Result<(), WorkError> {
+    let path = home.state_db_file();
+    let on_sql = StateDbError::sqlite(&path);
+    let pull_i64 = i64::try_from(pull_request)
+        .map_err(|_| invalid(&path, format!("pull_request out of range: {pull_request}")))?;
+    let comment_i64 = i64::try_from(comment_id)
+        .map_err(|_| invalid(&path, format!("comment_id out of range: {comment_id}")))?;
+    let mut db = StateDb::open(home)?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "UPDATE contribution_settlements
+         SET disposition_state = 'noticed',
+             notice_comment_id = ?4,
+             notice_comment_url = ?5,
+             updated_at = ?6
+         WHERE project = ?1 AND repository = ?2 AND pull_request = ?3
+           AND disposition_state = 'pending'",
+        params![
+            project.as_str(),
+            repository,
+            pull_i64,
+            comment_i64,
+            comment_url,
+            now.to_string(),
+        ],
+    )
+    .map_err(&on_sql)?;
+    tx.commit().map_err(&on_sql)?;
+    Ok(())
+}
+
+/// Records that a declined source PR was noticed and closed (or observed
+/// already closed) for the settled head.
+pub(crate) fn mark_settlement_closed(
+    home: &Home,
+    project: &ProjectSlug,
+    repository: &str,
+    pull_request: u64,
+    comment_id: u64,
+    comment_url: &str,
+    now: Timestamp,
+) -> Result<(), WorkError> {
+    let path = home.state_db_file();
+    let on_sql = StateDbError::sqlite(&path);
+    let pull_i64 = i64::try_from(pull_request)
+        .map_err(|_| invalid(&path, format!("pull_request out of range: {pull_request}")))?;
+    let comment_i64 = i64::try_from(comment_id)
+        .map_err(|_| invalid(&path, format!("comment_id out of range: {comment_id}")))?;
+    let now_str = now.to_string();
+    let mut db = StateDb::open(home)?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "UPDATE contribution_settlements
+         SET disposition_state = 'closed',
+             notice_comment_id = COALESCE(notice_comment_id, ?4),
+             notice_comment_url = COALESCE(notice_comment_url, ?5),
+             closed_at = COALESCE(closed_at, ?6),
+             updated_at = ?6
+         WHERE project = ?1 AND repository = ?2 AND pull_request = ?3
+           AND decision = 'decline'",
+        params![
+            project.as_str(),
+            repository,
+            pull_i64,
+            comment_i64,
+            comment_url,
+            now_str,
+        ],
+    )
+    .map_err(&on_sql)?;
+    tx.commit().map_err(&on_sql)?;
+    Ok(())
+}
+
+/// Parameters for recording a delivered adoption disposition in SQLite.
+pub(crate) struct DeliveryDispositionUpdate<'a> {
+    pub project: &'a ProjectSlug,
+    pub repository: &'a str,
+    pub pull_request: u64,
+    pub delivery_commit: &'a CommitSha,
+    pub delivery_comment_id: u64,
+    pub now: Timestamp,
+}
+
+/// Records that an adopted source PR received its delivery link and closed.
+pub(crate) fn mark_settlement_delivered(
+    home: &Home,
+    update: &DeliveryDispositionUpdate<'_>,
+) -> Result<(), WorkError> {
+    let path = home.state_db_file();
+    let on_sql = StateDbError::sqlite(&path);
+    let pull_i64 = i64::try_from(update.pull_request).map_err(|_| {
+        invalid(
+            &path,
+            format!("pull_request out of range: {}", update.pull_request),
+        )
+    })?;
+    let comment_i64 = i64::try_from(update.delivery_comment_id).map_err(|_| {
+        invalid(
+            &path,
+            format!("comment_id out of range: {}", update.delivery_comment_id),
+        )
+    })?;
+    let now_str = update.now.to_string();
+    let mut db = StateDb::open(home)?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "UPDATE contribution_settlements
+         SET disposition_state = 'delivered',
+             delivery_commit = ?4,
+             delivery_comment_id = ?5,
+             closed_at = COALESCE(closed_at, ?6),
+             updated_at = ?6
+         WHERE project = ?1 AND repository = ?2 AND pull_request = ?3
+           AND decision = 'adopt'",
+        params![
+            update.project.as_str(),
+            update.repository,
+            pull_i64,
+            update.delivery_commit.as_str(),
+            comment_i64,
+            now_str,
+        ],
+    )
+    .map_err(&on_sql)?;
+    tx.commit().map_err(&on_sql)?;
+    Ok(())
+}
+
+/// Clears a superseded `decline` settlement when a newer push arrived on the
+/// source PR before closure completed (or overtook a racing close that was
+/// reopened), returning the source PR to fresh intake.
+pub(crate) fn reopen_superseded_decline(
+    home: &Home,
+    project: &ProjectSlug,
+    repository: &str,
+    pull_request: u64,
+    expected_head: &CommitSha,
+) -> Result<(), WorkError> {
+    let path = home.state_db_file();
+    let on_sql = StateDbError::sqlite(&path);
+    let pull_i64 = i64::try_from(pull_request)
+        .map_err(|_| invalid(&path, format!("pull_request out of range: {pull_request}")))?;
+    let mut db = StateDb::open(home)?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "DELETE FROM contribution_settlements
+         WHERE project = ?1 AND repository = ?2 AND pull_request = ?3
+           AND decision = 'decline' AND head_sha = ?4",
+        params![
+            project.as_str(),
+            repository,
+            pull_i64,
+            expected_head.as_str()
+        ],
+    )
+    .map_err(&on_sql)?;
+    tx.commit().map_err(&on_sql)?;
+    Ok(())
+}
+
 /// Lock-free read of `(comparison_base_sha, head_sha)` commit ranges for every
 /// adopted outside contribution in `project`. Used to exclude imported
 /// contributor commits from `Session:` trailer attribution while keeping local
