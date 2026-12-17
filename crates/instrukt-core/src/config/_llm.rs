@@ -1062,14 +1062,24 @@ mod tests {
     }
 
     #[test]
-    fn check_rejects_blank_model_and_unknown_fields_including_manual_context_tokens() {
+    fn check_rejects_blank_screening_model() {
         let doc: Value = serde_yaml_ng::from_str(
-            "screening:\n  - url: http://127.0.0.1:1234/v1\n    model: '   '\n    max_context_tokens: 8192\n",
+            "screening:\n  - url: http://127.0.0.1:1234/v1\n    model: '   '\n",
         )
         .unwrap();
         let mut findings = Vec::new();
         check(&doc, LLM_KEY, &mut findings);
         assert!(findings.iter().any(|f| f.key == "llm.screening.0.model"));
+    }
+
+    #[test]
+    fn check_rejects_unknown_screening_entry_field() {
+        let doc: Value = serde_yaml_ng::from_str(
+            "screening:\n  - url: http://127.0.0.1:1234/v1\n    model: plain\n    max_context_tokens: 8192\n",
+        )
+        .unwrap();
+        let mut findings = Vec::new();
+        check(&doc, LLM_KEY, &mut findings);
         assert!(findings.iter().any(|f| {
             f.key == "llm.screening.0.max_context_tokens" && f.kind == FindingKind::UnknownKey
         }));
@@ -1132,8 +1142,8 @@ mod tests {
     }
 
     #[test]
-    fn redact_covers_sequences_rejected_bare_mappings_and_mixed_bad_elements() {
-        let mut seq_doc: Value = serde_yaml_ng::from_str(
+    fn redact_scrubs_ordered_screening_list_skipping_non_mapping_elements() {
+        let mut doc: Value = serde_yaml_ng::from_str(
             "\
 llm:
   screening:
@@ -1144,6 +1154,29 @@ llm:
     - url: http://127.0.0.1:1234/v1
       model: second
       api_key: '${SCREENING_KEY}'
+",
+        )
+        .unwrap();
+        redact(&mut doc);
+        assert_eq!(
+            doc["llm"]["screening"][0]["url"].as_str(),
+            Some("https://api.example.com:8443/v1")
+        );
+        assert_eq!(
+            doc["llm"]["screening"][0]["api_key"].as_str(),
+            Some(REDACTED_SECRET_PLACEHOLDER)
+        );
+        assert_eq!(
+            doc["llm"]["screening"][2]["api_key"].as_str(),
+            Some("${SCREENING_KEY}")
+        );
+    }
+
+    #[test]
+    fn redact_scrubs_singleton_transcription_mapping() {
+        let mut doc: Value = serde_yaml_ng::from_str(
+            "\
+llm:
   transcription:
     url: https://user:stt-pass@stt.example.com/v1?k=secret#frag
     model: whisper
@@ -1151,45 +1184,36 @@ llm:
 ",
         )
         .unwrap();
-        redact(&mut seq_doc);
+        redact(&mut doc);
         assert_eq!(
-            seq_doc["llm"]["screening"][0]["url"].as_str(),
-            Some("https://api.example.com:8443/v1")
-        );
-        assert_eq!(
-            seq_doc["llm"]["screening"][0]["api_key"].as_str(),
-            Some(REDACTED_SECRET_PLACEHOLDER)
-        );
-        assert_eq!(
-            seq_doc["llm"]["screening"][2]["api_key"].as_str(),
-            Some("${SCREENING_KEY}")
-        );
-        assert_eq!(
-            seq_doc["llm"]["transcription"]["url"].as_str(),
+            doc["llm"]["transcription"]["url"].as_str(),
             Some("https://stt.example.com/v1")
         );
         assert_eq!(
-            seq_doc["llm"]["transcription"]["api_key"].as_str(),
-            Some(REDACTED_SECRET_PLACEHOLDER)
-        );
-
-        let mut bare_doc: Value = serde_yaml_ng::from_str(
-            "llm:\n  screening:\n    url: https://u:p@bad.example.test/v1?s=1#f\n    model: m\n    api_key: literal-bare\n",
-        )
-        .unwrap();
-        redact(&mut bare_doc);
-        assert_eq!(
-            bare_doc["llm"]["screening"]["url"].as_str(),
-            Some("https://bad.example.test/v1")
-        );
-        assert_eq!(
-            bare_doc["llm"]["screening"]["api_key"].as_str(),
+            doc["llm"]["transcription"]["api_key"].as_str(),
             Some(REDACTED_SECRET_PLACEHOLDER)
         );
     }
 
     #[test]
-    fn admission_preserves_order_and_duplicates_and_withholds_whole_purpose_on_broken_fallback() {
+    fn redact_scrubs_rejected_bare_mapping_screening() {
+        let mut doc: Value = serde_yaml_ng::from_str(
+            "llm:\n  screening:\n    url: https://u:p@bad.example.test/v1?s=1#f\n    model: m\n    api_key: literal-bare\n",
+        )
+        .unwrap();
+        redact(&mut doc);
+        assert_eq!(
+            doc["llm"]["screening"]["url"].as_str(),
+            Some("https://bad.example.test/v1")
+        );
+        assert_eq!(
+            doc["llm"]["screening"]["api_key"].as_str(),
+            Some(REDACTED_SECRET_PLACEHOLDER)
+        );
+    }
+
+    #[test]
+    fn inspect_global_screening_preserves_declared_order_and_duplicates() {
         let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Read);
         set_secret(&home, "SHARED_KEY", "sk-shared-synth").unwrap();
@@ -1224,13 +1248,82 @@ llm:
             endpoints.as_slice()[2].timeout,
             Duration::from_secs(DEFAULT_LLM_TIMEOUT_SECS)
         );
+    }
 
-        // Effective accessor returns all entries in the same order.
+    #[test]
+    fn effective_configuration_exposes_admitted_screening_endpoints_in_order() {
+        let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Read);
+        let yaml = format!(
+            "\
+schema_version: {GLOBAL_SCHEMA_VERSION}
+llm:
+  screening:
+    - url: http://127.0.0.1:11434/v1
+      model: primary-model
+    - url: https://cloud.example.test/v1
+      model: fallback-model
+"
+        );
+        crate::fsx::atomic_write(&home.global_config(), yaml.as_bytes()).unwrap();
+        let LlmAdmission::Admitted(admitted) = inspect_global_screening(&home).unwrap() else {
+            panic!("expected admitted screening endpoints");
+        };
         let cfg = crate::config::Configuration::load_global(&home).unwrap();
         let effective = cfg.llm_screening().unwrap().unwrap();
-        assert_eq!(effective, *endpoints);
+        assert_eq!(effective, *admitted);
+    }
 
-        // A missing secret on the second entry withholds the whole purpose (never prefix-admits).
+    #[test]
+    fn inspect_global_screening_withholds_whole_purpose_when_fallback_secret_is_missing() {
+        let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Read);
+        let broken = format!(
+            "\
+schema_version: {GLOBAL_SCHEMA_VERSION}
+llm:
+  screening:
+    - url: http://127.0.0.1:11434/v1
+      model: primary-ok
+    - url: https://cloud.example.test/v1
+      model: fallback-missing-secret
+      api_key: '${{UNSET_KEY}}'
+"
+        );
+        crate::fsx::atomic_write(&home.global_config(), broken.as_bytes()).unwrap();
+        let screening = inspect_global_screening(&home).unwrap();
+        assert!(matches!(
+            screening,
+            LlmAdmission::Withheld(ref findings)
+                if findings.iter().any(|f| f.key == "llm.screening.1.api_key")
+        ));
+    }
+
+    #[test]
+    fn todos_screening_finding_fires_when_fallback_entry_is_invalid() {
+        let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Read);
+        let broken = format!(
+            "\
+schema_version: {GLOBAL_SCHEMA_VERSION}
+llm:
+  screening:
+    - url: http://127.0.0.1:11434/v1
+      model: primary-ok
+    - url: https://cloud.example.test/v1
+      model: fallback-missing-secret
+      api_key: '${{UNSET_KEY}}'
+"
+        );
+        let global_val: Value = serde_yaml_ng::from_str(&broken).unwrap();
+        let todos_finding = todos_screening_finding(&home, Some(&global_val)).unwrap();
+        assert_eq!(todos_finding.kind, FindingKind::TodosNeedScreening);
+    }
+
+    #[test]
+    fn inspect_global_transcription_stays_admitted_when_screening_is_withheld() {
+        let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Read);
         let broken = format!(
             "\
 schema_version: {GLOBAL_SCHEMA_VERSION}
@@ -1247,17 +1340,6 @@ llm:
 "
         );
         crate::fsx::atomic_write(&home.global_config(), broken.as_bytes()).unwrap();
-        let screening = inspect_global_screening(&home).unwrap();
-        assert!(matches!(
-            screening,
-            LlmAdmission::Withheld(ref findings)
-                if findings.iter().any(|f| f.key == "llm.screening.1.api_key")
-        ));
-        // Dependent todos finding fires when any fallback entry is invalid.
-        let global_val: Value = serde_yaml_ng::from_str(&broken).unwrap();
-        let todos_finding = todos_screening_finding(&home, Some(&global_val)).unwrap();
-        assert_eq!(todos_finding.kind, FindingKind::TodosNeedScreening);
-        // Unrelated transcription admission remains admitted.
         assert!(matches!(
             inspect_global_transcription(&home).unwrap(),
             LlmAdmission::Admitted(_)

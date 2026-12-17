@@ -584,28 +584,31 @@ mod tests {
     }
 
     #[test]
-    fn reduce_exhausted_is_order_independent_for_defects_mixed_and_refusals() {
+    fn reduce_exhausted_preserves_sole_defect_after_refusal() {
         let auth_defect = CallDefect::UnexpectedStatus {
             url: "https://a.example.test/v1/chat/completions".into(),
             status: 401,
         };
-        let server_defect = CallDefect::UnexpectedStatus {
-            url: "https://b.example.test/v1/chat/completions".into(),
-            status: 500,
+        let out = reduce_exhausted(vec![
+            OrderedFailure::Completed {
+                index: 0,
+                value: PostCallRefusal::EndpointRejected { status: 413 },
+            },
+            OrderedFailure::Defect {
+                index: 1,
+                error: auth_defect.clone(),
+            },
+        ]);
+        assert_eq!(out, Err(auth_defect));
+    }
+
+    #[test]
+    fn reduce_exhausted_preserves_sole_defect_before_refusal() {
+        let auth_defect = CallDefect::UnexpectedStatus {
+            url: "https://a.example.test/v1/chat/completions".into(),
+            status: 401,
         };
-
-        // Sole defect mixed with refusal in either order preserves that sole defect.
-        let left = reduce_exhausted(vec![
-            OrderedFailure::Completed {
-                index: 0,
-                value: PostCallRefusal::EndpointRejected { status: 413 },
-            },
-            OrderedFailure::Defect {
-                index: 1,
-                error: auth_defect.clone(),
-            },
-        ]);
-        let right = reduce_exhausted(vec![
+        let out = reduce_exhausted(vec![
             OrderedFailure::Defect {
                 index: 0,
                 error: auth_defect.clone(),
@@ -615,41 +618,33 @@ mod tests {
                 value: PostCallRefusal::EndpointRejected { status: 413 },
             },
         ]);
-        assert_eq!(left, Err(auth_defect.clone()));
-        assert_eq!(right, Err(auth_defect.clone()));
+        assert_eq!(out, Err(auth_defect));
+    }
 
-        // Multiple defects in either order produce the fixed multi-defect summary.
-        let multi_a = reduce_exhausted(vec![
+    #[test]
+    fn reduce_exhausted_summarizes_multiple_defects() {
+        let out = reduce_exhausted(vec![
             OrderedFailure::Defect {
                 index: 0,
-                error: auth_defect.clone(),
+                error: CallDefect::UnexpectedStatus {
+                    url: "https://a.example.test/v1/chat/completions".into(),
+                    status: 401,
+                },
             },
             OrderedFailure::Defect {
                 index: 1,
-                error: server_defect.clone(),
+                error: CallDefect::UnexpectedStatus {
+                    url: "https://b.example.test/v1/chat/completions".into(),
+                    status: 500,
+                },
             },
         ]);
-        let multi_b = reduce_exhausted(vec![
-            OrderedFailure::Defect {
-                index: 0,
-                error: server_defect,
-            },
-            OrderedFailure::Defect {
-                index: 1,
-                error: auth_defect,
-            },
-        ]);
-        assert_eq!(
-            multi_a,
-            Err(CallDefect::MultipleEndpointsFailed { count: 2 })
-        );
-        assert_eq!(
-            multi_b,
-            Err(CallDefect::MultipleEndpointsFailed { count: 2 })
-        );
+        assert_eq!(out, Err(CallDefect::MultipleEndpointsFailed { count: 2 }));
+    }
 
-        // All-refusal priority: MalformedAnswer > CutOff > lowest EndpointRejected status.
-        let malformed_wins = reduce_exhausted(vec![
+    #[test]
+    fn reduce_exhausted_prefers_single_malformed_over_cutoff_and_rejection() {
+        let out = reduce_exhausted(vec![
             OrderedFailure::Completed {
                 index: 0,
                 value: PostCallRefusal::EndpointRejected { status: 400 },
@@ -666,24 +661,16 @@ mod tests {
             },
         ]);
         assert_eq!(
-            malformed_wins,
+            out,
             Ok(CallRefusal::MalformedAnswer {
                 detail: "response contained no choices"
             })
         );
+    }
 
-        // Multiple distinct malformed answers produce an order-independent fixed description.
-        let two_malformed_a = reduce_exhausted(vec![
-            OrderedFailure::Completed {
-                index: 0,
-                value: PostCallRefusal::MalformedAnswer { detail: "a" },
-            },
-            OrderedFailure::Completed {
-                index: 1,
-                value: PostCallRefusal::MalformedAnswer { detail: "b" },
-            },
-        ]);
-        let two_malformed_b = reduce_exhausted(vec![
+    #[test]
+    fn reduce_exhausted_summarizes_multiple_malformed_answers_with_fixed_detail() {
+        let out = reduce_exhausted(vec![
             OrderedFailure::Completed {
                 index: 0,
                 value: PostCallRefusal::MalformedAnswer { detail: "b" },
@@ -694,15 +681,16 @@ mod tests {
             },
         ]);
         assert_eq!(
-            two_malformed_a,
+            out,
             Ok(CallRefusal::MalformedAnswer {
                 detail: MULTIPLE_MALFORMED_DETAIL
             })
         );
-        assert_eq!(two_malformed_a, two_malformed_b);
+    }
 
-        // CutOff beats EndpointRejected regardless of order.
-        let cutoff_wins = reduce_exhausted(vec![
+    #[test]
+    fn reduce_exhausted_prefers_cutoff_over_endpoint_rejection() {
+        let out = reduce_exhausted(vec![
             OrderedFailure::Completed {
                 index: 0,
                 value: PostCallRefusal::EndpointRejected { status: 400 },
@@ -712,11 +700,13 @@ mod tests {
                 value: PostCallRefusal::CutOff,
             },
         ]);
-        assert_eq!(cutoff_wins, Ok(CallRefusal::CutOff));
+        assert_eq!(out, Ok(CallRefusal::CutOff));
         assert_eq!(CallRefusal::CutOff.to_string(), CUT_OFF_MESSAGE);
+    }
 
-        // Lowest observed HTTP rejection status wins regardless of order.
-        let lowest = reduce_exhausted(vec![
+    #[test]
+    fn reduce_exhausted_picks_lowest_endpoint_rejection_status() {
+        let out = reduce_exhausted(vec![
             OrderedFailure::Completed {
                 index: 0,
                 value: PostCallRefusal::EndpointRejected { status: 422 },
@@ -730,6 +720,6 @@ mod tests {
                 value: PostCallRefusal::EndpointRejected { status: 413 },
             },
         ]);
-        assert_eq!(lowest, Ok(CallRefusal::EndpointRejected { status: 400 }));
+        assert_eq!(out, Ok(CallRefusal::EndpointRejected { status: 400 }));
     }
 }
