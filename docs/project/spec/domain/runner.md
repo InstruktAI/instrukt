@@ -1604,11 +1604,24 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     target's reported identity when present. The running binary still
     reports its own compiled version. A development build or isolated home
     can neither request live build authority nor replace a live target.
-  - One bounded attempt occupies the existing self-update pass and lock.
-    Busy wakes enqueue nothing. The next pass samples the newest tip.
-    New descendants do not invalidate work in progress. A candidate that
-    leaves canonical history, loses eligibility or ceases to be newer
-    before replacement is discarded.
+  - The shared minute wake-up remains available throughout a local build
+    (`project/instrukt/spec/feature/runner/task-timing`). After dispatch and
+    runner lock release, a tick that may build hands the whole due update
+    pass to one finite maintenance process. The tick waits only for bounded
+    startup, never for Git acquisition, tests, compilation or convergence
+    in that process. The process survives the wake job's exit on launchd,
+    systemd and cron. It has no schedule and runs no other wake work.
+    `instrukt run` keeps its existing deferred pass.
+  - The executing pass takes `state/self-update.lock` without waiting,
+    checks current admission and due time again, then owns both sources
+    through assessment or service handoff. A busy pass skips only update
+    work. Later wakes still dispatch and no revision is queued. A failed
+    start leaves published updates eligible and surfaces the obstruction
+    without running a local build inline. Launch success is no evidence
+    of installation. The existing update standing reports the result.
+  - The next pass samples the newest tip. New descendants do not invalidate
+    work in progress. A candidate that leaves canonical history, loses
+    eligibility or ceases to be newer before replacement is discarded.
   - Source, dependencies, tests and build outputs use a private temporary
     directory outside the live home, install directory and developer
     checkout. Runner owns this scratch for one attempt. Loss costs a fresh
