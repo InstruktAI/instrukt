@@ -33,8 +33,8 @@ use super::_reflection_session::ReflectionSession;
 use super::_store::LocalItem;
 use super::_store_contributions::{
     ContributionSettlementRecord, DeliveryDispositionUpdate, DispositionState, SettlementDecision,
-    load_outstanding_settlements, mark_settlement_closed, mark_settlement_delivered,
-    mark_settlement_noticed, reopen_superseded_decline,
+    load_outstanding_settlements, mark_decline_reopen_pending, mark_settlement_closed,
+    mark_settlement_delivered, mark_settlement_noticed, reopen_superseded_decline,
 };
 use crate::evidence::TodoStatus;
 
@@ -322,34 +322,88 @@ fn reflect_adopted(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeclineStep {
-    /// Head moved while PR is still open (or already merged): clear the
-    /// superseded decline so the replacement head re-enters intake.
+    /// Decline already reached a terminal or non-decline disposition state.
+    Done,
+    /// Head moved before work closed the PR (or PR is already open/merged after
+    /// a displaced close): clear the superseded decline without reopening.
     ClearSuperseded,
-    /// Head moved while PR is closed (not merged), e.g. a prior close overtook
-    /// a push and its corrective reopen failed: reopen the PR first and clear
-    /// the decline only once open is confirmed.
+    /// Work's own decline close is on record (`ReopenPending`) and a push moved
+    /// the head while the PR is still closed unmerged: reopen and clear only
+    /// once open is confirmed.
     ReopenThenClearSuperseded,
-    /// Head still matches and PR is open: close and re-observe for a racing push.
+    /// Head still matches and PR is open: post notice, close, and re-observe.
     CloseAndReobserve,
-    /// Head still matches and PR is already closed: record terminal closed state.
+    /// Head still matches and PR is already closed: post notice and mark closed.
     MarkClosed,
 }
 
 fn decide_decline_step(
+    disposition: DispositionState,
     expected_head: &CommitSha,
     live: &instrukt_runner::interfaces::ObservedContributionPull,
 ) -> DeclineStep {
-    if live.head_sha.as_ref() != Some(expected_head) {
-        if live.state == PullState::Closed && !live.merged {
-            DeclineStep::ReopenThenClearSuperseded
-        } else {
-            DeclineStep::ClearSuperseded
+    let head_moved = live.head_sha.as_ref() != Some(expected_head);
+    match disposition {
+        DispositionState::ReopenPending => {
+            if head_moved && live.state == PullState::Closed && !live.merged {
+                DeclineStep::ReopenThenClearSuperseded
+            } else if head_moved {
+                DeclineStep::ClearSuperseded
+            } else if live.state == PullState::Open {
+                DeclineStep::CloseAndReobserve
+            } else {
+                DeclineStep::MarkClosed
+            }
         }
-    } else if live.state == PullState::Open {
-        DeclineStep::CloseAndReobserve
-    } else {
-        DeclineStep::MarkClosed
+        DispositionState::Pending => {
+            if head_moved {
+                DeclineStep::ClearSuperseded
+            } else if live.state == PullState::Open {
+                DeclineStep::CloseAndReobserve
+            } else {
+                DeclineStep::MarkClosed
+            }
+        }
+        DispositionState::Noticed | DispositionState::Closed | DispositionState::Delivered => {
+            DeclineStep::Done
+        }
     }
+}
+
+fn ensure_decline_notice(
+    port: &dyn ContributionGitHub,
+    project_bot: &Bot,
+    settlement: &ContributionSettlementRecord,
+    clock: &dyn Fn() -> Timestamp,
+) -> Result<(u64, String), WorkError> {
+    if let (Some(id), Some(url)) = (
+        settlement.notice_comment_id,
+        settlement.notice_comment_url.as_deref(),
+    ) {
+        return Ok((id, url.to_owned()));
+    }
+    let repo = settlement.repository.as_str();
+    let pr = settlement.pull_request;
+    let marker = declined_marker(&settlement.offer_id, &settlement.head_sha);
+    let comments = port
+        .list_pr_comments(repo, pr, clock)
+        .map_err(|err| WorkError::refused(err.to_string()))?;
+    if let Some(existing) = find_verified_marker(&comments, project_bot, &marker) {
+        return Ok((existing.id, existing.html_url.clone()));
+    }
+    let body = render_declined_notice(settlement);
+    let published = port
+        .post_notice(repo, pr, &body, clock)
+        .map_err(|err| WorkError::refused(err.to_string()))?;
+    tracing::info!(
+        event = "contribution_decline_noticed",
+        project = %settlement.project,
+        repository = %repo,
+        pull = pr,
+        head = %settlement.head_sha,
+        comment_id = published.comment_id,
+    );
+    Ok((published.comment_id, published.html_url))
 }
 
 fn reopen_displaced_decline(
@@ -406,60 +460,55 @@ fn reflect_declined(
     now: Timestamp,
     clock: &dyn Fn() -> Timestamp,
 ) -> Result<(), WorkError> {
-    if settlement.disposition_state != DispositionState::Pending {
+    if !matches!(
+        settlement.disposition_state,
+        DispositionState::Pending | DispositionState::ReopenPending
+    ) {
         return Ok(());
     }
     let repo = settlement.repository.as_str();
     let pr = settlement.pull_request;
 
-    // 1. Publish decline notice once, reconciling any prior confirmed bot post.
-    let marker = declined_marker(&settlement.offer_id, &settlement.head_sha);
-    let comments = port
-        .list_pr_comments(repo, pr, clock)
-        .map_err(|err| WorkError::refused(err.to_string()))?;
-    let (comment_id, comment_url) =
-        if let Some(existing) = find_verified_marker(&comments, project_bot, &marker) {
-            (existing.id, existing.html_url.clone())
-        } else {
-            let body = render_declined_notice(settlement);
-            let published = port
-                .post_notice(repo, pr, &body, clock)
-                .map_err(|err| WorkError::refused(err.to_string()))?;
-            tracing::info!(
-                event = "contribution_decline_noticed",
-                project = %settlement.project,
-                repository = %repo,
-                pull = pr,
-                head = %settlement.head_sha,
-                comment_id = published.comment_id,
-            );
-            (published.comment_id, published.html_url)
-        };
-
-    // 2. Recheck live PR head and state BEFORE closing: leave a newer push open
-    //    for fresh intake, and if a prior close displaced a push and left it
-    //    closed, confirm reopen before clearing the superseded decline row.
+    // Recheck live PR head and state BEFORE posting or closing: a push that
+    // arrived before work closed the PR clears the superseded decline without
+    // ever undoing a human close; only work's own recorded displaced close
+    // (`ReopenPending`) triggers corrective reopen.
     let live = port
         .fetch_pull(repo, pr, clock)
         .map_err(|err| WorkError::refused(err.to_string()))?;
-    match decide_decline_step(&settlement.head_sha, &live) {
+    match decide_decline_step(settlement.disposition_state, &settlement.head_sha, &live) {
+        DeclineStep::Done => Ok(()),
         DeclineStep::ClearSuperseded => {
             reopen_superseded_decline(home, &settlement.project, repo, pr, &settlement.head_sha)?;
-            return Ok(());
+            Ok(())
         }
         DeclineStep::ReopenThenClearSuperseded => {
-            return reopen_displaced_decline(home, port, settlement, clock);
+            reopen_displaced_decline(home, port, settlement, clock)
         }
         DeclineStep::CloseAndReobserve => {
+            let (comment_id, comment_url) =
+                ensure_decline_notice(port, project_bot, settlement, clock)?;
             let closed_view = port
                 .set_pull_state(repo, pr, PullStateAction::Close, clock)
                 .map_err(|err| WorkError::refused(err.to_string()))?;
-            let reobserved = port
-                .fetch_pull(repo, pr, clock)
-                .map_err(|err| WorkError::refused(err.to_string()))?;
-            let displaced = closed_view.head_sha.as_ref() != Some(&settlement.head_sha)
-                || reobserved.head_sha.as_ref() != Some(&settlement.head_sha);
+            let displaced = if closed_view.head_sha.as_ref() != Some(&settlement.head_sha) {
+                true
+            } else {
+                let reobserved = port
+                    .fetch_pull(repo, pr, clock)
+                    .map_err(|err| WorkError::refused(err.to_string()))?;
+                reobserved.head_sha.as_ref() != Some(&settlement.head_sha)
+            };
             if displaced {
+                mark_decline_reopen_pending(
+                    home,
+                    &settlement.project,
+                    repo,
+                    pr,
+                    comment_id,
+                    &comment_url,
+                    now,
+                )?;
                 return reopen_displaced_decline(home, port, settlement, clock);
             }
             tracing::info!(
@@ -470,20 +519,32 @@ fn reflect_declined(
                 head = %settlement.head_sha,
                 reason = "declined",
             );
+            mark_settlement_closed(
+                home,
+                &settlement.project,
+                repo,
+                pr,
+                comment_id,
+                &comment_url,
+                now,
+            )?;
+            Ok(())
         }
-        DeclineStep::MarkClosed => {}
+        DeclineStep::MarkClosed => {
+            let (comment_id, comment_url) =
+                ensure_decline_notice(port, project_bot, settlement, clock)?;
+            mark_settlement_closed(
+                home,
+                &settlement.project,
+                repo,
+                pr,
+                comment_id,
+                &comment_url,
+                now,
+            )?;
+            Ok(())
+        }
     }
-
-    mark_settlement_closed(
-        home,
-        &settlement.project,
-        repo,
-        pr,
-        comment_id,
-        &comment_url,
-        now,
-    )?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1023,41 +1084,79 @@ mod tests {
     }
 
     #[test]
-    fn decide_decline_step_requires_reopen_when_displaced_head_is_closed_unmerged()
+    fn pending_decline_clears_without_reopen_when_human_closed_at_newer_head()
     -> Result<(), Box<dyn std::error::Error>> {
         let head_a = CommitSha::parse(HEAD_A)?;
         let head_b = CommitSha::parse(HEAD_B)?;
-        let closed_displaced = pull_view(13, PullState::Closed, &head_b);
+        let closed_by_other = pull_view(13, PullState::Closed, &head_b);
         assert_eq!(
-            decide_decline_step(&head_a, &closed_displaced),
-            DeclineStep::ReopenThenClearSuperseded
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn decide_decline_step_clears_superseded_when_displaced_head_is_open()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let head_a = CommitSha::parse(HEAD_A)?;
-        let head_b = CommitSha::parse(HEAD_B)?;
-        let open_displaced = pull_view(13, PullState::Open, &head_b);
-        assert_eq!(
-            decide_decline_step(&head_a, &open_displaced),
+            decide_decline_step(DispositionState::Pending, &head_a, &closed_by_other),
             DeclineStep::ClearSuperseded
         );
         Ok(())
     }
 
     #[test]
-    fn decide_decline_step_closes_open_matching_head_and_marks_closed_matching_head()
+    fn pending_decline_clears_when_open_at_newer_head() -> Result<(), Box<dyn std::error::Error>> {
+        let head_a = CommitSha::parse(HEAD_A)?;
+        let head_b = CommitSha::parse(HEAD_B)?;
+        let open_displaced = pull_view(13, PullState::Open, &head_b);
+        assert_eq!(
+            decide_decline_step(DispositionState::Pending, &head_a, &open_displaced),
+            DeclineStep::ClearSuperseded
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reopen_pending_decline_reopens_when_closed_unmerged_at_newer_head()
     -> Result<(), Box<dyn std::error::Error>> {
         let head_a = CommitSha::parse(HEAD_A)?;
+        let head_b = CommitSha::parse(HEAD_B)?;
+        let closed_displaced = pull_view(13, PullState::Closed, &head_b);
         assert_eq!(
-            decide_decline_step(&head_a, &pull_view(13, PullState::Open, &head_a)),
+            decide_decline_step(DispositionState::ReopenPending, &head_a, &closed_displaced),
+            DeclineStep::ReopenThenClearSuperseded
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reopen_pending_decline_clears_when_already_open_at_newer_head()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let head_a = CommitSha::parse(HEAD_A)?;
+        let head_b = CommitSha::parse(HEAD_B)?;
+        let already_open = pull_view(13, PullState::Open, &head_b);
+        assert_eq!(
+            decide_decline_step(DispositionState::ReopenPending, &head_a, &already_open),
+            DeclineStep::ClearSuperseded
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pending_decline_closes_open_matching_head() -> Result<(), Box<dyn std::error::Error>> {
+        let head_a = CommitSha::parse(HEAD_A)?;
+        assert_eq!(
+            decide_decline_step(
+                DispositionState::Pending,
+                &head_a,
+                &pull_view(13, PullState::Open, &head_a)
+            ),
             DeclineStep::CloseAndReobserve
         );
+        Ok(())
+    }
+
+    #[test]
+    fn pending_decline_marks_closed_matching_head() -> Result<(), Box<dyn std::error::Error>> {
+        let head_a = CommitSha::parse(HEAD_A)?;
         assert_eq!(
-            decide_decline_step(&head_a, &pull_view(13, PullState::Closed, &head_a)),
+            decide_decline_step(
+                DispositionState::Pending,
+                &head_a,
+                &pull_view(13, PullState::Closed, &head_a)
+            ),
             DeclineStep::MarkClosed
         );
         Ok(())

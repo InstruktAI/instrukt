@@ -64,6 +64,9 @@ impl SettlementDecision {
 pub(crate) enum DispositionState {
     Pending,
     Noticed,
+    /// Work's own decline close overtook a newer push; corrective reopen is on
+    /// record and must retry until confirmed open (never reopening a human close).
+    ReopenPending,
     Closed,
     Delivered,
 }
@@ -73,6 +76,7 @@ impl DispositionState {
         match self {
             Self::Pending => "pending",
             Self::Noticed => "noticed",
+            Self::ReopenPending => "reopen_pending",
             Self::Closed => "closed",
             Self::Delivered => "delivered",
         }
@@ -82,6 +86,7 @@ impl DispositionState {
         match raw {
             "pending" => Some(Self::Pending),
             "noticed" => Some(Self::Noticed),
+            "reopen_pending" => Some(Self::ReopenPending),
             "closed" => Some(Self::Closed),
             "delivered" => Some(Self::Delivered),
             _ => None,
@@ -519,6 +524,50 @@ pub(crate) fn mark_settlement_noticed(
             comment_url,
             now.to_string(),
             DispositionState::Pending.as_str(),
+        ],
+    )
+    .map_err(&on_sql)?;
+    tx.commit().map_err(&on_sql)?;
+    Ok(())
+}
+
+/// Records that work's own decline close overtook a newer push, so corrective
+/// reopen is on record and retries until open is confirmed (never reopening a
+/// close performed by anyone else).
+pub(crate) fn mark_decline_reopen_pending(
+    home: &Home,
+    project: &ProjectSlug,
+    repository: &str,
+    pull_request: u64,
+    comment_id: u64,
+    comment_url: &str,
+    now: Timestamp,
+) -> Result<(), WorkError> {
+    let path = home.state_db_file();
+    let on_sql = StateDbError::sqlite(&path);
+    let pull_i64 = i64::try_from(pull_request)
+        .map_err(|_| invalid(&path, format!("pull_request out of range: {pull_request}")))?;
+    let comment_i64 = i64::try_from(comment_id)
+        .map_err(|_| invalid(&path, format!("comment_id out of range: {comment_id}")))?;
+    let mut db = StateDb::open(home)?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "UPDATE contribution_settlements
+         SET disposition_state = ?4,
+             notice_comment_id = COALESCE(notice_comment_id, ?5),
+             notice_comment_url = COALESCE(notice_comment_url, ?6),
+             updated_at = ?7
+         WHERE project = ?1 AND repository = ?2 AND pull_request = ?3
+           AND decision = ?8",
+        params![
+            project.as_str(),
+            repository,
+            pull_i64,
+            DispositionState::ReopenPending.as_str(),
+            comment_i64,
+            comment_url,
+            now.to_string(),
+            SettlementDecision::Decline.as_str(),
         ],
     )
     .map_err(&on_sql)?;

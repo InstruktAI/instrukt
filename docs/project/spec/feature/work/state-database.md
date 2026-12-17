@@ -271,13 +271,15 @@ The offer, comparison digest, owner, decision comment, writer set and decision
 (`adopt` or `decline`) identify the settlement. An adoption retains the unique
 todo binding (`todo_id REFERENCES todos(id) ON DELETE CASCADE`), attributed
 input digest, adopted head, comparison base, and Git custody pin reference
-(`pin_ref` / `pin_released_at`); only Git holds commit objects. A decline row
-stays marked `closed` after reflected closure so the runner keeps that pull
-request excluded from intake, and is removed only if superseded by a newer push
-before closure completes; an adopted settlement retires by cascade when its todo
-is purged after its recovery window. Receipts (`disposition_state`,
-notice/delivery comment IDs, `delivery_commit`, `closed_at`) follow the
-disposition.
+(`pin_ref` / `pin_released_at`); only Git holds commit objects. A decline row stays marked `closed` after reflected closure so the runner keeps
+that pull request excluded from intake; if work's own decline close overtakes a
+newer push, the row transitions to `reopen_pending` so corrective reopen retries
+until open is confirmed without ever undoing a close by anyone else, and is
+removed once superseded (either before closure or after corrective reopen). An
+adopted settlement retires by cascade when its todo is purged after its recovery
+window. Receipts (`disposition_state` in `pending`, `noticed`, `reopen_pending`,
+`closed`, `delivered`, notice/delivery comment IDs, `delivery_commit`,
+`closed_at`) follow the disposition.
 
 The work reservation and captured runtime requests retain the placement
 mode (`placement_resolution` / `worktree.resolution`). Migration preserves

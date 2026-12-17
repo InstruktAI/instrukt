@@ -56,7 +56,7 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
              pin_ref              TEXT,
              pin_released_at      TEXT,
              disposition_state    TEXT NOT NULL DEFAULT 'pending'
-                                  CHECK (disposition_state IN ('pending', 'noticed', 'closed', 'delivered')),
+                                  CHECK (disposition_state IN ('pending', 'noticed', 'reopen_pending', 'closed', 'delivered')),
              notice_comment_id    INTEGER,
              notice_comment_url   TEXT,
              delivery_commit      TEXT,

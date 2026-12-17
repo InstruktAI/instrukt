@@ -1151,7 +1151,118 @@ fn hundred_post_offer_comments_and_rejected_commands_never_hide_owner_decision_o
 }
 
 #[test]
-fn displaced_decline_retains_settlement_across_failed_reopen_passes_until_confirmed_open()
+fn human_closed_pr_with_pending_decline_and_newer_head_is_never_reopened() -> TestResult {
+    let (mut project, _t3) = ContributionProject::opted_in_for_adoption(true, 500)?;
+    project
+        .github
+        .set_collaborator_permission(REPOSITORY, "owner-alice", "admin")?;
+
+    let (pr_number, head1) = project.open_outside_pr(
+        "contrib-human-close",
+        &[("src.txt", "baseline line\ndecline v1\n")],
+        "feat: first declined head",
+        "Human close test",
+        "## Problem\nFixes an issue.\n\n## Verification\nVerified.\n",
+        "outsider-dec",
+    )?;
+    enqueue_benign_assessment(&project, "decline");
+
+    let t0: jiff::Timestamp = "2026-12-17T13:00:00Z".parse()?;
+    project.tick_at(t0);
+    let comments0 = project.github.comments(REPOSITORY, pr_number)?;
+    let offer1 = parse_offer_marker(comments0[0]["body"].as_str().ok_or("missing offer1")?)
+        .ok_or("missing offer1 marker")?;
+
+    // Owner declines head1, while the initial close PATCH fails transiently so
+    // work NEVER closed the PR and SQLite stays Pending.
+    project.github.seed_comment(
+        REPOSITORY,
+        pr_number,
+        "owner-alice",
+        "OWNER",
+        &format!("decline {head1} {}", offer1.offer_id),
+    )?;
+    project.github.respond_once(
+        "PATCH",
+        &format!("/repos/{REPOSITORY}/pulls/{pr_number}"),
+        instrukt_test_support::github::CannedResponse {
+            status: 500,
+            headers: Vec::new(),
+            body: serde_json::json!({"message": "transient close error"}),
+        },
+    )?;
+    let t1 = t0 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t1);
+
+    // Contributor pushes head2 and a human closes the PR. Work has no
+    // decline-close on record (`disposition_state = 'pending'`), so it MUST
+    // clear the superseded decline without reopening the human-closed PR.
+    let _head2 = project.push_replacement_head(
+        pr_number,
+        "contrib-human-close",
+        &[("src.txt", "baseline line\nreplacement head2\n")],
+        "feat: replacement head2",
+        "## Problem\nUpdated fix.\n\n## Verification\nVerified v2.\n",
+    )?;
+    project
+        .github
+        .edit_issue(REPOSITORY, pr_number, |view| view.closed = true)?;
+
+    let patches_before = project
+        .github
+        .requests()?
+        .into_iter()
+        .filter(|r| {
+            r.method == "PATCH"
+                && r.path
+                    .ends_with(&format!("/repos/{REPOSITORY}/pulls/{pr_number}"))
+        })
+        .count();
+
+    let t2 = t1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t2);
+
+    let pr_after = project
+        .github
+        .issue(REPOSITORY, pr_number)?
+        .ok_or("PR missing after pass 2")?;
+    assert_eq!(
+        pr_after["state"].as_str(),
+        Some("closed"),
+        "a PR closed by someone else must never be reopened by work"
+    );
+    let patches_after = project
+        .github
+        .requests()?
+        .into_iter()
+        .filter(|r| {
+            r.method == "PATCH"
+                && r.path
+                    .ends_with(&format!("/repos/{REPOSITORY}/pulls/{pr_number}"))
+        })
+        .count();
+    assert_eq!(
+        patches_after, patches_before,
+        "clearing a superseded pending decline on a human-closed PR must not PATCH pull state"
+    );
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let remaining: i64 = {
+        let db = StateRead::open(&home)?.ok_or("missing state db")?;
+        db.conn().query_row(
+            "SELECT COUNT(*) FROM contribution_settlements WHERE pull_request = ?1",
+            [pr_number as i64],
+            |r| r.get(0),
+        )?
+    };
+    assert_eq!(
+        remaining, 0,
+        "superseded pending decline row must be cleared once head moved"
+    );
+    Ok(())
+}
+
+#[test]
+fn work_displaced_decline_close_records_reopen_pending_and_retries_until_confirmed_open()
 -> TestResult {
     let (mut project, _t3) = ContributionProject::opted_in_for_adoption(true, 500)?;
     project
@@ -1174,8 +1285,9 @@ fn displaced_decline_retains_settlement_across_failed_reopen_passes_until_confir
     let offer1 = parse_offer_marker(comments0[0]["body"].as_str().ok_or("missing offer1")?)
         .ok_or("missing offer1 marker")?;
 
-    // Owner declines head1, while the initial PATCH close fails transiently so
-    // the decline settlement stays Pending in SQLite.
+    // Owner declines head1. Stage a racing push that overtakes work's own
+    // close PATCH: GitHub applies the close and replies with a newer head SHA,
+    // then the immediate corrective reopen PATCH fails transiently with 500.
     project.github.seed_comment(
         REPOSITORY,
         pr_number,
@@ -1183,21 +1295,48 @@ fn displaced_decline_retains_settlement_across_failed_reopen_passes_until_confir
         "OWNER",
         &format!("decline {head1} {}", offer1.offer_id),
     )?;
+    let displaced_sha = "b".repeat(40);
+    project.github.accept_then_respond_once(
+        "PATCH",
+        &format!("/repos/{REPOSITORY}/pulls/{pr_number}"),
+        instrukt_test_support::github::CannedResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: serde_json::json!({
+                "number": pr_number,
+                "state": "closed",
+                "head": { "sha": displaced_sha }
+            }),
+        },
+    )?;
     project.github.respond_once(
         "PATCH",
         &format!("/repos/{REPOSITORY}/pulls/{pr_number}"),
         instrukt_test_support::github::CannedResponse {
             status: 500,
             headers: Vec::new(),
-            body: serde_json::json!({"message": "transient close error"}),
+            body: serde_json::json!({"message": "transient immediate reopen error"}),
         },
     )?;
     let t1 = t0 + jiff::SignedDuration::from_mins(31);
     project.tick_at(t1);
 
-    // Simulate the exact state left when a racing close overtook a newer push
-    // `head2` and its first corrective reopen failed: PR is closed at `head2`
-    // while the decline settlement for `head1` is still Pending.
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let state_after_pass1: Option<String> = {
+        let db = StateRead::open(&home)?.ok_or("missing state db")?;
+        let mut stmt = db.conn().prepare(
+            "SELECT disposition_state FROM contribution_settlements WHERE pull_request = ?1",
+        )?;
+        let mut rows = stmt.query([pr_number as i64])?;
+        rows.next()?.map(|r| r.get(0)).transpose()?
+    };
+    assert_eq!(
+        state_after_pass1.as_deref(),
+        Some("reopen_pending"),
+        "work's own displaced decline close must record reopen_pending before retrying reopen"
+    );
+
+    // Align FakeGitHub with the displaced push (`head2`, closed by work above).
     let _head2 = project.push_replacement_head(
         pr_number,
         "contrib-displaced-decline",
@@ -1209,15 +1348,15 @@ fn displaced_decline_retains_settlement_across_failed_reopen_passes_until_confir
         .github
         .edit_issue(REPOSITORY, pr_number, |view| view.closed = true)?;
 
-    // Pass 2: corrective reopen fails transiently -> PR remains closed AND the
-    // decline settlement MUST stay Pending in SQLite (never deleted!).
+    // Pass 2: corrective reopen fails transiently again -> PR remains closed
+    // AND the settlement stays reopen_pending in SQLite.
     project.github.respond_once(
         "PATCH",
         &format!("/repos/{REPOSITORY}/pulls/{pr_number}"),
         instrukt_test_support::github::CannedResponse {
             status: 500,
             headers: Vec::new(),
-            body: serde_json::json!({"message": "transient reopen error"}),
+            body: serde_json::json!({"message": "transient reopen retry error"}),
         },
     )?;
     let t2 = t1 + jiff::SignedDuration::from_mins(31);
@@ -1228,8 +1367,7 @@ fn displaced_decline_retains_settlement_across_failed_reopen_passes_until_confir
         .issue(REPOSITORY, pr_number)?
         .ok_or("PR missing after pass 2")?;
     assert_eq!(pr_after_pass2["state"].as_str(), Some("closed"));
-    let home = Home::at_user_home(project.env.home().to_path_buf());
-    let pending_after_pass2: Option<String> = {
+    let state_after_pass2: Option<String> = {
         let db = StateRead::open(&home)?.ok_or("missing state db")?;
         let mut stmt = db.conn().prepare(
             "SELECT disposition_state FROM contribution_settlements WHERE pull_request = ?1",
@@ -1238,13 +1376,13 @@ fn displaced_decline_retains_settlement_across_failed_reopen_passes_until_confir
         rows.next()?.map(|r| r.get(0)).transpose()?
     };
     assert_eq!(
-        pending_after_pass2.as_deref(),
-        Some("pending"),
-        "failed reopen on pass 2 must retain the pending decline settlement for retry"
+        state_after_pass2.as_deref(),
+        Some("reopen_pending"),
+        "failed reopen retry must retain reopen_pending"
     );
 
     // Pass 3: corrective reopen succeeds -> PR is confirmed open again AND the
-    // superseded decline settlement row is finally deleted so head2 re-enters intake.
+    // superseded decline settlement row is deleted so head2 re-enters intake.
     enqueue_benign_assessment(&project, "adopt");
     let t3 = t2 + jiff::SignedDuration::from_mins(31);
     project.tick_at(t3);
@@ -1256,7 +1394,7 @@ fn displaced_decline_retains_settlement_across_failed_reopen_passes_until_confir
     assert_eq!(
         pr_after_pass3["state"].as_str(),
         Some("open"),
-        "displaced replacement head2 must be reopened before clearing the decline"
+        "displaced replacement head2 must be reopened once work's close is on record"
     );
     let count_after_pass3: i64 = {
         let db = StateRead::open(&home)?.ok_or("missing state db")?;
