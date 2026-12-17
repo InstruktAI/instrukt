@@ -52,7 +52,7 @@ the authoring session.
 
    The bug lane, which has no intake, carries one bounded exception: the
    bug's plan phase authors at most one pending regression scenario encoding exactly the reported
-   symptom (see `lifecycle/prepare/plan-draft`, bug-scope clamp), and the build pass binds it — the
+   symptom (see `sdlc/procedure/lifecycle/prepare/plan-draft`, bug-scope clamp), and the build pass binds it — the
    author/binder separation holds across the phases. Reuse an existing scenario only when it specifies the failing situation and outcomes. A test of the internal cause alone cannot reproduce a symptom experienced by a caller. Any scenario beyond that one is invention, not
    the exception.
 
@@ -105,14 +105,9 @@ the authoring session.
    behavior it claims to add. A binding to a non-existent scenario is an orphan; it too
    fails the check.
 
-   Every scenario a plan will bind is reserved in `<slug>/work` using pending
-   markers (`planned:<slug>` or `planned-change:<slug>`), and `instrukt specs reserve`
-   checks proposed bindings against on-main reservations (pending markers and
-   `binding_reservations: {UC-id: todo-slug}` frontmatter). Pending markers reach
-   `main` at work delivery, where delivery folding activates the contract and
-   clears owned reservations once the candidate carries its attached test binding;
-   the integration gate catches any concurrent cross-worktree duplicate.
-   Overlapping reservations serialize through prerequisites; markers never nest.
+   Every planned binding needs an uncontested reservation before build.
+   Follow `sdlc/procedure/lifecycle/prepare/plan-draft` for reservation and
+   conflict handling.
 
 9. **A changed scenario forces its bound test to be revisited.** When a scenario's Gherkin changes,
    the bound test is re-derived from the new contract before the change is done (rule 10) — the
@@ -132,59 +127,47 @@ the authoring session.
       The agent derives the delta by reading the spec against what is already bound; the reviewer
       checks the delta was honored.
 
-### Spec structure (so scenarios have stable identity)
-
-11. Spec structure and use-case identity are owned by
-    `sdlc/procedure/feature-spec-authoring`, which applies in every project
-    regardless of test authorship: scenarios live under `## Use cases`, each identified scenario
-    is a `### UC-<area><n>:` subsection with exactly one fenced Gherkin block, ids are unique,
-    immutable, never renumbered or reused. A
-    Gherkin block not yet under a `### UC-` header is an **anonymous scenario** — the
-    id-assignment backlog. Bindings reference `spec_id + UC-id`.
+11. **Bind by stable identity.** Use the spec id and use-case id together.
+    All projects follow `sdlc/procedure/feature-spec-authoring` for scenario
+    structure and identity, even where test authorship is disabled.
 
 ### Assertion craft (all languages)
 
-12. **String content is never asserted by literal, substring, prefix, suffix, or pattern.** Three
-    permitted moves: a **snapshot** of any emitted string (the snapshot is the contract); a narrow
-    **non-empty guard** at boundaries where accidental erasure is the failure mode (asserts that
-    something was produced, never what); and a **named-constant identity** comparison when behavior
-    turns on identity (production and test import the same constant). Assert exceptions by type, not
-    message text; assert states by typed/enum fields. Rendered prose that realizes a spec scenario is
-    snapshot-covered at the renderer's boundary. Agent-facing advisory output — formatter
-    instructions, prompts, guidance strings — is its own declaration: a snapshot of it is permitted
-    but never mandated, and it is never asserted by content. A change to such prose is not a coverage
-    gap; the only forbidden outcome is a content-grading assert. A bare string literal used as test
-    input or fixture data is unremarkable and stays inline — it is not a magic-string violation, and
-    the closed-vocabulary/constant discipline does not reach it. When a forbidden content assertion
-    must be fixed, the remedy is a **snapshot** or, only when behavior turns on identity, the
-    **imported production constant** — never a constant defined inside the test to hold the expected
-    value. Hoisting a literal into a test-local constant is not a remedy but literal-echo;
-    "extract this string into a constant" is therefore not a valid review finding against a test.
-13. **Rejected as primary assertions:** logger/metric/trace calls and log text; native
-    struct/model/config shapes that are not an external wire contract; calls to private helpers as evidence of behavior; constructor
-    or dependency-injection wiring; mock-call echoes where the mocked thing is not an architectural
-    boundary; literal-echo (rebuilding an expected value from source-visible literals); primitive
-    side-effects (only that a file/record was created) with no application logic exercised;
-    passthrough-only forwarding that is not itself the contract; parametrized / table-driven bodies
-    (one representative input per behavioral path, one named test per path); and redundant coverage
-    of the same behavior across files.
-14. **One behavioral path per test.** A case is a code path, not an input row. Tests are
-    deterministic, independent, and named so the name is a behavioral specification. Every test
-    answers: _what real bug in our code would this catch?_ A fault inside the system — a crash mid-step,
+12. **Choose the assertion by what can fail.** Apply the string-content
+    rule in `sdlc/policy/quality-predicate-registry` (`TQ-07`). For emitted
+    text use a snapshot. A non-empty guard is sufficient only where accidental
+    erasure is the failure. For identity-dependent behavior import the same
+    named constant as production. Keep protocol identifiers in named constants
+    with their values snapshot-covered at the schema boundary.
+    Assert exception types and typed or enum state fields. Snapshot scenario
+    prose at the renderer boundary. Agent guidance may be snapshotted, but
+    changes to it create no coverage obligation. Never assert guidance by content.
+    Keep fixture and input literals inline. A test-local constant that repeats
+    an expected string proves nothing. Reviewers cannot require that extraction.
+13. **Prove the observable consequence.** Apply the primary-evidence rules
+    in `sdlc/policy/quality-predicate-registry` (`TQ-04`, `TQ-06`). Distinguish
+    external wire contracts from native shapes, real boundary behavior from
+    mock echoes, and contractual forwarding from incidental passthrough.
+    Reject log text, reconstructed source literals and primitive side effects
+    without application behavior as primary evidence. Reject parametrized
+    or table-driven bodies and redundant coverage across files.
+14. **One behavioral path per test.** Use one representative input and one
+    named test per behavioral path. Keep tests deterministic and independent.
+    Give each a name that specifies the behavior and identify the real bug it
+    would catch. A fault inside the system — a crash mid-step,
     a timed interleaving, a staged lock or write failure — is staged only to reproduce a recorded
     occurrence or an established dangerous path (`sdlc/concept/defect-evidence`); an ordinary
     outage at the process or network line stays a valid fixture for an admitted scenario. A failure
     produced only by conditions the test itself manipulated establishes no product defect.
     Production code carries no test-only hooks that stage behavior for a test; declared
     configuration boundaries (an API address, a write fence, a clock override) are not hooks.
-15. **Snapshot approval is a conscious act.** A snapshot's regression value is realized only when its
-    diff is read at update time — CI never updates snapshots, so a person or agent does, and a blind
-    `--snapshot-update` converts the test into theater and forfeits the guarantee. The approval is
-    cheap and bounded: confirm the diff is the delta you intended, then sniff for anomalies — empty or
-    missing blocks, unfilled placeholders, stale interpolations, garbled content. It does not require
-    re-deriving the value from the producing code or re-reading the rules that shaped it; intent-match
-    plus anomaly-sniff is the whole act. When a snapshot changes, state in the report what changed and
-    why it is intended — an unexplained snapshot delta is an unreviewed one.
+15. **Read each snapshot diff before accepting it.** A person or agent
+    checks the intended change and looks for omissions, empty results,
+    unresolved placeholders, stale values or garbled output. Re-deriving
+    the output is unnecessary. Only a person or agent updates snapshots.
+    CI never updates them.
+    Report what changed and why under `sdlc/policy/quality-predicate-registry`
+    (`TQ-12`). An unexplained change remains unreviewed.
 16. **Correctness never depends on real-clock timing.** A test synchronizes on the observable
     condition it cares about — an emitted event, a state transition, a recorded call — never on a
     real-wall-clock sleep chosen as a guess about how long that condition takes, and never on a
@@ -238,8 +221,8 @@ the authoring session.
 
 - Binding completeness — bound / unbound / duplicate / orphan against the scenario inventory — is
   enforced; bindings are expressed and checked per-language.
-- Spec structure (the `## Use cases` section, well-formed unique `### UC-` ids, one Gherkin block
-  per id) and binding completeness are upheld at review.
+- Reviewers check binding completeness against the scenario inventory
+  defined under `sdlc/procedure/feature-spec-authoring` and verify its structure.
 - Per-language checks enforce the unit-test stance for each language.
 - The reviewer judges binding honesty: does the test drive the real system for its scenario without
   mocking the thing under test.

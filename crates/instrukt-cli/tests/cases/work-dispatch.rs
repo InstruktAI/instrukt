@@ -237,7 +237,7 @@ fn sessions_reports_refused_machine_admission_even_with_runtime_configured() {
     std::fs::write(
         &machine,
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\nbogus: 1\n",
+            "schema_version: {}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\nbogus: 1\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )

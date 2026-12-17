@@ -25,10 +25,13 @@ pub use _checkout::{observe_checkout_remote_defect, observe_checkout_sync_error}
 
 pub use _events::{
     BackupObstructionStanding, BackupStalled, CheckoutRefusal, CheckoutStalled,
-    GraphHandoffStalled, InstallUpkeepRecovered, ProjectUpkeepRecovered, ProposalBlockCause,
-    ProposalBlockedItem, ProposalsStalled, PublicationOutcome, PublicationStalled,
-    ReclamationCause, ReclamationOwedItem, ReclamationStalled, ReviewReadinessStalled,
-    SelfUpdateStage, SelfUpdateStalled, UpkeepArea, UpkeepFact, declarations,
+    DiskDirectoryEstimate, DiskHeadroomStalled, DiskVolumeRef, GraphHandoffStalled,
+    InstallUpkeepRecovered, MAX_DISK_DIRECTORIES, MAX_DISK_STALLED_JSON_BYTES,
+    ProjectUpkeepRecovered, ProposalBlockCause, ProposalBlockedItem, ProposalsStalled,
+    PublicationOutcome, PublicationStalled, ReclamationCause, ReclamationOwedItem,
+    ReclamationStalled, ReviewReadinessStalled, SelfUpdateStage, SelfUpdateStalled, UpkeepArea,
+    UpkeepFact, declarations, validate_disk_headroom_stalled,
+    validate_disk_headroom_stalled_payload,
 };
 
 /// Observation of one upkeep area on a wake or pass.
@@ -193,6 +196,187 @@ pub fn decide_transition(
     }
 }
 
+/// Local machine identity, upkeep subject, and committed prior standing read
+/// from the local event log before evaluating a fresh observation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalStanding {
+    pub area: UpkeepArea,
+    pub project: Option<ProjectSlug>,
+    pub computer: String,
+    pub subject: EventRef,
+    pub standing: LastStanding,
+}
+
+/// Outcome of comparing an observation against a previously read
+/// [`LocalStanding`] and appending any owed transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObserveOutcome {
+    Unchanged,
+    Committed { occurrence_id: String },
+}
+
+/// Fallible failure reading or recording a maintenance-attention transition.
+#[derive(Debug, thiserror::Error)]
+pub enum ObserveError {
+    #[error("machine ID unavailable: {0}")]
+    MachineId(#[source] instrukt_core::machine::MachineError),
+    #[error("invalid maintenance subject: {0}")]
+    Subject(#[source] crate::events::EnvelopeError),
+    #[error("maintenance standing unreadable for {subject}: {source}")]
+    Standing {
+        subject: EventRef,
+        #[source]
+        source: Box<crate::state::StateError>,
+    },
+    #[error("invalid maintenance envelope for {subject}: {source}")]
+    Envelope {
+        subject: EventRef,
+        #[source]
+        source: crate::events::EnvelopeError,
+    },
+    #[error("maintenance event record failed for {subject}: {source}")]
+    Record {
+        subject: EventRef,
+        #[source]
+        source: Box<crate::state::StateError>,
+    },
+}
+
+/// Reads this computer's identity, derives `area`'s subject, and queries its
+/// committed prior standing from the local event log, releasing the read
+/// connection before returning.
+pub fn read_local_standing(
+    home: &Home,
+    state: &RunnerState,
+    area: UpkeepArea,
+    project: Option<&ProjectSlug>,
+) -> Result<LocalStanding, ObserveError> {
+    let computer = instrukt_core::machine::machine_id(home)
+        .map_err(ObserveError::MachineId)?
+        .to_string();
+    let subject = match project {
+        Some(slug) => _events::project_subject(slug),
+        None => _events::install_subject(&computer),
+    }
+    .map_err(ObserveError::Subject)?;
+    let standing = event_log::latest_upkeep_standing(
+        state,
+        area.stalled_type(),
+        area.recovered_type(),
+        project,
+        &computer,
+        &subject,
+    )
+    .map_err(|source| ObserveError::Standing {
+        subject: subject.clone(),
+        source: Box::new(source),
+    })?;
+    Ok(LocalStanding {
+        area,
+        project: project.cloned(),
+        computer,
+        subject,
+        standing,
+    })
+}
+
+impl LocalStanding {
+    /// Compares `observed` against this committed prior standing through
+    /// [`decide_transition`] and appends any owed local transition fact using
+    /// the same machine identity, subject, and predecessor chain.
+    pub fn commit_observation(
+        &self,
+        home: &Home,
+        state: &RunnerState,
+        now: Timestamp,
+        announce: AnnouncePolicy,
+        observed: UpkeepObservation,
+    ) -> Result<ObserveOutcome, ObserveError> {
+        let Transition::Emit {
+            fact,
+            occurrence_id,
+        } = decide_transition(
+            self.area,
+            self.project.as_ref(),
+            &self.subject,
+            &self.standing,
+            observed,
+        )
+        else {
+            return Ok(ObserveOutcome::Unchanged);
+        };
+        let context = EmissionContext {
+            source: self.computer.clone(),
+            time: now,
+            project_owner: if self.project.is_some() {
+                EventHomeOwner::Unresolved
+            } else {
+                EventHomeOwner::None
+            },
+            caller_session: None,
+        };
+        let envelope = fact
+            .envelope(&context, occurrence_id.clone())
+            .map_err(|source| ObserveError::Envelope {
+                subject: self.subject.clone(),
+                source,
+            })?;
+        event_log::record(state, &envelope, EventScope::Local, now).map_err(|source| {
+            ObserveError::Record {
+                subject: self.subject.clone(),
+                source: Box::new(source),
+            }
+        })?;
+        if announce == AnnouncePolicy::AnnounceNow {
+            crate::transport::announce(home, now);
+        }
+        Ok(ObserveOutcome::Committed { occurrence_id })
+    }
+}
+
+fn log_observe_error(area: UpkeepArea, error: &ObserveError) {
+    match error {
+        ObserveError::MachineId(error) => {
+            tracing::warn!(
+                event = "maintenance_machine_id_unavailable",
+                area = area.family(),
+                error = %error
+            );
+        }
+        ObserveError::Subject(error) => {
+            tracing::warn!(
+                event = "maintenance_subject_invalid",
+                area = area.family(),
+                error = %error
+            );
+        }
+        ObserveError::Standing { subject, source } => {
+            tracing::warn!(
+                event = "maintenance_standing_unreadable",
+                area = area.family(),
+                subject = %subject,
+                error = %source
+            );
+        }
+        ObserveError::Envelope { subject, source } => {
+            tracing::warn!(
+                event = "maintenance_envelope_invalid",
+                area = area.family(),
+                subject = %subject,
+                error = %source
+            );
+        }
+        ObserveError::Record { subject, source } => {
+            tracing::warn!(
+                event = "maintenance_event_record_failed",
+                area = area.family(),
+                subject = %subject,
+                error = %source
+            );
+        }
+    }
+}
+
 /// Evaluates `observed` for `area` against the local event log using `cx`.
 /// Returns `true` when a transition fact was appended.
 pub fn evaluate(
@@ -204,93 +388,21 @@ pub fn evaluate(
     if !cx.runtime_active {
         return false;
     }
-    let computer = match instrukt_core::machine::machine_id(cx.home) {
-        Ok(id) => id,
+    let standing = match read_local_standing(cx.home, cx.state, area, project) {
+        Ok(standing) => standing,
         Err(error) => {
-            tracing::warn!(
-                event = "maintenance_machine_id_unavailable",
-                area = area.family(),
-                error = %error
-            );
+            log_observe_error(area, &error);
             return false;
         }
     };
-    let subject = match project {
-        Some(slug) => _events::project_subject(slug),
-        None => _events::install_subject(computer.as_str()),
-    };
-    let subject = match subject {
-        Ok(subject) => subject,
+    match standing.commit_observation(cx.home, cx.state, cx.now, cx.announce, observed) {
+        Ok(ObserveOutcome::Committed { .. }) => true,
+        Ok(ObserveOutcome::Unchanged) => false,
         Err(error) => {
-            tracing::warn!(
-                event = "maintenance_subject_invalid",
-                area = area.family(),
-                error = %error
-            );
-            return false;
+            log_observe_error(area, &error);
+            false
         }
-    };
-    let last = match event_log::latest_upkeep_standing(
-        cx.state,
-        area.stalled_type(),
-        area.recovered_type(),
-        project,
-        computer.as_str(),
-        &subject,
-    ) {
-        Ok(last) => last,
-        Err(error) => {
-            tracing::warn!(
-                event = "maintenance_standing_unreadable",
-                area = area.family(),
-                subject = %subject,
-                error = %error
-            );
-            return false;
-        }
-    };
-    let Transition::Emit {
-        fact,
-        occurrence_id,
-    } = decide_transition(area, project, &subject, &last, observed)
-    else {
-        return false;
-    };
-    let context = EmissionContext {
-        source: computer.to_string(),
-        time: cx.now,
-        project_owner: if project.is_some() {
-            EventHomeOwner::Unresolved
-        } else {
-            EventHomeOwner::None
-        },
-        caller_session: None,
-    };
-    let envelope = match fact.envelope(&context, occurrence_id) {
-        Ok(envelope) => envelope,
-        Err(error) => {
-            tracing::warn!(
-                event = "maintenance_envelope_invalid",
-                area = area.family(),
-                subject = %subject,
-                error = %error
-            );
-            return false;
-        }
-    };
-    if let Err(error) = event_log::record(cx.state, &envelope, EventScope::Local, cx.now) {
-        tracing::warn!(
-            event = "maintenance_event_record_failed",
-            area = area.family(),
-            subject = %subject,
-            error = %error
-        );
-        return false;
     }
-    if cx.announce == AnnouncePolicy::AnnounceNow {
-        crate::transport::announce(cx.home, cx.now);
-    }
-    true
 }
 
 #[cfg(test)]

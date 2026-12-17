@@ -1,5 +1,7 @@
 //! The gate: waits per key and per scope, backoff, the time base, and the
-//! two operations.
+//! operations.
+mod ordered;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
@@ -13,6 +15,8 @@ use crate::_http::Rule;
 use crate::_judgment::{Attempted, Extent, Reason, Tried, Unavailable};
 use crate::_key::Key;
 use crate::_report::{Episode, Record, Report};
+
+pub use ordered::{Ordered, OrderedBudget, OrderedDecision, OrderedFailure};
 
 /// The host's clock: a named moment holds on it, and every moment is fixed
 /// on it.
@@ -136,6 +140,38 @@ impl Wait {
     /// answered, which the next attempt checks again.
     pub fn until(&self) -> Instant {
         self.0.until
+    }
+
+    pub(super) fn holds_at(&self, now: Timestamp, monotonic: Instant) -> bool {
+        if self.0.named {
+            now < self.0.at
+        } else {
+            monotonic < self.0.until
+        }
+    }
+
+    pub(super) fn effective_until(&self, now: Timestamp, monotonic: Instant) -> Instant {
+        if self.0.named {
+            let left = Duration::try_from(self.0.at.duration_since(now)).unwrap_or_default();
+            monotonic.checked_add(left).unwrap_or(monotonic)
+        } else {
+            self.0.until
+        }
+    }
+
+    /// Immediately due call-only timeout for unfinished ready work when a
+    /// caller's positive budget expires, detached from the gate's entries table
+    /// so shared cooldowns and failure counts stay intact.
+    pub(super) fn detached_timeout(key: &Key, now: Timestamp, monotonic: Instant) -> Self {
+        Self(Arc::new(Waited {
+            service: key.service(),
+            level: key.to_string(),
+            extent: Extent::Call,
+            reason: Reason::TimedOut,
+            named: false,
+            at: now,
+            until: monotonic,
+        }))
     }
 }
 
@@ -462,6 +498,10 @@ impl Gate {
     fn waiting(&self, key: &Key) -> Option<Wait> {
         let now = (self.inner.clock)();
         let monotonic = (self.inner.monotonic)();
+        self.waiting_at(key, now, monotonic)
+    }
+
+    pub(super) fn waiting_at(&self, key: &Key, now: Timestamp, monotonic: Instant) -> Option<Wait> {
         let scope = key.scope_key();
         let entries = self.entries();
         [&scope, key]

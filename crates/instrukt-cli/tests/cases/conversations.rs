@@ -2505,7 +2505,7 @@ fn a_member_is_answered_while_a_projects_event_responses_are_not_admitted() {
     let mut c = Company::on(
         common::TestEnv::new(),
         ", history: false",
-        "llm: {screening: {url: 'http://127.0.0.1:1/v1', model: test-screener}}\n",
+        "llm: {screening: [{url: 'http://127.0.0.1:1/v1', model: test-screener}]}\n",
         "",
     );
     let profile = instrukt_core::ids::ProfileName::parse("antigravity").unwrap();
@@ -4606,7 +4606,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     }
   ],
   "conversations": null,
-  "state_database": "the state database at [DB] is at schema version 60, older than the 61 this instrukt requires; migrate it with `instrukt install`"
+  "state_database": "the state database at [DB] is at schema version 61, older than the 62 this instrukt requires; migrate it with `instrukt install`"
 }
 "#);
 }

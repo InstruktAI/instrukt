@@ -1,0 +1,805 @@
+//! `project/instrukt/spec/feature/runner/host-resource-admission`: synchronous,
+//! zero-LLM disk headroom admission that reclaims owned output before
+//! escalating, pauses only fresh unattended `work`-phase pickup on persistent
+//! shortage, alerts the operator directly without spawning an LLM, and
+//! auto-resumes once every monitored volume reaches the recovery mark.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use instrukt_core::config::BYTES_PER_GIB;
+use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension as _};
+use instrukt_runner::capacity::available_bytes;
+use instrukt_runner::host_resources::{MAX_ALERT_REFERENCE_CHARS, is_valid_root_label};
+use serde_json::Value;
+
+use crate::fixtures::documented::{snippet, sync};
+use crate::fixtures::flavor::Tracked;
+
+/// Removes an allocated pressure file even if an assertion panics or returns early.
+struct CleanupGuard(PathBuf);
+
+impl Drop for CleanupGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Replaces `disk_headroom_floor: ...` in the isolated test home's global
+/// `instrukt.yaml` with `floor_gib` GiB.
+fn set_disk_headroom_floor(
+    project: &Tracked,
+    floor_gib: u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = project.env.instrukt_home().join("instrukt.yaml");
+    let raw = std::fs::read_to_string(&path)?;
+    let mut replaced = false;
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        if line.trim_start().starts_with("disk_headroom_floor:") {
+            let indent_len = line.len() - line.trim_start().len();
+            let indent = &line[..indent_len];
+            lines.push(format!("{indent}disk_headroom_floor: {floor_gib}"));
+            replaced = true;
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    if !replaced {
+        return Err("expected runner.disk_headroom_floor line in test global instrukt.yaml".into());
+    }
+    let mut updated = lines.join("\n");
+    updated.push('\n');
+    std::fs::write(&path, updated)?;
+    Ok(())
+}
+
+/// Adds `regenerable: [build/out]` and `.gitignore` to `project`'s repository
+/// and syncs + pushes `main` so runner reclamation admits `build/out`.
+fn enable_regenerable_build_out(project: &Tracked) -> Result<(), Box<dyn std::error::Error>> {
+    let current = project.repo.read("instrukt.yaml");
+    project.repo.write(
+        "instrukt.yaml",
+        &format!("{current}regenerable:\n  - build/out\n"),
+    );
+    project.repo.write(".gitignore", "/build\n");
+    project.repo.commit("declare regenerable build/out");
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    sync(&project.env, &project.repo);
+    Ok(())
+}
+
+/// Creates an unclaimed change todo already approved for `work`-phase pickup.
+fn create_work_phase_change(project: &Tracked, slug: &str) {
+    project.todo([
+        "create",
+        slug,
+        "Deliver the planned change.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    project.todo([
+        "artifacts",
+        "write",
+        slug,
+        "implementation-plan",
+        "Step 1: implement the planned work.",
+    ]);
+    project.todo([
+        "artifacts",
+        "write",
+        slug,
+        "plan-review-findings",
+        "Approved.",
+    ]);
+    project.todo([
+        "stamp",
+        slug,
+        "--verdict",
+        "approve",
+        "--phase",
+        "plan_review",
+    ]);
+}
+
+/// Creates a held `Idle` todo whose `<slug>/work` worktree exists on disk with
+/// no open role attempts, returning its worktree path.
+fn create_idle_worktree(
+    project: &Tracked,
+    slug: &str,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    create_work_phase_change(project, slug);
+    let before = project.rt.started_count();
+    project.tick().success();
+    let started = project.rt.started_count();
+    if started != before + 1 {
+        return Err(format!("expected {slug} to start a session, got {before}->{started}").into());
+    }
+    let sid = format!("s{started}");
+    let wt = project
+        .rt
+        .worktree(&sid)
+        .ok_or_else(|| format!("expected worktree for {sid}"))?;
+    project.todo([
+        "update",
+        slug,
+        "--hold",
+        "--reason",
+        "paused while awaiting operator review",
+        "--needs-human",
+        "true",
+    ]);
+    Ok(wt)
+}
+
+/// Writes `bytes` of non-zero data to `path` and flushes to disk so APFS/ext4
+/// allocates real blocks on the underlying volume.
+fn write_allocated_blob(
+    path: &Path,
+    bytes: u64,
+) -> Result<CleanupGuard, Box<dyn std::error::Error>> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::File::create(path)?;
+    let chunk = vec![0xA5u8; 1024 * 1024];
+    let mut remaining = bytes;
+    while remaining > 0 {
+        let take = usize::try_from(remaining.min(chunk.len() as u64))?;
+        file.write_all(&chunk[..take])?;
+        remaining -= take as u64;
+    }
+    file.sync_all()?;
+    Ok(CleanupGuard(path.to_path_buf()))
+}
+
+fn disk_headroom_events(
+    project: &Tracked,
+) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+    let db_path = project.env.instrukt_home().join("state/instrukt.db");
+    if !db_path.exists() {
+        return Ok(Vec::new());
+    }
+    let db = Connection::open(db_path)?;
+    let mut stmt = db.prepare(
+        "SELECT id, name FROM events \
+         WHERE name IN ('instrukt.upkeep.disk_headroom.stalled', 'instrukt.upkeep.disk_headroom.recovered') \
+         ORDER BY seq",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn disk_headroom_activations(project: &Tracked) -> Result<usize, Box<dyn std::error::Error>> {
+    let db_path = project.env.instrukt_home().join("state/instrukt.db");
+    if !db_path.exists() {
+        return Ok(0);
+    }
+    let db = Connection::open(db_path)?;
+    let count: i64 = db.query_row(
+        "SELECT COUNT(*) FROM procedure_activations \
+         WHERE envelope LIKE '%instrukt.upkeep.disk_headroom.%'",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(usize::try_from(count)?)
+}
+
+fn event_activations_by_type(
+    project: &Tracked,
+    event_type: &str,
+) -> Result<usize, Box<dyn std::error::Error>> {
+    let db_path = project.env.instrukt_home().join("state/instrukt.db");
+    if !db_path.exists() {
+        return Ok(0);
+    }
+    let db = Connection::open(db_path)?;
+    let count: i64 = db.query_row(
+        "SELECT COUNT(*) FROM procedure_activations WHERE event_type = ?1",
+        [event_type],
+        |row| row.get(0),
+    )?;
+    Ok(usize::try_from(count)?)
+}
+
+fn todo_claim_session(
+    project: &Tracked,
+    slug: &str,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db"))?;
+    let claim: Option<String> = db
+        .query_row(
+            "SELECT claim_session FROM todos WHERE project = 'demo' AND slug = ?1 AND status = 'active'",
+            [slug],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(claim)
+}
+
+fn has_open_session_binding(
+    project: &Tracked,
+    slug: &str,
+    sid: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db"))?;
+    let expected_session = format!("t3:{}", project.rt.native_id(sid));
+    let count: i64 = db.query_row(
+        "SELECT COUNT(*) FROM session_bindings b \
+         JOIN todos t ON t.id = b.todo_id \
+         WHERE t.project = 'demo' AND t.slug = ?1 AND b.session = ?2 AND b.released_at IS NULL",
+        [slug, expected_session.as_str()],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn fake_thread_json(project: &Tracked, sid: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    let native = project.rt.native_id(sid);
+    let raw = std::fs::read_to_string(project.rt.state_dir().join(format!("{native}.json")))?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+fn events_status_json(project: &Tracked) -> Result<Value, Box<dyn std::error::Error>> {
+    let out = project
+        .env
+        .run(project.env.home(), ["events", "status", "--json"])
+        .success();
+    Ok(serde_json::from_slice(&out.get_output().stdout)?)
+}
+
+fn staged_remnants_beside(worktree: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let parent = worktree
+        .parent()
+        .ok_or("worktree path unexpectedly had no parent")?;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(parent)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if name.starts_with(".instrukt-rg-") {
+            found.push(name);
+        }
+    }
+    Ok(found)
+}
+
+fn task_firing_count(project: &Tracked, slug: &str) -> Result<usize, Box<dyn std::error::Error>> {
+    let db = Connection::open(project.env.instrukt_home().join("state/instrukt.db"))?;
+    let count: i64 = db.query_row(
+        "SELECT COUNT(*) FROM stamps s \
+         JOIN todos t ON t.id = s.todo_id \
+         WHERE t.slug = ?1 AND s.fact = 'task_firing_started'",
+        [slug],
+        |row| row.get(0),
+    )?;
+    Ok(usize::try_from(count)?)
+}
+
+// spec: project/instrukt/spec/feature/runner/host-resource-admission UC-HRA1
+#[test]
+fn owned_output_restores_pickup_in_the_same_tick() -> Result<(), Box<dyn std::error::Error>> {
+    let project = Tracked::new(true);
+    enable_regenerable_build_out(&project)?;
+
+    let idle_wt = create_idle_worktree(&project, "idle-reclaim")?;
+    let sessions_after_idle = project.rt.started_count();
+
+    // Measure live available space and pick an integer GiB floor with at least
+    // 256 MiB margin on both sides so a real non-sparse file inside `build/out`
+    // pushes available space below the floor before reclamation and restoring
+    // it brings available space back at or above the floor in the same tick.
+    let margin: u64 = 256 * 1024 * 1024;
+    let avail_before = available_bytes(&project.env.instrukt_home())?;
+    let avail_gib = avail_before / BYTES_PER_GIB;
+    if avail_gib < 3 {
+        return Err(
+            format!("test host needs >= 3 GiB free for UC-HRA1, found {avail_gib} GiB").into(),
+        );
+    }
+    let remainder = avail_before % BYTES_PER_GIB;
+    let (floor_gib, alloc_bytes) = if remainder >= margin {
+        (avail_gib, remainder + margin)
+    } else {
+        (avail_gib - 1, BYTES_PER_GIB + remainder + margin)
+    };
+    let floor_bytes = floor_gib * BYTES_PER_GIB;
+
+    let blob_path = idle_wt.join("build/out/regenerable-cache.bin");
+    let _guard = write_allocated_blob(&blob_path, alloc_bytes)?;
+    let avail_with_blob = available_bytes(&project.env.instrukt_home())?;
+    assert!(
+        avail_with_blob < floor_bytes,
+        "precondition: allocated output must push available ({avail_with_blob}) below floor ({floor_bytes})"
+    );
+
+    create_work_phase_change(&project, "ready-work");
+    set_disk_headroom_floor(&project, floor_gib)?;
+
+    project.tick().success();
+
+    assert!(
+        !idle_wt.join("build/out").exists(),
+        "owned regenerable output must be deleted synchronously before re-measuring"
+    );
+    assert!(
+        staged_remnants_beside(&idle_wt)?.is_empty(),
+        "no staging remnants may remain beside the reclaimed worktree"
+    );
+    assert_eq!(
+        project.rt.started_count(),
+        sessions_after_idle + 1,
+        "fresh work-phase todo must be picked up in the same tick once reclamation restores headroom: {:?}",
+        project.rt.calls()
+    );
+    let new_sid = format!("s{}", project.rt.started_count());
+    assert!(
+        has_open_session_binding(&project, "ready-work", &new_sid)?,
+        "newly started session must be bound to ready-work"
+    );
+    assert!(
+        disk_headroom_events(&project)?.is_empty(),
+        "silent self-reclamation must emit no disk headroom stalled or recovered event"
+    );
+    assert!(
+        project.rt.notifications().is_empty(),
+        "silent self-reclamation must deliver no operator alert: {:?}",
+        project.rt.notifications()
+    );
+    let status = events_status_json(&project)?;
+    assert_eq!(status["disk_headroom"]["standing"], "healthy");
+    assert!(status["disk_headroom"]["latest_stall"].is_null());
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/runner/host-resource-admission UC-HRA2
+#[test]
+fn persistent_shortage_defers_only_new_work_and_notifies_once()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut project = Tracked::new(true);
+    enable_regenerable_build_out(&project)?;
+
+    // 1. Idle worktree holding eligible regenerable output (must still be reclaimed).
+    let idle_wt = create_idle_worktree(&project, "idle-cleanup")?;
+    let idle_blob = idle_wt.join("build/out/stale.bin");
+    let _guard = write_allocated_blob(&idle_blob, 2 * 1024 * 1024)?;
+
+    // 2. Active in-flight work-phase todo started before the shortage, with
+    //    protected regenerable output inside its active worktree.
+    create_work_phase_change(&project, "inflight-work");
+    let before_inflight = project.rt.started_count();
+    project.tick().success();
+    assert_eq!(project.rt.started_count(), before_inflight + 1);
+    let inflight_sid = format!("s{}", project.rt.started_count());
+    assert!(
+        has_open_session_binding(&project, "inflight-work", &inflight_sid)?,
+        "inflight-work must hold an open session binding before shortage"
+    );
+    let inflight_wt = project
+        .rt
+        .worktree(&inflight_sid)
+        .ok_or("expected worktree for inflight-work")?;
+    let active_blob = inflight_wt.join("build/out/active.bin");
+    let _active_guard = write_allocated_blob(&active_blob, 1024 * 1024)?;
+
+    // Publish a wildcard `*` subscribed standing procedure after setup ticks so
+    // any activation during the shortage proves both that unrelated standing
+    // delivery continues and that disk headroom events never enter procedure routing.
+    project.repo.write(
+        "docs/domain/acme/procedure/watch-all.md",
+        &snippet(
+            "procedure",
+            "watch-all",
+            "Watch all domain events.",
+            "role: watcher\nsubscription_home: project\nsubscriptions:\n  - \"*\"\n",
+            &[],
+            "Observe events.\n",
+        ),
+    );
+    project.repo.commit("add wildcard subscribed procedure");
+    project.repo.git(["push", "--quiet", "origin", "main"]);
+    sync(&project.env, &project.repo);
+
+    // 3. Due authorized task todo (must NOT fire while disk is short).
+    let task_session = project.authorized_task_in("paused-task", None, &[]);
+    let task_sent_before = project.rt.sent_count(&task_session);
+
+    // 4. Fresh unclaimed work-phase change todo (must stay paused).
+    create_work_phase_change(&project, "paused-work");
+
+    // 5. Fresh prep-phase change todo (must STILL dispatch normally!).
+    project.todo([
+        "create",
+        "prep-allowed",
+        "Prepare a design while work pickup is paused.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+
+    // 6. Push a new upstream commit on `origin/main` so ordinary canonical-checkout
+    //    maintenance has real work to complete during the shortage.
+    let origin_url = project.repo.git(["remote", "get-url", "origin"]);
+    let upstream = project
+        .env
+        .clone_repo(Path::new(&origin_url), "upstream-maint");
+    upstream.write("upstream-maintenance.txt", "fast-forward during shortage\n");
+    let upstream_head = upstream.commit("upstream maintenance commit");
+    upstream.git(["push", "--quiet", "origin", "main"]);
+
+    // 7. Raise an unrelated project attention event so the wildcard standing
+    //    procedure receives a real delivery during the shortage.
+    project
+        .env
+        .run(
+            project.repo.path(),
+            [
+                "events",
+                "raise",
+                "inflight-work",
+                "--obligation",
+                "verify standing delivery continues during shortage",
+            ],
+        )
+        .success();
+
+    let sessions_before_breach = project.rt.started_count();
+    let avail_gib = available_bytes(&project.env.instrukt_home())? / BYTES_PER_GIB;
+    set_disk_headroom_floor(&project, avail_gib + 50)?;
+
+    // Two ticks under persistent shortage: tick 1 reclaims idle output, runs
+    // ordinary maintenance, delivers the unrelated standing event, dispatches
+    // prep, pauses only new work, records one stall and delivers one alert;
+    // tick 2 stays silent.
+    project.tick_at("2030-01-06T09:00:20Z").success();
+    project.tick_at("2030-01-06T09:01:20Z").success();
+
+    assert!(
+        !idle_wt.join("build/out").exists(),
+        "owned reclamation must still run on breach even when shortage persists"
+    );
+    assert!(
+        staged_remnants_beside(&idle_wt)?.is_empty(),
+        "no staging remnants may remain beside reclaimed idle worktree"
+    );
+    // In-flight worktree, protected active output, session state, and DB claim/binding
+    // must all remain genuinely undisturbed on disk and in the store.
+    assert!(
+        inflight_wt.is_dir(),
+        "in-flight worktree directory must remain present on disk"
+    );
+    assert!(
+        active_blob.is_file(),
+        "protected active output inside in-flight worktree must remain untouched"
+    );
+    let inflight_thread = fake_thread_json(&project, &inflight_sid)?;
+    assert_eq!(
+        inflight_thread["status"], "running",
+        "in-flight session must stay running: {inflight_thread}"
+    );
+    assert_eq!(
+        inflight_thread["archived"], false,
+        "in-flight session must not be archived: {inflight_thread}"
+    );
+    assert_eq!(
+        inflight_thread["settled"], false,
+        "in-flight session must not be settled: {inflight_thread}"
+    );
+    assert!(
+        todo_claim_session(&project, "inflight-work")?.is_some()
+            && has_open_session_binding(&project, "inflight-work", &inflight_sid)?,
+        "in-flight todo claim and open session binding must stay intact"
+    );
+
+    // Ordinary runner maintenance (canonical checkout fast-forward) must continue.
+    assert_eq!(
+        project.repo.head(),
+        upstream_head,
+        "ordinary canonical checkout maintenance must continue during disk shortage"
+    );
+
+    // Due authorized task and fresh work-phase todo remain paused.
+    assert_eq!(
+        project.rt.sent_count(&task_session),
+        task_sent_before,
+        "due authorized task must not be woken during disk shortage"
+    );
+    assert_eq!(
+        task_firing_count(&project, "paused-task")?,
+        0,
+        "due authorized task must record no firing during disk shortage"
+    );
+    assert_eq!(
+        todo_claim_session(&project, "paused-work")?,
+        None,
+        "paused-work must remain unclaimed while deferred"
+    );
+
+    // Exactly TWO new sessions should have started during the shortage:
+    // `prep-allowed` (prep phase) and `watch-all` for `runner.attention.raised`
+    // (unrelated standing delivery). Neither `paused-work` nor any disk-event
+    // activation may start.
+    assert_eq!(
+        project.rt.started_count(),
+        sessions_before_breach + 2,
+        "only prep-allowed and the unrelated standing procedure may start during shortage: {:?}",
+        project.rt.calls()
+    );
+    assert!(
+        todo_claim_session(&project, "prep-allowed")?.is_some(),
+        "prep-phase todo must dispatch normally while work-phase pickup is paused"
+    );
+    assert_eq!(
+        event_activations_by_type(&project, "runner.attention.raised")?,
+        1,
+        "unrelated standing-agent event delivery must continue during disk shortage"
+    );
+    assert_eq!(
+        disk_headroom_activations(&project)?,
+        0,
+        "wildcard `*` procedures must never activate on disk headroom transitions"
+    );
+
+    let events = disk_headroom_events(&project)?;
+    assert_eq!(
+        events.len(),
+        1,
+        "repeated ticks under persistent shortage must record exactly one stalled transition: {events:?}"
+    );
+    assert_eq!(events[0].1, "instrukt.upkeep.disk_headroom.stalled");
+    let occ_id = &events[0].0;
+
+    let status = events_status_json(&project)?;
+    assert_eq!(status["disk_headroom"]["standing"], "stalled");
+    let latest = &status["disk_headroom"]["latest_stall"];
+    assert_eq!(latest["occurrence_id"], occ_id.as_str());
+    assert_eq!(latest["open"], true);
+    assert_eq!(latest["volume"]["resolved"]["resolution"], "home");
+    let dirs = latest["directories"]
+        .as_array()
+        .ok_or("expected directories array in events status")?;
+    assert!(
+        !dirs.is_empty() && dirs.len() <= 8,
+        "events status must surface a bounded directory summary: {dirs:?}"
+    );
+    for entry in dirs {
+        let label = entry["label"]
+            .as_str()
+            .ok_or("directory entry missing label")?;
+        assert!(
+            is_valid_root_label(label),
+            "every ranked label must fit the opaque grammar: {label}"
+        );
+    }
+
+    let alerts = project.rt.notifications();
+    assert_eq!(
+        alerts.len(),
+        1,
+        "repeated ticks under persistent shortage must deliver exactly one operator alert: {alerts:?}"
+    );
+    let alert = &alerts[0];
+    assert!(
+        alert.chars().count() <= MAX_ALERT_REFERENCE_CHARS,
+        "alert must stay bounded: {alert}"
+    );
+    let expected_top = dirs
+        .iter()
+        .map(|entry| {
+            format!(
+                "{}:{}",
+                entry["label"].as_str().unwrap_or_default(),
+                entry["size_gib"].as_str().unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let dev_str = latest["volume"]["device"]
+        .as_u64()
+        .ok_or("missing volume device in status")?
+        .to_string();
+    let avail_gib_str = latest["available_gib"]
+        .as_str()
+        .ok_or("missing available_gib in status")?;
+    let floor_gib_str = latest["floor_gib"]
+        .as_str()
+        .ok_or("missing floor_gib in status")?;
+    let normalized_alert = alert
+        .replace(occ_id, "[OCCURRENCE_ID]")
+        .replace(&format!("dev={dev_str}"), "dev=[DEV]")
+        .replace(&format!("avail={avail_gib_str}"), "avail=[AVAIL]")
+        .replace(&format!("floor={floor_gib_str}"), "floor=[FLOOR]")
+        .replace(&format!("top={expected_top}"), "top=[TOP]");
+    insta::assert_snapshot!(
+        normalized_alert,
+        @"disk-headroom occ=[OCCURRENCE_ID] dev=[DEV] root=home avail=[AVAIL] floor=[FLOOR] top=[TOP] partial=false inspect=instrukt events status"
+    );
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/runner/host-resource-admission UC-HRA3
+#[test]
+fn restarted_runner_waits_for_recovery_then_resumes_once() -> Result<(), Box<dyn std::error::Error>>
+{
+    let project = Tracked::new(true);
+    let avail_gib = available_bytes(&project.env.instrukt_home())? / BYTES_PER_GIB;
+    if avail_gib < 7 {
+        return Err(
+            format!("test host needs >= 7 GiB free for UC-HRA3, found {avail_gib} GiB").into(),
+        );
+    }
+
+    create_work_phase_change(&project, "waiting-work");
+    let before = project.rt.started_count();
+
+    // Process 1: breach below floor -> stalled, paused, 1 alert.
+    set_disk_headroom_floor(&project, avail_gib + 50)?;
+    project.tick().success();
+    assert_eq!(project.rt.started_count(), before);
+    let events_after_breach = disk_headroom_events(&project)?;
+    assert_eq!(events_after_breach.len(), 1);
+    assert_eq!(
+        events_after_breach[0].1,
+        "instrukt.upkeep.disk_headroom.stalled"
+    );
+    assert_eq!(project.rt.notifications().len(), 1);
+    assert_eq!(
+        events_status_json(&project)?["disk_headroom"]["standing"],
+        "stalled"
+    );
+
+    // Process 2 (fresh CLI process): available space is now >= floor but strictly
+    // below floor + 5 GiB recovery mark -> stays paused, no duplicate stall/alert,
+    // no recovered transition.
+    let hysteresis_floor = avail_gib - 2;
+    set_disk_headroom_floor(&project, hysteresis_floor)?;
+    project.tick().success();
+    assert_eq!(
+        project.rt.started_count(),
+        before,
+        "pickup must remain paused inside the [floor, floor + 5 GiB) hysteresis band"
+    );
+    assert_eq!(
+        disk_headroom_events(&project)?.len(),
+        1,
+        "no duplicate stall or premature recovery inside hysteresis band"
+    );
+    assert_eq!(
+        project.rt.notifications().len(),
+        1,
+        "no duplicate alert inside hysteresis band"
+    );
+    assert_eq!(
+        events_status_json(&project)?["disk_headroom"]["standing"],
+        "stalled"
+    );
+
+    // Process 3 (fresh CLI process): available space >= floor + 5 GiB (1 + 5 = 6 GiB <= avail_gib)
+    // -> records one recovered transition, emits no alert, automatically resumes pickup.
+    set_disk_headroom_floor(&project, 1)?;
+    project.tick().success();
+    assert_eq!(
+        project.rt.started_count(),
+        before + 1,
+        "paused work-phase todo must resume automatically once headroom reaches recovery mark: {:?}",
+        project.rt.calls()
+    );
+    let resumed_sid = format!("s{}", project.rt.started_count());
+    assert!(
+        has_open_session_binding(&project, "waiting-work", &resumed_sid)?,
+        "resumed session must be bound to waiting-work"
+    );
+    let events_after_recovery = disk_headroom_events(&project)?;
+    assert_eq!(events_after_recovery.len(), 2);
+    assert_eq!(
+        events_after_recovery[1].1,
+        "instrukt.upkeep.disk_headroom.recovered"
+    );
+    assert_eq!(
+        project.rt.notifications().len(),
+        1,
+        "recovery must not deliver an operator alert"
+    );
+    let healthy_status = events_status_json(&project)?;
+    assert_eq!(healthy_status["disk_headroom"]["standing"], "healthy");
+    assert!(healthy_status["disk_headroom"]["repair_door"].is_null());
+    assert_eq!(
+        healthy_status["disk_headroom"]["latest_stall"]["occurrence_id"],
+        events_after_breach[0].0.as_str()
+    );
+    assert_eq!(
+        healthy_status["disk_headroom"]["latest_stall"]["open"],
+        false
+    );
+    assert_eq!(
+        healthy_status["disk_headroom"]["latest_stall"]["volume"]["resolved"]["resolution"],
+        "home"
+    );
+
+    // Process 4: subsequent healthy tick is silent.
+    project.tick().success();
+    assert_eq!(disk_headroom_events(&project)?.len(), 2);
+    assert_eq!(project.rt.notifications().len(), 1);
+
+    // Process 5: a later breach opens a fresh episode with a new occurrence ID and alert.
+    set_disk_headroom_floor(&project, avail_gib + 50)?;
+    project.tick().success();
+    let events_second_episode = disk_headroom_events(&project)?;
+    assert_eq!(events_second_episode.len(), 3);
+    assert_eq!(
+        events_second_episode[2].1,
+        "instrukt.upkeep.disk_headroom.stalled"
+    );
+    assert_ne!(
+        events_second_episode[2].0, events_second_episode[0].0,
+        "a later breach after recovery must open a distinct episode"
+    );
+    assert_eq!(
+        project.rt.notifications().len(),
+        2,
+        "a new episode after recovery must deliver a fresh operator alert"
+    );
+    Ok(())
+}
+
+#[test]
+fn disk_headroom_admission_and_status_work_without_event_transport()
+-> Result<(), Box<dyn std::error::Error>> {
+    let project = Tracked::without_nats(true);
+    let avail_gib = available_bytes(&project.env.instrukt_home())? / BYTES_PER_GIB;
+    if avail_gib < 7 {
+        return Err(format!("test host needs >= 7 GiB free, found {avail_gib} GiB").into());
+    }
+
+    create_work_phase_change(&project, "local-only-work");
+    let before = project.rt.started_count();
+
+    set_disk_headroom_floor(&project, avail_gib + 50)?;
+    project.tick().success();
+    assert_eq!(
+        project.rt.started_count(),
+        before,
+        "admission must still defer fresh work even when NATS transport is unconfigured"
+    );
+    let stalled_events = disk_headroom_events(&project)?;
+    assert_eq!(stalled_events.len(), 1);
+    let stalled_status = events_status_json(&project)?;
+    assert_eq!(stalled_status["disk_headroom"]["standing"], "stalled");
+    assert_eq!(
+        stalled_status["disk_headroom"]["latest_stall"]["occurrence_id"],
+        stalled_events[0].0.as_str()
+    );
+    assert_eq!(
+        stalled_status["disk_headroom"]["latest_stall"]["open"],
+        true
+    );
+
+    set_disk_headroom_floor(&project, 1)?;
+    project.tick().success();
+    assert_eq!(
+        project.rt.started_count(),
+        before + 1,
+        "admission must still auto-resume locally when NATS transport is unconfigured"
+    );
+    let recovered_status = events_status_json(&project)?;
+    assert_eq!(recovered_status["disk_headroom"]["standing"], "healthy");
+    assert!(recovered_status["disk_headroom"]["repair_door"].is_null());
+    assert_eq!(
+        recovered_status["disk_headroom"]["latest_stall"]["occurrence_id"],
+        stalled_events[0].0.as_str()
+    );
+    assert_eq!(
+        recovered_status["disk_headroom"]["latest_stall"]["open"],
+        false
+    );
+    assert_eq!(
+        recovered_status["disk_headroom"]["latest_stall"]["volume"]["resolved"]["resolution"],
+        "home"
+    );
+    assert_eq!(disk_headroom_events(&project)?.len(), 2);
+    Ok(())
+}

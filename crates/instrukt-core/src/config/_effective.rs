@@ -268,9 +268,10 @@ impl Configuration {
         super::_backup::from_effective(&self.home, &self.value)
     }
 
-    /// Read machine-owned capability-free screening LLM endpoint settings,
-    /// resolving any optional `${NAME}` API key from `<selected INSTRUKT_HOME>/secrets.env`.
-    pub fn llm_screening(&self) -> Result<Option<super::LlmEndpointConfig>, ConfigError> {
+    /// Read machine-owned capability-free screening LLM endpoints in declared
+    /// failover order, resolving every optional `${NAME}` API key from
+    /// `<selected INSTRUKT_HOME>/secrets.env`.
+    pub fn llm_screening(&self) -> Result<Option<super::LlmEndpoints>, ConfigError> {
         super::_llm::from_effective(&self.home, &self.value)
     }
 
@@ -722,6 +723,20 @@ impl Configuration {
         }
     }
 
+    /// `runner.disk_headroom_floor` typed thresholds (defaults to
+    /// [`super::DiskHeadroomThresholds::default_thresholds`]).
+    pub fn runner_disk_headroom(&self) -> Result<super::DiskHeadroomThresholds, ConfigError> {
+        match self.at(&["runner", "disk_headroom_floor"]) {
+            None => Ok(super::DiskHeadroomThresholds::default_thresholds()),
+            Some(value) => super::_disk_headroom::parse_value(value).map_err(|refusal| {
+                invalid(
+                    super::_disk_headroom::RUNNER_DISK_HEADROOM_FLOOR_KEY,
+                    &refusal.reason(),
+                )
+            }),
+        }
+    }
+
     /// `blueprint.engine`; `None` selects the shipped adapter.
     pub fn blueprint_engine(&self) -> Result<Option<&str>, ConfigError> {
         self.str_at(&["blueprint", "engine"])
@@ -908,7 +923,7 @@ mod tests {
         .unwrap()
     }
 
-    const GLOBAL: &str = "schema_version: 16\nmodules: {history: false}\n\
+    const GLOBAL: &str = "schema_version: 18\nmodules: {history: false}\n\
         runner: {autostart: {enabled: true}, runtime: t3, notify: 'notify-me'}\n\
         github: {api_url: 'http://github.local'}\n\
         runtimes: [{name: a, session_id_env: A}, {name: b, session_id_env: B, agent: claude}]\n\

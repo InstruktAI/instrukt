@@ -1,5 +1,5 @@
 ---
-source_sha256: d18440842db32825fa60fcf7089574bcc48a2a8ccc1a11a7d6afb4152140212c
+source_sha256: 41b7c485cff9bb994829146bd0da9718fa1219219ba781123fb1a8516ed8b32a
 model: gpt-6.3-astra
 ---
 - builder = deliver approved intent via `implementation-plan` tasks | fast track directly from `input` and `diagnosis`; review-ready changes; candidate verification belongs to integration.
@@ -9,6 +9,7 @@ model: gpt-6.3-astra
 ## Steps
 - MUST first read applicable sdlc principles per `sdlc` domain rendering; discover artifacts per `sdlc/policy/preparation-artifact-quality` via `instrukt todo artifacts list {slug}`; read `log` when present and every relevant artifact.
 - MUST apply `sdlc/policy/testing` and project testing ruling to all test instructions; author/change tests only when permitted; integration owns suite execution, hooks/CI own checks; no applicable tests -> `N/A` with governing contract.
+- MUST confirm ≥20 GiB free disk before building binaries or containers. Below floor before or during build -> follow reclamation and stop conditions in `general/policy/shared-machine-resources`.
 - remediation round = brief names `review-findings`, `verification-findings` or integrate kickback failure -> adjudicate/remediate per `sdlc/procedure/lifecycle/fix-review-findings` instead of task steps; release via `instrukt todo stamp {slug} --build-complete` incl. evidence-only rejection.
 - 1. MUST read `input` intent/scope, feature `prd`, bug `diagnosis` when present; derived artifacts never widen intent.
 - 2. MUST read `architecture` when present/not skipped and pending domain/design snippets in `<slug>/work` for context/invariants; prepared success criteria = verification contract.

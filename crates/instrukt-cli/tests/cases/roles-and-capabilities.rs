@@ -12,7 +12,7 @@ fn focused_reviewer() -> TestEnv {
         .success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 16\nrunner: {runtime: t3}\n",
+        "schema_version: 18\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
@@ -917,7 +917,7 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
     assert_eq!(std::fs::read_to_string(&agents).unwrap(), previous);
     insta::assert_snapshot!(shown(&validated.stderr).replace(agents.to_str().unwrap(),"[AGENTS]"), @"
     instrukt: [AGENTS]: schema_version 4 inspected as 5; instrukt install converts it
-    instrukt: [GLOBAL]: schema_version 8 inspected as 16; `instrukt install` converts it
+    instrukt: [GLOBAL]: schema_version 8 inspected as 18; `instrukt install` converts it
     ");
 
     // A focused agent holding installation-write is admitted.
@@ -1183,7 +1183,7 @@ fn workspace_record_admits_company_sessions_and_requires_workspace_write_for_foc
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )

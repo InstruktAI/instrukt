@@ -155,28 +155,7 @@ fn render_schema_text(
             }
         }));
     }
-    let req_list: Vec<&str> = schema
-        .get("required")
-        .and_then(|r| r.as_array())
-        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
-    if let Some(props) = schema.get("properties").and_then(|p| p.as_object()) {
-        let mut keys: Vec<&String> = props.keys().collect();
-        keys.sort();
-        for key in keys {
-            let child_path = if prefix.is_empty() {
-                key.clone()
-            } else {
-                format!("{prefix}.{key}")
-            };
-            render_schema_text(
-                &child_path,
-                &props[key],
-                req_list.contains(&key.as_str()),
-                out,
-            );
-        }
-    }
+    render_object_properties(prefix, schema, out);
     if let Some(extra) = schema.get("additionalProperties").filter(|v| v.is_object()) {
         let child_path = if prefix.is_empty() {
             "<name>".to_owned()
@@ -185,12 +164,46 @@ fn render_schema_text(
         };
         render_schema_text(&child_path, extra, false, out);
     }
+    if prefix
+        .strip_prefix(super::super::_llm::LLM_KEY)
+        .is_some_and(|rest| rest.starts_with('.'))
+        && schema.get("type").and_then(|t| t.as_str()) == Some("array")
+        && let Some(items) = schema.get("items")
+    {
+        render_object_properties(&format!("{prefix}.<index>"), items, out);
+    }
     if let Some(variants) = schema.get("anyOf").and_then(|v| v.as_array()) {
         for variant in variants {
             if variant.get("properties").is_some() {
                 render_schema_text(prefix, variant, required, out);
             }
         }
+    }
+}
+
+fn render_object_properties(prefix: &str, schema: &serde_json::Value, out: &mut Vec<String>) {
+    let req_list: Vec<&str> = schema
+        .get("required")
+        .and_then(|r| r.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else {
+        return;
+    };
+    let mut keys: Vec<&String> = props.keys().collect();
+    keys.sort();
+    for key in keys {
+        let child_path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        render_schema_text(
+            &child_path,
+            &props[key],
+            req_list.contains(&key.as_str()),
+            out,
+        );
     }
 }
 
@@ -445,6 +458,7 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
             &super::super::_thread_retention::window_contract(),
         ),
         Shape::SweepCadence => super::super::_sweep::json_schema(),
+        Shape::DiskHeadroomFloor => super::super::_disk_headroom::json_schema(),
         Shape::Backup => super::super::_backup::json_schema(),
         Shape::Llm => super::super::_llm::json_schema(),
         Shape::ReleaseChannel => super::super::_channel::json_schema(),

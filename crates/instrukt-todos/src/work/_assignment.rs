@@ -3,13 +3,17 @@ use super::{Binding, WorkError};
 use instrukt_core::{
     capabilities::Assignment,
     home::Home,
-    ids::SessionRef,
+    ids::{ProjectSlug, RoleName, SessionRef, SnippetId},
     state_db::{
         StateDbError, StateRead,
         rusqlite::{Connection, OptionalExtension, params},
     },
 };
-use instrukt_runner::assignments::RecordedStart;
+use instrukt_runner::{
+    assignments::RecordedStart,
+    interfaces::{AssignmentKind, TaskRunAuthorization},
+};
+use std::collections::HashSet;
 use std::path::Path;
 
 /// Why a session resolves to no single assignment: the keys of the
@@ -194,6 +198,13 @@ pub fn recorded_assignment(
         .map_err(|conflict| StateDbError::invalid(path, conflict.to_string()))
 }
 
+#[derive(PartialEq, Eq, Hash)]
+struct DirectDriverScope {
+    project: ProjectSlug,
+    todo: String,
+    role: RoleName,
+}
+
 /// The attempts `caller` may resolve to, read through `conn` — a read
 /// snapshot or a write transaction, which then sees its own writes: its
 /// recorded bindings, and the reserved attempts its runner `starts` name.
@@ -219,7 +230,8 @@ pub(crate) fn assignment_candidates(
             ],
         )?);
     }
-    let mut candidates = Vec::new();
+    let mut released_direct_drivers = HashSet::new();
+    let mut decoded = Vec::with_capacity(rows.len());
     for row in rows {
         let (
             role,
@@ -250,8 +262,7 @@ pub(crate) fn assignment_candidates(
             || binding.worktree.as_deref() != workspace.as_deref().map(std::path::Path::new)
             || u64::try_from(attempt).ok() != Some(binding.attempt.number)
             || binding.attempt.released_at.map(|t| t.to_string()) != released_at
-            || binding.attempt.assignment
-                == instrukt_runner::interfaces::AssignmentKind::Unspecified
+            || binding.attempt.assignment == AssignmentKind::Unspecified
         {
             return Err(StateDbError::invalid(
                 path,
@@ -270,34 +281,64 @@ pub(crate) fn assignment_candidates(
             .native_assignment
             .as_ref()
             .and_then(|native| native.procedure.clone());
+        let project = ProjectSlug::parse(&project)
+            .map_err(|error| StateDbError::invalid(path, error.to_string()))?;
+        let active = released_at.is_none();
+        let direct_caller = binding.session.as_ref() == Some(caller);
+        let scope = || DirectDriverScope {
+            project: project.clone(),
+            todo: todo.clone(),
+            role: binding.role.clone(),
+        };
+        if direct_caller && !active && binding.attempt.assignment == AssignmentKind::Driver {
+            released_direct_drivers.insert(scope());
+        }
+        let authorized_task_scope = (direct_caller
+            && binding.attempt.assignment == AssignmentKind::Task
+            && matches!(
+                binding.attempt.task_run,
+                Some(TaskRunAuthorization::Authorized { .. })
+            ))
+        .then(scope);
         let assignment = Assignment {
-            worker: binding.attempt.assignment
-                != instrukt_runner::interfaces::AssignmentKind::Driver,
+            worker: binding.attempt.assignment != AssignmentKind::Driver,
             role: binding.role.clone(),
             key,
             procedure: procedure
                 .map(|id| {
-                    instrukt_core::ids::SnippetId::parse(&id)
+                    SnippetId::parse(&id)
                         .map_err(|error| StateDbError::invalid(path, error.to_string()))
                 })
                 .transpose()?,
             workspace: workspace.or(started_workspace).map(Into::into),
-            project: Some(
-                instrukt_core::ids::ProjectSlug::parse(&project)
-                    .map_err(|error| StateDbError::invalid(path, error.to_string()))?,
-            ),
+            project: Some(project),
             todo: Some(todo),
             platform: false,
             company: None,
             dispatcher,
         };
-        candidates.push(AssignmentCandidate {
-            active: released_at.is_none(),
-            attempt,
-            assignment,
-        });
+        decoded.push((
+            AssignmentCandidate {
+                active,
+                attempt,
+                assignment,
+            },
+            authorized_task_scope,
+        ));
     }
-    Ok(candidates)
+    // An authorized Task occurrence continues a direct preparer's released
+    // Driver conversation in place rather than starting a separate worker role.
+    // Retain the driver's non-worker class only when both validated rows
+    // directly record this caller on the identical (project, todo, role) scope.
+    Ok(decoded
+        .into_iter()
+        .map(|(mut candidate, authorized_scope)| {
+            if authorized_scope.is_some_and(|scope| released_direct_drivers.contains(&scope)) {
+                candidate.assignment.worker = false;
+            }
+            candidate
+        })
+        .collect())
 }
 
 /// The sessions `bindings` newly records, each with the key it is recorded

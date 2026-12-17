@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
 
-use instrukt_core::config::{Env, RegenerablePath};
+use instrukt_core::config::{Admitted, Env, RegenerablePath};
 use instrukt_core::fsx::{self, LockGuard};
 use instrukt_core::git::{
     self, MoveAsideKeep, MoveRemoveOutcome, OriginBranchOutcome, Worktree, WorktreeKept,
@@ -18,13 +18,23 @@ use instrukt_runtime::{RuntimeAdapter, RuntimeError, WorktreeActivity};
 use sha2::Digest as _;
 
 use crate::interfaces::{ProjectRef, RunnerWiring, TodoWorkspaceOwnership};
+use crate::runner::Considered;
 use crate::worktree_submission::{self, WorktreeSubmission};
 
 use super::_observations::{AdHocError, AdHocHold, PassObservations};
-use super::{Left, Reported, delete, examine, fresh_staging_with, staged_key};
+use super::{
+    Left, PressureBudget, PressureReport, Reported, delete, examine, fresh_staging_with, staged_key,
+};
 
 const WAITING_PREFIX: &str = ".instrukt-arg-";
 const MOVE_PREFIX: &str = ".instrukt-ar-";
+
+struct WaitingRun<'a> {
+    adapter: Result<&'a dyn RuntimeAdapter, &'a str>,
+    reported: &'a mut Reported,
+    observations: &'a mut PassObservations,
+    budget: Option<&'a PressureBudget>,
+}
 
 #[derive(Clone)]
 pub(super) struct AdHocProject {
@@ -42,6 +52,35 @@ pub(super) struct AdHocContext {
 }
 
 impl AdHocContext {
+    pub(super) fn new(
+        home: &Home,
+        env: &Env,
+        admitted: &Admitted,
+        considered: &[Considered],
+        wiring: &RunnerWiring,
+    ) -> Self {
+        let runtime_name = admitted
+            .global()
+            .runner_runtime()
+            .ok()
+            .map(|runtime| runtime.name().to_owned());
+        let projects = considered
+            .iter()
+            .map(|item| AdHocProject {
+                project: item.project.clone(),
+                reclamation: item.reclamation,
+                regenerable: item.regenerable.clone(),
+            })
+            .collect();
+        Self {
+            home: home.clone(),
+            env: env.clone(),
+            runtime_name,
+            wiring: wiring.clone(),
+            projects,
+        }
+    }
+
     pub(super) fn run(self, reported: &mut Reported, observations: &mut PassObservations) {
         let mut lock: Option<LockGuard> = None;
         let mut adapter_slot: Option<Result<Arc<dyn RuntimeAdapter>, String>> = None;
@@ -108,6 +147,131 @@ impl AdHocContext {
         }
     }
 
+    /// Synchronous disk-pressure relief for waiting submitted ad-hoc worktrees:
+    /// reuses the same lock, local canonical containment check, waiting
+    /// eligibility, staging, and sweep as [`Self::run`], while strictly
+    /// skipping merged worktree release, branch removal, remote operations,
+    /// submission retirement, and maintenance observations.
+    pub(super) fn run_waiting_only(
+        self,
+        reported: &mut Reported,
+        observations: &mut PassObservations,
+        budget: &PressureBudget,
+        report: &mut PressureReport,
+    ) {
+        let mut lock: Option<LockGuard> = None;
+        let mut adapter_slot: Option<Result<Arc<dyn RuntimeAdapter>, String>> = None;
+        for candidate in self
+            .projects
+            .iter()
+            .filter(|project| project.reclamation && !project.regenerable.is_empty())
+        {
+            if budget.exhausted() {
+                report.budget_exhausted = true;
+                break;
+            }
+            let slug = &candidate.project.slug;
+            let submissions = match worktree_submission::list_active(&self.home, slug) {
+                Ok(subs) => subs,
+                Err(err) => {
+                    tracing::warn!(
+                        event = "disk_pressure_ad_hoc_submissions_unreadable",
+                        project = %slug,
+                        error = %err
+                    );
+                    continue;
+                }
+            };
+            if submissions.is_empty() {
+                continue;
+            }
+            if lock.is_none() {
+                match LockGuard::try_acquire(&self.home.ad_hoc_release_lock_file()) {
+                    Ok(Some(guard)) => lock = Some(guard),
+                    Ok(None) => {
+                        report.ad_hoc_busy = true;
+                        break;
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            event = "disk_pressure_ad_hoc_lock_failed",
+                            project = %slug,
+                            error = %err
+                        );
+                        break;
+                    }
+                }
+            }
+            let adapter = adapter_slot
+                .get_or_insert_with(|| {
+                    let name = self
+                        .runtime_name
+                        .as_deref()
+                        .ok_or("runner runtime is not configured")?;
+                    self.wiring
+                        .runtimes
+                        .long_lived(name, &self.env)
+                        .map_err(|e| e.to_string())
+                })
+                .as_ref()
+                .map(Arc::as_ref)
+                .map_err(String::as_str);
+            let (_, remote_main_tip) = match resolve_remote_main(&candidate.project.root) {
+                Ok(pair) => pair,
+                Err(cause) => {
+                    tracing::warn!(
+                        event = "disk_pressure_ad_hoc_main_unreadable",
+                        project = %slug,
+                        cause = %cause
+                    );
+                    continue;
+                }
+            };
+            for sub in &submissions {
+                if budget.exhausted() {
+                    report.budget_exhausted = true;
+                    break;
+                }
+                match git::answers(
+                    &candidate.project.root,
+                    [
+                        "merge-base",
+                        "--is-ancestor",
+                        sub.head.as_str(),
+                        remote_main_tip.as_str(),
+                    ],
+                ) {
+                    Ok(false) => {
+                        report.ad_hoc_paths_moved += self.reclaim_waiting(
+                            &candidate.project,
+                            &candidate.regenerable,
+                            sub,
+                            WaitingRun {
+                                adapter,
+                                reported,
+                                observations,
+                                budget: Some(budget),
+                            },
+                        );
+                    }
+                    Ok(true) => {
+                        // Merged worktree release stays on the deferred pass.
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            event = "disk_pressure_ad_hoc_containment_failed",
+                            project = %slug,
+                            error = %err
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(Ok(adapter)) = adapter_slot {
+            adapter.shutdown();
+        }
+    }
+
     fn run_project(
         &self,
         candidate: &AdHocProject,
@@ -155,13 +319,16 @@ impl AdHocContext {
                     }
                 },
                 Ok(false) if candidate.reclamation && !candidate.regenerable.is_empty() => {
-                    self.reclaim_waiting(
+                    let _ = self.reclaim_waiting(
                         project,
                         &candidate.regenerable,
                         sub,
-                        adapter,
-                        reported,
-                        observations,
+                        WaitingRun {
+                            adapter,
+                            reported,
+                            observations,
+                            budget: None,
+                        },
                     );
                 }
                 Ok(false) => {}
@@ -174,40 +341,56 @@ impl AdHocContext {
         project: &ProjectRef,
         regenerable: &[RegenerablePath],
         sub: &WorktreeSubmission,
-        adapter: Result<&dyn RuntimeAdapter, &str>,
-        reported: &mut Reported,
-        observations: &mut PassObservations,
-    ) {
+        run: WaitingRun<'_>,
+    ) -> usize {
+        let WaitingRun {
+            adapter,
+            reported,
+            observations,
+            budget,
+        } = run;
         let what = format!("ad-hoc worktree {}", sub.worktree.display());
         let ownership = match self.wiring.todo_ownership.as_deref() {
             Some(o) => o,
             None => {
                 observations.mark_incomplete(&project.slug);
-                return reported.owed(
+                reported.owed(
                     &project.slug,
                     &what,
                     "todo workspace ownership check unavailable",
                 );
+                return 0;
             }
         };
         match ownership.owns_worktree(&project.slug, &sub.worktree) {
-            Ok(true) => return reported.settled(&project.slug, &what),
+            Ok(true) => {
+                reported.settled(&project.slug, &what);
+                return 0;
+            }
             Ok(false) => {}
             Err(err) => {
                 observations.mark_incomplete(&project.slug);
-                return reported.owed(&project.slug, &what, &err.to_string());
+                reported.owed(&project.slug, &what, &err.to_string());
+                return 0;
             }
         }
         let wt = match waiting_ready(project, sub, adapter) {
             Ok(Some(wt)) => wt,
-            Ok(None) => return reported.settled(&project.slug, &what),
+            Ok(None) => {
+                reported.settled(&project.slug, &what);
+                return 0;
+            }
             Err(hold) => {
                 observations.record_ad_hoc_hold(&project.slug, &what, &hold);
-                return reported.owed(&project.slug, &what, &hold.to_string());
+                reported.owed(&project.slug, &what, &hold.to_string());
+                return 0;
             }
         };
         let (mut admitted, mut left) = (Vec::new(), Vec::new());
         for entry in regenerable {
+            if budget.is_some_and(PressureBudget::exhausted) {
+                break;
+            }
             match examine(&wt.path, entry) {
                 Ok(()) => admitted.push(entry.clone()),
                 Err(why) => left.push((entry.clone(), why)),
@@ -216,6 +399,9 @@ impl AdHocContext {
         let key = worktree_key(&project.slug, &sub.worktree);
         let (mut moved, mut owed) = (Vec::new(), Vec::new());
         for entry in &admitted {
+            if budget.is_some_and(PressureBudget::exhausted) {
+                break;
+            }
             match waiting_ready(project, sub, adapter) {
                 Ok(Some(_)) => {}
                 Ok(None) => break,
@@ -234,7 +420,7 @@ impl AdHocContext {
             }
         }
         if let Some(parent) = wt.path.parent()
-            && let Err(cause) = sweep_waiting_staging(parent, &key)
+            && let Err(cause) = sweep_waiting_staging(parent, &key, budget)
         {
             observations.mark_incomplete(&project.slug);
             owed.push(cause);
@@ -266,6 +452,7 @@ impl AdHocContext {
             let paths: Vec<String> = moved.iter().map(|(e, _)| e.to_string()).collect();
             tracing::info!(event = "ad_hoc_worktree_reclaimed", project = %project.slug, worktree = %sub.worktree.display(), paths = %paths.join(", "));
         }
+        moved.len()
     }
 
     fn reclaim_merged(
@@ -278,7 +465,7 @@ impl AdHocContext {
         let key = worktree_key(&project.slug, &sub.worktree);
         // Step 1: Staged-output sweep & hold-back.
         if let Some(parent) = sub.worktree.parent() {
-            sweep_waiting_staging(parent, &key).map_err(AdHocHold::Transient)?;
+            sweep_waiting_staging(parent, &key, None).map_err(AdHocHold::Transient)?;
         }
         let ownership = self.wiring.todo_ownership.as_deref().ok_or_else(|| {
             AdHocHold::Transient("todo workspace ownership check unavailable".into())
@@ -610,7 +797,11 @@ fn waiting_staged_key(name: &OsStr) -> Option<&str> {
     })
 }
 
-fn sweep_waiting_staging(parent: &Path, key: &str) -> Result<(), String> {
+fn sweep_waiting_staging(
+    parent: &Path,
+    key: &str,
+    budget: Option<&PressureBudget>,
+) -> Result<(), String> {
     let entries = match std::fs::read_dir(parent) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -623,6 +814,9 @@ fn sweep_waiting_staging(parent: &Path, key: &str) -> Result<(), String> {
     };
     let mut errors = Vec::new();
     for entry in entries {
+        if budget.is_some_and(PressureBudget::exhausted) {
+            break;
+        }
         let entry = match entry {
             Ok(entry) => entry,
             Err(err) => {

@@ -661,15 +661,37 @@ fn confirmed_command_rejection_rotates_command_id_and_delivers_original_occurren
 #[test]
 fn an_approved_unscheduled_task_wakes_its_settled_preparer_once() {
     let mut project = Tracked::new(true);
-    let preparer = project.authorized_task_in("unscheduled-report", None, &[]);
+    let slug = "unscheduled-report";
+    project.todo([
+        "create",
+        slug,
+        "Post the weekly status summary.",
+        "--kind",
+        "task",
+        "--approved",
+    ]);
+    // Preparation pickup binds the todo-orchestrator driver before a plan exists;
+    // unclaiming releases that Driver binding so the authorized Task occurrence
+    // later continues the same session in place.
+    project.tick_at("2030-01-06T08:00:00Z");
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    let preparer = project.rt.native_id("s1");
+    let plan = "Collect the week's merged work and post a summary.";
+    project.todo_as(&preparer, ["artifacts", "write", slug, "task-plan", plan]);
+    project.todo_as(&preparer, ["update", slug, "--unclaim"]);
+    project
+        .rt
+        .fake()
+        .settle_at(&preparer, "2030-01-06T08:05:00Z");
     assert!(project.rt.fake().settled(&preparer));
+    project.todo(["stamp", slug, "--task-approved", "--by", "human"]);
 
     // First eligible pickup wakes the settled preparing conversation in place.
     project.tick_at("2030-01-06T09:00:20Z");
     assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
     assert_eq!(project.rt.sent_count(&preparer), 1);
     insta::assert_snapshot!(
-        redact_wake(&project, "unscheduled-report", &project.rt.sent(&preparer, 1)),
+        redact_wake(&project, slug, &project.rt.sent(&preparer, 1)),
         @"
     [Instrukt Assignment]
     Run `instrukt docs get acme/procedure/prepare-task --closure` and execute that procedure.
@@ -685,25 +707,34 @@ fn an_approved_unscheduled_task_wakes_its_settled_preparer_once() {
     "
     );
     let shown: serde_json::Value =
-        serde_json::from_str(&project.todo(["show", "unscheduled-report", "--json"])).unwrap();
+        serde_json::from_str(&project.todo(["show", slug, "--json"])).unwrap();
     assert_eq!(
         shown["ledger"]["claim_session"].as_str(),
         Some(format!("t3:{preparer}").as_str())
     );
     assert_eq!(
-        task_firing_occurrences(&project, "unscheduled-report"),
+        task_firing_occurrences(&project, slug),
+        vec!["2030-01-06T09:00:20Z"]
+    );
+
+    // Repeated pickup before outcome must neither launch another thread nor resend.
+    project.tick_at("2030-01-06T09:02:20Z");
+    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert_eq!(project.rt.sent_count(&preparer), 1);
+    assert_eq!(
+        task_firing_occurrences(&project, slug),
         vec!["2030-01-06T09:00:20Z"]
     );
 
     let todo_id = shown["record"]["id"].as_str().unwrap().to_owned();
-    let delivered_ref = format!("unscheduled-report@{todo_id}");
-    // Recording success delivers the one-off task with no repository commit.
-    project.todo_in_session(
-        &preparer,
-        ["stamp", "unscheduled-report", "--task-outcome", "success"],
-    );
-    let delivered: serde_json::Value =
-        serde_json::from_str(&project.todo(["show", &delivered_ref, "--json"])).unwrap();
+    let delivered_ref = format!("{slug}@{todo_id}");
+    // Recording success from the active Task session delivers the one-off task
+    // with no repository commit, and the same session resolves after release too.
+    project.todo_in_session(&preparer, ["stamp", slug, "--task-outcome", "success"]);
+    let delivered: serde_json::Value = serde_json::from_str(
+        &project.todo_in_session(&preparer, ["show", &delivered_ref, "--json"]),
+    )
+    .unwrap();
     assert_eq!(delivered["record"]["status"], "delivered");
     assert!(delivered["ledger"]["delivery_commit"].is_null());
     assert_eq!(delivered["ledger"]["claimed"], false);
@@ -1025,4 +1056,201 @@ fn recurring_occurrences_move_with_the_computers_current_timezone() {
         winter,
         &jiff::tz::TimeZone::get("Europe/Amsterdam").unwrap()
     ));
+}
+
+fn insert_prior_executor_rows(
+    db: &instrukt_core::state_db::rusqlite::Connection,
+    slug: &str,
+    occ: &str,
+    with_outcome: Option<&str>,
+) {
+    let (todo_id, seq): (String, u64) = db
+        .query_row(
+            "SELECT id, sequence FROM todos WHERE slug=?1",
+            [slug],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let legacy_key = format!("instrukt:task:demo/{todo_id}:{}", occ.replace(':', "%3A"));
+    let legacy_evidence = serde_json::json!({
+        "role": "task-runner",
+        "session": "t3:legacy-exec-1",
+        "worktree": null,
+        "runtime": "t3",
+        "native_placement": null,
+        "assignment": "task",
+        "occurrence": occ,
+        "attempt": 1,
+        "semantic_key": legacy_key,
+        "native_assignment": null,
+        "lane": "task_run",
+        "start_from": null,
+        "no_start_reason": null,
+        "branch": null,
+        "base_head": null,
+        "completion_sequence": null,
+        "completed_head": null,
+        "failure_reason": null,
+        "failure_head": null,
+        "failure_workspace": null,
+        "failed_at": null,
+        "released_at": null,
+        "task_run": {"kind": "prior_executor"}
+    })
+    .to_string();
+    db.execute(
+        "INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
+         VALUES (?1, 'task-runner', 1, ?2, 't3', 't3:legacy-exec-1', ?3)",
+        [&todo_id, &legacy_key, &legacy_evidence],
+    )
+    .unwrap();
+    let start_seq = seq + 1;
+    db.execute(
+        "INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+         VALUES (?1, ?2, 'task_firing_started', '2030-01-06T09:00:05Z', '{\"session\":\"t3:legacy-exec-1\"}', 'task-runner', 'reported', ?3)",
+        instrukt_core::state_db::rusqlite::params![todo_id, start_seq, format!(r#"{{"occurrence":"{occ}"}}"#)],
+    )
+    .unwrap();
+    let mut final_seq = start_seq;
+    if let Some(result) = with_outcome {
+        final_seq = start_seq + 1;
+        let reason = if result == "error" {
+            serde_json::Value::String("legacy failure".into())
+        } else {
+            serde_json::Value::Null
+        };
+        let outcome_evidence = serde_json::json!({
+            "occurrence": occ,
+            "result": result,
+            "reason": reason,
+        })
+        .to_string();
+        db.execute(
+            "INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+             VALUES (?1, ?2, 'task_outcome', '2030-01-06T09:02:00Z', '{\"session\":\"t3:legacy-exec-1\"}', 'task-runner', 'reported', ?3)",
+            instrukt_core::state_db::rusqlite::params![todo_id, final_seq, outcome_evidence],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE todos SET sequence = ?2 WHERE id = ?1",
+        instrukt_core::state_db::rusqlite::params![todo_id, final_seq],
+    )
+    .unwrap();
+}
+
+/// Seeds a golden schema-v59 completed `prior_executor` binding (unreleased
+/// binding + matching `task_outcome` stamp), then upgrades the database through
+/// the real `instrukt install` v59 → v62 migration chain before any current-
+/// schema runtime reads occur.
+fn seed_v59_completed_prior_executor_and_upgrade(project: &Tracked, slug: &str, occ: &str) {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    insert_prior_executor_rows(&db, slug, occ, Some("success"));
+    db.execute_batch(
+        "ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+         ALTER TABLE reflections DROP COLUMN native_issue;",
+    )
+    .unwrap();
+    db.pragma_update(None, "user_version", 59).unwrap();
+    drop(db);
+    project.env.upgrade().success();
+}
+
+fn insert_unresolved_prior_executor_binding(project: &Tracked, slug: &str, occ: &str) {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        project.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    insert_prior_executor_rows(&db, slug, occ, None);
+}
+
+#[test]
+fn completed_prior_executor_one_off_task_does_not_stall_on_tick() {
+    let mut project = Tracked::new(true);
+    let preparer =
+        project.authorized_task_in("legacy-one-off-done", Some("2030-01-06T09:00:00Z"), &[]);
+    seed_v59_completed_prior_executor_and_upgrade(
+        &project,
+        "legacy-one-off-done",
+        "2030-01-06T09:00:00Z",
+    );
+
+    let threads_before = project.rt.started_count();
+    project.tick_at("2030-01-06T09:15:20Z");
+    assert_eq!(
+        stalled_attention_count(&project, "legacy-one-off-done"),
+        0,
+        "completed prior-executor one-off task must not raise execution_stalled"
+    );
+    assert_eq!(project.rt.started_count(), threads_before);
+    assert_eq!(project.rt.sent_count(&preparer), 0);
+    assert_eq!(
+        task_firing_occurrences(&project, "legacy-one-off-done"),
+        vec!["2030-01-06T09:00:00Z"]
+    );
+    let shown: serde_json::Value =
+        serde_json::from_str(&project.todo(["show", "legacy-one-off-done", "--json"])).unwrap();
+    assert_eq!(
+        shown["ledger"]["active_attempts"].as_array().unwrap().len(),
+        0,
+        "completed prior-executor binding must not appear in active_attempts"
+    );
+}
+
+#[test]
+fn completed_prior_executor_recurring_task_advances_to_next_occurrence_without_stalling() {
+    let mut project = Tracked::new(true);
+    let preparer =
+        project.authorized_task_in("legacy-recurring-done", Some("cron:*/15 * * * *"), &[]);
+    seed_v59_completed_prior_executor_and_upgrade(
+        &project,
+        "legacy-recurring-done",
+        "2030-01-06T09:00:00Z",
+    );
+
+    let threads_before = project.rt.started_count();
+    project.tick_at("2030-01-06T09:15:20Z");
+    assert_eq!(
+        stalled_attention_count(&project, "legacy-recurring-done"),
+        0,
+        "completed prior-executor recurring task must not raise execution_stalled"
+    );
+    assert_eq!(project.rt.started_count(), threads_before);
+    assert_eq!(
+        project.rt.sent_count(&preparer),
+        1,
+        "next recurring occurrence must dispatch in place to the preparer"
+    );
+    assert_eq!(
+        task_firing_occurrences(&project, "legacy-recurring-done"),
+        vec!["2030-01-06T09:00:00Z", "2030-01-06T09:15:00Z"]
+    );
+}
+
+#[test]
+fn unresolved_prior_executor_task_binding_stalls_without_launching_replacement() {
+    let mut project = Tracked::new(true);
+    let preparer = project.authorized_task_in("legacy-prior-open", Some("cron:*/15 * * * *"), &[]);
+    insert_unresolved_prior_executor_binding(&project, "legacy-prior-open", "2030-01-06T09:00:00Z");
+
+    let threads_before = project.rt.started_count();
+    project.tick_at("2030-01-06T09:15:20Z");
+    assert_eq!(
+        project.rt.started_count(),
+        threads_before,
+        "unresolved prior-executor launch must not create a replacement executor"
+    );
+    assert_eq!(
+        project.rt.sent_count(&preparer),
+        0,
+        "unresolved prior-executor launch must block subsequent occurrences"
+    );
+    assert_eq!(
+        stalled_attention_count(&project, "legacy-prior-open"),
+        1,
+        "unresolved prior-executor launch must surface execution_stalled"
+    );
 }

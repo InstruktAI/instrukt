@@ -29,6 +29,7 @@
 
 mod _ad_hoc;
 mod _observations;
+mod _pressure;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -49,6 +50,9 @@ use crate::interfaces::{
 use crate::runner::Considered;
 
 pub use _observations::{PassObservations, ProjectPassObservation};
+pub use _pressure::{
+    DEFAULT_PRESSURE_BUDGET, PressureBudget, PressureReport, reclaim_for_pressure,
+};
 
 /// The prefix of a staging location holding output moved out of a todo
 /// worktree; the todo's identity and a fresh suffix follow it.
@@ -385,6 +389,23 @@ pub fn read_standings(
     Standings(read)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StageMode {
+    /// Ordinary wake pass: idle and delivered todo worktrees.
+    Ordinary,
+    /// Disk-pressure relief: idle todo worktrees only (never delivered release).
+    Pressure,
+}
+
+impl StageMode {
+    pub(super) fn selects(self, standing: &WorktreeStanding) -> bool {
+        match self {
+            Self::Ordinary => !matches!(standing, WorktreeStanding::UnderWay),
+            Self::Pressure => matches!(standing, WorktreeStanding::Idle),
+        }
+    }
+}
+
 /// In the wake, after dispatch and the event pass: moves the declared
 /// regenerable output of each idle or delivered todo worktree out to its
 /// staging locations, for each considered project whose work tracking and
@@ -398,25 +419,54 @@ pub fn stage_idle(
     reported: &mut Reported,
     observations: &mut PassObservations,
 ) {
+    let _ = stage_with_mode(
+        considered,
+        standings,
+        wiring,
+        reported,
+        observations,
+        StageMode::Ordinary,
+        None,
+    );
+}
+
+pub(super) fn stage_with_mode(
+    considered: &[Considered],
+    standings: &Standings,
+    wiring: &RunnerWiring,
+    reported: &mut Reported,
+    observations: &mut PassObservations,
+    mode: StageMode,
+    budget: Option<&PressureBudget>,
+) -> usize {
     let Some(work) = &wiring.work else {
-        return;
+        return 0;
     };
+    let mut moved_count = 0usize;
     for project in considered
         .iter()
         .filter(|project| project.todos && project.reclamation && !project.regenerable.is_empty())
     {
+        if budget.is_some_and(PressureBudget::exhausted) {
+            break;
+        }
         let slug = &project.project.slug;
         let Some(worktrees) = standings.of(slug) else {
             continue;
         };
         for todo in worktrees {
+            if budget.is_some_and(PressureBudget::exhausted) {
+                break;
+            }
             let Some(worktree) = &todo.worktree else {
                 continue;
             };
             let what = worktree.display().to_string();
-            if todo.standing == WorktreeStanding::UnderWay {
-                reported.settled(slug, &what);
-                reported.settled(slug, &kept_key(&what));
+            if !mode.selects(&todo.standing) {
+                if todo.standing == WorktreeStanding::UnderWay {
+                    reported.settled(slug, &what);
+                    reported.settled(slug, &kept_key(&what));
+                }
                 continue;
             }
             let target = Target {
@@ -430,6 +480,7 @@ pub fn stage_idle(
             let staged = stage(&target, &project.regenerable, work.reclamation.as_ref());
             match staged {
                 Ok(staged) => {
+                    moved_count += staged.moved.len();
                     if let Some(section) = &staged.section {
                         observations.record_section(slug, section);
                     }
@@ -445,6 +496,7 @@ pub fn stage_idle(
             }
         }
     }
+    moved_count
 }
 
 /// Reports one worktree's staging, each part on its own: what stays owed
@@ -531,36 +583,18 @@ impl Deferred {
     ) -> Option<Self> {
         let reclamation = wiring.work.as_ref().map(|work| work.reclamation.clone());
         let has_todo_work = !standings.0.is_empty() && reclamation.is_some();
-        let ad_hoc_projects: Vec<_ad_hoc::AdHocProject> = considered
-            .iter()
-            .map(|item| _ad_hoc::AdHocProject {
-                project: item.project.clone(),
-                reclamation: item.reclamation,
-                regenerable: item.regenerable.clone(),
-            })
-            .collect();
-        if !has_todo_work && ad_hoc_projects.is_empty() {
+        let ad_hoc = _ad_hoc::AdHocContext::new(home, env, admitted, considered, wiring);
+        if !has_todo_work && ad_hoc.projects.is_empty() {
             return None;
         }
         let runtime_active = crate::maintenance::runtime_gate(admitted.global());
-        let runtime_name = admitted
-            .global()
-            .runner_runtime()
-            .ok()
-            .map(|runtime| runtime.name().to_owned());
         Some(Self {
             home: home.clone(),
             runtime_active,
             observations,
             todo_projects: standings.0,
             reclamation,
-            ad_hoc: _ad_hoc::AdHocContext {
-                home: home.clone(),
-                env: env.clone(),
-                runtime_name,
-                wiring: wiring.clone(),
-                projects: ad_hoc_projects,
-            },
+            ad_hoc,
         })
     }
 
@@ -583,13 +617,14 @@ impl Deferred {
                     .collect();
                 let mut swept = Swept::default();
                 for dir in beside {
-                    sweep_todo(
+                    let _ = sweep_todo(
                         reclamation.as_ref(),
                         project,
                         &dir,
                         reported,
                         &mut swept,
                         &mut observations,
+                        None,
                     );
                 }
                 for todo in worktrees {
@@ -669,14 +704,15 @@ impl Deferred {
 /// Deletes each staging location in `dir` whose todo identity is one
 /// this home's work record holds for `project`, noting in `swept` what
 /// stays undeleted and a directory it could not read in full.
-fn sweep_todo(
+pub(super) fn sweep_todo(
     reclamation: &dyn WorktreeReclamation,
     project: &ProjectRef,
     dir: &Path,
     reported: &mut Reported,
     swept: &mut Swept,
     observations: &mut PassObservations,
-) {
+    budget: Option<&PressureBudget>,
+) -> usize {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) => {
@@ -687,11 +723,16 @@ fn sweep_todo(
             );
             swept.unread.insert(dir.to_path_buf());
             observations.mark_incomplete(&project.slug);
-            return;
+            return 0;
         }
     };
     let mut complete = true;
+    let mut deleted = 0usize;
     for entry in entries {
+        if budget.is_some_and(PressureBudget::exhausted) {
+            complete = false;
+            break;
+        }
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
@@ -723,7 +764,10 @@ fn sweep_todo(
         let staged = entry.path();
         let what = staged.display().to_string();
         match delete(&staged) {
-            Ok(()) => reported.settled(&project.slug, &what),
+            Ok(()) => {
+                deleted += 1;
+                reported.settled(&project.slug, &what);
+            }
             Err(error) => {
                 reported.owed(&project.slug, &what, &error.to_string());
                 swept.remaining.insert(todo);
@@ -734,12 +778,13 @@ fn sweep_todo(
     if complete {
         reported.settled(&project.slug, &dir.display().to_string());
     }
+    deleted
 }
 
 /// What a deferred pass's sweep left: todos whose output stays at a staging
 /// location, and directories it could not read in full.
 #[derive(Debug, Default)]
-struct Swept {
+pub(super) struct Swept {
     remaining: BTreeSet<TodoId>,
     unread: BTreeSet<PathBuf>,
 }

@@ -199,6 +199,7 @@ fn read(args: &ReadArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         &ctx.home,
         &project,
         &ctx.github,
+        &ctx.screening_gate,
         args.pull,
         args.comment.as_deref(),
         &|| clock.now(),

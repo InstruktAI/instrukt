@@ -164,7 +164,7 @@ rules:
   escalation.
 - **Lock-free screening & direct GitHub SDK writes**: all GitHub REST/GraphQL
   calls (`octocrab`) and per-comment safety screening calls
-  (`instrukt_screening::is_safe`, one try per tick via
+  (`instrukt_screening::is_safe` with no pause between attempts via
   `CallerWait::Within(Duration::ZERO)` through the host-supplied outside gate)
   run outside `state/writer.lock`; `reflection.lock` is also released before
   invoking `instrukt_screening::is_safe`. All outside comments in a candidate's
@@ -605,10 +605,9 @@ withheld marker carrying only its speaker identity and comment link (never raw
 text or raw model-authored reason as instructions), and code posts one
 deterministic, factual escalation notice as the project App on that issue or
 pull request naming the exact comment link and author so maintainers can review
-it (deduplicated to once per flagged comment); while the screening endpoint is
-temporarily unavailable (`waiting` under
-`project/instrukt/design/architecture/outside-gate`), handover waits and
-retries rather than delivering unscreened outside text or dropping the mention.
+it (deduplicated to once per flagged comment). When screening returns
+`waiting`, handover retains the mention for retry without delivering
+unscreened text.
 Unaddressed comments never wake any todo agent or change any todo record on
 their own.
 

@@ -1,13 +1,15 @@
 //! Declarations, closed cause vocabularies, and envelope builders for the
-//! eight `instrukt.upkeep.*` platform lifecycle families
+//! nine `instrukt.upkeep.*` platform lifecycle families
 //! (`project/instrukt/spec/domain/runner`).
+
+use std::collections::BTreeSet;
 
 use instrukt_core::event_type::DeliveryKind;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::interfaces::UpdateFailureStage;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::events::{
     DataField, DataFieldType, DataValueKind, EmissionContext, EnvelopeError, EventDeclaration,
@@ -28,10 +30,11 @@ pub enum UpkeepArea {
     ReviewReadiness,
     Backup,
     SelfUpdate,
+    DiskHeadroom,
 }
 
 impl UpkeepArea {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Checkout,
         Self::Publication,
         Self::GraphHandoff,
@@ -40,6 +43,7 @@ impl UpkeepArea {
         Self::ReviewReadiness,
         Self::Backup,
         Self::SelfUpdate,
+        Self::DiskHeadroom,
     ];
 
     pub const fn family(self) -> &'static str {
@@ -52,6 +56,7 @@ impl UpkeepArea {
             Self::ReviewReadiness => "instrukt.upkeep.review_readiness",
             Self::Backup => "instrukt.upkeep.backup",
             Self::SelfUpdate => "instrukt.upkeep.self_update",
+            Self::DiskHeadroom => "instrukt.upkeep.disk_headroom",
         }
     }
 
@@ -65,6 +70,7 @@ impl UpkeepArea {
             Self::ReviewReadiness => "instrukt.upkeep.review_readiness.stalled",
             Self::Backup => "instrukt.upkeep.backup.stalled",
             Self::SelfUpdate => "instrukt.upkeep.self_update.stalled",
+            Self::DiskHeadroom => "instrukt.upkeep.disk_headroom.stalled",
         }
     }
 
@@ -78,6 +84,7 @@ impl UpkeepArea {
             Self::ReviewReadiness => "instrukt.upkeep.review_readiness.recovered",
             Self::Backup => "instrukt.upkeep.backup.recovered",
             Self::SelfUpdate => "instrukt.upkeep.self_update.recovered",
+            Self::DiskHeadroom => "instrukt.upkeep.disk_headroom.recovered",
         }
     }
 
@@ -103,6 +110,7 @@ impl UpkeepArea {
             Self::ReviewReadiness => ReviewReadinessStalled::declaration(),
             Self::Backup => BackupStalled::declaration(),
             Self::SelfUpdate => SelfUpdateStalled::declaration(),
+            Self::DiskHeadroom => DiskHeadroomStalled::declaration(),
         }
     }
 
@@ -122,6 +130,9 @@ impl UpkeepArea {
             }
             Self::Backup => "This computer's home backup standing is healthy again.",
             Self::SelfUpdate => "This computer's automatic self-update standing cleared.",
+            Self::DiskHeadroom => {
+                "This computer's monitored volumes recovered above the disk headroom recovery mark."
+            }
         };
         let (subject_kind, home_kinds, data_fields) = if self.is_project() {
             (
@@ -156,7 +167,7 @@ impl UpkeepArea {
     }
 }
 
-/// All 16 `instrukt.upkeep.*` declarations for builtin catalog registration.
+/// All 18 `instrukt.upkeep.*` declarations for builtin catalog registration.
 pub fn declarations() -> Vec<EventDeclaration> {
     let mut out = Vec::with_capacity(UpkeepArea::ALL.len() * 2);
     for area in UpkeepArea::ALL {
@@ -553,6 +564,114 @@ impl SelfUpdateStalled {
     }
 }
 
+/// Maximum ranked directory estimates carried by `instrukt.upkeep.disk_headroom.stalled`.
+pub const MAX_DISK_DIRECTORIES: usize = 8;
+
+/// Maximum encoded JSON byte size admitted for `instrukt.upkeep.disk_headroom.stalled` data.
+pub const MAX_DISK_STALLED_JSON_BYTES: usize = 2048;
+
+/// Bounded opaque reference to the affected volume on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiskVolumeRef {
+    pub device: u64,
+    pub root: String,
+}
+
+impl DataFieldType for DiskVolumeRef {
+    const KIND: DataValueKind = DataValueKind::Object;
+}
+
+/// One bounded ranked directory estimate on the affected volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiskDirectoryEstimate {
+    pub label: String,
+    pub size_bytes: u64,
+}
+
+/// Payload for `instrukt.upkeep.disk_headroom.stalled`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiskHeadroomStalled {
+    pub stuck_state: String,
+    pub floor_bytes: u64,
+    pub available_bytes: u64,
+    pub volume: DiskVolumeRef,
+    pub directories: Vec<DiskDirectoryEstimate>,
+    pub partial: bool,
+}
+
+impl DiskHeadroomStalled {
+    pub fn declaration() -> EventDeclaration {
+        install_stalled_declaration(
+            UpkeepArea::DiskHeadroom,
+            "A monitored volume remained below the configured disk headroom floor after owned reclamation.",
+            vec![
+                DataField::of::<String>("stuck_state"),
+                DataField::of::<u64>("floor_bytes"),
+                DataField::of::<u64>("available_bytes"),
+                DataField::of::<DiskVolumeRef>("volume"),
+                DataField::of::<Vec<DiskDirectoryEstimate>>("directories"),
+                DataField::of::<bool>("partial"),
+            ],
+        )
+    }
+}
+
+/// Validates semantic invariants on a decoded [`DiskHeadroomStalled`] payload.
+/// Errors are static strings and never echo untrusted values.
+pub fn validate_disk_headroom_stalled_payload(
+    payload: &DiskHeadroomStalled,
+) -> Result<(), &'static str> {
+    if payload.stuck_state.len() != 64
+        || !payload
+            .stuck_state
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("invalid disk_headroom.stalled payload: invalid stuck_state");
+    }
+    if payload.floor_bytes == 0 || payload.available_bytes >= payload.floor_bytes {
+        return Err(
+            "invalid disk_headroom.stalled payload: measurements do not represent a breach",
+        );
+    }
+    if !crate::host_resources::is_valid_root_label(&payload.volume.root) {
+        return Err("invalid disk_headroom.stalled payload: invalid volume root label");
+    }
+    if payload.directories.len() > MAX_DISK_DIRECTORIES {
+        return Err("invalid disk_headroom.stalled payload: too many directory estimates");
+    }
+    let mut seen = BTreeSet::new();
+    for entry in &payload.directories {
+        if !crate::host_resources::is_valid_root_label(&entry.label) {
+            return Err("invalid disk_headroom.stalled payload: invalid directory label");
+        }
+        if !seen.insert(entry.label.as_str()) {
+            return Err("invalid disk_headroom.stalled payload: duplicate directory label");
+        }
+    }
+    Ok(())
+}
+
+/// Decodes and strictly validates an untrusted `instrukt.upkeep.disk_headroom.stalled`
+/// event data object. Enforces a wire byte cap, rejects unknown fields, and
+/// returns static error strings without echoing untrusted values.
+pub fn validate_disk_headroom_stalled(
+    data: &Map<String, Value>,
+) -> Result<DiskHeadroomStalled, &'static str> {
+    let encoded = serde_json::to_vec(data)
+        .map_err(|_| "invalid disk_headroom.stalled payload: unreadable json")?;
+    if encoded.len() > MAX_DISK_STALLED_JSON_BYTES {
+        return Err("invalid disk_headroom.stalled payload: exceeds maximum size");
+    }
+    let payload: DiskHeadroomStalled = serde_json::from_slice(&encoded)
+        .map_err(|_| "invalid disk_headroom.stalled payload: malformed schema")?;
+    validate_disk_headroom_stalled_payload(&payload)?;
+    Ok(payload)
+}
+
 /// Payload for `instrukt.upkeep.<project-area>.recovered`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectUpkeepRecovered {
@@ -578,6 +697,7 @@ pub enum UpkeepFact {
     ReviewReadinessStalled(ReviewReadinessStalled),
     BackupStalled(BackupStalled),
     SelfUpdateStalled(SelfUpdateStalled),
+    DiskHeadroomStalled(DiskHeadroomStalled),
     ProjectRecovered {
         area: UpkeepArea,
         payload: ProjectUpkeepRecovered,
@@ -599,6 +719,7 @@ impl UpkeepFact {
             Self::ReviewReadinessStalled(_) => UpkeepArea::ReviewReadiness,
             Self::BackupStalled(_) => UpkeepArea::Backup,
             Self::SelfUpdateStalled(_) => UpkeepArea::SelfUpdate,
+            Self::DiskHeadroomStalled(_) => UpkeepArea::DiskHeadroom,
             Self::ProjectRecovered { area, .. } | Self::InstallRecovered { area, .. } => *area,
         }
     }
@@ -613,6 +734,7 @@ impl UpkeepFact {
             Self::ReviewReadinessStalled(_) => ReviewReadinessStalled::declaration(),
             Self::BackupStalled(_) => BackupStalled::declaration(),
             Self::SelfUpdateStalled(_) => SelfUpdateStalled::declaration(),
+            Self::DiskHeadroomStalled(_) => DiskHeadroomStalled::declaration(),
             Self::ProjectRecovered { area, .. } | Self::InstallRecovered { area, .. } => {
                 area.recovered_declaration()
             }
@@ -663,6 +785,11 @@ impl UpkeepFact {
                 serde_json::to_value(p)?,
             ),
             Self::SelfUpdateStalled(p) => (
+                install_subject(&context.source)?,
+                EventHome::None,
+                serde_json::to_value(p)?,
+            ),
+            Self::DiskHeadroomStalled(p) => (
                 install_subject(&context.source)?,
                 EventHome::None,
                 serde_json::to_value(p)?,

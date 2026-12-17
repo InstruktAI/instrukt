@@ -144,6 +144,16 @@ authorization and derived workflow state.
   local fact `runner.worktree_submitted` that wakes the project's standing
   integrator (`project/instrukt/spec/feature/runner/worktree-submission`).
 
+**Host-resource admission**
+: The runner's decision for a wake on whether this computer can take new
+  unattended work. A ceiling contributes a reason to defer pickup. Only
+  when every ceiling permits pickup can the runner proceed.
+
+**Disk pressure episode**
+: One installation's continuous shortage across its monitored volumes,
+  from the first confirmed breach through recovery of the whole set
+  (`project/instrukt/spec/feature/runner/host-resource-admission`).
+
 **Maintenance obstruction**
 : A stuck state of the computer's mechanical upkeep in one upkeep area of one
   project or of the installation, identified by its stuck-state identity and
@@ -735,6 +745,40 @@ responsibility is distinct from its configured role class.
   serializes invocations; a tick exits at once while `instrukt run` holds it.
   The last wake-up is a row of the state database.
 
+#### Host-resource admission within a wake
+
+The invocation owns one synchronous decision shared by all projects.
+Every wake evaluates it even without eligible work or available models.
+It applies to fresh automatic pickup where workflow assigns the work
+phase, including fresh task occurrences and work eligible after a hold
+release. Deferral precedes claiming work or reserving a start. Preparation,
+deliberate entry, mention handover, reconciliation of existing reservations,
+running sessions and independent upkeep and event processing retain their
+own eligibility rules. No hold, claim release or change to autostart settings
+represents resource pressure
+(`project/instrukt/spec/feature/runner/work-dispatch`).
+
+Disk admission takes its thresholds from
+`project/instrukt/spec/domain/configuration`. Each pass includes the home
+and every registered checkout present as a directory, independent of
+project configuration or module admission. A confirmed absent checkout or
+one replaced by a non-directory is reported locally and skipped, just as
+in project admission. Its registration alone cannot block pickup or
+recovery. A returning directory participates in the next sample.
+
+The runner measures unprivileged available bytes once per distinct device.
+On a low reading it asks reclamation for relief and samples the whole set
+again. A confirmed low volume after relief suffices to open an episode
+(`project/instrukt/spec/feature/runner/host-resource-admission`).
+
+Failure to inspect the home, establish which checkouts exist or measure
+a monitored device leaves evidence incomplete. The runner reports the
+affected root and cause locally, defers new work and retries on the next
+wake. Uncertainty alone neither opens nor clears an episode. An unreadable
+standing or failed transition write likewise leaves pickup deferred.
+A committed transition needs no transport acknowledgement to take effect.
+Samples and the decision expire with the wake (`sdlc/policy/state-storage`).
+
 #### Standing-agent session binding
 
 - **Root entity:** The continuing responsibility's runtime binding.
@@ -831,7 +875,7 @@ responsibility is distinct from its configured role class.
 | Owner | The runner (runner table in `state/instrukt.db`, schema migration 48). |
 | Loss cost | Pending submitted ad-hoc worktrees lose automatic waiting-output reclamation and post-merge cleanup until re-submitted with `instrukt repo submit`; no git history, commit, work record, or already-published event is lost. |
 | Medium | Table `worktree_submissions` in `state/instrukt.db` (SQLite WAL, `synchronous = FULL`), inheriting the backup-first upgrade boundary (`instrukt install`, `instrukt backup restore`), home backup, and sidecar-free non-migrating reader contract without a separate SQLite store. |
-| Write isolation | Shares `state/writer.lock` with `events` so `instrukt repo submit` commits the submission fact and `runner.worktree_submitted` in one atomic transaction (`project/instrukt/design/architecture/homes`). All git, runtime, filesystem, and remote reclamation work runs outside `state/writer.lock` and `state/runner.lock`, serialized by non-blocking `state/ad-hoc-release.lock` (registered in live-home restore's fixed lock set beside `state/delivered-release.lock`, never taken by interactive commands); only the single-row conditional retirement delete takes `state/writer.lock` briefly in `ad-hoc-release` → `writer` order. |
+| Write isolation | Shares `state/writer.lock` with `events` so `instrukt repo submit` commits the submission fact and `runner.worktree_submitted` in one atomic transaction (`project/instrukt/design/architecture/homes`). Both reclamation passes use non-blocking `state/ad-hoc-release.lock` outside `state/writer.lock`. The pressure pass may reclaim waiting output under the invocation’s `state/runner.lock` before taking the runtime dispatch lock. Deferred release stays outside `state/runner.lock`. Only its conditional retirement takes `state/writer.lock` briefly in `ad-hoc-release` → `writer` order (`project/instrukt/spec/feature/work/state-database`). |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across invocations, crashes, and restarts until superseded or retired on post-merge settlement. |
 | Bound and retirement | Strictly bounded to currently active submitted ad-hoc worktrees on this computer (one row per `(project, worktree)`); re-submissions replace in place and settled post-merge rows are deleted conditionally on `(project, worktree, submission_id)`, keeping current state apart from history in `events`. |
@@ -985,6 +1029,10 @@ outside gate and is never an obstruction, however long it lasts.
 
 ### Mechanical worktree reclamation
 
+Before pickup, host-resource admission can request one bounded output-only
+reclamation pass; its eligibility, safeguards and release boundaries follow
+`project/instrukt/spec/feature/runner/worktree-reclamation`.
+
 On each invocation, after its dispatch and event work, the runner reclaims
 worktree disk across every considered project (`todos` or `events` switched
 on; registered projects with both off are not considered and add no wake-up
@@ -1107,10 +1155,13 @@ cannot clear is a maintenance obstruction of the reclamation area
 
 ### Maintenance attention
 
-Maintenance attention turns the runner's observation of its own upkeep into
-maintenance obstructions under
-`project/instrukt/spec/feature/runner/maintenance-attention`. It is active
-whenever `runner.runtime` is configured; otherwise it appends nothing.
+Maintenance attention records obstructions under
+`project/instrukt/spec/feature/runner/maintenance-attention` when
+`runner.runtime` is configured. Disk pressure also needs its local standing
+on a computer running todo pickup without event transport. Its transitions
+are recorded on runner wakes independently of transport admission.
+Publication and delivery follow
+`project/instrukt/spec/feature/runner/event-transport`.
 
 **Upkeep areas.** Each area is one lifecycle family,
 `instrukt.upkeep.<area>.stalled` and `instrukt.upkeep.<area>.recovered`, with
@@ -1126,6 +1177,12 @@ one subject per project or per installation:
 | `review_readiness` | The GitHub pass of each project opted in to automatic review | Readiness unmet | GitHub cannot be asked | Unmet readiness |
 | `backup` | Each wake, from the local home backup standing query | A failed latest run, staleness past the backup staleness threshold, or unreadable backup bookkeeping | Backup unconfigured or never yet attempted | The standing |
 | `self_update` | Each wake, from the self-update standing query, whose failed stage stands only while it holds (Self-update, *A recorded failure stands only while it holds*) | The standing reports a failed stage: a poll the channel refused, an install (download and verification included), a convergence or a post-install assessment | A poll the release channel answered as temporarily unavailable, however long that lasts; a convergence pending; never yet checked | The failed stage and the active release |
+
+The installation area `disk_headroom` takes its observation from host-resource
+admission. An open episode uses the recovery mark on every monitored
+volume, including after reclamation and across restarts. The stuck-state
+digest identifies the ceiling alone. Changes in readings, thresholds,
+directory estimates or which devices are low leave that identity intact.
 
 An area not observed in a wake — its project not considered, its pass not run,
 its outside system temporarily unavailable, a sync still running — changes
@@ -1166,14 +1223,12 @@ project's origin, a company home's repository included, and subject
 `install:<computer>/instrukt`. Payloads, delivery and occurrence identities
 are declared under Domain events emitted and Event-platform facts emitted.
 
-**State.** Maintenance attention adds no store, table, queue, schedule or
-retry loop. The upkeep facts are authoritative records in the event log of
-`state/instrukt.db`; the open obstruction of an area is derived from them and
-rebuilt by reading them; the stuck-state identity is computed in the wake and
-kept nowhere else. The event log's existing index by type and origin project,
-whose entries are ordered by position, is what keeps the comparison
-independent of history; maintenance attention adds no index or migration. An upkeep fact creates no dispatch
-admission predicate and no todo hold.
+**State.** The local event log in `state/instrukt.db` owns the durable
+transition history. Its type and origin index supplies the latest standing
+without a history scan. Host-resource admission uses the previous disk
+standing to select the applicable threshold for fresh measurements.
+Other upkeep areas have no bearing on pickup. Maintenance attention never
+places a todo hold (`sdlc/policy/state-storage`).
 
 ### Mechanical thread retention
 
@@ -2066,6 +2121,30 @@ release supersedes an undelivered older hold on the same installation subject.
 It activates the local standing `installation-inspector` procedure where
 published and `events` is enabled; the event authorizes nothing by itself.
 
+The local installation family `instrukt.upkeep.disk_headroom` uses the
+installation subject and origin below, state delivery and the predecessor
+chain of Maintenance attention. Its `stalled` fact carries `stuck_state`,
+`floor_bytes`, `available_bytes` and `volume` for the least available
+confirmed low device, plus `directories` and `partial`. Byte counts are
+nonnegative integers. The volume names the device and a monitored root
+on it, even when sizing fails. Each entry in the bounded `directories`
+ranking pairs a `label` for an owned directory or project root on that
+device with its estimated `size_bytes`. The `partial` flag covers incomplete
+or unavailable results. The `recovered` fact carries the `stuck_state` it ends.
+
+The home and its owned directories have fixed labels; project references
+identify each registered directory on its device independently of registry
+order. Neither the fact nor its deliveries carry project names, paths, file
+contents, secrets or raw errors (`system/policy/information-boundaries`,
+`sdlc/policy/security-awareness`); local `instrukt events status` resolves
+those references on the emitting computer
+(`project/instrukt/spec/feature/runner/module-installation`).
+
+Only the emitting computer's retained `operator-alert` consumer delivers
+the open stall (`project/instrukt/spec/feature/runner/anomaly-notification`);
+recovery is silent. Both types are excluded from procedure activation
+(`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
+
 The installation upkeep families of Maintenance attention,
 `instrukt.upkeep.backup.*` and `instrukt.upkeep.self_update.*`, are platform
 lifecycle families declaring `stalled` and `recovered`, both
@@ -2127,6 +2206,8 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 - **History** — [project/instrukt/spec/feature/runner/history](../feature/runner/history.md) — local extraction via runtime's non-live `ColdTextSource` and merged search across computers.
 - **Work dispatch** — `project/instrukt/spec/feature/runner/work-dispatch`
   — choose automatic or deliberate pickup of eligible work.
+- **Host-resource admission** — [project/instrukt/spec/feature/runner/host-resource-admission](../feature/runner/host-resource-admission.md)
+  — protect disk headroom while unattended work waits for capacity.
 - **Session continuity** — `project/instrukt/spec/feature/runner/session-continuity`
   — keyed start orchestration, session reuse, five-state observation, refusing
   a feature the chosen runtime cannot carry, and native delegation with

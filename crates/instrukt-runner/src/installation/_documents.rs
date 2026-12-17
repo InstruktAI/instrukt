@@ -8,6 +8,14 @@ use instrukt_core::workspace::{self, EnvelopeMigration};
 
 use super::{BackupTargets, MigrationError, MigrationFindings, MigrationParticipant};
 
+pub(super) fn machine_files(home: &Home) -> [PathBuf; 3] {
+    [
+        home.global_config(),
+        home.agents_file(),
+        home.agents_deployment_file(),
+    ]
+}
+
 pub(super) struct Configuration {
     machine_files: [PathBuf; 3],
     pending: MachineMigration,
@@ -16,11 +24,7 @@ pub(super) struct Configuration {
 impl Configuration {
     pub(super) fn inspect(home: &Home) -> Result<Self, MigrationError> {
         Ok(Self {
-            machine_files: [
-                home.global_config(),
-                home.agents_file(),
-                home.agents_deployment_file(),
-            ],
+            machine_files: machine_files(home),
             pending: config::machine_migration(home)?,
         })
     }
