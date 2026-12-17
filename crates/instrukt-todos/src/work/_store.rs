@@ -1033,9 +1033,9 @@ impl Store {
         branch: Option<ReleasedBranch>,
         worktrees: Vec<PathBuf>,
     ) -> Result<Completed, WorkError> {
-        self.write(|tx, path, project| {
+        let (outcome, completed_holders) = self.write(|tx, path, project| {
             let Some(mut live) = load_own(tx, path, project, id)? else {
-                return Ok(Completed::Gone);
+                return Ok((Completed::Gone, Vec::new()));
             };
             tx.execute(
                 "DELETE FROM withdrawal_intents WHERE todo_id = ?1",
@@ -1047,7 +1047,10 @@ impl Store {
             // the next pull, so that pull reads it unconditionally.
             forget_etag(tx, path, project, id)?;
             if !live.record.is_live() {
-                return Ok(Completed::NotLive(Box::new(written(tx, path, id)?)));
+                return Ok((
+                    Completed::NotLive(Box::new(written(tx, path, id)?)),
+                    Vec::new(),
+                ));
             }
             let before = live.record.clone();
             live.reflection.etag = None;
@@ -1081,15 +1084,23 @@ impl Store {
                         .map(|(prior, after)| (Some(prior), &after.record)),
                 ),
             )?;
-            Ok(Completed::Withdrawn(Box::new(written(tx, path, id)?)))
-        })
+            let holders = completed_holders.into_iter().map(|(_, row)| row).collect();
+            Ok((
+                Completed::Withdrawn(Box::new(written(tx, path, id)?)),
+                holders,
+            ))
+        })?;
+        for holder in &completed_holders {
+            log_completed_holder(holder);
+        }
+        Ok(outcome)
     }
 
     /// Re-evaluates all open structural holders of the project inside one
     /// short writer transaction and transitions every qualifying non-protected
     /// holder to `Delivered` (`dependencies-and-holds`, catch-up on runner pass).
     pub fn complete_qualifying_holders(&self, now: Timestamp) -> Result<Vec<LocalItem>, WorkError> {
-        self.write(|tx, path, project| {
+        let completed = self.write(|tx, path, project| {
             let nodes = load_project_nodes(tx, path, project)?;
             let completed = complete_holders_in_tx(tx, path, project, &nodes, None, &[])?;
             if !completed.is_empty() {
@@ -1105,8 +1116,26 @@ impl Store {
                 )?;
             }
             Ok(completed.into_iter().map(|(_, row)| row).collect())
-        })
+        })?;
+        for holder in &completed {
+            log_completed_holder(holder);
+        }
+        Ok(completed)
     }
+}
+
+/// Emits the standard `work_recorded` observability record after a holder
+/// completion transaction commits.
+pub(crate) fn log_completed_holder(item: &LocalItem) {
+    tracing::info!(
+        event = "work_recorded",
+        change = "completed_holder",
+        project = %item.record.project,
+        todo = %item.record.slug,
+        id = %item.record.id,
+        revision = item.record.revision,
+        "work record changed"
+    );
 }
 
 /// Commits the local change `mine` inside `tx`, computed from `base`, the

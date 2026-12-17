@@ -370,16 +370,7 @@ impl<'w> Session<'w> {
         }
         for id in propagated {
             if let Some(index) = self.find_id(&id) {
-                let item = &self.items[index];
-                tracing::info!(
-                    event = "work_recorded",
-                    change = "completed_holder",
-                    project = %item.record.project,
-                    todo = %item.record.slug,
-                    id = %item.record.id,
-                    revision = item.record.revision,
-                    "work record changed"
-                );
+                _store::log_completed_holder(&self.items[index]);
             }
         }
         Ok(value)

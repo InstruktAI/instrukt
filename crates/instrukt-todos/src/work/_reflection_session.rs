@@ -85,22 +85,13 @@ impl<'w> ReflectionSession<'w> {
             .iter()
             .map(|it| super::_graph::GroupNode::of(&it.record))
             .collect();
-        if !super::_graph::completable_holders(&group_nodes, &BTreeSet::new(), None).is_empty() {
-            let completed = session.store.complete_qualifying_holders(session.now)?;
-            for item in &completed {
-                tracing::info!(
-                    event = "work_recorded",
-                    change = "completed_holder",
-                    project = %item.record.project,
-                    todo = %item.record.slug,
-                    id = %item.record.id,
-                    revision = item.record.revision,
-                    "work record changed"
-                );
-            }
-            if !completed.is_empty() {
-                session.reload()?;
-            }
+        if !super::_graph::completable_holders(&group_nodes, &BTreeSet::new(), None).is_empty()
+            && !session
+                .store
+                .complete_qualifying_holders(session.now)?
+                .is_empty()
+        {
+            session.reload()?;
         }
         // Anchored here, before any capability lock wait, so a wait for it
         // is part of every GitHub answer's elapsed time.
