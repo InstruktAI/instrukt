@@ -183,19 +183,16 @@ command installs.
     failed, unfinished or unchecked tip cannot hide an eligible predecessor.
     Missing evidence never counts as success. An unreadable selection fails
     closed. There is no work behind the tag or for an already current build.
-  - Refreshes run serially. The nightly refresh checks the inputs selected by
-    `project/instrukt/policy/testing` against the published `edge` baseline
-    (`SHA256SUMS`) and runs the selected hosted `macos` checks on the selected
-    commit. A test-only change can require macOS checks without producing a
-    build; when neither checks nor a build are due, the refresh leaves the
-    published release and its tag in place. First publication, an incomplete
-    refresh, or uncertain input selection requires full verification and a
-    complete build.
-  - Only after all selected macOS checks pass and the latest Linux result,
-    `main` ancestry, and tag order are confirmed does the shared build run.
-    Selection, checks, workspace version, archives, and publication refer to
-    the same commit even if `main` advances. A failed check stops the
-    refresh before building without trying another revision that night.
+  - Refreshes run serially. Every selected revision requires the full hosted
+    macOS suite under `project/instrukt/policy/testing` and a complete build,
+    including revisions that change only tests or documentation. The current
+    build is the one named by `SHA256SUMS`. An unfinished refresh at the tag
+    still requires verification.
+  - After the suite passes, the refresh confirms the latest Linux result,
+    `main` ancestry and tag order before starting the shared build. Checks,
+    workspace version, archives and publication refer to the selected commit
+    even if `main` advances. A failed check ends the refresh without trying
+    another revision that night.
 <!-- /planned-change:self-update-from-checkout -->
   - The `edge` tag only moves forward along `main`: a revision behind the tagged
     commit publishes nothing, and the tagged commit itself only completes a
