@@ -187,8 +187,28 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
     assert_eq!(todos[0].kind, "change");
     let todo_id = &todos[0].id;
 
-    let show_run = project.env.run(project.repo.path(), ["todo", "show", slug]);
+    let show_run = project
+        .env
+        .run(project.repo.path(), ["todo", "show", slug, "--json"]);
     assert!(show_run.get_output().status.success());
+    let shown: serde_json::Value = serde_json::from_slice(&show_run.get_output().stdout)?;
+    assert_eq!(shown["ledger"]["adopted_contribution"]["head"], head2);
+    assert_eq!(
+        shown["ledger"]["adopted_contribution"]["entry_current"],
+        true
+    );
+    assert_eq!(
+        shown["ledger"]["adopted_contribution"]["ancestry_preserved"],
+        true
+    );
+    assert_eq!(
+        shown["ledger"]["adopted_contribution"]["contributor_login"],
+        "outsider-dev"
+    );
+    assert_eq!(
+        shown["ledger"]["adopted_contribution"]["owner_actor"],
+        "owner-alice"
+    );
     let input_run = project.env.run(
         project.repo.path(),
         ["todo", "artifacts", "read", slug, "input"],

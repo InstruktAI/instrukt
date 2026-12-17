@@ -89,6 +89,7 @@ pub(crate) struct Observations {
     pub commit_writers: BTreeSet<String>,
     pub grounding: BTreeMap<String, GroundingChange>,
     pub judged_grounding: BTreeMap<String, GroundingChange>,
+    pub adopted_ancestry_preserved: Option<bool>,
 }
 
 /// Drift classification for a tracked artifact.
@@ -279,6 +280,26 @@ pub struct IrreversibilityFact {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AdoptedContributionFact {
+    pub repository: String,
+    pub pull_request: u64,
+    pub source_url: String,
+    pub offer_id: String,
+    pub comparison_digest: ContentDigest,
+    pub head: CommitSha,
+    pub comparison_base: CommitSha,
+    pub target_branch: String,
+    pub contributor_login: String,
+    pub owner_actor: String,
+    pub decision_comment_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_comment_url: Option<String>,
+    pub entry_current: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ancestry_preserved: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GatesFact {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_workspace_attempt: Option<String>,
@@ -307,6 +328,8 @@ pub struct TodoLedger {
     pub delivery_commit: Option<CommitSha>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub irreversibility: Option<IrreversibilityFact>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adopted_contribution: Option<AdoptedContributionFact>,
     pub workspace: WorkspaceFact,
     pub active_attempts: Vec<AttemptFact>,
     pub artifacts: Vec<ArtifactFact>,
@@ -355,6 +378,30 @@ impl TodoLedger {
             lines.push(format!(
                 "irreversible: {} ({}; by {} #{})",
                 irr.irreversible, irr.reason, irr.by, irr.sequence
+            ));
+        }
+        if let Some(adopted) = &self.adopted_contribution {
+            let standing = if adopted.entry_current {
+                "current work entry"
+            } else {
+                "superseded"
+            };
+            let ancestry = match adopted.ancestry_preserved {
+                Some(true) => "; ancestry preserved",
+                Some(false) => "; ancestry MISSING",
+                None => "",
+            };
+            lines.push(format!(
+                "adopted contribution: {}#{} ({standing}{ancestry})",
+                adopted.repository, adopted.pull_request
+            ));
+            lines.push(format!(
+                "  head: {} (base {}, target {})",
+                adopted.head, adopted.comparison_base, adopted.target_branch
+            ));
+            lines.push(format!(
+                "  contributor: @{}, adopted by @{} (offer {})",
+                adopted.contributor_login, adopted.owner_actor, adopted.offer_id
             ));
         }
 
@@ -882,6 +929,12 @@ pub fn waiting_for_irreversibility_sign_off(evidence: &TodoEvidence, setting_on:
     }
     if crate::evidence::in_active_build(&evidence.stamps, &evidence.artifacts)
         || crate::evidence::current_irreversibility_wait(&evidence.stamps, &evidence.artifacts)
+        || crate::evidence::current_adopted_entry(
+            evidence.adopted_contribution.as_ref(),
+            &evidence.stamps,
+            &evidence.artifacts,
+        )
+        .is_some()
     {
         return true;
     }
@@ -901,6 +954,12 @@ pub fn dispatch_phase(evidence: &TodoEvidence) -> AutostartPhase {
     }
     if crate::evidence::work_gate_released(&evidence.stamps, &evidence.artifacts)
         || crate::evidence::in_active_build(&evidence.stamps, &evidence.artifacts)
+        || crate::evidence::current_adopted_entry(
+            evidence.adopted_contribution.as_ref(),
+            &evidence.stamps,
+            &evidence.artifacts,
+        )
+        .is_some()
     {
         return AutostartPhase::Work;
     }
@@ -1555,6 +1614,13 @@ pub(crate) fn derive_ledger(
         {
             reasons.push(why);
         }
+        if evidence.adopted_contribution.is_some()
+            && observed.adopted_ancestry_preserved == Some(false)
+        {
+            reasons.push(
+                "candidate does not contain adopted contribution commit in its ancestry".to_owned(),
+            );
+        }
         if reasons.is_empty()
             && let Some(commit) = head
         {
@@ -1566,6 +1632,31 @@ pub(crate) fn derive_ledger(
             IntegrateGateStatus::Blocked { reasons }
         }
     };
+
+    let adopted_contribution = evidence.adopted_contribution.as_ref().map(|adopted| {
+        let entry_current = crate::evidence::current_adopted_entry(
+            Some(adopted),
+            &evidence.stamps,
+            &evidence.artifacts,
+        )
+        .is_some();
+        AdoptedContributionFact {
+            repository: adopted.repository.clone(),
+            pull_request: adopted.pull_request,
+            source_url: adopted.source_url.clone(),
+            offer_id: adopted.offer_id.clone(),
+            comparison_digest: adopted.comparison_digest.clone(),
+            head: adopted.head.clone(),
+            comparison_base: adopted.comparison_base.clone(),
+            target_branch: adopted.target_branch.clone(),
+            contributor_login: adopted.contributor_login.clone(),
+            owner_actor: adopted.owner_actor.clone(),
+            decision_comment_key: adopted.decision_comment_key.clone(),
+            decision_comment_url: adopted.decision_comment_url.clone(),
+            entry_current,
+            ancestry_preserved: observed.adopted_ancestry_preserved,
+        }
+    });
 
     let prerequisites_satisfied = prerequisites
         .iter()
@@ -1586,6 +1677,7 @@ pub(crate) fn derive_ledger(
         hold_needs_human: evidence.hold.as_ref().map(|h| h.needs_human),
         delivery_commit: evidence.delivery.clone(),
         irreversibility,
+        adopted_contribution,
         workspace,
         active_attempts,
         artifacts,
@@ -2657,5 +2749,102 @@ mod tests {
         });
         assert!(authorized_task_plan(&ev).is_none());
         assert!(!task_approval_satisfied(&ev));
+    }
+
+    #[test]
+    fn adopted_contribution_enters_work_waits_for_irreversibility_without_plan_and_supersedes_on_new_input()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut ev = todo(TodoKind::Change)
+            .artifact(artifact_names::INPUT, "adopted proposal v1")
+            .build();
+        let adopted_input = digest("adopted proposal v1");
+        ev.adopted_contribution = Some(crate::evidence::AdoptedContribution {
+            repository: "acme/demo".into(),
+            pull_request: 42,
+            source_url: "https://github.com/acme/demo/pull/42".into(),
+            offer_id: "offer-42".into(),
+            comparison_digest: digest("cmp-42"),
+            head: sha('c'),
+            comparison_base: sha('a'),
+            target_branch: "main".into(),
+            contributor_login: "outsider-dev".into(),
+            owner_actor: "owner-alice".into(),
+            decision_comment_key: "issuecomment:100".into(),
+            decision_comment_url: None,
+            decision_writers: vec!["owner-alice".into()],
+            decided_at: jiff::Timestamp::from_second(1_800_000_000)?,
+            input_digest: adopted_input.clone(),
+        });
+
+        // 1. Enters Work phase directly with no invented BuildStarted / BuildComplete.
+        assert_eq!(dispatch_phase(&ev), AutostartPhase::Work);
+        assert!(ev.stamps.is_empty());
+        let initial_ledger = derive_ledger(
+            &ev,
+            &Observations {
+                adopted_ancestry_preserved: Some(true),
+                ..Observations::default()
+            },
+            Vec::new(),
+            true,
+        );
+        let adopted_fact = initial_ledger
+            .adopted_contribution
+            .as_ref()
+            .ok_or("missing adopted_contribution ledger fact")?;
+        assert!(adopted_fact.entry_current);
+        assert_eq!(adopted_fact.ancestry_preserved, Some(true));
+        assert_eq!(adopted_fact.comparison_base, sha('a'));
+        assert_eq!(adopted_fact.head, sha('c'));
+
+        // 2. Irreversibility classification without a plan enters human sign-off wait.
+        ev.stamps
+            .push(irr_stamp(true, "mutates published schema", 5));
+        assert!(irreversibility_sign_off_owed(&ev, true));
+        assert!(waiting_for_irreversibility_sign_off(&ev, true));
+        assert!(waiting_for_human_approval(&ev, true));
+
+        // Human signs off against current input digest -> clears wait.
+        let prep_v1 =
+            crate::evidence::preparation_digest(&ev.artifacts).ok_or("missing prep digest")?;
+        ev.stamps.push(phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Irreversibility,
+                by: ApprovedBy::Human,
+                target: prep_v1,
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                source_action: None,
+            },
+            6,
+        ));
+        assert!(!irreversibility_sign_off_owed(&ev, true));
+        assert!(!waiting_for_irreversibility_sign_off(&ev, true));
+        assert!(!waiting_for_human_approval(&ev, true));
+
+        // 3. Superseding input v2 exits current adopted entry back to Prep AND
+        //    invalidates the earlier irreversibility sign-off.
+        ev.artifacts[0].versions.push(ArtifactVersion {
+            digest: digest("revised scope v2"),
+            writer: Actor::Person { name: "dev".into() },
+            created: jiff::Timestamp::from_second(1_800_000_050)?,
+            derived_from: Vec::new(),
+            sequence: 7,
+            grounding: crate::evidence::Grounding::default(),
+        });
+        assert_eq!(dispatch_phase(&ev), AutostartPhase::Prep);
+        assert!(irreversibility_sign_off_owed(&ev, true));
+        let superseded_ledger = derive_ledger(&ev, &Observations::default(), Vec::new(), true);
+        assert_eq!(
+            superseded_ledger
+                .adopted_contribution
+                .as_ref()
+                .map(|a| a.entry_current),
+            Some(false)
+        );
+        Ok(())
     }
 }

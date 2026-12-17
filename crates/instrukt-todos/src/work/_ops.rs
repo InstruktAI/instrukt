@@ -622,6 +622,22 @@ impl Work {
             }
             Err(err) => return Err(err.into()),
         }
+        if let Some(adopted) = &s.items[index].record.adopted_contribution
+            && !git::succeeds(
+                &project.root,
+                [
+                    "merge-base",
+                    "--is-ancestor",
+                    adopted.head.as_str(),
+                    commit.as_str(),
+                ],
+            )?
+        {
+            return Err(WorkError::refused(format!(
+                "delivered commit `{commit}` does not contain adopted contribution commit `{}` in its ancestry",
+                adopted.head
+            )));
+        }
         let actor = s.actor()?;
         let now = s.now;
         let id = s.items[index].record.id.clone();
@@ -2396,7 +2412,13 @@ pub(super) fn maybe_place_work_gate_hold(
             _stamps::supporting_review(record, PreparationReview::PlanReview, plan).is_ok()
         });
     let fast_track_wait = crate::evidence::current_irreversibility_wait(&record.stamps, &histories);
-    if !(plan_approved || fast_track_wait) {
+    let adopted_entry = crate::evidence::current_adopted_entry(
+        record.adopted_contribution.as_ref(),
+        &record.stamps,
+        &histories,
+    )
+    .is_some();
+    if !(plan_approved || fast_track_wait || adopted_entry) {
         return false;
     }
     let evidence = super::_ports::to_evidence(record.clone(), Vec::new());

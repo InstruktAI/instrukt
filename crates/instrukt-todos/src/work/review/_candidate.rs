@@ -230,7 +230,7 @@ impl crate::workflow::CoverageEvidence for CoverageReader<'_> {
 
     fn sessions(&self, commit: &CommitSha) -> Result<Vec<String>, String> {
         super::project(self.project.slug.clone(), &self.project.root)
-            .sessions_of(commit)
+            .sessions_of(&self.work.home, commit)
             .map_err(|e| e.to_string())
     }
 

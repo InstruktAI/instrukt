@@ -436,6 +436,42 @@ pub(crate) fn insert_decline_settlement_in_tx(
     Ok(())
 }
 
+/// Lock-free read of `(comparison_base_sha, head_sha)` commit ranges for every
+/// adopted outside contribution in `project`. Used to exclude imported
+/// contributor commits from `Session:` trailer attribution while keeping local
+/// writer checks intact.
+pub(crate) fn adopted_ranges_for_project(
+    home: &Home,
+    project: &ProjectSlug,
+) -> Result<Vec<(CommitSha, CommitSha)>, WorkError> {
+    let Some(db) = StateRead::open(home)? else {
+        return Ok(Vec::new());
+    };
+    let path = home.state_db_file();
+    let on_sql = StateDbError::sqlite(&path);
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT comparison_base_sha, head_sha
+             FROM contribution_settlements
+             WHERE project = ?1 AND decision = 'adopt'",
+        )
+        .map_err(&on_sql)?;
+    let rows = stmt
+        .query_map(params![project.as_str()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(&on_sql)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (base_raw, head_raw) = row.map_err(&on_sql)?;
+        let base = CommitSha::parse(&base_raw).map_err(|e| invalid(&path, e.to_string()))?;
+        let head = CommitSha::parse(&head_raw).map_err(|e| invalid(&path, e.to_string()))?;
+        out.push((base, head));
+    }
+    Ok(out)
+}
+
 /// Lock-free read of the adoption settlement row bound to one `todo_id`.
 pub(crate) fn load_settlement_for_todo(
     home: &Home,

@@ -334,10 +334,15 @@ pub(crate) fn resolve(
             let base = match original {
                 Some(base) => base,
                 None => match record
-                    .bindings
-                    .iter()
-                    .find_map(|b| b.worktree.as_ref().and(b.attempt.base_head.clone()))
-                {
+                    .adopted_contribution
+                    .as_ref()
+                    .map(|adopted| adopted.comparison_base.clone())
+                    .or_else(|| {
+                        record
+                            .bindings
+                            .iter()
+                            .find_map(|b| b.worktree.as_ref().and(b.attempt.base_head.clone()))
+                    }) {
                     Some(base) => base,
                     None => merge_base(inputs.cwd, inputs.base_branch)?,
                 },
@@ -1254,5 +1259,74 @@ mod tests {
             },
             &rec,
         )));
+    }
+
+    #[test]
+    fn build_started_on_adopted_todo_keeps_comparison_base_instead_of_placement_head()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut rec = record();
+        let comparison_base = CommitSha::parse(&"1".repeat(40))?;
+        let adopted_head = CommitSha::parse(&"2".repeat(40))?;
+        rec.adopted_contribution = Some(crate::evidence::AdoptedContribution {
+            repository: "acme/demo".into(),
+            pull_request: 12,
+            source_url: "https://github.com/acme/demo/pull/12".into(),
+            offer_id: "offer-12".into(),
+            comparison_digest: ContentDigest::of("cmp-12"),
+            head: adopted_head.clone(),
+            comparison_base: comparison_base.clone(),
+            target_branch: "main".into(),
+            contributor_login: "outsider".into(),
+            owner_actor: "owner".into(),
+            decision_comment_key: "issuecomment:12".into(),
+            decision_comment_url: None,
+            decision_writers: vec!["owner".into()],
+            decided_at: jiff::Timestamp::from_second(1_800_000_000)?,
+            input_digest: ContentDigest::of("input"),
+        });
+        rec.branch = Some("adopted/work".into());
+        rec.bindings.push(Binding {
+            role: instrukt_core::ids::RoleName::parse("todo-orchestrator")?,
+            session: Some(SessionRef::parse("t3:driver")?),
+            worktree: Some(std::path::PathBuf::from("/tmp/wt")),
+            attempt: super::super::_model::Attempt {
+                base_head: Some(adopted_head),
+                ..Default::default()
+            },
+        });
+        rec.artifacts.push(Artifact {
+            name: ArtifactName::new(artifact_names::IMPLEMENTATION_PLAN),
+            address: None,
+            versions: vec![Version {
+                digest: ContentDigest::of("fix plan"),
+                writer: Actor::Person { name: "dev".into() },
+                created: Timestamp::from_second(6)?,
+                derived_from: Vec::new(),
+                sequence: 2,
+                grounding: Grounding::default(),
+                remote: None,
+                content: None,
+            }],
+        });
+        let (repo, _) = candidate();
+        let resolved = resolve(
+            &StampRequest::BuildStarted,
+            &rec,
+            &StampInputs {
+                cwd: repo.path(),
+                project_root: repo.path(),
+                base_branch: "main",
+                session: None,
+                completion: None,
+                workspace_head: None,
+                follow_up: None,
+                task_start: None,
+            },
+        )?;
+        assert!(matches!(
+            resolved.fact,
+            StampFact::BuildStarted { base, .. } if base == comparison_base
+        ));
+        Ok(())
     }
 }

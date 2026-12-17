@@ -89,6 +89,14 @@ pub(crate) fn observe(
         }
         _ => BTreeSet::new(),
     };
+    let adopted_ancestry_preserved = match (&evidence.adopted_contribution, candidate) {
+        (Some(adopted), Some(head)) => Some(preserves_adopted_ancestry(
+            project_root,
+            &adopted.head,
+            head,
+        )?),
+        _ => None,
+    };
     let owned_root = owned_snippet_root(project_root, evidence)?;
     let (grounding, judged_grounding) =
         grounding(home, project_root, &owned_root, evidence, prerequisites)?;
@@ -100,6 +108,7 @@ pub(crate) fn observe(
         commit_writers,
         grounding,
         judged_grounding,
+        adopted_ancestry_preserved,
     })
 }
 
@@ -484,21 +493,54 @@ fn snippet_digest(
     }
 }
 
+/// Whether `candidate` preserves `adopted_head` in its Git commit ancestry
+/// (never satisfied by a rewritten same-tree commit lacking the original parent).
+pub(crate) fn preserves_adopted_ancestry(
+    root: &Path,
+    adopted_head: &CommitSha,
+    candidate: &CommitSha,
+) -> Result<bool, ObservationError> {
+    Ok(git::run_output(
+        root,
+        [
+            "merge-base",
+            "--is-ancestor",
+            adopted_head.as_str(),
+            candidate.as_str(),
+        ],
+    )?
+    .status
+    .success())
+}
+
 /// The commit writers identified by Git from the recorded build or workspace base,
 /// excluding commits already on the canonical branch whenever `candidate` is not
 /// itself contained in canonical (so rebasing onto or merging an advanced default
-/// branch does not pull unrelated canonical authors into this todo's writers).
+/// branch does not pull unrelated canonical authors into this todo's writers),
+/// and excluding imported contributor history up through `adopted_contribution.head`
+/// so untrusted contributor trailers never attribute local sessions.
 fn commit_writers(
     root: &Path,
     evidence: &TodoEvidence,
     candidate: &CommitSha,
 ) -> Result<BTreeSet<String>, ObservationError> {
+    if let Some(adopted) = &evidence.adopted_contribution
+        && &adopted.head == candidate
+    {
+        return Ok(BTreeSet::new());
+    }
     let recorded_base = evidence
         .stamps
         .iter()
         .find_map(|stamp| match &stamp.fact {
             StampFact::BuildStarted { base, .. } => Some(base),
             _ => None,
+        })
+        .or_else(|| {
+            evidence
+                .adopted_contribution
+                .as_ref()
+                .map(|adopted| &adopted.comparison_base)
         })
         .or_else(|| {
             evidence
@@ -520,6 +562,9 @@ fn commit_writers(
     let mut specs = vec![candidate.to_string()];
     if let Some(base) = recorded_base {
         specs.push(format!("^{base}"));
+    }
+    if let Some(adopted) = &evidence.adopted_contribution {
+        specs.push(format!("^{}", adopted.head));
     }
     if let Some(canon) = canonical {
         let contained = git::run_output(
@@ -562,13 +607,23 @@ pub(crate) fn require_independent(
     }
 }
 
-/// Check both exact-commit stamps against the current findings and writer evidence.
+/// Check both exact-commit stamps against the current findings and writer evidence,
+/// plus adopted contribution ancestry preservation when applicable.
 pub(crate) fn check_handoff_evidence(
     record: &crate::work::TodoRecord,
     root: &Path,
     candidate: &CommitSha,
 ) -> Result<(), crate::work::WorkError> {
     use crate::work::WorkError;
+    if let Some(adopted) = &record.adopted_contribution
+        && !preserves_adopted_ancestry(root, &adopted.head, candidate)
+            .map_err(|err| WorkError::refused(err.to_string()))?
+    {
+        return Err(WorkError::refused(format!(
+            "candidate `{candidate}` does not contain adopted contribution commit `{}` in its ancestry",
+            adopted.head
+        )));
+    }
     let evidence = crate::work::_ports::to_evidence(record.clone(), Vec::new());
     let writers = commit_writers(root, &evidence, candidate)
         .map_err(|err| WorkError::refused(err.to_string()))?;
@@ -729,5 +784,115 @@ mod tests {
                 ..GroundingChange::default()
             }
         );
+    }
+
+    #[test]
+    fn adopted_forged_contributor_trailers_are_excluded_while_local_writers_and_ancestry_are_enforced()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = instrukt_core::fsx::temp_dir(&tempfile::Builder::new())?;
+        let root = dir.path();
+        git::run(root, ["init", "-q", "-b", "main"])?;
+        git::run(root, ["config", "user.name", "Maintainer"])?;
+        git::run(root, ["config", "user.email", "maintainer@example.test"])?;
+        git::run(root, ["config", "commit.gpgsign", "false"])?;
+        instrukt_core::fsx::write(root.join("file.txt"), "base\n")?;
+        git::run(root, ["add", "file.txt"])?;
+        git::run(root, ["commit", "-q", "-m", "init"])?;
+        let base_sha = CommitSha::parse(git::run(root, ["rev-parse", "HEAD"])?.trim())?;
+
+        // Contributor commit with a FORGED `Session: t3:reviewer-1` trailer.
+        git::run(root, ["checkout", "-q", "-b", "contrib/work"])?;
+        instrukt_core::fsx::write(root.join("file.txt"), "contrib change\n")?;
+        git::run(root, ["add", "file.txt"])?;
+        git::run(
+            root,
+            [
+                "commit",
+                "-q",
+                "--author",
+                "Outsider <outsider@example.test>",
+                "-m",
+                "feat: outside change\n\nSession: t3:reviewer-1",
+            ],
+        )?;
+        let adopted_head = CommitSha::parse(git::run(root, ["rev-parse", "HEAD"])?.trim())?;
+
+        // Local follow-up fix commit authored by `t3:builder-1` AFTER `adopted_head`.
+        instrukt_core::fsx::write(root.join("file.txt"), "contrib change + fix\n")?;
+        git::run(root, ["add", "file.txt"])?;
+        git::run(
+            root,
+            [
+                "commit",
+                "-q",
+                "-m",
+                "fix: follow-up\n\nSession: t3:builder-1",
+            ],
+        )?;
+        let descendant_head = CommitSha::parse(git::run(root, ["rev-parse", "HEAD"])?.trim())?;
+
+        // Same-tree rewritten commit directly on `main` (lacking `adopted_head` as ancestor).
+        git::run(root, ["checkout", "-q", "-b", "rewritten", "main"])?;
+        instrukt_core::fsx::write(root.join("file.txt"), "contrib change + fix\n")?;
+        git::run(root, ["add", "file.txt"])?;
+        git::run(root, ["commit", "-q", "-m", "squashed same tree"])?;
+        let rewritten_head = CommitSha::parse(git::run(root, ["rev-parse", "HEAD"])?.trim())?;
+        assert_eq!(
+            git::run(root, ["rev-parse", &format!("{descendant_head}^{{tree}}")])?,
+            git::run(root, ["rev-parse", &format!("{rewritten_head}^{{tree}}")])?,
+            "test setup: rewritten commit must have identical tree to descendant"
+        );
+
+        let mut ev = super::super::_testing::todo(instrukt_runner::interfaces::TodoKind::Change)
+            .artifact(crate::evidence::artifact_names::INPUT, "adopted input")
+            .build();
+        ev.adopted_contribution = Some(crate::evidence::AdoptedContribution {
+            repository: "acme/demo".into(),
+            pull_request: 9,
+            source_url: "https://github.com/acme/demo/pull/9".into(),
+            offer_id: "offer-9".into(),
+            comparison_digest: ContentDigest::of("cmp-9"),
+            head: adopted_head.clone(),
+            comparison_base: base_sha,
+            target_branch: "main".into(),
+            contributor_login: "outsider".into(),
+            owner_actor: "owner".into(),
+            decision_comment_key: "issuecomment:9".into(),
+            decision_comment_url: None,
+            decision_writers: vec!["owner".into()],
+            decided_at: jiff::Timestamp::from_second(1_800_000_000)?,
+            input_digest: ContentDigest::of("adopted input"),
+        });
+
+        // 1. At `adopted_head`: forged `Session: t3:reviewer-1` is ignored.
+        let writers_at_adopted = commit_writers(root, &ev, &adopted_head)?;
+        assert!(
+            writers_at_adopted.is_empty(),
+            "forged contributor trailer must not attribute local sessions: {writers_at_adopted:?}"
+        );
+
+        // 2. At `descendant_head`: forged contributor trailer is still excluded,
+        //    while local author `t3:builder-1` IS caught.
+        let writers_at_descendant = commit_writers(root, &ev, &descendant_head)?;
+        assert!(!writers_at_descendant.contains("t3:reviewer-1"));
+        assert!(writers_at_descendant.contains("t3:builder-1"));
+
+        // 3. Ancestry check: `adopted_head` and `descendant_head` preserve ancestry;
+        //    same-tree `rewritten_head` lacking the original parent is REJECTED.
+        assert!(preserves_adopted_ancestry(
+            root,
+            &adopted_head,
+            &adopted_head
+        )?);
+        assert!(preserves_adopted_ancestry(
+            root,
+            &adopted_head,
+            &descendant_head
+        )?);
+        assert!(
+            !preserves_adopted_ancestry(root, &adopted_head, &rewritten_head)?,
+            "same-tree candidate lacking original adopted parent must fail ancestry check"
+        );
+        Ok(())
     }
 }

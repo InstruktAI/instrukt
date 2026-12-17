@@ -773,6 +773,67 @@ pub fn latest_plan_invalidation_seq(stamps: &[StampRecord]) -> Option<u64> {
         .max()
 }
 
+/// The record sequence of the initial adopted `input` artifact version
+/// matching `adopted.input_digest`, if present.
+pub fn adopted_entry_sequence(
+    adopted: Option<&AdoptedContribution>,
+    artifacts: &[ArtifactHistory],
+) -> Option<u64> {
+    let adopted = adopted?;
+    artifacts
+        .iter()
+        .find(|artifact| artifact.name.as_str() == artifact_names::INPUT)
+        .and_then(|artifact| {
+            artifact
+                .versions
+                .iter()
+                .find(|version| version.digest == adopted.input_digest)
+        })
+        .map(|version| version.sequence)
+}
+
+/// Whether `adopted` currently stands as the todo's initial work-phase entry
+/// evidence (`project/instrukt/spec/domain/workflow`, "Entry with an adopted
+/// contribution"): its adopted `input` version is still current and no newer
+/// preparation artifact version, preparation review verdict, or plan
+/// invalidation (`Kickback` or substantive `DriftReviewed`) has superseded it.
+pub fn current_adopted_entry<'a>(
+    adopted: Option<&'a AdoptedContribution>,
+    stamps: &[StampRecord],
+    artifacts: &[ArtifactHistory],
+) -> Option<&'a AdoptedContribution> {
+    let adopted = adopted?;
+    let current_input = artifacts
+        .iter()
+        .find(|artifact| artifact.name.as_str() == artifact_names::INPUT)
+        .and_then(|artifact| artifact.versions.last())?;
+    if current_input.digest != adopted.input_digest {
+        return None;
+    }
+    let entry_seq = current_input.sequence;
+    if latest_preparation_artifact_seq(artifacts) > entry_seq {
+        return None;
+    }
+    let latest_prep_stamp = stamps
+        .iter()
+        .filter(|stamp| {
+            matches!(
+                stamp.fact,
+                StampFact::PreparationVerdict { .. } | StampFact::PreparationHeadReviewed { .. }
+            )
+        })
+        .map(|stamp| stamp.sequence)
+        .max()
+        .unwrap_or(0);
+    if latest_prep_stamp > entry_seq {
+        return None;
+    }
+    if latest_plan_invalidation_seq(stamps).is_some_and(|inv| inv > entry_seq) {
+        return None;
+    }
+    Some(adopted)
+}
+
 /// Whether recorded evidence places the todo in an active build phase:
 /// its latest build stamp strictly follows the latest preparation artifact
 /// version, preparation review verdict, and plan invalidation (`Kickback`
