@@ -1235,11 +1235,13 @@ mod tests {
                         delivery: None,
                         removal: None,
                     };
-                    for label in super::_envelope::issue(&record, true).labels {
-                        assert!(
-                            super::output_label(&label),
-                            "emitted label `{label}` for ({kind:?}, {status:?}, held={held}) must be an output label"
-                        );
+                    for waiting in [false, true] {
+                        for label in super::_envelope::output_labels(&record, waiting) {
+                            assert!(
+                                super::output_label(&label),
+                                "emitted label `{label}` for ({kind:?}, {status:?}, held={held}, waiting={waiting}) must be an output label"
+                            );
+                        }
                     }
                 }
             }

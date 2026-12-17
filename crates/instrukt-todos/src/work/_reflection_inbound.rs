@@ -121,9 +121,10 @@ impl ReflectionSession<'_> {
         defer_bidirectional_labels: bool,
     ) -> Result<(), WorkError> {
         let irreversible_sign_off = self.session.config.workflow_irreversible_sign_off()?;
-        let expected =
-            super::_envelope::issue(&self.session.items[index].record, irreversible_sign_off)
-                .labels;
+        let expected = super::_envelope::expected_output_labels(
+            &self.session.items[index].record,
+            irreversible_sign_off,
+        );
         if output_labels_drifted(&expected, snapshot, defer_bidirectional_labels) {
             self.session
                 .amend(index, |reflection| reflection.pending = true)?;
@@ -810,7 +811,7 @@ mod tests {
     fn matching_structural_holder_labels_do_not_report_drift() {
         let mut holder = sample_record();
         holder.status = TodoStatus::StructuralHolder;
-        let expected_holder = super::super::_envelope::issue(&holder, false).labels;
+        let expected_holder = super::super::_envelope::expected_output_labels(&holder, false);
         let matching_holder_snapshot = json!({
             "labels": [
                 {"name": "instrukt"},
@@ -830,7 +831,7 @@ mod tests {
     fn missing_structural_holder_status_label_reports_drift() {
         let mut holder = sample_record();
         holder.status = TodoStatus::StructuralHolder;
-        let expected_holder = super::super::_envelope::issue(&holder, false).labels;
+        let expected_holder = super::super::_envelope::expected_output_labels(&holder, false);
         let holder_missing_status = json!({
             "labels": [
                 {"name": "instrukt"},
@@ -848,7 +849,7 @@ mod tests {
     #[test]
     fn stray_structural_holder_status_label_on_active_todo_reports_drift() {
         let active = sample_record();
-        let expected_active = super::super::_envelope::issue(&active, false).labels;
+        let expected_active = super::super::_envelope::expected_output_labels(&active, false);
         let active_with_stray_holder = json!({
             "labels": [
                 {"name": "instrukt"},
