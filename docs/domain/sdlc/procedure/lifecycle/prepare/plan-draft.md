@@ -302,17 +302,13 @@ owner's rule into the bug's current context is still scope and ownership creep.
 ### 2d. Reserve scenario test bindings in preparation
 
 Unless the project opts out under `sdlc/policy/testing`, reserve every
-feature-spec scenario the plan will bind so concurrent work does not bind
-the same scenario. Read the
-current scenario inventory on main and in `<slug>/work` for each feature spec the plan touches — the
-live scenarios by reading each spec, and any pending claims via
-`instrukt docs index --target <slug>` and each spec's `--target <slug>` view.
-
-Run `instrukt specs coverage` to inspect the inventory and existing bindings.
-For every proposed binding, run
-`instrukt specs reserve --slug {slug} --binding <spec_id>:<UC-id>` against the
-on-main claims. This reports conflicts; the pending carriers below establish
-the reservation.
+scenario the plan will bind in `<slug>/work` before drafting tasks.
+Read each touched spec on main and in `<slug>/work`. Use `instrukt docs index`
+and `instrukt docs get` for the todo's pending view. Inspect the inventory
+and existing bindings with `instrukt specs coverage`.
+Check each proposed binding against on-main claims with
+`instrukt specs reserve`. The command reports conflicts. The pending
+carrier establishes the claim. Keep markers separate, never nested.
 
 For each scenario the plan will bind:
 
@@ -322,15 +318,19 @@ For each scenario the plan will bind:
   wrapping its `### UC-…` block in a `planned-change:<slug>` that restates the
   scenario unchanged; the delivery fold clears the wrap and the test binding becomes
   the permanent record.
-- **A scenario already reserved by another in-flight todo** — enclosed by that todo's
-  pending marker or `binding_reservations` entry — is not claimed again: reuse it by reference with no
-  second binding, or author a distinct scenario. When both todos must author the same
-  region, serialize with `instrukt todo update <this-slug> --after <owning-slug>` so this
-  plan drafts against the owner's approved scenarios.
+- **A scenario held by another todo** cannot be claimed again. Reuse it by
+  reference without a second binding or author a distinct scenario. When both
+  todos must author the same region, serialize the work through a prerequisite
+  using `instrukt todo update` and draft against the owner's approved scenarios.
 
-A scenario enclosed by no pending marker and bound by no test is unclaimed and free
-to reserve. The plan's declared bindings are what the plan-review reservation check
-validates against the published claims and the todo's `<slug>/work` pending markers.
+Only an unbound scenario with no existing claim is free to reserve. Check
+explicit `binding_reservations` as well as enclosing markers and whole-file
+ownership. Resolve ambiguous claims before proceeding. Plan review checks the
+declared bindings against published claims and the todo's pending markers.
+
+Pending markers reach main at delivery. Folding activates the contract and
+clears an owned reservation once the candidate carries the attached binding.
+The integration gate catches concurrent duplicates across worktrees.
 
 ### 2e. Check verification substrate readiness
 

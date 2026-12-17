@@ -1,6 +1,6 @@
 ---
-source_sha256: 2a4322d17d0c251b35fbd5b2baf966150c886bb4205c83c1e7dbbc6f8ef43d90
-model: gemini-4-hydrogen
+source_sha256: cecec4b8724c39322ed6bf0ba510a3130c9a7221832bfcc8f2680b6ae3280f35
+model: gpt-6.3-astra
 ---
 - goal = focused plan phase within own wider prepare lifecycle; derive builder-executable/no-guess, review-aware/no-surprise `implementation-plan` from approved intent and optional reviewer-approved `architecture` (delivery reasoning plus pending domain-spec/design-doc snippets in `<slug>/work`) | dependent child split when not coherent atomic delivery per step 2 (`sdlc/policy/definition-of-ready`).
 
@@ -74,12 +74,13 @@ model: gemini-4-hydrogen
 
 ### 2d. Reserve scenario test bindings before tasks
 
-- MUST unless project opts out per `sdlc/policy/testing` reserve every feature-spec scenario to bind in `<slug>/work` before drafting; read inventory on main and worktree, live spec and pending claims via `instrukt docs index --target <slug>` and each spec's `--target <slug>` view.
-- MUST `instrukt specs coverage` inventory/bindings, each proposed binding `instrukt specs reserve --slug {slug} --binding <spec_id>:<UC-id>` against on-main claims (reports conflicts); pending carriers establish reservation.
+- MUST unless project opts out under `sdlc/policy/testing` reserve every scenario to bind in `<slug>/work` before drafting tasks; read each touched spec on main and in `<slug>/work`, use `instrukt docs index` and `instrukt docs get` for todo's pending view, inspect inventory and bindings via `instrukt specs coverage`.
+- MUST check each proposed binding against on-main claims via `instrukt specs reserve` (reports conflicts); pending carrier establishes reservation, never nest markers.
 - authored scenario -> own `planned:<slug>` block under `## Use cases`, delivering todo binder.
 - existing live unbound -> wrap scenario UC heading block (three hashes, space, UC- then ellipsis) in `planned-change:<slug>` unchanged; fold clears wrap, test binding permanent record.
-- other in-flight reservation (marker | `binding_reservations`) -> never double claim, reference reuse without second binding | distinct scenario; same region both author -> serialize `instrukt todo update <this-slug> --after <owning-slug>`, draft against owner's approved scenarios.
-- no pending marker and no test binding = free to reserve; plan review checks declared bindings against published claims and `<slug>/work` pending markers, not substitute for early reservation.
+- MUST never claim another todo's scenario; reuse by reference without second binding | author distinct scenario; both author same region -> serialize through prerequisite via `instrukt todo update`, draft against owner's approved scenarios.
+- free to reserve = only unbound unclaimed scenario; MUST check `binding_reservations`, enclosing markers and whole-file ownership; resolve ambiguity before proceeding. Plan review checks declared bindings against published claims and todo's pending markers.
+- delivery = pending markers reach main; fold activates contract and clears owned reservation once candidate has attached binding; integration gate catches cross-worktree duplicates.
 
 ### 2e. Verification substrate readiness
 

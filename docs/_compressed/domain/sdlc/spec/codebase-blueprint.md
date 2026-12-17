@@ -1,6 +1,6 @@
 ---
-source_sha256: 87b7f511068da23421a6282fb8dbc58e325f4893fae83d4915071a753c99ca85
-model: gpt-6.2-sol
+source_sha256: 1e1a6ac83b7bdfc421ea97ea6a3344a06c12a0e8fe6e4520e3d99c3d287058b0
+model: gpt-6.3-astra
 ---
 - Blueprint = generated structural map of repository's own source for one pushed remote-main revision: symbols (functions/classes/modules), dependency edges (calls/imports/inheritance/uses), per-language parsing; agents consult for blast radius instead of grep/re-reading (`sdlc/procedure/blast-radius-discovery`).
 - contract = minimal node-link graph each adapter produces: nodes `id`, `source_file`; links `source`, `target`, `relation`.
@@ -9,7 +9,8 @@ model: gpt-6.2-sol
 - blind spot = coupling not visible as source edge: dynamic dispatch, registry/string-keyed wiring, config-driven behavior, reflection, all cross-language boundaries (Python/Rust/TypeScript FFI/IPC/process); MUST name explicitly and read manually.
 - generation artifact = revision SHA under `~/.instrukt/state/blueprint/<project>/`, outside repo, shared across worktrees; consumers read latest complete, pin one generation while reading; failed/interrupted extraction never replaces complete generation (`sdlc/policy/code-quality-practices`).
 - thin/empty answer = low confidence, never proof of no dependents.
-- MUST generate for every remote-main revision machine obtains by push (pre-push) or pull advancing main (post-merge/post-rewrite), never local commits, CI or CI results; automation only, never agents; user installs engine, missing engine names what to install, instrukt installs nothing.
+- MUST generate for every remote-main revision machine obtains by push (pre-push) or pull advancing main (post-merge/post-rewrite), never local commits, CI or CI results; automation only, never agents.
+- shipped adapter = `instrukt install` manages release-pinned Graphify binary; missing binary points to `instrukt install`; operator owns separately configured engine command.
 - `pre-push` hook on push to `main` = records pushed SHA, starts detached generation, push never waits; one generation per project at a time, newer SHA supersedes queued older; extract committed revision only, exclude uncommitted files/branch-only work; linked-worktree commit/merge does not change Blueprint; no public generation verb.
 - MUST agents use `instrukt blueprint` namespace only, never engine directly; requires `blueprint` module on.
 - `instrukt blueprint affected <changed-files>` = files -> nodes -> reverse dependency traversal -> union of dependents from latest generation; names SHA and failed generation newer than answering graph.
