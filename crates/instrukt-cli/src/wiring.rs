@@ -624,3 +624,101 @@ fn map_speaker_error(error: instrukt_company::conversations::SpeakerError) -> Mc
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    #[test]
+    fn systemd_transient_adapter_records_allowlist_unsets_and_classifies_refusal_vs_uncertain() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = instrukt_core::home::Home::at_user_home(dir.path().to_path_buf());
+        let fake_bin = dir.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).unwrap();
+        let record_log = dir.path().join("systemd-run.args");
+        let exe = dir.path().join("instrukt");
+
+        // 1. Recording systemd-run succeeds -> Started(TransientUnit(..)) with exact args & UnsetEnvironment.
+        let stub = fake_bin.join("systemd-run");
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\nexit 0\n",
+                record_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let env = instrukt_core::config::Env::from_pairs([(
+            "INSTRUKT_WRITE_FENCE",
+            "/tmp/fence:record=/tmp/f",
+        )]);
+        let path_str = fake_bin.to_string_lossy().into_owned();
+        let maint_env =
+            instrukt_runner::install::maintenance_environment(&home, &env, &exe, &path_str)
+                .unwrap();
+        let outcome = launch_systemd_transient(&SelfUpdateLaunch {
+            home: &home,
+            executable: &exe,
+            work_dir: dir.path(),
+            path_env: &path_str,
+            maint_env: &maint_env,
+            scheduler: Scheduler::SystemdUser,
+            invocation_id: Some("inv-1"),
+            budget: Duration::from_secs(5),
+        });
+        assert!(matches!(
+            outcome,
+            LaunchOutcome::Started(WorkerIdentity::TransientUnit(_))
+        ));
+        let args: Vec<String> = std::fs::read_to_string(&record_log)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert!(args.iter().any(|a| a == "--user"));
+        assert!(args.iter().any(|a| a == "--service-type=exec"));
+        assert!(args.iter().any(|a| a == "--collect"));
+        assert!(
+            args.iter()
+                .any(|a| a == "--property=UnsetEnvironment=INSTRUKT_INSTALL_DIR"),
+            "absent INSTRUKT_INSTALL_DIR must be explicitly unset on systemd manager launch: {args:?}"
+        );
+        assert!(
+            args.iter()
+                .any(|a| a == "--setenv=INSTRUKT_WRITE_FENCE=/tmp/fence:record=/tmp/f")
+        );
+        assert_eq!(args.last().map(String::as_str), Some("--self-update"));
+
+        // 2. Non-zero exit -> definite Refused.
+        std::fs::write(&stub, "#!/bin/sh\necho 'unit refused' >&2\nexit 1\n").unwrap();
+        let refused = launch_systemd_transient(&SelfUpdateLaunch {
+            home: &home,
+            executable: &exe,
+            work_dir: dir.path(),
+            path_env: &path_str,
+            maint_env: &maint_env,
+            scheduler: Scheduler::SystemdUser,
+            invocation_id: Some("inv-2"),
+            budget: Duration::from_secs(5),
+        });
+        assert!(matches!(refused, LaunchOutcome::Refused(_)));
+
+        // 3. Hanging submission past startup budget -> Uncertain (never Refused).
+        std::fs::write(&stub, "#!/bin/sh\nsleep 10\n").unwrap();
+        let uncertain = launch_systemd_transient(&SelfUpdateLaunch {
+            home: &home,
+            executable: &exe,
+            work_dir: dir.path(),
+            path_env: &path_str,
+            maint_env: &maint_env,
+            scheduler: Scheduler::SystemdUser,
+            invocation_id: Some("inv-3"),
+            budget: Duration::from_millis(120),
+        });
+        assert!(matches!(uncertain, LaunchOutcome::Uncertain(_)));
+    }
+}
