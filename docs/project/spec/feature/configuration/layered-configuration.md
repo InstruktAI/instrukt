@@ -321,8 +321,13 @@ layer or company home never decides or overrides a machine's release channel
 (`project/instrukt/policy/deployment-authority`,
 `project/instrukt/spec/feature/runner/self-update`).
 
+<!-- planned-change:self-update-from-checkout -->
 - Accepted values are `edge` and `stable` (with no third `nightly` channel;
   nightly is the release cadence of `stable`).
+<!-- change:self-update-from-checkout -->
+- Accepted values are `edge` and `stable`. A publication schedule adds no
+  channel (`project/instrukt/spec/domain/distribution`).
+<!-- /planned-change:self-update-from-checkout -->
 - When omitted in the global layer, the effective release channel defaults to
   `stable`.
 - Any other channel value in the global layer, or any release-channel

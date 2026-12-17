@@ -96,12 +96,20 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   the pipeline, its selector or its tool pins runs everything. Unreadable
   changes, unknown paths, unresolved ownership and failed classification
   also run everything. CI discards partial output from a failed classifier.
+<!-- planned-change:self-update-from-checkout -->
 - Linux and macOS select the same Rust packages for the same change.
   Each changed crate and each crate that reads a changed input brings its
   transitive dependents, including test dependents. The checks cover clippy
   across targets, the package tests and applicable doctests. Scripts, fixtures,
   shipped configuration and documents read by tests count even when the binary
   omits them. Workspace-wide build inputs reach the whole workspace.
+<!-- change:self-update-from-checkout -->
+- Linux selects each changed Rust crate and each crate that reads a changed
+  input with their transitive dependents, including test dependents. Checks
+  cover clippy across targets, package tests and applicable doctests. Scripts,
+  fixtures, shipped configuration and documents read by tests count even
+  when the binary omits them. Workspace inputs reach the whole workspace.
+<!-- /planned-change:self-update-from-checkout -->
 - On Linux, commit checks run over all files for the checks reached, with
   shell, Python, formatting and the size and suppression ratchet selected
   by their inputs. Dependency and pinned contract checks follow their own
@@ -112,6 +120,7 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   For a pull request from a pre-fold todo branch `<slug>/work` with a valid
   todo slug, units and budget evaluate that todo as delivered. All other
   runs evaluate the current contract.
+<!-- planned-change:self-update-from-checkout -->
 - On `main`, only the edge refresh calls macOS, and only for changes reaching
   its checks since the last verified revision. A failed or cancelled check
   supplies no verification. If a selected macOS job is cancelled before
@@ -120,6 +129,21 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   inherits all unverified changes from the head it supersedes.
   Pull requests stay independent of hosted macOS capacity. Release eligibility
   and ordering belong to `project/instrukt/spec/domain/distribution`.
+<!-- change:self-update-from-checkout -->
+- For each revision selected by the nightly `edge` refresh, run the full
+  hosted macOS suite, including clippy and doctests, before building.
+  A skipped, failed or cancelled suite supplies no verification. If no hosted
+  runner was available and the job was cancelled before it started, rerun
+  `edge-release` when capacity returns, with selection and eligibility
+  checked afresh under `project/instrukt/spec/domain/distribution`.
+  Pull requests and individual pushes to `main` stay independent of hosted
+  macOS capacity.
+- Local self-update checks the whole default workspace on the host,
+  including doctests, with locked dependencies, development identity and
+  the isolated application roots below. Opt-in external contract suites
+  remain separate. The result qualifies only that host's build under
+  `project/instrukt/policy/deployment-authority`.
+<!-- /planned-change:self-update-from-checkout -->
 - Code is synchronous by default; a crate that needs concurrent network I/O
   keeps it behind its own interface. Clippy runs with `-D warnings`, denying
   `dbg_macro` and `print_stdout` outside the command output writer.
@@ -190,10 +214,17 @@ again would answer the same question twice. Reusing verification and selecting p
 by their readers keeps unrelated edits off the test runners. A document
 compiled into a test matters as much as the test source.
 
+<!-- planned-change:self-update-from-checkout -->
 Hosted macOS capacity limits how quickly edge can advance. Comparing with
 verified work keeps a burst of pushes from losing coverage when a newer head
 overtakes an earlier one. Uncertain selection costs extra work because a
 missed input could otherwise reach a release unchecked.
+<!-- change:self-update-from-checkout -->
+Hosted macOS capacity limits publication. Checking the whole selected
+revision covers changes across intervening pushes even when an earlier
+run never started. A macOS-only fault can wait until that check to surface
+in CI. A development host gets its own test result before taking a local build.
+<!-- /planned-change:self-update-from-checkout -->
 
 ## Scope
 

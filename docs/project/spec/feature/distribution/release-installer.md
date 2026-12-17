@@ -45,11 +45,19 @@ all three supported targets (`aarch64-apple-darwin`,
   tagged commit. A published `stable` release is never changed; a fix is a new
   version, and the latest `stable` release is always the repository's default
   (`latest`) release.
+<!-- planned-change:self-update-from-checkout -->
 - **Rolling `edge` channel.** The current build remains available across
   changes that need no release. Each refresh supplies a distinct verifiable
   identity even when the workspace version stays the same. A failed check
   or a missing target archive leaves the previous build current. The
   default release stays on `stable`.
+<!-- change:self-update-from-checkout -->
+- **Rolling `edge` channel.** The installer offers the last complete build
+  from the nightly refresh (`project/instrukt/spec/domain/distribution`).
+  Each published build has a distinct verifiable identity even when the
+  workspace version stays the same. A failed check or missing target archive
+  leaves the previous build current. The default release stays on `stable`.
+<!-- /planned-change:self-update-from-checkout -->
 
 ### Where it gets binaries
 

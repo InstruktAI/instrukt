@@ -463,7 +463,7 @@ flowchart LR
   H --> J["Wakes an agent on that computer<br/>to handle the upgrade"]
 ```
 
-- **Self-update.** Each computer follows a release channel, `stable` or `edge`. Compatible releases install automatically, followed by a health check. A breaking `stable` release is never installed automatically. [Self-update →](docs/project/spec/feature/runner/self-update.md)
+- **Self-update.** Each computer follows `stable` or `edge`. On `edge`, a computer with an adopted instrukt checkout and Rust toolchain can test and build newer commits from canonical `main` without changing your checkout. If a check fails, the running binary stays in place. Published builds take over when they catch up. Run `instrukt status` to see the active version and update health. Breaking `stable` releases always wait for review. [Self-update →](docs/project/spec/feature/runner/self-update.md)
 - **Backup and restore.** `~/.instrukt` holds the only copy of the work record. A nightly backup takes consistent database snapshots, encrypts them on the computer and stores them in S3-compatible storage, keeps each computer's backups apart and prunes old ones. `instrukt backup restore` checks integrity before it replaces anything. [Home backup →](docs/project/spec/feature/runner/home-backup.md)
 - **Failures reach an administrator.** When a task fails with no session waiting, `main` stays red, a backup fails or goes stale, an update fails, or a team member's message could not be answered, instrukt sends a notification. Where a session holds the failure, the notification links to it. The destination is a command of yours, a channel of a company's chat connector, or the agent runtime's own notification. A question that needs a person is asked by the agent in its session. [Anomaly notification →](docs/project/spec/feature/runner/anomaly-notification.md)
 - **Stuck upkeep wakes an agent.** A checkout that cannot be fast-forwarded or an installation that cannot converge becomes an event once, and the standing procedure subscribed to it is woken. [Maintenance attention →](docs/project/spec/feature/runner/maintenance-attention.md)
@@ -497,7 +497,7 @@ A procedure says "the reviewer role reviews this commit" or "handle `billing.pay
 
 ## Install
 
-No stable release has been published yet. Until one is, install from the `edge` channel, which is refreshed when verified changes on `main` affect the shipped binary:
+No stable release has been published yet. Until one is, use the `edge` channel. Its nightly refresh publishes a verified build of `main` when one is available.
 
 ```sh
 curl -fsSL https://github.com/InstruktAI/instrukt/releases/download/edge/install.sh | sh -s -- --channel edge

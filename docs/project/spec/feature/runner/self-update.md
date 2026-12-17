@@ -128,6 +128,7 @@ standing `installation-inspector` agent on that machine.
   pre-migrate backup and the `instrukt install` repair boundary intact, without
   automatic binary or home-migration rollback.
 
+<!-- planned-change:self-update-from-checkout -->
 - A recorded failed stage stands only while that stage remains obstructed: a
   `poll` failure ends at the next answered poll; an `install` failure ends at an
   up-to-date poll or a later install assessed healthy; a `converge` or
@@ -138,6 +139,16 @@ standing `installation-inspector` agent on that machine.
   failed standing also wakes this computer's standing `installation-inspector`
   through `project/instrukt/spec/feature/runner/maintenance-attention` alongside
   `project/instrukt/spec/feature/runner/anomaly-notification`.
+<!-- change:self-update-from-checkout -->
+- A recorded failure remains visible until its stage recovers. An answered
+  poll clears a poll failure. An install failure clears when a pass finds
+  no update due from either applicable source or a replacement assesses
+  healthy. An unchanged release alone cannot clear a local build failure.
+  Convergence and assessment failures require a healthy local reassessment,
+  attempted each due pass. Local standing and `instrukt events status`
+  reflect recovery. Persistent failure also reaches the standing installation
+  inspector through `project/instrukt/spec/feature/runner/maintenance-attention`.
+<!-- /planned-change:self-update-from-checkout -->
 
 ### Local update standing query (`runner → publication`)
 
