@@ -536,20 +536,6 @@ fn repeated_incomplete_outside_head_and_new_neutral_head_publish_once() -> TestR
         "first neutral pass creates one run"
     );
     assert_eq!(neutral_runs_0[0]["conclusion"].as_str(), Some("neutral"));
-    let pre_list_for_neutral = project
-        .github
-        .requests()?
-        .into_iter()
-        .filter(|r| {
-            r.method == "GET"
-                && r.path
-                    .contains(&format!("/commits/{neutral_head}/check-runs"))
-        })
-        .count();
-    assert_eq!(
-        pre_list_for_neutral, 0,
-        "new neutral head must publish via one POST with zero prior check-runs GETs"
-    );
 
     // 3. Second sweep while the outside head stays incomplete must NOT create a
     //    duplicate check run on stale_head or re-publish neutral_head.
@@ -560,9 +546,58 @@ fn repeated_incomplete_outside_head_and_new_neutral_head_publish_once() -> TestR
     assert_eq!(
         inc_runs_1.len(),
         1,
-        "repeated incomplete sweeps must reuse the persisted run without duplicate POSTs"
+        "repeated incomplete sweeps must correlate the existing GitHub run without duplicate POSTs"
     );
     let neutral_runs_1 = project.github.check_runs_for(REPOSITORY, neutral_head)?;
     assert_eq!(neutral_runs_1.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn draft_ready_reentry_correlates_existing_check_run_without_duplicate() -> TestResult {
+    let mut project = ContributionProject::opted_in(true, 500)?;
+
+    let (pr_number, head) = project.open_outside_pr(
+        "outside-draft-toggle",
+        &[("src.txt", "baseline line\ndraft toggle fix\n")],
+        "feat: draft toggle fix",
+        "Draft toggle test",
+        "## Problem\nFixes an issue.\n\n## Verification\n<!-- TODO -->\n",
+        "outsider-toggle",
+    )?;
+
+    let t0: jiff::Timestamp = "2026-12-17T10:00:00Z".parse()?;
+    project.tick_at(t0);
+
+    let runs0 = project.github.check_runs_for(REPOSITORY, &head)?;
+    assert_eq!(runs0.len(), 1, "initial evaluation creates one check run");
+    let original_id = runs0[0]["id"].as_u64().ok_or("missing check run id")?;
+    assert_eq!(runs0[0]["conclusion"].as_str(), Some("failure"));
+
+    // Move PR to draft (leaves active outside set and prunes observation), then back to ready
+    // with the same SHA and an updated passing description.
+    project.github.set_pull_draft(REPOSITORY, pr_number, true)?;
+    let t1 = t0 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t1);
+
+    project
+        .github
+        .set_pull_draft(REPOSITORY, pr_number, false)?;
+    project.github.set_issue_body(
+        REPOSITORY,
+        pr_number,
+        "## Problem\nFixes an issue.\n\n## Verification\nRan unit tests.\n",
+    )?;
+    let t2 = t1 + jiff::SignedDuration::from_mins(31);
+    project.tick_at(t2);
+
+    let runs2 = project.github.check_runs_for(REPOSITORY, &head)?;
+    assert_eq!(
+        runs2.len(),
+        1,
+        "re-entering the same SHA after draft must update the existing check run in place without duplicates"
+    );
+    assert_eq!(runs2[0]["id"].as_u64(), Some(original_id));
+    assert_eq!(runs2[0]["conclusion"].as_str(), Some("success"));
     Ok(())
 }

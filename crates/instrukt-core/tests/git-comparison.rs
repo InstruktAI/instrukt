@@ -140,16 +140,82 @@ fn move_emits_both_paths_without_rename_detection() -> TestResult {
 }
 
 #[test]
-fn mode_only_binary_gitlink_and_raw_gitattributes_are_preserved() -> TestResult {
+fn mode_only_change_preserves_modes_and_marks_unchanged_blob() -> TestResult {
     let fx = GitFixture::new()?;
     fx.reset_to_main()?;
     git(&fx.work_path, &["update-index", "--chmod=+x", "run.sh"])?;
+    git(&fx.work_path, &["commit", "--quiet", "-m", "chmod script"])?;
+    let sha = fx.publish_pr(2)?;
+    let cmp = fx.compare(2, &sha)?;
+
+    let run_sh = cmp
+        .entries
+        .iter()
+        .find(|e| e.path == "run.sh")
+        .ok_or("missing run.sh")?;
+    assert_eq!(run_sh.old_mode, EntryMode::RegularFile);
+    assert_eq!(run_sh.new_mode, EntryMode::ExecutableFile);
+    assert_eq!(run_sh.old_content, EntryContent::UnchangedBlob);
+    assert_eq!(run_sh.new_content, EntryContent::UnchangedBlob);
+    Ok(())
+}
+
+#[test]
+fn binary_blob_change_reads_raw_old_and_new_bytes() -> TestResult {
+    let fx = GitFixture::new()?;
+    fx.reset_to_main()?;
     fsx::write(fx.work_path.join("blob.bin"), b"\x00\x09\x08\x07\x06\x05")?;
+    git(&fx.work_path, &["add", "blob.bin"])?;
+    git(
+        &fx.work_path,
+        &["commit", "--quiet", "-m", "replace binary"],
+    )?;
+    let sha = fx.publish_pr(3)?;
+    let cmp = fx.compare(3, &sha)?;
+
+    let blob = cmp
+        .entries
+        .iter()
+        .find(|e| e.path == "blob.bin")
+        .ok_or("missing blob.bin")?;
+    assert_eq!(
+        blob.old_content,
+        EntryContent::Blob(b"\x00\x01\x02\x03".to_vec())
+    );
+    assert_eq!(
+        blob.new_content,
+        EntryContent::Blob(b"\x00\x09\x08\x07\x06\x05".to_vec())
+    );
+    Ok(())
+}
+
+#[test]
+fn gitlink_addition_records_raw_commit_oid_without_traversing_submodule() -> TestResult {
+    let fx = GitFixture::new()?;
+    fx.reset_to_main()?;
     let cacheinfo = format!("160000,{},submod", fx.base_sha.as_str());
     git(
         &fx.work_path,
         &["update-index", "--add", "--cacheinfo", &cacheinfo],
     )?;
+    git(&fx.work_path, &["commit", "--quiet", "-m", "add gitlink"])?;
+    let sha = fx.publish_pr(4)?;
+    let cmp = fx.compare(4, &sha)?;
+
+    let submod = cmp
+        .entries
+        .iter()
+        .find(|e| e.path == "submod")
+        .ok_or("missing submod")?;
+    assert_eq!(submod.new_mode, EntryMode::Gitlink);
+    assert_eq!(submod.new_content, EntryContent::Gitlink(fx.base_sha));
+    Ok(())
+}
+
+#[test]
+fn gitattributes_filter_and_eol_rules_do_not_alter_raw_blob_bytes() -> TestResult {
+    let fx = GitFixture::new()?;
+    fx.reset_to_main()?;
     fsx::write(
         fx.work_path.join(".gitattributes"),
         b"*.txt filter=custom text eol=lf\n",
@@ -178,28 +244,13 @@ fn mode_only_binary_gitlink_and_raw_gitattributes_are_preserved() -> TestResult 
             &format!("100644,{raw_oid},crlf.txt"),
         ],
     )?;
-    git(&fx.work_path, &["add", "blob.bin", ".gitattributes"])?;
-    git(&fx.work_path, &["commit", "--quiet", "-m", "mixed changes"])?;
-    let sha = fx.publish_pr(2)?;
-    let cmp = fx.compare(2, &sha)?;
-
-    let run_sh = cmp
-        .entries
-        .iter()
-        .find(|e| e.path == "run.sh")
-        .ok_or("missing run.sh")?;
-    assert_eq!(run_sh.old_mode, EntryMode::RegularFile);
-    assert_eq!(run_sh.new_mode, EntryMode::ExecutableFile);
-    assert_eq!(run_sh.old_content, EntryContent::UnchangedBlob);
-    assert_eq!(run_sh.new_content, EntryContent::UnchangedBlob);
-
-    let submod = cmp
-        .entries
-        .iter()
-        .find(|e| e.path == "submod")
-        .ok_or("missing submod")?;
-    assert_eq!(submod.new_mode, EntryMode::Gitlink);
-    assert_eq!(submod.new_content, EntryContent::Gitlink(fx.base_sha));
+    git(&fx.work_path, &["add", ".gitattributes"])?;
+    git(
+        &fx.work_path,
+        &["commit", "--quiet", "-m", "add raw crlf and gitattributes"],
+    )?;
+    let sha = fx.publish_pr(5)?;
+    let cmp = fx.compare(5, &sha)?;
 
     let crlf = cmp
         .entries

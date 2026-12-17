@@ -21,13 +21,17 @@ use crate::interfaces::{
     ContributionIdentity, ContributionPortError, ObservedCheckRun,
 };
 use crate::state::{
-    ContributionObservationRecord, PublishedContributionCheck, RunnerState,
-    upsert_contribution_check, upsert_contribution_observation,
+    ContributionObservationRecord, ReadSubjectKind, RunnerState, record_read_heads,
+    upsert_contribution_observation,
 };
 
 /// The single public GitHub Check Run name published by the verified project App
 /// for outside contribution intake (`outside-contributions`, "The contribution bar").
 pub const CONTRIBUTION_BAR_CHECK_NAME: &str = "instrukt/contribution-bar";
+
+/// Prefix for neutral-head read markers stored in `read_heads` under
+/// [`ReadSubjectKind::Contribution`] (`contribution_coordinates = NULL`).
+pub(crate) const NEUTRAL_HEAD_KEY_PREFIX: &str = "neutral:";
 
 /// Deterministic `external_id` binding a check run to `(repository, sha)` for
 /// verified recovery after uncertain or interrupted publications.
@@ -201,69 +205,6 @@ fn run_matches_aggregated(run: &ObservedCheckRun, desired: &AggregatedHeadCheck)
         && run.output_summary.as_deref() == Some(desired.summary.as_str())
 }
 
-fn published_matches_aggregated(
-    published: &PublishedContributionCheck,
-    desired: &AggregatedHeadCheck,
-) -> bool {
-    published.status == desired.status.as_str()
-        && published.conclusion.as_deref() == desired.conclusion.map(CheckRunConclusion::as_str)
-        && published.title == desired.title
-        && published.summary == desired.summary
-}
-
-fn published_from_aggregated(
-    check_run_id: u64,
-    desired: &AggregatedHeadCheck,
-) -> PublishedContributionCheck {
-    PublishedContributionCheck {
-        check_run_id,
-        status: desired.status.as_str().to_owned(),
-        conclusion: desired.conclusion.map(|c| c.as_str().to_owned()),
-        title: desired.title.clone(),
-        summary: desired.summary.clone(),
-    }
-}
-
-/// Pure decision for how one `(repository, sha)` check run should be reconciled
-/// against GitHub from local persisted publication coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CheckPublishAction {
-    /// Persisted check run already matches the desired verdict: zero HTTP calls.
-    Skip { existing_id: u64 },
-    /// Update the known verified check run in place: one PATCH, zero GETs.
-    Update { existing_id: u64 },
-    /// Recover an existing run by `external_id` before creating/updating (used
-    /// only when a previously checked SHA lost its local check record).
-    RecoverOrCreate,
-    /// First publication for this SHA: one POST, zero GETs.
-    Create,
-}
-
-pub(crate) fn decide_check_action(
-    cached: Option<&PublishedContributionCheck>,
-    fallback_id: Option<u64>,
-    desired: &AggregatedHeadCheck,
-    recover_existing: bool,
-) -> CheckPublishAction {
-    if let Some(prev) = cached {
-        if published_matches_aggregated(prev, desired) {
-            CheckPublishAction::Skip {
-                existing_id: prev.check_run_id,
-            }
-        } else {
-            CheckPublishAction::Update {
-                existing_id: prev.check_run_id,
-            }
-        }
-    } else if let Some(existing_id) = fallback_id {
-        CheckPublishAction::Update { existing_id }
-    } else if recover_existing {
-        CheckPublishAction::RecoverOrCreate
-    } else {
-        CheckPublishAction::Create
-    }
-}
-
 /// Inputs for publishing aggregated outside-contribution and neutral check runs
 /// after one observation/comparison pass.
 pub(crate) struct CheckPublishContext<'a> {
@@ -273,7 +214,7 @@ pub(crate) struct CheckPublishContext<'a> {
     pub(crate) identity: &'a ContributionIdentity,
     pub(crate) port: &'a dyn ContributionGitHub,
     pub(crate) candidate: Option<&'a CommitSha>,
-    pub(crate) published_checks: &'a BTreeMap<CommitSha, PublishedContributionCheck>,
+    pub(crate) read_heads: &'a BTreeMap<(ReadSubjectKind, String), CommitSha>,
     pub(crate) now: Timestamp,
     pub(crate) clock: &'a dyn Fn() -> Timestamp,
 }
@@ -350,30 +291,18 @@ pub(crate) fn publish_checks(
         }
     }
 
-    // 2. Publish/update aggregated checks for every outside SHA that changed,
-    //    lacks a confirmed check_run_id, or had a sibling PR removed.
+    // 2. Reconcile aggregated checks against GitHub for every outside SHA that
+    //    changed, is incomplete/unresolved, lacks a confirmed check_run_id, or
+    //    had a sibling PR removed. GitHub is the sole source of check-run state.
     for (sha, inputs) in &outside_by_sha {
         if !dirty_shas.contains(sha) {
             continue;
         }
         let desired = aggregate_head_check(inputs);
         let ext_id = check_external_id(ctx.repository, sha);
-        let fallback_id = prs_by_sha
-            .get(sha)
-            .into_iter()
-            .flatten()
-            .find_map(|pr| records_by_pr.get(pr).and_then(|rec| rec.check_run_id));
-        let action = decide_check_action(
-            ctx.published_checks.get(sha),
-            fallback_id,
-            &desired,
-            pass_result.removed_shas.contains(sha),
-        );
-
-        let published_id = match action {
-            CheckPublishAction::Skip { existing_id } => existing_id,
-            _ => match execute_check_action(ctx, sha, &ext_id, action, &desired) {
-                Ok(id) => {
+        let published_id = match reconcile_head_check(ctx, sha, &ext_id, &desired) {
+            Ok((id, wrote)) => {
+                if wrote {
                     tracing::info!(
                         event = "contribution_check_published",
                         project = %ctx.project,
@@ -381,38 +310,24 @@ pub(crate) fn publish_checks(
                         head = %sha,
                         check_run_id = id,
                         status = desired.status.as_str(),
-                        conclusion = desired.conclusion.map(CheckRunConclusion::as_str).unwrap_or("none"),
+                        conclusion = desired
+                            .conclusion
+                            .map(CheckRunConclusion::as_str)
+                            .unwrap_or("none"),
                     );
-                    let record = published_from_aggregated(id, &desired);
-                    if let Err(error) = upsert_contribution_check(
-                        ctx.state,
-                        ctx.project,
-                        ctx.repository,
-                        sha,
-                        &record,
-                        ctx.now,
-                    ) {
-                        tracing::warn!(
-                            event = "contribution_check_state_save_failed",
-                            project = %ctx.project,
-                            sha = %sha,
-                            error = %error
-                        );
-                        completed = false;
-                    }
-                    id
                 }
-                Err(error) => {
-                    tracing::warn!(
-                        event = "contribution_check_publish_failed",
-                        project = %ctx.project,
-                        sha = %sha,
-                        error = %error
-                    );
-                    completed = false;
-                    continue;
-                }
-            },
+                id
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = "contribution_check_publish_failed",
+                    project = %ctx.project,
+                    sha = %sha,
+                    error = %error
+                );
+                completed = false;
+                continue;
+            }
         };
 
         // Persist confirmed check_run_id on every active outside observation at this SHA.
@@ -437,7 +352,7 @@ pub(crate) fn publish_checks(
         }
     }
 
-    // 3. Publish one `neutral` check run for each inapplicable project head
+    // 3. Reconcile one `neutral` check run for each inapplicable project head
     //    (trusted/dependency/todo/own-App PR heads and active integrate candidate).
     let mut neutral_heads: BTreeSet<CommitSha> = pass_result.non_outside_heads.clone();
     if let Some(cand) = ctx.candidate {
@@ -447,43 +362,29 @@ pub(crate) fn publish_checks(
     neutral_heads.retain(|sha| !outside_by_sha.contains_key(sha));
 
     let neutral_desired = aggregate_head_check(&[]);
+    let mut new_neutral_heads: Vec<(String, CommitSha)> = Vec::new();
     for sha in &neutral_heads {
-        let action = decide_check_action(
-            ctx.published_checks.get(sha),
-            None,
-            &neutral_desired,
-            pass_result.removed_shas.contains(sha),
-        );
-        if matches!(action, CheckPublishAction::Skip { .. }) {
+        let key = format!("{NEUTRAL_HEAD_KEY_PREFIX}{sha}");
+        let already_recorded = ctx
+            .read_heads
+            .get(&(ReadSubjectKind::Contribution, key.clone()))
+            == Some(sha);
+        if already_recorded && !pass_result.removed_shas.contains(sha) {
             continue;
         }
         let ext_id = check_external_id(ctx.repository, sha);
-        match execute_check_action(ctx, sha, &ext_id, action, &neutral_desired) {
-            Ok(id) => {
-                tracing::info!(
-                    event = "contribution_neutral_check_published",
-                    project = %ctx.project,
-                    repository = %ctx.repository,
-                    head = %sha,
-                    check_run_id = id,
-                );
-                let record = published_from_aggregated(id, &neutral_desired);
-                if let Err(error) = upsert_contribution_check(
-                    ctx.state,
-                    ctx.project,
-                    ctx.repository,
-                    sha,
-                    &record,
-                    ctx.now,
-                ) {
-                    tracing::warn!(
-                        event = "contribution_check_state_save_failed",
+        match reconcile_head_check(ctx, sha, &ext_id, &neutral_desired) {
+            Ok((id, wrote)) => {
+                if wrote {
+                    tracing::info!(
+                        event = "contribution_neutral_check_published",
                         project = %ctx.project,
-                        sha = %sha,
-                        error = %error
+                        repository = %ctx.repository,
+                        head = %sha,
+                        check_run_id = id,
                     );
-                    completed = false;
                 }
+                new_neutral_heads.push((key, sha.clone()));
             }
             Err(error) => {
                 tracing::warn!(
@@ -497,41 +398,46 @@ pub(crate) fn publish_checks(
         }
     }
 
+    if !new_neutral_heads.is_empty() {
+        let entries: Vec<(ReadSubjectKind, &str, &CommitSha)> = new_neutral_heads
+            .iter()
+            .map(|(k, sha)| (ReadSubjectKind::Contribution, k.as_str(), sha))
+            .collect();
+        if let Err(error) = record_read_heads(ctx.state, ctx.project, &entries, ctx.now) {
+            tracing::warn!(
+                event = "contribution_neutral_read_heads_failed",
+                project = %ctx.project,
+                error = %error
+            );
+            completed = false;
+        }
+    }
+
     completed
 }
 
-fn execute_check_action(
+/// Reconciles `(repository, sha)` against GitHub's live check runs under
+/// [`CONTRIBUTION_BAR_CHECK_NAME`]. Returns `(check_run_id, wrote)` where
+/// `wrote` is `false` when GitHub already holds a matching verified project-App
+/// run for `ext_id`.
+fn reconcile_head_check(
     ctx: &CheckPublishContext<'_>,
     sha: &CommitSha,
     ext_id: &str,
-    action: CheckPublishAction,
     desired: &AggregatedHeadCheck,
-) -> Result<u64, ContributionPortError> {
-    // Only inspect existing runs via `list_check_runs` when transitioning an
-    // already-checked SHA (e.g. a removed outside PR on a shared head) without
-    // a local check record; brand-new neutral and first outside publications
-    // issue a single charged creation POST matching the outside-call budget.
-    let existing_id = match action {
-        CheckPublishAction::Skip { existing_id } => return Ok(existing_id),
-        CheckPublishAction::Update { existing_id } => Some(existing_id),
-        CheckPublishAction::RecoverOrCreate => {
-            let runs = ctx.port.list_check_runs(
-                ctx.repository,
-                sha,
-                CONTRIBUTION_BAR_CHECK_NAME,
-                ctx.clock,
-            )?;
-            if let Some(found) = find_verified_run(&runs, ctx.identity.project_app_id, ext_id) {
-                if run_matches_aggregated(found, desired) {
-                    return Ok(found.id);
-                }
-                Some(found.id)
-            } else {
-                None
+) -> Result<(u64, bool), ContributionPortError> {
+    let runs =
+        ctx.port
+            .list_check_runs(ctx.repository, sha, CONTRIBUTION_BAR_CHECK_NAME, ctx.clock)?;
+    let existing_id =
+        if let Some(found) = find_verified_run(&runs, ctx.identity.project_app_id, ext_id) {
+            if run_matches_aggregated(found, desired) {
+                return Ok((found.id, false));
             }
-        }
-        CheckPublishAction::Create => None,
-    };
+            Some(found.id)
+        } else {
+            None
+        };
 
     let request = CheckRunPublishRequest {
         existing_id,
@@ -547,7 +453,7 @@ fn execute_check_action(
     let published = ctx
         .port
         .publish_check_run(ctx.repository, &request, ctx.clock)?;
-    Ok(published.id)
+    Ok((published.id, true))
 }
 
 #[cfg(test)]
@@ -642,40 +548,39 @@ mod tests {
     }
 
     #[test]
-    fn decide_check_action_skips_unchanged_incomplete_head() {
+    fn run_matches_aggregated_accepts_identical_verdict() {
         let desired = aggregate_head_check(&[HeadCheckInput::Incomplete { pull_number: 4 }]);
-        let first = decide_check_action(None, None, &desired, false);
-        assert_eq!(first, CheckPublishAction::Create);
-
-        let persisted = published_from_aggregated(42, &desired);
-        let repeat = decide_check_action(Some(&persisted), None, &desired, false);
-        assert_eq!(repeat, CheckPublishAction::Skip { existing_id: 42 });
-
-        let resolved = aggregate_head_check(&[HeadCheckInput::Passed { pull_number: 4 }]);
-        let updated = decide_check_action(Some(&persisted), None, &resolved, false);
-        assert_eq!(updated, CheckPublishAction::Update { existing_id: 42 });
+        let observed = ObservedCheckRun {
+            id: 42,
+            name: CONTRIBUTION_BAR_CHECK_NAME.into(),
+            head_sha: "a".repeat(40),
+            external_id: Some("ext".into()),
+            status: desired.status.as_str().into(),
+            conclusion: desired.conclusion.map(|c| c.as_str().into()),
+            app_id: Some(1),
+            app_slug: Some("project-app".into()),
+            output_title: Some(desired.title.clone()),
+            output_summary: Some(desired.summary.clone()),
+        };
+        assert!(run_matches_aggregated(&observed, &desired));
     }
 
     #[test]
-    fn decide_check_action_creates_new_neutral_without_recovery_and_updates_when_pr_removed() {
-        let neutral = aggregate_head_check(&[]);
-        assert_eq!(
-            decide_check_action(None, None, &neutral, false),
-            CheckPublishAction::Create
-        );
-        assert_eq!(
-            decide_check_action(None, None, &neutral, true),
-            CheckPublishAction::RecoverOrCreate
-        );
-
-        let prior_outside = published_from_aggregated(
-            77,
-            &aggregate_head_check(&[HeadCheckInput::Passed { pull_number: 3 }]),
-        );
-        assert_eq!(
-            decide_check_action(Some(&prior_outside), None, &neutral, true),
-            CheckPublishAction::Update { existing_id: 77 }
-        );
+    fn run_matches_aggregated_rejects_changed_summary() {
+        let desired = aggregate_head_check(&[HeadCheckInput::Passed { pull_number: 4 }]);
+        let stale = ObservedCheckRun {
+            id: 42,
+            name: CONTRIBUTION_BAR_CHECK_NAME.into(),
+            head_sha: "a".repeat(40),
+            external_id: Some("ext".into()),
+            status: CheckRunStatus::InProgress.as_str().into(),
+            conclusion: None,
+            app_id: Some(1),
+            app_slug: Some("project-app".into()),
+            output_title: Some("Contribution bar check in progress".into()),
+            output_summary: Some("old summary".into()),
+        };
+        assert!(!run_matches_aggregated(&stale, &desired));
     }
 
     #[test]
