@@ -5,8 +5,11 @@
 
 pub(crate) mod _admit;
 pub(crate) mod _ancestry;
+pub(crate) mod _build;
 pub(crate) mod _checkout;
+pub(crate) mod _host;
 pub(crate) mod _install;
+mod _local_pass;
 pub(crate) mod _poll;
 pub(crate) mod _standing;
 pub(crate) mod _state;
@@ -943,8 +946,18 @@ fn execute_published_fallback_after_launch_refusal(
             record_state(home, &state, "poll_failed");
         }
         PollAction::Install(target) => {
-            let _restart =
-                apply_published_target(cx, &mut state, destination, *target, false, false, None);
+            let _restart = apply_published_target(
+                cx,
+                &mut state,
+                destination,
+                *target,
+                &PublishedSwapOptions {
+                    from_service: false,
+                    worker_mode: false,
+                    initial_snapshot: None,
+                    clear_failed_local: false,
+                },
+            );
         }
     }
 }
@@ -1228,6 +1241,7 @@ fn execute_pass_on_destination_with(
     let Some(_lock) = acquire_self_update_lock(home, "execute_pass") else {
         return false;
     };
+    _build::reap_abandoned_staging(home);
     // A finite maintenance worker yields to any live `instrukt run` or
     // `instrukt run --service` holder; a simultaneous `tick` is not a takeover.
     if worker_mode && crate::runner::live_run_or_service_active(home) {
@@ -1273,20 +1287,6 @@ fn execute_pass_on_destination_with(
         }
     };
     let target_snapshot = _install::TargetSnapshot::capture(target_binary).ok();
-    if channel == ReleaseChannel::Edge
-        && let Some(admitted) = admitted
-        && let Ok(api_url) = config.github_api_url()
-    {
-        let api_base = api_url.trim().trim_end_matches('/');
-        if let _checkout::CheckoutEligibility::Unreadable(reason) =
-            _checkout::check_adopted_checkout(home, admitted, api_base)
-        {
-            tracing::warn!(
-                event = "self_update_checkout_unreadable",
-                reason = %_state::redact_error(&reason),
-            );
-        }
-    }
 
     if state.next_poll_at.is_none_or(|due| now >= due)
         && state.last_outcome == Some(UpdateOutcome::Failed)
@@ -1305,6 +1305,22 @@ fn execute_pass_on_destination_with(
             active = %active_release,
         );
     }
+
+    if channel == ReleaseChannel::Edge
+        && let Some(admitted) = admitted
+    {
+        let epx = _local_pass::EdgePassContext {
+            cx,
+            initial_state: &initial_state,
+            destination,
+            admitted,
+            opts,
+            active_release: &active_release,
+            target_snapshot: target_snapshot.as_ref(),
+        };
+        return _local_pass::execute_combined_edge_pass(&epx, &mut state);
+    }
+
     let action = poll_channel(cx, &mut state, &active_release, gate);
     match action {
         PollAction::NotDue => {
@@ -1341,12 +1357,22 @@ fn execute_pass_on_destination_with(
                 &mut state,
                 destination,
                 *target,
-                from_service,
-                worker_mode,
-                target_snapshot.as_ref(),
+                &PublishedSwapOptions {
+                    from_service,
+                    worker_mode,
+                    initial_snapshot: target_snapshot.as_ref(),
+                    clear_failed_local: true,
+                },
             )
         }
     }
+}
+
+pub(crate) struct PublishedSwapOptions<'a> {
+    pub from_service: bool,
+    pub worker_mode: bool,
+    pub initial_snapshot: Option<&'a _install::TargetSnapshot>,
+    pub clear_failed_local: bool,
 }
 
 fn apply_published_target(
@@ -1354,9 +1380,7 @@ fn apply_published_target(
     state: &mut SelfUpdateState,
     destination: &_install::InstallDestination,
     target: InstallTarget,
-    from_service: bool,
-    worker_mode: bool,
-    initial_snapshot: Option<&_install::TargetSnapshot>,
+    swap: &PublishedSwapOptions<'_>,
 ) -> bool {
     let PassContext {
         home,
@@ -1375,7 +1399,7 @@ fn apply_published_target(
         return false;
     }
 
-    if let Some(expected_snap) = initial_snapshot
+    if let Some(expected_snap) = swap.initial_snapshot
         && let Ok(current_snap) = _install::TargetSnapshot::capture(target_binary)
         && &current_snap != expected_snap
     {
@@ -1385,7 +1409,7 @@ fn apply_published_target(
         );
         return false;
     }
-    if worker_mode && crate::runner::live_run_or_service_active(home) {
+    if swap.worker_mode && crate::runner::live_run_or_service_active(home) {
         tracing::info!(
             event = "self_update_worker_yielded_to_run",
             stage = "pre_replace"
@@ -1416,6 +1440,9 @@ fn apply_published_target(
     }
 
     state.etag = target.response_etag;
+    if swap.clear_failed_local {
+        state.failed_local_build = None;
+    }
     if target.channel == ReleaseChannel::Edge {
         state.record_applied_edge(
             target.expected_release.clone(),
@@ -1427,7 +1454,7 @@ fn apply_published_target(
         state,
         target_binary,
         &target.expected_release,
-        from_service,
+        swap.from_service,
     )
 }
 

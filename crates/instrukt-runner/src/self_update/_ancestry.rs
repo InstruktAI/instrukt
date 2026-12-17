@@ -6,6 +6,10 @@
 //!   fetched (e.g., an active local build after checkout removal).
 //! - Local private-repository Git graph checks used by Task 5's host build path.
 
+use std::path::Path;
+use std::time::Duration;
+
+use instrukt_core::git;
 use instrukt_outside::http::{read_bounded_body, redact_url, send_metered};
 use instrukt_outside::{CallKey, CallMeter, ChargeRule};
 use jiff::Timestamp;
@@ -294,6 +298,179 @@ async fn get_json<T: for<'de> Deserialize<'de>>(
     Ok((parsed, next_poll_at))
 }
 
+const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Compares `candidate` relative to `baseline` inside a private canonical Git
+/// repository.
+///
+/// Only exit status 1 with empty stderr is treated as negative ancestry;
+/// missing objects return `Ok(Ancestry::Unresolved)` and Git failures return `Err`.
+pub(crate) fn compare_local_commits(
+    repo_dir: &Path,
+    git_bin: &Path,
+    path_env: &str,
+    baseline: &str,
+    candidate: &str,
+) -> Result<Ancestry, String> {
+    if !is_full_commit_sha(baseline) || !is_full_commit_sha(candidate) {
+        return Err("commit ancestry comparison requires full 40-char commit SHAs".into());
+    }
+    if baseline == candidate {
+        return Ok(Ancestry::Equal);
+    }
+    if !commit_exists(repo_dir, git_bin, path_env, baseline)?
+        || !commit_exists(repo_dir, git_bin, path_env, candidate)?
+    {
+        return Ok(Ancestry::Unresolved);
+    }
+    if is_ancestor(repo_dir, git_bin, path_env, baseline, candidate)? {
+        return Ok(Ancestry::CandidateNewer);
+    }
+    if is_ancestor(repo_dir, git_bin, path_env, candidate, baseline)? {
+        return Ok(Ancestry::CandidateOlder);
+    }
+    Ok(Ancestry::Unrelated)
+}
+
+/// Resolves a 12-char commit prefix to a unique full 40-char commit SHA inside
+/// `repo_dir`. Returns `Ok(None)` when absent; returns `Err` on ambiguity or
+/// Git error.
+pub(crate) fn resolve_unique_short_commit(
+    repo_dir: &Path,
+    git_bin: &Path,
+    path_env: &str,
+    short_sha: &str,
+) -> Result<Option<String>, String> {
+    if short_sha.len() < 7
+        || !short_sha
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(format!("invalid short commit prefix `{short_sha}`"));
+    }
+    let spec = format!("{short_sha}^{{commit}}");
+    let out = git::run_isolated_output(
+        git_bin,
+        repo_dir,
+        ["rev-parse", "--verify", &spec],
+        Some(path_env),
+        LOCAL_GIT_TIMEOUT,
+    )
+    .map_err(|err| format!("git rev-parse failed for `{short_sha}`: {err}"))?;
+    if out.status.success() {
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if is_full_commit_sha(&sha) {
+            return Ok(Some(sha));
+        }
+        return Err(format!("unexpected rev-parse commit output `{sha}`"));
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if stderr.contains("ambiguous") {
+        return Err(format!(
+            "short commit prefix `{short_sha}` is ambiguous in local history"
+        ));
+    }
+    if out.status.code() == Some(128) && stderr.contains("Needed a single revision") {
+        return Ok(None);
+    }
+    Err(format!(
+        "git rev-parse failed for `{short_sha}`: {}",
+        stderr.trim()
+    ))
+}
+
+/// Peels a fetched tag `refs/tags/<tag_name>` to its 40-char commit SHA.
+/// Returns `Ok(None)` if the tag ref is absent.
+pub(crate) fn peel_tag_commit(
+    repo_dir: &Path,
+    git_bin: &Path,
+    path_env: &str,
+    tag_name: &str,
+) -> Result<Option<String>, String> {
+    if tag_name.is_empty()
+        || tag_name.contains("..")
+        || tag_name.starts_with('-')
+        || tag_name.bytes().any(|b| b.is_ascii_control() || b == b' ')
+    {
+        return Err(format!("invalid tag name `{tag_name}`"));
+    }
+    let spec = format!("refs/tags/{tag_name}^{{commit}}");
+    let out = git::run_isolated_output(
+        git_bin,
+        repo_dir,
+        ["rev-parse", "--verify", "--quiet", &spec],
+        Some(path_env),
+        LOCAL_GIT_TIMEOUT,
+    )
+    .map_err(|err| format!("git rev-parse failed for tag `{tag_name}`: {err}"))?;
+    if out.status.success() {
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if is_full_commit_sha(&sha) {
+            return Ok(Some(sha));
+        }
+        return Err(format!("unexpected peeled tag commit `{sha}`"));
+    }
+    if out.status.code() == Some(1) && out.stderr.is_empty() {
+        return Ok(None);
+    }
+    Err(format!(
+        "git rev-parse failed for tag `{tag_name}`: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
+}
+
+fn commit_exists(
+    repo_dir: &Path,
+    git_bin: &Path,
+    path_env: &str,
+    sha: &str,
+) -> Result<bool, String> {
+    let spec = format!("{sha}^{{commit}}");
+    let out = git::run_isolated_output(
+        git_bin,
+        repo_dir,
+        ["rev-parse", "--verify", "--quiet", &spec],
+        Some(path_env),
+        LOCAL_GIT_TIMEOUT,
+    )
+    .map_err(|err| format!("git rev-parse failed checking commit `{sha}`: {err}"))?;
+    if out.status.success() {
+        return Ok(true);
+    }
+    if out.status.code() == Some(1) && out.stderr.is_empty() {
+        return Ok(false);
+    }
+    Err(format!(
+        "git rev-parse failed checking commit `{sha}`: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    ))
+}
+
+fn is_ancestor(
+    repo_dir: &Path,
+    git_bin: &Path,
+    path_env: &str,
+    ancestor: &str,
+    descendant: &str,
+) -> Result<bool, String> {
+    let out = git::run_isolated_output(
+        git_bin,
+        repo_dir,
+        ["merge-base", "--is-ancestor", ancestor, descendant],
+        Some(path_env),
+        LOCAL_GIT_TIMEOUT,
+    )
+    .map_err(|err| format!("git merge-base --is-ancestor failed: {err}"))?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(1) if out.stderr.is_empty() => Ok(false),
+        other => Err(format!(
+            "git merge-base --is-ancestor exited with {other:?}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{Read as _, Write as _};
@@ -435,5 +612,83 @@ mod tests {
             }
             other => panic!("expected TemporaryUnavailable, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn local_git_ancestry_classifies_linear_diverged_missing_and_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let git_bin = Path::new("git");
+        let path_env = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+        let run = |args: &[&str]| {
+            let mut cmd = std::process::Command::new(git_bin);
+            git::strip_repository_env(&mut cmd);
+            let out = cmd
+                .current_dir(repo)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        run(&["init", "-b", "main"]);
+        std::fs::write(repo.join("f"), "1\n").unwrap();
+        run(&["add", "f"]);
+        run(&["commit", "-m", "a"]);
+        let sha_a = run(&["rev-parse", "HEAD"]);
+        run(&["tag", "-a", "v0.1.0", "-m", "release v0.1.0"]);
+
+        std::fs::write(repo.join("f"), "2\n").unwrap();
+        run(&["add", "f"]);
+        run(&["commit", "-m", "b"]);
+        let sha_b = run(&["rev-parse", "HEAD"]);
+
+        run(&["checkout", "-b", "side", &sha_a]);
+        std::fs::write(repo.join("g"), "side\n").unwrap();
+        run(&["add", "g"]);
+        run(&["commit", "-m", "side"]);
+        let sha_side = run(&["rev-parse", "HEAD"]);
+
+        assert_eq!(
+            compare_local_commits(repo, git_bin, &path_env, &sha_a, &sha_a).unwrap(),
+            Ancestry::Equal
+        );
+        assert_eq!(
+            compare_local_commits(repo, git_bin, &path_env, &sha_a, &sha_b).unwrap(),
+            Ancestry::CandidateNewer
+        );
+        assert_eq!(
+            compare_local_commits(repo, git_bin, &path_env, &sha_b, &sha_a).unwrap(),
+            Ancestry::CandidateOlder
+        );
+        assert_eq!(
+            compare_local_commits(repo, git_bin, &path_env, &sha_b, &sha_side).unwrap(),
+            Ancestry::Unrelated
+        );
+        assert_eq!(
+            compare_local_commits(repo, git_bin, &path_env, &sha_a, &"0".repeat(40)).unwrap(),
+            Ancestry::Unresolved
+        );
+        assert_eq!(
+            resolve_unique_short_commit(repo, git_bin, &path_env, &sha_b[..12]).unwrap(),
+            Some(sha_b)
+        );
+        assert_eq!(
+            peel_tag_commit(repo, git_bin, &path_env, "v0.1.0").unwrap(),
+            Some(sha_a)
+        );
+        assert_eq!(
+            peel_tag_commit(repo, git_bin, &path_env, "v9.9.9").unwrap(),
+            None
+        );
     }
 }

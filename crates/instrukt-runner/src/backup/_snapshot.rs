@@ -11,7 +11,7 @@ use instrukt_core::ids::ProjectSlug;
 use super::BackupError;
 
 /// Shared-machine free-space floor enforced before backup staging (`20 GiB`).
-pub(super) const HEADROOM_FLOOR_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+pub(crate) const HEADROOM_FLOOR_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
 /// One item collected for archival.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +216,7 @@ pub(super) fn check_backup_headroom_with_floor(
 }
 
 /// Available unprivileged bytes on the filesystem containing `path`.
-pub(super) fn available_bytes(path: &Path) -> Result<u64, BackupError> {
+pub(crate) fn available_bytes(path: &Path) -> Result<u64, BackupError> {
     let stat = rustix::fs::statvfs(path).map_err(|err| BackupError::Io {
         path: path.to_path_buf(),
         source: std::io::Error::from(err),
@@ -229,7 +229,7 @@ pub(super) fn available_bytes(path: &Path) -> Result<u64, BackupError> {
     Ok(stat.f_bavail.saturating_mul(unit))
 }
 
-pub(super) fn existing_ancestor(path: &Path) -> Result<PathBuf, BackupError> {
+pub(crate) fn existing_ancestor(path: &Path) -> Result<PathBuf, BackupError> {
     let mut current = path.to_path_buf();
     loop {
         if current.exists() {
