@@ -1635,7 +1635,10 @@ fn apply_update(
                     .bindings
                     .iter()
                     .rev()
-                    .find(|binding| super::_tasks::is_open_task_binding(record, binding))
+                    .find(|binding| {
+                        binding.attempt.assignment == AssignmentKind::Task
+                            && binding.attempt.released_at.is_none()
+                    })
                     .is_some_and(|binding| binding.session.as_ref() == Some(caller)),
             });
         if !holder {

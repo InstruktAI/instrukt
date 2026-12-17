@@ -24,32 +24,6 @@ use super::Work;
 use crate::evidence::{Actor, StampFact, StampRecord, TaskResult, TodoStatus, artifact_names};
 use crate::workflow::PrerequisiteStanding;
 
-/// Whether `attempt` is a pre-change `PriorExecutor` task binding whose
-/// occurrence already carries a matching terminal `TaskOutcome` stamp.
-///
-/// Pre-v59 task executions recorded `TaskOutcome` without populating
-/// `released_at` on the `AssignmentKind::Task` binding; a matching outcome
-/// closes that legacy binding as consumed.
-pub(crate) fn is_completed_prior_executor_attempt(
-    attempt: &Attempt,
-    stamps: &[StampRecord],
-) -> bool {
-    attempt.assignment == AssignmentKind::Task
-        && attempt.task_run == Some(TaskRunAuthorization::PriorExecutor)
-        && attempt.occurrence.is_some_and(|occ| {
-            stamps.iter().any(
-                |s| matches!(&s.fact, StampFact::TaskOutcome { occurrence: o, .. } if *o == occ),
-            )
-        })
-}
-
-/// Whether `binding` is an open (unreleased and unconsumed) task assignment.
-pub(super) fn is_open_task_binding(record: &TodoRecord, binding: &Binding) -> bool {
-    binding.attempt.assignment == AssignmentKind::Task
-        && binding.attempt.released_at.is_none()
-        && !is_completed_prior_executor_attempt(&binding.attempt, &record.stamps)
-}
-
 /// Verifies current human approval for `record`'s `task-plan` and returns the
 /// authorized plan identity. Single owner across task reservation and start.
 pub(super) fn require_task_approval(record: &TodoRecord) -> Result<AuthorizedTaskPlan, WorkError> {
@@ -187,11 +161,10 @@ pub(super) fn validate_task_run_start(
         )));
     }
 
-    let unreleased_task = record
-        .bindings
-        .iter()
-        .rev()
-        .find(|b| is_open_task_binding(record, b));
+    let unreleased_task =
+        record.bindings.iter().rev().find(|b| {
+            b.attempt.assignment == AssignmentKind::Task && b.attempt.released_at.is_none()
+        });
     let (occurrence, role) = if let Some(binding) = unreleased_task {
         if binding.session.as_ref() != Some(caller) {
             return Err(WorkError::refused(format!(
@@ -458,13 +431,11 @@ pub(super) fn resolve_task_preparer(
     }
 }
 
-/// The open (unreleased and unconsumed) `AssignmentKind::Task` binding on `record`, if any.
+/// The unreleased `AssignmentKind::Task` binding on `record`, if any.
 pub(super) fn outstanding_task_run(record: &TodoRecord) -> Option<OutstandingTaskRun> {
-    let binding = record
-        .bindings
-        .iter()
-        .rev()
-        .find(|b| is_open_task_binding(record, b))?;
+    let binding = record.bindings.iter().rev().find(|b| {
+        b.attempt.assignment == AssignmentKind::Task && b.attempt.released_at.is_none()
+    })?;
     let occurrence = binding.attempt.occurrence?;
     let authorization = binding.attempt.task_run.clone()?;
     Some(OutstandingTaskRun {
@@ -564,11 +535,10 @@ pub(super) fn reserve_task_run(
         ))
         .into());
     }
-    if let Some(existing) = record
-        .bindings
-        .iter()
-        .rev()
-        .find(|b| is_open_task_binding(record, b))
+    if let Some(existing) =
+        record.bindings.iter().rev().find(|b| {
+            b.attempt.assignment == AssignmentKind::Task && b.attempt.released_at.is_none()
+        })
     {
         if existing.attempt.occurrence == Some(request.occurrence)
             && existing.session.as_ref() == Some(&request.writer)
@@ -691,11 +661,11 @@ pub(super) fn cancel_unsent_task_run(
     let index = s.enter(todo)?;
     let machine = s.machine()?;
     let record = &s.items[index].record;
-    let Some(binding) = record
-        .bindings
-        .iter()
-        .find(|b| b.attempt.semantic_key == key && is_open_task_binding(record, b))
-    else {
+    let Some(binding) = record.bindings.iter().find(|b| {
+        b.attempt.semantic_key == key
+            && b.attempt.assignment == AssignmentKind::Task
+            && b.attempt.released_at.is_none()
+    }) else {
         return Ok(false);
     };
     let Some(occurrence) = binding.attempt.occurrence else {
@@ -717,12 +687,11 @@ pub(super) fn cancel_unsent_task_run(
     let reason_text = reason.to_owned();
     s.commit("unsent task occurrence retired", |s| {
         let record = &mut s.items[index].record;
-        if let Some(binding_idx) = record
-            .bindings
-            .iter()
-            .position(|b| b.attempt.semantic_key == key && is_open_task_binding(record, b))
-        {
-            let binding = &mut record.bindings[binding_idx];
+        if let Some(binding) = record.bindings.iter_mut().find(|b| {
+            b.attempt.semantic_key == key
+                && b.attempt.assignment == AssignmentKind::Task
+                && b.attempt.released_at.is_none()
+        }) {
             // Detach session/runtime from the retired unsent reservation so
             // SQLite's UNIQUE(runtime, semantic_key) does not block a later
             // newly approved plan for the same occurrence while keeping
@@ -829,11 +798,11 @@ pub(super) fn active_task_bindings(
         let Some(claim_session) = record.claim.as_ref().and_then(|c| c.session.as_ref()) else {
             continue;
         };
-        if let Some(binding) =
-            record.bindings.iter().rev().find(|b| {
-                is_open_task_binding(record, b) && b.session.as_ref() == Some(claim_session)
-            })
-        {
+        if let Some(binding) = record.bindings.iter().rev().find(|b| {
+            b.attempt.assignment == AssignmentKind::Task
+                && b.attempt.released_at.is_none()
+                && b.session.as_ref() == Some(claim_session)
+        }) {
             out.push(ActiveTaskBinding {
                 todo: record.slug.clone(),
                 role: binding.role.clone(),
@@ -859,11 +828,7 @@ pub(super) fn active_session_binding(
         .bindings
         .iter()
         .rev()
-        .find(|b| {
-            b.session.as_ref() == Some(session)
-                && b.attempt.released_at.is_none()
-                && !is_completed_prior_executor_attempt(&b.attempt, &record.stamps)
-        })
+        .find(|b| b.session.as_ref() == Some(session) && b.attempt.released_at.is_none())
         .map(|b| ActiveSessionBinding {
             semantic_key: b.attempt.semantic_key.clone(),
             assignment: b.attempt.assignment,
