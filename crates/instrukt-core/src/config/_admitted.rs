@@ -1614,11 +1614,17 @@ mod tests {
         let conflict = by_slug("conflict-proj");
         assert!(conflict.todos && conflict.history && conflict.events);
         assert!(conflict.contributions.is_declared());
-        assert!(matches!(
-            &conflict.contributions,
-            ContributionAdmission::Withheld { findings }
-                if findings.iter().any(|f| f.kind == FindingKind::ContributionIntakeNotReady && f.message.contains("gh_raw"))
-        ));
+        let ContributionAdmission::Withheld { findings } = &conflict.contributions else {
+            panic!("expected conflict-proj contributions to be withheld");
+        };
+        let conflict_finding = findings
+            .iter()
+            .find(|f| f.kind == FindingKind::ContributionIntakeNotReady)
+            .expect("expected ContributionIntakeNotReady finding");
+        insta::assert_snapshot!(
+            conflict_finding.message,
+            @"active procedure `project/conflict-proj/procedure/raw` subscribes to `gh_raw.*` which matches GitHub webhook domain `gh_raw` and can deliver raw contribution material to a session; remove or narrow that subscription away from `gh_raw` and run `instrukt sync`"
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

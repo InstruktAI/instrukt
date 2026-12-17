@@ -2112,10 +2112,8 @@ fn contribution_bar_and_hosts_validate_schema_and_isolate_conflicts() {
             ],
         )
         .failure();
-    assert!(
-        env.normalized_stderr(&refused)
-            .contains("github.contribution_bar.max_changed_bytes"),
-        "{}",
-        env.normalized_stderr(&refused)
+    insta::assert_snapshot!(
+        env.normalized_stderr(&refused),
+        @"instrukt: refused; nothing was written: [TMP]/incomplete-demo/instrukt.yaml: github.contribution_bar.max_changed_bytes: missing; declare a positive integer changed-byte allowance in bytes (no default); [TMP]/incomplete-demo/instrukt.yaml: github.contribution_bar: sweep-only outside contribution intake has no serving computer for `incomplete-demo`; set `runner.contribution_hosts.incomplete-demo` in the global layer to the designated computer's stable machine ID"
     );
 }

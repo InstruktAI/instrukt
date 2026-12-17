@@ -146,20 +146,29 @@ reference yet. Preserve unrelated project fields and existing matching resources
 
 ### Outside contribution intake
 
-For a project opting in to outside contribution intake, verify three parts
-before committing the project declaration:
+For a project opting in to outside contribution intake, check every item below
+before committing the project declaration or reporting setup complete:
 
-1. **Serving host and screening endpoint (global layer, schema 17):**
+1. **Serving host, screening endpoint, and data recipient (global layer, schema 17):**
    Record `runner.contribution_hosts.<project>` when sweep-only intake needs an
-   explicit serving machine ID, and confirm `llm.screening` is configured with
-   a plain tool-less model (no built-in search or browsing) over loopback or
-   `https`.
-2. **Project App permissions:** Confirm the project App installation on the
-   repository grants the narrow permissions its four contribution operations
-   use: `contents: read`, `metadata: read`, `checks: write`, `issues: write`,
-   and `pull_requests: write`. Keep authoring and native review on their
-   distinct Apps.
-3. **Human-reviewed project declaration (project layer, schema 10):**
+   explicit serving machine ID. Confirm `llm.screening` is configured with a
+   plain tool-less model (no built-in search, browsing, or tools) over loopback
+   or `https`, and explicitly confirm with the human **who receives screening
+   data** (especially when `llm.screening` points off-machine to a third-party
+   or remote endpoint).
+2. **Project App permissions and conflicting subscriptions:** Confirm the project
+   App installation on the repository grants the narrow permissions its four
+   contribution operations use: `contents: read`, `metadata: read`,
+   `checks: write`, `issues: write`, and `pull_requests: write`. Keep authoring
+   and native review on their distinct Apps. Inspect and **show any missing
+   installation grant** and **any conflicting procedure subscription** that
+   matches raw GitHub webhook events for the project (which must be narrowed or
+   removed before intake is admitted).
+3. **Read-only secret-free CI boundary:** Confirm that any hosted CI jobs
+   triggered by outside pull requests run **read-only and without repository
+   secrets** (`pull_request` workflows only; never run outside code in
+   `pull_request_target` or with signing/publishing credentials).
+4. **Human-reviewed project declaration (project layer, schema 10):**
    `github.contribution_bar` requires all five fields: `max_changed_bytes`,
    `required_headings`, `protected_paths`, `judged_requirements`, and
    `dependency_bots`. `max_changed_bytes` has no default — ask the human for
@@ -169,12 +178,14 @@ before committing the project declaration:
    supports project schema `10` and the human declaration is ready, and never
    write `github.contribution_bar` under a `schema_version: 9` header. Write
    changes through `instrukt config patch` (or pre-commit conversion) and
-   verify with `instrukt config validate`, `instrukt config show`, and
-   `instrukt status`. Only after demonstrating the project App's
-   `instrukt/contribution-bar` check on a first-time fork and an integration
-   candidate should an administrator require that check from the verified
-   project App in branch protection (`instrukt` never modifies branch
-   protection).
+   verify with `instrukt config validate`, `instrukt config show`,
+   `instrukt install --check`, and `instrukt status`.
+5. **Required-check source verification:** Only after demonstrating the project
+   App's `instrukt/contribution-bar` check on a first-time fork and an
+   integration candidate should an administrator require that check in branch
+   protection (`instrukt` never modifies branch protection). **Check the
+   required status-check source in branch protection against the installed
+   project App** before reporting setup complete.
 
 ## Route the work
 

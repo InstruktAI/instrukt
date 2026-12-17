@@ -8,6 +8,9 @@ use crate::fixtures::contributions::{
 use crate::fixtures::runtime as runtime_fixture;
 use instrukt_core::home::Home;
 use instrukt_core::state_db::StateRead;
+use instrukt_todos::work::{
+    ADOPTED_MARKER_PREFIX, DECLINED_MARKER_PREFIX, DELIVERED_MARKER_PREFIX,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -118,6 +121,8 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         &format!("adopt {head1} {}", offer1.offer_id),
     )?;
 
+    let comments_before_t1 = project.github.comments(REPOSITORY, pr_number)?;
+
     let t1 = t0 + jiff::SignedDuration::from_mins(31);
     project.tick_at(t1);
     assert!(
@@ -125,6 +130,20 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         "non-owner or non-owner-edited adopt must create no todo"
     );
     assert!(t3.threads().is_empty());
+    let comments_after_t1 = project.github.comments(REPOSITORY, pr_number)?;
+    assert_eq!(
+        comments_after_t1, comments_before_t1,
+        "unauthorized adoption attempts must leave PR comments unchanged"
+    );
+    let pr_after_t1 = project
+        .github
+        .issue(REPOSITORY, pr_number)?
+        .ok_or("source PR missing after t1")?;
+    assert_eq!(
+        pr_after_t1["state"].as_str(),
+        Some("open"),
+        "unauthorized adoption attempts must leave PR open"
+    );
 
     // 3. Contributor pushes newer `head2` while owner tries to adopt stale `head1`/`offer1`.
     let head2 = project.push_replacement_head(
@@ -214,11 +233,58 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         ["todo", "artifacts", "read", slug, "input"],
     );
     assert!(input_run.get_output().status.success());
+    let main_base = project.repo.head();
+    let home = Home::at_user_home(project.env.home().to_path_buf());
+    let db = StateRead::open(&home)?.ok_or("missing state db")?;
+    let (decision_key, decision_url, input_digest): (String, Option<String>, String) =
+        db.conn().query_row(
+            "SELECT decision_comment_key, decision_comment_url, input_digest FROM contribution_settlements WHERE todo_id = ?1",
+            [todo_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+    let normalize_ca1 = |text: &str| -> String {
+        let mut out = text
+            .replace(&head2, "<HEAD2>")
+            .replace(&main_base, "<BASE>")
+            .replace(offer2.offer_id.as_str(), "<OFFER2>")
+            .replace(offer2.comparison_digest.as_str(), "<DIGEST2>")
+            .replace(todo_id, "<TODO_ID>")
+            .replace(slug, "<SLUG>")
+            .replace(&decision_key, "<DECISION_KEY>")
+            .replace(&input_digest, "<INPUT_DIGEST>");
+        if let Some(url) = decision_url.as_deref()
+            && !url.is_empty()
+        {
+            out = out.replace(url, "<DECISION_URL>");
+        }
+        out
+    };
     let input_text = String::from_utf8_lossy(&input_run.get_output().stdout);
-    assert!(
-        input_text.contains("@owner-alice") && input_text.contains("Add outside improvement"),
-        "adopted input must carry owner decision and PR title: {input_text}"
-    );
+    insta::assert_snapshot!(normalize_ca1(&input_text), @r"
+    ## Owner adoption decision
+
+    - **Adopted by:** @owner-alice
+    - **Decision comment:** <DECISION_URL>
+    - **Offer ID:** `<OFFER2>`
+    - **Decided at:** 2026-01-01T00:00:10Z
+    - **Source pull request:** https://github.test/acme/contrib-demo/pull/1
+    - **Contributor:** @outsider-dev
+    - **Adopted head:** `<HEAD2>`
+    - **Comparison base:** `<BASE>`
+    - **Target branch:** `main`
+
+    ## Outside contribution intent
+
+    ### Add outside improvement
+
+    ## Problem
+    Fixes an observed gap cleanly.
+
+    UNSAFE_PROPOSAL_SENTINEL [bait](https://evil.example) @everyone
+
+    ## Verification
+    Verified v2 with tests.
+    ");
 
     // Automatic pickup launched one T3 orchestrator thread onto `<slug>/work`
     // at exact clean `head2`, preserving contributor author identity.
@@ -286,24 +352,47 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
         .as_u64()
         .ok_or("todo issue missing number")?;
     let todo_issue_body = todo_issue["body"].as_str().unwrap_or_default();
-    assert!(
-        !todo_issue_body.contains("UNSAFE_PROPOSAL_SENTINEL"),
-        "reflected todo issue must not replay contributed proposal Markdown: {todo_issue_body}"
-    );
-    assert!(
-        todo_issue_body.contains(&head2),
-        "reflected todo issue must carry safe source reference and adopted head: {todo_issue_body}"
-    );
+    let normalized_issue_body = normalize_ca1(todo_issue_body)
+        .replace(&format!("#{todo_issue_num}"), "#<ISSUE>")
+        .replace(&format!("issues/{todo_issue_num}"), "issues/<ISSUE>");
+    insta::assert_snapshot!(normalized_issue_body, @r"
+    <!-- instrukt:todo:<TODO_ID> -->
+    **Kind:** change · **Status:** active
+
+    ## Intent
+
+    Adopted outside contribution from acme/contrib-demo#1 (https://github.test/acme/contrib-demo/pull/1).
+
+    - Adopted commit: `<HEAD2>` (comparison base `<BASE>`, target `main`)
+    - Offer: `<OFFER2>` (comparison digest `<DIGEST2>`)
+    - Contributor: `outsider-dev`
+    - Adopted by: `owner-alice` (comment `<DECISION_KEY>`)
+    - Local input digest: `<INPUT_DIGEST>`
+    ");
     let issue_artifacts = project.github.artifacts(REPOSITORY, todo_issue_num)?;
-    for art in &issue_artifacts {
-        if art["name"].as_str() == Some("input") {
-            let serialized = art.to_string();
-            assert!(
-                !serialized.contains("UNSAFE_PROPOSAL_SENTINEL"),
-                "uploaded input artifact must not replay contributed proposal Markdown: {serialized}"
-            );
-        }
-    }
+    let uploaded_input: Vec<String> = issue_artifacts
+        .iter()
+        .filter(|art| art["artifact"]["name"].as_str() == Some("input"))
+        .flat_map(|art| {
+            art["versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["body"].as_str())
+                .map(&normalize_ca1)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(uploaded_input.len(), 1);
+    insta::assert_snapshot!(uploaded_input[0], @r"
+    Adopted outside contribution from acme/contrib-demo#1 (https://github.test/acme/contrib-demo/pull/1).
+
+    - Adopted commit: `<HEAD2>` (comparison base `<BASE>`, target `main`)
+    - Offer: `<OFFER2>` (comparison digest `<DIGEST2>`)
+    - Contributor: `outsider-dev`
+    - Adopted by: `owner-alice` (comment `<DECISION_KEY>`)
+    - Local input digest: `<INPUT_DIGEST>`
+    ");
 
     // Check adoption link comment posted once on source PR naming the
     // reflected todo issue and explaining that later fork pushes are not read,
@@ -312,20 +401,24 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
     let adoption_notices: Vec<&str> = pr_comments_after
         .iter()
         .filter_map(|c| c["body"].as_str())
-        .filter(|body| body.contains("instrukt:contribution:adopted:"))
+        .filter(|body| body.starts_with(ADOPTED_MARKER_PREFIX))
         .collect();
     assert_eq!(
         adoption_notices.len(),
         1,
         "expected exactly one adoption link comment: {adoption_notices:?}"
     );
-    assert!(
-        adoption_notices[0].contains(&format!("#{todo_issue_num}"))
-            && adoption_notices[0]
-                .contains("Later pushes to the contributor's fork branch are not read"),
-        "adoption notice must link todo issue and explain fork push quietness: {}",
-        adoption_notices[0]
-    );
+    let normalized_adoption_notice = normalize_ca1(adoption_notices[0])
+        .replace(&format!("#{todo_issue_num}"), "#<ISSUE>")
+        .replace(&format!("issues/{todo_issue_num}"), "issues/<ISSUE>");
+    insta::assert_snapshot!(normalized_adoption_notice, @r"
+    <!-- instrukt:contribution:adopted:<TODO_ID>:<OFFER2> -->
+    Adopted at `<HEAD2>` by `owner-alice` (offer `<OFFER2>`).
+
+    Work continues on https://github.com/acme/contrib-demo/issues/<ISSUE> (#<ISSUE>).
+
+    This pull request remains open until the adopted change is delivered to `main`. Later pushes to the contributor's fork branch are not read by instrukt; further work continues on the adopted todo's own branch.
+    ");
 
     let pr_json = project
         .github
@@ -344,7 +437,7 @@ fn owner_adopts_only_the_current_offer() -> TestResult {
     let adoption_notices_again = pr_comments_again
         .iter()
         .filter_map(|c| c["body"].as_str())
-        .filter(|body| body.contains("instrukt:contribution:adopted:"))
+        .filter(|body| body.starts_with(ADOPTED_MARKER_PREFIX))
         .count();
     assert_eq!(adoption_notices_again, 1);
 
@@ -439,7 +532,7 @@ fn owner_declines_without_creating_work() -> TestResult {
     let decline_notices: Vec<&str> = comments_after
         .iter()
         .filter_map(|c| c["body"].as_str())
-        .filter(|body| body.contains("instrukt:contribution:declined:"))
+        .filter(|body| body.starts_with(DECLINED_MARKER_PREFIX))
         .collect();
     assert_eq!(
         decline_notices.len(),
@@ -464,7 +557,7 @@ fn owner_declines_without_creating_work() -> TestResult {
         .comments(REPOSITORY, pr_number)?
         .iter()
         .filter_map(|c| c["body"].as_str())
-        .filter(|body| body.contains("instrukt:contribution:declined:"))
+        .filter(|body| body.starts_with(DECLINED_MARKER_PREFIX))
         .count();
     assert_eq!(decline_notices_again, 1);
 
@@ -578,10 +671,13 @@ fn delivery_links_the_preserved_contribution() -> TestResult {
         !bad_deliver.status.success(),
         "deliver must refuse a same-tree commit lacking adopted head in ancestry"
     );
-    let bad_deliver_err = String::from_utf8_lossy(&bad_deliver.stderr);
-    assert!(
-        bad_deliver_err.contains(&head1) || bad_deliver_err.contains("ancestor"),
-        "expected ancestry refusal mentioning adopted commit {head1}, got: {bad_deliver_err}"
+    let bad_deliver_err = String::from_utf8_lossy(&bad_deliver.stderr)
+        .replace(&head1, "<HEAD1>")
+        .replace(&rewritten_sha, "<REWRITTEN_SHA>")
+        .replace(slug, "<SLUG>");
+    insta::assert_snapshot!(
+        bad_deliver_err,
+        @"instrukt: delivered commit `<REWRITTEN_SHA>` does not contain adopted contribution commit `<HEAD1>` in its ancestry"
     );
 
     // 4. Integrate `<slug>/work` onto `main` preserving original contributor
@@ -623,18 +719,24 @@ fn delivery_links_the_preserved_contribution() -> TestResult {
     let delivery_notices: Vec<&str> = final_comments
         .iter()
         .filter_map(|c| c["body"].as_str())
-        .filter(|body| body.contains("instrukt:contribution:delivered:"))
+        .filter(|body| body.starts_with(DELIVERED_MARKER_PREFIX))
         .collect();
     assert_eq!(
         delivery_notices.len(),
         1,
         "expected exactly one delivery link comment: {delivery_notices:?}"
     );
-    assert!(
-        delivery_notices[0].contains(&delivered_sha),
-        "delivery comment must link actual delivered SHA {delivered_sha}: {}",
-        delivery_notices[0]
-    );
+    let todo_id = &todos[0].id;
+    let normalized_delivery_notice = delivery_notices[0]
+        .replace(todo_id, "<TODO_ID>")
+        .replace(&delivered_sha, "<DELIVERED_SHA>")
+        .replace(&head1, "<HEAD1>");
+    insta::assert_snapshot!(normalized_delivery_notice, @r"
+    <!-- instrukt:contribution:delivered:<TODO_ID>:<DELIVERED_SHA> -->
+    Delivered to `main` in [`<DELIVERED_SHA>`](https://github.com/acme/contrib-demo/commit/<DELIVERED_SHA>) (preserving adopted commit `<HEAD1>`).
+
+    Tracked in https://github.com/acme/contrib-demo/issues/2 (#2).
+    ");
     let final_pr = project
         .github
         .issue(REPOSITORY, pr_number)?

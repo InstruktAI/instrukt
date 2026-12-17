@@ -260,15 +260,26 @@ adapter; an actor as JSON text, one of
 <!-- planned:outside-pr-intake -->
 ### Contribution records
 
-Work indexes decisions by project, repository and source pull request.
-The offer, comparison digest, owner, comment and decision identify the
-settlement. An adoption retains the unique todo binding, attributed input,
-head and comparison base with the todo. A decline stays until reflected
-closure. Receipts follow the disposition. Only Git holds commit objects.
+**`contribution_settlements`** — work-owned durable settlement and outward
+disposition record for outside pull requests (`project/instrukt/spec/feature/work/contribution-adoption`,
+added in schema migration 61). Key: `(project, repository, pull_request)`, with
+a partial unique index on `todo_id` (`WHERE todo_id IS NOT NULL`) and a partial
+index `contribution_settlements_outstanding` over non-terminal dispositions
+(`WHERE disposition_state NOT IN ('closed', 'delivered')`).
+
+The offer, comparison digest, owner, decision comment, writer set and decision
+(`adopt` or `decline`) identify the settlement. An adoption retains the unique
+todo binding, attributed input digest, adopted head, comparison base, and Git
+custody pin reference (`pin_ref` / `pin_released_at`); only Git holds commit
+objects. A decline stays until reflected closure (or removal if superseded by a
+newer push before closure completes); an adopted settlement follows its todo's
+retention and purge. Receipts (`disposition_state`, notice/delivery comment IDs,
+`delivery_commit`, `closed_at`) follow the disposition.
 
 The work reservation and captured runtime requests retain the placement
-mode. Migration preserves existing resolution, including an unspecified
-native origin choice (`project/instrukt/spec/domain/runtime`).
+mode (`placement_resolution` / `worktree.resolution`). Migration preserves
+existing resolution, including an unspecified native origin choice
+(`project/instrukt/spec/domain/runtime`).
 <!-- /planned:outside-pr-intake -->
 
 ### Work tables
@@ -1276,7 +1287,7 @@ Change notices and the sweep; added in schema migration 55). Key:
 | `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. Repository and source pull or check subject for `contribution`. |
 | `head` | Full 40-character commit SHA whose GitHub read (or proposal opening or unmet readiness check) last finished. |
 | `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished. |
-| Contribution coordinates | Current comparison identity and confirmed App publication references for contribution subjects only. |
+| `contribution_coordinates` | JSON object carrying current comparison identity (`comparison_digest`, `comparison_base_sha`, `target_branch`, `source_url`, `contributor_login`, `bar_passed`), confirmed check-run ID, and atomic published-offer coordinates for `contribution` subjects only (`NULL` for all other subject kinds). |
 <!-- /planned-change:outside-pr-intake -->
 
 <!-- planned-change:outside-pr-intake -->

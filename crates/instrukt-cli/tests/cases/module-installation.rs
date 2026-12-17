@@ -1939,23 +1939,32 @@ fn contribution_readiness_reports_serving_computer_and_missing_check_grant_witho
         .assert()
         .failure();
     let report: serde_json::Value = serde_json::from_slice(&unmet.get_output().stdout).unwrap();
-    let notices = report["notices"].as_array().unwrap();
-    assert!(
-        notices.iter().any(|n| {
-            n.as_str().is_some_and(|s| {
-                s.contains("outside contributions (github-ready)") && s.contains(computer.as_str())
+    let repo_canon = std::fs::canonicalize(repo.path())
+        .unwrap_or_else(|_| repo.path().to_path_buf())
+        .display()
+        .to_string();
+    let repo_raw = repo.path().display().to_string();
+    let normalize_items = |key: &str, value: &serde_json::Value| -> String {
+        value[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(|s| {
+                s.replace(computer.as_str(), "<COMPUTER>")
+                    .replace(&repo_canon, "<REPO>")
+                    .replace(&repo_raw, "<REPO>")
             })
-        }),
-        "expected serving computer notice, got {notices:?}"
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    insta::assert_snapshot!(
+        normalize_items("notices", &report),
+        @"outside contributions (github-ready): serving computer `<COMPUTER>` on fixture/project"
     );
-    let findings = report["findings"].as_array().unwrap();
-    assert!(
-        findings.iter().any(|f| {
-            f.as_str().is_some_and(|s| {
-                s.contains("github.contribution_bar") && s.contains("checks: write")
-            })
-        }),
-        "expected checks: write finding, got {findings:?}"
+    insta::assert_snapshot!(
+        normalize_items("findings", &report),
+        @"<REPO>/instrukt.yaml `github.contribution_bar`: check: the project identity's App `instruktai` cannot do its part for outside contribution check runs on fixture/project: GitHub App setup incomplete: installation credential lacks required checks permission; repair github.apps and its repository installation with the configuration skill; grant its installation on fixture/project checks: write"
     );
     assert!(
         !github
@@ -1987,14 +1996,7 @@ fn contribution_readiness_reports_serving_computer_and_missing_check_grant_witho
         .assert();
     let ok_report: serde_json::Value =
         serde_json::from_slice(&ok_output.get_output().stdout).unwrap();
-    let ok_findings = ok_report["findings"].as_array().unwrap();
-    assert!(
-        !ok_findings.iter().any(|f| {
-            f.as_str()
-                .is_some_and(|s| s.contains("github.contribution_bar"))
-        }),
-        "expected zero contribution findings once checks: write is granted, got {ok_findings:?}"
-    );
+    insta::assert_snapshot!(normalize_items("findings", &ok_report), @"");
 }
 
 /// History alone, with the home's own NATS server declared: no event

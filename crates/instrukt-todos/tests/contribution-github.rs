@@ -217,10 +217,12 @@ fn missing_grant_withholds_only_the_affected_capability() -> Result<(), Box<dyn 
 
     let readiness = port.readiness(REPO, now());
     assert!(readiness.read.is_met());
-    assert!(
-        matches!(readiness.check, OperationReadiness::Unmet(ref msg) if msg.contains("checks: write")),
-        "expected checks: write unmet finding, got: {:?}",
-        readiness.check
+    let OperationReadiness::Unmet(ref check_msg) = readiness.check else {
+        return Err(format!("expected check readiness Unmet, got {:?}", readiness.check).into());
+    };
+    insta::assert_snapshot!(
+        check_msg,
+        @"the project identity's App `instruktai` cannot do its part for outside contribution check runs on acme/demo: GitHub App setup incomplete: installation credential lacks required checks permission; repair github.apps and its repository installation with the configuration skill; grant its installation on acme/demo checks: write"
     );
     assert!(readiness.notice.is_met());
     assert!(readiness.disposition.is_met());
