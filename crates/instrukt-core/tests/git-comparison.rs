@@ -1,43 +1,14 @@
 //! Focused real-Git integration tests for `instrukt_core::git::compare_pull_isolated`
 //! (`project/instrukt/spec/feature/runner/outside-contributions`).
 
-use std::path::Path;
-use std::process::Command;
-
 use instrukt_core::fsx;
 use instrukt_core::git::{
-    ComparisonError, ComparisonLimits, EntryContent, EntryMode, IsolatedComparison,
+    self, ComparisonError, ComparisonLimits, EntryContent, EntryMode, IsolatedComparison,
     IsolatedComparisonRequest, compare_pull_isolated,
 };
 use instrukt_core::ids::CommitSha;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
-    let mut cmd = Command::new("git");
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            cmd.env_remove(key);
-        }
-    }
-    let out = cmd
-        .current_dir(dir)
-        .env("GIT_AUTHOR_NAME", "Contributor")
-        .env("GIT_AUTHOR_EMAIL", "contributor@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Contributor")
-        .env("GIT_COMMITTER_EMAIL", "contributor@example.invalid")
-        .args(args)
-        .output()?;
-    if !out.status.success() {
-        return Err(format!(
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .into());
-    }
-    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
-}
 
 struct GitFixture {
     _root: tempfile::TempDir,
@@ -53,21 +24,27 @@ impl GitFixture {
         let work_path = root.path().join("work");
         fsx::create_dir_all(&bare_path)?;
         fsx::create_dir_all(&work_path)?;
-        git(&bare_path, &["init", "--bare", "--quiet"])?;
-        git(&work_path, &["init", "--quiet", "--initial-branch=main"])?;
-        git(
+        git::run(&bare_path, ["init", "--bare", "--quiet"])?;
+        git::run(&work_path, ["init", "--quiet", "--initial-branch=main"])?;
+        git::run(&work_path, ["config", "user.name", "Contributor"])?;
+        git::run(
             &work_path,
-            &["remote", "add", "origin", bare_path.to_str().ok_or("utf8")?],
+            ["config", "user.email", "contributor@example.invalid"],
+        )?;
+        git::run(&work_path, ["config", "commit.gpgsign", "false"])?;
+        git::run(
+            &work_path,
+            ["remote", "add", "origin", bare_path.to_str().ok_or("utf8")?],
         )?;
         fsx::write(work_path.join("hello.txt"), b"line one\nline two\n")?;
         fsx::write(work_path.join("run.sh"), b"#!/bin/sh\necho hi\n")?;
         fsx::write(work_path.join("blob.bin"), b"\x00\x01\x02\x03")?;
         fsx::create_dir_all(work_path.join(".github/workflows"))?;
         fsx::write(work_path.join(".github/workflows/ci.yml"), b"name: ci\n")?;
-        git(&work_path, &["add", "."])?;
-        git(&work_path, &["commit", "--quiet", "-m", "initial commit"])?;
-        git(&work_path, &["push", "--quiet", "origin", "main"])?;
-        let base_sha = CommitSha::parse(&git(&work_path, &["rev-parse", "HEAD"])?)?;
+        git::run(&work_path, ["add", "."])?;
+        git::run(&work_path, ["commit", "--quiet", "-m", "initial commit"])?;
+        git::run(&work_path, ["push", "--quiet", "origin", "main"])?;
+        let base_sha = CommitSha::parse(git::run(&work_path, ["rev-parse", "HEAD"])?.trim())?;
         Ok(Self {
             _root: root,
             bare_path,
@@ -77,19 +54,19 @@ impl GitFixture {
     }
 
     fn reset_to_main(&self) -> TestResult {
-        git(
+        git::run(
             &self.work_path,
-            &["checkout", "--quiet", "--force", "-B", "pr-branch", "main"],
+            ["checkout", "--quiet", "--force", "-B", "pr-branch", "main"],
         )?;
         Ok(())
     }
 
     fn publish_pr(&self, number: u64) -> TestResult<CommitSha> {
-        let sha = CommitSha::parse(&git(&self.work_path, &["rev-parse", "HEAD"])?)?;
+        let sha = CommitSha::parse(git::run(&self.work_path, ["rev-parse", "HEAD"])?.trim())?;
         let refspec = format!("HEAD:refs/pull/{number}/head");
-        git(
+        git::run(
             &self.work_path,
-            &["push", "--quiet", "--force", "origin", &refspec],
+            ["push", "--quiet", "--force", "origin", &refspec],
         )?;
         Ok(sha)
     }
@@ -116,11 +93,11 @@ impl GitFixture {
 fn move_emits_both_paths_without_rename_detection() -> TestResult {
     let fx = GitFixture::new()?;
     fx.reset_to_main()?;
-    git(
+    git::run(
         &fx.work_path,
-        &["mv", ".github/workflows/ci.yml", "moved-ci.yml"],
+        ["mv", ".github/workflows/ci.yml", "moved-ci.yml"],
     )?;
-    git(&fx.work_path, &["commit", "--quiet", "-m", "move workflow"])?;
+    git::run(&fx.work_path, ["commit", "--quiet", "-m", "move workflow"])?;
     let sha = fx.publish_pr(1)?;
     let cmp = fx.compare(1, &sha)?;
     assert_eq!(cmp.merge_base, fx.base_sha);
@@ -143,8 +120,8 @@ fn move_emits_both_paths_without_rename_detection() -> TestResult {
 fn mode_only_change_preserves_modes_and_marks_unchanged_blob() -> TestResult {
     let fx = GitFixture::new()?;
     fx.reset_to_main()?;
-    git(&fx.work_path, &["update-index", "--chmod=+x", "run.sh"])?;
-    git(&fx.work_path, &["commit", "--quiet", "-m", "chmod script"])?;
+    git::run(&fx.work_path, ["update-index", "--chmod=+x", "run.sh"])?;
+    git::run(&fx.work_path, ["commit", "--quiet", "-m", "chmod script"])?;
     let sha = fx.publish_pr(2)?;
     let cmp = fx.compare(2, &sha)?;
 
@@ -165,11 +142,8 @@ fn binary_blob_change_reads_raw_old_and_new_bytes() -> TestResult {
     let fx = GitFixture::new()?;
     fx.reset_to_main()?;
     fsx::write(fx.work_path.join("blob.bin"), b"\x00\x09\x08\x07\x06\x05")?;
-    git(&fx.work_path, &["add", "blob.bin"])?;
-    git(
-        &fx.work_path,
-        &["commit", "--quiet", "-m", "replace binary"],
-    )?;
+    git::run(&fx.work_path, ["add", "blob.bin"])?;
+    git::run(&fx.work_path, ["commit", "--quiet", "-m", "replace binary"])?;
     let sha = fx.publish_pr(3)?;
     let cmp = fx.compare(3, &sha)?;
 
@@ -194,11 +168,11 @@ fn gitlink_addition_records_raw_commit_oid_without_traversing_submodule() -> Tes
     let fx = GitFixture::new()?;
     fx.reset_to_main()?;
     let cacheinfo = format!("160000,{},submod", fx.base_sha.as_str());
-    git(
+    git::run(
         &fx.work_path,
-        &["update-index", "--add", "--cacheinfo", &cacheinfo],
+        ["update-index", "--add", "--cacheinfo", &cacheinfo],
     )?;
-    git(&fx.work_path, &["commit", "--quiet", "-m", "add gitlink"])?;
+    git::run(&fx.work_path, ["commit", "--quiet", "-m", "add gitlink"])?;
     let sha = fx.publish_pr(4)?;
     let cmp = fx.compare(4, &sha)?;
 
@@ -225,29 +199,30 @@ fn gitattributes_filter_and_eol_rules_do_not_alter_raw_blob_bytes() -> TestResul
     // without applying `.gitattributes` filters or EOL conversion.
     let raw_crlf_path = fx.work_path.join("raw-crlf.tmp");
     fsx::write(&raw_crlf_path, b"Guide\r\n")?;
-    let raw_oid = git(
+    let raw_oid = git::run(
         &fx.work_path,
-        &[
+        [
             "hash-object",
             "-w",
             "--no-filters",
             raw_crlf_path.to_str().ok_or("utf8")?,
         ],
     )?;
+    let raw_oid = raw_oid.trim();
     fsx::remove_file(&raw_crlf_path)?;
-    git(
+    git::run(
         &fx.work_path,
-        &[
+        [
             "update-index",
             "--add",
             "--cacheinfo",
             &format!("100644,{raw_oid},crlf.txt"),
         ],
     )?;
-    git(&fx.work_path, &["add", ".gitattributes"])?;
-    git(
+    git::run(&fx.work_path, ["add", ".gitattributes"])?;
+    git::run(
         &fx.work_path,
-        &["commit", "--quiet", "-m", "add raw crlf and gitattributes"],
+        ["commit", "--quiet", "-m", "add raw crlf and gitattributes"],
     )?;
     let sha = fx.publish_pr(5)?;
     let cmp = fx.compare(5, &sha)?;
@@ -266,8 +241,8 @@ fn moved_head_fails_closed_with_head_moved() -> TestResult {
     let fx = GitFixture::new()?;
     fx.reset_to_main()?;
     fsx::write(fx.work_path.join("hello.txt"), b"changed\n")?;
-    git(&fx.work_path, &["add", "hello.txt"])?;
-    git(&fx.work_path, &["commit", "--quiet", "-m", "change"])?;
+    git::run(&fx.work_path, ["add", "hello.txt"])?;
+    git::run(&fx.work_path, ["commit", "--quiet", "-m", "change"])?;
     let _sha = fx.publish_pr(10)?;
     let err = compare_pull_isolated(&IsolatedComparisonRequest {
         remote_url: fx.bare_url()?,
@@ -287,8 +262,8 @@ fn file_count_resource_limit_fails_closed() -> TestResult {
     fx.reset_to_main()?;
     fsx::write(fx.work_path.join("a.txt"), b"a\n")?;
     fsx::write(fx.work_path.join("b.txt"), b"b\n")?;
-    git(&fx.work_path, &["add", "a.txt", "b.txt"])?;
-    git(&fx.work_path, &["commit", "--quiet", "-m", "two files"])?;
+    git::run(&fx.work_path, ["add", "a.txt", "b.txt"])?;
+    git::run(&fx.work_path, ["commit", "--quiet", "-m", "two files"])?;
     let sha = fx.publish_pr(11)?;
     let err = compare_pull_isolated(&IsolatedComparisonRequest {
         remote_url: fx.bare_url()?,
@@ -308,36 +283,34 @@ fn file_count_resource_limit_fails_closed() -> TestResult {
 #[test]
 fn criss_cross_merge_fails_closed_with_ambiguous_merge_base() -> TestResult {
     let fx = GitFixture::new()?;
-    git(
+    git::run(
         &fx.work_path,
-        &["checkout", "--quiet", "-B", "branch-a", "main"],
+        ["checkout", "--quiet", "-B", "branch-a", "main"],
     )?;
     fsx::write(fx.work_path.join("a-only.txt"), b"a1\n")?;
-    git(&fx.work_path, &["add", "a-only.txt"])?;
-    git(&fx.work_path, &["commit", "--quiet", "-m", "a1"])?;
-    git(
+    git::run(&fx.work_path, ["add", "a-only.txt"])?;
+    git::run(&fx.work_path, ["commit", "--quiet", "-m", "a1"])?;
+    git::run(
         &fx.work_path,
-        &["checkout", "--quiet", "-B", "branch-b", "main"],
+        ["checkout", "--quiet", "-B", "branch-b", "main"],
     )?;
     fsx::write(fx.work_path.join("b-only.txt"), b"b1\n")?;
-    git(&fx.work_path, &["add", "b-only.txt"])?;
-    git(&fx.work_path, &["commit", "--quiet", "-m", "b1"])?;
+    git::run(&fx.work_path, ["add", "b-only.txt"])?;
+    git::run(&fx.work_path, ["commit", "--quiet", "-m", "b1"])?;
 
-    git(&fx.work_path, &["checkout", "--quiet", "branch-a"])?;
-    git(
+    git::run(&fx.work_path, ["checkout", "--quiet", "branch-a"])?;
+    git::run(&fx.work_path, ["merge", "--quiet", "--no-edit", "branch-b"])?;
+    let merge_a = git::run(&fx.work_path, ["rev-parse", "HEAD"])?;
+    let merge_a = merge_a.trim();
+    git::run(&fx.work_path, ["checkout", "--quiet", "branch-b"])?;
+    git::run(
         &fx.work_path,
-        &["merge", "--quiet", "--no-edit", "branch-b"],
-    )?;
-    let merge_a = git(&fx.work_path, &["rev-parse", "HEAD"])?;
-    git(&fx.work_path, &["checkout", "--quiet", "branch-b"])?;
-    git(
-        &fx.work_path,
-        &["merge", "--quiet", "--no-edit", "branch-a^1"],
+        ["merge", "--quiet", "--no-edit", "branch-a^1"],
     )?;
     let criss_sha = fx.publish_pr(12)?;
-    git(
+    git::run(
         &fx.work_path,
-        &[
+        [
             "push",
             "--quiet",
             "--force",
