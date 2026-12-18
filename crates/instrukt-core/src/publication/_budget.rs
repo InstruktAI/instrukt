@@ -12,9 +12,40 @@ use super::_units::{self, Decision, Fallback, RepositoryUnits, UnitFinding, Unit
 use super::{CompressionScope, PublicationError, RepositoryView};
 use crate::config::{CONFIG_FILE_NAME, OfflineDefaults, RootDocument, classify_root};
 use crate::docs::{
-    self, Corpus, INDEX_FILE, Lens, Position, PositionIndex, RenderContext, Rendered, Values, View,
+    self, Corpus, INDEX_FILE, Lens, Position, PositionIndex, RenderContext, Rendered, Taxonomy,
+    Values, View,
 };
 use crate::ids::{DomainName, ProjectSlug, SnippetId, TodoSlug};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadingPathKind {
+    Domain,
+    Procedure,
+}
+
+impl ReadingPathKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Domain => "domain",
+            Self::Procedure => "procedure",
+        }
+    }
+}
+
+/// Diagnostic full-closure reading-path measurement for a published domain or
+/// role-declaring procedure. Purely informational; never gates `passed()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadingPathBudget {
+    pub kind: ReadingPathKind,
+    pub id: String,
+    pub role: Option<String>,
+    pub bytes: usize,
+    pub words: usize,
+    pub compressed_bytes: usize,
+    pub prose_bytes: usize,
+    pub compressed_snippets: usize,
+    pub prose_snippets: usize,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BudgetEntry {
@@ -78,6 +109,7 @@ pub struct BudgetFinding {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BudgetReport {
     pub entrypoints: Vec<BudgetEntry>,
+    pub reading_paths: Vec<ReadingPathBudget>,
     pub findings: Vec<BudgetFinding>,
 }
 
@@ -337,7 +369,191 @@ pub fn check_budget_in_view(
     report.findings.extend(found);
     report.findings.sort();
     report.findings.dedup();
+    if report.findings.is_empty() {
+        report.reading_paths = measure_reading_paths(
+            &view,
+            &corpus,
+            &indexes,
+            &system,
+            &Values::offline(&defaults),
+            lens,
+        );
+    }
     Ok(report)
+}
+
+fn measure_reading_paths(
+    view: &Committed,
+    corpus: &Corpus,
+    indexes: &BTreeMap<DomainName, PositionIndex>,
+    system: &DomainName,
+    values: &Values<'_>,
+    lens: Lens<'_>,
+) -> Vec<ReadingPathBudget> {
+    let mut scope_cache: BTreeMap<DomainName, BTreeSet<SnippetId>> = BTreeMap::new();
+    for (domain, index) in indexes {
+        let ids = if index.compression() == CompressionScope::Off {
+            BTreeSet::new()
+        } else {
+            index
+                .compression()
+                .in_scope_ids(&Position::of_domain(domain), index, corpus, lens)
+                .into_iter()
+                .collect()
+        };
+        scope_cache.insert(domain.clone(), ids);
+    }
+
+    // Ambient `docs/system/` baseline snippets loaded at startup are omitted
+    // from non-system closures, matching `instrukt docs get <id> --closure`.
+    let ambient_system: BTreeSet<SnippetId> = indexes
+        .get(system)
+        .map(|sys_index| {
+            docs::checkout_closure(sys_index.expanded(), corpus, indexes, lens, true)
+                .into_iter()
+                .filter(|id| id.domain().as_ref() == Some(system))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let units_repo = RepositoryUnits::of(view);
+    let cx = RenderContext {
+        home: None,
+        values,
+        project: corpus.project(),
+    };
+    let mut snippet_cache: BTreeMap<SnippetId, (usize, usize, bool)> = BTreeMap::new();
+    let mut measure_snippet = |id: &SnippetId| -> Option<(usize, usize, bool)> {
+        if let Some(&cached) = snippet_cache.get(id) {
+            return Some(cached);
+        }
+        let snippet = corpus.snippet(id)?;
+        let View::Visible { version, body } = snippet.view(lens) else {
+            return None;
+        };
+        let in_scope = id
+            .domain()
+            .and_then(|domain| scope_cache.get(&domain))
+            .is_some_and(|ids| ids.contains(id));
+        let (text, compressed) = if in_scope {
+            let path = snippet.path().display().to_string();
+            let source =
+                _units::Source::snippet(id, &path, version.body(), &body, lens, corpus.project());
+            match units_repo.decide(&source) {
+                Decision::Unit(unit) => {
+                    let rendered = docs::render_unit_body(&unit.body, &cx)
+                        .map(|r| r.text)
+                        .unwrap_or_else(|_| unit.body.clone());
+                    (_units::frame(id.as_str(), &rendered), true)
+                }
+                Decision::Prose(_) => {
+                    let rendered = version
+                        .render(lens, &cx)
+                        .map(|r| r.text)
+                        .unwrap_or_else(|_| body.to_owned());
+                    (rendered, false)
+                }
+            }
+        } else {
+            let rendered = version
+                .render(lens, &cx)
+                .map(|r| r.text)
+                .unwrap_or_else(|_| body.to_owned());
+            (rendered, false)
+        };
+        let stats = (text.len(), text.split_whitespace().count(), compressed);
+        snippet_cache.insert(id.clone(), stats);
+        Some(stats)
+    };
+
+    let mut out = Vec::new();
+
+    // 1. Published non-system domains (sorted by domain name).
+    for (domain, index) in indexes {
+        if domain == system {
+            continue;
+        }
+        let closure_ids = docs::checkout_closure(index.expanded(), corpus, indexes, lens, true);
+        let mut stats = ReadingPathBudget {
+            kind: ReadingPathKind::Domain,
+            id: domain.as_str().to_owned(),
+            role: None,
+            bytes: 0,
+            words: 0,
+            compressed_bytes: 0,
+            prose_bytes: 0,
+            compressed_snippets: 0,
+            prose_snippets: 0,
+        };
+        for id in closure_ids {
+            if ambient_system.contains(&id) {
+                continue;
+            }
+            if let Some((bytes, words, compressed)) = measure_snippet(&id) {
+                stats.bytes += bytes;
+                stats.words += words;
+                if compressed {
+                    stats.compressed_bytes += bytes;
+                    stats.compressed_snippets += 1;
+                } else {
+                    stats.prose_bytes += bytes;
+                    stats.prose_snippets += 1;
+                }
+            }
+        }
+        out.push(stats);
+    }
+
+    // 2. Role-declaring procedures (sorted by snippet id).
+    let mut role_procedures: Vec<(SnippetId, String)> = corpus
+        .snippets()
+        .iter()
+        .filter(|snippet| snippet.taxonomy() == Taxonomy::Procedure)
+        .filter_map(|snippet| {
+            let View::Visible { version, .. } = snippet.view(lens) else {
+                return None;
+            };
+            let role = version.frontmatter().entry.role.clone()?;
+            Some((snippet.id().clone(), role))
+        })
+        .collect();
+    role_procedures.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (proc_id, role) in role_procedures {
+        let closure_ids =
+            docs::checkout_closure(std::slice::from_ref(&proc_id), corpus, indexes, lens, true);
+        let omit_system = proc_id.domain().as_ref() != Some(system);
+        let mut stats = ReadingPathBudget {
+            kind: ReadingPathKind::Procedure,
+            id: proc_id.as_str().to_owned(),
+            role: Some(role),
+            bytes: 0,
+            words: 0,
+            compressed_bytes: 0,
+            prose_bytes: 0,
+            compressed_snippets: 0,
+            prose_snippets: 0,
+        };
+        for id in closure_ids {
+            if omit_system && ambient_system.contains(&id) {
+                continue;
+            }
+            if let Some((bytes, words, compressed)) = measure_snippet(&id) {
+                stats.bytes += bytes;
+                stats.words += words;
+                if compressed {
+                    stats.compressed_bytes += bytes;
+                    stats.compressed_snippets += 1;
+                } else {
+                    stats.prose_bytes += bytes;
+                    stats.prose_snippets += 1;
+                }
+            }
+        }
+        out.push(stats);
+    }
+
+    out
 }
 
 struct CheckoutGlobal<'a> {
@@ -666,5 +882,113 @@ mod tests {
             target_unretired.entrypoints[0].bytes > bytes_retired,
             "expected retiring companion to reduce measured bytes under Lens::Target"
         );
+    }
+
+    #[test]
+    fn reading_paths_measure_domains_and_role_procedures_diagnostically_without_caps() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        init_repo(root);
+
+        let sys_rule = "---\ndescription: Sys.\n---\n# Sys — Policy\n\n## Rules\n\n- Always on.\n";
+        let dom_rule = "---\ndescription: Dom.\n---\n# Dom — Policy\n\n## Rules\n\n- Follow domain policy with many descriptive words.\n";
+        let proc_doc = format!(
+            "---\ndescription: Run role.\nrole: worker\n---\n# Worker — Procedure\n\n## Required reads\n\n- system/policy/sys\n- acme\n\n## Steps\n\n{}\n",
+            "word ".repeat(6000)
+        );
+        write_file(
+            root,
+            CONFIG_FILE_NAME,
+            &format!(
+                "schema_version: {}\nproject: demo\n",
+                crate::config::PROJECT_SCHEMA_VERSION
+            ),
+        );
+        write_file(
+            root,
+            "docs/system/index.yaml",
+            "expanded:\n  - system/policy/sys\n",
+        );
+        write_file(root, "docs/system/policy/sys.md", sys_rule);
+        write_file(
+            root,
+            "docs/_compressed/system/policy/sys.md",
+            &unit_for(sys_rule, "- Always on.\n"),
+        );
+        write_file(
+            root,
+            "docs/domain/acme/index.yaml",
+            "description: Acme domain.\nexpanded:\n  - acme/policy/dom\n",
+        );
+        write_file(root, "docs/domain/acme/policy/dom.md", dom_rule);
+        write_file(
+            root,
+            "docs/_compressed/domain/acme/policy/dom.md",
+            &unit_for(dom_rule, "- Follow domain.\n"),
+        );
+        write_file(root, "docs/domain/acme/procedure/work.md", &proc_doc);
+
+        let report = check_budget_in_view(RepositoryView::WorkingTree(root), None).unwrap();
+        // Large procedure reading path is purely diagnostic and never fails budget.
+        assert!(report.passed(), "{report:?}");
+        assert_eq!(report.reading_paths.len(), 2);
+
+        let domain_path = &report.reading_paths[0];
+        assert_eq!(domain_path.kind, ReadingPathKind::Domain);
+        assert_eq!(domain_path.id, "acme");
+        assert_eq!(domain_path.role, None);
+        assert_eq!(domain_path.compressed_snippets, 1);
+        assert_eq!(domain_path.prose_snippets, 0);
+        assert_eq!(domain_path.bytes, domain_path.compressed_bytes);
+        assert_eq!(domain_path.prose_bytes, 0);
+        assert!(domain_path.words > 0);
+
+        let proc_path = &report.reading_paths[1];
+        assert_eq!(proc_path.kind, ReadingPathKind::Procedure);
+        assert_eq!(proc_path.id, "acme/procedure/work");
+        assert_eq!(proc_path.role.as_deref(), Some("worker"));
+        // Includes compressed `acme/policy/dom` + prose `acme/procedure/work`, omitting ambient `system/policy/sys`.
+        assert_eq!(proc_path.compressed_snippets, 1);
+        assert_eq!(proc_path.prose_snippets, 1);
+        assert_eq!(
+            proc_path.bytes,
+            proc_path.compressed_bytes + proc_path.prose_bytes
+        );
+        assert!(proc_path.words >= 6000);
+
+        // Lens-aware closure: a pending required read inside a planned block is included under
+        // Lens::Target(&slug) and omitted under Lens::Current.
+        let todo = TodoSlug::parse("add-extra").unwrap();
+        let extra = "---\ndescription: Extra.\ndelivered_by:\n  - add-extra\n---\n# Extra — Policy\n\n## Rules\n\n- Extra pending rule.\n";
+        let proc_with_pending = "---\ndescription: Run role.\nrole: worker\n---\n# Worker — Procedure\n\n## Required reads\n\n- system/policy/sys\n- acme\n<!-- planned:add-extra -->\n- acme/policy/extra\n<!-- /planned -->\n\n## Steps\n\n- Do work.\n";
+        write_file(root, "docs/domain/acme/policy/extra.md", extra);
+        write_file(
+            root,
+            "docs/domain/acme/procedure/work.md",
+            proc_with_pending,
+        );
+
+        let current_report = check_budget_in_view(RepositoryView::WorkingTree(root), None).unwrap();
+        assert!(current_report.passed(), "{current_report:?}");
+        let current_proc = current_report
+            .reading_paths
+            .iter()
+            .find(|p| p.id == "acme/procedure/work")
+            .unwrap();
+        assert_eq!(current_proc.prose_snippets, 1);
+
+        let target_report =
+            check_budget_in_view(RepositoryView::WorkingTree(root), Some(&todo)).unwrap();
+        assert!(target_report.passed(), "{target_report:?}");
+        let target_proc = target_report
+            .reading_paths
+            .iter()
+            .find(|p| p.id == "acme/procedure/work")
+            .unwrap();
+        assert_eq!(
+            target_proc.prose_snippets, 2,
+            "target lens must include pending required read from planned block"
+        );
+        assert!(target_proc.bytes > current_proc.bytes);
     }
 }

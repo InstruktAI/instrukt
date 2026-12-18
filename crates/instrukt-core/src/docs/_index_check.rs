@@ -209,40 +209,68 @@ impl Snippets for CheckoutSnippets<'_> {
     }
 
     fn closure(&mut self, id: &SnippetId) -> Result<BTreeSet<SnippetId>, DocsError> {
-        let mut seen = BTreeSet::new();
-        let mut domains = BTreeSet::new();
-        let reads = |id: &SnippetId| {
-            self.corpus
-                .snippet(id)
-                .and_then(|snippet| match snippet.view(self.lens) {
-                    super::View::Visible { version, .. } => Some(super::lens_required_reads(
-                        version.body(),
-                        self.lens,
-                        self.corpus.project(),
-                    )),
-                    super::View::Withheld { .. } | super::View::Retired => None,
-                })
-                .unwrap_or_default()
-        };
-        let mut pending = reads(id);
-        while let Some(read) = pending.pop() {
-            match read.target {
-                Some(super::RefTarget::Snippet(id)) if seen.insert(id.clone()) => {
-                    pending.extend(reads(&id))
-                }
-                Some(super::RefTarget::Domain(domain)) if domains.insert(domain.clone()) => {
-                    if let Some(index) = self.indexes.get(&domain) {
-                        pending.extend(index.expanded().iter().map(|id| super::Reference {
-                            raw: id.as_str().to_owned(),
-                            target: Some(super::RefTarget::Snippet(id.clone())),
-                        }));
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(seen)
+        Ok(checkout_closure(
+            std::slice::from_ref(id),
+            self.corpus,
+            self.indexes,
+            self.lens,
+            false,
+        ))
     }
+}
+
+/// Lens-aware transitive required-read closure over a checkout corpus.
+///
+/// Follows `lens_required_reads` for each reached snippet; bare-domain reads
+/// expand to that domain's `expanded` snippets and their closures. When
+/// `include_roots` is true, each root id is included in the returned set;
+/// when false, only transitive dependencies are returned.
+pub(crate) fn checkout_closure(
+    roots: &[SnippetId],
+    corpus: &super::Corpus,
+    indexes: &BTreeMap<DomainName, PositionIndex>,
+    lens: super::Lens<'_>,
+    include_roots: bool,
+) -> BTreeSet<SnippetId> {
+    let mut seen = BTreeSet::new();
+    let mut domains = BTreeSet::new();
+    let reads = |id: &SnippetId| {
+        corpus
+            .snippet(id)
+            .and_then(|snippet| match snippet.view(lens) {
+                super::View::Visible { version, .. } => Some(super::lens_required_reads(
+                    version.body(),
+                    lens,
+                    corpus.project(),
+                )),
+                super::View::Withheld { .. } | super::View::Retired => None,
+            })
+            .unwrap_or_default()
+    };
+    let mut pending = Vec::new();
+    for root in roots {
+        if include_roots {
+            seen.insert(root.clone());
+        }
+        pending.extend(reads(root));
+    }
+    while let Some(read) = pending.pop() {
+        match read.target {
+            Some(super::RefTarget::Snippet(id)) if seen.insert(id.clone()) => {
+                pending.extend(reads(&id));
+            }
+            Some(super::RefTarget::Domain(domain)) if domains.insert(domain.clone()) => {
+                if let Some(index) = indexes.get(&domain) {
+                    pending.extend(index.expanded().iter().map(|id| super::Reference {
+                        raw: id.as_str().to_owned(),
+                        target: Some(super::RefTarget::Snippet(id.clone())),
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    seen
 }
 
 /// The findings of every `index.yaml` in the repository at `repo_root`,

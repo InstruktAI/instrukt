@@ -100,7 +100,7 @@ reopen a closed run or change a subsequent claim.
 | `--irreversible <true\|false> --reason <text>` | Per-todo irreversibility classification (`true` or `false`) and non-blank reason, attributed to the recording actor. Refused on `kind: task` and on blank reason. Does not release an open attempt; latest stamp determines current classification. |
 | `--irreversible-sign-off --by human [--session <runtime:id>]` | Current preparation digest, recorded as a human irreversibility sign-off from a local session (`approvals`, Command boundary). Refused on `kind: task`, when unclassified as irreversible, or on a GitHub-mention turn. Never carried (`--carry-from` refused). |
 | `--kickback --reason <text>` | Current input, invalidated plan and affected review evidence. |
-| `--build-started` | Original base commit and current plan digest. Requires human PRD approval and, when `workflow.irreversible_sign_off` is on and the todo is classified irreversible, a current human irreversibility sign-off; on a plan-less fast-tracked `change` or `bug` lacking sign-off, records an internal `irreversibility_wait` stamp bound to the current preparation digest before refusing. |
+| `--build-started` | Original base commit and optional current `implementation-plan` digest (omitted on plan-free continuing-owner repository todos; refused on `kind: task`). Requires human PRD approval and, when `workflow.irreversible_sign_off` is on and the todo is classified irreversible, a current human irreversibility sign-off; on any continuing-owner repository todo not yet waiting for sign-off, records an internal `irreversibility_wait` stamp bound to the current preparation digest before refusing. |
 | `--build-complete` | Current commit. A later build-completion stamp clears recorded finalize readiness. |
 | `--role-complete` | Completion, with role and attempt number when bound and Git coordinates when the bound attempt has a workspace. |
 | `--deferrals-processed` | Current deferrals digest. |
@@ -133,20 +133,23 @@ specified in `project/instrukt/spec/feature/work/github-record`.
 When `instrukt` places an automatic build-entry hold because
 `runner.autostart.work` is disabled for a todo's kind, it records an internal
 `work_gate_held` stamp bound to the current preparation evidence (the current
-`implementation-plan` digest, or absent on a plan-less fast-track) in the same
+`implementation-plan` digest, or absent on a plan-free continuing-owner todo) in the same
 transaction as the automatic hold. When `--release` or authorized removal of
 the GitHub `on-hold` label releases a hold while an unmatched `work_gate_held`
 stamp stands, `instrukt` records an internal `work_gate_released` stamp bound
 to that same preparation evidence in the same transaction.
 
 When `--build-started` is refused for missing irreversibility sign-off on a
-plan-less fast-tracked `change` or `bug` todo not yet in active build,
+continuing-owner repository todo not yet waiting for sign-off,
 `instrukt` records an internal `irreversibility_wait` stamp bound to the
 current preparation digest (idempotently when one is already current) before
-returning the refusal, placing the todo into `waiting_for_human_approval`. An
+returning the refusal, placing the todo into `waiting_for_human_approval` and
+work-phase dispatch (`dispatch_phase: work` once PRD approval is satisfied). An
 `irreversibility_wait` stamp is current only while its target matches the
-current preparation digest and its sequence exceeds the latest preparation
-artifact version, so any later preparation revision clears it automatically.
+current preparation digest, its sequence exceeds the latest preparation
+artifact version, and no later kickback or substantive drift invalidation has
+occurred, so any later preparation revision or invalidation clears it
+automatically.
 None of `work_gate_held`, `work_gate_released`, or `irreversibility_wait` is a
 direct `instrukt todo stamp` CLI flag; all render in `instrukt todo show` so
 build-entry gates stay auditable and bound to the preparation that earned them.

@@ -325,7 +325,14 @@ pub(crate) fn resolve(
             grounding: Grounding::default(),
         }),
         StampRequest::BuildStarted => {
-            let plan = current(record, plan_artifact(record.kind))?;
+            if record.kind == TodoKind::Task {
+                return Err(WorkError::refused(
+                    "`--build-started` applies to repository todos; tasks use `--task-firing-started`",
+                ));
+            }
+            let plan = record
+                .current_digest(artifact_names::IMPLEMENTATION_PLAN)
+                .cloned();
             // Recovery preserves the original base.
             let original = record.stamps.iter().find_map(|s| match &s.fact {
                 StampFact::BuildStarted { base, .. } => Some(base.clone()),

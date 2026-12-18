@@ -77,7 +77,6 @@ open-deferrals check clears), `--finalize-ready`, `--kickback`, and scheduled
 task occurrences. Optional-specialist completion and skip stamps
 (`architecture_review`, `plan_review`, `architecture_skipped`, `intent-checked`,
 `build-complete`) are used only when an optional specialist pass runs (or when
-`plan_review` activates native irreversibility sign-off waiting, or
 `--build-complete` clears a stale finalize-ready state on a same-head revision).
 
 - **Repository work (`bug`, `change`, or `feature` after human PRD approval):**
@@ -105,63 +104,46 @@ task occurrences. Optional-specialist completion and skip stamps
      re-engages human approval.
   2. **Design and challenge before crossing build entry.**
      - For substantial, cross-cutting, or external-boundary work:
-       - Write a concise, falsifiable design note in `log` (or include it in the
-         build-entry `implementation-plan` note below *before* irreversibility
-         sign-off so later preparation writes never invalidate sign-off): the
-         nearest existing end-to-end operation, the precise missing capability,
-         any new durable state or contracts, why a smaller extension does not
-         suffice, and the smallest executable experiment that can prove the
-         design wrong.
+       - Write a concise, falsifiable design note in `log`: the nearest
+         existing end-to-end operation, the precise missing capability, any new
+         durable state or contracts, why a smaller extension does not suffice,
+         and the smallest executable experiment that can prove the design wrong.
        - Consult one independent adversarial peer (`sdlc/policy/peer-invocation`)
          on consequential architectural choices *before* committing broad code,
          sending the problem and primary sources rather than a preferred answer.
-     - **Build-entry note (all repository todos, routine and substantial):**
-       when no qualifying `implementation-plan` already exists, the continuing
-       engineering owner alone (never a delegated `builder`, and never
-       overwriting an existing qualifying plan) writes a concise build-entry
-       note into `implementation-plan` (target scope, brief approach, concrete
-       one-way-door mitigation and rollback/recovery posture when irreversible,
-       verified root-cause statement when an obvious `bug` skipped a separate
-       `diagnosis` artifact, and one ` ```referenced-paths ` block of expected
-       touched files for code-drift detection — under the continuing-owner
-       build-entry note contract in `sdlc/policy/preparation-artifact-quality`)
-       *before* Step 3 irreversibility classification and `--build-started`. For
-       ordinary reversible todos (or when `workflow.irreversible_sign_off` is
-       off), proceed directly to Step 3 with no `planner` or `plan-reviewer`
-       dispatch. When a todo is classified irreversible with
-       `workflow.irreversible_sign_off` enabled and no current human sign-off
-       exists yet, author any required pending contract/scenario updates and
-       reserve scenario bindings (`instrukt specs reserve`) in `<slug>/work`
-       first, then run `plan-reviewer` on `implementation-plan`
-       (`plan_review: approve`, under
-       `sdlc/procedure/lifecycle/prepare/review-plan`'s build-entry note
-       contract) before unclaiming for sign-off — never place a manual `--hold`
-       for sign-off, because manual holds suppress GitHub mention wakeups and
-       block `--build-started` after local sign-off, whereas
-       `plan_review: approve` activates native
-       `waiting_for_irreversibility_sign_off` across both local conversation and
-       GitHub channels without premature re-dispatch.
+     - No placeholder `implementation-plan` artifact or `planner`/`plan-reviewer`
+       dispatch is required on the default continuing-owner route (use optional
+       specialist planning only when scale, specialization, or multi-session
+       coordination earns it).
   3. **Classify irreversibility and cross the build-entry gate.** Before
      writing executable code (including any thin-slice proof) on either the
      continuing-owner route or an optional delegated `builder` route, classify
      one-way-door irreversibility honestly via `instrukt todo stamp` when
      applicable and record `instrukt todo stamp {slug} --build-started` from
-     `<slug>/work`. When first classifying a todo irreversible here (with
-     `workflow.irreversible_sign_off` enabled and no current human sign-off yet),
-     ensure `implementation-plan` carries the crossing, concrete mitigation, and
-     rollback/recovery posture, author any required pending contract/scenario
-     updates and reserve bindings (`instrukt specs reserve`), and run
-     `plan-reviewer` (`plan_review: approve`) before unclaiming for sign-off so
-     native `waiting_for_irreversibility_sign_off` activates cleanly across both
-     local and GitHub channels. Never write or rewrite `architecture` or
-     `implementation-plan` after human irreversibility sign-off without
-     re-obtaining sign-off (and whenever a mid-build design revision crosses a
-     new one-way door or alters a signed-off one-way-door crossing, mitigation,
-     or rollback/recovery posture, classify irreversibility if needed, update
-     `implementation-plan` — and `architecture` when present — and when
-     `workflow.irreversible_sign_off` is on run `plan-reviewer`, obtain fresh
-     human sign-off, and re-cross `--build-started` before continuing,
-     `sdlc/policy/preparation-artifact-quality`). If `--build-started` refuses
+     `<slug>/work`. When a todo is classified irreversible with
+     `workflow.irreversible_sign_off` enabled and no current human sign-off
+     exists yet, record the one-way-door crossing, concrete mitigation, and
+     rollback/recovery posture in `implementation-plan` (and `architecture` when
+     present — never `log` alone, which is excluded from the irreversibility
+     sign-off preparation digest, and never by rewriting `input` or `prd`) and
+     attempt `instrukt todo stamp {slug} --build-started`: the refusal records
+     native `irreversibility_wait` and activates
+     `waiting_for_irreversibility_sign_off` across both local conversation and
+     GitHub channels without requiring `plan-reviewer` or a manual `--hold`
+     (never place a manual `--hold` for sign-off, because manual holds suppress
+     GitHub mention wakeups and block `--build-started` after local sign-off).
+     Never write or rewrite a preparation artifact (`input`, `prd`, `diagnosis`,
+     `architecture`, or `implementation-plan`) after human irreversibility
+     sign-off without re-obtaining sign-off; whenever a mid-build design
+     revision crosses a new one-way door or alters a signed-off one-way-door
+     crossing, mitigation, or rollback/recovery posture, classify
+     irreversibility if needed, update `implementation-plan` (and `architecture`
+     when present) with the revised crossing, mitigation, and rollback/recovery
+     posture so any prior sign-off invalidates, and when
+     `workflow.irreversible_sign_off` is on attempt `--build-started` to
+     activate native sign-off waiting, obtain fresh human sign-off, and re-cross
+     `--build-started` before continuing
+     (`sdlc/policy/preparation-artifact-quality`). If `--build-started` refuses
      for missing human PRD approval, `workflow.irreversible_sign_off`, or a
      `runner.autostart.work` hold, honor the gate (present required human
      context, release claim or stop per Waiting and re-dispatch below) before

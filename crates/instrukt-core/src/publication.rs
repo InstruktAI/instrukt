@@ -23,7 +23,8 @@ mod _adoption;
 mod _agents;
 mod _budget;
 pub use _budget::{
-    BudgetEntry, BudgetFinding, BudgetFindingKind, BudgetReport, check_budget, check_budget_in_view,
+    BudgetEntry, BudgetFinding, BudgetFindingKind, BudgetReport, ReadingPathBudget,
+    ReadingPathKind, check_budget, check_budget_in_view,
 };
 mod _capabilities;
 mod _company_base;

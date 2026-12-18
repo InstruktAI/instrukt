@@ -275,6 +275,17 @@ fn budget(args: &BudgetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 "cap": entry.cap,
                 "over_budget": entry.over_budget(),
             })).collect::<Vec<_>>(),
+            "reading_paths": report.reading_paths.iter().map(|path| serde_json::json!({
+                "kind": path.kind.as_str(),
+                "id": path.id,
+                "role": path.role,
+                "bytes": path.bytes,
+                "words": path.words,
+                "compressed_bytes": path.compressed_bytes,
+                "prose_bytes": path.prose_bytes,
+                "compressed_snippets": path.compressed_snippets,
+                "prose_snippets": path.prose_snippets,
+            })).collect::<Vec<_>>(),
             "findings": report.findings.iter().map(|finding| serde_json::json!({
                 "runtime": finding.runtime,
                 "path": finding.path,
@@ -293,6 +304,27 @@ fn budget(args: &BudgetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 "{}: {} B / {} B ({status})",
                 entry.runtime, entry.bytes, entry.cap
             ))?;
+        }
+        if !report.reading_paths.is_empty() {
+            ctx.out.line("reading paths (diagnostic):")?;
+            for path in &report.reading_paths {
+                let role = path
+                    .role
+                    .as_deref()
+                    .map(|r| format!(" ({r})"))
+                    .unwrap_or_default();
+                ctx.out.line(&format!(
+                    "  {} {}{role}: {} B, {} words (compressed: {} B / {}, prose: {} B / {})",
+                    path.kind.as_str(),
+                    path.id,
+                    path.bytes,
+                    path.words,
+                    path.compressed_bytes,
+                    path.compressed_snippets,
+                    path.prose_bytes,
+                    path.prose_snippets,
+                ))?;
+            }
         }
         for finding in &report.findings {
             let runtime = finding

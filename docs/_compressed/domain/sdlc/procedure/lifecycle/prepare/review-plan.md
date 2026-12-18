@@ -1,17 +1,16 @@
 ---
-source_sha256: 31340e2e5b31422139f8b965bd0d73dd93d60904c546051a416e3519499a8289
+source_sha256: f238a4d11a6cfc690552bc11fbf52911ab1e3928241212ba33da9fcfc8a6f87d
 model: gemini-4-neon
 ---
-- scope = independent plan and build-entry note review (invoked when a separate planning pass is dispatched, before human irreversibility sign-off on a continuing-owner build-entry note, or as an independent challenge reference); MUST validate `implementation-plan` against approved intent, optional architecture, project homes and triggered quality obligations under `sdlc/procedure/lifecycle/review` (loading `sdlc/policy/testing` and specialist sections of `sdlc/policy/definition-of-done-lanes` on demand for touched surfaces).
+- scope = independent plan review (invoked when a separate planning pass is dispatched or as an independent challenge reference); MUST validate `implementation-plan` against approved intent, optional architecture, project homes and triggered quality obligations under `sdlc/procedure/lifecycle/review` (loading `sdlc/policy/testing` and specialist sections of `sdlc/policy/definition-of-done-lanes` on demand for touched surfaces).
 - no-PRD change/bug Intent & scope = inspectable authorized horizon and shaping.
 - prerequisites = `instrukt todo artifacts read {slug} implementation-plan` exists; approved intent resolves per `sdlc/concept/approved-intent-artifact`: `prd` for `feature`, `input` for `change` | `bug`; no PRD for change intended, NEVER finding; seed technical hypothesis not intent; missing `input` defect blocks approval.
-- bug prerequisite = `input` symptom + verified code-grounded root cause (causal mechanism): `diagnosis` artifact for formal planning and non-obvious bugs, OR concise verified root-cause statement inside the continuing-owner build-entry `implementation-plan` note itself (NEVER `log` alone, which is excluded from irreversibility sign-off preparation digest) when an obvious bug uses that build-entry note route (`sdlc/policy/preparation-artifact-quality`); plan/note MUST derive fix and verification from root cause; absent/unverified root cause blocks approval.
-- continuing-owner build-entry note (`sdlc/policy/preparation-artifact-quality`) = when `implementation-plan` is a concise build-entry note authored by continuing owner rather than formal specialist plan, enforce every substantive safeguard below (independent smallest-working-extension baseline, outcome coverage, architectural economy, domain ownership, governing contracts, `referenced-paths` drift coverage, concrete one-way-door mitigation and rollback/recovery posture when irreversible, verified root cause for bugs) without requiring formal multi-task `Delivers:` formatting or per-task headers.
+- bug prerequisite = `input` symptom + verified code-grounded root cause (causal mechanism) in `diagnosis`; plan MUST derive fix and verification from root cause; absent/unverified root cause blocks approval.
 - MUST use `instrukt <command> -h` for individual commands; first read applicable principles listed in `sdlc` domain rendering.
 ### 1. Read primary sources and construct baseline first
 - NEVER read `implementation-plan`, `architecture` or `log` until establishing your own independent baseline from intent and codebase:
 1. list artifacts (`instrukt todo artifacts list {slug}`) without reading author design reasoning yet.
-2. read approved intent (`prd` for feature, `input` for change/bug, retaining `input` even with seeded plan); for bug read `diagnosis` when present (on obvious bug using build-entry note without separate `diagnosis`, verify root-cause statement inside `implementation-plan` in item 5).
+2. read approved intent (`prd` for feature, `input` for change/bug, retaining `input` even with seeded plan); for bug read `diagnosis`.
 3. inspect codebase directly: read project architecture `homes` (when present), walk governing-contracts entry points yourself (`sdlc/policy/preparation-artifact-quality`), and trace nearest working comparable flow in repo.
 4. construct smallest *working* extension of existing path satisfying every approved criterion, noting what durable state or contracts actually need to change.
 5. ONLY now read author's design and notes: `log` (when present), optional `instrukt todo artifacts read {slug} architecture` (when present), `instrukt todo artifacts read {slug} implementation-plan`, and referenced codebase files.
@@ -20,11 +19,11 @@ model: gemini-4-neon
 - MUST first derive approach independently from intent through design focuses in `sdlc/policy/preparation-artifact-quality`, compare plan, carry material differences into delivery analysis/findings before task coverage -- consistency alone not necessity/suitability.
 - MUST write concise `Delivery analysis` in `plan-review-findings.md` tracing every material approved outcome (`prd` for feature, each input goal/outcome for change/bug) to concrete deliverables (file edits, config changes, migrations, tests); structural coverage insufficient:
 1. point to criterion (`@<intent-artifact>#section-header` when stable header exists, or short unambiguous label otherwise) without copying prose walls.
-2. point to delivering task(s) (`@implementation-plan#task-header` or task id for formal plan, or concrete approach/deliverable section of build-entry note) without copying task prose.
+2. point to delivering task(s) (`@implementation-plan#task-header` or task id) without copying task prose.
 3. state in one sentence how referenced deliverables satisfy criterion.
-- PREFER stable headers when referencing upstream artifacts; NEVER block approval solely because upstream intent document lacks Markdown anchor or build-entry note omits formal multi-task structure (`sdlc/policy/preparation-artifact-quality`).
+- PREFER stable headers when referencing upstream artifacts; NEVER block approval solely because upstream intent document lacks Markdown anchor.
 - findings = unaddressed or body narrows criterion despite name -> Requirement-Violation (highest per `sdlc/procedure/lifecycle/review`); task/deliverable references undelivered criteria -> Critical; orphan task/unrequested deliverable (no intent criterion/architecture constraint/scenario) -> Important (gold-plating); contradiction of intent/architecture/in-scope scenario -> Critical; verbatim copying upstream intent instead of referencing -> Important (`sdlc/policy/preparation-artifact-quality`).
-- NEVER approve plan (or build-entry note) while any material approved outcome lacks concrete deliverables in delivery analysis.
+- NEVER approve plan while any material approved outcome lacks concrete deliverables in delivery analysis.
 ### 2c. Task composition (behavioral work)
 - MUST identify every pair changing or newly calling same function/predicate/record/file region; read bodies together in application order and state whether each still delivers referenced scenario after both land; non-composition Critical against plan not individual task.
 - MUST verify reused discriminator at new call site enumerates complete matching inputs there; existing callers' correctness/blast radius not evidence.

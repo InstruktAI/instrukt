@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'Plan and build-entry note review. Independently challenge an implementation-plan against approved intent, project homes, smallest working existing-path extension, and triggered specialist gates.'
+description: 'Optional plan review. Independently challenge an implementation-plan against approved intent, project homes, smallest working existing-path extension, and triggered specialist gates.'
 visibility: local
 role: plan-reviewer
 parameters:
@@ -18,11 +18,10 @@ parameters:
 
 ## Goal
 
-Independent plan and build-entry note review, invoked when a separate planning
-pass is dispatched, before human irreversibility sign-off on a continuing-owner
-build-entry note, or as an independent challenge reference. Validate `implementation-plan`
-against approved intent, optional architecture, project homes, and triggered
-quality obligations under `sdlc/procedure/lifecycle/review` (loading
+Independent plan review, invoked when a separate planning pass is dispatched or
+as an independent challenge reference. Validate `implementation-plan` against
+approved intent, optional architecture, project homes, and triggered quality
+obligations under `sdlc/procedure/lifecycle/review` (loading
 `sdlc/policy/testing` and specialist sections of
 `sdlc/policy/definition-of-done-lanes` on demand for touched surfaces). For
 no-PRD change and bug work, also review the plan's _Intent & scope_ as the
@@ -40,24 +39,10 @@ place where the authorized horizon and its shaping become inspectable.
   defect, not an approvable state.
 
 - For a `bug`, the approved intent is `input` (the reported symptom) and a
-  verified, code-grounded root cause (the causal mechanism) must be present —
-  via a `diagnosis` artifact for formal planning and non-obvious bugs, or a
-  concise verified root-cause statement inside the continuing-owner build-entry
-  `implementation-plan` note itself (never `log` alone, which is excluded from
-  the irreversibility sign-off preparation digest) when an obvious bug uses
-  that build-entry note route (`sdlc/policy/preparation-artifact-quality`). The
-  plan or note must derive its fix and verification from that root cause; an
-  absent or unverified root cause on a `bug` is a blocker, not an approvable
-  state.
-- **Continuing-owner build-entry note (`sdlc/policy/preparation-artifact-quality`):**
-  when `implementation-plan` is a concise build-entry note authored by the
-  continuing owner rather than a formal specialist plan, enforce every
-  substantive safeguard below — independent smallest-working-extension
-  baseline, outcome coverage, architectural economy, domain ownership,
-  governing contracts, `referenced-paths` drift coverage, concrete one-way-door
-  mitigation and rollback/recovery posture when irreversible, and verified root
-  cause for bugs — without requiring formal multi-task `Delivers:` formatting
-  or per-task headers.
+  verified, code-grounded root cause (the causal mechanism) must be present in
+  the `diagnosis` artifact. The plan must derive its fix and verification from
+  that root cause; an absent or unverified root cause on a `bug` is a blocker,
+  not an approvable state.
 
 ## Steps
 
@@ -74,9 +59,7 @@ your own independent baseline from intent and the codebase.**
    reading author design reasoning yet.
 2. Read the approved intent artifact — `prd` for a `feature`, `input` for a
    `change` or `bug` (retaining `input` even when a seeded plan exists). For a
-   `bug`, read `diagnosis` when present (on an obvious bug using a
-   continuing-owner build-entry note without a separate `diagnosis` artifact,
-   verify its root-cause statement inside `implementation-plan` in item 5).
+   `bug`, read `diagnosis`.
 3. Inspect the codebase directly: read project architecture homes (`homes` when
    present), walk the governing-contracts entry points yourself
    (`sdlc/policy/preparation-artifact-quality`), and trace the nearest working
@@ -111,15 +94,11 @@ outcome stated in `input` for a `change` or `bug`) to the concrete deliverables
    stable header exists, or a short unambiguous label otherwise) without
    copying upstream prose walls.
 2. Point to the delivering task(s) (using `@implementation-plan#task-header` or
-   task identifier for a formal plan, or the concrete approach/deliverable
-   section of a continuing-owner build-entry note) without copying
-   task prose.
+   task identifier) without copying task prose.
 3. State in one sentence how the referenced deliverables satisfy the criterion.
 
 Prefer stable headers when referencing upstream artifacts, but never block
-approval solely because an upstream intent document lacks a Markdown anchor or
-because a continuing-owner build-entry note omits formal multi-task structure
-(`sdlc/policy/preparation-artifact-quality`).
+approval solely because an upstream intent document lacks a Markdown anchor.
 
 Findings:
 
@@ -134,7 +113,7 @@ Findings:
   referencing it -> Important (per `sdlc/policy/preparation-artifact-quality`:
   upstream intent is referenced, not copied).
 
-The reviewer cannot approve the plan (or build-entry note) while
+The reviewer cannot approve the plan while
 any material approved outcome lacks concrete deliverables in the delivery
 analysis.
 

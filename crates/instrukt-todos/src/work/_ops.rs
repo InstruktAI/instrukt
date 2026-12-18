@@ -800,15 +800,10 @@ impl Work {
                 let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
                 if crate::workflow::irreversibility_sign_off_owed(&evidence, irreversible_sign_off)
                 {
-                    if !crate::evidence::in_active_build(&record.stamps, &histories)
-                        && record
-                            .current_digest(artifact_names::IMPLEMENTATION_PLAN)
-                            .is_none()
-                        && !crate::evidence::current_irreversibility_wait(
-                            &record.stamps,
-                            &histories,
-                        )
-                        && let Some(prep_digest) = crate::evidence::preparation_digest(&histories)
+                    if !crate::workflow::waiting_for_irreversibility_sign_off(
+                        &evidence,
+                        irreversible_sign_off,
+                    ) && let Some(prep_digest) = crate::evidence::preparation_digest(&histories)
                     {
                         let actor = s.actor()?;
                         let (model, model_provenance) = s.model_of(&actor);
@@ -2583,7 +2578,7 @@ mod tests {
             source_comment_key: None,
             fact: StampFact::BuildStarted {
                 base: CommitSha::parse(&"a".repeat(40)).unwrap(),
-                plan: ContentDigest::new("sha256:x"),
+                plan: Some(ContentDigest::new("sha256:x")),
             },
             at: jiff::Timestamp::UNIX_EPOCH,
             actor: Actor::Person { name: "dev".into() },
