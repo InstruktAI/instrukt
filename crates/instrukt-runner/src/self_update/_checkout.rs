@@ -48,7 +48,7 @@ pub(crate) enum GitRemoteError {
 /// Whether this home currently has a registered, adopted `InstruktAI/instrukt`
 /// checkout qualifying it for local `edge` builds.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CheckoutEligibility {
+pub enum CheckoutEligibility {
     /// At least one registered project resolves to `InstruktAI/instrukt` and
     /// its repository hooks are all current and executable.
     Eligible,
@@ -69,7 +69,7 @@ pub(crate) fn may_have_adopted_checkout(admitted: &Admitted) -> bool {
 /// Evaluates actual adopted-checkout eligibility across `admitted.projects()`
 /// (including registered projects outside `considered`) without running any
 /// remote Git fetch or trusting project slug alone.
-pub(crate) fn check_adopted_checkout(
+pub fn check_adopted_checkout(
     home: &Home,
     admitted: &Admitted,
     api_url: &str,
@@ -570,15 +570,23 @@ mod tests {
     }
 
     #[test]
-    fn parse_ls_remote_main_rejects_malformed_missing_and_duplicate_refs() {
+    fn parse_ls_remote_main_rejects_malformed_sha() {
         assert!(matches!(
             parse_ls_remote_main("short\trefs/heads/main\n"),
             Err(GitRemoteError::Defect(_))
         ));
+    }
+
+    #[test]
+    fn parse_ls_remote_main_rejects_missing_main_ref() {
         assert!(matches!(
             parse_ls_remote_main(&format!("{}\trefs/heads/other\n", "a".repeat(40))),
             Err(GitRemoteError::Defect(_))
         ));
+    }
+
+    #[test]
+    fn parse_ls_remote_main_rejects_duplicate_main_ref() {
         let sha = "a".repeat(40);
         let dup = format!("{sha}\trefs/heads/main\n{sha}\trefs/heads/main\n");
         assert!(matches!(
@@ -597,6 +605,10 @@ mod tests {
             classify_git_spawn_error("ls-remote", &timeout),
             GitRemoteError::TemporaryUnavailable(_)
         ));
+    }
+
+    #[test]
+    fn classify_git_spawn_error_maps_non_timeout_to_defect() {
         let other = git::GitError::Spawn {
             dir: PathBuf::from("/tmp"),
             source: std::io::Error::new(std::io::ErrorKind::NotFound, "missing binary"),

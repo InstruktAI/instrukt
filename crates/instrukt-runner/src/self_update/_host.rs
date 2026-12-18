@@ -33,7 +33,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Verified host executables and native target triple discovered strictly from
 /// absolute trusted `PATH` directories outside any adopted checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HostToolchain {
+pub struct HostToolchain {
     pub git: PathBuf,
     pub python3: PathBuf,
     pub cargo: PathBuf,
@@ -48,7 +48,7 @@ pub(crate) struct HostToolchain {
 /// Outcome of probing host build and verification prerequisites without
 /// writing to live installation paths or triggering network downloads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HostToolsOutcome {
+pub enum HostToolsOutcome {
     /// Complete host toolchain and verification prerequisites verified cleanly.
     Ready(Box<HostToolchain>),
     /// No usable Rust toolchain is installed on this computer: remain on
@@ -180,7 +180,7 @@ pub(crate) fn check_volume_headroom_with_floor(
 /// directories outside any adopted checkout, verifying that `cargo` and `rustc`
 /// execute cleanly under a private `CARGO_HOME` and resolving the native host
 /// triple.
-pub(crate) fn probe_host_tools(home: &Home, env: &Env, admitted: &Admitted) -> HostToolsOutcome {
+pub fn probe_host_tools(home: &Home, env: &Env, admitted: &Admitted) -> HostToolsOutcome {
     let excluded_roots: Vec<PathBuf> = admitted
         .projects()
         .iter()
@@ -658,6 +658,10 @@ mod tests {
             parse_rustc_host_triple("rustc 1.99.1\nhost: aarch64-apple-darwin\n").as_deref(),
             Some("aarch64-apple-darwin")
         );
+    }
+
+    #[test]
+    fn parse_rustc_host_triple_returns_none_when_host_line_missing() {
         assert_eq!(parse_rustc_host_triple("rustc 1.99.1\n"), None);
     }
 
@@ -666,6 +670,10 @@ mod tests {
         assert!(is_missing_rustup_toolchain(
             "error: toolchain '1.99.1' is not installed (auto-install is disabled)"
         ));
+    }
+
+    #[test]
+    fn is_missing_rustup_toolchain_ignores_unrelated_compiler_error() {
         assert!(!is_missing_rustup_toolchain(
             "error: unexpected linker failure"
         ));

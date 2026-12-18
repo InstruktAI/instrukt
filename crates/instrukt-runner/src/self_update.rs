@@ -37,7 +37,11 @@ pub use _admit::{
     StableDecision, StableRelease, decide_edge_update, evaluate_edge, evaluate_stable,
     has_reached_held, host_target_triple, parse_build_identity, parse_checksum_for_target,
 };
+pub use _ancestry::{compare_local_commits, peel_tag_commit, resolve_unique_short_commit};
+pub use _build::{DiskWatch, MonitoredError, MonitoredOutput, run_monitored_command};
+pub use _checkout::{CheckoutEligibility, check_adopted_checkout};
 pub use _converge::complete_pending_convergence;
+pub use _host::{HostToolchain, HostToolsOutcome, probe_host_tools};
 pub use _poll::RELEASE_REPOSITORY;
 use _route::{PassMode, PassOptions};
 pub(crate) use _route::{execute_deferred_pass, maintenance_pass, tick_route_pass};

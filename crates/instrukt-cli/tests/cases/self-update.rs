@@ -1245,3 +1245,119 @@ fn failed_host_test_preserves_binary_then_accepts_published_fallback() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn missing_pinned_toolchain_rechecks_locally_without_refetching_canonical_main() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
+    let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
+
+    // Commit A is active and published on edge.
+    let sha_a = fixture.author.head();
+    let sha_a12 = &sha_a[..12];
+    let baseline_identity = format!("0.1.0+edge.{sha_a12}");
+    let baseline_log = env.path("baseline-pin.log");
+    let baseline_stub = stub_binary(&baseline_identity, &baseline_log);
+    std::fs::write(&target_bin, &baseline_stub)?;
+    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
+    publish_edge_release(
+        &fake,
+        "0.1.0",
+        sha_a12,
+        &baseline_stub,
+        "2030-01-01T11:00:00Z",
+    )?;
+
+    // Commit B pins a toolchain file on canonical main.
+    fixture
+        .author
+        .write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.1\"\n");
+    let sha_b = fixture.commit_package("0.1.0", "canonical", None, "pin rust toolchain")?;
+
+    // Wrap fixture-bin/rustc so it refuses ./rust-toolchain.toml until the sentinel exists.
+    let fixture_bin = env.path("fixture-bin");
+    let rustc_link = fixture_bin.join("rustc");
+    let real_rustc = std::fs::canonicalize(&rustc_link)?;
+    let pin_installed = env.path("pinned-toolchain-installed");
+    std::fs::remove_file(&rustc_link)?;
+    std::fs::write(
+        &rustc_link,
+        format!(
+            "#!/bin/sh\n\
+             if [ -f ./rust-toolchain.toml ] && [ ! -f '{sentinel}' ]; then\n\
+               echo \"error: toolchain '1.99.1' is not installed (auto-install is disabled)\" >&2\n\
+               exit 1\n\
+             fi\n\
+             exec '{real_rustc}' \"$@\"\n",
+            sentinel = pin_installed.display(),
+            real_rustc = real_rustc.display(),
+        ),
+    )?;
+    std::fs::set_permissions(&rustc_link, std::fs::Permissions::from_mode(0o755))?;
+
+    // Pass 1: fetches canonical main once, records pinned-toolchain Preflight refusal.
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    let st1 = status_json(&env)?;
+    assert_eq!(
+        st1["self_update"]["standing"],
+        UpdateStandingStatus::Failed.as_str()
+    );
+    assert_eq!(
+        st1["self_update"]["failure_stage"],
+        UpdateFailureStage::Install.as_str()
+    );
+    let ev_out = env
+        .run(env.home(), ["events", "status", "--json"])
+        .success();
+    let ev_st1: serde_json::Value = serde_json::from_slice(&ev_out.get_output().stdout)?;
+    insta::assert_snapshot!(
+        ev_st1["self_update"]["repair_door"].as_str().unwrap_or(""),
+        @"inspect `last_error`; the previous binary remains intact, newer published releases remain eligible as fallback, and a changed canonical main revision or resolved condition retries on a later due pass"
+    );
+    let fetches_after_pass1 = fixture
+        .remote_git_calls()?
+        .into_iter()
+        .filter(|c| c == "fetch")
+        .count();
+    assert_eq!(fetches_after_pass1, 1);
+
+    // Pass 2: unchanged canonical tip while pinned toolchain is still missing.
+    // Must recheck locally with ZERO new canonical fetches.
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:10:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    let fetches_after_pass2 = fixture
+        .remote_git_calls()?
+        .into_iter()
+        .filter(|c| c == "fetch")
+        .count();
+    assert_eq!(
+        fetches_after_pass2, 1,
+        "standing pinned-toolchain preflight refusal must not re-fetch canonical main"
+    );
+    let st2 = status_json(&env)?;
+    assert_eq!(
+        st2["self_update"]["standing"],
+        UpdateStandingStatus::Failed.as_str()
+    );
+
+    // Pass 3: host installs the pinned toolchain; local recheck clears refusal and builds B.
+    std::fs::write(&pin_installed, b"installed\n")?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:20:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    let st3 = status_json(&env)?;
+    assert_eq!(
+        st3["self_update"]["standing"],
+        UpdateStandingStatus::Ok.as_str()
+    );
+    assert_eq!(
+        st3["self_update"]["assessment"],
+        UpdateAssessment::Healthy.as_str()
+    );
+    insta::assert_snapshot!(
+        run_version(&target_bin)?.replace(&sha_b, "<sha_b>"),
+        @"instrukt 0.1.0+local.<sha_b>"
+    );
+    Ok(())
+}

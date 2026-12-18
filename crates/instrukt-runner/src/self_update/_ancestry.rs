@@ -303,7 +303,7 @@ const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(60);
 ///
 /// Only exit status 1 with empty stderr is treated as negative ancestry;
 /// missing objects return `Ok(Ancestry::Unresolved)` and Git failures return `Err`.
-pub(crate) fn compare_local_commits(
+pub fn compare_local_commits(
     repo_dir: &Path,
     git_bin: &Path,
     path_env: &str,
@@ -330,7 +330,7 @@ pub(crate) fn compare_local_commits(
 /// Resolves a 12-char commit prefix to a unique full 40-char commit SHA inside
 /// `repo_dir`. Returns `Ok(None)` when absent; returns `Err` on ambiguity or
 /// Git error.
-pub(crate) fn resolve_unique_short_commit(
+pub fn resolve_unique_short_commit(
     repo_dir: &Path,
     git_bin: &Path,
     path_env: &str,
@@ -375,7 +375,7 @@ pub(crate) fn resolve_unique_short_commit(
 
 /// Peels a fetched tag `refs/tags/<tag_name>` to its 40-char commit SHA.
 /// Returns `Ok(None)` if the tag ref is absent.
-pub(crate) fn peel_tag_commit(
+pub fn peel_tag_commit(
     repo_dir: &Path,
     git_bin: &Path,
     path_env: &str,
@@ -517,9 +517,17 @@ mod tests {
     }
 
     #[test]
-    fn compare_status_on_main_rejects_behind_diverged_and_unknown() {
+    fn compare_status_on_main_maps_behind_to_false() {
         assert_eq!(compare_status_on_main("behind"), Some(false));
+    }
+
+    #[test]
+    fn compare_status_on_main_maps_diverged_to_false() {
         assert_eq!(compare_status_on_main("diverged"), Some(false));
+    }
+
+    #[test]
+    fn compare_status_on_main_maps_unknown_to_none() {
         assert_eq!(compare_status_on_main("unknown"), None);
     }
 }

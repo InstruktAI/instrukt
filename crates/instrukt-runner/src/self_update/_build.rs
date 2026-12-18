@@ -850,7 +850,7 @@ fn is_transient_cargo_network_error(stderr: &str) -> bool {
         .any(|symptom| lower.contains(symptom))
 }
 
-struct DiskWatch {
+pub struct DiskWatch {
     volume_path: PathBuf,
     starting_free: u64,
     floor_plus_margin: u64,
@@ -867,21 +867,21 @@ impl DiskWatch {
 }
 
 #[derive(Debug)]
-struct MonitoredOutput {
-    status: ExitStatus,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub struct MonitoredOutput {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 #[derive(Debug)]
-enum MonitoredError {
+pub enum MonitoredError {
     TimedOut,
     DiskExhausted { required_for_retry: NonZeroU64 },
     DiskUnreadable(String),
     Io(String),
 }
 
-fn run_monitored_command(
+pub fn run_monitored_command(
     cmd: &mut Command,
     limit: Limit,
     disk_watch: Option<DiskWatch>,
