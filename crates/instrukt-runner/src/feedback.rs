@@ -2,8 +2,10 @@
 //! one-way HTTPS submission
 //! (`project/instrukt/spec/feature/runner/product-feedback`).
 
+mod _curation;
 mod _stream;
 
+pub use _curation::{FEEDBACK_PASS_BUDGET, run_curation_pass};
 pub use _stream::{
     FEEDBACK_ACK_WAIT, FEEDBACK_CLUSTER_TIMEOUT, FEEDBACK_CONSUMER, FEEDBACK_MAX_AGE,
     FEEDBACK_MAX_MESSAGES, FEEDBACK_MAX_MSG_SIZE, FEEDBACK_STREAM, FEEDBACK_SUBJECT,

@@ -32,7 +32,12 @@ impl CommandDemand {
             })?
             .generation;
         if (self != Self::Sessions
-            && (admitted.history_enabled()? || admitted.thread_retention().is_some()))
+            && (admitted.history_enabled()?
+                || admitted.thread_retention().is_some()
+                || matches!(
+                    instrukt_core::config::inspect_global_feedback_curation(home)?,
+                    instrukt_core::config::FeedbackAdmission::Admitted(_)
+                )))
             || (self != Self::Tick && conversations(&admitted))
             || config.module_enabled(Module::Todos)?
             || Configuration::load_global(home)?.runner_runtime_configured()?

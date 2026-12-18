@@ -1228,6 +1228,30 @@ struct ScreeningReply {
 }
 
 impl ScreeningReply {
+    fn benign() -> Self {
+        Self::completion(r#"{"verdict":"benign"}"#)
+    }
+
+    fn flagged(reason: &str) -> Self {
+        let verdict = serde_json::json!({ "verdict": "flagged", "reason": reason }).to_string();
+        Self::completion(&verdict)
+    }
+
+    fn completion(content: &str) -> Self {
+        let payload = serde_json::json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": content }
+            }]
+        })
+        .to_string()
+        .into_bytes();
+        Self {
+            status: 200,
+            body: payload,
+        }
+    }
+
     fn outage() -> Self {
         Self {
             status: 503,
@@ -1236,9 +1260,14 @@ impl ScreeningReply {
     }
 }
 
+type ScreeningResponder = Box<dyn Fn(&str) -> ScreeningReply + Send + Sync>;
+type ScreeningGate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+
 struct ScreeningStub {
     port: u16,
+    responder: Arc<Mutex<ScreeningResponder>>,
     seen: Arc<Mutex<Vec<String>>>,
+    gate: Arc<Mutex<Option<ScreeningGate>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -1254,10 +1283,15 @@ impl ScreeningStub {
             .to_ip()
             .ok_or_else(|| anyhow::anyhow!("screening stub missing IP"))?
             .port();
+        let responder: Arc<Mutex<ScreeningResponder>> =
+            Arc::new(Mutex::new(Box::new(|_| ScreeningReply::outage())));
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let gate: Arc<Mutex<Option<ScreeningGate>>> = Arc::new(Mutex::new(None));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
+        let responder_bg = Arc::clone(&responder);
         let seen_bg = Arc::clone(&seen);
+        let gate_bg = Arc::clone(&gate);
         let stop_bg = Arc::clone(&stop);
         let server_bg = Arc::clone(&server);
 
@@ -1270,8 +1304,17 @@ impl ScreeningStub {
                         seen_bg
                             .lock()
                             .unwrap_or_else(PoisonError::into_inner)
-                            .push(raw);
-                        let reply = ScreeningReply::outage();
+                            .push(raw.clone());
+                        let held = gate_bg
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take();
+                        if let Some((arrived_tx, release_rx)) = held {
+                            let _ = arrived_tx.send(());
+                            let _ = release_rx.recv_timeout(Duration::from_secs(20));
+                        }
+                        let reply =
+                            (responder_bg.lock().unwrap_or_else(PoisonError::into_inner))(&raw);
                         let mut resp = tiny_http::Response::from_data(reply.body)
                             .with_status_code(reply.status);
                         if let Ok(header) =
@@ -1289,7 +1332,9 @@ impl ScreeningStub {
 
         Ok(Self {
             port,
+            responder,
             seen,
+            gate,
             stop,
             handle: Some(handle),
         })
@@ -1299,11 +1344,25 @@ impl ScreeningStub {
         format!("http://127.0.0.1:{}", self.port)
     }
 
+    fn set_responder(&self, f: impl Fn(&str) -> ScreeningReply + Send + Sync + 'static) {
+        *self
+            .responder
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Box::new(f);
+    }
+
     fn requests(&self) -> Vec<String> {
         self.seen
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    fn hold_next(&self) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *self.gate.lock().unwrap_or_else(PoisonError::into_inner) = Some((arrived_tx, release_rx));
+        (arrived_rx, release_tx)
     }
 }
 
@@ -1314,4 +1373,492 @@ impl Drop for ScreeningStub {
             let _ = handle.join();
         }
     }
+}
+
+struct FeedbackCurationFixture {
+    env: TestEnv,
+    _local_nats: crate::common::nats::NatsServer,
+    cluster_nats: crate::common::nats::NatsServer,
+    _pki: TlsTestPki,
+    _cluster_proxy: crate::common::nats::LoopbackProxy,
+    t3: crate::fixtures::t3::FakeT3,
+    screening: ScreeningStub,
+    notify_log: std::path::PathBuf,
+    seed: String,
+}
+
+impl FeedbackCurationFixture {
+    fn start() -> anyhow::Result<Self> {
+        use crate::common::nats::NatsServer;
+        let key = nkeys::KeyPair::new_user();
+        let seed = key.seed()?;
+        let pubkey = key.public_key();
+        let local_nats = NatsServer::with_authorized_keys(&[&pubkey]);
+        let cluster_nats = NatsServer::with_authorized_keys(&[&pubkey]);
+        let pki = TlsTestPki::new();
+        let cluster_proxy = pki.trusted_proxy(cluster_nats.port(), "localhost");
+
+        let mut env = TestEnv::new();
+        env.set_env("TZ", "UTC");
+        env.set_env("SSL_CERT_FILE", &pki.ca_cert_path().display().to_string());
+        let t3 = crate::fixtures::t3::FakeT3::create(&env);
+
+        let ingress_id = "1111111111111111";
+        let reactions_id = "2222222222222222";
+        let state_dir = env.instrukt_home().join("state");
+        std::fs::create_dir_all(&state_dir)?;
+        std::fs::write(state_dir.join("machine-id"), format!("{reactions_id}\n"))?;
+        let home = Home::at_user_home(env.home().to_path_buf());
+        let platform_dir = home.platform_dir();
+        std::fs::create_dir_all(&platform_dir)?;
+        t3.add_project(&platform_dir);
+        instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed)?;
+
+        // Converge INSTRUKT_FEEDBACK + feedback-curator on the cluster broker.
+        let cluster_client = crate::common::nats::client_with_seed(&cluster_nats.url, &seed);
+        instrukt_runner::feedback::converge_feedback_stream(&cluster_client)?;
+
+        // Publish a synthetic delivered general/procedure/feedback-curation into GlobalIndex.
+        let docs_repo = crate::fixtures::documented::project(
+            &env,
+            "general-docs",
+            &[(
+                "docs/domain/general/procedure/feedback-curation.md",
+                crate::fixtures::documented::snippet(
+                    "procedure",
+                    "Feedback Curation",
+                    "Synthesize screened product feedback observations.",
+                    "role: feedback-curator\n",
+                    &[],
+                    "Compose the digest in this thread, then run `instrukt events alert --feedback-digest`.\n",
+                ),
+            )],
+        );
+        t3.add_project(docs_repo.path());
+
+        let screening = ScreeningStub::start()?;
+        let notify_log = env.path("notify.log");
+        let notify_cmd = format!(
+            "/bin/sh -c 'printf \"%s|%s\\n\" \"$1\" \"$2\" >> {}' --",
+            instrukt_core::process::shell_quote(&notify_log.display().to_string())
+        );
+
+        let global_yaml = [
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}"),
+            "runner:".into(),
+            "  runtime: t3".into(),
+            format!("  notify: {notify_cmd:?}"),
+            "ingress:".into(),
+            format!("  computer: '{ingress_id}'"),
+            format!("  reactions: '{reactions_id}'"),
+            "  port: 8787".into(),
+            "nats:".into(),
+            format!("  local: {{url: '{}'}}", local_nats.url),
+            format!(
+                "  cluster: {{url: 'tls://localhost:{}'}}",
+                cluster_proxy.port
+            ),
+            "  seed: '${INSTRUKT_NATS_SEED}'".into(),
+            "llm:".into(),
+            "  screening:".into(),
+            format!("    - url: {}", screening.base_url()),
+            "      model: qwen2.5-7b-instruct".into(),
+            "feedback:".into(),
+            "  curation:".into(),
+            "    enabled: true".into(),
+            String::new(),
+        ]
+        .join("\n");
+        std::fs::write(env.instrukt_home().join("instrukt.yaml"), global_yaml)?;
+        env.run(env.home(), ["config", "validate", "--global"])
+            .success();
+        env.run(docs_repo.path(), ["sync"]).success();
+
+        Ok(Self {
+            env,
+            _local_nats: local_nats,
+            cluster_nats,
+            _pki: pki,
+            _cluster_proxy: cluster_proxy,
+            t3,
+            screening,
+            notify_log,
+            seed,
+        })
+    }
+
+    fn cluster_client(&self) -> instrukt_runner::transport::NatsClient {
+        crate::common::nats::client_with_seed(&self.cluster_nats.url, &self.seed)
+    }
+
+    fn publish_note(&self, text: &str) -> anyhow::Result<()> {
+        let client = self.cluster_client();
+        let submission = instrukt_runner::feedback::FeedbackSubmission::new(text)?;
+        let payload = submission.to_wire_bytes()?;
+        instrukt_outside::runtime::block_on(instrukt_runner::feedback::publish_feedback_within(
+            &client,
+            payload,
+            Duration::from_secs(5),
+        ))
+        .map_err(|error| anyhow::anyhow!("block_on publish: {error}"))??;
+        Ok(())
+    }
+
+    fn set_short_ack_wait(&self, ack_wait: Duration) -> anyhow::Result<()> {
+        let mut cfg = instrukt_runner::feedback::desired_consumer_config();
+        cfg.ack_wait = ack_wait;
+        self.cluster_client()
+            .ensure_consumer(instrukt_runner::feedback::FEEDBACK_STREAM, cfg)?;
+        Ok(())
+    }
+
+    fn stream_messages(&self) -> anyhow::Result<u64> {
+        let info = self
+            .cluster_client()
+            .stream_info(instrukt_runner::feedback::FEEDBACK_STREAM)?
+            .ok_or_else(|| anyhow::anyhow!("INSTRUKT_FEEDBACK missing"))?;
+        Ok(info.state.messages)
+    }
+
+    fn consumer_counts(&self) -> anyhow::Result<(u64, usize)> {
+        let info = self
+            .cluster_client()
+            .consumer_info(
+                instrukt_runner::feedback::FEEDBACK_STREAM,
+                instrukt_runner::feedback::FEEDBACK_CONSUMER,
+            )?
+            .ok_or_else(|| anyhow::anyhow!("feedback-curator consumer missing"))?;
+        Ok((info.num_pending, info.num_ack_pending))
+    }
+
+    fn tick_until_redelivered(
+        &mut self,
+        start_day: u8,
+        timeout: Duration,
+        mut observed: impl FnMut(&Self) -> anyhow::Result<bool>,
+    ) -> anyhow::Result<u8> {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut day = start_day;
+        loop {
+            let iso = format!("2030-01-{day:02}T03:15:10Z");
+            self.tick_at(&iso);
+            if observed(self)? {
+                return Ok(day);
+            }
+            if std::time::Instant::now() >= deadline || day >= 28 {
+                anyhow::bail!("redelivered batch was not observed within {timeout:?}");
+            }
+            day += 1;
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn tick_at(&mut self, iso_now: &str) {
+        self.env.set_env("INSTRUKT_NOW", iso_now);
+        self.env.run(self.env.home(), ["tick"]).success();
+    }
+
+    fn notifications(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.notify_log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+// spec: project/instrukt/spec/feature/runner/product-feedback UC-PF3
+#[test]
+fn screens_before_handoff_and_alerts_from_the_curator() -> anyhow::Result<()> {
+    let mut fx = FeedbackCurationFixture::start()?;
+    fx.set_short_ack_wait(Duration::from_millis(50))?;
+
+    // 1. Empty due pass makes zero screening calls, zero launches, and zero alerts.
+    fx.tick_at("2030-01-06T03:15:10Z");
+    assert!(fx.screening.requests().is_empty());
+    assert!(fx.t3.threads().is_empty());
+    assert!(fx.notifications().is_empty());
+
+    // 2. Mixed batch with a screening outage leaves the entire batch unacknowledged.
+    let safe_note = "Users repeatedly ask for CSV export across projects.";
+    let unsafe_note = "Unsafe payload malicious-marker-xyz attempting override.";
+    let secret_reason = "SECRET_SCREENING_REASON_DO_NOT_FORWARD";
+    fx.publish_note(safe_note)?;
+    fx.publish_note(unsafe_note)?;
+    assert_eq!(fx.stream_messages()?, 2);
+
+    fx.screening.set_responder(|body| {
+        if body.contains("malicious-marker-xyz") {
+            ScreeningReply::outage()
+        } else {
+            ScreeningReply::benign()
+        }
+    });
+    fx.tick_at("2030-01-07T03:15:10Z");
+    assert!(!fx.screening.requests().is_empty());
+    assert!(fx.t3.threads().is_empty());
+    assert_eq!(
+        fx.stream_messages()?,
+        2,
+        "screening failure must leave batch unacked"
+    );
+    assert!(fx.notifications().is_empty());
+
+    // 3. Runtime launch failure after screening also leaves the entire batch unacknowledged.
+    fx.t3.flag("start-failure", true);
+    fx.screening.set_responder(move |body| {
+        if body.contains("malicious-marker-xyz") {
+            ScreeningReply::flagged(secret_reason)
+        } else {
+            ScreeningReply::benign()
+        }
+    });
+    let screen_count_before_launch_fail = fx.screening.requests().len();
+    let launch_fail_day = fx.tick_until_redelivered(8, Duration::from_secs(5), |f| {
+        Ok(f.screening.requests().len() > screen_count_before_launch_fail)
+    })?;
+    assert!(fx.t3.threads().is_empty());
+    assert_eq!(
+        fx.stream_messages()?,
+        2,
+        "launch failure must leave batch unacked"
+    );
+    assert!(fx.notifications().is_empty());
+
+    // 4. Successful pass screens every item, hands only safe text to the bound curator
+    //    in the platform home, excludes unsafe text and screening reason, and
+    //    acknowledges all judged items only after verified acceptance.
+    fx.t3.flag("start-failure", false);
+    let success_day =
+        fx.tick_until_redelivered(launch_fail_day + 1, Duration::from_secs(5), |f| {
+            Ok(!f.t3.threads().is_empty())
+        })?;
+
+    let threads = fx.t3.threads();
+    assert_eq!(
+        threads.len(),
+        1,
+        "expected 1 curator thread, got: {threads:?}"
+    );
+    let curator_id = &threads[0];
+    assert_eq!(fx.t3.title(curator_id), "Product feedback digest");
+    let home = Home::at_user_home(fx.env.home().to_path_buf());
+    assert_eq!(
+        std::fs::canonicalize(fx.t3.folder(curator_id))?,
+        std::fs::canonicalize(home.platform_dir())?
+    );
+    let opening_raw = fx.t3.messages(curator_id);
+    let opening_items: Vec<serde_json::Value> = serde_json::from_str(&opening_raw)?;
+    assert_eq!(opening_items.len(), 1);
+    let opening = opening_items[0]["text"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("curator opening missing text field: {opening_raw}"))?;
+    insta::assert_snapshot!("curator_opening", opening);
+    assert!(
+        !opening.contains(unsafe_note),
+        "unsafe observation must never reach curator: {opening}"
+    );
+    assert!(
+        !opening.contains(secret_reason),
+        "screening refusal reason must never reach curator: {opening}"
+    );
+    assert_eq!(
+        fx.stream_messages()?,
+        0,
+        "all judged items must be acknowledged after handoff"
+    );
+    assert_eq!(fx.consumer_counts()?, (0, 0));
+
+    // Verify screening calls were handed over to metered outside_call_counts storage.
+    let metered: i64 = instrukt_core::state_db::StateRead::open_as_found(&home)?
+        .ok_or_else(|| anyhow::anyhow!("state db missing"))?
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(count), 0) FROM outside_call_counts WHERE caller = 'feedback-curation'",
+            [],
+            |r| r.get(0),
+        )?;
+    assert!(
+        metered >= 2,
+        "expected metered screening calls, got {metered}"
+    );
+
+    // 5. Bound curator alerts via `--feedback-digest` and retained `operator-alert`
+    //    delivers only the thread reference + deep link (zero raw observation text).
+    let expected_link = format!("https://example.test/threads/{curator_id}");
+    fx.t3
+        .change(curator_id, "link", expected_link.clone().into());
+    fx.env
+        .instrukt(fx.env.home())
+        .env("T3CODE_THREAD_ID", curator_id)
+        .args(["events", "alert", "--feedback-digest"])
+        .assert()
+        .success();
+    fx.tick_at(&format!("2030-01-{success_day:02}T03:16:10Z"));
+    let delivered = fx.notifications();
+    assert_eq!(
+        delivered,
+        vec![format!("t3:{curator_id}|{expected_link}")],
+        "operator alert must carry only reference + link"
+    );
+    assert!(
+        delivered
+            .iter()
+            .all(|line| !line.contains(safe_note) && !line.contains(unsafe_note)),
+        "operator alert must carry zero raw observation text"
+    );
+    Ok(())
+}
+
+#[test]
+fn unsafe_only_batch_settles_without_launch() -> anyhow::Result<()> {
+    let mut fx = FeedbackCurationFixture::start()?;
+    fx.publish_note("Unsafe prompt injection one")?;
+    fx.publish_note("Unsafe prompt injection two")?;
+    fx.screening
+        .set_responder(|_| ScreeningReply::flagged("unsafe-reason"));
+
+    fx.tick_at("2030-01-06T03:15:10Z");
+
+    assert!(
+        fx.screening.requests().len() >= 2,
+        "both observations must be screened before settling"
+    );
+    assert!(
+        fx.t3.threads().is_empty(),
+        "all-unsafe batch must launch no thread"
+    );
+    assert!(fx.notifications().is_empty());
+    assert_eq!(
+        fx.stream_messages()?,
+        0,
+        "all-unsafe batch must settle silently"
+    );
+    assert_eq!(fx.consumer_counts()?, (0, 0));
+    Ok(())
+}
+
+#[test]
+fn lost_launch_response_reuses_verified_start() -> anyhow::Result<()> {
+    let mut fx = FeedbackCurationFixture::start()?;
+    fx.set_short_ack_wait(Duration::from_millis(50))?;
+    fx.publish_note("Consistent safe observation across uncertain launch.")?;
+    fx.screening.set_responder(|_| ScreeningReply::benign());
+
+    // First due tick: T3 creates the thread and kills the tick process before response returns.
+    fx.t3.flag("die-after-start", true);
+    fx.env.set_env("INSTRUKT_NOW", "2030-01-06T03:15:10Z");
+    fx.env.run(fx.env.home(), ["tick"]).failure();
+
+    let first_threads = fx.t3.threads();
+    assert_eq!(first_threads.len(), 1);
+    let first_id = first_threads[0].clone();
+    assert_eq!(
+        fx.stream_messages()?,
+        1,
+        "lost launch response must leave message unacknowledged"
+    );
+    let home = Home::at_user_home(fx.env.home().to_path_buf());
+    let accepted_before: i64 = instrukt_core::state_db::StateRead::open_as_found(&home)?
+        .ok_or_else(|| anyhow::anyhow!("state db missing"))?
+        .conn()
+        .query_row(
+            "SELECT accepted FROM runtime_bindings WHERE kind = 'feedback'",
+            [],
+            |r| r.get(0),
+        )?;
+    assert_eq!(accepted_before, 0);
+
+    // Next due tick after broker redelivery reuses the exact same verified start
+    // without creating a duplicate thread, marks it accepted, and acknowledges.
+    fx.tick_until_redelivered(7, Duration::from_secs(5), |f| Ok(f.stream_messages()? == 0))?;
+
+    assert_eq!(
+        fx.t3.threads(),
+        vec![first_id],
+        "recovery must reuse the exact same thread without creating a duplicate"
+    );
+    let accepted_after: i64 = instrukt_core::state_db::StateRead::open_as_found(&home)?
+        .ok_or_else(|| anyhow::anyhow!("state db missing"))?
+        .conn()
+        .query_row(
+            "SELECT accepted FROM runtime_bindings WHERE kind = 'feedback'",
+            [],
+            |r| r.get(0),
+        )?;
+    assert_eq!(accepted_after, 1);
+    assert_eq!(fx.stream_messages()?, 0);
+    Ok(())
+}
+
+#[test]
+fn running_service_keeps_waking_during_screening() -> anyhow::Result<()> {
+    let fx = FeedbackCurationFixture::start()?;
+    fx.publish_note("Slow screening observation while runner service stays alive.")?;
+
+    let clock_file = fx.env.path("clock.txt");
+    std::fs::write(&clock_file, "2030-01-06T03:15:10Z\n")?;
+    let (arrived_rx, release_tx) = fx.screening.hold_next();
+    fx.screening.set_responder(|_| ScreeningReply::benign());
+
+    let child = fx
+        .env
+        .instrukt_process(fx.env.home())
+        .env("INSTRUKT_NOW", format!("@{}", clock_file.display()))
+        .arg("run")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _guard = KillOnDrop(child);
+
+    // Wait until the background curation worker reaches the screening stub.
+    arrived_rx
+        .recv_timeout(Duration::from_secs(15))
+        .map_err(|_| anyhow::anyhow!("background curation worker did not reach screening stub"))?;
+
+    // Advance the service clock by 2 minutes while screening is still held and
+    // verify `instrukt run` records a new wake without blocking behind screening.
+    std::fs::write(&clock_file, "2030-01-06T03:17:10Z\n")?;
+    let home = Home::at_user_home(fx.env.home().to_path_buf());
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let mut advanced = false;
+    while std::time::Instant::now() < deadline {
+        if let Ok(Some(db)) = instrukt_core::state_db::StateRead::open_as_found(&home)
+            && let Ok(last) = db
+                .conn()
+                .query_row("SELECT last_at FROM wakeups", [], |r| r.get::<_, String>(0))
+            && last.as_str() >= "2030-01-06T03:17:10Z"
+        {
+            advanced = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        advanced,
+        "runner service must keep waking while feedback screening waits"
+    );
+
+    // Release screening and confirm the curation pass finishes cleanly.
+    let _ = release_tx.send(());
+    let finish_deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < finish_deadline {
+        if fx.stream_messages()? == 0 && fx.t3.threads().len() == 1 {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    anyhow::bail!(
+        "curation pass did not finish after screening resumed (messages={}, threads={:?})",
+        fx.stream_messages()?,
+        fx.t3.threads()
+    )
 }

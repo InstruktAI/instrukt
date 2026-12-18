@@ -209,6 +209,13 @@ pub enum TickOutcome {
     Busy,
 }
 
+/// Result of [`tick_phase`]: preserves [`TickOutcome`] while reporting any
+/// nightly work selected during the locked wake to run after locks release.
+pub(super) struct TickPhase {
+    pub(super) outcome: TickOutcome,
+    pub(super) feedback_due: bool,
+}
+
 /// One wake-up at the moment it is invoked; exits at once when the runner
 /// lock is held. Its configuration is admitted at its start: an invalid
 /// machine layer or `agents.yaml` refuses it, and what was not admitted is
@@ -217,12 +224,22 @@ pub fn tick(
     cx: &RunnerContext<'_>,
     clock: &(dyn Fn() -> Timestamp + Sync),
 ) -> Result<TickOutcome, RunnerError> {
+    tick_phase(cx, clock).map(|phase| phase.outcome)
+}
+
+pub(super) fn tick_phase(
+    cx: &RunnerContext<'_>,
+    clock: &(dyn Fn() -> Timestamp + Sync),
+) -> Result<TickPhase, RunnerError> {
     // The scheduler's moment is the tick's arrival: the locking, admission
     // and readiness work below never make an on-time occurrence late.
     let now = clock();
     let state = RunnerState::new(cx.home);
     let Some(runner) = _holder::tick(cx.home)? else {
-        return Ok(TickOutcome::Busy);
+        return Ok(TickPhase {
+            outcome: TickOutcome::Busy,
+            feedback_due: false,
+        });
     };
     let candidate = Admitted::load(cx.home)?;
     Admission::default().report(&candidate.findings);
@@ -267,7 +284,10 @@ pub fn tick(
         .map(|inv| inv.with_attribution(cx.wiring.session_attribution.clone()))
     else {
         tracing::info!(event = "tick_runner_busy");
-        return Ok(TickOutcome::Busy);
+        return Ok(TickPhase {
+            outcome: TickOutcome::Busy,
+            feedback_due: false,
+        });
     };
     // Readiness is refreshed once, on entry, before any start; a failure
     // leaves the starts with the configured order. The token is revoked when
@@ -360,8 +380,11 @@ pub fn tick(
     }
     // The CLI arranges finite retention work in a private process; a tick
     // cannot leave a thread behind when its caller process exits.
-    woke?;
-    Ok(TickOutcome::Done)
+    let wake_outcome = woke?;
+    Ok(TickPhase {
+        outcome: TickOutcome::Done,
+        feedback_due: wake_outcome.feedback_due,
+    })
 }
 
 /// What the run loop last reported of its admission, so a finding is
@@ -500,6 +523,17 @@ fn run(
     let mut retention = DeferredPass::Idle(crate::thread_retention::Reported::default());
     // Runtime-activity capture: bounded background pass off the command path.
     let mut activity_capture = DeferredPass::Idle(());
+    // Nightly product feedback curation: bounded single-flight worker off the
+    // service wake loop so screening/broker/runtime waits never stall wakes.
+    let mut feedback_curation = DeferredPass::Idle(());
+    let feedback_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _stop_feedback_on_drop = StopOnDrop(Arc::clone(&feedback_stop));
     // Self-update: periodic GitHub Releases polling and verified binary updates.
     let self_update_gate = crate::self_update::make_gate(Arc::clone(&clock));
     let git_gate = instrukt_outside::Gate::new(
@@ -657,6 +691,7 @@ fn run(
                 if std::mem::take(&mut skipped) {
                     crate::state::skipped_wake(cx.home, None);
                 }
+                let mut feedback_due = false;
                 match wake(
                     cx,
                     &state,
@@ -674,8 +709,9 @@ fn run(
                     },
                     &invocation,
                 ) {
-                    Ok(()) => {
+                    Ok(outcome) => {
                         service_start = false;
+                        feedback_due = outcome.feedback_due;
                     }
                     Err(err) => {
                         tracing::error!(event = "runner_wakeup_failed", error = %err);
@@ -693,6 +729,8 @@ fn run(
                 activity_capture =
                     capture_activity(cx.home, cx.env, &admitted, cx.wiring, activity_capture);
                 retention = retain(cx.home, cx.env, &admitted, cx.wiring, &clock, retention);
+                feedback_curation =
+                    curate_feedback(cx, &clock, &feedback_stop, feedback_due, feedback_curation);
             }
             Err(error) => {
                 tracing::warn!(event = "runner_wakeup_skipped", %error);
@@ -1022,6 +1060,55 @@ fn retain(
     )
 }
 
+#[derive(Debug, Clone, Copy)]
+struct WakeOutcome {
+    feedback_due: bool,
+}
+
+/// Single-flight nightly product feedback curation pass off the run loop's
+/// wake path. Never starts a second pass while one is still running.
+fn curate_feedback(
+    cx: &RunnerContext<'_>,
+    clock: &Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+    due: bool,
+    pass: DeferredPass<()>,
+) -> DeferredPass<()> {
+    if let Err(running) = pass.settled("feedback_curation_thread_ended") {
+        return running;
+    }
+    if !due {
+        return DeferredPass::Idle(());
+    }
+    let home = cx.home.clone();
+    let env = cx.env.clone();
+    let wiring = cx.wiring.clone();
+    let clock = Arc::clone(clock);
+    let meter = cx.meter.clone();
+    let stop = Arc::clone(stop);
+    DeferredPass::start(
+        "feedback-curation",
+        "feedback_curation_unstarted",
+        (),
+        move |()| {
+            let stop_check = || stop.load(std::sync::atomic::Ordering::SeqCst);
+            if let Err(error) = crate::feedback::run_curation_pass(
+                &home,
+                &env,
+                &wiring,
+                Arc::clone(&clock),
+                &meter,
+                &stop_check,
+            ) {
+                tracing::warn!(event = "feedback_curation_failed", %error);
+            }
+            if !meter.is_empty() {
+                crate::outside_calls::record_handover(&home, meter.drain(), clock());
+            }
+        },
+    )
+}
+
 struct EventPlatform {
     transport: Arc<EventTransport>,
     runtime: ConsumerRuntime,
@@ -1232,7 +1319,7 @@ fn wake(
     platform: Option<&EventPlatform>,
     mode: WakeMode<'_>,
     invocation: &crate::keyed::RuntimeInvocation,
-) -> Result<(), RunnerError> {
+) -> Result<WakeOutcome, RunnerError> {
     let WakeMode {
         drain,
         service_start,
@@ -1240,6 +1327,7 @@ fn wake(
         host_admission,
     } = mode;
     let previous = ticks::last_wakeup(state)?;
+    let feedback_due = crate::timing::feedback_due(previous, now, cx.tz).is_some();
     let cadence = admitted.global().runner_sweep()?;
     let sweep = ticks::sweep_due(ticks::last_sweep(state)?, now, cadence, service_start);
     ticks::record_wakeup(state, now)?;
@@ -1447,8 +1535,8 @@ fn wake(
         }
     }
     deliver(cx, state, now, invocation)?;
-    tracing::debug!(event = "runner_wakeup_done", at = %now, sweep);
-    Ok(())
+    tracing::debug!(event = "runner_wakeup_done", at = %now, sweep, feedback_due);
+    Ok(WakeOutcome { feedback_due })
 }
 
 /// The delivery part of a wake: hands what is pending to its sessions and

@@ -25,6 +25,9 @@ const LOOKBACK: SignedDuration = SignedDuration::from_hours(366 * 24);
 /// One wake-up's interval: an occurrence this recent is on time.
 const ON_TIME: SignedDuration = SignedDuration::from_secs(60);
 
+/// Local-time nightly schedule for product feedback curation.
+pub const FEEDBACK_CURATION_CRON: &str = "15 3 * * *";
+
 /// A cron field that does not parse or lies outside its range.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("cron field `{field}` is invalid: {reason}")]
@@ -218,13 +221,12 @@ pub fn decide(
             let Ok(spec) = CronSpec::parse(expr.as_str()) else {
                 return Decision::NotDue;
             };
-            let after = timing
+            let previous = timing
                 .last_fired
                 .as_ref()
                 .map(|firing| firing.occurrence)
-                .or(previous_wake)
-                .unwrap_or_else(|| now.checked_sub(ON_TIME).unwrap_or(now));
-            match spec.latest_between(after, now, tz) {
+                .or(previous_wake);
+            match latest_due(&spec, previous, now, tz) {
                 Some(occurrence) => occurrence,
                 None => return Decision::NotDue,
             }
@@ -242,6 +244,30 @@ pub fn decide(
         },
         (false, CatchUp::Skip) => Decision::NotDue,
     }
+}
+
+/// The latest occurrence of `spec` due at `now` given `previous`.
+/// When `previous` is `None` (first wake), only the on-time window
+/// `(now - ON_TIME, now]` is considered.
+pub fn latest_due(
+    spec: &CronSpec,
+    previous: Option<Timestamp>,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> Option<Timestamp> {
+    let after = previous.unwrap_or_else(|| now.checked_sub(ON_TIME).unwrap_or(now));
+    spec.latest_between(after, now, tz)
+}
+
+/// Whether nightly product feedback curation ([`FEEDBACK_CURATION_CRON`]) is
+/// due at `now`, given `previous_wake` read before recording this wake.
+pub fn feedback_due(
+    previous_wake: Option<Timestamp>,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> Option<Timestamp> {
+    let spec = CronSpec::parse(FEEDBACK_CURATION_CRON).ok()?;
+    latest_due(&spec, previous_wake, now, tz)
 }
 
 impl CronExpr {
@@ -285,6 +311,46 @@ mod tests {
                 reason: "unit test".into(),
             },
         }
+    }
+
+    #[test]
+    fn first_feedback_wake_uses_current_minute() {
+        assert_eq!(
+            feedback_due(None, ts("2030-01-06T03:15:00Z"), &utc()),
+            Some(ts("2030-01-06T03:15:00Z"))
+        );
+        assert_eq!(
+            feedback_due(None, ts("2030-01-06T03:15:59Z"), &utc()),
+            Some(ts("2030-01-06T03:15:00Z"))
+        );
+        assert_eq!(feedback_due(None, ts("2030-01-06T03:16:00Z"), &utc()), None);
+        assert_eq!(feedback_due(None, ts("2030-01-06T03:14:59Z"), &utc()), None);
+    }
+
+    #[test]
+    fn missed_feedback_wakes_select_latest() {
+        let prev = Some(ts("2030-01-05T12:00:00Z"));
+        assert_eq!(
+            feedback_due(prev, ts("2030-01-08T10:00:00Z"), &utc()),
+            Some(ts("2030-01-08T03:15:00Z"))
+        );
+    }
+
+    #[test]
+    fn repeated_wake_does_not_repeat_feedback() {
+        let first = ts("2030-01-06T03:15:10Z");
+        assert_eq!(
+            feedback_due(Some(ts("2030-01-06T03:14:00Z")), first, &utc()),
+            Some(ts("2030-01-06T03:15:00Z"))
+        );
+        assert_eq!(
+            feedback_due(Some(first), ts("2030-01-06T03:15:45Z"), &utc()),
+            None
+        );
+        assert_eq!(
+            feedback_due(Some(first), ts("2030-01-06T03:16:10Z"), &utc()),
+            None
+        );
     }
 
     #[test]

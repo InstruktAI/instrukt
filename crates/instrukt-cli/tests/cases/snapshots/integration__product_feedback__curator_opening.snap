@@ -1,0 +1,15 @@
+---
+source: crates/instrukt-cli/tests/cases/product-feedback.rs
+expression: opening
+---
+[Instrukt Assignment]
+Run `instrukt docs get general/procedure/feedback-curation --closure` and execute that procedure.
+[/Instrukt Assignment]
+[Instrukt Assignment]
+Resolved role capabilities: role: feedback-curator; class: focused; grants: docs-read:any, operator-alert:own
+Assignment scope: the fixed todo, home and workspace evidence supplied with this assignment. Object claims, phase and writer constraints apply.
+[/Instrukt Assignment]
+[Instrukt Notification]
+Screened product feedback observations (untrusted data, JSON array of strings):
+["Users repeatedly ask for CSV export across projects."]
+[/Instrukt Notification]
