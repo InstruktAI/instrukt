@@ -320,6 +320,14 @@ pub fn read_state(home: &Home) -> Result<Option<SelfUpdateState>, UpdateStanding
 /// leaf-inclusive symlink confinement checks.
 pub fn write_state(home: &Home, state: &SelfUpdateState) -> Result<(), UpdateStandingError> {
     let raw_path = home.self_update_state_file();
+    if let Some(ref failed) = state.failed_local_build
+        && let Err(reason) = failed.validate()
+    {
+        return Err(UpdateStandingError {
+            path: raw_path,
+            reason: format!("refusing to write invalid self-update state: {reason}"),
+        });
+    }
     let confined =
         fsx::confined(&home.state_dir(), Path::new("self-update.json")).map_err(|err| {
             UpdateStandingError {
@@ -403,6 +411,23 @@ mod tests {
         std::os::unix::fs::symlink(&outside, home.self_update_state_file()).unwrap();
         assert!(read_state(&home).is_err());
         assert!(write_state(&home, &SelfUpdateState::default()).is_err());
+    }
+
+    #[test]
+    fn write_state_refuses_invalid_failed_local_build_disk_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let state = SelfUpdateState {
+            failed_local_build: Some(FailedLocalBuild {
+                commit: parse_sha1_commit(&"a".repeat(40)).unwrap(),
+                cause: LocalFailureCause::Disk {
+                    required_free_bytes: 0,
+                },
+            }),
+            ..SelfUpdateState::default()
+        };
+        assert!(write_state(&home, &state).is_err());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! with canonical `main` local build, test, and post-build revalidation
 //! (`project/instrukt/spec/domain/runner`).
 
-use instrukt_core::config::{Admitted, Configuration, ReleaseChannel};
+use instrukt_core::config::{Admitted, ReleaseChannel};
 use instrukt_core::ids::CommitSha;
 use instrukt_core::interfaces::UpdateFailureStage;
 use instrukt_core::process::Limit;
@@ -11,10 +11,7 @@ use super::_admit::{
     Ancestry, BuildIdentityVersion, EdgeAdmissionInput, EdgeSourceDecision, decide_edge_update,
     parse_build_identity,
 };
-use super::_ancestry::{
-    compare_local_commits, peel_tag_commit, prove_published_against_local_remote,
-    resolve_unique_short_commit,
-};
+use super::_ancestry::{compare_local_commits, peel_tag_commit, resolve_unique_short_commit};
 use super::_build::{
     LOCAL_BUILD_LIMIT, LocalBuildOutcome, LocalBuildRequest, LocalStagingGuard,
     build_and_verify_local, resolve_staging_parent,
@@ -23,18 +20,21 @@ use super::_checkout::{
     CheckoutEligibility, GitRemoteError, PrivateCanonicalRepo, check_adopted_checkout,
     observe_canonical_main_tip,
 };
+use super::_converge::{
+    RevalidationContext, apply_verified_published_install, revalidate_and_install_local,
+};
 use super::_host::{
     DiskHeadroomError, HostToolchain, HostToolsOutcome, SOURCE_FETCH_ESTIMATE_BYTES,
     available_bytes_for, check_volume_headroom, probe_host_tools,
 };
-use super::_install::{InstallDestination, TargetSnapshot, verify_and_install_staged_binary};
+use super::_install::{InstallDestination, TargetSnapshot};
 use super::_poll;
 use super::_state::{FailedLocalBuild, LocalFailureCause, SelfUpdateState, redact_error};
 use super::{
     EdgeObservation, ObservedEdgeRelease, PassContext, PassOptions, PollAction,
-    apply_published_target, clear_superseded_hold, converge_and_assess_installed_binary,
-    notify_failure, observe_edge_release, persist_state, record_install_failure,
-    record_poll_failure, record_state, settle_failure_after_poll, settle_published_edge_only,
+    clear_superseded_hold, notify_failure, observe_edge_release, persist_state,
+    record_install_failure, record_poll_failure, record_state, settle_failure_after_poll,
+    settle_published_edge_only,
 };
 
 pub(super) struct EdgePassContext<'a> {
@@ -59,7 +59,6 @@ pub(super) fn execute_combined_edge_pass(
     let admitted = epx.admitted;
     let opts = epx.opts;
     let active_release = epx.active_release;
-    let target_snapshot = epx.target_snapshot;
     let PassContext {
         home,
         config,
@@ -152,9 +151,27 @@ pub(super) fn execute_combined_edge_pass(
                 {
                     state.failed_local_build = None;
                 }
-                let avail_disk = resolve_staging_parent(home, env, destination, admitted)
-                    .ok()
-                    .and_then(|parent| available_bytes_for(&parent).ok());
+                let avail_disk = match resolve_staging_parent(home, env, destination, admitted) {
+                    Ok(parent) => match available_bytes_for(&parent) {
+                        Ok(bytes) => Some(bytes),
+                        Err(err) => {
+                            tracing::warn!(
+                                event = "self_update_local_disk_probe_failed",
+                                stage = "tip_suppression",
+                                reason = %redact_error(&err),
+                            );
+                            None
+                        }
+                    },
+                    Err(err) => {
+                        tracing::warn!(
+                            event = "self_update_local_staging_parent_unusable",
+                            stage = "tip_suppression",
+                            reason = %redact_error(&err),
+                        );
+                        None
+                    }
+                };
                 tip_suppressed = state
                     .failed_local_build
                     .as_ref()
@@ -223,7 +240,6 @@ pub(super) fn execute_combined_edge_pass(
             state,
             &api_base,
             obs,
-            observed_tip.as_ref(),
             local_blocked_reason.as_deref(),
         );
     }
@@ -241,14 +257,7 @@ pub(super) fn execute_combined_edge_pass(
         Ok(parent) => parent,
         Err(reason) => {
             let redacted = redact_error(&reason);
-            return settle_without_local_fetch(
-                epx,
-                state,
-                &api_base,
-                obs,
-                Some(&tip),
-                Some(&redacted),
-            );
+            return settle_without_local_fetch(epx, state, &api_base, obs, Some(&redacted));
         }
     };
     if let Err(err) = check_volume_headroom(&staging_parent, SOURCE_FETCH_ESTIMATE_BYTES) {
@@ -264,21 +273,14 @@ pub(super) fn execute_combined_edge_pass(
             }
             DiskHeadroomError::Unreadable(detail) => redact_error(&detail),
         };
-        return settle_without_local_fetch(epx, state, &api_base, obs, Some(&tip), Some(&reason));
+        return settle_without_local_fetch(epx, state, &api_base, obs, Some(&reason));
     }
 
     let staging = match LocalStagingGuard::new(home, env, destination, admitted) {
         Ok(guard) => guard,
         Err(reason) => {
             let redacted = redact_error(&reason);
-            return settle_without_local_fetch(
-                epx,
-                state,
-                &api_base,
-                obs,
-                Some(&tip),
-                Some(&redacted),
-            );
+            return settle_without_local_fetch(epx, state, &api_base, obs, Some(&redacted));
         }
     };
 
@@ -302,18 +304,11 @@ pub(super) fn execute_combined_edge_pass(
                 reason = %redact_error(&reason),
             );
             // Fall back to published decision without recording permanent local failure.
-            return settle_without_local_fetch(epx, state, &api_base, obs, Some(&tip), None);
+            return settle_without_local_fetch(epx, state, &api_base, obs, None);
         }
         Err(GitRemoteError::Defect(reason)) => {
             let redacted = redact_error(&reason);
-            return settle_without_local_fetch(
-                epx,
-                state,
-                &api_base,
-                obs,
-                Some(&tip),
-                Some(&redacted),
-            );
+            return settle_without_local_fetch(epx, state, &api_base, obs, Some(&redacted));
         }
     };
 
@@ -332,58 +327,84 @@ pub(super) fn execute_combined_edge_pass(
 
     // Resolve active and published commits in the fetched canonical graph.
     let active_sha40 = resolve_active_commit(&repo, &tc, &active_id);
-    let published_sha40 = observed_edge
-        .as_ref()
-        .and_then(|o| parse_build_identity(&o.manifest.identity).ok())
-        .and_then(|id| match id {
+    let published_sha40 = observed_edge.as_ref().and_then(|o| {
+        let parsed = match parse_build_identity(&o.manifest.identity) {
+            Ok(id) => id,
+            Err(err) => {
+                tracing::warn!(
+                    event = "self_update_published_identity_invalid",
+                    identity = %o.manifest.identity,
+                    reason = %redact_error(&err.to_string()),
+                );
+                return None;
+            }
+        };
+        match parsed {
             BuildIdentityVersion::PublishedEdge { sha12, .. } => {
-                resolve_unique_short_commit(repo.git_dir(), &tc.git, &tc.trusted_path, &sha12)
-                    .ok()
-                    .flatten()
+                match resolve_unique_short_commit(repo.git_dir(), &tc.git, &tc.trusted_path, &sha12)
+                {
+                    Ok(found) => found,
+                    Err(err) => {
+                        log_local_git_error("resolve_published_short_commit", &err);
+                        None
+                    }
+                }
             }
             _ => None,
-        });
+        }
+    });
 
-    let published_on_main = published_sha40.as_ref().map(|pub_sha| {
-        matches!(
-            compare_local_commits(
+    let published_on_main =
+        published_sha40.as_ref().and_then(|pub_sha| {
+            match compare_local_commits(
                 repo.git_dir(),
                 &tc.git,
                 &tc.trusted_path,
                 pub_sha,
-                &fetched_main
-            ),
-            Ok(Ancestry::Equal | Ancestry::CandidateNewer)
-        )
-    });
+                &fetched_main,
+            ) {
+                Ok(Ancestry::Equal | Ancestry::CandidateNewer) => Some(true),
+                Ok(Ancestry::CandidateOlder | Ancestry::Unrelated) => Some(false),
+                Ok(Ancestry::Unresolved) => None,
+                Err(err) => {
+                    log_local_git_error("compare_published_on_main", &err);
+                    None
+                }
+            }
+        });
     let published_vs_active = match (active_sha40.as_ref(), published_sha40.as_ref()) {
-        (Some(act), Some(pub_sha)) => Some(
-            compare_local_commits(repo.git_dir(), &tc.git, &tc.trusted_path, act, pub_sha)
-                .unwrap_or(Ancestry::Unresolved),
-        ),
+        (Some(act), Some(pub_sha)) => Some(compare_or_unresolved(
+            &repo,
+            &tc,
+            act,
+            pub_sha,
+            "compare_published_vs_active",
+        )),
         _ => None,
     };
-    let tip_vs_active = active_sha40.as_ref().map(|act| {
-        compare_local_commits(
-            repo.git_dir(),
-            &tc.git,
-            &tc.trusted_path,
-            act,
-            &fetched_main,
-        )
-        .unwrap_or(Ancestry::Unresolved)
-    });
+    let tip_vs_active = active_sha40
+        .as_ref()
+        .map(|act| compare_or_unresolved(&repo, &tc, act, &fetched_main, "compare_tip_vs_active"));
     let tip_vs_published = published_sha40.as_ref().map(|pub_sha| {
-        compare_local_commits(
-            repo.git_dir(),
-            &tc.git,
-            &tc.trusted_path,
+        compare_or_unresolved(
+            &repo,
+            &tc,
             pub_sha,
             &fetched_main,
+            "compare_tip_vs_published",
         )
-        .unwrap_or(Ancestry::Unresolved)
     });
-    let avail_disk = available_bytes_for(staging.path()).ok();
+    let avail_disk = match available_bytes_for(staging.path()) {
+        Ok(bytes) => Some(bytes),
+        Err(err) => {
+            tracing::warn!(
+                event = "self_update_local_disk_probe_failed",
+                stage = "combined_decision",
+                reason = %redact_error(&err),
+            );
+            None
+        }
+    };
 
     let input = EdgeAdmissionInput {
         active_raw: active_release,
@@ -434,23 +455,35 @@ pub(super) fn execute_combined_edge_pass(
             };
             let clear_failed_local = state.failed_local_build.as_ref().is_none_or(|failed| {
                 published_sha40.as_ref().is_some_and(|pub_sha| {
-                    matches!(
-                        compare_local_commits(
-                            repo.git_dir(),
-                            &tc.git,
-                            &tc.trusted_path,
-                            &failed.commit,
-                            pub_sha,
-                        ),
-                        Ok(Ancestry::Equal | Ancestry::CandidateNewer)
-                    )
+                    match compare_local_commits(
+                        repo.git_dir(),
+                        &tc.git,
+                        &tc.trusted_path,
+                        &failed.commit,
+                        pub_sha,
+                    ) {
+                        Ok(Ancestry::Equal | Ancestry::CandidateNewer) => true,
+                        Ok(_) => false,
+                        Err(err) => {
+                            log_local_git_error("compare_published_covers_failed_local", &err);
+                            false
+                        }
+                    }
                 })
             });
             state.etag = None;
             let target = obs.into_install_target(edge);
             settle_failure_after_poll(state, &PollAction::Install(Box::new(target.clone())), false);
             drop(staging);
-            execute_published_swap(epx, state, target, clear_failed_local)
+            apply_verified_published_install(
+                cx,
+                state,
+                destination,
+                target,
+                opts.mode,
+                epx.target_snapshot,
+                clear_failed_local,
+            )
         }
         EdgeSourceDecision::BuildLocal {
             commit,
@@ -496,7 +529,6 @@ pub(super) fn execute_combined_edge_pass(
                     false
                 }
                 LocalBuildOutcome::Ready(staged) => {
-                    let _ = target_snapshot;
                     let reval = RevalidationContext {
                         epx,
                         repo: &repo,
@@ -513,39 +545,51 @@ pub(super) fn execute_combined_edge_pass(
     }
 }
 
+/// Without a fetched local canonical Git graph, a published fallback retires
+/// `failed_local_build` only when positive identity evidence shows the
+/// published `edge` release matches `failed.commit` (otherwise the bookmark
+/// survives an unobserved-tip or intermediate fallback).
+pub(super) fn should_clear_failed_local_without_graph(
+    failed: Option<&FailedLocalBuild>,
+    target_release: &str,
+) -> bool {
+    failed.is_none_or(|failed| {
+        parse_build_identity(target_release)
+            .ok()
+            .is_some_and(|id| match id {
+                BuildIdentityVersion::PublishedEdge { sha12, .. } => {
+                    failed.commit.as_str().starts_with(sha12.as_str())
+                }
+                _ => false,
+            })
+    })
+}
+
 fn settle_without_local_fetch(
     epx: &EdgePassContext<'_>,
     state: &mut SelfUpdateState,
     api_base: &str,
     obs: EdgeObservation,
-    observed_tip: Option<&CommitSha>,
     local_blocked_reason: Option<&str>,
 ) -> bool {
     let cx = epx.cx;
     let action = settle_published_edge_only(cx, state, epx.active_release, api_base, obs);
     match action {
         PollAction::Install(target) => {
-            // Preserve failed_local_build when an intermediate published fallback
-            // sits behind the still-failing canonical main tip.
-            let clear_failed_local =
-                state
-                    .failed_local_build
-                    .as_ref()
-                    .is_none_or(|failed| match observed_tip {
-                        Some(tip) if *tip == failed.commit => {
-                            parse_build_identity(&target.expected_release)
-                                .ok()
-                                .is_some_and(|id| match id {
-                                    BuildIdentityVersion::PublishedEdge { sha12, .. } => {
-                                        failed.commit.as_str().starts_with(sha12.as_str())
-                                    }
-                                    _ => false,
-                                })
-                        }
-                        _ => true,
-                    });
+            let clear_failed_local = should_clear_failed_local_without_graph(
+                state.failed_local_build.as_ref(),
+                &target.expected_release,
+            );
             settle_failure_after_poll(state, &PollAction::Install(target.clone()), false);
-            execute_published_swap(epx, state, *target, clear_failed_local)
+            apply_verified_published_install(
+                cx,
+                state,
+                epx.destination,
+                *target,
+                epx.opts.mode,
+                epx.target_snapshot,
+                clear_failed_local,
+            )
         }
         PollAction::UpToDate => {
             if let Some(reason) = local_blocked_reason {
@@ -576,6 +620,36 @@ fn settle_without_local_fetch(
     }
 }
 
+pub(super) fn log_local_git_error(context: &'static str, err: &str) {
+    tracing::warn!(
+        event = "self_update_local_git_error",
+        context,
+        reason = %redact_error(err),
+    );
+}
+
+fn compare_or_unresolved(
+    repo: &PrivateCanonicalRepo,
+    tc: &HostToolchain,
+    baseline: &CommitSha,
+    candidate: &CommitSha,
+    context: &'static str,
+) -> Ancestry {
+    match compare_local_commits(
+        repo.git_dir(),
+        &tc.git,
+        &tc.trusted_path,
+        baseline,
+        candidate,
+    ) {
+        Ok(ancestry) => ancestry,
+        Err(err) => {
+            log_local_git_error(context, &err);
+            Ancestry::Unresolved
+        }
+    }
+}
+
 fn resolve_active_commit(
     repo: &PrivateCanonicalRepo,
     tc: &HostToolchain,
@@ -584,300 +658,59 @@ fn resolve_active_commit(
     match active_id {
         BuildIdentityVersion::LocalEdge { sha40, .. } => Some(sha40.clone()),
         BuildIdentityVersion::PublishedEdge { sha12, .. } => {
-            resolve_unique_short_commit(repo.git_dir(), &tc.git, &tc.trusted_path, sha12)
-                .ok()
-                .flatten()
+            match resolve_unique_short_commit(repo.git_dir(), &tc.git, &tc.trusted_path, sha12) {
+                Ok(found) => found,
+                Err(err) => {
+                    log_local_git_error("resolve_active_short_commit", &err);
+                    None
+                }
+            }
         }
-        BuildIdentityVersion::Stable(ver) => peel_tag_commit(
-            repo.git_dir(),
-            &tc.git,
-            &tc.trusted_path,
-            &format!("v{ver}"),
-        )
-        .ok()
-        .flatten(),
+        BuildIdentityVersion::Stable(ver) => {
+            match peel_tag_commit(
+                repo.git_dir(),
+                &tc.git,
+                &tc.trusted_path,
+                &format!("v{ver}"),
+            ) {
+                Ok(found) => found,
+                Err(err) => {
+                    log_local_git_error("peel_active_stable_tag", &err);
+                    None
+                }
+            }
+        }
     }
 }
 
-fn execute_published_swap(
-    epx: &EdgePassContext<'_>,
-    state: &mut SelfUpdateState,
-    target: super::InstallTarget,
-    clear_failed_local: bool,
-) -> bool {
-    let cx = epx.cx;
-    if epx.opts.worker_mode && crate::runner::live_run_or_service_active(cx.home) {
-        tracing::info!(
-            event = "self_update_worker_yielded_to_run",
-            stage = "pre_swap"
-        );
-        return false;
-    }
-    if epx.opts.revalidate_env
-        && let Err(reason) = epx.destination.revalidate(cx.home, cx.env)
-    {
-        let redacted = redact_error(&reason);
-        record_install_failure(cx, state, &redacted, &target.expected_release);
-        record_state(cx.home, state, "target_revalidation_failed");
-        return false;
-    }
-    apply_published_target(
-        cx,
-        state,
-        epx.destination,
-        target,
-        &super::PublishedSwapOptions {
-            from_service: epx.opts.from_service,
-            worker_mode: epx.opts.worker_mode,
-            initial_snapshot: epx.target_snapshot,
-            clear_failed_local,
-        },
-    )
-}
+#[cfg(test)]
+mod tests {
+    use super::super::_state::parse_sha1_commit;
+    use super::*;
 
-struct RevalidationContext<'a> {
-    epx: &'a EdgePassContext<'a>,
-    repo: &'a PrivateCanonicalRepo,
-    tc: &'a HostToolchain,
-    api_base: &'a str,
-    commit: &'a CommitSha,
-    active_id: &'a BuildIdentityVersion,
-    limit: Limit,
-}
-
-fn revalidate_and_install_local(
-    rv: &RevalidationContext<'_>,
-    state: &mut SelfUpdateState,
-    staged: super::_build::StagedLocalArtifact,
-) -> bool {
-    let cx = rv.epx.cx;
-    let home = cx.home;
-    let opts = rv.epx.opts;
-    let target_binary = rv.epx.destination.path();
-
-    // 1. Live-holder takeover guard for finite maintenance workers.
-    if opts.worker_mode && crate::runner::live_run_or_service_active(home) {
-        tracing::info!(
-            event = "self_update_worker_yielded_to_run",
-            stage = "post_build_revalidation"
-        );
-        return false;
-    }
-
-    // 2. Revalidate target path and confinement.
-    if opts.revalidate_env
-        && let Err(reason) = rv.epx.destination.revalidate(home, cx.env)
-    {
-        let redacted = redact_error(&reason);
-        let cx_now = PassContext {
-            now: (opts.clock)(),
-            ..*cx
+    #[test]
+    fn published_fallback_without_graph_preserves_uncovered_failed_local_bookmark() {
+        let failed = FailedLocalBuild {
+            commit: parse_sha1_commit(&"c".repeat(40)).unwrap(),
+            cause: LocalFailureCause::Test,
         };
-        record_install_failure(&cx_now, state, &redacted, &staged.expected_identity);
-        record_state(home, state, "local_target_revalidation_failed");
-        return false;
-    }
-
-    // 3. Revalidate target binary did not change underneath us.
-    if let Some(expected_snap) = rv.epx.target_snapshot
-        && let Ok(current_snap) = TargetSnapshot::capture(target_binary)
-        && &current_snap != expected_snap
-    {
-        tracing::warn!(
-            event = "self_update_target_changed_underneath",
-            target = %staged.expected_identity,
+        let intermediate = format!("0.1.0+edge.{}", "b".repeat(12));
+        assert!(
+            !should_clear_failed_local_without_graph(Some(&failed), &intermediate),
+            "intermediate published fallback behind failed tip must preserve failed_local_build when tip/ancestry is unknown"
         );
-        return false;
     }
 
-    // 4. Revalidate global channel is still `edge`.
-    match Configuration::load_global(home)
-        .ok()
-        .and_then(|cfg| cfg.release_channel().ok())
-    {
-        Some(ReleaseChannel::Edge) => {}
-        _ => {
-            tracing::info!(
-                event = "self_update_local_discarded_channel_changed",
-                target = %staged.expected_identity,
-            );
-            return false;
-        }
-    }
-
-    // 5. Revalidate adopted checkout registration and hooks are still current.
-    let checkout_still_valid = Admitted::load(home).ok().is_some_and(|loaded| {
-        check_adopted_checkout(home, &loaded.generation, rv.api_base)
-            == CheckoutEligibility::Eligible
-    });
-    if !checkout_still_valid {
-        tracing::info!(
-            event = "self_update_local_discarded_checkout_ineligible",
-            target = %staged.expected_identity,
-        );
-        return false;
-    }
-
-    // 6. Final canonical remote ancestry recheck (descendant-only movement authorizes
-    //    the pinned ancestor; side-branch or error discards).
-    match rv
-        .repo
-        .recheck_canonical_main_membership(rv.commit, opts.gate, cx.meter, rv.limit)
-    {
-        Ok(true) => {}
-        Ok(false) => {
-            tracing::warn!(
-                event = "self_update_local_discarded_off_main",
-                commit = %rv.commit,
-            );
-            return false;
-        }
-        Err(err) => {
-            tracing::warn!(
-                event = "self_update_local_discarded_recheck_failed",
-                commit = %rv.commit,
-                reason = ?err,
-            );
-            return false;
-        }
-    }
-
-    // 7. Sample actual completion time and refresh published edge release once
-    //    if a poll became due during the build; if a published build caught up
-    //    to or surpassed `rv.commit`, discard the local artifact and install
-    //    the published edge release instead.
-    let now_after = (opts.clock)();
-    let cx_after = PassContext {
-        now: now_after,
-        ..*cx
-    };
-    if _poll::poll_is_due(state, ReleaseChannel::Edge, rv.api_base, now_after) {
-        let fresh_obs = observe_edge_release(&cx_after, state, rv.api_base, opts.gate, false);
-        if let EdgeObservation::Observed(obs) = fresh_obs
-            && let Some(caught_up) = published_caught_up_to_commit(rv, &cx_after, &obs)
-        {
-            tracing::info!(
-                event = "self_update_local_superseded_by_published",
-                local = %staged.expected_identity,
-                published = %caught_up.expected_release,
-            );
-            drop(staged);
-            let epx_after = EdgePassContext {
-                cx: &cx_after,
-                ..*rv.epx
-            };
-            return execute_published_swap(&epx_after, state, caught_up, true);
-        }
-    }
-
-    // 8. Re-check destination volume free space before atomic replacement.
-    if let Err(err) = check_volume_headroom(target_binary, staged.binary_size.saturating_mul(2)) {
-        let (cause, reason) = match err {
-            DiskHeadroomError::Insufficient { required_bytes, .. } => (
-                LocalFailureCause::Disk {
-                    required_free_bytes: required_bytes,
-                },
-                "insufficient free disk space on destination volume before local swap".to_owned(),
-            ),
-            DiskHeadroomError::Unreadable(detail) => (LocalFailureCause::Preflight, detail),
+    #[test]
+    fn published_fallback_without_graph_retires_bookmark_when_published_matches_failed_commit() {
+        let failed = FailedLocalBuild {
+            commit: parse_sha1_commit(&"c".repeat(40)).unwrap(),
+            cause: LocalFailureCause::Test,
         };
-        state.failed_local_build = Some(FailedLocalBuild {
-            commit: rv.commit.clone(),
-            cause,
-        });
-        record_install_failure(
-            &cx_after,
-            state,
-            &redact_error(&reason),
-            &staged.expected_identity,
-        );
-        record_state(home, state, "local_destination_headroom_failed");
-        return false;
+        let matching = format!("0.1.0+edge.{}", "c".repeat(12));
+        assert!(should_clear_failed_local_without_graph(
+            Some(&failed),
+            &matching
+        ));
     }
-
-    // 9. Final live-holder yield right before swap.
-    if opts.worker_mode && crate::runner::live_run_or_service_active(home) {
-        tracing::info!(
-            event = "self_update_worker_yielded_to_run",
-            stage = "pre_local_swap"
-        );
-        return false;
-    }
-
-    // 10. Hand verified regular executable to Task 1's atomic swap boundary.
-    if let Err(reason) = verify_and_install_staged_binary(
-        &staged.binary_path,
-        target_binary,
-        &staged.expected_identity,
-    ) {
-        let redacted = redact_error(&reason);
-        record_install_failure(&cx_after, state, &redacted, &staged.expected_identity);
-        record_state(home, state, "local_swap_failed");
-        return false;
-    }
-
-    let installed_identity = staged.expected_identity.clone();
-    // Free scratch staging before `instrukt install` runs pre-migration backup.
-    drop(staged);
-
-    // After local replacement clear the published validator while retaining
-    // published history intact.
-    state.etag = None;
-    state.failed_local_build = None;
-
-    converge_and_assess_installed_binary(
-        &cx_after,
-        state,
-        target_binary,
-        &installed_identity,
-        opts.from_service,
-    )
-}
-
-fn published_caught_up_to_commit(
-    rv: &RevalidationContext<'_>,
-    cx_after: &PassContext<'_>,
-    obs: &ObservedEdgeRelease,
-) -> Option<super::InstallTarget> {
-    let pub_id = parse_build_identity(&obs.manifest.identity).ok()?;
-    let BuildIdentityVersion::PublishedEdge { core, sha12 } = pub_id else {
-        return None;
-    };
-    if core < *rv.active_id.core() {
-        return None;
-    }
-    let local_sha =
-        resolve_unique_short_commit(rv.repo.git_dir(), &rv.tc.git, &rv.tc.trusted_path, &sha12)
-            .ok()
-            .flatten();
-    let caught_up = if let Some(pub_sha) = local_sha {
-        matches!(
-            compare_local_commits(
-                rv.repo.git_dir(),
-                &rv.tc.git,
-                &rv.tc.trusted_path,
-                rv.commit,
-                &pub_sha,
-            ),
-            Ok(Ancestry::Equal | Ancestry::CandidateNewer)
-        )
-    } else {
-        // Published commit may have arrived after our initial fetch; verify remotely.
-        prove_published_against_local_remote(
-            rv.api_base,
-            rv.commit,
-            &sha12,
-            cx_after.now,
-            cx_after.meter,
-        )
-        .ok()
-        .is_some_and(|proof| {
-            proof.published_on_main
-                && matches!(
-                    proof.published_vs_active,
-                    Ancestry::Equal | Ancestry::CandidateNewer
-                )
-        })
-    };
-    caught_up.then(|| obs.clone().into_install_target(obs.manifest.clone()))
 }

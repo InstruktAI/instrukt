@@ -281,8 +281,7 @@ fn convergence_failure_preserves_new_binary_backup_and_surfaces_unhealthy_standi
     let env = Env::from_pairs(std::iter::empty::<(&str, &str)>());
     let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
 
-    // Drive the real updater pass through verified replacement into the
-    // non-service convergence-failure branch.
+    // Drive verified replacement into the non-service convergence-failure branch.
     let cx = PassContext {
         home: &home,
         config: &config,
@@ -291,7 +290,24 @@ fn convergence_failure_preserves_new_binary_backup_and_surfaces_unhealthy_standi
         meter: None,
         now: t0,
     };
-    assert!(!execute_pass_on_target(&cx, None, false, &target_bin));
+    let mut state = SelfUpdateState::default();
+    let PollAction::Install(target) = poll_channel(&cx, &mut state, "0.1.0", None) else {
+        panic!("expected PollAction::Install for v0.1.1");
+    };
+    let destination = _install::InstallDestination::Isolated {
+        path: target_bin.clone(),
+    };
+    assert!(!_converge::apply_published_target(
+        &cx,
+        &mut state,
+        &destination,
+        *target,
+        PassMode::Inline {
+            from_service: false,
+        },
+        None,
+        true,
+    ));
     server.join().unwrap();
 
     // New binary stayed installed (no automatic rollback), only `install` ran,
