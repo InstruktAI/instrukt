@@ -33,7 +33,7 @@ impl Clock {
             started: Instant::now(),
         }
     }
-    fn now(&self) -> Timestamp {
+    pub(super) fn now(&self) -> Timestamp {
         self.checked_now().unwrap_or(Timestamp::MAX)
     }
     pub(super) fn checked_now(&self) -> Option<Timestamp> {
@@ -259,6 +259,52 @@ impl GitHubAccess {
     pub(crate) fn project_bot(&self) -> Result<Bot, AppError> {
         Ok(self.load_identity()?.selected(None).bot.clone())
     }
+    pub(crate) fn project_app_id(&self) -> Result<u64, AppError> {
+        Ok(self.load_identity()?.selected(None).app_id)
+    }
+    pub(crate) fn home(&self) -> &Home {
+        &self.home
+    }
+    pub(crate) fn contribution_read_token(
+        &self,
+        repository: &str,
+        now: Timestamp,
+    ) -> Result<Arc<Credential>, AppError> {
+        self.issue(
+            repository,
+            None,
+            Operation::ContributionRead,
+            Clock::starting(now),
+        )
+    }
+    pub(crate) fn contribution_read_client(
+        &self,
+        repository: &str,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        self.token_client(repository, None, Operation::ContributionRead, clock)
+    }
+    pub(crate) fn contribution_check_client(
+        &self,
+        repository: &str,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        self.token_client(repository, None, Operation::ContributionCheck, clock)
+    }
+    pub(crate) fn contribution_notice_client(
+        &self,
+        repository: &str,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        self.token_client(repository, None, Operation::ContributionNotice, clock)
+    }
+    pub(crate) fn contribution_disposition_client(
+        &self,
+        repository: &str,
+        clock: &dyn Fn() -> Timestamp,
+    ) -> Result<super::_github::GitHub, AppError> {
+        self.token_client(repository, None, Operation::ContributionDisposition, clock)
+    }
     pub(crate) fn role_selects_reviewer(&self, role: &str) -> Result<bool, AppError> {
         let identity = self.load_identity()?;
         Ok(identity.selected(Some(role)).app_id
@@ -420,6 +466,15 @@ fn permissions_list(operation: Operation) -> &'static [(&'static str, &'static s
         ],
         Operation::CompanyRepository => &[("administration", "write")],
         Operation::ProposalOpen => &[("pull_requests", "write"), ("contents", "read")],
+        Operation::ContributionRead => &[
+            ("contents", "read"),
+            ("issues", "read"),
+            ("metadata", "read"),
+            ("pull_requests", "read"),
+        ],
+        Operation::ContributionCheck => &[("checks", "write")],
+        Operation::ContributionNotice => &[("issues", "write")],
+        Operation::ContributionDisposition => &[("pull_requests", "write")],
     }
 }
 
@@ -509,6 +564,79 @@ impl instrukt_core::interfaces::ProposalReadiness for GitHubAccess {
             "proposal_readiness_unmet",
             Operation::ProposalOpen,
         )
+    }
+}
+
+impl instrukt_core::interfaces::ContributionReadiness for GitHubAccess {
+    fn contribution_readiness(
+        &self,
+        repository: &str,
+        now: Timestamp,
+    ) -> instrukt_core::interfaces::ContributionReadinessReport {
+        use instrukt_core::interfaces::{
+            ContributionReadinessReport, OperationReadiness, ReviewReadiness,
+        };
+        let clock = Clock::starting(now);
+        let mut verified_app_id = None;
+        let mut verified_bot = None;
+        let mut check_op = |op: Operation, purpose: &str| -> OperationReadiness {
+            let mut app_id_out = None;
+            let answer = self.with_apps(|apps| {
+                let selected = apps.selected(None).clone();
+                Ok(match apps.issue(repository, None, op, clock) {
+                    Ok(cred) => {
+                        app_id_out = Some(selected.app_id);
+                        Ok(cred)
+                    }
+                    Err(error) => Err(Unready {
+                        identity: "project",
+                        app: Some(selected.slug),
+                        operation: op,
+                        error,
+                    }),
+                })
+            });
+            match readiness_result(
+                answer,
+                repository,
+                purpose,
+                "contribution_readiness_unmet",
+                op,
+            ) {
+                ReviewReadiness::Met { observation } => {
+                    if verified_app_id.is_none() {
+                        verified_app_id = app_id_out;
+                    }
+                    if verified_bot.is_none() {
+                        verified_bot = Some(observation.bot.clone());
+                    }
+                    OperationReadiness::Met
+                }
+                ReviewReadiness::Unmet(message) => OperationReadiness::Unmet(message),
+                ReviewReadiness::CannotAsk(cause) => OperationReadiness::CannotAsk(cause),
+            }
+        };
+        let read = check_op(Operation::ContributionRead, "outside contribution reads");
+        let check = check_op(
+            Operation::ContributionCheck,
+            "outside contribution check runs",
+        );
+        let notice = check_op(
+            Operation::ContributionNotice,
+            "outside contribution notices",
+        );
+        let disposition = check_op(
+            Operation::ContributionDisposition,
+            "outside contribution pull-request disposition",
+        );
+        ContributionReadinessReport {
+            project_app_id: verified_app_id,
+            project_bot: verified_bot,
+            read,
+            check,
+            notice,
+            disposition,
+        }
     }
 }
 
@@ -1256,5 +1384,32 @@ mod tests {
         assert_eq!(read.get("issues").map(String::as_str), Some("read"));
         assert_eq!(read.get("contents").map(String::as_str), Some("read"));
         assert_eq!(read.len(), 3);
+    }
+
+    #[test]
+    fn contribution_operations_keep_read_check_notice_and_disposition_distinct() {
+        let map = |op| permissions_map(op);
+
+        let read = map(Operation::ContributionRead);
+        assert_eq!(read.get("contents").map(String::as_str), Some("read"));
+        assert_eq!(read.get("issues").map(String::as_str), Some("read"));
+        assert_eq!(read.get("metadata").map(String::as_str), Some("read"));
+        assert_eq!(read.get("pull_requests").map(String::as_str), Some("read"));
+        assert_eq!(read.len(), 4);
+
+        let check = map(Operation::ContributionCheck);
+        assert_eq!(check.get("checks").map(String::as_str), Some("write"));
+        assert_eq!(check.len(), 1);
+
+        let notice = map(Operation::ContributionNotice);
+        assert_eq!(notice.get("issues").map(String::as_str), Some("write"));
+        assert_eq!(notice.len(), 1);
+
+        let disposition = map(Operation::ContributionDisposition);
+        assert_eq!(
+            disposition.get("pull_requests").map(String::as_str),
+            Some("write")
+        );
+        assert_eq!(disposition.len(), 1);
     }
 }

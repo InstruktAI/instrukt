@@ -1,5 +1,6 @@
 //! Resolve durably accepted procedure responsibilities and hand over retained events.
 mod _platform;
+mod _raw_guard;
 mod _wait;
 use crate::inputs::{self, Entry, InputKind, InputOutcome, Intent};
 use crate::keyed::{self, RuntimeInvocation};
@@ -247,10 +248,23 @@ pub(crate) fn deliver_pending(
 ) -> Result<(), SessionsError> {
     let state = RunnerState::new(invocation.home());
     settle(&state, now)?;
+    let admitted = crate::consumers::served_or_load(state.home())
+        .map_err(|error| SessionsError::Refused(error.to_string()))?;
     let selected = Configuration::load_global(state.home())?.runner_runtime()?;
     let mut groups = std::collections::BTreeMap::<String, (Option<String>, Vec<Pending>)>::new();
     for item in pending(&state)? {
         let (key, subject) = responsibility(&item)?;
+        if _raw_guard::is_blocked(&admitted, &item.home, &item.envelope) {
+            _raw_guard::withhold(&state, &key, &item.event, &item.procedure, &item.home)?;
+            tracing::warn!(
+                event = "standing_raw_contribution_withheld",
+                procedure = %item.procedure,
+                home = %item.home,
+                event_id = %item.event,
+                "pending raw GitHub activation withheld from standing delivery"
+            );
+            continue;
+        }
         groups
             .entry(key)
             .or_insert_with(|| (subject, Vec::new()))
@@ -348,7 +362,30 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
             }
         }).collect::<Result<Vec<_>, StateError>>()
     })?.unwrap_or_default();
-    let items = pending.as_slice();
+    let admitted = crate::consumers::served_or_load(state.home())
+        .map_err(|error| SessionsError::Refused(error.to_string()))?;
+    let mut allowed = Vec::with_capacity(pending.len());
+    for item in pending {
+        if _raw_guard::is_blocked(&admitted, &item.home, &item.envelope) {
+            _raw_guard::withhold(
+                state,
+                responsibility,
+                &item.event,
+                &item.procedure,
+                &item.home,
+            )?;
+            tracing::warn!(
+                event = "standing_raw_contribution_withheld",
+                procedure = %item.procedure,
+                home = %item.home,
+                event_id = %item.event,
+                "pending raw GitHub activation withheld from standing delivery"
+            );
+        } else {
+            allowed.push(item);
+        }
+    }
+    let items = allowed.as_slice();
     let Some(first) = items.first() else {
         return Ok(());
     };
@@ -511,6 +548,11 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
         request
     };
     if existing.as_ref().is_some_and(|r| r.2.is_none()) {
+        if _raw_guard::unstarted_opening_blocked(state, &admitted, responsibility)? {
+            return Err(SessionsError::Refused(
+                _raw_guard::RAW_CONTRIBUTION_WITHHELD.into(),
+            ));
+        }
         let selected_ids = selected_opening_ids(state, responsibility)?;
         selected.retain(|p| selected_ids.contains(&p.event));
     }

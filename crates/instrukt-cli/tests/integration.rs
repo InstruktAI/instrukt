@@ -30,6 +30,8 @@ mod compressed_units;
 mod computer_fleet_compatibility;
 #[path = "cases/configuration-editing.rs"]
 mod configuration_editing;
+#[path = "cases/contribution-adoption.rs"]
+mod contribution_adoption;
 #[path = "cases/conversations.rs"]
 mod conversations;
 #[path = "cases/delivery-cycle.rs"]
@@ -108,6 +110,8 @@ mod message_attachments;
 mod module_installation;
 #[path = "cases/outside-calls.rs"]
 mod outside_calls;
+#[path = "cases/outside-contributions.rs"]
+mod outside_contributions;
 #[path = "cases/owned-files.rs"]
 mod owned_files;
 #[path = "cases/pending-documentation.rs"]

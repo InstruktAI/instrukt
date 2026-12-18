@@ -668,16 +668,22 @@ impl Session<'_> {
                     };
                 if args.json {
                     let ledger = ledger_result?;
+                    let mut record = serde_json::json!({
+                        "id": view.record.id,
+                        "slug": view.record.slug,
+                        "kind": view.record.kind,
+                        "status": view.record.status,
+                        "revision": view.record.revision,
+                        "issue": view.issue,
+                        "pull": view.pull,
+                    });
+                    if let Some(adopted) = &view.record.adopted_contribution
+                        && let Some(obj) = record.as_object_mut()
+                    {
+                        obj.insert("adopted_contribution".into(), serde_json::json!(adopted));
+                    }
                     ctx.out.json(&serde_json::json!({
-                        "record": {
-                            "id": view.record.id,
-                            "slug": view.record.slug,
-                            "kind": view.record.kind,
-                            "status": view.record.status,
-                            "revision": view.record.revision,
-                            "issue": view.issue,
-                            "pull": view.pull,
-                        },
+                        "record": record,
                         "ledger": ledger,
                     }))?;
                 } else {

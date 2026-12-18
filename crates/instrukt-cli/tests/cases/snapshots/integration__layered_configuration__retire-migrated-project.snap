@@ -2,7 +2,7 @@
 source: crates/instrukt-cli/tests/cases/layered-configuration.rs
 expression: migrated_project_text
 ---
-schema_version: 9
+schema_version: 10
 project: legacy
 modules:
   todos: false

@@ -15,11 +15,11 @@ pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 18;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 19;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
-pub const PROJECT_SCHEMA_VERSION: u64 = 9;
+pub const PROJECT_SCHEMA_VERSION: u64 = 10;
 
 /// The schema version of a company home's committed document
 /// (`company.yaml`) this instrukt writes. The first is 1.
@@ -209,6 +209,10 @@ enum Shape {
     ReleaseChannel,
     /// Anomaly and standing-wait notification route (`runner.notify`).
     RunnerNotify,
+    /// Project-only outside contribution bar (`github.contribution_bar`).
+    ContributionBar,
+    /// Global-only sweep-only serving host map (`runner.contribution_hosts`).
+    ContributionHosts,
 }
 
 enum Node {
@@ -247,6 +251,10 @@ fn schema() -> Node {
             map(vec![
                 ("approvers", Leaf(ProjectOnly, Shape::StrList)),
                 ("repository", Leaf(ProjectOnly, Shape::Str)),
+                (
+                    "contribution_bar",
+                    Leaf(ProjectOnly, Shape::ContributionBar),
+                ),
                 ("api_url", Leaf(GlobalOnly, Shape::Str)),
                 ("apps", Leaf(GlobalOnly, Shape::Apps)),
                 ("project_app", Leaf(GlobalOnly, Shape::Str)),
@@ -348,6 +356,10 @@ fn schema() -> Node {
                     Leaf(GlobalOnly, Shape::RetentionWindow),
                 ),
                 ("sweep", Leaf(GlobalOnly, Shape::SweepCadence)),
+                (
+                    "contribution_hosts",
+                    Leaf(GlobalOnly, Shape::ContributionHosts),
+                ),
                 (
                     "disk_headroom_floor",
                     Leaf(GlobalOnly, Shape::DiskHeadroomFloor),
@@ -670,6 +682,8 @@ fn check_shape(
         Shape::Llm => super::_llm::check(value, path, out),
         Shape::ReleaseChannel => super::_channel::check(value, path, out),
         Shape::RunnerNotify => super::_notify::check(value, path, out),
+        Shape::ContributionBar => super::_contributions::check_bar(value, path, out),
+        Shape::ContributionHosts => super::_contributions::check_hosts(value, path, out),
         Shape::WatchList => match value.as_sequence() {
             Some(seq) => {
                 for (i, item) in seq.iter().enumerate() {
@@ -901,15 +915,15 @@ mod tests {
 
     const GLOBAL_ONLY: &str = "agents: {claude: {git_author: 'A <a@x>'}}\n\
         modules: {history: true}\n\
-        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d, sweep: 15m, disk_headroom_floor: 20}\n\
+        ticks: 'off'\nrunner: {notify: 'off', runtime: host, autostart: {enabled: true}, purge_finished_after: 90d, sweep: 15m, contribution_hosts: {demo: '0123456789abcdef'}, disk_headroom_floor: 20}\n\
         github: {api_url: 'http://x'}\n";
     const PROJECT_ONLY: &str = "project: demo\n\
         modules: {todos: false}\n\
         requires: [todos]\n\
-        board: acme/7\ngithub: {approvers: [me]}\n\
+        board: acme/7\ngithub: {approvers: [me], contribution_bar: {max_changed_bytes: 4096, required_headings: [Problem], protected_paths: [.github/], judged_requirements: [Single concern], dependency_bots: [{id: 1, node_id: 'B1', login: 'renovate[bot]'}]}}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
-    const BOTH: &str = "schema_version: 18\nblueprint: {engine: graphify}\n";
+    const BOTH: &str = "schema_version: 19\nblueprint: {engine: graphify}\n";
 
     /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
     /// unanchored ECMA-262 regular expression, here in Unicode mode as
@@ -1333,6 +1347,7 @@ runner: {{purge_finished_after: {window}}}
                 ("runner.runtime", N),
                 ("runner.purge_finished_after", N),
                 ("runner.sweep", N),
+                ("runner.contribution_hosts", N),
                 ("runner.disk_headroom_floor", N),
                 ("github.api_url", N),
             ]
@@ -1362,7 +1377,7 @@ runner: {{purge_finished_after: {window}}}
             &yaml(&format!("schema_version: 1\n{PROJECT_ONLY}")),
             LayerKind::Global,
         );
-        assert_eq!(findings.len(), 7, "{findings:?}");
+        assert_eq!(findings.len(), 8, "{findings:?}");
         assert!(
             findings
                 .iter()

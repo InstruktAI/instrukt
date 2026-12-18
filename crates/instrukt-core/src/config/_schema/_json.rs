@@ -463,5 +463,7 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::Llm => super::super::_llm::json_schema(),
         Shape::ReleaseChannel => super::super::_channel::json_schema(),
         Shape::RunnerNotify => super::super::_notify::json_schema(),
+        Shape::ContributionBar => super::super::_contributions::bar_json_schema(),
+        Shape::ContributionHosts => super::super::_contributions::hosts_json_schema(),
     }
 }

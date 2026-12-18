@@ -63,8 +63,8 @@ mod _types;
 pub use _apps::{configure_apps_at, sync_auth_clock};
 pub use _fake::FakeGitHub;
 pub use _types::{
-    CannedResponse, CheckRun, Conclusion, IssueSeed, IssueView, PullSeed, RecordedRequest,
-    ReleaseAssetSeed, ReleaseSeed, RequestPause, StatusState,
+    AppCheckRunSeed, CannedResponse, CheckRun, Conclusion, IssueSeed, IssueView, PullSeed,
+    RecordedRequest, ReleaseAssetSeed, ReleaseSeed, RequestPause, StatusState,
 };
 
 /// Issue node and the field/option pairs visible on its project card.

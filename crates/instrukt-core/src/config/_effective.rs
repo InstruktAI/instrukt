@@ -596,6 +596,43 @@ impl Configuration {
             .collect()
     }
 
+    /// `github.contribution_bar`: the committed outside contribution bar, when
+    /// declared by the project layer.
+    pub fn contribution_bar(&self) -> Result<Option<super::ContributionBar>, ConfigError> {
+        match self.at(&["github", "contribution_bar"]) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => super::_contributions::parse_bar(value).map(Some),
+        }
+    }
+
+    /// `runner.contribution_hosts`: the sweep-only serving computer map from
+    /// project slug to stable machine ID (empty when unset).
+    pub fn contribution_hosts(
+        &self,
+    ) -> Result<std::collections::BTreeMap<ProjectSlug, crate::machine::MachineId>, ConfigError>
+    {
+        super::_contributions::parse_hosts(self.at(&["runner", "contribution_hosts"]))
+    }
+
+    /// The designated serving computer for `project`'s outside contribution
+    /// intake: `ingress.reactions` (falling back to `ingress.computer`) when
+    /// `ingress` is declared, otherwise `runner.contribution_hosts.<project>`.
+    pub fn contribution_serving_computer(
+        &self,
+        project: &ProjectSlug,
+    ) -> Result<Option<crate::machine::MachineId>, ConfigError> {
+        if self.at(&["ingress"]).is_some_and(|v| !v.is_null()) {
+            return Ok(self.reacting_computer());
+        }
+        Ok(self.contribution_hosts()?.remove(project))
+    }
+
+    /// All GitHub-verified webhook domains declared in this configuration's
+    /// `webhooks` map.
+    pub fn github_webhook_domains(&self) -> Result<Vec<String>, ConfigError> {
+        super::_contributions::github_webhook_domains(&self.value)
+    }
+
     /// `workflow.domain` (default `sdlc`).
     pub fn workflow_domain(&self) -> Result<DomainName, ConfigError> {
         let raw = self.str_at(&["workflow", "domain"])?.unwrap_or("sdlc");
@@ -923,7 +960,7 @@ mod tests {
         .unwrap()
     }
 
-    const GLOBAL: &str = "schema_version: 18\nmodules: {history: false}\n\
+    const GLOBAL: &str = "schema_version: 19\nmodules: {history: false}\n\
         runner: {autostart: {enabled: true}, runtime: t3, notify: 'notify-me'}\n\
         github: {api_url: 'http://github.local'}\n\
         runtimes: [{name: a, session_id_env: A}, {name: b, session_id_env: B, agent: claude}]\n\
@@ -931,7 +968,7 @@ mod tests {
 
     #[test]
     fn the_project_overrides_where_permitted_and_never_the_machines_keys() {
-        let project = "schema_version: 9\nproject: demo\nmodules: {todos: false, history: true}\n\
+        let project = "schema_version: 10\nproject: demo\nmodules: {todos: false, history: true}\n\
             runner: {autostart: {work: {bug: false}}, runtime: a}\nruntimes: []\nticks: 'off'\n\
             agents: {order: [other]}\n";
         let cfg = config(GLOBAL, Some(project));

@@ -38,6 +38,15 @@ ledger. The ledger and write commands expose three integrity checks.
    firing checks for a human task-plan approval. Each check binds its current
    evidence digest.
 
+### Adopted work
+
+An adopted change enters with existing work under
+`project/instrukt/spec/domain/workflow`. Its source authorization does
+not satisfy a gate on the work pull request. Handoff requires the adopted
+commit in the candidate's ancestry, including after fixes and base updates.
+Writer checks distinguish local work from imported history
+(`project/instrukt/spec/feature/work/stamps`).
+
 ### Pull-request owner gate and post-handoff verdict revision
 
 - **Owner-gated finalize readiness:** `--finalize-ready` refuses when the
@@ -78,8 +87,8 @@ in `project/instrukt/spec/feature/work/stamps`.
 
 ### Single workspace, cleanup & in-flight legacy migration
 
-Repository todos use `<slug>/work`. Placement uses the published todo branch,
-otherwise it starts from the published default branch. A retained legacy work driver
+Repository todos use `<slug>/work`. Initial placement follows
+`project/instrukt/spec/feature/workflow/preparation`. A retained legacy work driver
 binding on `<slug>/work` remains resolvable. A recorded delivery makes its
 clean, merged workspace and branch eligible for reclamation. Attempt records
 remain readable.

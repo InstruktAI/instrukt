@@ -69,6 +69,24 @@ impl ProposalReadiness for UnusedGitHub {
     }
 }
 
+impl instrukt_core::interfaces::ContributionReadiness for UnusedGitHub {
+    fn contribution_readiness(
+        &self,
+        _repository: &str,
+        _now: Timestamp,
+    ) -> instrukt_core::interfaces::ContributionReadinessReport {
+        let unmet = || instrukt_core::interfaces::OperationReadiness::Unmet("unused".into());
+        instrukt_core::interfaces::ContributionReadinessReport {
+            project_app_id: None,
+            project_bot: None,
+            read: unmet(),
+            check: unmet(),
+            notice: unmet(),
+            disposition: unmet(),
+        }
+    }
+}
+
 impl GitHubReadiness for UnusedGitHub {
     fn reflection_ready(
         &self,

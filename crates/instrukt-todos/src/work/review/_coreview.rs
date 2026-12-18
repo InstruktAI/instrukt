@@ -1633,8 +1633,8 @@ fn admit_reviewer_caller(
         let canonical = project.canonical()?;
         let merge_base = project.merge_base(head.as_str(), &canonical)?;
         let commits = match merge_base.as_ref() {
-            Some(base) => project.sessions_in(base, head)?,
-            None => vec![(head.clone(), project.sessions_of(head)?)],
+            Some(base) => project.sessions_in(home, base, head)?,
+            None => vec![(head.clone(), project.sessions_of(home, head)?)],
         };
         let caller_text = caller.to_string();
         let authored: Vec<String> = commits

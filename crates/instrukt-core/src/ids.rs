@@ -117,6 +117,22 @@ identifier!(
 );
 
 identifier!(
+    /// Fresh identifier published with one assessed outside-contribution offer.
+    OfferId,
+    "offer id",
+    is_offer_id,
+    "16 lowercase hexadecimal characters"
+);
+
+identifier!(
+    /// SHA-256 digest identifying one compared outside-contribution state.
+    ComparisonDigest,
+    "comparison digest",
+    is_comparison_digest,
+    "`sha256:` followed by 64 lowercase hexadecimal characters"
+);
+
+identifier!(
     /// A published knowledge domain (`general`, `sdlc`, …), or `system`, which is
     /// addressed like one.
     DomainName,
@@ -228,6 +244,36 @@ impl std::borrow::Borrow<str> for ProfileName {
 }
 fn is_nonblank(value: &str) -> bool {
     !value.trim().is_empty()
+}
+
+fn is_lower_hex(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_offer_id(value: &str) -> bool {
+    value.len() == 16 && is_lower_hex(value)
+}
+
+impl OfferId {
+    /// Constructs a validated offer identifier directly from 8 random bytes.
+    pub fn from_bytes(bytes: [u8; 8]) -> Self {
+        Self(hex::encode(bytes))
+    }
+}
+
+fn is_comparison_digest(value: &str) -> bool {
+    value
+        .strip_prefix("sha256:")
+        .is_some_and(|hex| hex.len() == 64 && is_lower_hex(hex))
+}
+
+impl ComparisonDigest {
+    /// Constructs a validated comparison digest directly from a 32-byte SHA-256 hash.
+    pub fn from_sha256(bytes: [u8; 32]) -> Self {
+        Self(format!("sha256:{}", hex::encode(bytes)))
+    }
 }
 
 /// One session of one runtime, written `{runtime}:{id}`: the form artifact
@@ -436,10 +482,7 @@ fn is_runtime_name(value: &str) -> bool {
 }
 
 fn is_full_sha(value: &str) -> bool {
-    (value.len() == 40 || value.len() == 64)
-        && value
-            .chars()
-            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    (value.len() == 40 || value.len() == 64) && is_lower_hex(value)
 }
 
 #[cfg(test)]

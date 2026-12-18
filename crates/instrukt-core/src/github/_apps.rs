@@ -100,6 +100,22 @@ pub enum Operation {
     /// identity the `company-agent` role selects (`github-apps`, Company
     /// repositories).
     ProposalOpen,
+    /// Read-only observation of outside pull requests, comments, check runs,
+    /// and collaborator permissions under the project identity (`github-apps`,
+    /// Outside contribution readiness).
+    ContributionRead,
+    /// Creating and updating the project App's `instrukt/contribution-bar`
+    /// check run on commits under the project identity (`github-apps`,
+    /// Outside contribution readiness).
+    ContributionCheck,
+    /// Publishing owner offer, adoption, decline, and delivery notices on
+    /// outside pull requests under the project identity (`github-apps`,
+    /// Outside contribution readiness).
+    ContributionNotice,
+    /// Closing or reopening outside pull requests on decline or delivery
+    /// under the project identity (`github-apps`, Outside contribution
+    /// readiness).
+    ContributionDisposition,
 }
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AppError {

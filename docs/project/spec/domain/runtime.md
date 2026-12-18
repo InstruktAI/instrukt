@@ -248,6 +248,23 @@ vendor storage and command interpretation remain inside its dedicated crate.
   hooks) into `instrukt-runner`, `instrukt-company`, `instrukt-todos`, and
   `instrukt-core`.
 
+### Local commit placement
+
+A new worktree request distinguishes an exact local commit from a
+remote starting point. The local form names the full commit object ID
+in the registered checkout and the new branch. That choice survives
+replay. Runtime verifies that the commit is available locally before
+launch. The T3 adapter supplies the object ID as `baseRef` and sets
+`startFromOrigin` to `false` on the native worktree strategy
+(`project/instrukt/spec/feature/runtime/t3`).
+
+First acceptance requires the registered worktree on the requested
+branch with a clean checkout at that exact commit. A missing object,
+unsupported placement or different starting head leaves the request
+unfulfilled with the cause visible. After acceptance the ordinary
+retained-worktree checks allow work to advance from that base
+(`project/instrukt/spec/feature/runtime/adapter`).
+
 ### Concrete runtime adapters
 
 Concrete runtime adapters live in dedicated adapter crates behind

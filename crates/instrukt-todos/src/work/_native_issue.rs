@@ -1655,6 +1655,7 @@ mod tests {
                 branch: None,
                 delivery: None,
                 removal: None,
+                adopted_contribution: None,
             },
             reflection: ReflectionState {
                 issue: Some(IssueRef {

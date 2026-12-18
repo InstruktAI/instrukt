@@ -1,5 +1,5 @@
 ---
-source_sha256: 568e8d8831967c48d9951b4df019a7782e584250bbbeca0602d91f1756078c55
+source_sha256: 9830a16e4575a05486fcddf3b231905187be17326dffaed352f38cb7504ba1eb
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -8,6 +8,9 @@ model: gpt-6.3-astra
 - daemon concurrency, SQLite locking, git hooks, release install, relocatable runtime publication -> built candidate binary (`./target/debug/instrukt`), real temp git repo hooks, live `instrukt tick` / `instrukt run`, isolated relocatable runtime roots -> Tier 1/2 (isolated-root live smoke executing exact built candidate binary, inspecting filesystem/hook/lock/rendered output effects).
 - inbound webhooks and company Slack connector -> local loopback webhook receiver + ephemeral local NATS server as event transport -> Tier 1/2 (isolated-root smoke with candidate binary + ephemeral local NATS server + signed webhook payloads, or org sandbox Slack credential pool for live Slack delivery).
 - CI macOS-runner-only behavior (defects or checks reproducing only on GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) -> GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at pushed candidate commit -> Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep): trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs.
+### Outside contributions
+- local daemon = disposable Git repository with pull refs, loopback GitHub and screening APIs, disposable runtime in same isolated slot; synthetic submitter, owner and App; MUST use existing signed ingress + NATS for change notices. Pinned local placement boundary = `project/instrukt/spec/feature/runtime/t3-contract`.
+- first-time fork visibility, protection source enforcement, hosted rendering and notifications require sandbox repository with GitHub App test installation. Loopback model proves sent data and reply effects only, never provider isolation or retention (`sdlc/policy/security-awareness`).
 ### GitHub issue types and relationships
 - isolated tick + loopback GitHub API, one local work record across invocations -> types, labels, descriptions, parent membership, blockers. Request count distinguishes idle pass from sweep or write. Synthetic repositories cover missing targets and refused or silently ignored changes.
 - hosted organization settings, permission enforcement and GitHub presentation require disposable repository under sandbox installation.

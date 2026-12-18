@@ -28,7 +28,9 @@ computers, use the installed command help for their supported behavior:
 - project/instrukt/spec/feature/configuration/roles-and-capabilities
 - project/instrukt/spec/feature/configuration/owned-files
 - project/instrukt/spec/feature/runner/module-installation
+- project/instrukt/spec/feature/runner/outside-contributions
 - project/instrukt/spec/feature/runner/single-ingress-webhook-termination
+- project/instrukt/spec/feature/work/contribution-adoption
 
 If the binary or a required command is unavailable, report that prerequisite
 for the affected work. Keep configuration success separate from
@@ -77,6 +79,11 @@ and project paths from local project metadata; never invent an ID.
   that reacts to external facts, or left out everywhere so the ingress reacts.
   instrukt does not detect computers that disagree, so compare what each
   computer's `instrukt events status` reads.
+- `runner.contribution_hosts.<project>` (global schema 17) names the agreed
+  existing stable instrukt machine ID of the one computer serving sweep-only
+  outside contribution intake for a project that has no shared reacting host.
+  Read it from the target computer's `instrukt events status`; never invent an
+  ID.
 - `instrukt install` writes each participant's `nats` entry. Every events,
   merged-history, fleet or sign-in participant's `nats.cluster.url` names the
   same cluster NATS server; a computer that names none carries cluster
@@ -136,6 +143,49 @@ missing command/API capabilities or credentials as incomplete setup with their
 repair door; verification remains pending until observed. Board setup and repair
 run automatically with reflection, including when a project has no `board`
 reference yet. Preserve unrelated project fields and existing matching resources.
+
+### Outside contribution intake
+
+For a project opting in to outside contribution intake, check every item below
+before committing the project declaration or reporting setup complete:
+
+1. **Serving host, screening endpoint, and data recipient (global layer, schema 17):**
+   Record `runner.contribution_hosts.<project>` when sweep-only intake needs an
+   explicit serving machine ID. Confirm `llm.screening` is configured with a
+   plain tool-less model (no built-in search, browsing, or tools) over loopback
+   or `https`, and explicitly confirm with the human **who receives screening
+   data** (especially when `llm.screening` points off-machine to a third-party
+   or remote endpoint).
+2. **Project App permissions and conflicting subscriptions:** Confirm the project
+   App installation on the repository grants the narrow permissions its four
+   contribution operations use: `contents: read`, `metadata: read`,
+   `checks: write`, `issues: write`, and `pull_requests: write`. Keep authoring
+   and native review on their distinct Apps. Inspect and **show any missing
+   installation grant** and **any conflicting procedure subscription** that
+   matches raw GitHub webhook events for the project (which must be narrowed or
+   removed before intake is admitted).
+3. **Read-only secret-free CI boundary:** Confirm that any hosted CI jobs
+   triggered by outside pull requests run **read-only and without repository
+   secrets** (`pull_request` workflows only; never run outside code in
+   `pull_request_target` or with signing/publishing credentials).
+4. **Human-reviewed project declaration (project layer, schema 10):**
+   `github.contribution_bar` requires all five fields: `max_changed_bytes`,
+   `required_headings`, `protected_paths`, `judged_requirements`, and
+   `dependency_bots`. `max_changed_bytes` has no default — ask the human for
+   their reviewed declaration and never invent a limit to make the file valid.
+   A `schema_version: 9` project remains readable in memory with intake off;
+   keep shared repositories at `schema_version: 9` until every serving reader
+   supports project schema `10` and the human declaration is ready, and never
+   write `github.contribution_bar` under a `schema_version: 9` header. Write
+   changes through `instrukt config patch` (or pre-commit conversion) and
+   verify with `instrukt config validate`, `instrukt config show`,
+   `instrukt install --check`, and `instrukt status`.
+5. **Required-check source verification:** Only after demonstrating the project
+   App's `instrukt/contribution-bar` check on a first-time fork and an
+   integration candidate should an administrator require that check in branch
+   protection (`instrukt` never modifies branch protection). **Check the
+   required status-check source in branch protection against the installed
+   project App** before reporting setup complete.
 
 ## Route the work
 

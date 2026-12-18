@@ -871,6 +871,10 @@ pub(super) fn readiness(
     Ok(candidate)
 }
 
+fn resolution_is_unspecified(resolution: &instrukt_runner::runtime::WorktreeResolution) -> bool {
+    *resolution == instrukt_runner::runtime::WorktreeResolution::Unspecified
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkspaceEntry {
     pub title: String,
@@ -880,6 +884,8 @@ pub struct WorkspaceEntry {
     pub from: String,
     pub branch: String,
     pub base: CommitSha,
+    #[serde(skip_serializing_if = "resolution_is_unspecified")]
+    pub resolution: instrukt_runner::runtime::WorktreeResolution,
     pub worktree: Option<PathBuf>,
     pub admitted: bool,
 }
@@ -1239,8 +1245,54 @@ impl Work {
                 "branch `{branch}` already exists; resume its recorded orchestrator or resolve its existing worktree before creation"
             )));
         }
-        let (from, base) = if let Admission::Bound { .. } = admission {
-            (format!("origin/{default}"), head(&project.root, &branch)?)
+        let (from, base, resolution) = if let Admission::Bound { .. } = admission {
+            let branch_head = head(&project.root, &branch)?;
+            if let Some(adopted) = &record.adopted_contribution {
+                if !git::succeeds(
+                    &project.root,
+                    [
+                        "merge-base",
+                        "--is-ancestor",
+                        adopted.head.as_str(),
+                        branch_head.as_str(),
+                    ],
+                )? {
+                    return Err(WorkError::refused(format!(
+                        "branch `{branch}` no longer descends from adopted commit `{}`",
+                        adopted.head
+                    )));
+                }
+                (
+                    adopted.head.to_string(),
+                    adopted.head.clone(),
+                    instrukt_runner::runtime::WorktreeResolution::LocalCommit,
+                )
+            } else {
+                (
+                    format!("origin/{default}"),
+                    branch_head,
+                    instrukt_runner::runtime::WorktreeResolution::Unspecified,
+                )
+            }
+        } else if let Some(adopted_placement) =
+            super::_contributions::select_adopted_placement(s.home(), project, record, &branch)?
+        {
+            if admission == Admission::Place {
+                let wt_path = path.as_deref().ok_or_else(|| {
+                    WorkError::refused("adopted placement requires a registered worktree")
+                })?;
+                super::_contributions::verify_adopted_worktree_exact(
+                    &project.root,
+                    wt_path,
+                    &branch,
+                    &adopted_placement.base,
+                )?;
+            }
+            (
+                adopted_placement.from,
+                adopted_placement.base,
+                adopted_placement.resolution,
+            )
         } else {
             let (from, base) = phase_base(&project.root, &branch)?;
             (
@@ -1250,6 +1302,7 @@ impl Work {
                 } else {
                     base
                 },
+                instrukt_runner::runtime::WorktreeResolution::Unspecified,
             )
         };
         if admission == (Admission::Bound { reopen: true }) {
@@ -1263,6 +1316,25 @@ impl Work {
                 binding.attempt.released_at = None;
                 Ok(())
             })?;
+        }
+        if matches!(admission, Admission::Bound { .. }) {
+            // Best-effort reconciliation of any interrupted custody-pin release
+            // on an already-bound placement: the placement itself is already
+            // valid, so log and defer retry to the next placement/rebind.
+            if let Err(err) = super::_contributions::release_adopted_pin_if_confirmed(
+                s.home(),
+                project,
+                &s.items[index].record,
+                &branch,
+                path.as_deref(),
+                s.now,
+            ) {
+                tracing::warn!(
+                    event = "contribution_pin_release_reconcile_failed",
+                    todo = %s.items[index].record.slug,
+                    error = %err
+                );
+            }
         }
         if admission == Admission::Place {
             let now = s.now;
@@ -1292,12 +1364,22 @@ impl Work {
                         number,
                         semantic_key: key.clone(),
                         branch: Some(branch.clone()),
+                        start_from: Some(from.clone()),
                         base_head: Some(base.clone()),
+                        placement_resolution: Some(resolution),
                         ..Default::default()
                     },
                 });
                 Ok(())
             })?;
+            super::_contributions::release_adopted_pin_if_confirmed(
+                s.home(),
+                project,
+                &s.items[index].record,
+                &branch,
+                path.as_deref(),
+                s.now,
+            )?;
         }
         let selection = if admitted {
             None
@@ -1324,6 +1406,7 @@ impl Work {
             from,
             branch,
             base,
+            resolution,
             worktree: path,
             admitted,
         }))
@@ -1375,6 +1458,7 @@ mod tests {
             branch: None,
             delivery: None,
             removal: None,
+            adopted_contribution: None,
         }
     }
 

@@ -607,8 +607,17 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
             FindingKind::ConnectorsNeedTransport
                 | FindingKind::AutomaticReviewNotReady
                 | FindingKind::TodosNeedScreening
+                | FindingKind::ContributionIntakeNotReady
         ) {
             report.finding(label, &finding.message);
+        } else if instrukt_core::config::withholds_contributions(finding) {
+            report.finding(
+                label,
+                format!(
+                    "{}; outside contribution intake is withheld on this computer while other capabilities stay effective",
+                    finding.message
+                ),
+            );
         } else if instrukt_core::config::withholds_thread_retention(finding) {
             report.finding(
                 label,
@@ -673,6 +682,47 @@ fn admission_findings(request: &Request<'_>, report: &mut Report) {
                 label,
                 format!("GitHub cannot be asked whether automatic review's identities are ready on {repository}: {cause}"),
             ),
+        }
+    }
+    for project in candidate.generation.projects() {
+        let instrukt_core::config::ContributionAdmission::Admitted {
+            serving_computer,
+            repository,
+            ..
+        } = &project.contributions
+        else {
+            continue;
+        };
+        report.notices.push(format!(
+            "outside contributions ({}): serving computer `{serving_computer}` on {repository}",
+            project.slug
+        ));
+        let label = format!(
+            "{} `{}`",
+            project
+                .checkout
+                .join(instrukt_core::config::CONFIG_FILE_NAME)
+                .display(),
+            instrukt_core::config::CONTRIBUTION_BAR_KEY
+        );
+        let readiness = request
+            .github
+            .contribution_readiness(repository, request.now);
+        for (operation, status) in readiness.operations() {
+            match status {
+                instrukt_core::interfaces::OperationReadiness::Met => {}
+                instrukt_core::interfaces::OperationReadiness::Unmet(message) => {
+                    report.finding(&label, format!("{operation}: {message}"));
+                }
+                instrukt_core::interfaces::OperationReadiness::CannotAsk(cause) => {
+                    report.finding(
+                        &label,
+                        format!(
+                            "GitHub cannot be asked whether the project App is ready for outside contribution {operation} on {repository}: {cause}"
+                        ),
+                    );
+                }
+            }
         }
     }
 }

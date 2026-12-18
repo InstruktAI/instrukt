@@ -7,7 +7,41 @@ use std::collections::BTreeSet;
 use instrukt_core::ids::CommitSha;
 use serde_json::Value;
 
+use super::_observation::{ObservedPull, PullObservation};
 use crate::interfaces::ReviewIdentities;
+
+/// One observed pull request together with its automatic-review eligibility.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ClassifiedPull {
+    pub pull: ObservedPull,
+    pub eligibility: Result<Eligible, Ineligible>,
+}
+
+/// Complete per-pull observation carrying identity and eligibility before
+/// automatic review groups eligible pull requests by head commit.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ClassifiedObservation {
+    pub pulls: Vec<ClassifiedPull>,
+}
+
+/// Classifies every pull request in `observation` once, keeping per-pull
+/// identity and eligibility separate from head-commit grouping.
+pub(crate) fn classify(
+    observation: PullObservation,
+    repository: &str,
+    identities: &ReviewIdentities,
+    todo_pulls: &BTreeSet<u64>,
+) -> ClassifiedObservation {
+    let pulls = observation
+        .pulls
+        .into_iter()
+        .map(|pull| {
+            let eligibility = eligibility(&pull.raw, repository, identities, todo_pulls);
+            ClassifiedPull { pull, eligibility }
+        })
+        .collect();
+    ClassifiedObservation { pulls }
+}
 
 /// The kind of trusted GitHub author who opened an eligible pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +81,26 @@ pub(crate) enum Ineligible {
 }
 
 /// The associations GitHub reports for a trusted human author.
-const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
+pub(crate) const TRUSTED_ASSOCIATIONS: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
+
+/// Whether `pull`'s head lives in `repository` (`Some(true)`), in a fork or
+/// deleted fork (`Some(false)`), or lacks `head.repo.full_name` on a non-null
+/// `head.repo` object (`None`).
+pub(crate) fn is_same_repo_pull(pull: &Value, repository: &str) -> Option<bool> {
+    let head_repo = &pull["head"]["repo"];
+    if head_repo.is_null() {
+        Some(false)
+    } else {
+        head_repo["full_name"]
+            .as_str()
+            .map(|full_name| full_name.eq_ignore_ascii_case(repository))
+    }
+}
+
+/// Whether `association` identifies a trusted same-repository human author.
+pub(crate) fn is_trusted_human_association(association: &str) -> bool {
+    TRUSTED_ASSOCIATIONS.contains(&association)
+}
 
 /// Whether `pull` of `repository` is reviewed automatically.
 pub(crate) fn eligibility(
@@ -63,7 +116,7 @@ pub(crate) fn eligibility(
     if todo_pulls.contains(&number) {
         return Err(Ineligible::OwnedByTodo);
     }
-    if pull["head"]["repo"]["full_name"].as_str() != Some(repository) {
+    if is_same_repo_pull(pull, repository) != Some(true) {
         return Err(Ineligible::Fork);
     }
     let user = &pull["user"];
@@ -80,7 +133,7 @@ pub(crate) fn eligibility(
         Some("User") => {
             if !pull["author_association"]
                 .as_str()
-                .is_some_and(|association| TRUSTED_ASSOCIATIONS.contains(&association))
+                .is_some_and(is_trusted_human_association)
             {
                 return Err(Ineligible::UntrustedAuthor);
             }

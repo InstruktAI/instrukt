@@ -1886,6 +1886,119 @@ fn github_readiness_is_outside_an_events_only_inspection() {
     assert!(github.requests().unwrap().is_empty());
 }
 
+#[test]
+fn contribution_readiness_reports_serving_computer_and_missing_check_grant_without_mutation() {
+    let (env, repo, github) = github_installation();
+    let computer = instrukt_core::machine::machine_id(&instrukt_core::home::Home::at_user_home(
+        env.instrukt_home().parent().unwrap().to_path_buf(),
+    ))
+    .unwrap();
+    let global_file = env.instrukt_home().join("instrukt.yaml");
+    let mut global_yaml: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&global_file).unwrap()).unwrap();
+    let global_map = global_yaml.as_mapping_mut().unwrap();
+    let runner_map = global_map
+        .entry(serde_yaml_ng::Value::String("runner".into()))
+        .or_insert_with(|| serde_yaml_ng::Value::Mapping(Default::default()))
+        .as_mapping_mut()
+        .unwrap();
+    let mut hosts = serde_yaml_ng::Mapping::new();
+    hosts.insert(
+        serde_yaml_ng::Value::String("github-ready".into()),
+        serde_yaml_ng::Value::String(computer.as_str().to_owned()),
+    );
+    runner_map.insert(
+        serde_yaml_ng::Value::String("contribution_hosts".into()),
+        serde_yaml_ng::Value::Mapping(hosts),
+    );
+    global_map.insert(
+        serde_yaml_ng::Value::String("llm".into()),
+        serde_yaml_ng::from_str(
+            "screening:\n  - url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+        )
+        .unwrap(),
+    );
+    std::fs::write(
+        &global_file,
+        serde_yaml_ng::to_string(&global_yaml).unwrap(),
+    )
+    .unwrap();
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: github-ready\nmodules: {{history: false, todos: true}}\nrunner: {{runtime: t3}}\ngithub:\n  repository: fixture/project\n  contribution_bar:\n    max_changed_bytes: 2048\n    required_headings:\n      - Problem\n    protected_paths:\n      - .github/workflows/\n    judged_requirements:\n      - Explains the problem clearly\n    dependency_bots: []\n"
+        ),
+    );
+    repo.commit("declare contribution bar");
+    env.run(repo.path(), ["sync"]).success();
+
+    // Default test App permissions have `checks: read`, so only `check` is unmet.
+    let unmet = env
+        .instrukt(repo.path())
+        .args(["install", "--check", "--json"])
+        .assert()
+        .failure();
+    let report: serde_json::Value = serde_json::from_slice(&unmet.get_output().stdout).unwrap();
+    let repo_canon = std::fs::canonicalize(repo.path())
+        .unwrap_or_else(|_| repo.path().to_path_buf())
+        .display()
+        .to_string();
+    let repo_raw = repo.path().display().to_string();
+    let normalize_items = |key: &str, value: &serde_json::Value| -> String {
+        value[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(|s| {
+                s.replace(computer.as_str(), "<COMPUTER>")
+                    .replace(&repo_canon, "<REPO>")
+                    .replace(&repo_raw, "<REPO>")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    insta::assert_snapshot!(
+        normalize_items("notices", &report),
+        @"outside contributions (github-ready): serving computer `<COMPUTER>` on fixture/project"
+    );
+    insta::assert_snapshot!(
+        normalize_items("findings", &report),
+        @"<REPO>/instrukt.yaml `github.contribution_bar`: check: the project identity's App `instruktai` cannot do its part for outside contribution check runs on fixture/project: GitHub App setup incomplete: installation credential lacks required checks permission; repair github.apps and its repository installation with the configuration skill; grant its installation on fixture/project checks: write"
+    );
+    assert!(
+        !github
+            .requests()
+            .unwrap()
+            .iter()
+            .any(|r| r.method == "POST" && r.path.contains("/check-runs")),
+        "inspection must never publish check runs"
+    );
+
+    // Granting `checks: write` clears every contribution App finding.
+    github
+        .set_installation_permissions(
+            1,
+            serde_json::json!({
+                "issues": "write",
+                "contents": "write",
+                "pull_requests": "write",
+                "checks": "write",
+                "statuses": "read",
+                "metadata": "read",
+                "organization_projects": "write",
+            }),
+        )
+        .unwrap();
+    let ok_output = env
+        .instrukt(repo.path())
+        .args(["install", "--check", "--json"])
+        .assert();
+    let ok_report: serde_json::Value =
+        serde_json::from_slice(&ok_output.get_output().stdout).unwrap();
+    insta::assert_snapshot!(normalize_items("findings", &ok_report), @"");
+}
+
 /// History alone, with the home's own NATS server declared: no event
 /// transport is asked of it.
 fn history_fixture() -> (TestEnv, Repo) {
@@ -2914,9 +3027,9 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
-  "configuration [GLOBAL]: schema_version 9 is older than this build's 18; run `instrukt install` to back it up and migrate it",
+  "configuration [GLOBAL]: schema_version 9 is older than this build's 19; run `instrukt install` to back it up and migrate it",
   "configuration [HOME]/agents.yaml: schema_version 4 is older than this build's 5; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 45 is older than this build's 62; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 63; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
   "the legacy review publication store ([HOME]/state/review-publication.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
@@ -3061,12 +3174,12 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     };
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
     [
-      "migrated [GLOBAL] from schema_version 9 to 18; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available"
+      "migrated [GLOBAL] from schema_version 9 to 19; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available"
     ]
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 45 to 62",
+      "migrated the state database ([DB]) from schema version 45 to 63",
       "consolidated legacy review stores into [DB] (1 settlements, 1 exemptions, 1 derived approvals) and removed retired files"
     ]
     "#);
@@ -3412,7 +3525,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
     assert_eq!(
         migrated_global["schema_version"].as_u64(),
-        Some(GLOBAL_SCHEMA_VERSION)
+        Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION)
     );
     assert!(
         migrated_global["runner"]
@@ -5475,7 +5588,7 @@ llm:
     insta::assert_json_snapshot!(normalize_notices(&first_report), @r#"
     [
       "pre-migration backup written to [BACKUP]",
-      "migrated [HOME]/instrukt.yaml from schema_version 17 to 18"
+      "migrated [HOME]/instrukt.yaml from schema_version 17 to 19"
     ]
     "#);
     assert_eq!(
@@ -5483,11 +5596,14 @@ llm:
         v17_yaml
     );
 
-    // Persisted global config is now v18 with a 1-entry screening list, preserved disk_headroom_floor,
+    // Persisted global config is now v19 with a 1-entry screening list, preserved disk_headroom_floor,
     // and untouched transcription.
     let migrated_text = std::fs::read_to_string(&global).unwrap();
     let migrated: serde_yaml_ng::Value = serde_yaml_ng::from_str(&migrated_text).unwrap();
-    assert_eq!(migrated["schema_version"].as_u64(), Some(18));
+    assert_eq!(
+        migrated["schema_version"].as_u64(),
+        Some(instrukt_core::config::GLOBAL_SCHEMA_VERSION)
+    );
     assert_eq!(migrated["runner"]["disk_headroom_floor"].as_u64(), Some(42));
     let list = migrated["llm"]["screening"].as_sequence().unwrap();
     assert_eq!(list.len(), 1);

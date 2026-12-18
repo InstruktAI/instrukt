@@ -38,6 +38,7 @@ pub mod capacity;
 pub mod ci;
 pub mod computer_fleet;
 pub mod consumers;
+pub mod contributions;
 pub mod control;
 pub mod dispatch;
 pub mod event_log;

@@ -30,12 +30,12 @@ pub use _observe::ObservationError;
 pub(crate) use _observe::{check_handoff_evidence, require_independent};
 pub(crate) use _provider::standings;
 pub use _provider::{
-    ApprovalStatus, ArtifactFact, AttemptFact, BuildReviewBinding, BuildReviewFact, DriftStatus,
-    GatesFact, IntegrateGateStatus, IrreversibilityFact, PrerequisiteFact, PrerequisiteStanding,
-    ReviewFact, TodoLedger, VerificationBinding, VerificationFact, WorkspaceFact,
-    authorized_task_plan, current_irreversibility_sign_off, irreversibility_sign_off_owed,
-    prd_approval_satisfied, task_approval_satisfied, waiting_for_human_approval,
-    waiting_for_irreversibility_sign_off,
+    AdoptedContributionFact, ApprovalStatus, ArtifactFact, AttemptFact, BuildReviewBinding,
+    BuildReviewFact, DriftStatus, GatesFact, IntegrateGateStatus, IrreversibilityFact,
+    PrerequisiteFact, PrerequisiteStanding, ReviewFact, TodoLedger, VerificationBinding,
+    VerificationFact, WorkspaceFact, authorized_task_plan, current_irreversibility_sign_off,
+    irreversibility_sign_off_owed, prd_approval_satisfied, task_approval_satisfied,
+    waiting_for_human_approval, waiting_for_irreversibility_sign_off,
 };
 pub use _schema::WorkflowSchema;
 pub use _service::{

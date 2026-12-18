@@ -1125,7 +1125,7 @@ llm:
     insta::assert_snapshot!(normalized_stdout, @"
     restored [KEY] into [HOME] (2 files, 0 SQLite databases verified)
     notice: pre-migration backup written to [BACKUP]
-    notice: migrated [HOME]/instrukt.yaml from schema_version 16 to 18
+    notice: migrated [HOME]/instrukt.yaml from schema_version 16 to 19
     ");
     assert_eq!(
         std::fs::read_to_string(backups[0].join("instrukt.yaml")).unwrap(),
@@ -1134,7 +1134,10 @@ llm:
 
     let migrated_text = std::fs::read_to_string(home.join("instrukt.yaml")).unwrap();
     let migrated: serde_yaml_ng::Value = serde_yaml_ng::from_str(&migrated_text).unwrap();
-    assert_eq!(migrated["schema_version"].as_u64(), Some(18));
+    assert_eq!(
+        migrated["schema_version"].as_u64(),
+        Some(GLOBAL_SCHEMA_VERSION)
+    );
     let entries = migrated["llm"]["screening"].as_sequence().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["model"].as_str(), Some("legacy-restored"));

@@ -27,6 +27,28 @@ impl ProposalReadiness for NoGitHub {
     }
 }
 
+impl instrukt_core::interfaces::ContributionReadiness for NoGitHub {
+    fn contribution_readiness(
+        &self,
+        _: &str,
+        _: Timestamp,
+    ) -> instrukt_core::interfaces::ContributionReadinessReport {
+        let cannot = || {
+            instrukt_core::interfaces::OperationReadiness::CannotAsk(
+                "no GitHub in this fixture".into(),
+            )
+        };
+        instrukt_core::interfaces::ContributionReadinessReport {
+            project_app_id: None,
+            project_bot: None,
+            read: cannot(),
+            check: cannot(),
+            notice: cannot(),
+            disposition: cannot(),
+        }
+    }
+}
+
 impl GitHubReadiness for NoGitHub {
     fn reflection_ready(
         &self,

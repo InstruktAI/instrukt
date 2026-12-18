@@ -178,6 +178,7 @@ pub(super) const SCHEMA: Schema = Schema {
         Migration::Sql("ALTER TABLE conversation_turns ADD COLUMN reply_reference TEXT;"),
         Migration::Step(migrate_v61_release_completed_prior_executor_task_bindings),
         Migration::Sql("ALTER TABLE reflections ADD COLUMN native_issue TEXT;"),
+        Migration::Step(super::_v63::migrate),
     ],
 };
 

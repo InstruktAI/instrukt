@@ -101,8 +101,8 @@ derives the two other idle readings from that record:
   the latest of that build evidence. Preparation evidence is a version of the
   todo's intent, requirements, diagnosis, architecture or plan, or a
   preparation review verdict. Build evidence is a build start or completion,
-  a build review verdict, a verification disposition, processed deferrals or
-  a finalized hand-off.
+  entry with an adopted contribution, a build review verdict, a verification
+  disposition, processed deferrals or a finalized hand-off.
 
 An active todo in none of these states is under way. A kickback is neither
 kind of evidence and its reason is never read
@@ -114,6 +114,23 @@ For a delivered todo workflow also answers what it still owes: its worktree,
 its local work branch and its work branch on origin, each for as long as git
 lists it for the project on that computer. It finds them from what git lists
 there, never by reading through delivered work.
+
+### Entry with an adopted contribution
+
+Workflow reads adoption provenance from work
+(`project/instrukt/spec/feature/work/contribution-adoption`).
+The contributed commit is existing work ready for independent build
+review. Its adoption supplies the initial work-phase evidence in the
+ledger. Preparation superseding that evidence and subsequent build
+evidence follow the usual currency rules
+(`project/instrukt/spec/feature/workflow/artifact-currency`).
+
+The ledger distinguishes the owner's decision from review, verification
+and gate approvals. Each handoff still needs the evidence for its own
+commit (`project/instrukt/spec/feature/workflow/delivery-cycle`).
+Delivery of adopted work requires the candidate to contain the adopted
+commit in its ancestry. The contribution check supplies no CI coverage
+under `project/instrukt/spec/feature/workflow/integration-gate`.
 
 ### Company entrypoint reproduction
 

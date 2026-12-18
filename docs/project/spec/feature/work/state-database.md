@@ -257,6 +257,34 @@ adapter; an actor as JSON text, one of
   reads it through SQLite from then on, also where another reader takes an
   image of the store.
 
+### Contribution records
+
+**`contribution_settlements`** — work-owned durable settlement and outward
+disposition record for outside pull requests (`project/instrukt/spec/feature/work/contribution-adoption`,
+added in schema migration 61). Key: `(project, repository, pull_request)`, with
+a partial unique index on `todo_id` (`WHERE todo_id IS NOT NULL`) and a partial
+index `contribution_settlements_outstanding` over non-terminal dispositions
+(`WHERE disposition_state NOT IN ('closed', 'delivered')`).
+
+The offer, comparison digest, owner, decision comment, writer set and decision
+(`adopt` or `decline`) identify the settlement. An adoption retains the unique
+todo binding (`todo_id REFERENCES todos(id) ON DELETE CASCADE`), attributed
+input digest, adopted head, comparison base, and Git custody pin reference
+(`pin_ref` / `pin_released_at`); only Git holds commit objects. A decline row stays marked `closed` after reflected closure so the runner keeps
+that pull request excluded from intake; if work's own decline close overtakes a
+newer push, the row transitions to `reopen_pending` so corrective reopen retries
+until open is confirmed without ever undoing a close by anyone else, and is
+removed once superseded (either before closure or after corrective reopen). An
+adopted settlement retires by cascade when its todo is purged after its recovery
+window. Receipts (`disposition_state` in `pending`, `noticed`, `reopen_pending`,
+`closed`, `delivered`, notice/delivery comment IDs, `delivery_commit`,
+`closed_at`) follow the disposition.
+
+The work reservation and captured runtime requests retain the placement
+mode (`placement_resolution` / `worktree.resolution`). Migration preserves
+existing resolution, including an unspecified native origin choice
+(`project/instrukt/spec/domain/runtime`).
+
 ### Work tables
 
 Owned and written by work through its command contract. Reflection to
@@ -1091,18 +1119,24 @@ key in one transaction.
 `(project, request)`, `etag`, `body` (the cached answer an unchanged `304`
 reuses for CI polling and review observation/recognition reads — and that
 review recognition reuses on any non-sweep round for eligible heads that no
-GitHub change names, without issuing a GitHub request — or `''` for ETag-only
-GitHub-mention and co-review surface reads). GitHub-mention surface validators use the `mentions:` key prefix
-(`MENTIONS_PREFIX`, `mentions:<todo_id>:<surface_kind>:<target_number>`),
-co-review surface validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
-`coreview:<pull_request>:<surface_kind>`), and review observation/recognition
-validators use the `review:` key prefix (`REVIEW_PREFIX`), all accessed
+GitHub change names, without issuing a GitHub request — the compact tail-page
+cursor JSON for outside-contribution action polling, or `''` for ETag-only
+GitHub-mention and co-review surface reads). GitHub-mention surface validators
+use the `mentions:` key prefix (`MENTIONS_PREFIX`,
+`mentions:<todo_id>:<surface_kind>:<target_number>`), co-review surface
+validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
+`coreview:<pull_request>:<surface_kind>`), review observation/recognition
+validators use the `review:` key prefix (`REVIEW_PREFIX`), and
+outside-contribution action-polling tail cursors and non-full tail-page ETags
+use the `contributions:` key prefix (`CONTRIBUTIONS_PREFIX`,
+`contributions:actions:<repository>:<pull_request>`), all accessed
 exclusively through runner's unified `RequestValidators` contract, while CI
-polling excludes `mentions:`, `coreview:`, and `review:` prefixes via literal
-prefix checks. Mention validator entries are pruned transactionally with todo
-delivery, withdrawal completion, purge, `forget_etag`, reactivation, and
-target-number changes; co-review and review validator entries are pruned by
-prefix as active pull requests and heads change.
+polling excludes `mentions:`, `coreview:`, `review:`, and `contributions:`
+prefixes via literal prefix checks. Mention validator entries are pruned
+transactionally with todo delivery, withdrawal completion, purge, `forget_etag`,
+reactivation, and target-number changes; co-review, review, and contribution
+validator entries are pruned by prefix as active pull requests, heads, and
+offers settle or retire.
 
 **`poll_deferrals`** — per project, the earliest time the next poll of a
 source may run, from `X-Poll-Interval` or an App-issuance retry boundary. Key:
@@ -1259,16 +1293,31 @@ Change notices and the sweep; added in schema migration 55). Key:
 | Column | Meaning |
 | --- | --- |
 | `project` | Project slug. |
-| `subject_kind` | Closed subject kind: `candidate`, `canonical`, `dependency`, or `proposal`. |
-| `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. |
+| `subject_kind` | Closed subject kind: `candidate`, `canonical`, `dependency`, `proposal` or `contribution`. |
+| `subject_key` | Empty string for `candidate` and `canonical`; branch name for `dependency` and `proposal`. Repository and source pull (`<repository>#<pull>`) or per-SHA check record (`check:<repository>:<sha>`) for `contribution`. |
 | `head` | Full 40-character commit SHA whose GitHub read (or proposal opening or unmet readiness check) last finished. |
-| `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished. |
+| `observed_at` | RFC 3339 UTC timestamp when that read, opening, or readiness check finished (for `check:<repository>:<sha>`, when that SHA was last seen as an observed head). |
+| `contribution_coordinates` | JSON object carrying current comparison identity (`comparison_digest`, `comparison_base_sha`, `target_branch`, `source_url`, `contributor_login`, `bar_passed`), confirmed check-run ID, and atomic published-offer coordinates for `<repository>#<pull>` subjects, or the confirmed check-run ID, typed status/conclusion, and output title/summary (or `uncertain` recovery state after an unknown-outcome creation failure) for `check:<repository>:<sha>` subjects (`NULL` for all other subject kinds). |
 
 Rows are written in one short transaction under `state/writer.lock` after the
 GitHub read (or proposal opening or unmet readiness check) finishes, never
-spanning network I/O. One row exists per subject Git observation currently
-finds; rows for subjects Git observation no longer finds (candidate promoted or
-replaced, dependency branch deleted, proposal merged or closed) are removed.
+spanning network I/O. Contribution observation rows (`<repository>#<pull>`)
+retain the current observation until superseded, moved to draft, or closed and
+settled. Per-SHA check records (`check:<repository>:<sha>`) are written only
+after GitHub confirms a check write (or after a creation fails with an unknown
+outcome, marking `uncertain` so the retry correlates via `list_check_runs`
+before creating), record in `observed_at` when that SHA was last seen as an
+observed head (any open pull request, including draft or settled, or the active
+integrate candidate), and are pruned only once that SHA is no longer observed
+and more than 30 days have passed since it was last seen. A SHA returning within
+30 days (including after draft, close and reopen, or a force-push back to an
+earlier SHA) finds its record and updates in place with no check-run listing; a
+SHA returning after its record was pruned past 30 days has no local record and
+may receive a second check run, costing one creation. Conditional reads use
+`request_validators`. Neither store archives proposal bodies or advice. For
+other subjects one row exists per subject Git observation currently finds; rows
+for subjects Git observation no longer finds (candidate promoted or replaced,
+dependency branch deleted, proposal merged or closed) are removed.
 
 **`worktree_submissions`** — runner-owned active ad-hoc worktree submissions
 on this computer (`project/instrukt/spec/feature/runner/worktree-submission`,

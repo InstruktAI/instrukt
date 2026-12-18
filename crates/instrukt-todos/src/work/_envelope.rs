@@ -112,6 +112,35 @@ pub(crate) fn record_status(record: &TodoRecord) -> ShownStatus {
     ShownStatus::of(record.status, record.hold.is_some())
 }
 
+/// Safe outward projection of the initial adopted `input` artifact version
+/// (`project/instrukt/spec/feature/work/contribution-adoption`):
+/// never replays raw contributed proposal Markdown onto GitHub issues, pull
+/// requests, or uploaded issue artifact versions. Names only verified source
+/// coordinates, adopted commit, owner decision attribution, and local input
+/// digest.
+pub(crate) fn adopted_input_projection(adopted: &crate::evidence::AdoptedContribution) -> String {
+    format!(
+        "Adopted outside contribution from {}#{} ({}).\n\n\
+         - Adopted commit: `{}` (comparison base `{}`, target `{}`)\n\
+         - Offer: `{}` (comparison digest `{}`)\n\
+         - Contributor: `{}`\n\
+         - Adopted by: `{}` (comment `{}`)\n\
+         - Local input digest: `{}`\n",
+        adopted.repository,
+        adopted.pull_request,
+        adopted.source_url,
+        adopted.head,
+        adopted.comparison_base,
+        adopted.target_branch,
+        adopted.offer_id,
+        adopted.comparison_digest,
+        adopted.contributor_login,
+        adopted.owner_actor,
+        adopted.decision_comment_key,
+        adopted.input_digest,
+    )
+}
+
 /// How native GitHub Issue Types and relationship links shape the rendered
 /// issue labels and fallback description lines.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -199,15 +228,22 @@ pub(crate) fn issue_with_orchestrator_link(
     if let Some(delivery) = &record.delivery {
         lines.push(format!("**Delivered in:** {}", delivery.commit));
     }
-    let intent = record
+    let latest_input = record
         .artifact(artifact_names::INPUT)
-        .and_then(|a| a.versions.last())
-        .and_then(|v| v.content.as_deref());
-    if let Some(intent) = intent {
-        lines.push(String::new());
-        lines.push("## Intent".to_owned());
-        lines.push(String::new());
-        lines.push(intent.trim_end().to_owned());
+        .and_then(|a| a.versions.last());
+    if let Some(version) = latest_input {
+        let intent = match &record.adopted_contribution {
+            Some(adopted) if version.digest == adopted.input_digest => {
+                Some(adopted_input_projection(adopted))
+            }
+            _ => version.content.as_deref().map(|s| s.trim_end().to_owned()),
+        };
+        if let Some(intent) = intent {
+            lines.push(String::new());
+            lines.push("## Intent".to_owned());
+            lines.push(String::new());
+            lines.push(intent.trim_end().to_owned());
+        }
     }
     let labels = output_labels(record, waiting_sign_off, native.emit_kind_label);
     let (closed, state_reason) = match record.status {
@@ -341,6 +377,7 @@ mod tests {
             branch: None,
             delivery: None,
             removal: None,
+            adopted_contribution: None,
         }
     }
 

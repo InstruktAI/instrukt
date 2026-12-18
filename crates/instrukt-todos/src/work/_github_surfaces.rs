@@ -116,6 +116,23 @@ pub enum ConditionalList {
     },
 }
 
+/// Page size requested on GitHub issue-comment listings.
+pub(super) const ISSUE_COMMENTS_PAGE_SIZE: usize = 100;
+
+/// Result of a tail-paged conditional issue-comment listing that preserves the
+/// final page number and its `ETag` strictly when that final page is not full.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum TailConditionalList {
+    NotModified,
+    Fresh {
+        items: Vec<Value>,
+        last_page: u32,
+        last_page_len: usize,
+        tail_etag: Option<String>,
+        incomplete: bool,
+    },
+}
+
 /// Logical conversation thread whose prior comments are assembled on demand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThreadRef {
@@ -244,6 +261,25 @@ impl GitHub {
         self.list_conditional(&path, etag)
     }
 
+    /// Tail-paged conditional listing of issue or PR conversation comments
+    /// starting at `start_page` (1-based) with `since`. Never returns an `ETag`
+    /// from a full (`>= 100`-item) or incomplete page so a cached validator can
+    /// never mask comments arriving on a later page.
+    pub(super) fn list_issue_comments_tail_conditional(
+        &self,
+        issue_or_pr_number: u64,
+        start_page: u32,
+        etag: Option<&str>,
+        since: &str,
+    ) -> Result<TailConditionalList, GitHubError> {
+        let page = start_page.max(1);
+        let path = format!(
+            "/issues/{issue_or_pr_number}/comments?per_page={ISSUE_COMMENTS_PAGE_SIZE}&page={page}&since={}",
+            encode_query_value(since)
+        );
+        self.list_tail_conditional(&path, page, etag)
+    }
+
     /// Conditional paginated listing of pull-request native reviews. Never
     /// caches page-1 `ETag` when `Link: rel="next"` is present so edits on
     /// later pages are never hidden behind a page-1 `304`.
@@ -286,6 +322,76 @@ impl GitHub {
             Err(err) => return Err(err),
         };
         parse_collaborator_role(login, &path, &answer)
+    }
+
+    /// Complete paginated list of repository administrators from
+    /// `GET /collaborators?permission=admin&per_page=100`. Fails closed if
+    /// pagination is incomplete or any entry lacks a valid login so callers
+    /// never act on a partial owner set.
+    pub(crate) fn list_admin_collaborators(&self) -> Result<Vec<String>, GitHubError> {
+        let path = "/collaborators?permission=admin&per_page=100";
+        let ConditionalList::Fresh {
+            items, incomplete, ..
+        } = self.list_conditional(path, None)?
+        else {
+            return Err(GitHubError::Decode {
+                path: path.to_owned(),
+                message: "unexpected 304 Not Modified for unconditional collaborator list"
+                    .to_owned(),
+            });
+        };
+        if incomplete {
+            return Err(GitHubError::Decode {
+                path: path.to_owned(),
+                message: format!(
+                    "admin collaborator listing exceeded {MAX_PAGES} pages; incomplete owner set refused"
+                ),
+            });
+        }
+        let mut logins = Vec::with_capacity(items.len());
+        for item in &items {
+            let Some(login) = item["login"].as_str().filter(|s| !s.is_empty()) else {
+                return Err(GitHubError::Decode {
+                    path: path.to_owned(),
+                    message: "collaborator entry missing login".to_owned(),
+                });
+            };
+            logins.push(login.to_owned());
+        }
+        Ok(logins)
+    }
+
+    /// Resolves all project owners for the repository: every non-bot
+    /// administrator across all pages of `/collaborators?permission=admin`,
+    /// plus every login in `configured_approvers`, each verified through
+    /// [`Self::collaborator_role`] and [`is_project_owner`]. Deduplicates
+    /// case-insensitively and sorts deterministically. Never returns a
+    /// partial set if any page or permission lookup fails.
+    pub(crate) fn resolve_project_owners(
+        &self,
+        configured_approvers: &[String],
+    ) -> Result<Vec<String>, GitHubError> {
+        let admin_candidates = self.list_admin_collaborators()?;
+        let mut candidates: BTreeMap<String, String> = BTreeMap::new();
+        for login in admin_candidates
+            .into_iter()
+            .chain(configured_approvers.iter().cloned())
+        {
+            candidates
+                .entry(login.to_ascii_lowercase())
+                .or_insert(login);
+        }
+        let mut owners: BTreeMap<String, String> = BTreeMap::new();
+        for login in candidates.into_values() {
+            let role = self.collaborator_role(&login)?;
+            if is_project_owner(&role, &role.login, configured_approvers) {
+                let canonical = role.login;
+                owners
+                    .entry(canonical.to_ascii_lowercase())
+                    .or_insert(canonical);
+            }
+        }
+        Ok(owners.into_values().collect())
     }
 
     /// Complete writer list (original author + every editor from paginated
@@ -523,17 +629,62 @@ impl GitHub {
         path: &str,
         etag: Option<&str>,
     ) -> Result<ConditionalList, GitHubError> {
+        let Some(page) = self.list_pages_conditional(path, 1, etag)? else {
+            return Ok(ConditionalList::NotModified);
+        };
+        Ok(ConditionalList::Fresh {
+            items: page.items,
+            etag: if page.multi_page || page.incomplete {
+                None
+            } else {
+                page.last_etag
+            },
+            multi_page: page.multi_page,
+            incomplete: page.incomplete,
+        })
+    }
+
+    fn list_tail_conditional(
+        &self,
+        path: &str,
+        start_page: u32,
+        etag: Option<&str>,
+    ) -> Result<TailConditionalList, GitHubError> {
+        let Some(page) = self.list_pages_conditional(path, start_page, etag)? else {
+            return Ok(TailConditionalList::NotModified);
+        };
+        Ok(TailConditionalList::Fresh {
+            items: page.items,
+            last_page: page.last_page,
+            last_page_len: page.last_page_len,
+            tail_etag: if page.incomplete || page.last_page_len >= ISSUE_COMMENTS_PAGE_SIZE {
+                None
+            } else {
+                page.last_etag
+            },
+            incomplete: page.incomplete,
+        })
+    }
+
+    fn list_pages_conditional(
+        &self,
+        path: &str,
+        start_page: u32,
+        etag: Option<&str>,
+    ) -> Result<Option<PaginatedList>, GitHubError> {
         let crab = self.octocrab()?;
         let base_uri: http::Uri = self
             .api()
             .parse()
             .map_err(|err: http::uri::InvalidUri| GitHubError::Unreachable(err.to_string()))?;
         let route = self.repo_route(path);
-        let headers = etag.and_then(if_none_match_header);
+        let headers = etag
+            .filter(|e| !e.is_empty())
+            .and_then(if_none_match_header);
         let meter = self.meter();
         let call_key = self.call_key();
         let started = Instant::now();
-        let first = self.call("GET", path, async move {
+        let (status, first_etag, mut next_link, text) = self.call("GET", path, async move {
             let response = super::_github::meter_raw_response(
                 &meter,
                 &call_key,
@@ -549,13 +700,15 @@ impl GitHub {
             let text = crab.body_to_string(response).await?;
             Ok((status, etag, next, Some(text)))
         })?;
-        let (status, page1_etag, mut next_link, text) = first;
         log(status, "GET", path, started);
         let Some(text) = text else {
-            return Ok(ConditionalList::NotModified);
+            return Ok(None);
         };
         let mut items = decode_array(path, &text)?;
         let multi_page = next_link.is_some();
+        let mut last_page = start_page;
+        let mut last_page_len = items.len();
+        let mut last_etag = first_etag;
         let mut pages = 1usize;
         let mut incomplete = false;
         while let Some(next) = next_link.take() {
@@ -575,33 +728,46 @@ impl GitHub {
             let meter = self.meter();
             let call_key = self.call_key();
             let started = Instant::now();
-            let (page_status, page_next, page_text) = self.call("GET", path, async move {
-                let response = super::_github::meter_raw_response(
-                    &meter,
-                    &call_key,
-                    crab._get(next_route).await,
-                )?;
-                let status = response.status().as_u16();
-                let next = parse_next_link(response.headers());
-                let response = octocrab::map_github_error(response).await?;
-                let text = crab.body_to_string(response).await?;
-                Ok((status, next, text))
-            })?;
+            let (page_status, page_etag, page_next, page_text) =
+                self.call("GET", path, async move {
+                    let response = super::_github::meter_raw_response(
+                        &meter,
+                        &call_key,
+                        crab._get(next_route).await,
+                    )?;
+                    let status = response.status().as_u16();
+                    let etag = extract_etag(&response);
+                    let next = parse_next_link(response.headers());
+                    let response = octocrab::map_github_error(response).await?;
+                    let text = crab.body_to_string(response).await?;
+                    Ok((status, etag, next, text))
+                })?;
             log(page_status, "GET", path, started);
-            items.extend(decode_array(path, &page_text)?);
+            let page_items = decode_array(path, &page_text)?;
+            last_page = last_page.saturating_add(1);
+            last_page_len = page_items.len();
+            last_etag = page_etag;
+            items.extend(page_items);
             next_link = page_next;
         }
-        Ok(ConditionalList::Fresh {
+        Ok(Some(PaginatedList {
             items,
-            etag: if multi_page || incomplete {
-                None
-            } else {
-                page1_etag
-            },
+            last_page,
+            last_page_len,
+            last_etag,
             multi_page,
             incomplete,
-        })
+        }))
     }
+}
+
+struct PaginatedList {
+    items: Vec<Value>,
+    last_page: u32,
+    last_page_len: usize,
+    last_etag: Option<String>,
+    multi_page: bool,
+    incomplete: bool,
 }
 
 fn decode_fetched_comment(
@@ -716,12 +882,16 @@ fn parse_collaborator_role(
             message: "missing or unrecognized repository permission".to_owned(),
         });
     };
+    let canonical = user["login"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(login);
     let is_bot = user["type"]
         .as_str()
         .is_some_and(|t| t.eq_ignore_ascii_case("Bot"))
-        || is_bot_login(login);
+        || is_bot_login(canonical);
     Ok(CollaboratorRole {
-        login: login.to_owned(),
+        login: canonical.to_owned(),
         permission,
         is_bot,
     })
@@ -780,8 +950,12 @@ fn record_writer(
     }
 }
 
-fn is_bot_login(login: &str) -> bool {
+pub(super) fn is_bot_login(login: &str) -> bool {
     login.to_ascii_lowercase().ends_with("[bot]")
+}
+
+pub(super) fn is_bot_actor(user_type: Option<&str>, login: &str) -> bool {
+    user_type.is_some_and(|t| t.eq_ignore_ascii_case("Bot")) || is_bot_login(login)
 }
 
 pub(super) fn decode_array(path: &str, text: &str) -> Result<Vec<Value>, GitHubError> {
@@ -835,7 +1009,7 @@ pub(crate) fn compare_entry_timestamps(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn encode_query_value(value: &str) -> String {
+pub(super) fn encode_query_value(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -847,7 +1021,7 @@ fn encode_query_value(value: &str) -> String {
     out
 }
 
-fn encode_path_segment(value: &str) -> String {
+pub(super) fn encode_path_segment(value: &str) -> String {
     encode_query_value(value)
 }
 

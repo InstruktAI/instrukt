@@ -165,6 +165,8 @@ pub struct Considered {
     /// Admitted for automatic review here, as far as nothing but GitHub
     /// decides; readiness is asked once per pass.
     pub review: bool,
+    /// Outside contribution intake admission state for this project.
+    pub contributions: instrukt_core::config::ContributionAdmission,
     /// Worktree reclamation of the declared regenerable output admitted.
     pub reclamation: bool,
     /// The regenerable output the project declares, as admitted.
@@ -179,7 +181,7 @@ pub fn considered(admitted: &Admitted) -> Vec<Considered> {
     admitted
         .projects()
         .iter()
-        .filter(|project| project.switched)
+        .filter(|project| project.switched || project.contributions.is_admitted())
         .map(|project| {
             let regenerable = project
                 .reclamation
@@ -194,6 +196,7 @@ pub fn considered(admitted: &Admitted) -> Vec<Considered> {
                 todos: project.todos,
                 events: project.events,
                 review: project.review,
+                contributions: project.contributions.clone(),
                 reclamation: regenerable.is_some(),
                 regenerable: regenerable.unwrap_or_default(),
             }
@@ -1077,6 +1080,10 @@ pub(crate) struct ProjectOwedSources {
     pub(crate) proposals: bool,
     pub(crate) sweep: bool,
     pub(crate) review_readiness_unmet: bool,
+    pub(crate) contributions_listing: bool,
+    pub(crate) contribution_pulls: std::collections::BTreeSet<u64>,
+    pub(crate) contributions_readiness_unmet: bool,
+    pub(crate) contribution_advice_progress: crate::contributions::AdviceProgressMap,
 }
 
 impl ProjectOwedSources {
@@ -1087,6 +1094,10 @@ impl ProjectOwedSources {
             && !self.proposals
             && !self.sweep
             && !self.review_readiness_unmet
+            && !self.contributions_listing
+            && self.contribution_pulls.is_empty()
+            && !self.contributions_readiness_unmet
+            && self.contribution_advice_progress.is_empty()
     }
 
     pub(crate) fn retain_review_notices(
@@ -1106,9 +1117,25 @@ impl ProjectOwedSources {
         }
     }
 
+    pub(crate) fn retain_contribution_notices(
+        &mut self,
+        notices: &consumers::ProjectNotices,
+        sweep: bool,
+    ) {
+        if !notices.pull_requests.is_empty() {
+            self.contributions_listing = true;
+            self.contribution_pulls
+                .extend(notices.pull_requests.iter().copied());
+        }
+        if sweep {
+            self.sweep = true;
+        }
+    }
+
     pub(crate) fn retain_notices(&mut self, notices: &consumers::ProjectNotices, sweep: bool) {
         self.ci_commits.extend(notices.commits.iter().cloned());
         self.retain_review_notices(notices, sweep);
+        self.retain_contribution_notices(notices, sweep);
     }
 }
 
@@ -1385,6 +1412,7 @@ fn wake(
                 state,
                 clock,
                 now,
+                admitted,
                 considered,
                 mains: &mains,
                 platform,
@@ -1527,6 +1555,7 @@ struct EventWake<'a, 'cx> {
     /// The operator's clock, read again where an answer's time matters.
     clock: &'a (dyn Fn() -> Timestamp + Sync),
     now: Timestamp,
+    admitted: &'a Admitted,
     considered: &'a [Considered],
     mains:
         &'a std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, sources::MainObservation>,
@@ -1544,7 +1573,11 @@ impl EventWake<'_, '_> {
         let ready = self
             .platform
             .is_none_or(|platform| platform.runtime.prepare_scope(EventScope::Local));
-        for project in self.considered.iter().filter(|project| project.events) {
+        for project in self
+            .considered
+            .iter()
+            .filter(|project| project.events || project.contributions.is_admitted())
+        {
             self.read_sources(&log, project);
         }
         if let Err(error) = standing::observe_waiting(
@@ -1569,7 +1602,9 @@ impl EventWake<'_, '_> {
 
     /// Reads one project's event sources and appends what they found.
     fn read_sources(&self, log: &DbEventLog, considered: &Considered) {
-        read_upstream(self.state, log, considered, self.now);
+        if considered.events {
+            read_upstream(self.state, log, considered, self.now);
+        }
         let empty_notices = consumers::ProjectNotices::default();
         let notices = self
             .notices
@@ -1578,7 +1613,35 @@ impl EventWake<'_, '_> {
         let mut owed = self.owed.take_project(&considered.project.slug);
         let effective_sweep = self.sweep || std::mem::take(&mut owed.sweep);
         if let Some(observed) = self.mains.get(&considered.project.slug) {
-            let gate_hold = check_local_candidate_gate_holds(self.cx, log, considered, observed);
+            let mut contributions_raw_route_ready = false;
+            if considered.contributions.is_admitted()
+                && let Some(admitted_project) = self
+                    .admitted
+                    .projects()
+                    .iter()
+                    .find(|project| project.slug == considered.project.slug)
+            {
+                match consumers::contribution_raw_route_ready(
+                    self.cx.home,
+                    self.admitted,
+                    admitted_project,
+                ) {
+                    Ok(()) => contributions_raw_route_ready = true,
+                    Err(reason) => {
+                        tracing::warn!(
+                            event = "contribution_intake_suspended_raw_route",
+                            project = %considered.project.slug,
+                            reason = %reason,
+                            "outside contribution intake suspended because active subscriptions would receive raw GitHub webhooks"
+                        );
+                    }
+                }
+            }
+            let gate_hold = if considered.events {
+                check_local_candidate_gate_holds(self.cx, log, considered, observed)
+            } else {
+                None
+            };
             let mut trigger = _github_pass::RoundTrigger {
                 sweep: effective_sweep,
                 notices,
@@ -1592,6 +1655,7 @@ impl EventWake<'_, '_> {
                 _github_pass::CandidateObservation {
                     observed,
                     gate_hold,
+                    contributions_raw_route_ready,
                 },
                 &mut trigger,
                 self.clock,

@@ -1926,6 +1926,7 @@ fn save_in(tx: &Connection, path: &Path, item: &LocalItem) -> Result<(), WorkErr
         .map_err(&sql)?;
     }
     save_artifacts(tx, path, r)?;
+    super::_store_contributions::save_adopted_contribution(tx, path, r)?;
     for stamp in &r.stamps {
         let (fact, evidence) = split_fact(&stamp.fact)?;
         tx.execute(
@@ -2327,6 +2328,9 @@ fn load_item(conn: &Connection, path: &Path, row: TodoRow) -> Result<LocalItem, 
         branch: row.branch,
         delivery,
         removal,
+        adopted_contribution: super::_store_contributions::load_adopted_contribution(
+            conn, path, &id,
+        )?,
     };
     let holds = query(
         conn,
@@ -2794,6 +2798,7 @@ mod tests {
                 branch: None,
                 delivery: None,
                 removal: None,
+                adopted_contribution: None,
             },
             reflection: ReflectionState {
                 issue: Some(IssueRef { number: 1, id: 101 }),
@@ -3217,6 +3222,7 @@ mod tests {
                 branch: None,
                 delivery: None,
                 removal: None,
+                adopted_contribution: None,
             },
             reflection: ReflectionState::default(),
         };
@@ -3248,8 +3254,19 @@ mod tests {
              VALUES ('44444444444444444444444444444444', 'task-runner', 1,
                      'instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z',
                      't3', 't3:legacy-task-1', '{old_evidence}');
+             DROP TABLE IF EXISTS contribution_settlements;
+             DROP TABLE IF EXISTS read_heads;
+             CREATE TABLE read_heads (
+                 project      TEXT NOT NULL,
+                 subject_kind TEXT NOT NULL CHECK (subject_kind IN ('candidate', 'canonical', 'dependency', 'proposal')),
+                 subject_key  TEXT NOT NULL,
+                 head         TEXT NOT NULL,
+                 observed_at  TEXT NOT NULL,
+                 PRIMARY KEY (project, subject_kind, subject_key)
+             );
              ALTER TABLE conversation_turns DROP COLUMN reply_reference;
              ALTER TABLE reflections DROP COLUMN native_issue;
+             DROP TABLE IF EXISTS contribution_settlements;
              PRAGMA user_version = 58;"
         ))
         .unwrap();
@@ -3316,6 +3333,7 @@ mod tests {
                      't3', 't3:legacy-open-1', '{open_evidence}');
              ALTER TABLE conversation_turns DROP COLUMN reply_reference;
              ALTER TABLE reflections DROP COLUMN native_issue;
+             DROP TABLE IF EXISTS contribution_settlements;
              PRAGMA user_version = 58;"
         ))
         .unwrap();
@@ -3394,6 +3412,7 @@ mod tests {
                      't3', 't3:legacy-v59-open', '{v59_open}');
              ALTER TABLE conversation_turns DROP COLUMN reply_reference;
              ALTER TABLE reflections DROP COLUMN native_issue;
+             DROP TABLE IF EXISTS contribution_settlements;
              PRAGMA user_version = 59;"
         ))
         .unwrap();
@@ -3522,6 +3541,7 @@ mod tests {
         .unwrap();
         conn.execute_batch(&format!(
             "ALTER TABLE reflections DROP COLUMN native_issue;
+             DROP TABLE IF EXISTS contribution_settlements;
              INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
              VALUES ('66666666666666666666666666666666', 'demo', 'golden-v61', 'change', 'active',
                      '2026-12-01T10:00:00Z', '{{\"person\":\"dev\"}}', 4, 'once', 1);

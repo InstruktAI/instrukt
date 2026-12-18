@@ -46,6 +46,79 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
         },
         "repository": {
           "type": "string"
+        },
+        "contribution_bar": {
+          "type": "object",
+          "description": "Committed outside contribution bar for this project (project layer only). All five fields are required; `max_changed_bytes` has no default. Absence leaves outside contribution intake off.",
+          "required": [
+            "max_changed_bytes",
+            "required_headings",
+            "protected_paths",
+            "judged_requirements",
+            "dependency_bots"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "max_changed_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Positive changed-byte allowance in bytes for one outside contribution diff. Has no default; the project declares it explicitly."
+            },
+            "required_headings": {
+              "type": "array",
+              "description": "Exact single-line Markdown heading titles required in every outside pull request description.",
+              "items": {
+                "type": "string",
+                "pattern": "^\\S([^\\n\\r]*\\S)?$"
+              }
+            },
+            "protected_paths": {
+              "type": "array",
+              "description": "Repository-relative file paths or directory prefixes ending in `/` that outside contributions may not modify.",
+              "items": {
+                "type": "string",
+                "pattern": "^(?!/)(?!.*\\\\)(?!.*//)(?!\\.git(?:/|$))[^\\u0000-\\u001F\\u007F]+$"
+              }
+            },
+            "judged_requirements": {
+              "type": "array",
+              "description": "Project-specific requirements evaluated by the capability-free assessment once the mechanical bar passes.",
+              "items": {
+                "type": "string",
+                "pattern": "\\S"
+              }
+            },
+            "dependency_bots": {
+              "type": "array",
+              "description": "Stable GitHub bot account identities (`{id, node_id, login}`) of dependency automation used by this project.",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "node_id",
+                  "login"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Stable numeric GitHub account ID."
+                  },
+                  "node_id": {
+                    "type": "string",
+                    "pattern": "^\\S+$",
+                    "description": "Stable GitHub GraphQL node ID."
+                  },
+                  "login": {
+                    "type": "string",
+                    "pattern": "^\\S+$",
+                    "description": "GitHub bot login (for example `renovate[bot]`)."
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "additionalProperties": false

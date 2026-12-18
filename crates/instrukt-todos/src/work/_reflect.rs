@@ -556,12 +556,14 @@ fn upload_artifacts(
                     continue 'pass;
                 }
             }
+            let adopted = item.record.adopted_contribution.clone();
             let artifact = &mut item.record.artifacts[idx];
             match upload_artifact_once(
                 gh,
                 &mut item.reflection,
                 number,
                 artifact,
+                adopted.as_ref(),
                 &mut listed,
                 !reconciled,
             ) {
@@ -597,6 +599,7 @@ fn upload_artifact_once(
     reflection: &mut ReflectionState,
     number: u64,
     artifact: &mut super::_model::Artifact,
+    adopted: Option<&crate::evidence::AdoptedContribution>,
     listed: &mut Option<Vec<Value>>,
     allow_reconcile: bool,
 ) -> Result<(), UploadError> {
@@ -637,9 +640,21 @@ fn upload_artifact_once(
             floor = floor.max(n);
             continue;
         }
+        let adopted_projection = if artifact.name.as_str() == crate::evidence::artifact_names::INPUT
+        {
+            adopted
+                .filter(|a| a.input_digest == version.digest)
+                .map(_envelope::adopted_input_projection)
+        } else {
+            None
+        };
+        let remote_digest = match &adopted_projection {
+            Some(projected) => super::_model::digest_of(projected),
+            None => version.digest.clone(),
+        };
         if let Some((n, _)) = remote
             .iter()
-            .find(|(n, digest)| *n > floor && *digest == version.digest.as_str())
+            .find(|(n, digest)| *n > floor && *digest == remote_digest.as_str())
         {
             version.remote = Some(*n);
             floor = *n;
@@ -651,7 +666,7 @@ fn upload_artifact_once(
             version.remote = previous.remote;
             continue;
         }
-        let Some(content) = version.content.clone() else {
+        let Some(content) = adopted_projection.or_else(|| version.content.clone()) else {
             reflection.failure = Some(format!(
                 "artifact `{}` holds a version whose content this computer does not have",
                 artifact.name
@@ -665,7 +680,7 @@ fn upload_artifact_once(
         // What an artifact version sends is its content, whichever
         // request carries it: a version refused as a new artifact is not
         // sent again as an update of one.
-        let version_identity = version.digest.as_str().to_owned();
+        let version_identity = remote_digest.as_str().to_owned();
         let sent = match artifact.address {
             None => {
                 let path = format!("/issues/{number}/artifacts");
@@ -712,14 +727,14 @@ fn upload_artifact_once(
             }));
         };
         version.remote = match newest_version(gh, number, address).map_err(UploadError::GitHub)? {
-            Some((n, digest)) if n > floor && digest == version.digest.as_str() => Some(n),
+            Some((n, digest)) if n > floor && digest == remote_digest.as_str() => Some(n),
             _ => {
                 remote =
                     remote_versions(gh, number, address, floor).map_err(UploadError::GitHub)?;
                 remote
                     .iter()
                     .rev()
-                    .find(|(n, digest)| *n > floor && *digest == version.digest.as_str())
+                    .find(|(n, digest)| *n > floor && *digest == remote_digest.as_str())
                     .map(|(n, _)| *n)
             }
         };
@@ -823,8 +838,17 @@ fn reflect_pull_request(
     if item.reflection.pull.is_none() {
         let owner = gh.repository().split('/').next().unwrap_or_default();
         let head = encode(&format!("{owner}:{branch}"));
+        let source_pr = item
+            .record
+            .adopted_contribution
+            .as_ref()
+            .map(|adopted| adopted.pull_request);
         let existing = gh.list(&format!("/pulls?state=all&head={head}"))?;
-        if let Some(number) = existing.first().and_then(|p| p["number"].as_u64()) {
+        if let Some(number) = existing
+            .iter()
+            .filter_map(|p| p["number"].as_u64())
+            .find(|number| Some(*number) != source_pr)
+        {
             item.reflection.pull = Some(number);
         } else {
             match gh.read(&format!("/branches/{}", encode(&branch))) {
@@ -1027,13 +1051,21 @@ fn shortened_note(link: &str) -> String {
 }
 
 fn pull_body(record: &TodoRecord, issue: IssueRef) -> String {
-    match &record.delivery {
-        Some(delivery) => format!(
-            "Implements #{}.\n\nDelivered in {}.\n",
-            issue.number, delivery.commit
-        ),
-        None => format!("Implements #{}.\n", issue.number),
+    let mut body = format!("Implements #{}.\n", issue.number);
+    if let Some(adopted) = &record.adopted_contribution {
+        body.push_str(&format!(
+            "\nAdopted from {}#{} ({}) at `{}` (input digest `{}`).\n",
+            adopted.repository,
+            adopted.pull_request,
+            adopted.source_url,
+            adopted.head,
+            adopted.input_digest
+        ));
     }
+    if let Some(delivery) = &record.delivery {
+        body.push_str(&format!("\nDelivered in {}.\n", delivery.commit));
+    }
+    body
 }
 
 /// One build-review verdict of a record, as its review reflects it.
@@ -1307,6 +1339,7 @@ mod tests {
                         branch: None,
                         delivery: None,
                         removal: None,
+                        adopted_contribution: None,
                     };
                     for waiting in [false, true] {
                         for emit_kind in [false, true] {

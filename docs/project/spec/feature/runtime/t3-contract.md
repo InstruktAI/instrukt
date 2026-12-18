@@ -83,6 +83,12 @@ deleted/absent, and other-worktree threads returning `Idle`, and unreachable,
 unrecognized, or malformed observations returning `Err(RuntimeError)`
 (`project/instrukt/spec/feature/runtime/t3`).
 
+Local placement agreement uses a commit present only in the registered
+repository. The observable result is the prepared branch at that exact
+commit with a clean worktree, including after replay. A launch receipt
+alone cannot qualify this placement
+(`project/instrukt/spec/feature/runtime/t3`).
+
 ### Consumed upstream surfaces
 
 Paths in this table belong to `pingdotgg/t3code`; the instrukt identities name

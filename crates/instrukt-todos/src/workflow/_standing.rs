@@ -68,6 +68,10 @@ fn back_to_preparation(evidence: &TodoEvidence) -> bool {
             )
         })
         .map(|stamp| stamp.sequence)
+        .chain(crate::evidence::adopted_entry_sequence(
+            evidence.adopted_contribution.as_ref(),
+            &evidence.artifacts,
+        ))
         .max();
     let Some(build) = build else {
         return false;
@@ -369,5 +373,48 @@ mod tests {
             .status(TodoStatus::StructuralHolder)
             .build();
         assert_eq!(under(&holder), None);
+    }
+
+    #[test]
+    fn an_adopted_todo_is_under_way_at_entry_and_idle_once_preparation_supersedes_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut adopted = todo(TodoKind::Change)
+            .artifact(artifact_names::INPUT, "adopted input")
+            .build();
+        adopted.adopted_contribution = Some(crate::evidence::AdoptedContribution {
+            repository: "acme/demo".into(),
+            pull_request: 7,
+            source_url: "https://github.com/acme/demo/pull/7".into(),
+            offer_id: instrukt_core::ids::OfferId::parse("0000000000000007")?,
+            comparison_digest: instrukt_core::ids::ComparisonDigest::parse(
+                "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+            )?,
+            head: sha('b'),
+            comparison_base: sha('a'),
+            target_branch: "main".into(),
+            contributor_login: "outsider".into(),
+            owner_actor: "owner".into(),
+            decision_comment_key: "issuecomment:1".into(),
+            decision_comment_url: None,
+            decision_writers: vec!["owner".into()],
+            decided_at: jiff::Timestamp::from_second(1_800_000_000)?,
+            input_digest: digest("adopted input"),
+        });
+        assert_eq!(under(&adopted), Some(Standing::UnderWay));
+
+        // Adding a newer preparation artifact sends the adopted todo back to preparation (Idle).
+        adopted.artifacts.push(crate::evidence::ArtifactHistory {
+            name: crate::evidence::ArtifactName::new(artifact_names::IMPLEMENTATION_PLAN),
+            versions: vec![crate::evidence::ArtifactVersion {
+                digest: digest("new plan"),
+                writer: crate::evidence::Actor::Person { name: "dev".into() },
+                created: jiff::Timestamp::from_second(1_800_000_010)?,
+                derived_from: Vec::new(),
+                sequence: 5,
+                grounding: crate::evidence::Grounding::default(),
+            }],
+        });
+        assert_eq!(under(&adopted), Some(Standing::Idle));
+        Ok(())
     }
 }

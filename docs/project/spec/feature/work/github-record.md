@@ -209,6 +209,22 @@ two explicit GitHub-mention orchestrator commands — `instrukt todo reply`
 comment and its writers via `Operation::Record`) — run their bounded GitHub
 requests outside both `reflection.lock` and `state/writer.lock`.
 
+### Contribution sources
+
+A source pull request under
+`project/instrukt/spec/feature/work/contribution-adoption` is separate
+from the work pull request, including at a shared commit. Its discussion
+feeds the decision reader alone. The project App links adopted work to
+the reflected issue and links delivery to the confirmed canonical commit,
+even if GitHub already closed the source. It preserves the contributor's
+description. It reconciles uncertain writes by its own verified identity
+and the exact decision or delivery marker.
+
+For adopted input, issue summaries and saved artifact versions project a
+source reference and digest in place of the contributed text. The local
+input retains the exact attributed proposal for review
+(`system/policy/public-surface-privacy`).
+
 ### Issues and visible work
 
 Every todo, including a task, an iceboxed todo and a structural holder, is

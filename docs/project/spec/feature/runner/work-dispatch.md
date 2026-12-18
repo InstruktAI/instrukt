@@ -257,7 +257,10 @@ Event activation, keyed singleton discovery and event or approval delivery
 use the selected runtime too.
 
 instrukt derives the single todo branch `<slug>/work`; T3 creates and owns its
-worktree. A repository todo starts with `t3 thread start <project> - --worktree
+worktree. An adopted contribution enters pickup according to
+`project/instrukt/spec/domain/workflow`. The runner forwards the selected
+local commit and resolution mode on first placement and replay. Ordinary
+remote placement starts with `t3 thread start <project> - --worktree
 origin/main --branch <slug>/work --title <key>` (continuing from
 `origin/<slug>/work` on another computer). Creation refuses an existing local `<slug>/work` branch.
 Recorded native placement is verified before binding. `kind: task` creates no

@@ -4,12 +4,18 @@
 //! overview, "External surfaces"). This module runs it in a given directory
 //! and returns its output; what a context asks of git stays in that context.
 
+mod _comparison;
 mod _worktrees;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+pub use _comparison::{
+    ChangedEntry, ComparisonError, ComparisonLimits, EntryContent, EntryMode, IsolatedComparison,
+    IsolatedComparisonRequest, compare_pull_isolated, comparison_remote_url,
+    delete_pin_ref_if_matching, pin_pull_head_isolated,
+};
 pub use _worktrees::{
     MoveAsideKeep, MoveRemoveOutcome, OriginBranchOutcome, Worktree, WorktreeKept,
     WorktreeMoveError, canonical_path, delete_local_branch_cas, delete_origin_branch_safe,

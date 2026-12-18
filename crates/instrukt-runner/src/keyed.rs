@@ -279,7 +279,7 @@ fn persist_in(
                 '$.selection',json_extract(excluded.request,'$.selection'),
                 '$.selection_evidence',json_extract(excluded.request,'$.selection_evidence')) END,
             project_id=excluded.project_id,start_key=excluded.start_key",
-        params![guard.runtime,request.key,kind(&request.key),project,format!("{}:{}",guard.runtime,native.thread_id),request.title,(!native.project_id.is_empty()).then_some(&native.project_id),request.checkout.to_string_lossy(),native.existing_worktree.as_ref().map(|p|p.to_string_lossy()),request.worktree.as_ref().map(|w|&w.branch),request.worktree.as_ref().map(|w|&w.base),encoded,generation,native.command_id,replaced.map(ToString::to_string)]).map_err(state::sql(&state::db_path(tx)))?;
+        params![guard.runtime,request.key,kind(&request.key),project,format!("{}:{}",guard.runtime,native.thread_id),request.title,(!native.project_id.is_empty()).then_some(&native.project_id),request.checkout.to_string_lossy(),native.existing_worktree.as_ref().map(|p|p.to_string_lossy()),request.worktree.as_ref().map(|w|&w.branch),request.worktree.as_ref().map(|w|w.base()),encoded,generation,native.command_id,replaced.map(ToString::to_string)]).map_err(state::sql(&state::db_path(tx)))?;
     Ok(())
 }
 
@@ -297,7 +297,7 @@ pub(crate) fn remember_manual(
         })
         .map_err(state::sql(&path))?;
     let request = serde_json::to_string(input).map_err(|e| state::invalid(&path, e))?;
-    tx.execute("INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,project_id,checkout,worktree,branch,base_head,accepted,request,display_title,generation) VALUES(?1,?2,?3,?4,?2,?5,?6,?7,?8,?9,?10,1,?11,?12,?13) ON CONFLICT(runtime,semantic_key) DO UPDATE SET project_id=coalesce(excluded.project_id,runtime_bindings.project_id),accepted=1,worktree=excluded.worktree",params![runtime,input.key,kind(&input.key),project,thread.session.to_string(),thread.project_id,input.checkout.to_string_lossy(),thread.worktree.as_ref().map(|p|p.to_string_lossy()),thread.branch,input.worktree.as_ref().map(|w|&w.base),request,thread.title,generation]).map_err(state::sql(&path))?;
+    tx.execute("INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,project_id,checkout,worktree,branch,base_head,accepted,request,display_title,generation) VALUES(?1,?2,?3,?4,?2,?5,?6,?7,?8,?9,?10,1,?11,?12,?13) ON CONFLICT(runtime,semantic_key) DO UPDATE SET project_id=coalesce(excluded.project_id,runtime_bindings.project_id),accepted=1,worktree=excluded.worktree",params![runtime,input.key,kind(&input.key),project,thread.session.to_string(),thread.project_id,input.checkout.to_string_lossy(),thread.worktree.as_ref().map(|p|p.to_string_lossy()),thread.branch,input.worktree.as_ref().map(|w|w.base()),request,thread.title,generation]).map_err(state::sql(&path))?;
     Ok(())
 }
 
@@ -388,7 +388,7 @@ fn start_with_work(
         let thread = adapter.read_state(session)?;
         if thread.presence() == Presence::Present {
             capture_legacy(adapter, guard, input, &recorded, &thread)?;
-            adapter.verify_placement(input, &thread)?;
+            adapter.verify_start(input, &thread)?;
             if adapter
                 .observe_input(session, &input.brief, assignment.now)?
                 .state
@@ -1049,11 +1049,11 @@ fn succeed_claimed(
         let base = instrukt_core::git::run(path, ["rev-parse", "HEAD"])
             .map_err(|e| SessionsError::Refused(e.to_string()))?;
         // Work validates its original phase base; this legacy generation captures the current head.
-        request.worktree = Some(crate::runtime::WorktreeRequest {
-            from: branch.trim().into(),
-            branch: branch.trim().into(),
-            base: base.trim().into(),
-        });
+        request.worktree = Some(crate::runtime::WorktreeRequest::unspecified(
+            branch.trim(),
+            base.trim(),
+            branch.trim(),
+        ));
     }
     request.native_launch = Some(native);
     request = crate::agents::prepare_start(invocation.home(), adapter, &request, now)?;

@@ -19,6 +19,7 @@ mod _channel;
 mod _company;
 mod _company_document;
 mod _connectors;
+mod _contributions;
 mod _conversation_routes;
 mod _disk_headroom;
 mod _edit;
@@ -80,6 +81,12 @@ pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
     install_connector_declarations,
 };
+pub use _contributions::{
+    CONTRIBUTION_BAR_KEY, CONTRIBUTION_HOSTS_KEY, ContributionAdmission, ContributionBar,
+    ProtectedPath, ProtectedPathRefusal, RawRouteConflict, RawRouteReadiness,
+    event_type_in_domains, github_webhook_domains, pattern_reaches_domain, raw_route_readiness,
+    raw_route_readiness_for_entries, withholds_contributions,
+};
 pub use _conversation_routes::{
     AdmittedConversationRoute, AdmittedRouteDelivery, AdmittedRoutePairing,
     CONVERSATION_ROUTES_KEY, ConversationRoute, ConversationRouteDelivery,
@@ -133,7 +140,7 @@ pub use _regenerable::{EntryRefusal, REGENERABLE_KEY, RegenerablePath, withholds
 pub use _render::render_yaml;
 pub use _review::{
     REVIEW_AUTOMATIC_KEY, REVIEW_NEEDED_EVENT, REVIEW_OWNER_APPROVAL_KEY, REVIEW_PROCEDURE,
-    REVIEW_ROLE,
+    REVIEW_ROLE, entry_reaches_project,
 };
 pub use _root::{RootDocument, classify_root};
 #[cfg(test)]

@@ -516,24 +516,37 @@ impl SessionBindings for Work {
                 .rev()
                 .find(|b| b.role == *role && b.attempt.released_at.is_none())
             {
-                return Ok(Some(instrukt_runner::runtime::WorktreeRequest {
-                    branch: pending
-                        .attempt
-                        .branch
-                        .clone()
-                        .ok_or_else(|| WorkError::refused("retained todo branch is missing"))?,
-                    from: pending
-                        .attempt
-                        .start_from
-                        .clone()
-                        .ok_or_else(|| WorkError::refused("retained start base is missing"))?,
-                    base: pending
-                        .attempt
-                        .base_head
-                        .as_ref()
-                        .ok_or_else(|| WorkError::refused("retained starting head is missing"))?
-                        .to_string(),
-                }));
+                let branch = pending
+                    .attempt
+                    .branch
+                    .clone()
+                    .ok_or_else(|| WorkError::refused("retained todo branch is missing"))?;
+                let from = pending
+                    .attempt
+                    .start_from
+                    .clone()
+                    .ok_or_else(|| WorkError::refused("retained start base is missing"))?;
+                let base = pending
+                    .attempt
+                    .base_head
+                    .clone()
+                    .ok_or_else(|| WorkError::refused("retained starting head is missing"))?;
+                let resolution = pending.attempt.placement_resolution.ok_or_else(|| {
+                    WorkError::refused("retained placement resolution is missing")
+                })?;
+                let wt = match resolution {
+                    instrukt_runner::runtime::WorktreeResolution::Unspecified => {
+                        instrukt_runner::runtime::WorktreeRequest::unspecified(
+                            from,
+                            base.to_string(),
+                            branch,
+                        )
+                    }
+                    instrukt_runner::runtime::WorktreeResolution::LocalCommit => {
+                        instrukt_runner::runtime::WorktreeRequest::local_commit(base, branch)
+                    }
+                };
+                return Ok(Some(wt));
             }
             if instrukt_core::git::succeeds(
                 &project.root,
@@ -548,12 +561,34 @@ impl SessionBindings for Work {
                     "todo branch `{branch}` already exists; no replacement worktree is created"
                 )));
             }
+            if let Some(adopted_placement) =
+                super::_contributions::select_adopted_placement(s.home(), project, record, &branch)?
+            {
+                let wt = match adopted_placement.resolution {
+                    instrukt_runner::runtime::WorktreeResolution::LocalCommit => {
+                        instrukt_runner::runtime::WorktreeRequest::local_commit(
+                            adopted_placement.base,
+                            branch,
+                        )
+                    }
+                    instrukt_runner::runtime::WorktreeResolution::Unspecified => {
+                        instrukt_runner::runtime::WorktreeRequest::unspecified(
+                            adopted_placement.from,
+                            adopted_placement.base.to_string(),
+                            branch,
+                        )
+                    }
+                };
+                return Ok(Some(wt));
+            }
             let (from, base) = super::_attempts::phase_base(&project.root, &branch)?;
-            Ok(Some(instrukt_runner::runtime::WorktreeRequest {
-                branch,
-                base: base.to_string(),
-                from,
-            }))
+            Ok(Some(
+                instrukt_runner::runtime::WorktreeRequest::unspecified(
+                    from,
+                    base.to_string(),
+                    branch,
+                ),
+            ))
         })()?;
         let selected_runtime = instrukt_core::ids::RuntimeName::parse(
             s.config.runner_runtime().map_err(WorkError::from)?.name(),
@@ -639,11 +674,12 @@ impl SessionBindings for Work {
                 base_head: placement
                     .as_ref()
                     .map(|p| {
-                        instrukt_core::ids::CommitSha::parse(&p.base)
+                        instrukt_core::ids::CommitSha::parse(p.base())
                             .map_err(|e| WorkError::refused(e.to_string()))
                     })
                     .transpose()?,
-                start_from: placement.as_ref().map(|p| p.from.clone()),
+                start_from: placement.as_ref().map(|p| p.from().to_owned()),
+                placement_resolution: placement.as_ref().map(|p| p.resolution()),
                 assignment: AssignmentKind::Driver,
                 ..Default::default()
             },
@@ -839,6 +875,7 @@ impl SessionBindings for Work {
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
         let machine = s.machine()?;
+        let mut accepted_branch: Option<String> = None;
         s.commit("dispatch accepted", |s| {
             let record = &mut s.items[index].record;
             let binding = record
@@ -865,6 +902,16 @@ impl SessionBindings for Work {
                     "the reserved assignment was released or bound elsewhere",
                 ));
             }
+            if record.adopted_contribution.is_some()
+                && binding.attempt.placement_resolution
+                    == Some(instrukt_runner::runtime::WorktreeResolution::LocalCommit)
+                && dispatch.binding.worktree.is_none()
+            {
+                return Err(WorkError::refused(
+                    "adopted local-commit dispatch acceptance requires a registered worktree path",
+                ));
+            }
+            accepted_branch = binding.attempt.branch.clone();
             binding.session = Some(dispatch.binding.session.clone());
             binding.worktree = dispatch.binding.worktree.clone();
             let claim = record.claim.as_mut().ok_or_else(|| {
@@ -883,6 +930,16 @@ impl SessionBindings for Work {
             claim.session = Some(dispatch.binding.session.clone());
             Ok(())
         })?;
+        if let Some(branch) = accepted_branch.as_deref() {
+            super::_contributions::release_adopted_pin_if_confirmed(
+                s.home(),
+                project,
+                &s.items[index].record,
+                branch,
+                dispatch.binding.worktree.as_deref(),
+                s.now,
+            )?;
+        }
         Ok(())
     }
 
@@ -1375,6 +1432,7 @@ pub(crate) fn to_evidence_with_gate(
         prerequisites,
         delivery: record.delivery.map(|d| d.commit),
         owner_gate,
+        adopted_contribution: record.adopted_contribution,
     }
 }
 

@@ -338,7 +338,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 62);
+    assert_eq!(current, 63);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -357,7 +357,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE holds;
+        "DROP TABLE IF EXISTS contribution_settlements;
+         DROP TABLE holds;
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);
@@ -417,7 +418,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        62
+        63
     );
     assert_eq!(
         db.query_row(
@@ -525,7 +526,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE holds;
+        "DROP TABLE IF EXISTS contribution_settlements;
+         DROP TABLE holds;
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);
@@ -599,7 +601,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        62
+        63
     );
     for retired in [
         "conversation_messages",
@@ -682,7 +684,17 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         })
         .unwrap();
     db.execute_batch(
-        "DROP TABLE holds;
+        "DROP TABLE IF EXISTS contribution_settlements;
+         DROP TABLE IF EXISTS read_heads;
+         CREATE TABLE read_heads (
+             project      TEXT NOT NULL,
+             subject_kind TEXT NOT NULL CHECK (subject_kind IN ('candidate', 'canonical', 'dependency', 'proposal')),
+             subject_key  TEXT NOT NULL,
+             head         TEXT NOT NULL,
+             observed_at  TEXT NOT NULL,
+             PRIMARY KEY (project, subject_kind, subject_key)
+         );
+         DROP TABLE holds;
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);
@@ -715,7 +727,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        62
+        63
     );
     #[derive(Debug, PartialEq, Eq)]
     struct MigratedHold {
@@ -1484,7 +1496,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 62; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 63; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);

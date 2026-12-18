@@ -217,13 +217,10 @@ impl Work {
         let id = TodoId::parse(&hex)
             .ok_or_else(|| WorkError::refused("a fresh todo identity was not 32 hex digits"))?;
         let now = s.now;
-        let content = request.content.clone();
-        let record = TodoRecord {
-            schema: SCHEMA,
+        let record = build_new_record(NewRecordInit {
             id,
             project: project.slug.clone(),
             slug: request.slug.clone(),
-            prior_slugs: Vec::new(),
             kind: request.kind,
             status: if request.icebox {
                 TodoStatus::Iceboxed
@@ -233,36 +230,14 @@ impl Work {
             created: now,
             created_by: actor.clone(),
             human_involved: request.human_involved,
-            revision: 0,
-            sequence: 1,
-            artifacts: vec![Artifact {
-                name: ArtifactName::new(artifact_names::INPUT),
-                address: None,
-                versions: vec![Version {
-                    digest: digest_of(&content),
-                    writer: actor.clone(),
-                    created: now,
-                    derived_from: Vec::new(),
-                    sequence: 1,
-                    grounding: Default::default(),
-                    remote: None,
-                    content: Some(content),
-                }],
-            }],
-            stamps: Vec::new(),
-            claim: None,
-            bindings: Vec::new(),
+            content: request.content.clone(),
             hold,
-            hold_history: Vec::new(),
-            label_actions: Vec::new(),
             after,
-            group: None,
             schedule: request.schedule.clone(),
             catch_up: request.catch_up.unwrap_or_default(),
             branch: None,
-            delivery: None,
-            removal: None,
-        };
+            adopted_contribution: None,
+        });
         // The todo created is the command's target, whatever todo its
         // checks entered first: a refusal of a change to its group or a
         // prerequisite sends the caller back to creating it.
@@ -670,6 +645,22 @@ impl Work {
                 )));
             }
             Err(err) => return Err(err.into()),
+        }
+        if let Some(adopted) = &s.items[index].record.adopted_contribution
+            && !git::succeeds(
+                &project.root,
+                [
+                    "merge-base",
+                    "--is-ancestor",
+                    adopted.head.as_str(),
+                    commit.as_str(),
+                ],
+            )?
+        {
+            return Err(WorkError::refused(format!(
+                "delivered commit `{commit}` does not contain adopted contribution commit `{}` in its ancestry",
+                adopted.head
+            )));
         }
         let actor = s.actor()?;
         let now = s.now;
@@ -2068,6 +2059,122 @@ fn content_missing(name: &str, digest: &str) -> WorkError {
     ))
 }
 
+/// Shared initialization inputs for creating a new local [`TodoRecord`], used
+/// by both `Work::create` and outside-contribution adoption.
+pub(super) struct NewRecordInit {
+    pub id: TodoId,
+    pub project: instrukt_core::ids::ProjectSlug,
+    pub slug: TodoSlug,
+    pub kind: TodoKind,
+    pub status: TodoStatus,
+    pub created: jiff::Timestamp,
+    pub created_by: Actor,
+    pub human_involved: Option<bool>,
+    pub content: String,
+    pub hold: Option<HoldRecord>,
+    pub after: Vec<TodoRef>,
+    pub schedule: Option<TaskSchedule>,
+    pub catch_up: CatchUp,
+    pub branch: Option<String>,
+    pub adopted_contribution: Option<crate::evidence::AdoptedContribution>,
+}
+
+/// Builds a fresh initial [`TodoRecord`] with sequence 1 and its initial
+/// attributed `input` artifact version.
+pub(super) fn build_new_record(init: NewRecordInit) -> TodoRecord {
+    let digest = digest_of(&init.content);
+    TodoRecord {
+        schema: SCHEMA,
+        id: init.id,
+        project: init.project,
+        slug: init.slug,
+        prior_slugs: Vec::new(),
+        kind: init.kind,
+        status: init.status,
+        created: init.created,
+        created_by: init.created_by.clone(),
+        human_involved: init.human_involved,
+        revision: 0,
+        sequence: 1,
+        artifacts: vec![Artifact {
+            name: ArtifactName::new(artifact_names::INPUT),
+            address: None,
+            versions: vec![Version {
+                digest,
+                writer: init.created_by,
+                created: init.created,
+                derived_from: Vec::new(),
+                sequence: 1,
+                grounding: Default::default(),
+                remote: None,
+                content: Some(init.content),
+            }],
+        }],
+        stamps: Vec::new(),
+        claim: None,
+        bindings: Vec::new(),
+        hold: init.hold,
+        hold_history: Vec::new(),
+        label_actions: Vec::new(),
+        after: init.after,
+        group: None,
+        schedule: init.schedule,
+        catch_up: init.catch_up,
+        branch: init.branch,
+        delivery: None,
+        removal: None,
+        adopted_contribution: init.adopted_contribution,
+    }
+}
+
+/// Derives a valid, free [`TodoSlug`] for an adopted outside pull request.
+pub(super) fn pick_free_contribution_slug(
+    s: &Session<'_>,
+    pull_request: u64,
+    title: &str,
+) -> Result<TodoSlug, WorkError> {
+    let mut words = String::new();
+    let mut prev_dash = false;
+    for ch in title.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            words.push(lower);
+            prev_dash = false;
+        } else if !words.is_empty() && !prev_dash {
+            words.push('-');
+            prev_dash = true;
+        }
+        if words.len() >= 36 {
+            break;
+        }
+    }
+    let words = words.trim_matches('-');
+    let base = if words.is_empty() {
+        format!("pr-{pull_request}")
+    } else {
+        format!("pr-{pull_request}-{words}")
+    };
+    let candidate = TodoSlug::parse(&base)
+        .or_else(|_| TodoSlug::parse(&format!("pr-{pull_request}")))
+        .map_err(|err| {
+            WorkError::refused(format!("cannot derive slug for PR #{pull_request}: {err}"))
+        })?;
+    if s.live_ref(&candidate).is_none() {
+        return Ok(candidate);
+    }
+    for suffix in 2u32..1000 {
+        let raw = format!("{base}-{suffix}");
+        if let Ok(slug) = TodoSlug::parse(&raw)
+            && s.live_ref(&slug).is_none()
+        {
+            return Ok(slug);
+        }
+    }
+    Err(WorkError::refused(format!(
+        "cannot allocate a free todo slug for PR #{pull_request}"
+    )))
+}
+
 fn ensure_slug_free(
     s: &mut Session<'_>,
     slug: &TodoSlug,
@@ -2351,7 +2458,13 @@ pub(super) fn maybe_place_work_gate_hold(
             _stamps::supporting_review(record, PreparationReview::PlanReview, plan).is_ok()
         });
     let fast_track_wait = crate::evidence::current_irreversibility_wait(&record.stamps, &histories);
-    if !(plan_approved || fast_track_wait) {
+    let adopted_entry = crate::evidence::current_adopted_entry(
+        record.adopted_contribution.as_ref(),
+        &record.stamps,
+        &histories,
+    )
+    .is_some();
+    if !(plan_approved || fast_track_wait || adopted_entry) {
         return false;
     }
     let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
@@ -2492,6 +2605,7 @@ mod tests {
             branch: None,
             delivery: None,
             removal: None,
+            adopted_contribution: None,
         }
     }
 

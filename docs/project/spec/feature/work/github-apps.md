@@ -74,6 +74,16 @@ installation, permissions (including missing `issues: write` on the author App)
 or an API capability remains an explicit incomplete setup with its repair door.
 No personal token or `gh` login is silently substituted for the selected App.
 
+### Outside contribution readiness
+
+The project App reads repository contents, pull requests, comments and
+collaborator permissions. It requests checks write for check runs, issues
+write for notices and pull requests write for source disposition, scoped
+to the operation and repository. Missing access leaves that operation
+outstanding with a repair finding (`sdlc/policy/security-awareness`).
+Only the verified project App's run and offer count for this purpose.
+Reviewer and author identities retain their separate responsibilities.
+
 ### Installation credentials
 
 The shared GitHub boundary resolves the chosen App's key from the protected

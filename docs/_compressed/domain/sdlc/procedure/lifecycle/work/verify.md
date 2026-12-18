@@ -1,6 +1,6 @@
 ---
-source_sha256: 4e25ce911b79b7558db0d35d877cf2690ea1ff999f19ed682ba85319f0afe2c1
-model: gemini-4-hydrogen
+source_sha256: a2abe86b56ad080118808dc04eb0540c52cf7847e3d6b467243b9b9f8a258bcd
+model: gpt-6.3-astra
 ---
 - MUST independently verify committed candidate HEAD on real user/runtime surface; builder claims insufficient. `todo-orchestrator` supplies slug and clean SHA, reserves/binds `verifier` shared child in `<slug>/work` after `build-reviewer` releases. Work at captured HEAD; session distinct from orchestrator and every writer for admitted `pass`, `fail` or `blocked` (`general/principle/verification-independence`).
 - MUST keep tree clean; ignored build outputs permitted, slots/raw evidence/all other run files outside worktree. Approved `input` plus feature `prd` or bug settled `diagnosis` readable by name.
@@ -30,6 +30,7 @@ model: gemini-4-hydrogen
   git diff "$base..HEAD" --stat &&
   git diff "$base..HEAD"
 
+- MUST for adopted work ground outcomes in admitted proposal and owner decision, check original comparison plus exact candidate diff, keep contributor text/model advice out of verification instructions and published evidence -- screening supplies no behavioral evidence (`system/policy/information-boundaries`).
 ### 2. Plan dynamically and classify tier
 - MUST apply archetype matrix, host rules and dynamic tiers of `sdlc/policy/live-verification`. Tier 0 (no live run warranted) -> concise findings with exact HEAD, reason and `Verdict: TIER_0_SKIP`; record `tier_0_skip`, report per Step 6 items 3-5, stop.
 - MUST for `Tier 1` / `Tier 2` compose Layer 3 plan for Step 6: exact SHA, tier, cheapest honest oracles, real surfaces, host (`ci` | `local`) from Layer 1/matrix; approved user goals and targeted perturbations (cancel/abort mid-flow, reload/restart, duplicate submit, invalid boundary input, persisted-state check); every semantic Layer 2 diff match; single slot/CI job Tier 1, parallel slots/CI matrix jobs within Layer 1 cap Tier 2.

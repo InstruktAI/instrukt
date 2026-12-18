@@ -104,6 +104,35 @@ pub struct TodoEvidence {
     /// Raw pull-request owner-gate facts from `state/instrukt.db` and
     /// `review.owner_approval`, when applicable.
     pub owner_gate: Option<PullRequestOwnerGate>,
+    /// Recorded provenance when this todo was created by adopting an outside
+    /// contribution (`project/instrukt/spec/feature/work/contribution-adoption`).
+    pub adopted_contribution: Option<AdoptedContribution>,
+}
+
+/// Recorded provenance of an adopted outside contribution.
+///
+/// Carries typed source coordinates, comparison identity, and owner decision
+/// evidence only — never raw proposal text, so outside text stays out of
+/// evaluation and read models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptedContribution {
+    pub repository: String,
+    pub pull_request: u64,
+    pub source_url: String,
+    pub offer_id: instrukt_core::ids::OfferId,
+    pub comparison_digest: instrukt_core::ids::ComparisonDigest,
+    pub head: CommitSha,
+    pub comparison_base: CommitSha,
+    pub target_branch: String,
+    pub contributor_login: String,
+    pub owner_actor: String,
+    pub decision_comment_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_comment_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decision_writers: Vec<String>,
+    pub decided_at: Timestamp,
+    pub input_digest: ContentDigest,
 }
 
 /// Raw pull-request owner-gate facts for a todo: whether an owner gate applies
@@ -742,6 +771,67 @@ pub fn latest_plan_invalidation_seq(stamps: &[StampRecord]) -> Option<u64> {
         })
         .map(|stamp| stamp.sequence)
         .max()
+}
+
+/// The record sequence of the initial adopted `input` artifact version
+/// matching `adopted.input_digest`, if present.
+pub fn adopted_entry_sequence(
+    adopted: Option<&AdoptedContribution>,
+    artifacts: &[ArtifactHistory],
+) -> Option<u64> {
+    let adopted = adopted?;
+    artifacts
+        .iter()
+        .find(|artifact| artifact.name.as_str() == artifact_names::INPUT)
+        .and_then(|artifact| {
+            artifact
+                .versions
+                .iter()
+                .find(|version| version.digest == adopted.input_digest)
+        })
+        .map(|version| version.sequence)
+}
+
+/// Whether `adopted` currently stands as the todo's initial work-phase entry
+/// evidence (`project/instrukt/spec/domain/workflow`, "Entry with an adopted
+/// contribution"): its adopted `input` version is still current and no newer
+/// preparation artifact version, preparation review verdict, or plan
+/// invalidation (`Kickback` or substantive `DriftReviewed`) has superseded it.
+pub fn current_adopted_entry<'a>(
+    adopted: Option<&'a AdoptedContribution>,
+    stamps: &[StampRecord],
+    artifacts: &[ArtifactHistory],
+) -> Option<&'a AdoptedContribution> {
+    let adopted = adopted?;
+    let current_input = artifacts
+        .iter()
+        .find(|artifact| artifact.name.as_str() == artifact_names::INPUT)
+        .and_then(|artifact| artifact.versions.last())?;
+    if current_input.digest != adopted.input_digest {
+        return None;
+    }
+    let entry_seq = current_input.sequence;
+    if latest_preparation_artifact_seq(artifacts) > entry_seq {
+        return None;
+    }
+    let latest_prep_stamp = stamps
+        .iter()
+        .filter(|stamp| {
+            matches!(
+                stamp.fact,
+                StampFact::PreparationVerdict { .. } | StampFact::PreparationHeadReviewed { .. }
+            )
+        })
+        .map(|stamp| stamp.sequence)
+        .max()
+        .unwrap_or(0);
+    if latest_prep_stamp > entry_seq {
+        return None;
+    }
+    if latest_plan_invalidation_seq(stamps).is_some_and(|inv| inv > entry_seq) {
+        return None;
+    }
+    Some(adopted)
 }
 
 /// Whether recorded evidence places the todo in an active build phase:

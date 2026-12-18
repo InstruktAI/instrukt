@@ -140,6 +140,10 @@ pub struct AdmittedProject {
     /// Worktree reclamation of the declared regenerable output admitted: no
     /// finding stands at `regenerable`.
     pub reclamation: bool,
+    /// Outside contribution intake admission for this project: `Absent` when
+    /// `github.contribution_bar` is undeclared, `Admitted` with the committed
+    /// bar and serving computer when ready, or `Withheld` with findings.
+    pub contributions: super::_contributions::ContributionAdmission,
 }
 
 /// A generation as built from the files, with what was not admitted.
@@ -599,6 +603,7 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
             || super::withholds_backup(f)
             || super::withholds_llm(f)
             || super::withholds_todos(f)
+            || super::_contributions::withholds_global_contributions(f)
             || withholds_events(f)
     }) {
         let thread_retention = found.iter().any(super::withholds_thread_retention);
@@ -749,7 +754,7 @@ fn admit_project(
     let config = Configuration::from_layers(
         home,
         given.global.flatten().cloned(),
-        value.map(|value| (record.checkout.clone(), value)),
+        value.clone().map(|value| (record.checkout.clone(), value)),
     )
     .map_err(|error| unreadable(document.clone(), &error))?
     .pinned(agents);
@@ -778,6 +783,15 @@ fn admit_project(
     let reclamation = !findings
         .iter()
         .any(super::_regenerable::withholds_reclamation);
+    let contributions = super::_contributions::admit_project(
+        &record.checkout,
+        &record.project,
+        value.as_ref(),
+        given.global.flatten(),
+        &findings,
+        todos,
+        gates.todos_withheld,
+    );
     Ok((
         AdmittedProject {
             slug: record.project.clone(),
@@ -789,6 +803,7 @@ fn admit_project(
             history,
             review,
             reclamation,
+            contributions,
         },
         findings,
     ))
@@ -820,6 +835,7 @@ impl Modules {
                 && !f.key.starts_with("review.")
                 && f.kind != FindingKind::NoCompanyIdentity
                 && !super::_regenerable::withholds_reclamation(f)
+                && !super::_contributions::withholds_contributions(f)
         });
         Self {
             todos: self.todos && !against("todos"),
@@ -1489,6 +1505,125 @@ mod tests {
             admitted_company.connectors.is_empty(),
             "connectors must be withheld when global nats is absent"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn contribution_admission_isolates_withheld_declarations_and_admits_valid_ones_with_review_off()
+    {
+        use super::super::{
+            CONTRIBUTION_BAR_KEY, ContributionAdmission, GLOBAL_SCHEMA_VERSION,
+            PROJECT_SCHEMA_VERSION,
+        };
+        crate::config::_runtime::install_fixture();
+        let dir = scratch("contribution-admission");
+        let home = Home::at_user_home(dir.join("home"));
+        std::fs::create_dir_all(home.publication_state_dir()).unwrap();
+        let host = crate::machine::MachineId::parse("0123456789abcdef").unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n  contribution_hosts:\n    valid-proj: {host}\n    conflict-proj: {host}\n    incomplete-proj: {host}\nnats:\n  local: {{url: 'nats://127.0.0.1:4222'}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: m\n"
+            ),
+        )
+        .unwrap();
+        let publish = |slug: &str, yaml: &str| {
+            let repo = dir.join(slug);
+            std::fs::create_dir_all(&repo).unwrap();
+            commit_files(&repo, &[(super::super::CONFIG_FILE_NAME, yaml)], "init");
+            std::fs::write(
+                home.publication_state_dir().join(format!("{slug}.yaml")),
+                format!(
+                    "project: {slug}\ncommit: {}\ncheckout: {}\n",
+                    "a".repeat(40),
+                    repo.display()
+                ),
+            )
+            .unwrap();
+        };
+
+        publish(
+            "absent-proj",
+            &format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: absent-proj\ngithub: {{repository: acme/absent}}\nmodules: {{todos: true}}\n"
+            ),
+        );
+        publish(
+            "valid-proj",
+            &format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: valid-proj\nmodules: {{todos: true}}\nreview: {{automatic: false}}\ngithub:\n  repository: acme/valid\n  contribution_bar:\n    max_changed_bytes: 4096\n    required_headings: [Problem, Change]\n    protected_paths: [.github/]\n    judged_requirements: [Single concern]\n    dependency_bots: []\n"
+            ),
+        );
+        publish(
+            "incomplete-proj",
+            &format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: incomplete-proj\nmodules: {{todos: true}}\ngithub:\n  repository: acme/incomplete\n  contribution_bar:\n    required_headings: [Problem]\n    protected_paths: []\n    judged_requirements: []\n    dependency_bots: []\n"
+            ),
+        );
+        publish(
+            "conflict-proj",
+            &format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: conflict-proj\nmodules: {{todos: true}}\nwebhooks:\n  gh_raw:\n    verify: github\n    secret: '${{HOOK_KEY}}'\ngithub:\n  repository: acme/conflict\n  contribution_bar:\n    max_changed_bytes: 4096\n    required_headings: [Problem]\n    protected_paths: []\n    judged_requirements: []\n    dependency_bots: []\n"
+            ),
+        );
+        std::fs::write(
+            home.index_file(),
+            "schema_version: 4\nsnippets:\n  - id: project/conflict-proj/procedure/raw\n    description: Raw\n    type: procedure\n    scope: local\n    domain: demo\n    path: p.md\n    source_project: conflict-proj\n    role: watcher\n    subscriptions: ['gh_raw.*']\n    subscription_home: project\n",
+        )
+        .unwrap();
+
+        let candidate = Admitted::load(&home).unwrap();
+        assert!(candidate.complete, "{:?}", candidate.findings);
+        let by_slug = |slug: &str| {
+            candidate
+                .generation
+                .projects()
+                .iter()
+                .find(|p| p.slug.as_str() == slug)
+                .unwrap()
+        };
+
+        let absent = by_slug("absent-proj");
+        assert_eq!(absent.contributions, ContributionAdmission::Absent);
+        assert!(!absent.contributions.is_declared());
+        assert!(absent.todos && absent.history);
+
+        let valid = by_slug("valid-proj");
+        assert!(!valid.review, "ordinary review remains off");
+        assert!(valid.todos && valid.history && valid.events);
+        assert!(matches!(
+            &valid.contributions,
+            ContributionAdmission::Admitted {
+                bar,
+                serving_computer,
+                repository,
+            } if bar.max_changed_bytes == 4096 && serving_computer == &host && repository == "acme/valid"
+        ));
+
+        let incomplete = by_slug("incomplete-proj");
+        assert!(incomplete.todos && incomplete.history && incomplete.events);
+        assert!(incomplete.contributions.is_declared());
+        assert!(matches!(
+            &incomplete.contributions,
+            ContributionAdmission::Withheld { findings }
+                if findings.iter().any(|f| f.key == format!("{CONTRIBUTION_BAR_KEY}.max_changed_bytes"))
+        ));
+
+        let conflict = by_slug("conflict-proj");
+        assert!(conflict.todos && conflict.history && conflict.events);
+        assert!(conflict.contributions.is_declared());
+        let ContributionAdmission::Withheld { findings } = &conflict.contributions else {
+            panic!("expected conflict-proj contributions to be withheld");
+        };
+        let conflict_finding = findings
+            .iter()
+            .find(|f| f.kind == FindingKind::ContributionIntakeNotReady)
+            .expect("expected ContributionIntakeNotReady finding");
+        insta::assert_snapshot!(
+            conflict_finding.message,
+            @"active procedure `project/conflict-proj/procedure/raw` subscribes to `gh_raw.*` which matches GitHub webhook domain `gh_raw` and can deliver raw contribution material to a session; remove or narrow that subscription away from `gh_raw` and run `instrukt sync`"
+        );
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

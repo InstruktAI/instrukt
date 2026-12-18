@@ -305,6 +305,64 @@ pub trait ProposalReadiness: Send + Sync {
     fn proposal_readiness(&self, repository: &str, now: jiff::Timestamp) -> ReviewReadiness;
 }
 
+/// Readiness of one scoped project-App operation for outside contributions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperationReadiness {
+    /// The scoped installation credential was issued with the exact required
+    /// permissions for this operation.
+    Met,
+    /// The project App cannot perform this operation on the repository: the
+    /// App, the repository, what it lacks and the repair, in plain words.
+    Unmet(String),
+    /// GitHub could not be asked; nothing is decided.
+    CannotAsk(String),
+}
+
+impl OperationReadiness {
+    pub fn is_met(&self) -> bool {
+        matches!(self, Self::Met)
+    }
+}
+
+/// Per-operation readiness of the project App for outside contribution intake
+/// on one repository (`github-apps`, Outside contribution readiness). A
+/// missing grant withholds only the affected capability.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContributionReadinessReport {
+    /// Verified project App numeric ID when at least one scoped credential
+    /// succeeded.
+    pub project_app_id: Option<u64>,
+    /// Verified project App bot identity when at least one scoped credential
+    /// succeeded.
+    pub project_bot: Option<crate::github::Bot>,
+    pub read: OperationReadiness,
+    pub check: OperationReadiness,
+    pub notice: OperationReadiness,
+    pub disposition: OperationReadiness,
+}
+
+impl ContributionReadinessReport {
+    pub fn operations(&self) -> [(&'static str, &OperationReadiness); 4] {
+        [
+            ("read", &self.read),
+            ("check", &self.check),
+            ("notice", &self.notice),
+            ("disposition", &self.disposition),
+        ]
+    }
+}
+
+/// Work's non-mutating readiness inspection of the four scoped project-App
+/// operations outside contribution intake needs (`github-apps`, Outside
+/// contribution readiness).
+pub trait ContributionReadiness: Send + Sync {
+    fn contribution_readiness(
+        &self,
+        repository: &str,
+        now: jiff::Timestamp,
+    ) -> ContributionReadinessReport;
+}
+
 /// What kind of account a GitHub login names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountKind {

@@ -49,6 +49,7 @@ pub(crate) fn todo(kind: instrukt_runner::interfaces::TodoKind) -> EvidenceBuild
             delivery: None,
             timing: None,
             owner_gate: None,
+            adopted_contribution: None,
         },
         tick: 0,
     }

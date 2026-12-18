@@ -17,8 +17,9 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 
 use super::{
-    CheckRun, CheckRuns, CiClient, CiError, CiState, CombinedStatus, CommitChecks, CommitEvidence,
-    StatusRoute, Validators, load_validators, parse, walk_commit_checks,
+    CachedCheckFilter, CheckRun, CheckRuns, CiClient, CiError, CiState, CombinedStatus,
+    CommitChecks, CommitEvidence, ContributionBarIdentity, StatusRoute, Validators,
+    load_validators, parse, walk_commit_checks,
 };
 use crate::state::RunnerState;
 
@@ -141,6 +142,17 @@ fn is_delegated_review(req: &RequiredCheck, reviewer: Option<&ReviewerIdentity>)
         && req.app_id.is_none_or(|pin| pin == reviewer.app_id)
 }
 
+fn is_delegated_contribution_bar(
+    req: &RequiredCheck,
+    bar: Option<ContributionBarIdentity>,
+) -> bool {
+    let Some(bar) = bar else {
+        return false;
+    };
+    req.context == crate::contributions::CONTRIBUTION_BAR_CHECK_NAME
+        && req.app_id == Some(bar.app_id)
+}
+
 enum AppResolution {
     Resolved(u64),
     CacheMiss,
@@ -156,12 +168,15 @@ fn evaluate_requirements(
     status: &CombinedStatus,
     runs: &CheckRuns,
     raw_state: CiState,
-    reviewer: Option<&ReviewerIdentity>,
+    filter: CachedCheckFilter<'_>,
     mut resolve_app: impl FnMut(&str) -> Result<AppResolution, CiError>,
 ) -> Result<CandidateRequirements, CiError> {
     let effective: Vec<&RequiredCheck> = requirements
         .iter()
-        .filter(|req| !is_delegated_review(req, reviewer))
+        .filter(|req| {
+            !is_delegated_review(req, filter.reviewer)
+                && !is_delegated_contribution_bar(req, filter.contribution_bar)
+        })
         .collect();
     if effective.is_empty() {
         return Ok(CandidateRequirements::NoneRequired);
@@ -532,7 +547,10 @@ pub(crate) fn evaluate_live_candidate_requirements(
         &evidence.status,
         &evidence.runs,
         evidence.checks.state,
-        client.reviewer.as_ref(),
+        CachedCheckFilter {
+            reviewer: client.reviewer.as_ref(),
+            contribution_bar: client.contribution_bar,
+        },
         |slug| {
             let url = app_url(&client.api_url, slug);
             let parsed = client
@@ -560,15 +578,45 @@ pub fn cached_candidate_checks(
     canonical_branch: &str,
     reviewer: Option<&ReviewerIdentity>,
 ) -> Result<Option<CandidateChecks>, CiError> {
+    cached_candidate_checks_filtered(
+        state,
+        project,
+        api_url,
+        repository,
+        commit,
+        canonical_branch,
+        CachedCheckFilter {
+            reviewer,
+            contribution_bar: None,
+        },
+    )
+}
+
+/// Lock-free read of the active candidate's cached CI evidence and canonical
+/// branch requirement standing with optional automatic-review and
+/// verified project-App contribution-bar separation.
+pub fn cached_candidate_checks_filtered(
+    state: &RunnerState,
+    project: &ProjectSlug,
+    api_url: &str,
+    repository: &str,
+    commit: &CommitSha,
+    canonical_branch: &str,
+    filter: CachedCheckFilter<'_>,
+) -> Result<Option<CandidateChecks>, CiError> {
     let validators = load_validators(state, project)?;
     let base = format!(
         "{}/repos/{repository}/commits/{commit}",
         api_url.trim_end_matches('/')
     );
-    let reviewer_bot = reviewer.map(|r| &r.bot);
-    let Some(evidence) = walk_commit_checks(&base, StatusRoute::Listing, reviewer_bot, |url| {
-        Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
-    })?
+    let reviewer_bot = filter.reviewer.map(|r| &r.bot);
+    let Some(evidence) = walk_commit_checks(
+        &base,
+        StatusRoute::Listing,
+        reviewer_bot,
+        filter.contribution_bar,
+        |url| Ok(validators.answers.get(url).map(|entry| entry.body.clone())),
+    )?
     else {
         return Ok(None);
     };
@@ -585,7 +633,7 @@ pub fn cached_candidate_checks(
             &evidence.status,
             &evidence.runs,
             evidence.checks.state,
-            reviewer,
+            filter,
             |slug| {
                 let url = app_url(api_url, slug);
                 let Some(entry) = validators.answers.get(&url) else {
@@ -807,7 +855,7 @@ mod tests {
                 &CombinedStatus::default(),
                 &skipped,
                 CiState::Green,
-                None,
+                CachedCheckFilter::default(),
                 |_| unreachable!("no App lookup expected"),
             )
             .unwrap(),
@@ -834,7 +882,7 @@ mod tests {
                 &CombinedStatus::default(),
                 &older_pass_newer_skip,
                 CiState::Green,
-                None,
+                CachedCheckFilter::default(),
                 |_| unreachable!("no App lookup expected"),
             )
             .unwrap(),
@@ -861,7 +909,7 @@ mod tests {
                 &CombinedStatus::default(),
                 &required_neutral_optional_skip,
                 CiState::Green,
-                None,
+                CachedCheckFilter::default(),
                 |_| unreachable!("no App lookup expected"),
             )
             .unwrap(),
@@ -902,11 +950,18 @@ mod tests {
     fn pinned_run_skips_app_lookup_and_pinned_bot_status_deduplicates_lookup() {
         let (reqs, status, runs) = pinned_status_fixture();
         let mut lookups = 0usize;
-        let outcome = evaluate_requirements(&reqs, &status, &runs, CiState::Green, None, |slug| {
-            lookups += 1;
-            assert_eq!(slug, "ci-bot");
-            Ok(AppResolution::Resolved(42))
-        })
+        let outcome = evaluate_requirements(
+            &reqs,
+            &status,
+            &runs,
+            CiState::Green,
+            CachedCheckFilter::default(),
+            |slug| {
+                lookups += 1;
+                assert_eq!(slug, "ci-bot");
+                Ok(AppResolution::Resolved(42))
+            },
+        )
         .unwrap();
         assert_eq!(outcome, CandidateRequirements::Satisfied);
         assert_eq!(lookups, 1, "two contexts from one Bot share one App lookup");
@@ -915,9 +970,14 @@ mod tests {
     #[test]
     fn pinned_bot_status_from_mismatched_app_remains_unsatisfied() {
         let (reqs, status, runs) = pinned_status_fixture();
-        let outcome = evaluate_requirements(&reqs, &status, &runs, CiState::Green, None, |_| {
-            Ok(AppResolution::Resolved(99))
-        })
+        let outcome = evaluate_requirements(
+            &reqs,
+            &status,
+            &runs,
+            CiState::Green,
+            CachedCheckFilter::default(),
+            |_| Ok(AppResolution::Resolved(99)),
+        )
         .unwrap();
         assert_eq!(outcome, CandidateRequirements::Unsatisfied);
     }
@@ -938,7 +998,7 @@ mod tests {
                 &user_status,
                 &CheckRuns::default(),
                 CiState::Green,
-                None,
+                CachedCheckFilter::default(),
                 |_| unreachable!("non-Bot creator must not trigger App lookup"),
             )
             .unwrap(),
@@ -950,9 +1010,14 @@ mod tests {
     fn missing_cached_app_record_marks_pinned_status_unavailable() {
         let (reqs, status, runs) = pinned_status_fixture();
         assert_eq!(
-            evaluate_requirements(&reqs, &status, &runs, CiState::Green, None, |_| {
-                Ok(AppResolution::CacheMiss)
-            })
+            evaluate_requirements(
+                &reqs,
+                &status,
+                &runs,
+                CiState::Green,
+                CachedCheckFilter::default(),
+                |_| Ok(AppResolution::CacheMiss),
+            )
             .unwrap(),
             CandidateRequirements::Unavailable
         );
@@ -982,7 +1047,10 @@ mod tests {
                 &CombinedStatus::default(),
                 &CheckRuns::default(),
                 CiState::NothingReported,
-                Some(&reviewer),
+                CachedCheckFilter {
+                    reviewer: Some(&reviewer),
+                    contribution_bar: None,
+                },
                 |_| unreachable!("delegated review needs no lookup"),
             )
             .unwrap(),
@@ -1003,7 +1071,10 @@ mod tests {
                 &CombinedStatus::default(),
                 &CheckRuns::default(),
                 CiState::NothingReported,
-                Some(&reviewer),
+                CachedCheckFilter {
+                    reviewer: Some(&reviewer),
+                    contribution_bar: None,
+                },
                 |_| unreachable!("delegated review needs no lookup"),
             )
             .unwrap(),
@@ -1024,7 +1095,10 @@ mod tests {
                 &CombinedStatus::default(),
                 &CheckRuns::default(),
                 CiState::NothingReported,
-                Some(&reviewer),
+                CachedCheckFilter {
+                    reviewer: Some(&reviewer),
+                    contribution_bar: None,
+                },
                 |_| unreachable!(),
             )
             .unwrap(),
@@ -1044,7 +1118,7 @@ mod tests {
                 &CombinedStatus::default(),
                 &CheckRuns::default(),
                 CiState::NothingReported,
-                None,
+                CachedCheckFilter::default(),
                 |_| unreachable!(),
             )
             .unwrap(),

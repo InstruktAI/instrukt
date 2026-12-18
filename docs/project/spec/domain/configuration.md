@@ -269,6 +269,43 @@ Adding a company extends this boundary
 
 ## Canonical fields
 
+### Outside contributions
+
+The project layer admits a contribution bar for a GitHub project with
+todos. Absence leaves intake off. The declaration supplies a positive size
+limit with its unit, required template headings, protected paths, the
+judged requirements and the identities of dependency automation the
+project uses. An incomplete declaration withholds intake with a finding.
+The runner consumes one admitted, committed bar as a whole
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+Automatic review and todo pickup keep their own switches.
+
+For sweep-only intake, the machine layer names the serving computer
+for the project by stable computer identity. A sole installation names
+itself. Multiple installations must agree on the same designation.
+Configuration reports a missing or invalid designation as an intake
+finding. With ingress, the reacting computer is already designated
+by the ingress settings
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+
+Configuration owns the intake readiness check for raw GitHub data.
+It checks the project's GitHub-verified sources, whatever their domain
+names, against the active procedure subscriptions that reach that project.
+It uses the published matcher and reach rules, including wildcard matches
+(`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
+A route that can deliver raw contribution material to a session is
+incompatible with intake (`system/policy/information-boundaries`).
+An unreadable routing set or a conflict withholds admission with a
+finding identifying the source of uncertainty or the conflicting route
+and how to repair it. The answer applies only to the settings and
+publication generation checked.
+
+Work answers for App readiness
+(`project/instrukt/spec/feature/work/github-apps`). The configured
+screening endpoint receives contribution material under the same audience
+and secret rules as other screening calls
+(`system/policy/information-boundaries`).
+
 ### Model endpoint admission
 
 Before admitting any model purpose, configuration checks the global
@@ -300,7 +337,6 @@ Display and interpolation protect every entry, including malformed input,
 before exposing any part of the document
 (`project/instrukt/spec/feature/configuration/owned-files`,
 `sdlc/policy/security-awareness`).
-
 ### Destructive-retention configuration
 
 Configuration owns the global-only `runner.purge_finished_after` setting,

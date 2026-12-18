@@ -180,9 +180,22 @@ impl T3 {
             (Some(worktree), Some(path)) => {
                 serde_json::json!({"type":"existing_worktree", "worktreePath":path, "branch":worktree.branch})
             }
-            (Some(worktree), None) => {
-                serde_json::json!({"type":"worktree", "baseRef":worktree.from, "branch":worktree.branch})
-            }
+            (Some(worktree), None) => match &worktree.start {
+                instrukt_runtime::WorktreeStart::LocalCommit(sha) => {
+                    preflight_local_commit(&request.checkout, sha)?;
+                    serde_json::json!({
+                        "type": "worktree",
+                        "baseRef": sha.as_str(),
+                        "branch": worktree.branch,
+                        "startFromOrigin": false
+                    })
+                }
+                instrukt_runtime::WorktreeStart::Unspecified { from, .. } => serde_json::json!({
+                    "type": "worktree",
+                    "baseRef": from,
+                    "branch": worktree.branch
+                }),
+            },
             (None, Some(path)) => {
                 let branch = instrukt_core::git::run(path, ["branch", "--show-current"])
                     .map_err(|e| failure("launch", e.to_string()))?;
@@ -713,11 +726,35 @@ impl RuntimeAdapter for T3 {
     }
 }
 
+pub(crate) fn preflight_local_commit(
+    checkout: &Path,
+    sha: &instrukt_core::ids::CommitSha,
+) -> Result<(), RuntimeError> {
+    let spec = format!("{}^{{commit}}", sha.as_str());
+    let resolved = instrukt_core::git::run(checkout, ["rev-parse", "--verify", spec.as_str()])
+        .map_err(|e| {
+            failure(
+                "launch",
+                format!("local commit `{sha}` is not present in registered checkout: {e}"),
+            )
+        })?;
+    if resolved.trim() != sha.as_str() {
+        return Err(failure(
+            "launch",
+            format!(
+                "local commit preflight resolved `{}` instead of `{sha}`",
+                resolved.trim()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_request(request: &RuntimeStart, thread: &Thread) -> Result<(), RuntimeError> {
     if thread.presence() != Presence::Present {
         return Err(failure("start recovery", "thread is not present for work"));
     }
-    verify_placement(request, thread)
+    verify_placement_inner(request, thread, true)
 }
 
 fn placement_preparing(request: &RuntimeStart, thread: &Thread) -> bool {
@@ -736,6 +773,14 @@ fn placement_preparing(request: &RuntimeStart, thread: &Thread) -> bool {
 }
 
 fn verify_placement(request: &RuntimeStart, thread: &Thread) -> Result<(), RuntimeError> {
+    verify_placement_inner(request, thread, false)
+}
+
+fn verify_placement_inner(
+    request: &RuntimeStart,
+    thread: &Thread,
+    exact_clean_start: bool,
+) -> Result<(), RuntimeError> {
     if let Some(path) = request
         .native_launch
         .as_ref()
@@ -793,18 +838,52 @@ fn verify_placement(request: &RuntimeStart, thread: &Thread) -> Result<(), Runti
                 "returned path is not the requested branch's registered worktree",
             ));
         }
-        let head = instrukt_core::git::run(&request.checkout, ["rev-parse", &worktree.branch])
-            .map_err(|e| failure("start recovery", e.to_string()))?;
-        instrukt_core::git::run(
-            &request.checkout,
-            ["merge-base", "--is-ancestor", &worktree.base, head.trim()],
-        )
-        .map_err(|e| {
-            failure(
-                "start recovery",
-                format!("role branch is not rooted at captured base: {e}"),
+        let local_commit_sha = if exact_clean_start
+            && request
+                .native_launch
+                .as_ref()
+                .is_none_or(|launch| launch.existing_worktree.is_none())
+        {
+            worktree.local_commit_sha()
+        } else {
+            None
+        };
+        if let Some(expected_sha) = local_commit_sha {
+            let wt_head_raw =
+                instrukt_core::git::run(expected_path, ["rev-parse", "--verify", "HEAD^{commit}"])
+                    .map_err(|e| failure("start recovery", e.to_string()))?;
+            let wt_head = instrukt_core::ids::CommitSha::parse(wt_head_raw.trim())
+                .map_err(|e| failure("start recovery", e.to_string()))?;
+            if &wt_head != expected_sha {
+                return Err(failure(
+                    "start recovery",
+                    format!(
+                        "local-commit worktree started at `{wt_head}` instead of exact requested base `{expected_sha}`"
+                    ),
+                ));
+            }
+            let status = instrukt_core::git::run(expected_path, ["status", "--porcelain"])
+                .map_err(|e| failure("start recovery", e.to_string()))?;
+            if !status.trim().is_empty() {
+                return Err(failure(
+                    "start recovery",
+                    "local-commit worktree is dirty at initial start",
+                ));
+            }
+        } else {
+            let head = instrukt_core::git::run(&request.checkout, ["rev-parse", &worktree.branch])
+                .map_err(|e| failure("start recovery", e.to_string()))?;
+            instrukt_core::git::run(
+                &request.checkout,
+                ["merge-base", "--is-ancestor", worktree.base(), head.trim()],
             )
-        })?;
+            .map_err(|e| {
+                failure(
+                    "start recovery",
+                    format!("role branch is not rooted at captured base: {e}"),
+                )
+            })?;
+        }
     }
     Ok(())
 }
@@ -1064,11 +1143,11 @@ mod tests {
             key: "instrukt:todo:demo/parser:todo-orchestrator:1".into(),
             title: "parser".into(),
             brief: "Assignment.".into(),
-            worktree: Some(WorktreeRequest {
-                from: "origin/main".into(),
-                base: "base".into(),
-                branch: "parser/work".into(),
-            }),
+            worktree: Some(WorktreeRequest::unspecified(
+                "origin/main",
+                "base",
+                "parser/work",
+            )),
             candidates: None,
         }
     }
@@ -1299,5 +1378,160 @@ mod tests {
             &session,
             &RuntimeError::Refused("turn files exceed limit".into())
         ));
+    }
+
+    #[test]
+    fn local_commit_verify_start_requires_exact_clean_head_while_verify_placement_allows_progress()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = instrukt_core::fsx::remove_dir_all(&self.0);
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let dir = TestDir(std::env::temp_dir().join(format!(
+            "instrukt-t3-local-commit-{}-{nanos}",
+            std::process::id()
+        )));
+        instrukt_core::fsx::create_dir_all(&dir.0)?;
+        let repo = dir.0.join("repo");
+        instrukt_core::fsx::create_dir_all(&repo)?;
+        instrukt_core::git::run(&repo, ["init", "-b", "main"])?;
+        instrukt_core::git::run(&repo, ["config", "user.name", "Tester"])?;
+        instrukt_core::git::run(&repo, ["config", "user.email", "tester@example.test"])?;
+        instrukt_core::fsx::write(repo.join("a.txt"), "base\n")?;
+        instrukt_core::git::run(&repo, ["add", "a.txt"])?;
+        instrukt_core::git::run(&repo, ["commit", "-m", "base"])?;
+        let main_sha = instrukt_core::git::run(&repo, ["rev-parse", "HEAD"])?;
+
+        // Create a local-only commit pinned under `refs/instrukt/adopted/demo`,
+        // then switch back to `main` and delete any branch pointing to it.
+        instrukt_core::git::run(&repo, ["checkout", "--quiet", "-b", "tmp-contrib"])?;
+        instrukt_core::fsx::write(repo.join("a.txt"), "contrib\n")?;
+        instrukt_core::git::run(&repo, ["add", "a.txt"])?;
+        instrukt_core::git::run(&repo, ["commit", "-m", "contrib commit"])?;
+        let local_only_sha = instrukt_core::git::run(&repo, ["rev-parse", "HEAD"])?
+            .trim()
+            .to_owned();
+        instrukt_core::git::run(
+            &repo,
+            [
+                "update-ref",
+                "refs/instrukt/adopted/demo",
+                local_only_sha.as_str(),
+            ],
+        )?;
+        instrukt_core::git::run(&repo, ["checkout", "--quiet", "main"])?;
+        instrukt_core::git::run(&repo, ["branch", "-D", "tmp-contrib"])?;
+
+        // Preflight accepts present local-only commit and rejects missing OID.
+        let local_oid = instrukt_core::ids::CommitSha::parse(&local_only_sha)?;
+        preflight_local_commit(&repo, &local_oid)?;
+        let missing_oid =
+            instrukt_core::ids::CommitSha::parse("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")?;
+        assert!(preflight_local_commit(&repo, &missing_oid).is_err());
+
+        // Create a worktree at the exact local-only commit.
+        let wt = dir.0.join("wt-exact");
+        instrukt_core::git::run(
+            &repo,
+            [
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "adopted/work",
+                wt.to_str().ok_or("utf8 path")?,
+                local_only_sha.as_str(),
+            ],
+        )?;
+        let wt_canon = wt.canonicalize()?;
+        let request = RuntimeStart {
+            launch_modes: None,
+            native_launch: None,
+            selection: None,
+            selection_evidence: None,
+            checkout: repo.canonicalize()?,
+            key: "k1".into(),
+            title: "t".into(),
+            brief: "b".into(),
+            worktree: Some(instrukt_runtime::WorktreeRequest::local_commit(
+                instrukt_core::ids::CommitSha::parse(&local_only_sha)?,
+                "adopted/work",
+            )),
+            candidates: None,
+        };
+        let thread = Thread {
+            session: SessionRef::parse("t3:t1")?,
+            project_id: Some("p1".into()),
+            title: Some("t".into()),
+            semantic_key: None,
+            lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
+                SessionState::InputReady,
+                Presence::Present,
+                None,
+            )?,
+            branch: Some("adopted/work".into()),
+            worktree: Some(wt_canon.clone()),
+            provider: None,
+            model: None,
+            interrupted: false,
+            settled: false,
+            settled_at: None,
+            native_status: "idle".into(),
+            run_id: None,
+            recent_turns: Vec::new(),
+            activity: None,
+            native_details: serde_json::Value::Null,
+        };
+
+        // 1. Clean exact HEAD passes both verify_request (start) and verify_placement.
+        verify_request(&request, &thread)?;
+        verify_placement(&request, &thread)?;
+
+        // 2. Dirty working tree is rejected by verify_request (start).
+        instrukt_core::fsx::write(wt_canon.join("dirty.txt"), "untracked\n")?;
+        assert!(verify_request(&request, &thread).is_err());
+        instrukt_core::fsx::remove_file(wt_canon.join("dirty.txt"))?;
+
+        // 3. Advancing to a descendant commit is REJECTED by verify_request
+        //    (initial/unaccepted start) but ACCEPTED by verify_placement (retained).
+        instrukt_core::fsx::write(wt_canon.join("a.txt"), "fix after adoption\n")?;
+        instrukt_core::git::run(&wt_canon, ["add", "a.txt"])?;
+        instrukt_core::git::run(&wt_canon, ["commit", "-m", "follow-up fix"])?;
+        assert!(
+            verify_request(&request, &thread).is_err(),
+            "descendant commit must not pass initial verify_start"
+        );
+        verify_placement(&request, &thread)?;
+
+        // 4. Unrelated branch (based on main, not local_only_sha) fails BOTH.
+        let wrong_wt = dir.0.join("wt-wrong");
+        instrukt_core::git::run(
+            &repo,
+            [
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "wrong/work",
+                wrong_wt.to_str().ok_or("utf8 path")?,
+                main_sha.trim(),
+            ],
+        )?;
+        let mut wrong_req = request.clone();
+        if let Some(w) = wrong_req.worktree.as_mut() {
+            w.branch = "wrong/work".into();
+        }
+        let mut wrong_thread = thread.clone();
+        wrong_thread.branch = Some("wrong/work".into());
+        wrong_thread.worktree = Some(wrong_wt.canonicalize()?);
+        assert!(verify_request(&wrong_req, &wrong_thread).is_err());
+        assert!(verify_placement(&wrong_req, &wrong_thread).is_err());
+
+        Ok(())
     }
 }

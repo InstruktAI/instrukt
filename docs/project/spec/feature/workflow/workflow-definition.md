@@ -57,6 +57,10 @@ persisting a phase or dictating a next step:
 - Human PRD and task-plan approval status and `integrate` handoff gate readiness: independent build-review approval and a current admitting verification disposition, both at the exact worktree head.
 - Prerequisite standings.
 
+For an adopted change the ledger also identifies the source decision,
+the comparison base and head, and whether the adoption still supplies
+work entry (`project/instrukt/spec/feature/workflow/artifact-currency`).
+
 ## Use cases
 
 ### UC-WD1: Select a published workflow flavor

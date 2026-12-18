@@ -118,6 +118,11 @@ A change-requesting review reaches an authoring thread that watches the pull
 request through its runtime's pull-request watch; the fix it pushes is a new
 head and is reviewed automatically.
 
+An opted-in project shares the observation with
+`project/instrukt/spec/feature/runner/outside-contributions`. A pull
+request bound as an adopted source stays out of automatic review even
+if its author later becomes trusted. The todo's own review is separate.
+
 ### Review requests
 
 A commit is owed a review while it is the current head of an eligible pull

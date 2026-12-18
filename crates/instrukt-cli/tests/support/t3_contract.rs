@@ -1798,10 +1798,131 @@ pub fn native_launch_contract(root: &Path, project: &str) -> Result<Value> {
         thread["createdBy"] == "user",
         "native WebSocket provenance stamp"
     );
+
+    // Qualify local-only commit worktree launch (`startFromOrigin: false`),
+    // replay idempotence, exact initial start verification, and progressed
+    // retained placement verification.
+    let project_dir = root.join("project");
+    instrukt_core::git::run(
+        &project_dir,
+        ["checkout", "--quiet", "-b", "tmp-local-only"],
+    )?;
+    fs::write(project_dir.join("local-only.txt"), "local-only commit\n")?;
+    instrukt_core::git::run(&project_dir, ["add", "local-only.txt"])?;
+    instrukt_core::git::run(
+        &project_dir,
+        ["commit", "--quiet", "-m", "local-only commit"],
+    )?;
+    let local_sha = instrukt_core::git::run(&project_dir, ["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned();
+    instrukt_core::git::run(
+        &project_dir,
+        [
+            "update-ref",
+            "refs/instrukt/adopted/contract-local",
+            local_sha.as_str(),
+        ],
+    )?;
+    instrukt_core::git::run(&project_dir, ["checkout", "--quiet", "main"])?;
+    instrukt_core::git::run(&project_dir, ["branch", "-D", "tmp-local-only"])?;
+
+    let local_input = json!({
+        "commandId": "contract-local-launch",
+        "threadId": "contract-local-thread",
+        "projectId": project,
+        "title": "Local commit contract thread",
+        "generateTitle": false,
+        "modelSelection": {"instanceId": "codex", "model": "default", "options": []},
+        "runtimeMode": "approval-required",
+        "interactionMode": "default",
+        "creationSource": "mcp",
+        "workspaceStrategy": {
+            "type": "worktree",
+            "baseRef": local_sha,
+            "branch": "contract-local/work",
+            "startFromOrigin": false
+        }
+    });
+    let local_first = rpc(
+        &token.secret,
+        "orchestration.launchThread",
+        local_input.clone(),
+    )?;
+    let local_second = rpc(&token.secret, "orchestration.launchThread", local_input)?;
+    ensure!(
+        local_first["threadId"] == "contract-local-thread"
+            && local_second["threadId"] == local_first["threadId"],
+        "local-commit launch replay"
+    );
+    let local_proj = rpc(
+        &token.secret,
+        "orchestration.getThreadProjection",
+        json!({"threadId": "contract-local-thread"}),
+    )?;
+    let local_wt = PathBuf::from(
+        local_proj["thread"]["worktreePath"]
+            .as_str()
+            .context("local-commit thread missing worktreePath")?,
+    );
+    let observed_head = instrukt_core::git::run(&local_wt, ["rev-parse", "HEAD"])?
+        .trim()
+        .to_owned();
+    let observed_branch = instrukt_core::git::run(&local_wt, ["branch", "--show-current"])?
+        .trim()
+        .to_owned();
+    ensure!(
+        observed_head == local_sha && observed_branch == "contract-local/work",
+        "local-commit worktree head/branch mismatch: head={observed_head} branch={observed_branch}"
+    );
+
+    let adapter = T3::long_lived(instrukt_core::config::Env::from_process());
+    let local_session = SessionRef::parse("t3:contract-local-thread")?;
+    let local_thread = adapter.read_state(&local_session)?;
+    let local_req = RuntimeStart {
+        launch_modes: None,
+        native_launch: None,
+        selection: None,
+        selection_evidence: None,
+        checkout: project_dir.canonicalize()?,
+        key: "contract-local-key".into(),
+        title: "Local commit contract thread".into(),
+        brief: String::new(),
+        worktree: Some(instrukt_runtime::WorktreeRequest::local_commit(
+            instrukt_core::ids::CommitSha::parse(&local_sha)?,
+            "contract-local/work",
+        )),
+        candidates: None,
+    };
+    adapter.verify_start(&local_req, &local_thread)?;
+
+    // Advancing the worktree after acceptance rejects initial `verify_start`
+    // while retaining valid `verify_placement`.
+    fs::write(local_wt.join("local-only.txt"), "progressed commit\n")?;
+    instrukt_core::git::run(&local_wt, ["add", "local-only.txt"])?;
+    instrukt_core::git::run(
+        &local_wt,
+        ["commit", "--quiet", "-m", "progressed retained worktree"],
+    )?;
+    ensure!(
+        adapter.verify_start(&local_req, &local_thread).is_err(),
+        "descendant must fail verify_start"
+    );
+    adapter.verify_placement(&local_req, &local_thread)?;
+    adapter.shutdown();
+
     token.revoke()?;
-    Ok(
-        json!({"same_thread":true,"modes_retained":true,"options_retained":true,"existing_worktree":true,"native_created_by":"user","opening_provider_turn":"not requested"}),
-    )
+    Ok(json!({
+        "same_thread": true,
+        "modes_retained": true,
+        "options_retained": true,
+        "existing_worktree": true,
+        "local_commit_worktree": true,
+        "local_commit_replay": true,
+        "local_commit_exact_start_and_progressed_retained": true,
+        "native_created_by": "user",
+        "opening_provider_turn": "not requested"
+    }))
 }
 
 /// The title of the live project the project snapshot lists with id `id`.

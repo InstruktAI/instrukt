@@ -13,6 +13,7 @@
 //! configuration-admission state live outside the state database in
 //! [`Home::runner_skipped_wake_file`] and [`Home::runner_admission_file`].
 
+mod _contributions;
 mod _read_heads;
 mod _wake;
 mod _workers;
@@ -24,6 +25,17 @@ use instrukt_core::home::Home;
 use instrukt_core::state_db::rusqlite::{Connection, Transaction};
 use instrukt_core::state_db::{StateDb, StateDbError, StateRead, StoreError};
 
+pub use _contributions::{
+    ContributionObservationRecord, CurrentContributionOffer, PublishedOffer,
+    contribution_observation_key, current_contribution_offer_in_tx,
+    delete_contribution_observation, load_project_contribution_observations,
+    upsert_contribution_observation,
+};
+pub(crate) use _contributions::{
+    PublishedCheckState, PublishedContributionCheck, check_record_expired, contribution_check_key,
+    load_project_contribution_checks, touch_contribution_checks_last_seen,
+    upsert_contribution_check,
+};
 pub use _read_heads::{
     ReadSubjectKind, load_read_heads, prune_read_heads, read_heads_need_prune, record_read_heads,
 };

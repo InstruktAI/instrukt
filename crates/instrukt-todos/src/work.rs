@@ -21,6 +21,9 @@ mod _assignment;
 mod _attempts;
 mod _board;
 mod _company_repos;
+mod _contribution_github;
+mod _contribution_reflect;
+mod _contributions;
 mod _diff;
 mod _envelope;
 mod _error;
@@ -48,6 +51,7 @@ mod _reflection_session;
 mod _session;
 mod _stamps;
 mod _store;
+mod _store_contributions;
 mod _tasks;
 mod _withdrawal;
 mod _worktrees;
@@ -65,6 +69,11 @@ pub use _attempts::{
     AttemptRequest, AttemptResolution, DriverPlacement, NativeAssignment, NativeBinding,
     PriorSession, ReservedAttempt, StoppedChild, WorkspaceEntry, WorkspaceRequest,
 };
+pub use _contribution_github::WorkContributionGitHub;
+pub use _contribution_reflect::{
+    ADOPTED_MARKER_PREFIX, DECLINED_MARKER_PREFIX, DELIVERED_MARKER_PREFIX,
+};
+pub use _contributions::{DecisionCommand, parse_decision_command};
 pub use _diff::DiffLine;
 pub(crate) use _envelope::ShownStatus;
 pub use _error::WorkError;

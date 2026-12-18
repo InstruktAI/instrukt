@@ -28,6 +28,22 @@ concurrency cap, and declared blind spots (`sdlc/policy/live-verification`).
 | Inbound webhooks and company Slack connector | Local loopback webhook receiver and an ephemeral local NATS server as event transport | Tier 1/2 — isolated-root smoke with candidate binary + an ephemeral local NATS server and signed webhook payloads (or org sandbox Slack credential pool when exercising live Slack delivery) |
 | CI macOS-runner-only behavior (defects or checks that reproduce only on the GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) | GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at the pushed candidate commit | Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep) — trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs |
 
+### Outside contributions
+
+The local daemon surface combines a disposable Git repository with pull
+refs, loopback GitHub and screening APIs, and a disposable runtime in the
+same isolated slot. Synthetic accounts distinguish submitter, owner and
+App. Use the existing signed ingress and NATS surface for change notices.
+The pinned release boundary for local worktree creation is
+`project/instrukt/spec/feature/runtime/t3-contract`.
+
+A local check run cannot establish first-time fork visibility, branch
+protection's source enforcement or hosted rendering and notifications.
+Those observations need a sandbox repository with the GitHub App test
+installation. A loopback model proves what is sent and the effects of
+a reply. It cannot establish the remote provider's isolation or retention
+(`sdlc/policy/security-awareness`).
+
 ### GitHub issue types and relationships
 
 The isolated tick and loopback GitHub API expose issue types, labels,
@@ -37,7 +53,6 @@ pass from a sweep or a write. Synthetic repositories can exercise missing
 targets and refused or silently ignored changes. Hosted organization
 settings, permission enforcement and GitHub's presentation require a
 disposable repository under the sandbox installation.
-
 ### Conversation links in GitHub reflection
 
 In an isolated local slot, run the candidate tick with a disposable runtime

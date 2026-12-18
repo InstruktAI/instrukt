@@ -47,7 +47,7 @@ pub(super) struct ReflectionSession<'w> {
     pub(super) session: Session<'w>,
     api_url: String,
     pub(super) repository: String,
-    clock: Clock,
+    pub(super) clock: Clock,
     pub(super) remote: Option<Remote>,
     /// Why this pass's flush could not take the reflection lock:
     /// another process reflected for longer than the bounded wait.
@@ -138,6 +138,11 @@ impl<'w> ReflectionSession<'w> {
         standing: &MentionStandingMap,
         scope: &instrukt_runner::interfaces::ReflectionScope,
     ) -> Result<InboundPull, WorkError> {
+        // Settle owner decisions on offered outside contributions outside both
+        // `reflection.lock` and `state/writer.lock` (even when the project has
+        // zero reflected todos yet).
+        let contributions_incomplete =
+            super::_contributions::settle_inbound_contributions(self, scope)?;
         self.session.reload()?;
         let live: Vec<usize> = (0..self.session.items.len())
             .filter(|&index| {
@@ -164,7 +169,10 @@ impl<'w> ReflectionSession<'w> {
             })
             .collect();
         if live.is_empty() {
-            return Ok(InboundPull::default());
+            return Ok(InboundPull {
+                incomplete: contributions_incomplete,
+                ..InboundPull::default()
+            });
         }
         let lock = match ReflectionLock::acquire(self.session.home()) {
             Ok(lock) => lock,
@@ -192,7 +200,7 @@ impl<'w> ReflectionSession<'w> {
         let phase1 =
             super::_github_mentions::collect_and_handle_phase1(self, &lock, &live, standing)?;
         let coreview = self.pull_coreview_inbound(&live);
-        let incomplete = self.down_reason().is_some();
+        let incomplete = contributions_incomplete || self.down_reason().is_some();
         drop(lock);
         if phase1.is_empty() {
             return Ok(InboundPull {
@@ -782,6 +790,13 @@ impl<'w> ReflectionSession<'w> {
                 catalog.update_from_item(updated, &self.repository);
             }
             self.session.learned(row);
+        }
+        if let Err(err) = super::_contribution_reflect::reflect_dispositions(self) {
+            tracing::warn!(
+                event = "contribution_disposition_reflect_failed",
+                project = %self.session.project.slug,
+                error = %err
+            );
         }
         drop(lock);
         Ok(())

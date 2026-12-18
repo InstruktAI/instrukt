@@ -157,9 +157,10 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     // storage-only evidence through same-generation reconciliation.
     db.execute_batch("ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
-        UPDATE runtime_bindings SET request=json_set(request,'$.preferences',json('[{\"agent\":\"claude\"}]'));
+        UPDATE runtime_bindings SET request=json_set(json_remove(request,'$.worktree.resolution'),'$.preferences',json('[{\"agent\":\"claude\"}]'));
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
         ALTER TABLE reflections DROP COLUMN native_issue;
+        DROP TABLE IF EXISTS contribution_settlements;
         PRAGMA user_version=56;").unwrap();
     drop(db);
     p.env.upgrade().success();
@@ -307,7 +308,7 @@ fn an_unset_runtime_is_the_compiled_one() {
     let p = Tracked::new(false);
     std::fs::write(
         p.env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 18\n",
+        "schema_version: 19\n",
     )
     .unwrap();
     p.env

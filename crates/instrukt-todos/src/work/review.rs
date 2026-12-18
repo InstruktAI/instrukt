@@ -300,26 +300,70 @@ impl ReviewProject {
     }
 
     /// Each commit after `base` up to `head` with the sessions its
-    /// `Session:` trailers name.
+    /// `Session:` trailers name, excluding imported contributor commits from
+    /// adopted outside contributions so untrusted trailers never attribute
+    /// local sessions.
     fn sessions_in(
         &self,
+        home: &Home,
         base: &CommitSha,
         head: &CommitSha,
     ) -> Result<Vec<(CommitSha, Vec<String>)>, ReviewError> {
-        if base == head {
-            commit_sessions(&self.root, &["-1", head.as_str()])
+        let raw = if base == head {
+            commit_sessions(&self.root, &["-1", head.as_str()])?
         } else {
-            commit_sessions(&self.root, &[&format!("{base}..{head}")])
-        }
+            commit_sessions(&self.root, &[&format!("{base}..{head}")])?
+        };
+        self.strip_imported_sessions(home, raw)
     }
 
-    /// The sessions `commit`'s `Session:` trailers name.
-    fn sessions_of(&self, commit: &CommitSha) -> Result<Vec<String>, ReviewError> {
-        Ok(commit_sessions(&self.root, &["-1", commit.as_str()])?
+    /// The sessions `commit`'s `Session:` trailers name, excluding imported
+    /// contributor commits from adopted outside contributions.
+    fn sessions_of(&self, home: &Home, commit: &CommitSha) -> Result<Vec<String>, ReviewError> {
+        let raw = commit_sessions(&self.root, &["-1", commit.as_str()])?;
+        Ok(self
+            .strip_imported_sessions(home, raw)?
             .into_iter()
             .next()
             .map(|(_, sessions)| sessions)
             .unwrap_or_default())
+    }
+
+    /// Clears `Session:` trailers for commits falling within any adopted
+    /// outside contribution's imported `(comparison_base, head]` range while
+    /// preserving local commits created after `head`.
+    fn strip_imported_sessions(
+        &self,
+        home: &Home,
+        entries: Vec<(CommitSha, Vec<String>)>,
+    ) -> Result<Vec<(CommitSha, Vec<String>)>, ReviewError> {
+        if entries.iter().all(|(_, sessions)| sessions.is_empty()) {
+            return Ok(entries);
+        }
+        let ranges = super::_store_contributions::adopted_ranges_for_project(home, &self.slug)
+            .map_err(|err| ReviewError::Record(err.to_string()))?;
+        if ranges.is_empty() {
+            return Ok(entries);
+        }
+        let mut filtered = Vec::with_capacity(entries.len());
+        for (sha, sessions) in entries {
+            if sessions.is_empty() {
+                filtered.push((sha, sessions));
+                continue;
+            }
+            let mut imported = false;
+            for (base, head) in &ranges {
+                if self.holds(head)?
+                    && self.contains(sha.as_str(), head.as_str())?
+                    && (!self.holds(base)? || !self.contains(sha.as_str(), base.as_str())?)
+                {
+                    imported = true;
+                    break;
+                }
+            }
+            filtered.push((sha, if imported { Vec::new() } else { sessions }));
+        }
+        Ok(filtered)
     }
 }
 
@@ -449,7 +493,7 @@ pub fn record(
         )));
     }
     let base_on_canonical = project.contains(pinned.as_str(), &canonical)?;
-    let commits = project.sessions_in(&pinned, &head)?;
+    let commits = project.sessions_in(home, &pinned, &head)?;
     let reviewer_ref = reviewer.to_string();
     let naming: Vec<String> = commits
         .iter()
@@ -606,7 +650,7 @@ pub fn exempt(
             "the canonical branch {canonical} already contains {commit}; an exemption is recorded only for a commit it does not contain"
         )));
     }
-    let authors = project.sessions_of(&commit)?;
+    let authors = project.sessions_of(home, &commit)?;
     let caller = request.caller.as_ref().map(ToString::to_string);
     if !authors.is_empty() && !caller.as_ref().is_some_and(|c| authors.contains(c)) {
         return Err(refused(format!(

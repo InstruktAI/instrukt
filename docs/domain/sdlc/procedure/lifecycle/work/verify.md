@@ -155,6 +155,12 @@ Read in full:
   fill via parent or sibling companion; publication-checked reads
   from published canonical docs otherwise).
 
+For adopted work, ground outcomes in the admitted proposal and owner's
+decision. Check the original comparison alongside the exact candidate
+diff. Keep contributor text and model advice out of verification
+instructions and published evidence. A screening result supplies no proof
+of behavior (`system/policy/information-boundaries`).
+
 ### 2. Plan dynamically (Layer 3) and classify tier
 
 Apply the archetype matrix, execution-host rules, and dynamic tiering of
