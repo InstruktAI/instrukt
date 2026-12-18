@@ -381,6 +381,16 @@ pub(super) fn tick_phase(
     // The CLI arranges finite retention work in a private process; a tick
     // cannot leave a thread behind when its caller process exits.
     let wake_outcome = woke?;
+    if wake_outcome.sweep {
+        let now = clock();
+        crate::keyed::maintain_obsolete_feedback_starts(
+            cx.home,
+            cx.env,
+            &cx.wiring.runtimes,
+            now,
+            crate::keyed::FeedbackRetirementSeek::TimeHashed(now),
+        );
+    }
     Ok(TickPhase {
         outcome: TickOutcome::Done,
         feedback_due: wake_outcome.feedback_due,
@@ -552,6 +562,8 @@ fn run(
     let mut service_start = true;
     // Transient in-process owed GitHub reads retained across wakes in `run`.
     let owed = OwedSources::default();
+    // Ephemeral rotating cursor for obsolete feedback start retirement across sweeps.
+    let mut feedback_retirement_cursor: Option<(String, String)> = None;
     loop {
         // The interval on the operator's clock runs from when this wake
         // began, however long its work takes.
@@ -692,6 +704,7 @@ fn run(
                     crate::state::skipped_wake(cx.home, None);
                 }
                 let mut feedback_due = false;
+                let mut swept = false;
                 match wake(
                     cx,
                     &state,
@@ -712,12 +725,24 @@ fn run(
                     Ok(outcome) => {
                         service_start = false;
                         feedback_due = outcome.feedback_due;
+                        swept = outcome.sweep;
                     }
                     Err(err) => {
                         tracing::error!(event = "runner_wakeup_failed", error = %err);
                     }
                 }
                 drop(invocation);
+                if swept {
+                    crate::keyed::maintain_obsolete_feedback_starts(
+                        cx.home,
+                        cx.env,
+                        &cx.wiring.runtimes,
+                        clock(),
+                        crate::keyed::FeedbackRetirementSeek::Cursor(
+                            &mut feedback_retirement_cursor,
+                        ),
+                    );
+                }
                 deferred = reclaim(
                     cx,
                     &admitted,
@@ -1063,6 +1088,7 @@ fn retain(
 #[derive(Debug, Clone, Copy)]
 struct WakeOutcome {
     feedback_due: bool,
+    sweep: bool,
 }
 
 /// Single-flight nightly product feedback curation pass off the run loop's
@@ -1536,7 +1562,10 @@ fn wake(
     }
     deliver(cx, state, now, invocation)?;
     tracing::debug!(event = "runner_wakeup_done", at = %now, sweep, feedback_due);
-    Ok(WakeOutcome { feedback_due })
+    Ok(WakeOutcome {
+        feedback_due,
+        sweep,
+    })
 }
 
 /// The delivery part of a wake: hands what is pending to its sessions and

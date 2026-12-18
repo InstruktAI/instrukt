@@ -1862,3 +1862,366 @@ fn running_service_keeps_waking_during_screening() -> anyhow::Result<()> {
         fx.t3.threads()
     )
 }
+
+// =========================================================================
+// Task 8: Retire only provably obsolete local feedback starts
+// =========================================================================
+
+fn seed_settled_curator_start(
+    fx: &mut FeedbackCurationFixture,
+    note: &str,
+    due_at: &str,
+    settle_at: &str,
+) -> anyhow::Result<(String, String, String)> {
+    fx.screening.set_responder(|_| ScreeningReply::benign());
+    let before: std::collections::BTreeSet<String> = fx.t3.threads().into_iter().collect();
+    fx.publish_note(note)?;
+    fx.tick_at(due_at);
+    let id = fx
+        .t3
+        .threads()
+        .into_iter()
+        .find(|t| !before.contains(t))
+        .ok_or_else(|| anyhow::anyhow!("expected new curator thread"))?;
+    fx.t3.consume(&id);
+    fx.tick_at(settle_at);
+    let home = Home::at_user_home(fx.env.home().to_path_buf());
+    let key: String = instrukt_core::state_db::StateRead::open_as_found(&home)?
+        .ok_or_else(|| anyhow::anyhow!("state db missing"))?
+        .conn()
+        .query_row(
+            "SELECT semantic_key FROM runtime_bindings WHERE kind='feedback' AND session=?1",
+            [format!("t3:{id}")],
+            |r| r.get(0),
+        )?;
+    let acquired: String = instrukt_core::state_db::StateRead::open_as_found(&home)?
+        .ok_or_else(|| anyhow::anyhow!("state db missing"))?
+        .conn()
+        .query_row(
+            "SELECT acquired_at FROM runtime_key_locks WHERE runtime='t3' AND semantic_key=?1",
+            [&key],
+            |r| r.get(0),
+        )?;
+    Ok((id, key, acquired))
+}
+
+fn feedback_binding_count(home: &Home, key: &str) -> anyhow::Result<i64> {
+    Ok(instrukt_core::state_db::StateRead::open_as_found(home)?
+        .ok_or_else(|| anyhow::anyhow!("state db missing"))?
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM runtime_bindings WHERE kind='feedback' AND semantic_key=?1",
+            [key],
+            |r| r.get(0),
+        )?)
+}
+
+#[test]
+fn feedback_start_survives_archive_past_max_age_without_refreshing_lock() -> anyhow::Result<()> {
+    let mut fx = FeedbackCurationFixture::start()?;
+    let (id, key, acquired) = seed_settled_curator_start(
+        &mut fx,
+        "Observation for archived-thread preservation.",
+        "2030-01-06T03:15:10Z",
+        "2030-01-06T03:16:10Z",
+    )?;
+    let home = Home::at_user_home(fx.env.home().to_path_buf());
+
+    fx.t3.archive(&id);
+    fx.tick_at("2030-01-14T04:00:00Z");
+
+    assert_eq!(
+        feedback_binding_count(&home, &key)?,
+        1,
+        "archived curator binding must survive past MaxAge"
+    );
+    let acquired_after: String = instrukt_core::state_db::StateRead::open_as_found(&home)?
+        .ok_or_else(|| anyhow::anyhow!("state db missing"))?
+        .conn()
+        .query_row(
+            "SELECT acquired_at FROM runtime_key_locks WHERE runtime='t3' AND semantic_key=?1",
+            [&key],
+            |r| r.get(0),
+        )?;
+    assert_eq!(
+        acquired_after, acquired,
+        "maintenance sweeps must not refresh acquired_at"
+    );
+    Ok(())
+}
+
+#[test]
+fn feedback_start_survives_unavailable_runtime() -> anyhow::Result<()> {
+    let mut fx = FeedbackCurationFixture::start()?;
+    let (id, key, _) = seed_settled_curator_start(
+        &mut fx,
+        "Observation for unavailable-runtime preservation.",
+        "2030-01-06T03:15:10Z",
+        "2030-01-06T03:16:10Z",
+    )?;
+    let home = Home::at_user_home(fx.env.home().to_path_buf());
+
+    fx.t3.delete(&id);
+    fx.t3.flag("down", true);
+    fx.tick_at("2030-01-14T05:00:00Z");
+
+    assert_eq!(
+        feedback_binding_count(&home, &key)?,
+        1,
+        "binding must survive when runtime observation fails"
+    );
+    Ok(())
+}
+
+#[test]
+fn feedback_start_survives_unresolved_input() -> anyhow::Result<()> {
+    let mut fx = FeedbackCurationFixture::start()?;
+    let (id, key, _) = seed_settled_curator_start(
+        &mut fx,
+        "Observation for unresolved-input preservation.",
+        "2030-01-06T03:15:10Z",
+        "2030-01-06T03:16:10Z",
+    )?;
+    let home = Home::at_user_home(fx.env.home().to_path_buf());
+
+    fx.t3.delete(&id);
+    {
+        let db = instrukt_core::state_db::StateDb::open(&home)?;
+        db.conn().execute(
+            "INSERT INTO runtime_inputs(runtime,session,input_id,intent,content,state,kind,arrived_at,waiting)
+             VALUES('t3',?1,'event:unresolved-1','asap','pending check','unconfirmed','event','2030-01-06T03:16:00Z',0)",
+            [&id],
+        )?;
+    }
+    fx.tick_at("2030-01-14T06:00:00Z");
+
+    assert_eq!(
+        feedback_binding_count(&home, &key)?,
+        1,
+        "binding with unresolved input must survive"
+    );
+    Ok(())
+}
+
+#[test]
+fn feedback_start_survives_before_max_age() -> anyhow::Result<()> {
+    let mut fx = FeedbackCurationFixture::start()?;
+    let (id, key, _) = seed_settled_curator_start(
+        &mut fx,
+        "Observation for young-start preservation.",
+        "2030-01-15T03:15:10Z",
+        "2030-01-15T03:16:10Z",
+    )?;
+    let home = Home::at_user_home(fx.env.home().to_path_buf());
+
+    fx.t3.delete(&id);
+    // 6 days later (< 7d MaxAge): must survive.
+    fx.tick_at("2030-01-21T03:15:00Z");
+
+    assert_eq!(
+        feedback_binding_count(&home, &key)?,
+        1,
+        "start younger than MaxAge must survive"
+    );
+    Ok(())
+}
+
+#[test]
+fn obsolete_feedback_start_retires_after_opt_out_past_deferred_first_key() -> anyhow::Result<()> {
+    let mut fx = FeedbackCurationFixture::start()?;
+    fx.screening.set_responder(|_| ScreeningReply::benign());
+
+    // Create two distinct accepted feedback curator starts on consecutive nights.
+    fx.publish_note("Observation alpha for retirement ordering.")?;
+    fx.tick_at("2030-01-06T03:15:10Z");
+    let first_created = fx
+        .t3
+        .threads()
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("first thread missing"))?;
+    fx.t3.consume(&first_created);
+    fx.tick_at("2030-01-06T03:16:10Z");
+
+    fx.publish_note("Observation beta for retirement ordering.")?;
+    fx.tick_at("2030-01-07T03:15:10Z");
+    let second_created = fx
+        .t3
+        .threads()
+        .into_iter()
+        .find(|id| id != &first_created)
+        .ok_or_else(|| anyhow::anyhow!("second thread missing"))?;
+    fx.t3.consume(&second_created);
+    fx.tick_at("2030-01-07T03:16:10Z");
+
+    let home = Home::at_user_home(fx.env.home().to_path_buf());
+    // Order the two feedback bindings by semantic_key: keep the lexicographically first key
+    // LIVE (deferred) and delete the lexicographically second key (eligible once >= 7d old).
+    let mut pairs: Vec<(String, String)> = {
+        let db = instrukt_core::state_db::StateRead::open_as_found(&home)?
+            .ok_or_else(|| anyhow::anyhow!("state db missing"))?;
+        let mut stmt = db.conn().prepare(
+            "SELECT semantic_key, session FROM runtime_bindings WHERE kind='feedback' ORDER BY semantic_key",
+        )?;
+        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    assert_eq!(pairs.len(), 2);
+    let (deferred_key, deferred_session) = pairs.remove(0);
+    let (eligible_key, eligible_session) = pairs.remove(0);
+    let eligible_native = eligible_session
+        .strip_prefix("t3:")
+        .ok_or_else(|| anyhow::anyhow!("expected t3 session"))?
+        .to_owned();
+    let deferred_native = deferred_session
+        .strip_prefix("t3:")
+        .ok_or_else(|| anyhow::anyhow!("expected t3 session"))?
+        .to_owned();
+
+    // Seed an unrelated non-feedback binding to confirm maintenance preserves it.
+    {
+        let db = instrukt_core::state_db::StateDb::open(&home)?;
+        db.conn().execute(
+            "INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,display_title,checkout,accepted,generation)
+             VALUES('t3','instrukt:standing:unrelated@platform','standing',NULL,'instrukt:standing:unrelated@platform','t3:unrelated-1','Standing',?1,1,1)",
+            [home.platform_dir().to_string_lossy()],
+        )?;
+    }
+
+    // Delete ONLY the later eligible thread, then opt out of feedback curation.
+    fx.t3.delete(&eligible_native);
+    let cfg_path = fx.env.instrukt_home().join("instrukt.yaml");
+    let cfg_text = std::fs::read_to_string(&cfg_path)?.replace("enabled: true", "enabled: false");
+    std::fs::write(&cfg_path, cfg_text)?;
+
+    // Sweep after >= 7 days: maintenance still runs after opt-out while runtime is available.
+    fx.tick_at("2030-01-16T04:00:00Z");
+
+    let db = instrukt_core::state_db::StateRead::open_as_found(&home)?
+        .ok_or_else(|| anyhow::anyhow!("state db missing"))?;
+    let deferred_left: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM runtime_bindings WHERE kind='feedback' AND semantic_key=?1",
+        [&deferred_key],
+        |r| r.get(0),
+    )?;
+    assert_eq!(deferred_left, 1, "deferred live first key must survive");
+
+    let eligible_left: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM runtime_bindings WHERE kind='feedback' AND semantic_key=?1",
+        [&eligible_key],
+        |r| r.get(0),
+    )?;
+    assert_eq!(eligible_left, 0, "later eligible absent key must retire");
+
+    let receipt_left: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM runtime_inputs WHERE runtime='t3' AND session=?1",
+        [&eligible_native],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        receipt_left, 0,
+        "settled assignment receipt (content & selected_content) must be deleted"
+    );
+
+    let lock_left: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM runtime_key_locks WHERE runtime='t3' AND semantic_key=?1",
+        [&eligible_key],
+        |r| r.get(0),
+    )?;
+    assert_eq!(lock_left, 0, "retired feedback lock row must be removed");
+
+    let generations: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM runtime_generations WHERE semantic_key=?1",
+        [&eligible_key],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        generations, 0,
+        "obsolete feedback retirement must never copy to runtime_generations"
+    );
+
+    let unrelated_left: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM runtime_bindings WHERE semantic_key='instrukt:standing:unrelated@platform'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        unrelated_left, 1,
+        "unrelated session binding must be preserved"
+    );
+    assert_eq!(
+        fx.t3.threads(),
+        vec![deferred_native],
+        "live deferred thread must remain untouched in runtime"
+    );
+    Ok(())
+}
+
+#[test]
+fn tick_retirement_reaches_eligible_key_past_full_preserved_page() -> anyhow::Result<()> {
+    let mut fx = FeedbackCurationFixture::start()?;
+    let home = Home::at_user_home(fx.env.home().to_path_buf());
+
+    // Seed 10 settled curator starts (> RETIREMENT_PAGE_LIMIT = 8).
+    for day in 1u8..=10 {
+        let note = format!("Observation for multi-page retirement slot {day:02}.");
+        let due_at = format!("2030-01-{day:02}T03:15:10Z");
+        let settle_at = format!("2030-01-{day:02}T03:16:10Z");
+        seed_settled_curator_start(&mut fx, &note, &due_at, &settle_at)?;
+    }
+
+    let pairs: Vec<(String, String)> = {
+        let db = instrukt_core::state_db::StateRead::open_as_found(&home)?
+            .ok_or_else(|| anyhow::anyhow!("state db missing"))?;
+        let mut stmt = db.conn().prepare(
+            "SELECT semantic_key, session FROM runtime_bindings WHERE kind='feedback' ORDER BY semantic_key",
+        )?;
+        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    assert_eq!(pairs.len(), 10);
+
+    // Archive the lexicographically first 9 bindings (>1 full page) and delete
+    // only the 10th so a fixed-zero page would permanently starve it.
+    for (_, session) in &pairs[..9] {
+        let native = session
+            .strip_prefix("t3:")
+            .ok_or_else(|| anyhow::anyhow!("expected t3 session"))?;
+        fx.t3.archive(native);
+    }
+    let (eligible_key, eligible_session) = &pairs[9];
+    let eligible_native = eligible_session
+        .strip_prefix("t3:")
+        .ok_or_else(|| anyhow::anyhow!("expected t3 session"))?;
+    fx.t3.delete(eligible_native);
+
+    let cfg_path = fx.env.instrukt_home().join("instrukt.yaml");
+    let cfg_text = std::fs::read_to_string(&cfg_path)?.replace("enabled: true", "enabled: false");
+    std::fs::write(&cfg_path, cfg_text)?;
+
+    // Run one-shot `instrukt tick` sweeps past MaxAge spaced past DEFAULT_SWEEP
+    // (30m) so every tick executes a real sweep and time-hashed digest seeking
+    // reaches past the leading preserved page.
+    let mut retired = false;
+    for hour in 0u8..24 {
+        fx.tick_at(&format!("2030-01-20T{hour:02}:00:00Z"));
+        if feedback_binding_count(&home, eligible_key)? == 0 {
+            retired = true;
+            break;
+        }
+    }
+    assert!(
+        retired,
+        "one-shot `instrukt tick` must retire eligible key {eligible_key} past >1 full page of preserved bindings"
+    );
+    let remaining: i64 = instrukt_core::state_db::StateRead::open_as_found(&home)?
+        .ok_or_else(|| anyhow::anyhow!("state db missing"))?
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM runtime_bindings WHERE kind='feedback'",
+            [],
+            |r| r.get(0),
+        )?;
+    assert_eq!(remaining, 9, "all 9 archived bindings must survive");
+    Ok(())
+}

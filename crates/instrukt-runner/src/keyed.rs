@@ -16,10 +16,12 @@ mod _feedback;
 mod _findings;
 use crate::sessions::SessionsError;
 use crate::state::{self, RunnerState, StateError};
-pub(crate) use _feedback::FEEDBACK_KIND;
 pub use _feedback::{
     FEEDBACK_CURATION_PROCEDURE, FEEDBACK_KEY_PREFIX, feedback_key, is_valid_feedback_key,
     start_feedback,
+};
+pub(crate) use _feedback::{
+    FEEDBACK_KIND, FeedbackRetirementSeek, maintain_obsolete_feedback_starts,
 };
 pub(crate) use _findings::note;
 
