@@ -155,9 +155,9 @@ returns to intake rather than editing intake's pending block in place.
 ### 4. Write the complete review report
 
 Write `architecture-review-findings` on every pass before stamping, covering
-the relevant organizing lenses and triggered checks, the arithmetic verdict,
-and concise clean-pass substance when no findings remain (no mandatory `N/A`
-inventories):
+the relevant organizing lenses (`sdlc/policy/definition-of-done-lanes`) and
+triggered checks, the arithmetic verdict, and concise clean-pass substance when
+no findings remain:
 
 ```bash
 instrukt todo artifacts write {slug} architecture-review-findings <content>

@@ -1,11 +1,11 @@
 ---
-source_sha256: 5926b714dc2aadd267d9735e8bd3b5c1a133469785ffff206058983658268498
+source_sha256: 5c50078ca5570b9039d0b22c90afeda93d2d70b061bb4367aee6c905fc6a885e
 model: gemini-4-neon
 ---
 ## Engineering judgment hierarchy
 
 - MUST weigh competing engineering concerns in strict tier order (higher outranks lower) -- prevents defensive over-engineering against simplicity:
-  1. Authorized outcomes & genuine invariants = human intent, trust/security boundaries, data integrity, public-surface privacy, bounded-context ownership, external compatibility, required lifecycle guarantees.
+  1. Authorized outcomes & genuine invariants = human-authorized outcomes (without treating unverified mechanism hints as directives or granting exemptions from standing principles, `general/policy/conflict-resolution`), trust/security boundaries, data integrity, public-surface privacy, bounded-context ownership, external compatibility, required lifecycle guarantees.
   2. Architectural economy = extend existing operation/owner, minimize new durable state/protocols/cross-context contracts/failure modes; PREFER smallest complete change justified by outcome.
   3. Proportionate operational cost & resilience = optimize against measured workload, credible failures and actual harm (`sdlc/concept/defect-evidence`); NEVER add persistent cache, parallel state machine or cross-context contract merely to save a rare external call or speculative tail race (proven quota exhaustion | loss of authorized decision = tier 1).
   4. Local craft preferences = style, decomposition preferences and optional polish where they improve code without adding complexity or blocking delivery for aesthetics.

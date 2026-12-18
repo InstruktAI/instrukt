@@ -1,5 +1,5 @@
 ---
-source_sha256: f8390afb8f999d2946407b7bdd03a016bf29105cd2a4b0a96d3a2fe0ba8ac58d
+source_sha256: 10bda4526d8e1241ba47d711d52d22f3b99bac9a9ae413856cd2820f98f33633
 model: gemini-4-neon
 ---
 ## Dispatch Rules
@@ -12,7 +12,7 @@ model: gemini-4-neon
 - MAY fallback to next configured available entry after proven rejection before native session creation (`instrukt todo attempt --not-started`); ambiguous start retains identity for reconciliation, no duplicate.
 ## Review Quality Gate (Orchestrator-Owned)
 - workflow boundary refuses every preparation/build verdict unless phase-specific report exists and binds current digest + current reviewed target; orchestrator runs substance check (not second review or checklist-form audit):
-1. MUST open current report and confirm it substantively judges the whole change and surfaces actually touched, with grounded `Method:` and evidence on every finding (no mandatory `N/A` inventories required).
+1. MUST open current report and confirm it substantively judges the whole change and surfaces actually touched, with grounded `Method:` and evidence on every finding.
 2. MUST for zero blocking findings verify `Why No Issues` evidence is target-specific.
 3. MUST if either fails reject review and re-dispatch with configured reviewer role selection, coordinates only naming prior report digest and missing substance (`sdlc/procedure/lifecycle/review`).
 ## Orchestration Loop

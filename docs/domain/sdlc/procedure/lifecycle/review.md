@@ -16,9 +16,11 @@ description: Shared whole-change review execution contract for lenses, consequen
 
 Apply one independent whole-change review contract to every review target. The
 invoking procedure owns target resolution, the intent basis available for scope
-review, and where the result is delivered. This procedure owns the five
-organizing review lenses, consequence-based evidence standard, citation rules,
-severity schema, verdict arithmetic, and reviewer separation.
+review, and where the result is delivered. This procedure owns the shared
+review execution flow, consequence-based evidence standard, citation rules,
+severity schema, verdict arithmetic, and reviewer separation;
+`sdlc/policy/definition-of-done-lanes` defines the five organizing review
+lenses and surface-triggered specialist checks.
 
 ## Preconditions
 
@@ -93,35 +95,10 @@ the author's framing from setting your baseline.
 
 **Ask the primary whole-change question:** *is this change a good, economical
 evolution of this system in service of the authorized outcome?* Evaluate the
-target as one coherent change across five organizing lenses (defined in full in
-`sdlc/policy/definition-of-done-lanes`, loaded on demand for triggered surface
-checks):
-
-1. **Intent & Scope Fidelity** — every material required outcome is delivered
-   and proved; nothing is silently dropped or narrowed; no unrequested
-   behavior, policy-amplified gold-plating, or unauthorized directive text
-   slipped in (`bug` work obeys its root-cause scope clamp).
-2. **Architectural Economy & Home Reuse** — existing paths, project homes, and
-   single bounded-context owners are reused rather than duplicated; new durable
-   state, protocols, dependencies, and mechanisms earn their place against a
-   smaller working extension; superseded or redundant code is removed upfront
-   rather than deferred; outside-call costs are proportionate (zero avoidable
-   recurring polling; bounded one-shot event reads do not force local caches).
-3. **Correctness & Reachable Defects** — real bugs, boundary contracts,
-   reachable shared-resource waits, visible error handling (no silent failures
-   or unjustified fallbacks), sound type invariants, no code grading free text
-   or policing agent coordination (`sdlc/policy/no-semantic-validators`), and
-   accurate comments/logging on changed paths.
-4. **Security & Privacy Boundaries** — trace exposure changes through callers
-   and outputs; enforce secrets, input validation, injection, authorization,
-   public-surface privacy, agent input/disclosure boundaries, clean committed
-   config, and CI/supply-chain integrity.
-5. **Real-Boundary Proof & Contracts** — tests catch real production mutations
-   at real boundaries without anti-patterns (`sdlc/policy/testing`,
-   `sdlc/policy/quality-predicate-registry`); schema changes carry forward
-   migrations and golden fixtures (`sdlc/policy/backward-compatibility-hygiene`);
-   affected docs, config surfaces, and directive text are updated and clean
-   (`sdlc/policy/process-change-authority` when process contracts change).
+target as one coherent change across the five organizing lenses defined in
+`sdlc/policy/definition-of-done-lanes` — **Intent & Scope Fidelity**,
+**Architectural Economy & Home Reuse**, **Correctness & Reachable Defects**,
+**Security & Privacy Boundaries**, and **Real-Boundary Proof & Contracts**.
 
 **Load specialist checks only when the changed surface triggers them.** Pull
 in the relevant sections of `sdlc/policy/definition-of-done-lanes`, project
@@ -129,8 +106,8 @@ focus points (`homes`, affected domain/feature specs, language policies), and
 specialist policies (`sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry`,
 `sdlc/policy/security-awareness`, `sdlc/policy/process-change-authority`,
 `sdlc/principle/module-depth`) for the surfaces this diff actually touches.
-Do **not** generate mandatory `N/A` inventories for untouched surfaces, universal
-14-row `TQ-*` matrices, or repetitive clean-pass essays across unchanged areas.
+Report concrete findings and concise assessment substance for the surfaces
+actually touched; omit untriggered specialist checks.
 
 **Size the review to the change.** Read the whole target before deciding
 whether to assign focused sub-investigations. Where you can hold the change
@@ -144,9 +121,8 @@ When assigning a fresh investigator, start it fresh (never a fork of your
 conversation), pass only the concrete question, exact target addresses,
 established primary sources, and finding rules of Step 4 — never a preferred
 verdict — and reconcile its returned evidence against the whole change yourself.
-Recording the review report and verdict always stays with you. Note briefly in
-the report if a separate investigator contributed evidence; do not write a
-model-selection compliance essay.
+Recording the review report and verdict always stays with you; note briefly in
+the report when a separate investigator contributed evidence.
 
 **Report substance, not ceremony.** Every review report records:
 - What was reviewed (target identity, base..head or artifact digest, intent basis).
@@ -344,11 +320,19 @@ artifact.
 
 ### 6. Bound the convergence
 
-Scope is frozen before review begins: the authorized intent — and any
-independently reviewed architecture or design contract where one exists — forms
-the fixed denominator every finding is judged against. When an optional plan
-exists, its file placement, helper names, and decomposition are not part of that
-denominator (`sdlc/policy/preparation-artifact-quality`).
+Scope is frozen before review begins: the authorized intent (`input`, approved
+`prd`, or verified bug `diagnosis`) and standing principles and invariants form
+the fixed denominator every finding is judged against. Technical designs —
+including an optional reviewed `architecture` or `implementation-plan` — remain
+falsifiable engineering hypotheses (`sdlc/policy/preparation-artifact-quality`):
+when grounded implementation evidence disproves a design premise, the
+continuing owner may revise the design directly, updating any affected pending
+design snippets and recording the disproving evidence and decision in `log`
+(consulting an independent peer on consequential turns). Independent review
+judges the delivered change and revised design on their merits against
+authorized intent, architectural economy, and standing principles rather than
+treating a superseded draft as an unchallengeable denominator; file placement,
+helper names, and decomposition differences are never findings by themselves.
 Remediation closes valid findings within that scope; a valid omission finding
 may add material. Architectural cost is continuously reviewable: new durable
 state, protocols, parallel mechanisms, storage, or dependencies introduced

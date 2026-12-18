@@ -1,5 +1,5 @@
 ---
-source_sha256: 54798b59792ead8861a828564ec89799fc8fae5f1065043836cb2b3fca08a202
+source_sha256: f914a82b14890505ca6b56545e1f7db8e8167ba0e3b5b092c47929714e61b9e1
 model: gemini-4-neon
 ---
 - catalog = recognition semantics/runtime branches for `sdlc/procedure/lifecycle/coordinate` (posture/mechanism); outsider reads role session states, judgment owner, smallest coordinator act, stop, settlement; read applicable case on fleet-attention event or message, not checklist; most sessions need nothing.
@@ -237,7 +237,7 @@ model: gemini-4-neon
 
 ### NC-44-b Compatible subsystem extensions
 - evidence = both plans/work, subsystem/contracts; judgment/execution = Coordinator boundary, each orchestrator own work.
-- MUST send each claimant boundary by address and record dependency reading current prerequisites via `instrukt todo show <slug>` first and passing every still-live prerequisite plus `<other>` (`instrukt todo update <slug> --after <live-existing>,<other>`, or `--after <other>` when none are live, omitting already-delivered ones since `--after` replaces the list and resolves live slugs); nobody else told; settle dependency recorded/both owners work boundary.
+- MUST send each claimant boundary by address and record dependency through `instrukt todo update`, preserving every still-live prerequisite and omitting already-delivered ones (`sdlc/policy/todo-creation-discipline`; check help per `general/policy/command-contract-read`); nobody else told; settle dependency recorded/both owners work boundary.
 
 ### NC-44-c Incompatible behavior
 - evidence = both specified behaviors/creation records; judgment = concerned people via origins.

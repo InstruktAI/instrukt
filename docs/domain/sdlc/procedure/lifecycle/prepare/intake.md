@@ -103,17 +103,18 @@ Decision rule:
 
 - **Single-pillar feature** → regular todo flow. Author the feature spec under
   the touched context's directory; one todo carries the work.
-- **Multi-pillar feature, slices INDEPENDENT** → apply Step 4's grouping
-  safeguards (creation-time `--after` ordering for any dependent slices,
-  first-revision holds plus written-ahead carrier reassignment onto `main`
-  whenever parent pending documentation is already published on `main`, and no
-  stranded local pending carriers): create a container todo first, then one
-  child per pillar using `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <container> [--after <dep>]`. Read the container's full scope first; each
-  child partitions the parent's existing scope — adding no functional or business
-  scope absent from the parent. A child that needs scope not present in the parent
-  is a NEW todo, not a grouped child. Each child owns its own feature spec(s) 1:1;
-  there is no shared feature spec across children. Each child has its own PRD
-  workflow.artifact scoped to its slice. Children deliver independently.
+- **Multi-pillar feature, slices INDEPENDENT** → apply the grouped-child
+  partitioning rules in `sdlc/policy/todo-creation-discipline` (creating
+  foundational children first with creation-time prerequisite ordering,
+  partitioning only the parent's existing scope with verbatim constraints and
+  origin pointer, and reconciling published or local parent pending carriers
+  with first-revision holds where applicable). Create a container todo first,
+  then one child per pillar through `instrukt todo create` (check command help
+  for exact flags per `general/policy/command-contract-read`). A child that
+  needs scope not present in the parent is a NEW todo, not a grouped child.
+  Each child owns its own feature spec(s) 1:1; there is no shared feature spec
+  across children. Each child has its own PRD workflow.artifact scoped to its
+  slice. Children deliver independently.
 - **Multi-pillar feature, slices MUST land together** (e.g., a new event
   taxonomy where every consumer needs the coordinated update on the same
   day) → keep a single todo with multiple per-context commits. Independence
@@ -271,14 +272,14 @@ pattern as the duplicate triage in `diagnose`:
   message (the configured runtime message instruction), substance only — no
   acknowledgement, no echo. Never block on it: if that session is absent or flaky,
   move on.
-- A **dormant prepared/unclaimed** todo this premise depends on → read current
-  prerequisites from `instrukt todo show {slug}` and record the edge preserving
-  every still-live prerequisite (omitting already-delivered prerequisites, since
-  `--after` replaces the full list and resolves live slugs):
-  `instrukt todo update {slug} --after <live-existing>,{dep}` (or `--after {dep}` when none are live). The edge **records the ordering
-  dependency that gates dispatch** — an unmet dependency holds the dependent until
-  the dep is satisfied. That gate is the reliable backbone; the message above is
-  the best-effort enhancement on top of it.
+- A **dormant prepared/unclaimed** todo this premise depends on → record the
+  dependency edge through `instrukt todo update`, preserving every still-live
+  prerequisite and omitting already-delivered ones
+  (`sdlc/policy/todo-creation-discipline`; check command help for exact flags
+  per `general/policy/command-contract-read`). The edge **records the ordering
+  dependency that gates dispatch** — an unmet dependency holds the dependent
+  until the dep is satisfied. That gate is the reliable backbone; the message
+  above is the best-effort enhancement on top of it.
 
 **Acting on a supersession.** A supersession judgment from this orchestrator is a
 hypothesis, not a verdict, and it touches another's existing work — so obsoleting
@@ -396,8 +397,8 @@ Calibration applies: for a novice PO, frame in goals and outcomes; for an expert
 
 As the conversation progresses, assess the size and nature of the work and decide how to route it:
 
-- **Small or standard work** — once the PRD is reviewed and approved, continue directly into continuing-owner discovery, design, early thin-slice proof, and build under `sdlc/procedure/lifecycle/overview`. No separate `architecture_skipped` ceremony stamp is needed on the default route; call optional specialist preparation (`architect`/`planner`) only when genuinely warranted (cross-cutting redesign, major new persistence/protocol contracts, or multi-session coordination).
-- **Large / epic work** — ground the decomposition decision in actual source files and working sibling capabilities under the scope-and-size gate (`sdlc/policy/definition-of-ready`, Gate 2) and orient the PO in plain register before acting (`general/policy/leadership`). Keep one cohesive delivery with internal compiling increments and early seam proof in `<slug>/work` when pieces share a coordinated cutover or internal increments offer equivalent proof with less overhead. Only when Gate 2 grounds an inter-todo split (independently valuable shippable slices, or separating a foundational seam onto `main` first to prevent a speculative monolith) create grouped children via `instrukt todo create <child> "<content>" --kind <k> --approved --group <container> [--after <dep>]` — creating any foundational/prerequisite child first and passing `--after <foundation>` at creation time for every dependent child so grouping (which adds no dependency edge on its own) never makes dependent children eligible before their foundation delivers, preserving every still-live prerequisite (omitting already-delivered ones) on any later `--after <live-existing>,<new>` update, and handling any existing parent pending documentation cleanly: whenever parent pending carriers are already published on `main` (or whenever publishing partitioned pending carriers ahead), create affected children **held from their first revision** naming the reassignment branch's merge onto `main` and publish the partitioned carriers onto `main` via the written-ahead one-off worktree, review, and `instrukt repo submit` path (`sdlc/policy/todo-creation-discipline`) so no parent markers remain orphaned on `main` and no foundation delivery folds dependent contracts prematurely; when parent pending docs exist only locally (absent from `main`), either publish them ahead that way or carry each child's contract slice in its `input` for authoring in `<child>/work` (the first grouped child permanently converts the parent into a stateless structural holder, with each child carrying its own prepare/work track).
+- **Small or standard work** — once the PRD is reviewed and approved, continue directly into continuing-owner discovery, design, early thin-slice proof, and build under `sdlc/procedure/lifecycle/overview`; call optional specialist preparation (`architect`/`planner`) only when cross-cutting redesign, major new persistence/protocol contracts, or multi-session coordination genuinely warrants it.
+- **Large / epic work** — ground the decomposition decision in actual source files and working sibling capabilities under the scope-and-increments gate of `sdlc/policy/definition-of-ready` and orient the PO in plain register before acting (`general/policy/leadership`). Keep one cohesive delivery with internal compiling increments and early seam proof in `<slug>/work` when pieces share a coordinated cutover or internal increments offer equivalent proof with less overhead. Only when that gate grounds an inter-todo split (independently valuable shippable slices, or separating a foundational seam onto `main` first to prevent a speculative monolith), partition into grouped children under `sdlc/policy/todo-creation-discipline` (creating foundational children first with creation-time prerequisite ordering, preserving only live prerequisites on later updates, copying constraints and origin pointer verbatim, and reconciling published or local parent pending carriers with first-revision holds where applicable).
 
 **Irreversibility classification (repository todos only).** Evaluate in prose whether this specific todo crosses a one-way door whose harm reverting a commit cannot undo — such as lossy or destructive data/schema changes, breaking published or external contracts, moving a security or trust boundary, or unrecallable external side effects (`general/principle/intelligence-boundaries`). Never classify `kind: task` todos and never rely on pre-declared project area lists or code heuristics. When the todo crosses a one-way door, record the irreversible classification and reason with `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`) and state the crossing, mitigation factors, and rollback/recovery posture in `prd` under **Risks, deferrals, and open decisions** so human accountability and independent review see it upfront (`general/policy/leadership`).
 
@@ -478,13 +479,14 @@ specialist preparation when warranted) once approved.
 - **`prd_approved` stamp** — recorded when the human confirms, or when the
   review report concludes that the human's earlier approval carries. The human
   always owns the intent it records.
-- **Grouped child todos** when a grounded Gate 2 split is executed — created via `--group <container>`, with each child carrying its own slice and prepare/work track while the parent becomes a stateless structural holder.
+- **Grouped child todos** when a grounded split under the scope-and-increments gate of `sdlc/policy/definition-of-ready` is executed — partitioned under `sdlc/policy/todo-creation-discipline`, with each child carrying its own slice and prepare/work track while the parent becomes a stateless structural holder.
 - **Dependency edges + overlap reconciliation** (step 1.6) — an undeclared
-  dependency is recorded preserving every still-live prerequisite via
-  `instrukt todo update {slug} --after <live-existing>,{dep}` (or `--after {dep}` when none are live); overlap
-  where this premise yields is reconciled into the PRD Scope or surfaced to the PO;
-  a supersession is escalated to the human, and a superseded todo already building
-  is halted only on certainty.
+  dependency is recorded through `instrukt todo update`, preserving every
+  still-live prerequisite and omitting already-delivered ones
+  (`sdlc/policy/todo-creation-discipline`); overlap where this premise yields
+  is reconciled into the PRD Scope or surfaced to the PO; a supersession is
+  escalated to the human, and a superseded todo already building is halted only
+  on certainty.
 
 ## Recovery
 

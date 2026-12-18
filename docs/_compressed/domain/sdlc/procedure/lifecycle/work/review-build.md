@@ -1,8 +1,8 @@
 ---
-source_sha256: 30d28f8effb3e2ad4e7b142ddabca132279207a2cba5825554bd6cd6608b9b1f
+source_sha256: 3f8425bc579b59df0d30647d5d72bb51a56d64c7c307995fa060dad2d286fb42
 model: gemini-4-neon
 ---
-- scope = independent static white-box review of committed candidate HEAD for one slug supplied by `todo-orchestrator`, ahead of live behavioral verification (`sdlc/procedure/lifecycle/overview`); load surface-triggered specialist policies (`sdlc/policy/definition-of-done-lanes`, `sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry`, `sdlc/policy/backward-compatibility-hygiene`, `sdlc/policy/security-awareness`, `sdlc/policy/code-quality-practices`, `sdlc/policy/preparation-artifact-quality`) on demand; judgment/static boundary from `sdlc/procedure/lifecycle/review`.
+- scope = independent static white-box review of committed candidate HEAD for one slug supplied by `todo-orchestrator`, ahead of live behavioral verification (`sdlc/procedure/lifecycle/overview`); load surface-triggered specialist policies (`sdlc/policy/definition-of-done-lanes`, `sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry`, `sdlc/policy/backward-compatibility-hygiene`, `sdlc/policy/security-awareness`, `sdlc/policy/code-quality-practices`, `sdlc/policy/preparation-artifact-quality`) on demand; execution, consequence-based severity and static boundary from `sdlc/procedure/lifecycle/review`; five organizing lenses and triggered specialist checks from `sdlc/policy/definition-of-done-lanes`.
 - preconditions = dispatched slug with clean committed candidate HEAD in `<slug>/work`; resolvable `input` every kind, approved `prd` for feature, `diagnosis` when recorded for bug; optional `architecture`, `implementation-plan`, `plan-review-findings`, `quality-checklist` read when present (their absence on continuing-owner route is normal). Unresolved slug/required intent -> report blocker, stop; NEVER substitute another todo.
 - configured conversation read = <!-- @config: runtime.read_thread -->
 - configured peer messaging for relaying accepted owner intent decisions = <!-- @config: runtime.message_peer -->

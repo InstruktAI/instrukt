@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'Build phase. Execute implementation plan tasks, commit per task, and manage deferrals.'
+description: 'Build phase. Realize approved intent in <slug>/work through early thin-slice proof, cohesive commits, pending docs, and deferral tracking.'
 visibility: local
 role: builder
 parameters:
@@ -74,8 +74,7 @@ rejection pass.)
        invalidate sign-off): the nearest existing end-to-end operation, the
        precise missing capability, any new durable state or contracts, and the
        smallest executable experiment capable of falsifying the approach.
-     - *Unconditional runtime transition note (all repository todos, routine and
-       substantial):* until runtime planless `--build-started` support lands,
+     - **Build-entry note (all repository todos, routine and substantial):**
        when no qualifying `implementation-plan` already exists (reuse an
        existing qualifying plan rather than rewriting it, because rewriting
        creates a new version and invalidates prior irreversibility sign-off),
@@ -83,16 +82,16 @@ rejection pass.)
        brief approach, concrete one-way-door mitigation and rollback/recovery
        posture when irreversible, verified root-cause statement when an obvious
        `bug` skipped a separate `diagnosis` artifact, and one
-       ` ```referenced-paths ` block of expected touched files) into
-       `implementation-plan` *before* irreversibility classification and
-       `--build-started` (exempted from formal multi-task plan format under
-       `sdlc/policy/preparation-artifact-quality`). For irreversible todos
-       awaiting human sign-off on pre-alignment binaries, author any required
+       ` ```referenced-paths ` block of expected touched files for code-drift
+       detection) into `implementation-plan` *before* irreversibility
+       classification and `--build-started` (under the continuing-owner
+       build-entry note contract in `sdlc/policy/preparation-artifact-quality`).
+       For irreversible todos awaiting human sign-off, author any required
        pending contract/scenario updates and reserve bindings
        (`instrukt specs reserve`) in `<slug>/work` first, then follow
-       `sdlc/procedure/lifecycle/overview` Step 2 (`plan-reviewer` before
-       unclaiming rather than a manual `--hold`) so native GitHub and local
-       sign-off wakeups remain intact.
+       `sdlc/procedure/lifecycle/overview` (Continuing Engineering Ownership:
+       run `plan-reviewer` before unclaiming rather than placing a manual hold)
+       so native GitHub and local sign-off wakeups remain intact.
    - **Before writing executable code** (including any thin-slice proof):
      - The continuing engineering owner classifies any one-way-door
        irreversibility honestly and records
@@ -124,9 +123,10 @@ rejection pass.)
        protocols, or caller knowledge (`sdlc/policy/code-quality`,
        `sdlc/policy/preparation-artifact-quality`). A continuing engineering
        owner revises the approach directly (consulting an independent peer under
-       `sdlc/policy/peer-invocation` on consequential turns) and records the
-       decision in `log`; a delegated `builder` pauses and surfaces the design
-       contradiction to `todo-orchestrator`.
+       `sdlc/policy/peer-invocation` on consequential turns), updates any
+       affected pending design snippets in `<slug>/work`, and records the
+       disproving evidence and decision in `log`; a delegated `builder` pauses
+       and surfaces the design contradiction to `todo-orchestrator`.
 3. **Implement cleanly inside `<slug>/work`.**
    - Resolve the active worktree root with `git rev-parse --show-toplevel` and
      target every edit strictly inside that root (`sdlc/policy/version-control-safety`).

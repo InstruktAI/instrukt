@@ -23,9 +23,10 @@ policies (`sdlc/policy/definition-of-done-lanes`, `sdlc/policy/testing`,
 `sdlc/policy/quality-predicate-registry`, `sdlc/policy/backward-compatibility-hygiene`,
 `sdlc/policy/security-awareness`, `sdlc/policy/code-quality-practices`,
 `sdlc/policy/preparation-artifact-quality`) on demand for the surfaces the diff
-actually touches. The shared review procedure supplies the five organizing
-lenses, consequence-based severity, and static review boundary
-(`sdlc/procedure/lifecycle/review`).
+actually touches. The shared review procedure (`sdlc/procedure/lifecycle/review`) owns execution,
+consequence-based severity, and the static review boundary;
+`sdlc/policy/definition-of-done-lanes` defines the five organizing lenses and
+surface-triggered specialist checks.
 
 ## Preconditions
 

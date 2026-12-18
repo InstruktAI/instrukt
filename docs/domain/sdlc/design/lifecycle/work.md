@@ -22,7 +22,8 @@ live behavioral verification.
 - `input` (and approved `prd` for features, or settled `diagnosis` for bugs)
 - project `homes`, domain specs, and working sibling capabilities
 - in-scope feature-spec scenarios
-- optional `architecture` or `implementation-plan` when specialist passes ran
+- concise build-entry note in `implementation-plan` (or optional specialist
+  `architecture` and formal `implementation-plan` when specialist passes ran)
 - computed supporting context and evidence where automation can provide it
 
 **Outputs**
@@ -41,9 +42,12 @@ live behavioral verification.
   directly in `<slug>/work` while no child workspace attempt is open; a
   delegated `builder` worker is optional when delegation earns its keep (and
   never edits upstream prepare artifacts while delegated).
-- Independent exact-SHA static review (`build-reviewer`) and independent live
-  behavioral verification (`verifier`) always run in separate sessions distinct
-  from every writer.
+- Independent exact-SHA static review (`build-reviewer`) always runs in a
+  separate session distinct from every writer; when live behavioral verification
+  executes (Tier 1 or Tier 2 under `sdlc/policy/live-verification`),
+  independent `verifier` likewise runs in a separate session distinct from
+  every writer (Tier 0 prose or deterministic changes record `tier_0_skip`
+  without dispatching `verifier`).
 - Fixes are treated as new work that must be re-reviewed, and repeated
   failures on the same invariant or disproportionate machinery trigger upward
   design reconsideration rather than symptom patching.

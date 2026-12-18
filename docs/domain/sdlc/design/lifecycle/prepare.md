@@ -11,17 +11,17 @@ description: 'Prepare phase design: todo-orchestrator performs feature intake wi
 ## Purpose
 
 Define how preparation turns a problem impulse into grounded intent and
-falsifiable technical direction without forcing a mandatory conveyor belt.
+falsifiable technical direction for continuing engineering ownership.
 
 One continuing `todo-orchestrator` drives the todo in prose from the factual
 ledger. For `feature` work it performs intake itself in the human's
 conversation, routes the PRD through independent `prd-reviewer`, and obtains
 human PRD approval. Once intent is settled, the continuing engineering owner
-handles discovery, design notes, and early thin-slice proof directly in
-`<slug>/work` by default — invoking optional specialist `architect` or
-`planner` passes (and their reviewers) only when cross-cutting scale,
-multi-session coordination, or architectural contention genuinely warrants
-separate artifacts.
+handles discovery, its build-entry note in `implementation-plan`, and early
+thin-slice proof directly in `<slug>/work` by default — invoking optional
+specialist `architect` or `planner` passes (and their reviewers) when
+cross-cutting scale, multi-session coordination, or architectural contention
+warrants separate artifacts.
 
 ## Inputs/Outputs
 
@@ -37,22 +37,22 @@ separate artifacts.
 **Outputs**
 
 - `prd` (intake, `kind: feature`) — plus the feature spec snippet with Gherkin for Category A work
-- concise falsifiable design note in `log` (or optional `architecture` + pending design snippets / optional `implementation-plan` when specialist passes run)
+- concise build-entry note in `implementation-plan` (plus optional `log` design notes, or optional `architecture` + pending design snippets and formal `implementation-plan` when specialist passes run)
 
 ## Invariants
 
 - One continuing `todo-orchestrator` drives the lifecycle in prose from the
   factual ledger (`instrukt todo show <slug> --json`), retaining its configured
-  frontier model through repository delivery rather than stepping down after
-  intake (`sdlc/procedure/lifecycle/overview`).
+  frontier model through repository delivery (`sdlc/procedure/lifecycle/overview`).
 - Feature intake (`sdlc/procedure/lifecycle/prepare/intake`) is the
   orchestrator's own work so the human's words reach the PRD's author directly,
   with independent `prd-reviewer` review before human approval (`prd_approved`
   enforced in code before build or finalization).
 - Separate `architect`/`architecture-reviewer` and `planner`/`plan-reviewer`
-  passes are optional callable specialists, not mandatory stations. Technical
-  designs and plans remain falsifiable hypotheses subject to revision whenever
-  early executable proof or implementation evidence contradicts them.
+  passes are optional callable specialists (with `plan-reviewer` also gating
+  irreversible sign-off on the build-entry note). Technical designs and plans
+  remain falsifiable hypotheses subject to revision whenever early executable
+  proof or implementation evidence contradicts them.
 - Human refinement of intent invalidates downstream approvals and re-enters
   intake.
 - Automation supplies supporting facts for judgment; it does not decide
@@ -76,7 +76,7 @@ than a fixed state machine:
 | Primitive | Procedure | Role | Default / Gate |
 | --- | --- | --- | --- |
 | Intake (`feature`) | `sdlc/procedure/lifecycle/prepare/intake` | `todo-orchestrator` + `prd-reviewer` | Required for `feature`; `prd_approved` (human gate) |
-| Discovery & design note | `sdlc/procedure/lifecycle/overview` / `build` | `todo-orchestrator` (continuing owner) | Default for all repo work; adversarial peer challenge on consequential turns |
+| Discovery & build-entry note | `sdlc/procedure/lifecycle/overview`, `sdlc/procedure/lifecycle/work/build` | `todo-orchestrator` (continuing owner) | Default for all repo work; adversarial peer challenge on consequential turns; `plan-reviewer` before human sign-off when irreversible |
 | Architecture (optional) | `sdlc/procedure/lifecycle/prepare/architecture` | `architect` (+ optional `architecture-reviewer`) | Optional specialist for substantial cross-cutting structural work |
 | Plan (optional) | `sdlc/procedure/lifecycle/prepare/plan-draft` | `planner` (+ optional `plan-reviewer`) | Optional specialist when coordination or multi-session resumption warrants a formal plan |
 
@@ -95,8 +95,10 @@ When scale, cross-cutting structural change, or multi-session coordination
 warrants a dedicated specialist pass, `todo-orchestrator` dispatches
 `architect` or `planner` in `<slug>/work` and optionally its independent
 reviewer (`architecture-reviewer` / `plan-reviewer`). Otherwise, the continuing
-owner proceeds directly from discovery and `--build-started` into thin-slice
-executable proof and implementation.
+owner records its concise build-entry note in `implementation-plan` (running
+`plan-reviewer` before human sign-off when irreversible), crosses
+`--build-started`, and proceeds directly into thin-slice executable proof and
+implementation.
 
 ### No human in the conversation
 

@@ -41,22 +41,22 @@ place where the authorized horizon and its shaping become inspectable.
 - For a `bug`, the approved intent is `input` (the reported symptom) and a
   verified, code-grounded root cause (the causal mechanism) must be present —
   via a `diagnosis` artifact for formal planning and non-obvious bugs, or a
-  concise verified root-cause statement inside the transitional continuing-owner
-  build-entry `implementation-plan` itself (never `log` alone, which is excluded
-  from the irreversibility sign-off preparation digest) when an obvious bug uses
-  that transitional route (`sdlc/policy/preparation-artifact-quality`). The plan
-  or note must derive its fix and verification from that root cause; an absent
-  or unverified root cause on a `bug` is a blocker, not an approvable state.
-- **Transitional continuing-owner build-entry note (`sdlc/policy/preparation-artifact-quality`):**
-  when `implementation-plan` is a concise transitional build-entry note authored
-  by the continuing owner (for example to activate native irreversibility
-  sign-off waiting on a pre-alignment runtime), enforce every substantive
-  safeguard below — independent smallest-working-extension baseline, outcome
-  coverage, architectural economy, domain ownership, governing contracts,
-  `referenced-paths` drift coverage, concrete one-way-door mitigation and
-  rollback/recovery posture when irreversible, and verified root cause for bugs
-  — without requiring formal multi-task `Delivers:` formatting or per-task
-  headers.
+  concise verified root-cause statement inside the continuing-owner build-entry
+  `implementation-plan` note itself (never `log` alone, which is excluded from
+  the irreversibility sign-off preparation digest) when an obvious bug uses
+  that build-entry note route (`sdlc/policy/preparation-artifact-quality`). The
+  plan or note must derive its fix and verification from that root cause; an
+  absent or unverified root cause on a `bug` is a blocker, not an approvable
+  state.
+- **Continuing-owner build-entry note (`sdlc/policy/preparation-artifact-quality`):**
+  when `implementation-plan` is a concise build-entry note authored by the
+  continuing owner rather than a formal specialist plan, enforce every
+  substantive safeguard below — independent smallest-working-extension
+  baseline, outcome coverage, architectural economy, domain ownership,
+  governing contracts, `referenced-paths` drift coverage, concrete one-way-door
+  mitigation and rollback/recovery posture when irreversible, and verified root
+  cause for bugs — without requiring formal multi-task `Delivers:` formatting
+  or per-task headers.
 
 ## Steps
 
@@ -73,7 +73,7 @@ your own independent baseline from intent and the codebase.**
    reading author design reasoning yet.
 2. Read the approved intent artifact — `prd` for a `feature`, `input` for a
    `change` or `bug` (retaining `input` even when a seeded plan exists). For a
-   `bug`, read `diagnosis` when present (on an obvious bug using a transitional
+   `bug`, read `diagnosis` when present (on an obvious bug using a
    continuing-owner build-entry note without a separate `diagnosis` artifact,
    verify its root-cause statement inside `implementation-plan` in item 5).
 3. Inspect the codebase directly: read project architecture homes (`homes` when
@@ -111,13 +111,13 @@ outcome stated in `input` for a `change` or `bug`) to the concrete deliverables
    copying upstream prose walls.
 2. Point to the delivering task(s) (using `@implementation-plan#task-header` or
    task identifier for a formal plan, or the concrete approach/deliverable
-   section of a transitional continuing-owner build-entry note) without copying
+   section of a continuing-owner build-entry note) without copying
    task prose.
 3. State in one sentence how the referenced deliverables satisfy the criterion.
 
 Prefer stable headers when referencing upstream artifacts, but never block
 approval solely because an upstream intent document lacks a Markdown anchor or
-because a transitional build-entry note omits formal multi-task structure
+because a continuing-owner build-entry note omits formal multi-task structure
 (`sdlc/policy/preparation-artifact-quality`).
 
 Findings:
@@ -133,7 +133,7 @@ Findings:
   referencing it -> Important (per `sdlc/policy/preparation-artifact-quality`:
   upstream intent is referenced, not copied).
 
-The reviewer cannot approve the plan (or transitional build-entry note) while
+The reviewer cannot approve the plan (or build-entry note) while
 any material approved outcome lacks concrete deliverables in the delivery
 analysis.
 
@@ -155,20 +155,17 @@ callers answers a different question than the one the change raises.
 
 ### 3. Scope & size
 
-Validate DOR Gate 2 (Scope & size). The plan must describe one coherent,
-bounded delivery. It may span builder sessions only when durable task
-boundaries, completed-work evidence, and an unambiguous resumption point make
-continuation possible without rediscovery. Apply the splitting heuristics from
-the Definition of Ready policy against the grounded implementation surface,
-not just the PRD prose or counts of files and tasks.
+Validate the scope-and-increments gate of `sdlc/policy/definition-of-ready`.
+The plan must describe one coherent, bounded delivery grounded in the actual
+implementation surface, not just PRD prose or counts of files and tasks.
 
 A decomposition finding must cite concrete architectural risk, new durable
 state, or blast radius and explain why internal compiling increments with early
 seam proof inside `<slug>/work` (and durable resumption notes) cannot adequately
-manage the delivery risk (`sdlc/policy/definition-of-ready`, Gate 2). File
-count, task count, or the mere existence of separable engineering phases where
-internal increments offer equivalent proof with less coordination overhead are
-never sufficient grounds to force an inter-todo split.
+manage the delivery risk (`sdlc/policy/definition-of-ready`). File count, task
+count, or the mere existence of separable engineering phases where internal
+increments offer equivalent proof with less coordination overhead are never
+sufficient grounds to force an inter-todo split.
 
 - Plan bundles multiple unrelated independently shippable product workstreams ->
   Critical.
@@ -178,7 +175,7 @@ never sufficient grounds to force an inter-todo split.
   Critical (naming the concrete risk that internal increments leave uncontained).
 
 This is not auto-remediable — scope splits require the drafter, not the
-reviewer. If Gate 2 fails with that evidence, mark `needs_work`.
+reviewer. If the scope-and-increments gate fails with that evidence, mark `needs_work`.
 
 Technical readiness conflicts remain between the preparer and reviewer. Never
 route one to the human intent path or ask the human to waive a readiness gate.
@@ -378,11 +375,11 @@ Requirement-Violation, and so is a bug plan that patches locally where its
 
 ### 6. Architectural subtraction & triggered specialist gates
 
-Evaluate the plan whole through the five organizing lenses of
-`sdlc/procedure/lifecycle/review` and load specialist sections of
-`sdlc/policy/definition-of-done-lanes` only for the surfaces the plan actually
-touches. Report concrete findings and concise clean-pass substance — do **not**
-produce a mandatory 15-row `N/A` table or audit untouched surfaces.
+Evaluate the plan whole through the five organizing lenses defined in
+`sdlc/policy/definition-of-done-lanes` (under the shared review execution
+contract `sdlc/procedure/lifecycle/review`), loading specialist checks only for
+the surfaces the plan actually touches. Report concrete findings and concise
+clean-pass substance for touched surfaces; omit untriggered checks.
 
 Apply these key gates whenever triggered by the plan:
 

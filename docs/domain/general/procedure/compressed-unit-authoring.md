@@ -61,7 +61,9 @@ byte target (`general/principle/communication-compression`).
    permission, condition, exception, scope limit, threshold, owner and order.
    Preserve the source's exact modality: reserve `MUST` and `NEVER` for
    inviolable invariants; express `SHOULD`, rebuttable defaults, and craft
-   preferences as `PREFER`, and permissions as `MAY`. Upgrading a `SHOULD` or
+   preferences as `PREFER`, and permissions as `MAY`; state heuristics, open
+   questions, and descriptive context in plain declarative form rather than
+   forcing a rule keyword onto them. Upgrading a `SHOULD` or
    default into `MUST` or `NEVER` is a fidelity defect on par with dropping an
    invariant (`general/spec/agent-shorthand`). Merge repeated statements of one
    rule into one line retaining its one-clause reason. Keep source order,

@@ -60,9 +60,9 @@ One continuing engineering owner (`todo-orchestrator`, operating under
 early executable proof, implementation, testing, pending documentation updates,
 and remediation directly in `<slug>/work` while no child workspace attempt is
 open. Separate `architect`, `planner`, `plan-reviewer`, `builder`, `deferrer`,
-and `finalizer` dispatches are **optional specialist procedures**, not
-mandatory conveyor-belt stations; invoke them only when scale, specialization,
-or genuine architectural contention earns the handoff.
+and `finalizer` dispatches are **optional specialist procedures**, invoked only
+when scale, specialization, or genuine architectural contention earns the
+handoff.
 
 Keep the **hard-boundary and consequential-evidence stamps** in normal flow:
 build entry (`--build-started`, which enforces PRD approval, irreversibility
@@ -74,12 +74,11 @@ pending drift on a retained preparation artifact), `--deferrals-processed`
 (whenever a `deferrals` artifact exists on the todo, recorded directly by the
 continuing owner or optional `deferrer` after triaging entries so the ledger's
 open-deferrals check clears), `--finalize-ready`, `--kickback`, and scheduled
-task occurrences. Intermediate conveyor-belt ceremony stamps
+task occurrences. Optional-specialist completion and skip stamps
 (`architecture_review`, `plan_review`, `architecture_skipped`, `intent-checked`,
-`build-complete`) are omitted on the default continuing-owner route (and used
-only when an optional delegated role attempt requires its own completion stamp,
-or when `--build-complete` clears a stale finalize-ready state on a same-head
-revision).
+`build-complete`) are used only when an optional specialist pass runs (or when
+`plan_review` activates native irreversibility sign-off waiting, or
+`--build-complete` clears a stale finalize-ready state on a same-head revision).
 
 - **Repository work (`bug`, `change`, or `feature` after human PRD approval):**
   1. **Orient in repository reality first.** Ground five things before designing
@@ -89,61 +88,59 @@ revision).
      architecture homes map (`homes` when present), and trace a working sibling
      capability end-to-end; (c) **surrounding work** — check `instrukt todo list`
      and active worktrees for overlapping shared-contract work or contested
-     ownership (serialize genuinely conflicting decisions via `--after` while
-     independent work continues); (d) **executable evidence** — identify how to
-     exercise existing behavior, where tests live, and which checks are
-     authoritative; and (e) **the mandate** — own the smallest complete
-     solution justified by the outcome and reconsider it whenever evidence
-     changes (`sdlc/procedure/lifecycle/work/build`). For a non-obvious bug,
-     establish the verified root cause first
-     (`sdlc/procedure/lifecycle/prepare/diagnose` or an optional independent
-     `diagnoser`). If the factual ledger reports pending drift on a retained
-     preparation artifact (`prd`, `architecture`, or `implementation-plan`),
-     adjudicate and record `--drift-reviewed` yourself (or via optional
-     `drift-analyzer`) before building so substantive PRD drift re-engages
-     human approval.
+     ownership (serialize genuinely conflicting decisions through
+     `instrukt todo update`, preserving every still-live prerequisite and
+     omitting already-delivered ones under
+     `sdlc/policy/todo-creation-discipline`, while independent work continues);
+     (d) **executable evidence** — identify how to exercise existing behavior,
+     where tests live, and which checks are authoritative; and (e) **the
+     mandate** — own the smallest complete solution justified by the outcome and
+     reconsider it whenever evidence changes
+     (`sdlc/procedure/lifecycle/work/build`). For a non-obvious bug, establish
+     the verified root cause first (`sdlc/procedure/lifecycle/prepare/diagnose`
+     or an optional independent `diagnoser`). If the factual ledger reports
+     pending drift on a retained preparation artifact (`prd`, `architecture`, or
+     `implementation-plan`), adjudicate and record `--drift-reviewed` yourself
+     (or via optional `drift-analyzer`) before building so substantive PRD drift
+     re-engages human approval.
   2. **Design and challenge before crossing build entry.**
      - For substantial, cross-cutting, or external-boundary work:
-       - Write a concise, falsifiable design note in `log` (or in an optional
-         `architecture` / `implementation-plan` artifact *before*
-         irreversibility sign-off so later preparation writes never invalidate
-         sign-off): the nearest existing end-to-end operation, the precise
-         missing capability, any new durable state or contracts, why a smaller
-         extension does not suffice, and the smallest executable experiment that
-         can prove the design wrong.
+       - Write a concise, falsifiable design note in `log` (or include it in the
+         build-entry `implementation-plan` note below *before* irreversibility
+         sign-off so later preparation writes never invalidate sign-off): the
+         nearest existing end-to-end operation, the precise missing capability,
+         any new durable state or contracts, why a smaller extension does not
+         suffice, and the smallest executable experiment that can prove the
+         design wrong.
        - Consult one independent adversarial peer (`sdlc/policy/peer-invocation`)
          on consequential architectural choices *before* committing broad code,
          sending the problem and primary sources rather than a preferred answer.
-     - *Unconditional runtime transition note (all repository todos, routine and
-       substantial):* until runtime planless `--build-started` support lands,
-       the installed `instrukt` binary requires an `implementation-plan`
-       artifact to accept `--build-started`. When no qualifying
-       `implementation-plan` already exists, the continuing engineering owner
-       alone (never a delegated `builder`, and never overwriting an existing
-       qualifying plan) writes a concise build-entry design note into
-       `implementation-plan` (target scope, brief approach, concrete one-way-door
-       mitigation and rollback/recovery posture when irreversible, verified
-       root-cause statement when an obvious `bug` skipped a separate `diagnosis`
-       artifact, and one ` ```referenced-paths ` block of expected touched files
-       so code-drift detection stays active — exempted from formal multi-task
-       plan format under `sdlc/policy/preparation-artifact-quality`) *before*
-       Step 3 irreversibility classification and `--build-started`. For ordinary
-       reversible todos (or when `workflow.irreversible_sign_off` is off), no
-       `planner` or `plan-reviewer` dispatch is required. On pre-alignment
-       binaries when a todo IS classified irreversible with
+     - **Build-entry note (all repository todos, routine and substantial):**
+       when no qualifying `implementation-plan` already exists, the continuing
+       engineering owner alone (never a delegated `builder`, and never
+       overwriting an existing qualifying plan) writes a concise build-entry
+       note into `implementation-plan` (target scope, brief approach, concrete
+       one-way-door mitigation and rollback/recovery posture when irreversible,
+       verified root-cause statement when an obvious `bug` skipped a separate
+       `diagnosis` artifact, and one ` ```referenced-paths ` block of expected
+       touched files for code-drift detection — under the continuing-owner
+       build-entry note contract in `sdlc/policy/preparation-artifact-quality`)
+       *before* Step 3 irreversibility classification and `--build-started`. For
+       ordinary reversible todos (or when `workflow.irreversible_sign_off` is
+       off), proceed directly to Step 3 with no `planner` or `plan-reviewer`
+       dispatch. When a todo is classified irreversible with
        `workflow.irreversible_sign_off` enabled and no current human sign-off
        exists yet, author any required pending contract/scenario updates and
        reserve scenario bindings (`instrukt specs reserve`) in `<slug>/work`
-       first, then run an optional `plan-reviewer` pass on `implementation-plan`
-       (`plan_review: approve`, under `review-plan`'s transitional build-entry
-       note contract) before unclaiming for sign-off — never place a manual
-       `--hold` for sign-off, because manual holds suppress GitHub mention
-       wakeups and block `--build-started` after local sign-off, whereas
-       `plan_review: approve` activates native `waiting_for_irreversibility_sign_off`
-       across both local conversation and GitHub channels without premature
-       re-dispatch. Once runtime planless `--build-started` and plan-free
-       irreversibility waiting are active, omit `implementation-plan` and
-       `plan-reviewer` on the default route.
+       first, then run `plan-reviewer` on `implementation-plan`
+       (`plan_review: approve`, under
+       `sdlc/procedure/lifecycle/prepare/review-plan`'s build-entry note
+       contract) before unclaiming for sign-off — never place a manual `--hold`
+       for sign-off, because manual holds suppress GitHub mention wakeups and
+       block `--build-started` after local sign-off, whereas
+       `plan_review: approve` activates native
+       `waiting_for_irreversibility_sign_off` across both local conversation and
+       GitHub channels without premature re-dispatch.
   3. **Classify irreversibility and cross the build-entry gate.** Before
      writing executable code (including any thin-slice proof) on either the
      continuing-owner route or an optional delegated `builder` route, classify
@@ -175,10 +172,10 @@ revision).
      `log` — current technical decisions, their reasons, consequential rejected
      approaches, executable evidence, and open uncertainties — so a successor
      can resume intelligent ownership without reconstructing this conversation.
-     When any out-of-scope entries are recorded in `deferrals`, triage every
-     entry directly under `sdlc/policy/todo-creation-discipline` and record
-     `instrukt todo stamp {slug} --deferrals-processed` (or dispatch optional
-     `deferrer`) before finalization.
+     When any out-of-scope entries are recorded in `deferrals`, load
+     `sdlc/policy/todo-creation-discipline` on demand, triage every entry
+     directly, and record `instrukt todo stamp {slug} --deferrals-processed`
+     (or dispatch optional `deferrer`) before finalization.
   5. **Independent review & live verification on the exact clean HEAD.**
      Dispatch an independent `build-reviewer`
      (`sdlc/procedure/lifecycle/work/review-build`) against the exact clean
@@ -230,9 +227,7 @@ revision).
 
 Because this session serves as the todo's continuing engineering owner from
 discovery through remediation, retain your configured frontier model throughout
-repository delivery rather than stepping down after intake. Only a pure
-coordination-only session delegating all engineering work may step down under
-`general/procedure/switching-own-model`.
+repository delivery.
 
 ### Waiting & Re-Dispatch Discipline
 
@@ -362,16 +357,15 @@ When invoking a peer role or exchanging messages across sessions (for example
    an `input` version that has not yet cleared preparation entry — including
    initial entry, an unchanged `input` returning after an earlier unresolved
    entry stop (such as after an operator confirmation), or a materially revised
-   `input` — apply the preparation-entry audit in
-   `sdlc/policy/todo-creation-discipline` — including, for human-lineage work
-   across every kind (`feature`, `change`, `bug`, `task`), the one read-only
-   comparison against the authorizing human conversation via
-   `runtime.read_thread` and origin return via `runtime.message_peer`.
+   `input` — load `sdlc/policy/todo-creation-discipline` on demand and execute
+   its preparation-entry audit (verifying human-lineage `input` fidelity
+   against its originating conversation before deriving work).
 
    **Correct a feature/change mismatch.** You own the kind decision at that
    audit, during your own intake and when the planner returns new evidence. Apply
    `sdlc/policy/todo-creation-discipline` in either direction. For a settled
-   change, choose planning or the bounded fast track. A capability
+   change, proceed on the continuing-owner delivery route (or dispatch optional
+   specialist planning when warranted). A capability
    needing product decisions goes to feature intake.
    Once intake develops that intent, finish the feature route through PRD
    approval. Keep adjacent suggestions outside the requested outcome.
@@ -404,8 +398,8 @@ When invoking a peer role or exchanging messages across sessions (for example
    `git rev-parse --verify "<canonical-ref>^{commit}"`). On any fatal ref or
    history lookup error, never treat a fill or workflow as absent — resolve any
    stopped `planner` attempt FIRST on the clean, unheld todo, log the
-   diagnostic, and stop/unclaim without dispatching. Before dispatching
-   `planner` or fast-track `builder`, check `<canonical-ref>`:
+   diagnostic, and stop/unclaim without dispatching. Before entering build or
+   dispatching an optional preparation or build specialist, check `<canonical-ref>`:
    - **Published fill currency (for fills untouched by `{slug}`):** For
      `docs/project/spec/verification-substrate.md` and
      `docs/project/policy/reliability-checklist.md` (when not added, edited,
@@ -447,13 +441,12 @@ When invoking a peer role or exchanging messages across sessions (for example
        application changes, its reviewed pending Layer 1 and Layer 2 fills
        written ahead and merged onto main while it is held) following the
        tracked written-ahead sequence (`sdlc/procedure/verification-bootstrap`).
-       Read `{slug}`'s current prerequisites from `instrukt todo show {slug}`,
-       append `<bootstrap-slug>` preserving every still-live prerequisite and
-       omitting already-delivered ones (`--after` replaces the list and
-       resolves live slugs:
-       `instrukt todo update {slug} --after <live-existing>,<bootstrap-slug>`,
-       or `--after <bootstrap-slug>` when none are live), and release the claim
-       (`instrukt todo update {slug} --unclaim`) **without** setting `--hold` so
+       Record `<bootstrap-slug>` as a prerequisite of `{slug}` through
+       `instrukt todo update`, preserving every still-live prerequisite and
+       omitting already-delivered ones (`sdlc/policy/todo-creation-discipline`;
+       check command help for exact flags per
+       `general/policy/command-contract-read`), and release the claim
+       (`instrukt todo update {slug} --unclaim`) **without** setting a hold so
        `{slug}` automatically becomes eligible once `<bootstrap-slug>` delivers
        onto canonical main (if woken earlier while `<bootstrap-slug>` is still
        undelivered on `<canonical-ref>`, simply unclaim and stop).
@@ -595,13 +588,13 @@ When invoking a peer role or exchanging messages across sessions (for example
            `sdlc/policy/live-verification`): establish `<bootstrap-slug>` with
            its reviewed pending Layer 1 and Layer 2 fills written ahead and
            merged onto main while it is held, following the tracked
-           written-ahead sequence (`sdlc/procedure/verification-bootstrap`), append
-           `<bootstrap-slug>` to `{slug}`'s prerequisites preserving every
-           still-live prerequisite and omitting already-delivered ones (`--after`
-           replaces the list and resolves live slugs:
-           `instrukt todo update {slug} --after <live-existing>,<bootstrap-slug>`,
-           or `--after <bootstrap-slug>` when none are live), and release the
-           claim (`instrukt todo update {slug} --unclaim`, without `--hold` so
+           written-ahead sequence (`sdlc/procedure/verification-bootstrap`),
+           record `<bootstrap-slug>` as a prerequisite of `{slug}` through
+           `instrukt todo update`, preserving every still-live prerequisite and
+           omitting already-delivered ones
+           (`sdlc/policy/todo-creation-discipline`; check command help for exact
+           flags per `general/policy/command-contract-read`), and release the
+           claim (`instrukt todo update {slug} --unclaim`, without a hold so
            delivery of `<bootstrap-slug>` automatically re-enables this todo);
            once `<bootstrap-slug>` delivers onto canonical main, synchronize the
            retained `<slug>/work` directly (or via optional `finalizer`) with
@@ -618,9 +611,11 @@ When invoking a peer role or exchanging messages across sessions (for example
              commit, and obtain fresh static `build-reviewer` approval and live
              verification (Step 4b) on the resulting exact HEAD.
            - Exceeding this todo's frozen scope, file a tracked prerequisite
-             substrate todo, preserve still-live prerequisites (omitting
-             already-delivered ones) with `--after <live-existing>,<prereq>`,
-             and unclaim (`--unclaim`, without `--hold`) as above.
+             substrate todo, record it as a prerequisite through
+             `instrukt todo update` preserving every still-live prerequisite and
+             omitting already-delivered ones
+             (`sdlc/policy/todo-creation-discipline`), and unclaim without a
+             hold as above.
          - If blocked by external host tooling, missing private raw-evidence
            storage for a public-repo workflow edit/bootstrap, or a brand-new
            external paid/legal third-party credential, place an explicit hold

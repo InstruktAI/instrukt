@@ -1,5 +1,5 @@
 ---
-source_sha256: 2b2c8fcf29f8c6aa908105efca6cb64c3cbbff8a1d8b2359187e3d8bfed2ab33
+source_sha256: aae2d15929a62886c35038c6ffbbb4117118e89b9596b3132c0cc0d9c0388ec4
 model: gemini-4-neon
 ---
 - MUST read `general/spec/agent-shorthand` and `general/spec/snippet-authoring-schema`.
@@ -13,7 +13,7 @@ model: gemini-4-neon
 ## 3. Read source
 - MUST open named file, not rendering; preserve every `@config` directive exactly; compress body after frontmatter excluding `planned` additions and taking current side of `planned-change`; for step 2 instead apply own todo's `planned` content, replacement side of its `planned-change` and companion replacing parent; `instrukt docs get <id> --target <slug>` shows delivered text with configured values resolved.
 ## 4. Extract
-- MUST retain every behavioral rule and preserve exact source modality: `MUST`/`NEVER` for inviolable invariants only, `PREFER` for `SHOULD`/rebuttable defaults/craft preferences, `MAY` for permissions; retain conditions, exceptions, scope, thresholds, owners and order; deduplicate repeated rules flat retaining one-clause reason; source order, headings only for needed distinctions, ordered steps numbered.
+- MUST retain every behavioral rule and preserve exact source modality: `MUST`/`NEVER` for inviolable invariants only, `PREFER` for `SHOULD`/rebuttable defaults/craft preferences, `MAY` for permissions, and plain declarative form for heuristics, open questions and descriptive context rather than forcing a rule keyword onto them; retain conditions, exceptions, scope, thresholds, owners and order; deduplicate repeated rules flat retaining one-clause reason; source order, headings only for needed distinctions, ordered steps numbered.
 - NEVER upgrade a `SHOULD`, default or craft preference into `MUST` or `NEVER` (`general/spec/agent-shorthand`) -- modality inflation is a fidelity defect on par with dropping an invariant.
 - NEVER weaken/drop invariant for byte target, compression ratio or runtime cap (`general/principle/communication-compression`).
 ## 5. Notation

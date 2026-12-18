@@ -1,5 +1,5 @@
 ---
-source_sha256: 9f17299b206f3ac8c0fd73045e88a1a11241df08f1a0bede4ef2e5f57877ad65
+source_sha256: 4b699504ffa8e28f456d64ae3966be19253b9f63492151e8a848901f0e7464c3
 model: gemini-4-neon
 ---
 - agent shorthand = protocol for compression when enabled, not when to enable; [general/principle/communication-compression](../principle/communication-compression.md) governs opt-in.
@@ -32,7 +32,7 @@ model: gemini-4-neon
 - MUST use plain ASCII only, no typographic quotes, dashes, arrows or other non-ASCII symbols.
 - MUST use one flat list, each line `- `, one line per rule; headings only for source parts reader must distinguish; ordered steps stay numbered.
 - MUST open rule lines with one keyword matching source modality: `MUST` = inviolable requirement; `NEVER` = inviolable prohibition; `MAY` = permitted not required; `PREFER` = rebuttable default, `SHOULD` or craft guidance yielding to stated reason or higher-tier concern; rule in telegraphic words.
-- NEVER upgrade a `SHOULD`, default or preference into `MUST` or `NEVER`.
+- NEVER upgrade a `SHOULD`, default or preference into `MUST` or `NEVER`; state heuristics, open questions and descriptive context in plain declarative form (or fact lines) rather than forcing a rule keyword onto them.
 - MUST put reason after ` -- ` in one clause naming invariant protected or failure prevented.
 - fact line = `<term> = <meaning>` (term rules rest on).
 - connectives = `->` leads to or then; `|` or; `vs` two forces in tension.

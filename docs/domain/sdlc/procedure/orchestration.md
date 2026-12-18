@@ -55,7 +55,7 @@ current reviewed target. The orchestrator verifies the report's substance:
 
 1. Open the current phase-specific report and confirm it substantively judges
    the whole change and the surfaces actually touched, with grounded `Method:`
-   and evidence on every finding (no mandatory `N/A` inventories are required).
+   and evidence on every finding.
 2. When the review reports zero blocking findings, verify the required
    `Why No Issues` evidence is specific to the target.
 3. If either check fails, reject the review and re-dispatch with the reviewer

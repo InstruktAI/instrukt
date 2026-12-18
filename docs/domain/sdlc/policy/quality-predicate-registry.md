@@ -22,10 +22,9 @@ precisely without repeating boilerplate.
   recording a non-obvious boundary proof. Author evidence directs attention and
   never substitutes for independent judgment.
 
-Do not produce universal 14-row `TQ-01`–`TQ-14` `N/A` matrices across plans,
-`quality-checklist`, or review reports. Only triggered predicates and concrete
-defects need mention; silence on an untriggered predicate is normal. Do not
-copy or reinterpret the predicate text.
+Only triggered predicates and concrete defects need mention; silence on an
+untriggered predicate is normal. Cite predicate IDs without copying or
+reinterpreting the predicate text.
 
 ### Test-quality predicates
 
@@ -58,9 +57,8 @@ them.
 
 Stable failure-mode IDs let authors and reviewers name concrete test-quality
 defects precisely without re-deriving criteria in prose. Applying the registry
-on demand against actual changed tests and behaviors preserves rigor while
-avoiding compliance matrices that reward `N/A` accounting over real behavioral
-proof.
+on demand against actual changed tests and behaviors keeps attention on real
+behavioral proof for the surfaces touched.
 
 ## Scope
 

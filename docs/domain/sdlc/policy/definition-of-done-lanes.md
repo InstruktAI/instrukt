@@ -57,9 +57,8 @@ authorship violates the project ruling.
 
 Evaluate the change whole through the five organizing lenses, and consult the
 specialist check sections below **only when the changed surface triggers
-them**. Report concrete findings and concise clean-pass substance — never
-produce a mandatory `N/A` inventory across untouched checks or restate rules
-that did not apply. Silence on an untriggered surface check is normal.
+them**. Report concrete findings and concise clean-pass substance for the
+surfaces actually touched; silence on an untriggered surface check is normal.
 
 ### A verdict and its supporting evidence are written together
 
@@ -366,19 +365,19 @@ This check triggers whenever the change alters testable behavior, adds or modifi
 Apply the policy, not a per-function reflex:
 
 - **Coverage is the scenario inventory, not "every new function."** A coverage finding requires an **unbound feature-spec scenario this change delivers** (absent one — internal machinery or contract-defining artifacts — missing tests are not a finding).
-- **Respect scenario-authorship authority and language unit-test boundaries (`sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry` `TQ-10`).** On `kind: feature` (and any route with planner-frozen scenarios), a build pass that adds or widens a scenario is a finding; on planless continuing-owner `change` or `bug` work, the continuing owner may author pending scenario updates before coding (at most one regression scenario encoding the exact reported symptom for a `bug`), audited here for strict derivation from authorized `input`/`diagnosis` (any scenario beyond authorized intent is invention and a finding). Adding a prohibited unit test (including one wearing a `functional` label against non-boundary internals — verify against `sdlc/concept/functional-test-boundary`) is a finding on every route.
+- **Respect scenario-authorship authority and language unit-test boundaries (`sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry` `TQ-10`).** Apply the scenario-authorship authority in `sdlc/policy/testing` (build passes on `kind: feature` or planner-frozen routes never add or widen scenarios; continuing-owner `change` or `bug` work may author pending scenario updates before binding their tests, with at most one symptom-exact regression scenario on a `bug`, audited here for strict derivation from authorized `input`/`diagnosis`). Adding a prohibited unit test (including one wearing a `functional` label against non-boundary internals — verify against `sdlc/concept/functional-test-boundary`) is a finding on every route.
 - **Spec-delivered test specs:** every assertion from the spec-delivery commit must still exist; a removed or weakened assertion is **Critical** (diff the spec-delivery commit against the final assertions).
 - **Apply `TQ-03` to placement as well as strength.** Identify the production mutation and the smallest real boundary that exposes it. For a proposed move or removal, verify the destination catches each distinct regression or identify the protection that makes the test redundant.
 - **Superseded owned-data shapes (`sdlc/policy/backward-compatibility-hygiene`):** reject any test that pins an old config, artifact, or persisted-aggregate schema meant to migrate forward, even when a `TQ-11` migration and golden-fixture test already exist; schema-evolution coverage belongs in the `vN → vN+1` migration test asserting the current shape.
 - **Refactor leftovers and filesystem-inventory snapshots:** reject refactor-leftover existence checks asserting a removed source path remains absent, and reject filesystem-inventory snapshots produced by walking a directory tree (assert a direct condition such as "no files written to this root" instead).
 - **String-assertion exemption list:** an untouched test file on the project's string-assertion exemption list is acceptable; if the change touches a listed file, it must migrate to snapshots and be removed from the exemption list in the same change.
-- **Apply `TQ-01`–`TQ-14` from `sdlc/policy/quality-predicate-registry` and the weak-test, snapshot, isolation, and reservation rules in `sdlc/policy/testing`** (including rejecting unreserved or colliding scenario bindings at plan review via `instrukt specs reserve`, placeholder/xfail spec tests, static-property meta-tests `TQ-08`, language placement breaches `TQ-10`, missing migration golden fixtures `TQ-11`, unreviewed snapshot deltas `TQ-12`, and test or hook-boundary isolation breaches `TQ-14`).
+- **Apply `TQ-01`–`TQ-14` from `sdlc/policy/quality-predicate-registry` and the weak-test, snapshot, isolation, and reservation rules in `sdlc/policy/testing`** (including rejecting unreserved or colliding scenario bindings via `instrukt specs reserve`, placeholder/xfail spec tests, static-property meta-tests `TQ-08`, language placement breaches `TQ-10`, missing migration golden fixtures `TQ-11`, unreviewed snapshot deltas `TQ-12`, and test or hook-boundary isolation breaches `TQ-14`).
 - **Browser / web UI changes without downstream live verification:** verify observable behavior independently via review browser smoke, CI browser verification, or a separate `verifier` pass per `sdlc/procedure/lifecycle/review`.
 
 Severity guidance:
 
 - Weakening or deleting prepare-delivered spec assertions → **Critical**.
-- Unreserved or colliding scenario binding at plan review → **Requirement-Violation**.
+- Unreserved or colliding scenario binding → **Requirement-Violation**.
 - An unbound in-scope scenario this change delivers (absent a project opt-out) → **Important**.
 - Weak test, unnameable killing mutation, `functional`-marked non-boundary unit test (**Critical** if weakening/replacing a prepare-delivered assertion), unreviewed snapshot delta, or other `TQ-01`–`TQ-14` / `sdlc/policy/testing` breach → **Important**.
 - Missing browser-smoke verification on a browser/UI change carrying no downstream `verifier` pass (`HOTFIX_DEFERRED` or ad-hoc commit) → **Important**.
@@ -499,7 +498,7 @@ changes or adds a documented behavioral contract, the corresponding doc snippet
 (`general/procedure/doc-snippet-authoring`) for lifecycle work, or directly for
 an in-place correction. A behavioral delta whose contract snippet was not updated, with no
 recorded `doc_impact_none: <reason>`, is a finding. This is the build/commit-review
-backstop to the plan-review documentation hard gate, so a forgotten snippet update
+backstop to preparation documentation reflection, so a forgotten snippet update
 cannot reach delivery.
 
 **No account- or installation-specific literals in committed configuration
@@ -733,7 +732,7 @@ Severity guidance:
 
 **Authority:** `sdlc/policy/todo-creation-discipline` and `general/policy/documentation-discipline`.
 
-Conditional lane. Triggers for an ad-hoc commit review with no prepare artifacts, or for a fast-track lifecycle review where no separate preparation pass authored pending docs; when a todo's preparation pass already authored pending docs on `<slug>/work`, the Documentation and Doc-hygiene lanes assess them directly and this lane verifies no contract delta was missed.
+Conditional lane. Triggers for an ad-hoc commit review with no prepare artifacts, or for a continuing-owner lifecycle review where no separate preparation pass authored pending docs; when a todo's preparation pass already authored pending docs on `<slug>/work`, the Documentation and Doc-hygiene lanes assess them directly and this lane verifies no contract delta was missed.
 
 For an ad-hoc commit review, establish whether the work qualified for its execution route under the intake contract. Commit size, file count and absence of prepare artifacts do not establish a violation.
 
@@ -767,7 +766,7 @@ sharpened by the `diagnosis` root cause. Verify:
 4. Investigation and documentation sections are complete.
 5. Unless the project opts out of test authorship, a reproduction test exists before
    the fix, binding either a pre-existing scenario or the single regression
-   scenario authored for this symptom before coding (by the continuing owner, or
+   scenario authored for this symptom before binding its test (by the continuing owner, or
    by an optional plan phase; `sdlc/policy/testing`: the bug-lane exception). A contract-defining artifact with no bindable scenario
    needs no test (`sdlc/policy/testing`: a
    contract-defining artifact is its own spec).
@@ -807,11 +806,11 @@ wrong about it, not a general softening of root-cause rigor.
 ## Rationale
 
 Review quality comes from answering whether a change is a sound, economical
-evolution of the system — not from filling out 15 mandatory `N/A` rows or
-postponing simplification until after everything else passes. Organizing the
-catalog into five lenses with surface-triggered specialist reference checks
-keeps every hard invariant intact while focusing reviewer attention on real
-architectural cost, reachable defects, ownership, security, and proof.
+evolution of the system, checking architectural economy upfront alongside
+correctness. Organizing the catalog into five lenses with surface-triggered
+specialist reference checks keeps every hard invariant intact while focusing
+reviewer attention on real architectural cost, reachable defects, ownership,
+security, and proof.
 
 Separating investigators remains useful when a change is larger than one
 reviewer can hold whole; on a change one reviewer holds whole, focused whole-
@@ -819,8 +818,9 @@ change inspection catches cross-file interactions that fragmented checklists
 miss.
 
 Defining the lenses and specialist checks once here prevents drift between
-build review, commit review, and optional preparation reviews, and keeps each
-check anchored to its owning Definition of Done gate or requirement contract.
+build review, commit review, PRD review, and optional preparation reviews, and
+keeps each check anchored to its owning Definition of Done gate or requirement
+contract.
 
 Every check asks whether a change is right, and a narrowing can be right at every
 step while the rule it lands on ends up catching nothing. Correctness is
@@ -828,12 +828,12 @@ evaluated per claim; coverage is a property of the whole rule, and no per-claim
 check reads it. That is why a narrowing arrives as its most persuasive form — a
 fact correction, a field-name fix, a false premise removed — and passes review on
 the strength of being true. Asking what a restriction withdraws is the only
-question that reads the rule rather than the claim, and it costs one sentence.
+question that reads the rule rather than the claim, and it costs one sentence
 from an author who already knows the answer.
 
 ## Scope
 
-Applies to build reviews, commit reviews, and prepare-plan review anticipation.
+Applies to build reviews, commit reviews, PRD reviews, and optional preparation reviews.
 
 ## Enforcement
 

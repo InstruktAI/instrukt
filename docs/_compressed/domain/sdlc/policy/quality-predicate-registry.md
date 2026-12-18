@@ -1,10 +1,10 @@
 ---
-source_sha256: a4117391ccdb4d1d8c5b105fa6eced681a598b44f99d22a7a0bc20193134ef8e
+source_sha256: 8575255067aab8ee3317e6ee6fc1f8fc38339a86504db7020cf91eabfa56ce8f
 model: gemini-4-neon
 ---
 - registry = phase-neutral named failure-mode IDs (`TQ-01`..`TQ-14`), one stable meaning each; NEVER copy or reinterpret text.
 - MUST engineering owners and optional planners select test evidence by actual failure modes of changed behavior and honor every applicable predicate; independent reviewers apply every diff-triggered predicate and cite `TQ-*` IDs on concrete defects or non-obvious boundary proofs (author evidence directs attention only, never proof).
-- NEVER emit universal 14-row `TQ-01`..`TQ-14` `N/A` matrices across plans, `quality-checklist` or review reports -- silence on untriggered predicates is normal.
+- mention only triggered predicates and concrete defects -- silence on untriggered predicates is normal.
 ## Test-quality predicates
 - `TQ-01` = any added/changed test: reject acceptance missing valid `<spec_id>` + `UC-<id>` or internal borrowing ID; unbound requires wiring smoke, language/project-admitted decision or interaction, `TQ-11` migration fixture or explicit project exception; reject test targeting contract-defining declaration that is its own spec; bug regression binds approved regression scenario, not unbound exception. Evidence: binding ID | named sanctioned exception + why; native binding lint then review.
 - `TQ-02` = any functional test: reject internal-symbol entry instead of real caller surface, fake in-process collaborator bypassing real chain, test-only production hook staging behavior. Evidence: named real entry and every faked process/network boundary; review judgment.

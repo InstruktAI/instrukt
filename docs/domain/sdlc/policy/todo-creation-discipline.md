@@ -148,12 +148,43 @@ once, deduplicated, while preserving the existing restoration obligation.
   (`general/policy/human-contract`). Leave technical investigation to
   preparation when only the kind is at issue.
 - **Place a filing by what it waits on.** Converged work waiting on another
-  todo is created with `--after <slugs>`, and leaves the wait on its own when
-  they deliver. Converged work waiting on a concrete condition outside the
-  project's todos — the merge of a branch carrying its written-ahead
-  contracts included — is created held (`instrukt todo create`), its reason
-  naming that condition and its hold stating whether it waits on a person
-  under the hold rules above, so it is held from its first revision.
+  todo declares that prerequisite at creation (`instrukt todo create`), and
+  leaves the wait on its own when the prerequisite delivers. When updating
+  prerequisites later through `instrukt todo update`, preserve every still-live
+  prerequisite and omit already-delivered ones (check command help for exact
+  flags per `general/policy/command-contract-read`). Converged work waiting on
+  a concrete condition outside the project's todos — the merge of a branch
+  carrying its written-ahead contracts included — is created held
+  (`instrukt todo create`), its reason naming that condition and its hold
+  stating whether it waits on a person under the hold rules above, so it is
+  held from its first revision.
+- **Partition grouped children without losing ordering or pending contracts.**
+  When splitting an existing todo into grouped children through
+  `instrukt todo create` (which permanently converts the parent into a
+  stateless structural holder with frozen source `input`, while each child
+  carries its own prepare/work track):
+  1. Read the parent's full authorized scope first; each child partitions the
+     parent's existing scope without adding functional or business scope absent
+     from the parent, and copies the human's constraints and
+     originating-conversation pointer verbatim into its `input`
+     (`general/policy/human-contract`).
+  2. Create foundational or prerequisite children first and declare every
+     dependent child's prerequisite ordering at creation time (grouping adds no
+     dependency edge on its own); preserve every still-live prerequisite and
+     omit already-delivered ones on any later prerequisite update.
+  3. Reconcile parent pending documentation cleanly before proceeding. Because
+     grouping rewrites pending carriers only in the caller's working tree and
+     each child's worktree starts from canonical `main`: (a) whenever parent
+     pending carriers are already published on `main` (or whenever publishing
+     partitioned carriers ahead), create affected children held from their
+     first revision naming the reassignment branch's merge onto `main` and
+     publish the partitioned carriers onto `main` through the written-ahead
+     one-off worktree, independent review, and `instrukt repo submit` path
+     above so no parent markers remain orphaned on `main` and no foundation
+     delivery folds dependent contracts prematurely; (b) when parent pending
+     documentation exists only locally (absent from `main`), either publish it
+     ahead via path (a) or carry each child's contract slice in its `input` for
+     authoring in `<child>/work`.
 - **Run the bounded creation check before every `instrukt todo create`.** It
   is the live-work check of `general/procedure/repository-authoring`: the
   todos with each plausible match's `input`, non-todo worktrees and branches,

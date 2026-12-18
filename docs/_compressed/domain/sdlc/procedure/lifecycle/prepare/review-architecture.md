@@ -1,5 +1,5 @@
 ---
-source_sha256: c898f9261393dc7417007ba6f543d02258bb46dfccf57d891c09284c7539bb56
+source_sha256: 90252437c0174291e547a953241a8a386ddc33534eaf4a28c055deaa34235c9e
 model: gemini-4-neon
 ---
 - scope = optional specialist review when separate architecture pass is dispatched (or independent challenge reference); entry = active undelivered slug, approved `prd` (`instrukt todo artifacts read {slug} prd`), `architecture` exists.
@@ -16,5 +16,5 @@ model: gemini-4-neon
 - MUST reject bespoke infrastructure/security lacking prior art and adopt-vs-build judgment, prior art adding scope, wrong-context/duplicated policy/host-as-owner/contract-bypass (Critical), unclassified durable state or `sdlc/policy/state-storage` / `sdlc/policy/substrate-anchoring` breaches (Critical for no persisted home, derived store, unwarranted transient/diagnostic/IPC persistence, unwarranted local outbox/pre-effect store/shadow mirror/extra DB; Important for other storage breaches), and doc edits outside `architecture` structural-design ownership.
 - MUST independently judge one-way doors for repository todos (`general/principle/intelligence-boundaries`), record/revise irreversibility via `instrukt todo stamp` when missing/contradicted, and flag missing mitigation/rollback mechanics (`general/policy/leadership`).
 ### 4-5. Write report & stamp verdict
-- MUST write concise `architecture-review-findings` (`instrukt todo artifacts write {slug} architecture-review-findings <content>`) covering relevant organizing lenses and triggered checks, arithmetic verdict and clean-pass substance (no mandatory `N/A` inventories), then stamp `instrukt todo stamp {slug} --verdict approve|needs_work --phase architecture_review`.
+- MUST write concise `architecture-review-findings` (`instrukt todo artifacts write {slug} architecture-review-findings <content>`) covering relevant organizing lenses (`sdlc/policy/definition-of-done-lanes`) and triggered checks, arithmetic verdict and clean-pass substance, then stamp `instrukt todo stamp {slug} --verdict approve|needs_work --phase architecture_review`.
 - MUST apply shared validity, classification, arithmetic and re-review rules (`sdlc/procedure/lifecycle/review`); NEVER review implementation, add scope, write plan or silently repair; flag ambiguous product intent or unreachable/principle-violating PRD outcomes (`general/policy/conflict-resolution`) rather than guessing rationale.

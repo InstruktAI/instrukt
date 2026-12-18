@@ -308,8 +308,9 @@ not stone tablets.
   approach immediately rather than building defensive machinery around a flawed
   premise. A continuing engineering owner revises the design directly (with an
   independent peer challenge on consequential turns,
-  `sdlc/policy/peer-invocation`) and records the updated technical decision and
-  reason in the todo record; a delegated builder pauses and surfaces the
+  `sdlc/policy/peer-invocation`), updates any affected pending design snippets
+  in `<slug>/work`, and records the disproving evidence and updated technical
+  decision in `log`; a delegated builder pauses and surfaces the
   contradiction to `todo-orchestrator` for design reconsideration rather than
   silently inventing parallel mechanisms or patching around it.
 - **Evaluate complexity by architectural consequences, not line budgets.**
@@ -655,15 +656,14 @@ Formal `implementation-plan` artifacts (authored when an optional planning pass
 is dispatched to guide a separate builder or coordinate multi-session work) must
 provide enough detail to execute without guessing:
 
-*(Transitional continuing-owner build-entry note exception: on runtimes where
-`--build-started` still requires an `implementation-plan` artifact, a concise
-continuing-owner build-entry note carrying target scope, brief approach,
-concrete one-way-door mitigation and rollback/recovery posture when
-irreversible, a verified root-cause statement when an obvious `bug` skipped a
-separate `diagnosis` artifact, and one ` ```referenced-paths ` block of expected
-touched files satisfies the runtime gate and preserves code-drift detection
-under `artifact-currency` without requiring the per-task formal plan structure
-below.)*
+*(Continuing-owner build-entry note: on the default continuing-owner route
+without a separate specialist planning pass, a concise build-entry note in
+`implementation-plan` carrying target scope, brief approach, concrete
+one-way-door mitigation and rollback/recovery posture when irreversible, a
+verified root-cause statement when an obvious `bug` skipped a separate
+`diagnosis` artifact, and one ` ```referenced-paths ` block of expected touched
+files for code-drift detection satisfies build entry without requiring the
+formal multi-task plan structure below.)*
 
 - **Every task begins with references to the upstream items it delivers** —
   by artifact path and section header, e.g.

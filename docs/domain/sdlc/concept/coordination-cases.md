@@ -771,13 +771,11 @@ a recommended resolution, never what a person said in another conversation
   contracts.
 - **Ownership:** the Coordinator aligns the boundary; each orchestrator keeps its
   own work.
-- **Coordinator:** send each claimant the boundary by address and declare the
-  dependency that orders them — reading current prerequisites from
-  `instrukt todo show <slug>` first and passing every still-live prerequisite
-  plus `<other>` (`instrukt todo update <slug> --after <live-existing>,<other>`,
-  or `--after <other>` when none are live, omitting already-delivered ones
-  because `--after` replaces the whole list and resolves live slugs). Nobody
-  else is told.
+- **Coordinator:** send each claimant the boundary by address and record the
+  dependency that orders them through `instrukt todo update`, preserving every
+  still-live prerequisite and omitting already-delivered ones
+  (`sdlc/policy/todo-creation-discipline`; check command help for exact flags
+  per `general/policy/command-contract-read`). Nobody else is told.
 - **Stop and settlement:** settle when the dependency is recorded and both
   owners work to the boundary.
 

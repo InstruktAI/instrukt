@@ -39,8 +39,8 @@ when Step 2 finds the work spans multiple independently shippable product
 outcomes.
 
 The plan gives clear boundaries, owners, architectural-cost reasoning, and a
-first thin-slice proving step without micromanaging implementation details or
-imposing binding line-count budgets (`sdlc/policy/preparation-artifact-quality`).
+first thin-slice proving step without micromanaging implementation details
+(`sdlc/policy/preparation-artifact-quality`).
 
 ## Preconditions
 
@@ -49,13 +49,13 @@ imposing binding line-count budgets (`sdlc/policy/preparation-artifact-quality`)
    `change` has no PRD by design; `input` is its intent. Every kind retains
    `input`, including a change with a seeded `implementation-plan`; the seed
    is a technical hypothesis rather than an alternate intent authority.
-   A feature PRD has human approval before implementation begins.
+   A feature PRD has current independent review and the human's approval before
+   this phase.
    Preparation-entry comparison against a human originating conversation applies
    to `input`, not to a derived requirements or plan artifact
    (`sdlc/policy/todo-creation-discipline`).
 
-2. Optional `architecture` is read when present (absence requires no
-   `architecture-skipped` stamp).
+2. Optional `architecture` is read when present.
 3. Slug is active (not icebox, not delivered).
 
 ## Steps
@@ -190,11 +190,10 @@ the override:
   reversible); a todo already claimed and building is halted only on
   certainty — below that bar, surface to the human and let it proceed.
 - **Undeclared dependency** — this premise needs another todo's deliverable
-  never declared as `after`. Read current prerequisites from
-  `instrukt todo show {slug}` and record the edge preserving every still-live
-  prerequisite (omitting any already-delivered prerequisite, since `--after`
-  replaces the full list and resolves live slugs):
-  `instrukt todo update {slug} --after <live-existing>,<dep>` (or `--after {dep}` when none are live).
+  never declared as `after`. Record the edge through `instrukt todo update`,
+  preserving every still-live prerequisite and omitting already-delivered ones
+  (`sdlc/policy/todo-creation-discipline`; check command help for exact flags
+  per `general/policy/command-contract-read`).
 
 **Fold the findings into the plan**: overlap into _Intent & scope_, declared
 dependencies alongside the edges recorded. This step produces no artifact of
@@ -279,14 +278,17 @@ Apply the release boundary before filing any child (`general/policy/human-contra
   the proposed product partition through the orchestrator for human release
   (`general/policy/human-contract`).
 - **When grouping children (technical seam split, approved `feature` `prd`, or
-  human-released product split):** group the parent and file the children:
-  - read the parent's full authorized scope from its resolved intent artifact and any approved architecture context
-  - create foundational/prerequisite children first and create each child with `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <slug> [--after <dep>]` (passing `--after <dep>` at creation time for every dependent child so grouping, which adds no dependency edge on its own, never exposes dependent children before their prerequisites deliver), partitioning the parent's existing scope — adding no functional or business scope absent from the parent
-  - because creating the first grouped child automatically rewrites pending documentation carriers in the caller's working tree (without committing) and each child's `<child>/work` starts from canonical `main`, do not leave partitioned contracts stranded on the frozen parent's branch or orphaned parent markers on `main`: (a) whenever parent pending carriers are already published on `main` (or whenever publishing partitioned pending carriers ahead), create affected children **held from their first revision** naming the reassignment branch's merge onto `main` and publish the partitioned carriers onto `main` through the written-ahead one-off worktree, independent review, and `instrukt repo submit` path (`sdlc/policy/todo-creation-discipline`, ensuring every published parent marker is reassigned to its exact delivering child so neither orphaned parent markers nor premature foundation folds occur); (b) when parent pending documentation exists only locally (never published on `main`), either publish it ahead through path (a) or carry each child's contract slice in its `input` so that child authors its own pending carriers inside `<child>/work`
-  - copy the human's constraints and originating-conversation pointer verbatim into each child's `input` alongside its narrow scope slice (`general/policy/human-contract`); referencing the parent holder never substitutes for carrying the constraints and origin pointer
+  human-released product split):** follow the grouped-child partitioning rules
+  in `sdlc/policy/todo-creation-discipline` (reading the parent's full
+  authorized scope and any approved architecture context first, creating
+  foundational children first with creation-time prerequisite ordering,
+  preserving only live prerequisites on later updates, partitioning only
+  existing scope with verbatim constraints and origin pointer, and reconciling
+  published or local parent pending carriers with first-revision holds where
+  applicable):
   - act on a child only once its filing outcome reports it created
-  - whenever adding another dependency edge later via `instrukt todo update <child> --after ...`, read current prerequisites from `instrukt todo show <child>` first and pass every still-live prerequisite plus the new edge (`--after <live-existing>,<new-dep>`, omitting already-delivered prerequisites because `--after` replaces the whole list and resolves live slugs)
-  - stop treating the parent as directly prepare/work-ready; it is now a structural holder
+  - stop treating the parent as directly prepare/work-ready; it is now a
+    stateless structural holder
 
 If the work passes the scope/size gate, continue to plan drafting.
 
@@ -602,8 +604,7 @@ does not apply to a `bug`).
 
 ### 4. Architectural-cost check & triggered risk anticipation
 
-Ground the plan's design economy explicitly before finalizing it (without
-producing a mandatory 15-row `N/A` table or a binding line-count budget):
+Ground the plan's design economy explicitly before finalizing it:
 
 - **Smallest working extension & falsifying experiment:** Name the nearest
   existing end-to-end operation in this repository, the precise missing
@@ -619,8 +620,8 @@ producing a mandatory 15-row `N/A` table or a binding line-count budget):
 - **Triggered surface risks:** Briefly note how the plan satisfies only the
   specialist obligations actually triggered by its changed surfaces (tests and
   scenario bindings, security boundaries, config surface, schema forward
-  migrations, ADR discipline, or process-change authority). Untriggered
-  surfaces need no `N/A` row; never add a task solely to satisfy a checklist.
+  migrations, ADR discipline, or process-change authority). Omit untriggered
+  surfaces; never add a task solely to satisfy a checklist.
 
 ### 4a. Propose standing-agent event subscriptions
 
@@ -693,7 +694,12 @@ If the todo is grouped under step 2's release boundary (a purely technical seam
 split preserving the same authorized outcome, a `feature` with an approved
 `prd`, or a product/scope split the human has released):
 
-- Create foundational/prerequisite children first and create each child with `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <slug> [--after <dep>]`, one per independently deliverable slice or foundational seam, passing `--after <dep>` at creation for every dependent child (and preserving every still-live prerequisite — omitting already-delivered ones — whenever calling `instrukt todo update --after <live-existing>,<new>`), and handle parent pending contracts per Step 2 (reassignment onto `main` with affected children created held from first revision whenever parent carriers are published on `main` or written ahead under `sdlc/policy/todo-creation-discipline`, or carried in child `input` only when no parent carriers exist on `main`).
+- Partition grouped children under `sdlc/policy/todo-creation-discipline` (one
+  child per independently deliverable slice or foundational seam, with
+  foundational children created first, creation-time prerequisite ordering,
+  live-only prerequisite preservation on later updates, and parent pending
+  contracts reconciled via first-revision holds and written-ahead publication
+  when published on `main` or carried in child `input` only when local).
 - Treat the parent as a stateless holder once children group-reference it. Its retained input artifact is frozen source material; do not plan follow-up writes against the holder.
 - Each child's `input` copies the human's constraints and originating-conversation pointer verbatim (`general/policy/human-contract`) alongside the relevant subset of the parent's intent artifact and reviewer-approved architecture-snippet context.
 - Treat only the children as prepare/work targets. The parent is a holder and must not be prepared or worked as an implementation item.

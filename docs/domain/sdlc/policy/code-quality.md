@@ -13,10 +13,12 @@ visibility: internal
 When valid engineering concerns pull against each other, weigh them in this
 order — higher tiers outrank lower ones:
 
-1. **Authorized outcomes and genuine invariants.** Human-authorized intent,
-   trust and security boundaries, data integrity, public-surface privacy,
-   bounded-context ownership, external compatibility, and required lifecycle
-   guarantees.
+1. **Authorized outcomes and genuine invariants.** Human-authorized outcomes
+   (without treating unverified mechanism hints in intent as directives or
+   granting exemptions from standing principles —
+   `general/policy/conflict-resolution`), trust and security boundaries, data
+   integrity, public-surface privacy, bounded-context ownership, external
+   compatibility, and required lifecycle guarantees.
 2. **Architectural economy.** Extend the existing operation and its owner;
    minimize new durable state, coordination protocols, cross-context contracts,
    and failure modes. Prefer the smallest complete change justified by the
