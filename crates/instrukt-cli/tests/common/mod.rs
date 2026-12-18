@@ -509,16 +509,21 @@ impl TestEnv {
         let remotes = self.path("remotes");
         std::fs::create_dir_all(&remotes).unwrap();
         let host = instrukt_core::github::api_host(api_url);
-        let routed = std::process::Command::new("git")
-            .arg("config")
-            .arg("--file")
-            .arg(self.home.join(".gitconfig"))
-            .arg("--add")
-            .arg(format!("url.file://{}/.insteadOf", remotes.display()))
-            .arg(format!("https://{host}/"))
-            .status()
-            .unwrap();
-        assert!(routed.success());
+        let config = self.home.join(".gitconfig");
+        let key = format!("url.file://{}/.insteadOf", remotes.display());
+        let value = format!("https://{host}/");
+        instrukt_test_support::repo::git(
+            &self.home,
+            [
+                OsStr::new("config"),
+                OsStr::new("--file"),
+                config.as_os_str(),
+                OsStr::new("--add"),
+                OsStr::new(&key),
+                OsStr::new(&value),
+            ],
+        )
+        .unwrap();
         remotes
     }
 

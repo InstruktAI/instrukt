@@ -90,6 +90,10 @@ pub struct Ingress {
     /// at which the operator's edge forwards the receiver's inbound paths.
     #[serde(default)]
     pub url: Option<String>,
+    /// Optional global inbound conversation routes keyed by opaque route token
+    /// (parsed through `Configuration::conversation_routes`).
+    #[serde(default)]
+    pub conversations: BTreeMap<String, Value>,
 }
 
 /// Whether `url` is a valid `ingress.url`: an absolute `https` address (or

@@ -30,6 +30,12 @@
 //! runner implements [`crate::events::EventLog`] and the CLI hands it to
 //! work.
 
+mod _conversation_intake;
+pub use _conversation_intake::{
+    AcceptedConversationSubmission, ConversationIngressRequest, ConversationIntake,
+    ConversationIntakeError, ConversationVerifyOutcome,
+};
+
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -37,6 +43,13 @@ use std::sync::Arc;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoId, TodoSlug};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+
+pub use crate::_task_interfaces::{
+    ActiveSessionBinding, ActiveTaskBinding, CatchUp, CronExpr, Firing, OutstandingTaskRun,
+    ReservedTaskRun, ScheduleError, TaskFirings, TaskOccurrenceStanding, TaskOutcome,
+    TaskPreparerStatus, TaskRunAuthorization, TaskRunReservationRequest, TaskSchedule, TaskTiming,
+    TaskTimingBasis, TodoStatus,
+};
 
 /// A project the runner considers: its slug and checkout path, as recorded
 /// in publication state (`work-dispatch`, "Execution contract").
@@ -266,7 +279,6 @@ pub struct AcceptedDispatch {
     pub role: RoleName,
     pub key: String,
     pub binding: SessionBinding,
-    pub occurrence: Option<Timestamp>,
 }
 
 /// The work binding of a session, as work reports it.
@@ -295,7 +307,6 @@ pub trait SessionBindings: Send + Sync {
         project: &ProjectRef,
         todo: &TodoSlug,
         role: &RoleName,
-        occurrence: Option<Timestamp>,
         lane: &Lane,
     ) -> Result<DispatchReservation, WorkInterfaceError>;
     /// The binding recorded for `todo` and `role`, if any.
@@ -340,6 +351,43 @@ pub trait SessionBindings: Send + Sync {
         todo: &TodoSlug,
         dispatch: &AcceptedDispatch,
     ) -> Result<(), WorkInterfaceError>;
+
+    /// Reserve a task occurrence for its resolved preparing session under the
+    /// runner's unassigned claim, rechecking current approval, prerequisites,
+    /// holds, and claim integrity inside the committing work session.
+    fn reserve_task_run(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        request: &TaskRunReservationRequest,
+    ) -> Result<ReservedTaskRun, WorkInterfaceError>;
+
+    /// Retire a proven-unsent task reservation (no `TaskFiringStarted` recorded
+    /// and still holding only the runner's unassigned claim), returning `true`
+    /// when a reservation was retired.
+    fn cancel_unsent_task_run(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        key: &str,
+        reason: &str,
+    ) -> Result<bool, WorkInterfaceError>;
+
+    /// Active, claimed, unreleased task-run bindings in `project` whose
+    /// execution watches may need reconstruction after interruption.
+    fn active_task_bindings(
+        &self,
+        project: &ProjectRef,
+    ) -> Result<Vec<ActiveTaskBinding>, WorkInterfaceError>;
+
+    /// The latest unreleased binding work holds for `(project, todo, session)`,
+    /// with its semantic key and typed assignment kind.
+    fn active_session_binding(
+        &self,
+        project: &ProjectRef,
+        todo: &TodoSlug,
+        session: &SessionRef,
+    ) -> Result<Option<ActiveSessionBinding>, WorkInterfaceError>;
 }
 
 // ---------------------------------------------------------------------
@@ -381,8 +429,8 @@ pub enum MentionStanding {
     /// Active and unheld, but withheld from automatic pickup by
     /// `runner.autostart` with no orchestrator yet.
     NotStartedYet { kind: TodoKind },
-    /// Approved scheduled task running on its schedule (`Lane::TaskRun`).
-    ScheduledTask,
+    /// Approved task whose execution is owned by its preparing session (`Lane::TaskRun`).
+    ApprovedTask,
     /// Finalized (`--finalize-ready`) awaiting integration.
     Finalized,
 }
@@ -576,154 +624,8 @@ pub trait Reflection: Send + Sync {
 }
 
 // ---------------------------------------------------------------------
-// Task timing
+// Task timing (re-exported from `crate::_task_interfaces`)
 // ---------------------------------------------------------------------
-
-/// A task's recorded schedule (`todos`, "Task schedule"; `task-timing`,
-/// "Task and schedule").
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskSchedule {
-    /// One-off: an ISO-8601 instant with an offset.
-    At(Timestamp),
-    /// Recurring: five cron fields in the machine's local time zone.
-    Cron(CronExpr),
-}
-
-/// A schedule value that is neither an instant nor `cron:<five fields>`.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "invalid schedule `{value}`: expected an ISO-8601 instant with an offset or `cron:<minute hour day month weekday>`"
-)]
-pub struct ScheduleError {
-    pub value: String,
-}
-
-impl TaskSchedule {
-    /// Parses the `--schedule <value>` form: an ISO-8601 instant with an
-    /// offset for `at`, or `cron:<minute hour day month weekday>`. The
-    /// empty value that clears a schedule is the caller's to handle.
-    pub fn parse(value: &str) -> Result<Self, ScheduleError> {
-        let refused = || ScheduleError {
-            value: value.to_owned(),
-        };
-        match value.strip_prefix("cron:") {
-            Some(fields) => CronExpr::parse(fields)
-                .map(TaskSchedule::Cron)
-                .map_err(|_| refused()),
-            None => value
-                .parse::<Timestamp>()
-                .map(TaskSchedule::At)
-                .map_err(|_| refused()),
-        }
-    }
-}
-
-/// Five cron fields: minute, hour, day of month, month, day of week. The
-/// type guarantees the shape (five fields of cron characters); the
-/// runner's due-time logic owns their meaning and ranges.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct CronExpr(String);
-
-impl CronExpr {
-    /// Validates the shape of `fields` and normalizes the whitespace
-    /// between them to one space.
-    pub fn parse(fields: &str) -> Result<Self, ScheduleError> {
-        let parts: Vec<&str> = fields.split_whitespace().collect();
-        let well_formed = parts.len() == 5
-            && parts.iter().all(|part| {
-                part.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '*' | ',' | '-' | '/'))
-            })
-            && crate::timing::CronSpec::parse(fields).is_ok();
-        if well_formed {
-            Ok(Self(parts.join(" ")))
-        } else {
-            Err(ScheduleError {
-                value: format!("cron:{fields}"),
-            })
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for CronExpr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl Serialize for CronExpr {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for CronExpr {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Self::parse(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
-/// A task's missed-run policy (`catch_up`), `once` by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CatchUp {
-    /// Missed occurrences result in one catch-up run.
-    #[default]
-    Once,
-    /// Missed occurrences are skipped.
-    Skip,
-}
-
-/// What timing needs of a task: its schedule, missed-run policy and its
-/// last firing (`task-timing`, "Task and schedule").
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskTiming {
-    pub schedule: TaskSchedule,
-    pub catch_up: CatchUp,
-    /// The latest `--task-firing-started` stamp; `None` when the task
-    /// never fired.
-    pub last_fired: Option<Firing>,
-}
-
-/// One firing of a task as its stamps record it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Firing {
-    /// The scheduled occurrence the firing executed.
-    pub occurrence: Timestamp,
-    /// When the firing started.
-    pub started: Timestamp,
-    /// The recorded `--task-outcome`; `None` while the firing is in flight
-    /// or its execution never recorded one.
-    pub outcome: Option<TaskOutcome>,
-}
-
-/// A recorded task execution result (`--task-outcome success|error`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "result")]
-pub enum TaskOutcome {
-    Success,
-    Error { reason: Option<String> },
-}
-
-/// The runner's last-fired accounting (`task-timing`, "Task and schedule":
-/// "Last-fired accounting is a stamp on the task record").
-pub trait TaskFirings: Send + Sync {
-    /// Records the `--task-firing-started` stamp for `occurrence` of task
-    /// `todo`, attributed to the session that was started for it.
-    fn record_firing_started(
-        &self,
-        project: &ProjectRef,
-        todo: &TodoSlug,
-        occurrence: Timestamp,
-        session: &SessionRef,
-    ) -> Result<(), WorkInterfaceError>;
-}
 
 // ---------------------------------------------------------------------
 // Automatic holds
@@ -1010,9 +912,17 @@ pub enum Lane {
     Prepare,
     /// Unified todo orchestrator lane (`todo-orchestrator`).
     Work,
-    /// An authorized task ready to run as `task-runner` when due
+    /// An authorized task ready to wake its preparing session when due
     /// (`task-timing`, "Task and schedule").
     TaskRun,
+}
+
+/// Identity of the currently human-approved `task-plan` version
+/// (`workflow` domain, "Published contracts").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthorizedTaskPlan {
+    pub digest: String,
+    pub sequence: u64,
 }
 
 /// Workflow's current dispatch assignment for a todo, derived from current
@@ -1023,6 +933,9 @@ pub struct Assignment {
     /// The flavor's orchestrator role for `Lane::Work`; `None` for
     /// [`Lane::TaskRun`].
     pub orchestrator: Option<RoleName>,
+    /// The currently authorized `task-plan` version for [`Lane::TaskRun`];
+    /// `None` for other lanes.
+    pub authorized_task_plan: Option<AuthorizedTaskPlan>,
     /// A factual progress fingerprint over record & workspace state, used by
     /// the runner to detect whether a dispatched session made progress.
     pub state: String,
@@ -1056,8 +969,8 @@ pub enum WorkflowMentionStanding {
     InOrchestratorHands { waiting_for_human_approval: bool },
     /// Blocked on one or more undelivered prerequisites.
     BlockedOnPrerequisites { unmet: Vec<TodoSlug> },
-    /// Approved scheduled task running on its configured schedule.
-    ApprovedScheduledTask,
+    /// Approved task whose execution is owned by its preparing session.
+    ApprovedTask,
     /// Finalized (`--finalize-ready`) awaiting integration.
     FinalizedAwaitingIntegration,
     /// Active, unheld, unclaimed, and eligible for initial automatic pickup
@@ -1624,6 +1537,15 @@ pub trait CompanyPorts: Send + Sync {
             "company connector alert delivery is unavailable".into(),
         ))
     }
+    /// Provider-neutral conversation ingress verifier and local acceptance
+    /// validator, independent of whether `Ports::start` has been called.
+    fn conversation_intake(
+        &self,
+        _env: &instrukt_core::config::Env,
+        _clock: Arc<dyn Fn() -> jiff::Timestamp + Send + Sync>,
+    ) -> Option<Arc<dyn ConversationIntake>> {
+        None
+    }
 }
 
 /// How a company head entered proposal admission (`project/instrukt/spec/domain/company`).
@@ -2012,7 +1934,7 @@ mod tests {
         let cron = TaskSchedule::parse("cron:*/5  9-17 * * MON-FRI").unwrap();
         assert_eq!(
             cron,
-            TaskSchedule::Cron(CronExpr("*/5 9-17 * * MON-FRI".into()))
+            TaskSchedule::Cron(CronExpr::parse("*/5 9-17 * * MON-FRI").unwrap())
         );
         for bad in [
             "",

@@ -157,6 +157,26 @@ integration goals.
 
 ### Inherited home and isolated application roots
 
+`scripts/check-rust.sh` runs both library and binary unit tests through
+`scripts/with-runtime-homes.py`. Before starting a check, the launcher
+clears the child’s repository variables named by
+`git rev-parse --local-env-vars`. If it cannot obtain that list, the check
+fails before the child starts.
+
+In every workspace test with access to `instrukt-test-support`, use
+`TestRepo` for new standalone disposable Git repositories. This applies
+to colocated unit tests and integration tests alike. The fixture isolates
+Git configuration and supplies a synthetic commit identity.
+
+For CLI harness projects, use `TestEnv::git_repo` so the checkout has the
+harness’s Git environment and its T3 runtime project. Tests in
+`instrukt-core` use core’s own Git helpers (`crate::git` in colocated
+tests) to keep core independent of the test-support crate.
+
+For an existing fixture such as a bare remote or linked worktree, use the
+owning harness’s Git operations, the shared fixture or `instrukt_core::git`
+against the fixture path.
+
 Checks inherit `HOME`, broad XDG bases and `TMPDIR` unchanged for signing,
 SSH and caches. `INSTRUKT_LOG_DIR` selects the isolated app log directory
 under `project/instrukt/spec/feature/configuration/logging`. They isolate
@@ -177,6 +197,11 @@ checking pending-slug form, marker structure, workflow roles and all other
 structural rules without services.
 
 ## Rationale
+
+Git can follow the committing repository’s hook environment even when a
+test runs in a temporary directory. Clearing it at the check boundary
+protects the checkout on the first run of a new test. Tests using
+`TestRepo` retain its isolation when run outside the hook.
 
 The live T3 boundary supplies independent evidence for the adapter and its fake;
 a fake agreeing with itself cannot detect upstream drift. Isolating the release

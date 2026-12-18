@@ -237,7 +237,7 @@ fn sessions_reports_refused_machine_admission_even_with_runtime_configured() {
     std::fs::write(
         &machine,
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\nbogus: 1\n",
+            "schema_version: {}\nrunner: {{runtime: t3}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\nbogus: 1\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -312,22 +312,27 @@ fn an_expired_model_mark_lapses_before_dispatch() {
 }
 
 #[test]
-fn a_fresh_firing_uses_the_task_runner_choices() {
+fn a_task_run_preserves_its_preparer_identity_despite_changed_model_choices() {
     let mut p = Tracked::without_nats(true);
+    let preparer = p.authorized_task("selected-task", "2030-01-06T09:00:00Z", &[]);
+    let fake = runtime::FakeT3::create(&p.env);
+    let original_model = fake.model(&preparer);
     selection_config(
         &p,
-        "default: {candidates: [{profile: claude, model: claude-haiku-5-5, effort: high}]}\nroles: {task-runner: {class: agent, can: [read, worker, record, orchestrate], candidates: [{profile: antigravity, model: gemini-4-neon, effort: high}]}}\n",
+        "default: {candidates: [{profile: claude, model: claude-haiku-5-5, effort: high}]}\nroles: {task-preparer: {class: agent, can: [read, worker, record, orchestrate], candidates: [{profile: antigravity, model: gemini-4-neon, effort: high}]}}\n",
     );
-    p.authorized_task("selected-task", "2030-01-06T09:00:00Z", &[]);
     p.tick_at("2030-01-06T09:00:01Z");
-    assert_eq!(p.rt.started_count(), 1);
-    let session = launched_session(&p);
-    insta::assert_json_snapshot!((&session["provider"], &session["model"]), @r#"
-    [
-      "antigravity",
-      "gemini-4-neon"
-    ]
-    "#);
+    assert_eq!(p.rt.started_count(), 1, "must not launch a fresh session");
+    assert_eq!(
+        p.rt.sent_count(&preparer),
+        1,
+        "must wake the preparer in place"
+    );
+    assert_eq!(
+        fake.model(&preparer),
+        original_model,
+        "preparer retains its original selection"
+    );
 }
 
 #[test]
@@ -1676,19 +1681,13 @@ fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and
 
     // (c) Verify `task-wait` rollover created ZERO git worktree for `task-wait` (F-4),
     // while `feat-wait` used its `feat-wait/work` worktree!
-    let wt_branches: Vec<String> = String::from_utf8(
-        std::process::Command::new("git")
-            .current_dir(project.repo.path())
-            .args(["worktree", "list", "--porcelain"])
-            .output()
+    let wt_branches: Vec<String> =
+        instrukt_core::git::run(project.repo.path(), ["worktree", "list", "--porcelain"])
             .unwrap()
-            .stdout,
-    )
-    .unwrap()
-    .lines()
-    .filter_map(|line| line.strip_prefix("branch "))
-    .map(str::to_owned)
-    .collect();
+            .lines()
+            .filter_map(|line| line.strip_prefix("branch "))
+            .map(str::to_owned)
+            .collect();
     assert!(
         wt_branches.iter().any(|b| b == "refs/heads/feat-wait/work"),
         "repository todo feat-wait must run in feat-wait/work: {wt_branches:?}"

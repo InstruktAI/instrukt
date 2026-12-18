@@ -1,5 +1,5 @@
 ---
-source_sha256: 7d169fdd27e7954122d3d55f705c7124e98aa3cc43c86b248c81286166fb9a2f
+source_sha256: 83bbe68c05bbb038984418b9413ac164460e96616bdff1f980cd5c9e6610792d
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -13,12 +13,18 @@ model: gpt-6.3-astra
 - MUST keep slot alive past launching tick, hold host work at controlled barrier for second wake to advance during update, observe terminal worker effect and reap slot processes before teardown; systemd user timer -> isolate `systemd-run` with scheduler commands; recording substitute shows requested handoff, only disposable native manager establishes survival after wake job exits.
 - loopback Git HTTP and sparse registry fixtures expose requests inside tool operations for comparison with `instrukt status` caller totals (`project/instrukt/design/architecture/outside-gate`); NEVER include traffic or credentials in evidence.
 - shows replacement, assessment and standing across wakes; blind spots = live release authority, production service restart, hosted schedule delivery, peak full-product compilation cost.
+### GitHub issue types and relationships
+- isolated tick + loopback GitHub API, one local work record across invocations -> types, labels, descriptions, parent membership, blockers. Request count distinguishes idle pass from sweep or write. Synthetic repositories cover missing targets and refused or silently ignored changes.
+- hosted organization settings, permission enforcement and GitHub presentation require disposable repository under sandbox installation.
 ### Conversation links in GitHub reflection
 - MUST use isolated local slot, candidate tick, disposable runtime, loopback GitHub API and synthetic identities; observe issue description and comments across claim changes -- proves outbound content.
 - blind spots = GitHub rendering and hosted client experience with/without access; those checks need disposable conversation and separate access contexts.
 ### Machine MCP sign-in
 - MUST use synthetic host client, loopback OAuth and MCP service, candidate receiver and ephemeral NATS in one isolated slot; follow CLI link through receiver, check identity seen by service on subsequent invocation in separate process with same isolated home -- prove persisted login across processes (`project/instrukt/spec/feature/runner/mcp-access`).
 - blind spots = vendor registration, real browser consent and reach of remote revocation.
+### Teams conversation intake
+- MUST use local webhook and daemon slots, synthetic company declarations, temporary credentials, isolated NATS and loopback receiver. Split placement -> separate roots, TLS-first cluster endpoint and distinct local stores. Observe destination stream acceptance and runtime delivery, separate reply process on same destination home. Keep private keys and message bodies in slot (`sdlc/policy/security-awareness`).
+- MUST exercise client boundary with signed exchanges against controlled Microsoft service double, preserve production trust and endpoint checks, record where candidate cannot reach double. No declared Teams sandbox. Local blind spots = public routing, real consent, file sharing, preservation of bot identity and card content in history.
 ### Execution host, isolation primitive, and concurrency
 - execution host = `local` by default for local CLI, daemon, hook, relocatable-runtime, and loopback webhook/NATS surfaces (Docker-free isolated-root execution on verification host; runs on workstations and containerized company workspaces without container privileges); CI macOS-runner-only surface class -> execution host = `ci` via trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` (`candidate_ref`, `candidate_sha`, optional `test_filter`, optional `stt_timings`).
 - MUST build `cargo build -p instrukt-cli` once per candidate HEAD and invoke `./target/debug/instrukt` explicitly, NEVER `PATH`-resolved installed binary.

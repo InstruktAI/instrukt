@@ -1,7 +1,10 @@
 //! Scoped event publication over the two messaging endpoints. A source
 //! identity names a server, never a credential.
 
+pub mod _conversation_relay;
 pub mod nats;
+
+pub use _conversation_relay as conversation_relay;
 
 use async_nats::jetstream::stream;
 use instrukt_core::config::Configuration;
@@ -219,11 +222,11 @@ impl EventTransport {
         msg_id: &str,
         payload: Vec<u8>,
     ) -> Result<TransportCoordinate, TransportError> {
-        let accepted = self.endpoint(EventScope::Local)?.publish(
+        let accepted = verify_conversations_pub_ack(self.endpoint(EventScope::Local)?.publish(
             CONVERSATIONS_SUBJECT,
             nats::message_id(msg_id),
             payload,
-        )?;
+        )?)?;
         Ok(TransportCoordinate {
             source: self.source(EventScope::Local),
             stream: accepted.stream,
@@ -306,6 +309,23 @@ impl EventTransport {
         });
         Ok(())
     }
+}
+
+/// Verify that a JetStream publish acknowledgement for an inbound conversation
+/// message landed on `INSTRUKT_CONVERSATIONS` (including recognized duplicates).
+pub(crate) fn verify_conversations_pub_ack(
+    ack: async_nats::jetstream::publish::PublishAck,
+) -> Result<async_nats::jetstream::publish::PublishAck, NatsError> {
+    if ack.stream != CONVERSATIONS_STREAM {
+        return Err(NatsError::Failed {
+            what: "publish",
+            detail: format!(
+                "unexpected JetStream PubAck stream `{}` (expected `{CONVERSATIONS_STREAM}`)",
+                ack.stream
+            ),
+        });
+    }
+    Ok(ack)
 }
 
 /// Announces at once what a command just recorded: publishes this

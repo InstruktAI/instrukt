@@ -1,8 +1,9 @@
 //! The screening bounded context (`docs/project/spec/domain/screening.md`):
 //!
 //! - [`call`] / [`call_async`] — internal reusable capability-free model client
-//!   making one OpenAI-compatible `POST {url}/chat/completions` request with
-//!   `tools` omitted, no earlier conversation, and a bounded completion size.
+//!   walking the admitted OpenAI-compatible endpoints in declared failover
+//!   order with `tools` omitted, no earlier conversation, and a bounded
+//!   completion size.
 //! - [`is_safe`] / [`is_safe_async`] — stateless safety screening of untrusted
 //!   text over CSPRNG-shuffled 3-to-8-word fragments through two independent
 //!   capability-free checks.

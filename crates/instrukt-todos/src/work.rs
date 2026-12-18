@@ -35,6 +35,7 @@ pub(crate) mod _grounding;
 mod _mentions;
 mod _mentions_db;
 mod _model;
+mod _native_issue;
 mod _ops;
 pub(crate) mod _ports;
 mod _positions;
@@ -47,6 +48,7 @@ mod _reflection_session;
 mod _session;
 mod _stamps;
 mod _store;
+mod _tasks;
 mod _withdrawal;
 mod _worktrees;
 
@@ -127,6 +129,13 @@ impl Work {
 
     pub fn with_github(mut self, github: Arc<GitHubAccess>) -> Self {
         self.github = github;
+        self
+    }
+
+    /// Injects the host-lifetime screening gate so mention screening shares
+    /// endpoint cooldowns with other screening consumers in the same process.
+    pub fn with_screening_gate(mut self, gate: instrukt_outside::Gate) -> Self {
+        self.screening_gate = gate;
         self
     }
 

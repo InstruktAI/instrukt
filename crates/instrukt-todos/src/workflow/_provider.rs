@@ -788,19 +788,32 @@ pub fn prd_approval_satisfied(evidence: &TodoEvidence) -> bool {
         == Some(digest)
 }
 
+/// The currently human-approved `task-plan` version identity (digest and
+/// record sequence), or `None` when the task has no current human approval
+/// covering its latest `task-plan` version.
+pub fn authorized_task_plan(
+    evidence: &TodoEvidence,
+) -> Option<instrukt_runner::interfaces::AuthorizedTaskPlan> {
+    if evidence.kind != TodoKind::Task {
+        return None;
+    }
+    let ledger = Ledger::new(evidence);
+    let version = ledger.history(artifact_names::TASK_PLAN)?.last()?;
+    let (_, target) =
+        current_approval(&ledger, ApprovalGate::Task, artifact_names::TASK_PLAN, None)?;
+    (target == &version.digest).then(|| instrukt_runner::interfaces::AuthorizedTaskPlan {
+        digest: version.digest.to_string(),
+        sequence: version.sequence,
+    })
+}
+
 /// Whether a task todo's task-plan approval invariant is satisfied: a human
 /// approval bound to the current `task-plan` version.
 pub fn task_approval_satisfied(evidence: &TodoEvidence) -> bool {
     if evidence.kind != TodoKind::Task {
         return true;
     }
-    let ledger = Ledger::new(evidence);
-    let Some(digest) = ledger.current(artifact_names::TASK_PLAN) else {
-        return false;
-    };
-    current_approval(&ledger, ApprovalGate::Task, artifact_names::TASK_PLAN, None)
-        .map(|(_, target)| target)
-        == Some(digest)
+    authorized_task_plan(evidence).is_some()
 }
 
 /// Whether the todo carries a standing `plan_review: approve` verdict for its
@@ -1639,16 +1652,25 @@ pub(crate) fn standings<E>(
     mut load: impl FnMut(&TodoSlug) -> Result<Option<TodoEvidence>, E>,
 ) -> Result<Vec<(TodoSlug, PrerequisiteStanding)>, E> {
     let mut out = Vec::with_capacity(prerequisites.len());
-    let mut seen = BTreeSet::new();
+    let mut seen_slugs = BTreeSet::new();
+    let mut seen_holders = BTreeSet::new();
     for prereq in prerequisites {
         match prereq {
             Prerequisite::EmptyHolder(slug) => {
-                if seen.insert(slug.clone()) {
+                if seen_slugs.insert(slug.clone()) {
                     out.push((slug.clone(), PrerequisiteStanding::EmptyHolder));
                 }
             }
+            Prerequisite::DeliveredHolder { id, slug } => {
+                // Satisfied on durable identity without re-resolving the slug,
+                // and deduplicated separately from slug-addressed prerequisites
+                // so a satisfied holder cannot mask a newer same-name live todo.
+                if seen_holders.insert(id.clone()) {
+                    out.push((slug.clone(), PrerequisiteStanding::Delivered));
+                }
+            }
             Prerequisite::Todo(slug) => {
-                if !seen.insert(slug.clone()) {
+                if !seen_slugs.insert(slug.clone()) {
                     continue;
                 }
                 let standing = match load(slug)? {
@@ -2594,5 +2616,90 @@ mod tests {
         );
         assert!(irreversibility_sign_off_owed(&ev, true));
         assert!(current_irreversibility_sign_off(&ev).is_none());
+    }
+
+    #[test]
+    fn authorized_task_plan_invalidates_when_rewritten_even_with_earlier_bytes() {
+        let mut ev = todo(TodoKind::Task)
+            .artifact(artifact_names::TASK_PLAN, "plan v1")
+            .build();
+        let v1_digest = digest("plan v1");
+        let v1_seq = ev
+            .artifacts
+            .last()
+            .unwrap()
+            .versions
+            .last()
+            .unwrap()
+            .sequence;
+        ev.stamps.push(phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Task,
+                by: ApprovedBy::Human,
+                target: v1_digest.clone(),
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                source_action: None,
+            },
+            v1_seq + 1,
+        ));
+        let auth = authorized_task_plan(&ev).unwrap();
+        assert_eq!(auth.digest, v1_digest.to_string());
+        assert_eq!(auth.sequence, v1_seq);
+
+        // Append a new version reverting to identical bytes at a higher sequence.
+        let hist = ev
+            .artifacts
+            .iter_mut()
+            .find(|a| a.name.as_str() == artifact_names::TASK_PLAN)
+            .unwrap();
+        hist.versions.push(ArtifactVersion {
+            digest: v1_digest,
+            writer: Actor::Person { name: "dev".into() },
+            created: jiff::Timestamp::from_second(1_800_000_050).unwrap(),
+            derived_from: Vec::new(),
+            sequence: v1_seq + 2,
+            grounding: crate::evidence::Grounding::default(),
+        });
+        assert!(authorized_task_plan(&ev).is_none());
+        assert!(!task_approval_satisfied(&ev));
+    }
+
+    #[test]
+    fn delivered_holder_standing_ignores_slug_reuse_and_never_masks_same_name_live_todo() {
+        let slug = TodoSlug::parse("reused-group").unwrap();
+        let holder_id = crate::work::TodoId::parse(&"ab".repeat(16)).unwrap();
+        let mut live_same_name = todo(TodoKind::Change).build();
+        live_same_name.slug = slug.clone();
+
+        let prereqs = vec![
+            Prerequisite::DeliveredHolder {
+                id: holder_id.clone(),
+                slug: slug.clone(),
+            },
+            Prerequisite::DeliveredHolder {
+                id: holder_id,
+                slug: slug.clone(),
+            },
+            Prerequisite::Todo(slug.clone()),
+        ];
+        let mut lookups = 0usize;
+        let result = standings(&prereqs, |requested| {
+            lookups += 1;
+            assert_eq!(requested, &slug);
+            Ok::<_, std::convert::Infallible>(Some(live_same_name.clone()))
+        })
+        .unwrap();
+        assert_eq!(lookups, 1);
+        assert_eq!(
+            result,
+            vec![
+                (slug.clone(), PrerequisiteStanding::Delivered),
+                (slug, PrerequisiteStanding::Undelivered),
+            ]
+        );
     }
 }

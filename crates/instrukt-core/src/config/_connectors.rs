@@ -108,14 +108,15 @@ pub struct DeclaredConnector {
     pub entry: Value,
 }
 
-/// A declaration with the fields of the one shipped for Slack, and a short
-/// setup and manifest standing in for its own, installed by core's own units
-/// so their documents and expectations stay as they are.
+/// Test declarations: Slack (outbound connection) and a synthetic push kind
+/// (`push_fixture`) with identifier and identifier-set rules so core's own
+/// units exercise both transports without naming any unshipped provider.
 #[cfg(test)]
 pub(crate) fn install_fixture() {
-    use instrukt_connector::{Field, Rule};
-    static FIXTURE: Declaration = Declaration {
+    use instrukt_connector::{Field, IdentifierFormat, Rule, Transport};
+    static SLACK_FIXTURE: Declaration = Declaration {
         key: "slack",
+        transport: Transport::Connection,
         message_chars: 12_000,
         setup: "Create the app from the manifest below; its tokens' references go into `app_token` and `bot_token`.",
         manifest: Some("display_information:\n  name: office\n"),
@@ -143,6 +144,66 @@ pub(crate) fn install_fixture() {
             },
         ],
     };
-    static INSTALLED: [&Declaration; 1] = [&FIXTURE];
+    static PUSH_FIXTURE: Declaration = Declaration {
+        key: "push_fixture",
+        transport: Transport::Push {
+            registration_fields: &["tenant_id", "app_id"],
+        },
+        message_chars: 4_000,
+        setup: "Register a push app and route its endpoint.",
+        manifest: None,
+        fields: &[
+            Field {
+                name: "tenant_id",
+                rule: Rule::Identifier {
+                    required: true,
+                    default: None,
+                    format: IdentifierFormat::Plain,
+                    meaning: "tenant identifier",
+                },
+            },
+            Field {
+                name: "app_id",
+                rule: Rule::Identifier {
+                    required: true,
+                    default: None,
+                    format: IdentifierFormat::Plain,
+                    meaning: "application identifier",
+                },
+            },
+            Field {
+                name: "app_secret",
+                rule: Rule::SecretReference {
+                    required: true,
+                    source: "the application client secret",
+                },
+            },
+            Field {
+                name: "admin_group_ids",
+                rule: Rule::IdentifierSet {
+                    required: false,
+                    format: IdentifierFormat::Plain,
+                    meaning: "security group object IDs designating company administrators",
+                },
+            },
+            Field {
+                name: "admin_role_scope",
+                rule: Rule::Identifier {
+                    required: false,
+                    default: Some("/"),
+                    format: IdentifierFormat::DirectoryScope,
+                    meaning: "directory scope for active role assignments; `/` when omitted",
+                },
+            },
+            Field {
+                name: "context_messages",
+                rule: Rule::PositiveCount {
+                    default: 30,
+                    meaning: "the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted",
+                },
+            },
+        ],
+    };
+    static INSTALLED: [&Declaration; 2] = [&SLACK_FIXTURE, &PUSH_FIXTURE];
     install_connector_declarations(&INSTALLED);
 }

@@ -194,6 +194,23 @@ be absent outside that runtime and does not change runtime selection.
 - **Implementation roots** — the configuration module of the `instrukt-core`
   crate; its module layout is set by the architecture design.
 
+**Conversation routes.** For a kind receiving public requests, the global
+ingress settings bind one opaque route to one provider registration, target
+computer, company and named connector. A registration identifies a single
+route. The receiving computer checks the same binding against its local
+declaration. Duplicate, incomplete or conflicting bindings withhold the
+affected routes. An inbound route requires the public ingress URL. A remote
+pair requires the TLS-first cluster endpoint with per-computer authentication.
+Each route also pins the two peers' public encryption keys independently
+of broker login. Each side resolves only its own private key, from the machine
+secrets at ingress and the company secrets at the destination. A route grants
+no access to the bot credential (`sdlc/policy/security-awareness`).
+
+Connector declarations express typed identifiers and sets of identifiers
+alongside secret references and counts. Schema, editing, validation and
+admission consume the same field rules. The provider defines the meaning of
+these settings (`project/instrukt/spec/domain/company`).
+
 Global messaging endpoint configuration extends this boundary
 (`project/instrukt/spec/feature/configuration/layered-configuration`):
 
@@ -252,17 +269,48 @@ Adding a company extends this boundary
 
 ## Canonical fields
 
+### Model endpoint admission
+
+Before admitting any model purpose, configuration checks the global
+document under the caller's home opening
+(`project/instrukt/spec/feature/configuration/owned-files`). A schema
+refusal propagates as a document error before purpose lookup or secret
+resolution. When the opening permits conversion, the global migration
+wraps an older screening mapping in a one-entry list before admission.
+
+Configuration admits a purpose as one unit. For a capability-free purpose,
+the admitted value is a non-empty, ordered sequence of endpoint configurations.
+It preserves each occurrence, including repeated addresses and models.
+The two forms of `LlmAdmission` distinguish this sequence from the single
+transcription endpoint by type. Both use the
+endpoint fields and per-purpose defaults of
+`project/instrukt/spec/feature/configuration/layered-configuration`.
+
+The same purpose boundary governs schema generation, validation, effective
+reads and machine admission. An absent declaration is unconfigured. A present
+declaration yields either the entire typed value or findings withholding it.
+Each entry finding identifies the purpose, position and offending field where
+applicable. The screening prerequisite for `modules.todos` consumes that same
+decision. A consumer never receives a valid prefix of a broken declaration
+(`sdlc/principle/design-fundamentals`).
+
+One admission resolves every referenced key against the same machine secret
+snapshot. Only the admitted entry carries its resolved secret for transport.
+Display and interpolation protect every entry, including malformed input,
+before exposing any part of the document
+(`project/instrukt/spec/feature/configuration/owned-files`,
+`sdlc/policy/security-awareness`).
+
 ### Destructive-retention configuration
 
 Configuration owns the global-only `runner.purge_finished_after` setting,
-the deliberate retention policy, its off state, admission and one-way
-conversion. Its typed policy declaration owns the settled T3 duration and
-permitted-window validation, supplying one shared admitted window for all
-dialogue categories. Runtime declarations supply native purge-capability facts,
-not retention-duration policy. Category-specific settings are not part of the
-shape. Configuration validates compiled purge support; runtime independently
-checks the installed realization under
-`project/instrukt/spec/domain/runtime` before mutation.
+its off state, duration validation and one-way conversion. It supplies the
+runner with one operator-selected window for all dialogue categories.
+The admitted values are defined in
+`project/instrukt/spec/feature/configuration/layered-configuration`.
+Configuration checks the selected runtime's compiled purge capability.
+The runtime checks the installed realization before mutation under
+`project/instrukt/spec/domain/runtime`.
 
 The global schema's forward conversion consumes
 `runner.archive_finished_after` and removes it from the owned current shape.
@@ -349,6 +397,21 @@ third `nightly` channel) in `~/.instrukt/instrukt.yaml`
   restating the default (`sdlc/policy/domain-ownership`).
 - **Does not own** — when a sweep runs, what it reads, and the last-sweep
   moment (`project/instrukt/spec/domain/runner`).
+
+### Disk headroom floor
+
+Configuration admits `runner.disk_headroom_floor` only in the global layer.
+The value is a positive integer in GiB. Both the floor and the recovery
+mark must fit in unsigned 64-bit bytes. Invalid values and misplaced keys
+are findings at the key. The global and editor schemas, editing, validation
+and effective reads share this rule and the schema's default
+(`project/instrukt/spec/feature/configuration/layered-configuration`).
+
+Only the global document version advances. Forward conversion preserves
+existing settings and leaves an omitted key absent
+(`project/instrukt/spec/feature/configuration/owned-files`). The admitted
+generation supplies typed thresholds to the runner, which owns their use
+in admission (`project/instrukt/spec/feature/runner/host-resource-admission`).
 
 ### MCP declarations and admission
 
@@ -643,14 +706,9 @@ This context emits no events.
   catalog) installed once at CLI startup, plus environment-only caller-identity
   lookup wired by the CLI (`project/instrukt/spec/domain/runtime`).
 
-- **Screening** — customer / supplier: configuration supplies the computer's
-  admitted global `llm.screening` declaration under top-level `llm`
-  (withholding only screening admission when invalid so other capabilities run
-  unchanged), enforces its transport and credential URL boundaries at entry
-  (`project/instrukt/spec/feature/configuration/layered-configuration`), and
-  resolves its optional `${NAME}` `api_key` from `~/.instrukt/secrets.env`
-  (`project/instrukt/spec/feature/configuration/owned-files`,
-  `project/instrukt/spec/domain/screening`).
+- **Screening** — customer / supplier. Configuration supplies the global
+  `llm.screening` admission to `project/instrukt/spec/domain/screening`.
+  Screening owns selection among the admitted entries.
 These are context relationships; module switches determine enablement, not
 semantic ownership. Configuration is the supplier in each relationship except
 the connector declarations and runtime declarations, which it consumes.

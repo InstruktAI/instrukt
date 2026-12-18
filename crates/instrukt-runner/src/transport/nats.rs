@@ -216,9 +216,20 @@ impl NatsClient {
         endpoint: EventScope,
         transport: NatsTransport,
     ) -> Result<Self, NatsError> {
+        Self::connect_with_timeout(url, seed, endpoint, transport, CONNECT_TIMEOUT).await
+    }
+
+    pub(crate) async fn connect_with_timeout(
+        url: &str,
+        seed: &str,
+        endpoint: EventScope,
+        transport: NatsTransport,
+        timeout: Duration,
+    ) -> Result<Self, NatsError> {
+        let effective = timeout.min(CONNECT_TIMEOUT);
         let options = async_nats::ConnectOptions::new()
             .nkey(seed.to_owned())
-            .connection_timeout(CONNECT_TIMEOUT)
+            .connection_timeout(effective)
             .name("instrukt");
         let options = match transport {
             NatsTransport::Plain => options,
@@ -231,13 +242,45 @@ impl NatsClient {
                 options.tls_first().ignore_discovered_servers()
             }
         };
-        let client = options
-            .connect(url)
+        let client = tokio::time::timeout(effective, options.connect(url))
             .await
+            .map_err(|_| NatsError::Failed {
+                what: "connect",
+                detail: "NATS connection timed out within deadline".into(),
+            })?
             .map_err(|source| NatsError::Connect { endpoint, source })?;
         Ok(Self {
             jetstream: jetstream::new(client),
         })
+    }
+
+    /// Underlying Core NATS client for deadline-bounded request/reply and
+    /// exact-subject subscriptions.
+    pub fn core_client(&self) -> async_nats::Client {
+        self.jetstream.client().clone()
+    }
+
+    /// Async JetStream publish waiting for stream `PubAck` within `timeout`.
+    pub async fn publish_within(
+        &self,
+        subject: &str,
+        headers: HeaderMap,
+        payload: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<PublishAck, NatsError> {
+        tokio::time::timeout(timeout, async {
+            self.jetstream
+                .publish_with_headers(subject.to_owned(), headers, payload.into())
+                .await
+                .map_err(|error| NatsError::answered("publish", error))?
+                .await
+                .map_err(|error| NatsError::answered("publish", error))
+        })
+        .await
+        .map_err(|_| NatsError::Failed {
+            what: "publish",
+            detail: "JetStream publish acknowledgement timed out".into(),
+        })?
     }
 
     /// Connects to the local server alone.
@@ -664,5 +707,62 @@ impl NatsEndpoints {
         )?;
         *slot = Some(client.clone());
         Ok(client)
+    }
+
+    /// Connect or reuse the local NATS endpoint within `timeout` (async, off
+    /// blocking loops).
+    pub async fn local_endpoint_within(&self, timeout: Duration) -> Result<NatsClient, NatsError> {
+        {
+            let slot = self.local.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(client) = slot.as_ref() {
+                return Ok(client.clone());
+            }
+        }
+        let client = NatsClient::connect_with_timeout(
+            &self.settings.local,
+            &self.settings.seed,
+            EventScope::Local,
+            NatsTransport::Plain,
+            timeout,
+        )
+        .await?;
+        let mut slot = self.local.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(slot.get_or_insert(client).clone())
+    }
+
+    /// Connect or reuse the remote cluster NATS endpoint for cross-computer
+    /// conversation relay within `timeout`. Strictly refuses missing cluster
+    /// configuration and plaintext `nats://` endpoints (never falls back to
+    /// local NATS).
+    pub async fn cluster_tls_endpoint_within(
+        &self,
+        timeout: Duration,
+    ) -> Result<NatsClient, NatsError> {
+        let cluster = self.settings.cluster.as_ref().ok_or_else(|| NatsError::Failed {
+            what: "cluster relay",
+            detail: "remote conversation relay requires a configured TLS-first nats.cluster.url; local fallback is refused".into(),
+        })?;
+        if cluster.transport() != NatsTransport::TlsFirst {
+            return Err(NatsError::Failed {
+                what: "cluster relay",
+                detail: "remote conversation relay requires TLS-first (`tls://`) nats.cluster.url; plaintext `nats://` is refused".into(),
+            });
+        }
+        {
+            let slot = self.cluster.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(client) = slot.as_ref() {
+                return Ok(client.clone());
+            }
+        }
+        let client = NatsClient::connect_with_timeout(
+            cluster.url(),
+            &self.settings.seed,
+            EventScope::Cluster,
+            NatsTransport::TlsFirst,
+            timeout,
+        )
+        .await?;
+        let mut slot = self.cluster.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(slot.get_or_insert(client).clone())
     }
 }

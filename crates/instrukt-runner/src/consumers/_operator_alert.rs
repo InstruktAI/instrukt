@@ -1,4 +1,5 @@
-//! One retained local consumer delivers both operator attention occurrences.
+//! One retained local consumer delivers operator attention occurrences and
+//! local installation disk-pressure stalls (`project/instrukt/spec/feature/runner/anomaly-notification`).
 
 use std::sync::Arc;
 
@@ -9,10 +10,14 @@ use serde_json::{Value, json};
 
 use super::{Consumer, Interest, ReactionError};
 use crate::anomaly::{DeliveryOutcome, OperatorAlert};
+use crate::event_log::{self, LastStanding};
 use crate::events::{
-    EventEnvelope, OperatorAttentionNeeded, OperatorAttentionRequested, ReferenceKind, TypePattern,
+    EventEnvelope, EventHome, EventRef, OperatorAttentionNeeded, OperatorAttentionRequested,
+    ReferenceKind, TypePattern,
 };
 use crate::interfaces::CompanyPorts;
+use crate::maintenance::{UpkeepArea, validate_disk_headroom_stalled};
+use crate::state::RunnerState;
 use crate::transport::EventScope;
 
 pub(crate) const OPERATOR_ALERT_CONSUMER: &str = "operator-alert";
@@ -34,10 +39,15 @@ pub(crate) fn consumer(
             patterns: vec![
                 TypePattern::parse(OperatorAttentionNeeded::EVENT_TYPE)?,
                 TypePattern::parse(OperatorAttentionRequested::EVENT_TYPE)?,
+                TypePattern::parse(UpkeepArea::DiskHeadroom.stalled_type())?,
             ],
             own_computer_only: true,
             external_on_reacting: false,
-            subject_kinds: vec![ReferenceKind::Session, ReferenceKind::Computer],
+            subject_kinds: vec![
+                ReferenceKind::Session,
+                ReferenceKind::Computer,
+                ReferenceKind::Install,
+            ],
             home_kinds: Vec::new(),
         },
         scopes: vec![EventScope::Local],
@@ -55,9 +65,12 @@ fn react(
         stage: OPERATOR_ALERT_CONSUMER.into(),
         detail: format!("invalid {} payload: {error}", event.event_type),
     };
-    let data = Value::Object(event.data.clone());
     let alert = match event.event_type.as_str() {
         OperatorAttentionNeeded::EVENT_TYPE => {
+            if event.subject.kind() != ReferenceKind::Session.as_str() {
+                return Ok(json!({ "ignored": event.event_type }));
+            }
+            let data = Value::Object(event.data.clone());
             let fact: OperatorAttentionNeeded = serde_json::from_value(data).map_err(invalid)?;
             OperatorAlert::StandingWait {
                 session: fact.session,
@@ -68,6 +81,12 @@ fn react(
             }
         }
         OperatorAttentionRequested::EVENT_TYPE => {
+            if event.subject.kind() != ReferenceKind::Session.as_str()
+                && event.subject.kind() != ReferenceKind::Computer.as_str()
+            {
+                return Ok(json!({ "ignored": event.event_type }));
+            }
+            let data = Value::Object(event.data.clone());
             let fact: OperatorAttentionRequested = serde_json::from_value(data).map_err(invalid)?;
             let (reference, deep_link) = match fact.session {
                 Some(session) => (session.to_string(), fact.deep_link),
@@ -82,6 +101,15 @@ fn react(
                 home: fact.home,
                 summary: fact.summary,
                 deep_link,
+            }
+        }
+        event_type if event_type == UpkeepArea::DiskHeadroom.stalled_type() => {
+            match prepare_disk_headroom_alert(home, event)? {
+                DiskAlertDecision::Deliver(alert) => alert,
+                DiskAlertDecision::Ignored => return Ok(json!({ "ignored": event.event_type })),
+                DiskAlertDecision::Stale => {
+                    return Ok(json!({ "delivered": false, "stale": true }));
+                }
             }
         }
         _ => return Ok(json!({ "ignored": event.event_type })),
@@ -117,6 +145,79 @@ fn react(
             detail: error.0,
         }),
     }
+}
+
+enum DiskAlertDecision {
+    Deliver(OperatorAlert),
+    Ignored,
+    Stale,
+}
+
+fn prepare_disk_headroom_alert(
+    home: &Home,
+    event: &EventEnvelope,
+) -> Result<DiskAlertDecision, ReactionError> {
+    let local_id = instrukt_core::machine::existing_machine_id(home)
+        .map_err(|error| ReactionError {
+            stage: OPERATOR_ALERT_CONSUMER.into(),
+            detail: format!("cannot read local machine identity: {error}"),
+        })?
+        .ok_or_else(|| ReactionError {
+            stage: OPERATOR_ALERT_CONSUMER.into(),
+            detail: "local machine identity is absent".into(),
+        })?;
+    let expected_subject = EventRef::new(
+        ReferenceKind::Install,
+        &format!("{}/instrukt", local_id.as_str()),
+    )
+    .map_err(|_| ReactionError {
+        stage: OPERATOR_ALERT_CONSUMER.into(),
+        detail: "cannot form local install subject".into(),
+    })?;
+    if event.source != local_id.as_str()
+        || event.home != EventHome::None
+        || event.subject != expected_subject
+    {
+        return Ok(DiskAlertDecision::Ignored);
+    }
+
+    let payload = validate_disk_headroom_stalled(&event.data).map_err(|reason| ReactionError {
+        stage: OPERATOR_ALERT_CONSUMER.into(),
+        detail: reason.into(),
+    })?;
+
+    let state = RunnerState::new(home);
+    let standing = event_log::latest_upkeep_standing(
+        &state,
+        UpkeepArea::DiskHeadroom.stalled_type(),
+        UpkeepArea::DiskHeadroom.recovered_type(),
+        None,
+        local_id.as_str(),
+        &expected_subject,
+    )
+    .map_err(|error| ReactionError {
+        stage: OPERATOR_ALERT_CONSUMER.into(),
+        detail: format!("cannot read disk headroom standing: {error}"),
+    })?;
+
+    match standing {
+        LastStanding::Stuck { stalled_id, .. } if stalled_id == event.id => {}
+        LastStanding::Stuck { .. } | LastStanding::NotStuck { .. } => {
+            return Ok(DiskAlertDecision::Stale);
+        }
+    }
+
+    let reference =
+        crate::host_resources::format_alert_reference(&event.id, &payload).map_err(|reason| {
+            ReactionError {
+                stage: OPERATOR_ALERT_CONSUMER.into(),
+                detail: reason.into(),
+            }
+        })?;
+    Ok(DiskAlertDecision::Deliver(OperatorAlert::Anomaly {
+        reference,
+        deep_link: None,
+    }))
 }
 
 #[cfg(test)]
@@ -317,5 +418,293 @@ mod tests {
         let err = (built.reaction)(&sample_envelope(now), now).unwrap_err();
         assert_eq!(err.stage, OPERATOR_ALERT_CONSUMER);
         assert!(!err.detail.is_empty());
+    }
+
+    fn disk_stall_payload() -> crate::maintenance::DiskHeadroomStalled {
+        crate::maintenance::DiskHeadroomStalled {
+            stuck_state: "a".repeat(64),
+            floor_bytes: 30 * instrukt_core::config::BYTES_PER_GIB,
+            available_bytes: 12 * instrukt_core::config::BYTES_PER_GIB,
+            volume: crate::maintenance::DiskVolumeRef {
+                device: 16777234,
+                root: "home".into(),
+            },
+            directories: vec![
+                crate::maintenance::DiskDirectoryEstimate {
+                    label: "home:state".into(),
+                    size_bytes: 5 * instrukt_core::config::BYTES_PER_GIB,
+                },
+                crate::maintenance::DiskDirectoryEstimate {
+                    label: "project:0123456789abcdef".into(),
+                    size_bytes: 3 * instrukt_core::config::BYTES_PER_GIB,
+                },
+            ],
+            partial: false,
+        }
+    }
+
+    fn disk_stall_envelope(
+        source: &str,
+        occurrence_id: &str,
+        now: Timestamp,
+    ) -> Result<EventEnvelope, Box<dyn std::error::Error>> {
+        let fact = crate::maintenance::UpkeepFact::DiskHeadroomStalled(disk_stall_payload());
+        Ok(fact.envelope(
+            &EmissionContext {
+                source: source.to_owned(),
+                time: now,
+                project_owner: EventHomeOwner::None,
+                caller_session: None,
+            },
+            occurrence_id.to_owned(),
+        )?)
+    }
+
+    #[test]
+    fn disk_headroom_interest_matches_local_stalled_only_and_rejects_recovered_or_foreign()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse()?;
+        let (_dir, home) = home_with_config("runner:\n  notify: 'off'\n");
+        let built = consumer(&home, None)?;
+        let stalled = disk_stall_envelope("computer-1", &"1".repeat(64), now)?;
+        assert!(built.interest.matches(&stalled, "computer-1", None));
+        assert!(!built.interest.matches(&stalled, "other-computer", None));
+
+        let recovered = crate::maintenance::UpkeepFact::InstallRecovered {
+            area: crate::maintenance::UpkeepArea::DiskHeadroom,
+            payload: crate::maintenance::InstallUpkeepRecovered {
+                stuck_state: "a".repeat(64),
+            },
+        }
+        .envelope(
+            &EmissionContext {
+                source: "computer-1".into(),
+                time: now,
+                project_owner: EventHomeOwner::None,
+                caller_session: None,
+            },
+            "2".repeat(64),
+        )?;
+        assert!(!built.interest.matches(&recovered, "computer-1", None));
+        Ok(())
+    }
+
+    struct DiskAlertFixture {
+        _dir: tempfile::TempDir,
+        home: Home,
+        local_id: String,
+        state: crate::state::RunnerState,
+        company: Arc<StubCompany>,
+        built: crate::consumers::Consumer,
+        now: Timestamp,
+    }
+
+    fn disk_alert_fixture() -> Result<DiskAlertFixture, Box<dyn std::error::Error>> {
+        let now: Timestamp = "2030-01-06T09:00:00Z".parse()?;
+        let (dir, home) = home_with_config(
+            "runner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
+        );
+        let local_id = instrukt_core::machine::machine_id(&home)?.to_string();
+        let state = crate::state::RunnerState::new(&home);
+        let company = Arc::new(StubCompany {
+            sent: Mutex::new(Vec::new()),
+            fail: None,
+        });
+        let built = consumer(
+            &home,
+            Some(OperatorAlertDelivery {
+                env: Env::default(),
+                company: Some(company.clone()),
+            }),
+        )?;
+        Ok(DiskAlertFixture {
+            _dir: dir,
+            home,
+            local_id,
+            state,
+            company,
+            built,
+            now,
+        })
+    }
+
+    fn commit_open_disk_stall(fx: &DiskAlertFixture) -> Result<String, Box<dyn std::error::Error>> {
+        let initial = crate::maintenance::read_local_standing(
+            &fx.home,
+            &fx.state,
+            crate::maintenance::UpkeepArea::DiskHeadroom,
+            None,
+        )?;
+        let crate::maintenance::ObserveOutcome::Committed { occurrence_id } = initial
+            .commit_observation(
+                &fx.home,
+                &fx.state,
+                fx.now,
+                crate::maintenance::AnnouncePolicy::DeferToWake,
+                crate::maintenance::UpkeepObservation::stuck(
+                    "a".repeat(64),
+                    crate::maintenance::UpkeepFact::DiskHeadroomStalled(disk_stall_payload()),
+                ),
+            )?
+        else {
+            return Err("expected committed disk headroom stall".into());
+        };
+        Ok(occurrence_id)
+    }
+
+    #[test]
+    fn disk_headroom_reaction_ignores_project_home_envelope()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fx = disk_alert_fixture()?;
+        let mut wrong_home = disk_stall_envelope(&fx.local_id, &"1".repeat(64), fx.now)?;
+        wrong_home.home =
+            crate::events::EventHome::Project(instrukt_core::ids::ProjectSlug::parse("demo")?);
+        assert_eq!(
+            (fx.built.reaction)(&wrong_home, fx.now)?,
+            json!({ "ignored": crate::maintenance::UpkeepArea::DiskHeadroom.stalled_type() })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn disk_headroom_reaction_ignores_foreign_computer_envelope()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fx = disk_alert_fixture()?;
+        let foreign = disk_stall_envelope("foreign-computer", &"1".repeat(64), fx.now)?;
+        assert_eq!(
+            (fx.built.reaction)(&foreign, fx.now)?,
+            json!({ "ignored": crate::maintenance::UpkeepArea::DiskHeadroom.stalled_type() })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn operator_attention_reaction_ignores_install_subject()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fx = disk_alert_fixture()?;
+        let mut bad_attention_subject = sample_envelope(fx.now);
+        bad_attention_subject.subject = crate::events::EventRef::new(
+            crate::events::ReferenceKind::Install,
+            &format!("{}/instrukt", fx.local_id),
+        )?;
+        assert_eq!(
+            (fx.built.reaction)(&bad_attention_subject, fx.now)?,
+            json!({ "ignored": crate::events::OperatorAttentionNeeded::EVENT_TYPE })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn disk_headroom_reaction_rejects_invalid_label_without_echoing_untrusted_text()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fx = disk_alert_fixture()?;
+        let secret_marker = "TOP_SECRET_CUSTOMER_PATH_XYZ";
+        let mut bad_label = disk_stall_envelope(&fx.local_id, &"1".repeat(64), fx.now)?;
+        bad_label.data["volume"]["root"] = json!(secret_marker);
+        let err = match (fx.built.reaction)(&bad_label, fx.now) {
+            Err(err) => err,
+            Ok(val) => return Err(format!("expected bad label error, got {val}").into()),
+        };
+        assert!(!err.detail.contains(secret_marker));
+        Ok(())
+    }
+
+    #[test]
+    fn disk_headroom_reaction_rejects_unknown_field_without_echoing_untrusted_text()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fx = disk_alert_fixture()?;
+        let secret_marker = "TOP_SECRET_CUSTOMER_PATH_XYZ";
+        let mut extra_field = disk_stall_envelope(&fx.local_id, &"1".repeat(64), fx.now)?;
+        extra_field
+            .data
+            .insert("injected".into(), json!(secret_marker));
+        let err = match (fx.built.reaction)(&extra_field, fx.now) {
+            Err(err) => err,
+            Ok(val) => return Err(format!("expected unknown field error, got {val}").into()),
+        };
+        assert!(!err.detail.contains(secret_marker));
+        Ok(())
+    }
+
+    #[test]
+    fn disk_headroom_reaction_rejects_non_shortfall_payload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fx = disk_alert_fixture()?;
+        let mut not_below = disk_stall_envelope(&fx.local_id, &"1".repeat(64), fx.now)?;
+        not_below.data["available_bytes"] = not_below.data["floor_bytes"].clone();
+        assert!((fx.built.reaction)(&not_below, fx.now).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn disk_headroom_reaction_skips_stale_occurrence_without_open_stall()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fx = disk_alert_fixture()?;
+        let stale_env = disk_stall_envelope(&fx.local_id, &"1".repeat(64), fx.now)?;
+        assert_eq!(
+            (fx.built.reaction)(&stale_env, fx.now)?,
+            json!({ "delivered": false, "stale": true })
+        );
+        assert!(
+            fx.company
+                .sent
+                .lock()
+                .map_err(|_| "lock poisoned")?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn disk_headroom_reaction_delivers_open_stall_once_with_bounded_reference()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fx = disk_alert_fixture()?;
+        let occurrence_id = commit_open_disk_stall(&fx)?;
+        let matching_env = disk_stall_envelope(&fx.local_id, &occurrence_id, fx.now)?;
+        assert_eq!(
+            (fx.built.reaction)(&matching_env, fx.now)?,
+            json!({ "delivered": true })
+        );
+        let messages = fx.company.sent.lock().map_err(|_| "lock poisoned")?;
+        assert_eq!(messages.len(), 1);
+        let normalized = messages[0].replace(&occurrence_id, "[OCCURRENCE_ID]");
+        insta::assert_snapshot!(normalized, @r"
+        Instrukt anomaly alert
+        Ref: disk-headroom occ=[OCCURRENCE_ID] dev=16777234 root=home avail=12.0GiB floor=30.0GiB top=home:state:5.0GiB,project:0123456789abcdef:3.0GiB partial=false inspect=instrukt events status
+        ");
+        Ok(())
+    }
+
+    #[test]
+    fn disk_headroom_reaction_skips_closed_occurrence_after_recovery()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fx = disk_alert_fixture()?;
+        let occurrence_id = commit_open_disk_stall(&fx)?;
+        let while_open = crate::maintenance::read_local_standing(
+            &fx.home,
+            &fx.state,
+            crate::maintenance::UpkeepArea::DiskHeadroom,
+            None,
+        )?;
+        let _ = while_open.commit_observation(
+            &fx.home,
+            &fx.state,
+            fx.now,
+            crate::maintenance::AnnouncePolicy::DeferToWake,
+            crate::maintenance::UpkeepObservation::Clear,
+        )?;
+        let closed_env = disk_stall_envelope(&fx.local_id, &occurrence_id, fx.now)?;
+        assert_eq!(
+            (fx.built.reaction)(&closed_env, fx.now)?,
+            json!({ "delivered": false, "stale": true })
+        );
+        assert!(
+            fx.company
+                .sent
+                .lock()
+                .map_err(|_| "lock poisoned")?
+                .is_empty()
+        );
+        Ok(())
     }
 }

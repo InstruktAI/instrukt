@@ -1,0 +1,68 @@
+{
+  "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.19/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.19",
+  "version": "1.0.0",
+  "id": "<teams-app-id>",
+  "developer": {
+    "name": "<company-name>",
+    "websiteUrl": "https://<company-domain>",
+    "privacyUrl": "https://<company-domain>/privacy",
+    "termsOfUseUrl": "https://<company-domain>/terms"
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "name": {
+    "short": "office",
+    "full": "office"
+  },
+  "description": {
+    "short": "The company's agent in Microsoft Teams.",
+    "full": "Message the agent directly or mention it in a consented group chat or channel."
+  },
+  "accentColor": "#2563EB",
+  "bots": [
+    {
+      "botId": "<bot-app-id>",
+      "scopes": [
+        "personal",
+        "team",
+        "groupChat"
+      ],
+      "supportsFiles": true,
+      "isNotificationOnly": false
+    }
+  ],
+  "permissions": [
+    "identity",
+    "messageTeamMembers"
+  ],
+  "validDomains": [],
+  "webApplicationInfo": {
+    "id": "<bot-app-id>",
+    "resource": "api://botid-<bot-app-id>"
+  },
+  "authorization": {
+    "permissions": {
+      "resourceSpecific": [
+        {
+          "name": "ChannelMessage.Read.Group",
+          "type": "Application"
+        },
+        {
+          "name": "ChannelMember.Read.Group",
+          "type": "Application"
+        },
+        {
+          "name": "ChatMessage.Read.Chat",
+          "type": "Application"
+        },
+        {
+          "name": "ChatMember.Read.Chat",
+          "type": "Application"
+        }
+      ]
+    }
+  }
+}

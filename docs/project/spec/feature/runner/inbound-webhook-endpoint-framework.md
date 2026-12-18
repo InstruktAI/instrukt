@@ -41,7 +41,11 @@ The general path is `/hooks/inbound/<kind>/<slug>/<domain>`: kind and slug
 identify the origin home; domain selects its declared source and event domain.
 Projects and company homes have endpoints. A person home is vocabulary only and
 has no endpoint. No other path segment or query parameter is accepted;
-secrets never occur in URLs. The other non-source path under the prefix belongs to MCP access
+secrets never occur in URLs. The reserved conversation path
+`/hooks/inbound/conversations/<route>` takes a POST without a query and
+uses the provider verification boundary in `project/instrukt/spec/domain/runner`.
+It never selects a source or publishes a domain event. The sign-in path
+belongs to MCP access
 (`project/instrukt/spec/feature/runner/mcp-access`, The return): the MCP
 sign-in return (`/hooks/inbound/sign-in/<return id>`), which takes a `GET` or a
 same-origin form `POST` from the return page, verifies no webhook signature,

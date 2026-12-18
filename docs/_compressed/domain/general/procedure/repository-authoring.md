@@ -1,19 +1,27 @@
 ---
-source_sha256: 437042526dbe207acfbfd5855c42ec4d2f4db1c35f829230d154a3b139a3cf5d
-model: gemini-4-neon
+source_sha256: 751fc84eb0832b6b904f39fa0f16467f3e533e7196ca11b3903509af7d189b3a
+model: claude-opus-5-5
 ---
 - MUST read general/policy/commits; place, commit, hand off per `general/policy/commits`.
 - Preconditions = registered repo, canonical branch fetchable, change authority by explicit execution request | human conversation release (`general/policy/commits`).
-## 1. Place
+## 1. Live work
+- MUST before starting look for existing home for change: read `instrukt todo list`, each plausible match's `input`, inspect current state if build start affects choice; read `git worktree list` for active non-todo worktrees/branches and project open PRs; if runtime lists/reads threads find unsettled top-level threads in project/home, read opening/latest messages of each plausible overlap:
+<!-- @config: runtime.look_around -->
+<!-- @config: runtime.inspect_thread -->
+<!-- @config: runtime.read_thread -->
+- check = read-only; MAY message another thread only when it confirms real overlap needing boundary/sequencing coordination:
+<!-- @config: runtime.message_peer -->
+- check = cheap obvious-home check, not premise yields/supersedes/depends judgment; work another session or todo already holds goes there.
+## 2. Place
 - MUST when `modules.todos` is `true` in adopted project keep todo work to assigned orchestrator/dispatched workers in todo worktree; without such assignment work is ad hoc, including pending docs ahead of a todo.
 - MUST place ad hoc work in one-off worktree from freshly fetched canonical branch, branch prefixed with change's Commitizen type, never todo branch (`general/policy/commits`); prepare/reuse via configured operation supplying project, branch, fetched base, continuing task; confirm repo, branch, head in returned runtime working context before authoring.
 <!-- @config: runtime.prepare_workspace -->
 - MUST when `modules.todos` is `false` | outside adopted project author on appropriate branch (canonical if no worktree/PR workflow required); no integrator paradigm enforced on main.
-## 2. Author/verify
+## 3. Author/verify
 - MUST make change there, run repository-instructed checks including `instrukt docs validate` for snippets.
-## 3. Commit
+## 4. Commit
 - MUST verify staged files, commit subject/body and both effective git identities (author and committer) satisfy `system/policy/public-surface-privacy`, then commit via `instrukt repo commit` declaring human involvement; `--todo <slug>` when carrying pending docs for that todo.
-## 4. Review
+## 5. Review
 - MUST decide independent review owed by `general/policy/commits` routing rule.
 - MUST when owed pick `commit-reviewer` provider/model order and options from `instrukt agents list` (honoring local availability under `instrukt agents availability`) and delegate independent `commit-reviewer` child sub-thread with shared workspace isolation before handoff.
 <!-- @config: runtime.dispatch -->
@@ -22,7 +30,7 @@ model: gemini-4-neon
 - MUST on fixing-head re-review or same-head evidence-only dispute continue same child reviewer directly with coordinates only (falling back to fresh `commit-reviewer` child on re-review only if prior child unavailable).
 <!-- @config: runtime.message_child -->
 - MUST wait for reviewer's recorded verdict (`instrukt review record`, visible in `instrukt review show <head>`) before handoff.
-## 5. Integration
+## 6. Integration
 - MUST in ordinary adopted project with `modules.todos` `true` submit clean committed worktree head via `instrukt repo submit` (`general/policy/commits`); never shell-delete submitted worktree/branch -- runner mechanically reclaims declared build output while waiting, worktree/branches once merged (`general/policy/shared-machine-resources`).
 - Outputs = reviewed committed one-off head submitted, integrator merges to main, runner reclaims after merge; if `modules.todos` `false` | outside adopted project, reviewed (or exempt) commit on target branch, no integrator handoff.
 ## Recovery

@@ -2529,7 +2529,9 @@ mod tests {
         plain
             .execute_batch(
                 "ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
-        ALTER TABLE todos RENAME COLUMN retired_tier TO tier;",
+        ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
+        ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+        ALTER TABLE reflections DROP COLUMN native_issue;",
             )
             .unwrap();
         plain.pragma_update(None, "user_version", 55).unwrap();
@@ -2632,5 +2634,106 @@ mod tests {
             "ordinary writer must refuse a behind store instead of migrating it: {refused:?}"
         );
         assert_eq!(user_version(&conn, path).unwrap(), 55);
+    }
+
+    fn at_version_58() -> Connection {
+        let mut conn = at_version_55();
+        {
+            let tx = conn.transaction().unwrap();
+            let baseline = _schema::SCHEMA.baseline.get();
+            for (index, migration) in _schema::SCHEMA.migrations.iter().enumerate() {
+                let target_version = baseline + index as u32 + 1;
+                if (56..=58).contains(&target_version) {
+                    match migration {
+                        Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                        Migration::Step(step) => step(&tx).unwrap(),
+                        Migration::StepWithContext(step) => {
+                            step(&tx, &StateMigrationContext::default()).unwrap()
+                        }
+                    }
+                    tx.pragma_update(None, "user_version", target_version)
+                        .unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_59_adds_nullable_reply_reference_preserving_pending_settled_and_slack_rows() {
+        let mut conn = at_version_58();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 58);
+
+        // Populate v58 with pending (dispatched + retry_pending), settled, and Slack rows.
+        conn.execute_batch(
+            "INSERT INTO connected_conversations (company, connector, conversation, semantic_key, session)
+             VALUES ('acme', 'slack', 'C1/1700.1', 'instrukt:conversation:acme:slack:C1%2F1700.1', 't3:s1');
+             INSERT INTO conversation_turns (
+                 company, connector, conversation, message, sender, sender_name, sender_email,
+                 sender_is_admin, is_direct, attempt_status, retry_count, dispatch_command_id,
+                 observed_run_id, boundary, packet_ref, replied_at, provider_post_id,
+                 settled_at, failure, updated_at
+             ) VALUES
+                 ('acme', 'slack', 'C1/1700.1', '1700.1', 'U1', 'Alice', 'alice@acme.test',
+                  1, 0, 'settled', 0, 'cmd-1', 'run-1', 'bnd-1', 'pkt-1',
+                  '2026-11-20T10:01:00Z', '1700.2', '2026-11-20T10:01:05Z', NULL, '2026-11-20T10:01:05Z'),
+                 ('acme', 'slack', 'C1/1700.1', '1700.3', 'U2', 'Bob', 'bob@acme.test',
+                  0, 0, 'dispatched', 0, 'cmd-2', 'run-2', 'bnd-2', 'pkt-2',
+                  NULL, NULL, NULL, NULL, '2026-11-20T10:02:00Z'),
+                 ('acme', 'slack', 'C2', '1700.4', 'U3', NULL, NULL,
+                  0, 1, 'retry_pending', 1, NULL, NULL, NULL, NULL,
+                  NULL, NULL, NULL, 'provider busy', '2026-11-20T10:03:00Z');",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        let rows: Vec<(String, String, String, Option<String>)> = conn
+            .prepare(
+                "SELECT conversation, message, attempt_status, reply_reference
+                 FROM conversation_turns
+                 ORDER BY message",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("C1/1700.1".into(), "1700.1".into(), "settled".into(), None),
+                (
+                    "C1/1700.1".into(),
+                    "1700.3".into(),
+                    "dispatched".into(),
+                    None
+                ),
+                ("C2".into(), "1700.4".into(), "retry_pending".into(), None),
+            ]
+        );
+
+        // Post-migration rows can carry a reply_reference or leave it NULL.
+        conn.execute(
+            "INSERT INTO conversation_turns (
+                 company, connector, conversation, message, sender, is_direct,
+                 attempt_status, retry_count, reply_reference, updated_at
+             ) VALUES ('acme', 'teams', 'push:abc:19:chat', 'm-1', 'oid-1', 1, 'dispatched', 0, '{\"v\":1}', '2026-11-20T10:04:00Z')",
+            [],
+        )
+        .unwrap();
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT reply_reference FROM conversation_turns WHERE message='m-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored.as_deref(), Some("{\"v\":1}"));
     }
 }

@@ -273,6 +273,8 @@ fn recover(
             is_direct: direct,
             thread: (!direct).then(|| thread.to_owned()),
             attachments: crate::_files::extract_attachments(message),
+            registration: None,
+            reply_reference: None,
         },
         format!("https://app.slack.com/archives/{channel}/p{timestamp}"),
     )))

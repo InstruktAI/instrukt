@@ -7,12 +7,13 @@
 //! before pickup,
 //! then — for the kinds `runner.autostart` enables — take work's pickup
 //! candidates in order and ask workflow for each one's assignment, and
-//! finish the reflection pass after pickup. A lane is dispatched into the
-//! procedure declaring the lane flow's orchestrator role; a due task into
-//! the procedure declaring `task-runner`. Before a session starts the
-//! runner records its claim locally (reflected after pickup). An exhausted
-//! agent order releases the runner's claim through work's command contract
-//! and is an anomaly.
+//! finish the reflection pass after pickup. A non-task lane is dispatched into
+//! the procedure declaring the lane flow's orchestrator role; an eligible task
+//! wakes its preparing session in place through `runtime_inputs` (`kind = 'task'`)
+//! via the `task-preparer` route without launching a separate executor. Before a
+//! session starts the runner records its claim locally (reflected after pickup).
+//! An exhausted agent order releases the runner's claim through work's command
+//! contract and is an anomaly.
 
 use instrukt_core::config::{AutostartConfig, AutostartPhase, Configuration, Env};
 use instrukt_core::home::Home;
@@ -34,10 +35,9 @@ use crate::interfaces::{
 use crate::launch;
 use crate::sessions::{Observation, SessionState, Sessions, SessionsError, StartRequest};
 use crate::state::{self, RunnerState, StateError};
-use crate::timing::{self, Decision};
 
-/// The role of the procedure that runs a due task.
-pub const TASK_RUNNER_ROLE: &str = "task-runner";
+/// The role of the procedure that prepares and continues a task.
+pub const TASK_PREPARER_ROLE: &str = "task-preparer";
 
 /// What dispatch needs from the invocation.
 pub struct DispatchContext<'a> {
@@ -50,6 +50,7 @@ pub struct DispatchContext<'a> {
     pub previous_wake: Option<Timestamp>,
     pub state: &'a RunnerState,
     pub invocation: &'a crate::keyed::RuntimeInvocation,
+    pub host_admission: crate::host_resources::HostResourceAdmission,
 }
 
 /// What dispatch did with one todo.
@@ -268,13 +269,13 @@ fn pickup(
         .collect()
 }
 
-struct PickupEnv<'a> {
-    config: &'a Configuration,
-    autostart: &'a AutostartConfig,
-    work: &'a WorkPorts,
-    workflow: &'a dyn WorkflowAssignments,
-    index: &'a GlobalIndex,
-    project: &'a ProjectRef,
+pub(crate) struct PickupEnv<'a> {
+    pub(crate) config: &'a Configuration,
+    pub(crate) autostart: &'a AutostartConfig,
+    pub(crate) work: &'a WorkPorts,
+    pub(crate) workflow: &'a dyn WorkflowAssignments,
+    pub(crate) index: &'a GlobalIndex,
+    pub(crate) project: &'a ProjectRef,
 }
 
 fn dispatch_one(
@@ -314,38 +315,18 @@ fn dispatch_one(
         );
         return None;
     }
-    let (role, occurrence) = match assignment.lane {
-        Lane::TaskRun => {
-            let timing = candidate.timing.as_ref()?;
-            let pending = match crate::keyed::pending_task(
-                cx.home,
-                project.slug.as_str(),
-                todo.as_str(),
-                timing.last_fired.as_ref().map(|f| f.occurrence),
-            ) {
-                Ok(pending) => pending,
-                Err(error) => {
-                    tracing::warn!(event="task_start_unreadable",error=%error);
-                    return None;
-                }
-            };
-            if let Some(occurrence) = pending {
-                (RoleName::parse(TASK_RUNNER_ROLE).ok()?, Some(occurrence))
-            } else {
-                match timing::decide(timing, cx.previous_wake, cx.now, cx.tz) {
-                    Decision::Fire {
-                        occurrence,
-                        catch_up,
-                    } => {
-                        tracing::info!(event = "task_due", project = %project.slug, todo = %todo, occurrence = %occurrence, catch_up);
-                        (RoleName::parse(TASK_RUNNER_ROLE).ok()?, Some(occurrence))
-                    }
-                    Decision::NotDue | Decision::InFlight => return None,
-                }
-            }
-        }
-        Lane::Prepare | Lane::Work => (assignment.orchestrator?, None),
-    };
+    if assignment.lane == Lane::TaskRun {
+        return crate::_task_dispatch::dispatch_task(cx, env, candidate, &assignment);
+    }
+    if assignment.autostart_phase == AutostartPhase::Work
+        && !candidate.claimed_here
+        && !cx
+            .host_admission
+            .admit_new_work(&project.slug, todo, assignment.autostart_phase)
+    {
+        return None;
+    }
+    let role = assignment.orchestrator?;
     let Some(procedure) = procedure_for_role(index, config, &role) else {
         tracing::warn!(event = "no_procedure_for_role", project = %project.slug, todo = %todo, role = %role, "no procedure of the selected flavor's domain declares this role");
         return None;
@@ -361,11 +342,7 @@ fn dispatch_one(
             return None;
         }
     }
-    // A task's session learns which scheduled occurrence it executes, so
-    // its start and outcome stamps can carry that occurrence.
-    let brief = occurrence.map(|occurrence| format!("occurrence: {occurrence}"));
-    let prepared = match launch::prepare(cx.home, procedure, Some(todo.as_str()), brief.as_deref())
-    {
+    let prepared = match launch::prepare(cx.home, procedure, Some(todo.as_str()), None) {
         Ok(prepared) => prepared,
         Err(err) => {
             tracing::warn!(event = "launch_refused", project = %project.slug, todo = %todo, error = %err);
@@ -381,30 +358,24 @@ fn dispatch_one(
         }
     };
     let bind_role = prepared.role.clone().unwrap_or(role);
-    let reservation = match work.bindings.reserve_dispatch(
-        project,
-        todo,
-        &bind_role,
-        occurrence,
-        &assignment.lane,
-    ) {
-        Ok(reservation) => reservation,
-        Err(error) => {
-            tracing::warn!(event="dispatch_reservation_pending",todo=%todo,error=%error);
-            return Some(Dispatched::StartUncertain { todo: todo.clone() });
-        }
-    };
+    let reservation =
+        match work
+            .bindings
+            .reserve_dispatch(project, todo, &bind_role, &assignment.lane)
+        {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                tracing::warn!(event="dispatch_reservation_pending",todo=%todo,error=%error);
+                return Some(Dispatched::StartUncertain { todo: todo.clone() });
+            }
+        };
     let (dispatch_key, existing, placement) = match reservation {
         crate::interfaces::DispatchReservation::Existing(binding) => {
             (binding.key.clone(), Some(binding), None)
         }
         crate::interfaces::DispatchReservation::Start { key, worktree } => (key, None, worktree),
     };
-    let label = if occurrence.is_some() {
-        format!("task · {todo}")
-    } else {
-        format!("{bind_role} · {todo}")
-    };
+    let label = format!("{bind_role} · {todo}");
     let request = StartRequest {
         label: &label,
         now: cx.now,
@@ -492,7 +463,6 @@ fn dispatch_one(
             role: bind_role.clone(),
             key: started.key,
             binding,
-            occurrence,
         },
     ) {
         tracing::warn!(event="dispatch_result_pending",todo=%todo,error=%err);
@@ -720,21 +690,12 @@ fn hold_failed_firing(
     {
         return;
     }
-    let session = RoleName::parse(TASK_RUNNER_ROLE)
-        .ok()
-        .and_then(|role| match work.bindings.session_binding(project, todo, &role) {
-            Ok(binding) => binding.map(|b| b.session),
-            Err(err) => {
-                tracing::warn!(event = "task_binding_unreadable", project = %project.slug, todo = %todo, error = %err);
-                None
-            }
-        });
     let cause = HoldCause::TaskFailed {
         reason: reason
             .clone()
             .unwrap_or_else(|| "no reason recorded".to_owned()),
         occurrence: firing.occurrence,
-        session,
+        session: firing.session.clone(),
     };
     if let Err(err) = work.holds.set_automatic_hold(project, todo, &cause) {
         tracing::warn!(event = "task_failure_hold_failed", project = %project.slug, todo = %todo, error = %err);
@@ -810,11 +771,11 @@ mod tests {
     fn dispatch_launches_the_flavors_procedure_for_a_role_even_while_it_is_pending() {
         let index: GlobalIndex = serde_yaml_ng::from_str(
             "schema_version: 2\nsnippets:\n\
-             - id: other/procedure/run\n  description: Another flavor's.\n  type: procedure\n  scope: global\n  domain: other\n  path: other/procedure/run.md\n  source_project: demo\n  role: task-runner\n\
-             - id: sdlc/procedure/run\n  description: The flavor's.\n  type: procedure\n  scope: global\n  domain: sdlc\n  path: sdlc/procedure/run.md\n  source_project: demo\n  role: task-runner\n  delivered_by: [run-it]\n",
+             - id: other/procedure/run\n  description: Another flavor's.\n  type: procedure\n  scope: global\n  domain: other\n  path: other/procedure/run.md\n  source_project: demo\n  role: task-preparer\n\
+             - id: sdlc/procedure/run\n  description: The flavor's.\n  type: procedure\n  scope: global\n  domain: sdlc\n  path: sdlc/procedure/run.md\n  source_project: demo\n  role: task-preparer\n  delivered_by: [run-it]\n",
         )
         .unwrap();
-        let role = RoleName::parse(TASK_RUNNER_ROLE).unwrap();
+        let role = RoleName::parse(TASK_PREPARER_ROLE).unwrap();
         assert_eq!(declared_in(&index, "sdlc", &role), Some(&index.snippets[1]));
         assert_eq!(declared_in(&index, "absent", &role), None);
     }

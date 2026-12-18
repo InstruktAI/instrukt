@@ -394,6 +394,8 @@ pub(crate) fn receive(
         is_direct,
         thread: thread.map(str::to_owned),
         attachments: crate::_files::extract_attachments(raw_event),
+        registration: None,
+        reply_reference: None,
     };
     Ok(Some(incoming))
 }

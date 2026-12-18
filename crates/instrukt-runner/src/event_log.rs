@@ -271,6 +271,28 @@ pub fn latest_upkeep_standing(
     Ok(found.unwrap_or(LastStanding::NotStuck { last_id: None }))
 }
 
+/// Reads the newest matching `stalled` envelope of one upkeep family emitted by
+/// `local_machine_id` for `expected_subject`, without taking `writer.lock`.
+pub fn latest_local_upkeep_stalled(
+    state: &RunnerState,
+    stalled_type: &str,
+    project: Option<&ProjectSlug>,
+    local_machine_id: &str,
+    expected_subject: &EventRef,
+) -> Result<Option<EventEnvelope>, StateError> {
+    let found = state.read(|conn, path| {
+        find_latest_matching(
+            conn,
+            path,
+            stalled_type,
+            project,
+            local_machine_id,
+            expected_subject,
+        )
+    })?;
+    Ok(found.flatten().map(|(_, envelope)| envelope))
+}
+
 fn find_latest_matching(
     conn: &Connection,
     path: &std::path::Path,

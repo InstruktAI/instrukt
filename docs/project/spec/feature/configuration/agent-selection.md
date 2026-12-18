@@ -46,6 +46,12 @@ A home without an account order uses ordinary selection.
 
 ### Shipped defaults and upgrades
 
+Preparing a task can select a session. Executing it preserves that
+session's selection. The shipped role map has no separate task executor.
+A retained override for an earlier execution role supplies no choice or
+grants to the preparer. Conversion preserves the user's overrides and
+the meaning of past assignments.
+
 The program ships profiles and role entries. The optional file overlays
 `profiles`, `roles` and `bundles` by key. Omitted fields on a shipped entry
 retain the shipped field. An effective role without candidates inherits the

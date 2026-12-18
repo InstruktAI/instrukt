@@ -178,7 +178,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
             "--revision",
             global_rev.trim(),
             "--yaml",
-            "llm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "llm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
         ],
     )
     .success();
@@ -278,7 +278,7 @@ fn a_machine_and_its_projects_are_initialized_and_existing_configuration_is_resp
     let original = "schema_version: 8\nticks: off\n";
     std::fs::write(&file, original).unwrap();
     let refused = env.run(&outside, ["config", "init", "--global"]).failure();
-    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 16; migrate it with `instrukt install`");
+    insta::assert_snapshot!(String::from_utf8_lossy(&refused.get_output().stderr).replace(file.to_str().unwrap(), "[GLOBAL]"), @"instrukt: [GLOBAL] has schema_version 8, older than the current 18; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
 }
 
@@ -356,6 +356,10 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         "company-slack-connector-schema",
         common::stdout(&schema(&["connectors.slack"]).success())
     );
+    insta::assert_snapshot!(
+        "company-teams-connector-schema",
+        common::stdout(&schema(&["connectors.teams"]).success())
+    );
 
     // The JSON Schema carries the same setup, the specification's manifest in
     // full, and the token fields a Slack entry requires.
@@ -373,11 +377,27 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         json["required"],
         serde_json::json!(["handle", "app_token", "bot_token"])
     );
+    let teams_json: serde_json::Value = serde_json::from_str(&common::stdout(
+        &schema(&["--json", "connectors.teams"]).success(),
+    ))
+    .unwrap();
+    let teams_setup = teams_json["description"].as_str().unwrap();
+    let (_, teams_manifest) = teams_setup.split_once("\nManifest:\n").unwrap();
+    let parsed_teams_manifest: serde_json::Value = serde_json::from_str(teams_manifest).unwrap();
+    assert_eq!(parsed_teams_manifest["bots"][0]["supportsFiles"], true);
+    assert_eq!(
+        teams_json["required"],
+        serde_json::json!(["handle", "tenant_id", "app_id", "app_secret"])
+    );
     let whole_json: serde_json::Value =
         serde_json::from_str(&common::stdout(&schema(&["--json"]).success())).unwrap();
     assert_eq!(
         whole_json["properties"]["connectors"]["properties"]["slack"],
         json
+    );
+    assert_eq!(
+        whole_json["properties"]["connectors"]["properties"]["teams"],
+        teams_json
     );
     // And a member entry as validation reads it.
     let members: serde_json::Value =
@@ -411,7 +431,12 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         )
     };
     // The token fields' values are written as the schema says they are.
-    for name in ["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"] {
+    for name in [
+        "SLACK_APP_TOKEN",
+        "SLACK_BOT_TOKEN",
+        "TEAMS_APP_SECRET",
+        "TEAMS_SUPPORT_SECRET",
+    ] {
         env.instrukt(&here)
             .args(["secrets", "set", name, "--company", "acme"])
             .write_stdin("token")
@@ -419,9 +444,13 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
             .success();
     }
     company_patch(
-        "connectors: {slack: {handle: '@acme', app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}', context_messages: 10}}",
+        "connectors: {slack: {handle: '@acme', app_token: '${SLACK_APP_TOKEN}', bot_token: '${SLACK_BOT_TOKEN}', context_messages: 10}, teams: {handle: '@office', tenant_id: '11111111-1111-1111-1111-111111111111', app_id: '22222222-2222-2222-2222-222222222222', app_secret: '${TEAMS_APP_SECRET}', admin_group_ids: ['33333333-3333-3333-3333-333333333333'], context_messages: 20}, support: {kind: teams, handle: '@support', tenant_id: '11111111-1111-1111-1111-111111111111', app_id: '44444444-4444-4444-4444-444444444444', app_secret: '${TEAMS_SUPPORT_SECRET}'}}",
     )
     .success();
+    let validation =
+        env.normalized_stdout(&env.run(&here, ["config", "validate", "--company", "acme"]));
+    insta::assert_snapshot!("company-connectors-validate", validation);
+    company_patch("connectors: {teams: {unknown_field: 'x'}}").failure();
     let refused =
         company_patch("connectors: {slack: {signing_secret: '${SLACK_SIGNING}'}}").failure();
     insta::assert_snapshot!(
@@ -676,4 +705,23 @@ fn company_config_commands_address_linked_worktree_while_reading_home_secrets() 
         std::fs::read(company_home.join("company.yaml")).unwrap(),
         primary_before
     );
+}
+
+#[test]
+fn global_schema_text_shows_screening_array_item_fields_and_timeout() {
+    let env = TestEnv::new();
+    let readable = env.normalized_stdout(
+        &env.run(
+            env.home(),
+            ["config", "schema", "--global", "llm.screening"],
+        )
+        .success(),
+    );
+    insta::assert_snapshot!(readable, @"
+    llm.screening (list of object, optional) — Non-empty ordered failover list of OpenAI-compatible chat-completions endpoints used by capability-free calls and `instrukt is-safe` (a single endpoint is a one-entry list; every configured entry may receive complete prompts).
+    llm.screening.<index>.api_key (${NAME} secret reference, optional) — Optional API key for this screening endpoint (omit for local servers that need no key); an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`
+    llm.screening.<index>.model (string, required) — Non-empty model identifier served by the endpoint. Bring a plain model with no built-in search or browsing; instrukt performs no runtime check on which model is configured.
+    llm.screening.<index>.timeout (integer, optional, default 45) — Per-request HTTP timeout in whole seconds.
+    llm.screening.<index>.url (string, required) — Base URL of an OpenAI-compatible chat-completions service (`https://...`, or loopback `http://...`) with no embedded credentials, query, or fragment.
+    ");
 }

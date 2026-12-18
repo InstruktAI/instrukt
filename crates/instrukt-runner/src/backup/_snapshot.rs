@@ -217,16 +217,10 @@ pub(super) fn check_backup_headroom_with_floor(
 
 /// Available unprivileged bytes on the filesystem containing `path`.
 pub(crate) fn available_bytes(path: &Path) -> Result<u64, BackupError> {
-    let stat = rustix::fs::statvfs(path).map_err(|err| BackupError::Io {
+    crate::capacity::available_bytes(path).map_err(|source| BackupError::Io {
         path: path.to_path_buf(),
-        source: std::io::Error::from(err),
-    })?;
-    let unit = if stat.f_frsize > 0 {
-        stat.f_frsize
-    } else {
-        stat.f_bsize
-    };
-    Ok(stat.f_bavail.saturating_mul(unit))
+        source,
+    })
 }
 
 pub(crate) fn existing_ancestor(path: &Path) -> Result<PathBuf, BackupError> {

@@ -58,6 +58,15 @@ It cannot establish live release authority, a production service restart,
 hosted schedule delivery or the peak cost of compiling the full product.
 <!-- /planned:self-update-from-checkout -->
 
+### GitHub issue types and relationships
+
+The isolated tick and loopback GitHub API expose issue types, labels,
+descriptions, parent membership and blockers across invocations sharing
+one local work record. The API's request count distinguishes an idle
+pass from a sweep or a write. Synthetic repositories can exercise missing
+targets and refused or silently ignored changes. Hosted organization
+settings, permission enforcement and GitHub's presentation require a
+disposable repository under the sandbox installation.
 ### Conversation links in GitHub reflection
 
 In an isolated local slot, run the candidate tick with a disposable runtime
@@ -78,6 +87,22 @@ home across invocations so that only persisted credentials can bridge them.
 This covers the local boundary in `project/instrukt/spec/feature/runner/mcp-access`.
 It cannot establish vendor registration, real browser consent or the reach
 of revocation at a remote provider.
+
+### Teams conversation intake
+
+Use the local webhook and daemon slots with synthetic company declarations,
+temporary credentials and isolated NATS. Exercise the receiver on loopback.
+For split placement use separate roots, a TLS-first cluster endpoint and
+distinct local stores. Observe acceptance at the destination stream and
+delivery at the runtime boundary. A separate reply process uses that same
+destination home. Keep private keys and message bodies inside the slot
+(`sdlc/policy/security-awareness`).
+
+Signed exchanges with a controlled Microsoft service double exercise the
+client boundary. Keep production trust and endpoint checks intact. Record
+where the candidate binary cannot reach the double. There is no declared
+Teams sandbox. Local evidence cannot establish public routing, real consent,
+file sharing or preservation of bot identity and card content in history.
 
 ### Execution host, isolation primitive, and concurrency
 

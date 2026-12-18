@@ -833,20 +833,7 @@ fn an_agent_that_checks_out_the_project_starts_with_what_it_selected() {
 
     // A clone on a computer without instrukt holds the same file.
     let clone = env.path("clone");
-    let empty_home = env.path("empty-home");
-    std::fs::create_dir_all(&empty_home).unwrap();
-    let cloned = std::process::Command::new("git")
-        .args(["clone", "--quiet"])
-        .arg(repo.path())
-        .arg(&clone)
-        .env_clear()
-        .env("HOME", std::env::var_os("HOME").unwrap())
-        .env("GIT_CONFIG_GLOBAL", empty_home.join(".gitconfig"))
-        .env("PATH", "/usr/bin:/bin")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .status()
-        .unwrap();
-    assert!(cloned.success());
+    instrukt_test_support::repo::clean_clone(repo.path(), &clone).unwrap();
     assert_eq!(
         std::fs::read_to_string(clone.join("AGENTS.md"))
             .unwrap()

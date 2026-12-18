@@ -204,6 +204,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     };
     let backup = crate::backup::events_status_json(request.home, request.now);
     let self_update = crate::self_update::events_status_json(request.home);
+    let disk_headroom = crate::host_resources::events_status_json(request.home);
     let github_sweep_only_projects = candidate
         .as_ref()
         .ok()
@@ -211,8 +212,8 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
         .unwrap_or_default();
     if candidate.is_err() {
         // Nothing read from the full configuration can be shown: what depends
-        // on it is absent, while local backup/self-update standing and the
-        // admission error still surface.
+        // on it is absent, while local backup/self-update/disk-headroom standing
+        // and the admission error still surface.
         return Ok(merge_status(
             status,
             serde_json::json!({
@@ -228,6 +229,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
                 "runner_service": null,
                 "backup": backup,
                 "self_update": self_update,
+                "disk_headroom": disk_headroom,
             }),
         ));
     }
@@ -296,6 +298,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             "runner_service": runner_service,
             "backup": backup,
             "self_update": self_update,
+            "disk_headroom": disk_headroom,
         }),
     ))
 }

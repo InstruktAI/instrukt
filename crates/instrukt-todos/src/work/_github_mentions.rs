@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use instrukt_core::config::{LlmAdmission, inspect_global_screening};
+use instrukt_core::config::{LlmAdmission, LlmEndpoints, inspect_global_screening};
 use instrukt_core::github::Bot;
 use instrukt_core::home::Home;
 use instrukt_core::ids::TodoSlug;
@@ -1043,8 +1043,8 @@ fn classify_todo_standing(
         Some(MentionStanding::NotStartedYet { kind }) => {
             StandingDecision::FixedReply(NonWakingReason::AutostartWithheld { kind: *kind })
         }
-        Some(MentionStanding::ScheduledTask) => {
-            StandingDecision::FixedReply(NonWakingReason::ScheduledTask)
+        Some(MentionStanding::ApprovedTask) => {
+            StandingDecision::FixedReply(NonWakingReason::ApprovedTask)
         }
         Some(MentionStanding::Finalized) => {
             StandingDecision::FixedReply(NonWakingReason::Finalized)
@@ -1324,7 +1324,7 @@ enum ScreenWindowResult {
 }
 
 fn screen_context_window(
-    admission: &LlmAdmission,
+    admission: &LlmAdmission<LlmEndpoints>,
     gate: &instrukt_outside::Gate,
     meter: &instrukt_outside::CallMeter,
     window: &SelectedContextWindow,

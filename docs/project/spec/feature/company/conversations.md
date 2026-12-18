@@ -121,7 +121,10 @@ is `project/instrukt/spec/feature/company/message-attachments`.
   `instrukt:conversation:<company>:<connector>:<conversation>`. Under
   `session_scope: company`, one shared standing session keyed by
   `instrukt:conversation:<company>:<connector>` serves all admitted direct
-  messages and channel threads of that `(company, connector)` serially. Every
+  messages and channel threads of that `(company, connector)` serially. For a push
+  connector both keys also distinguish its provider registration. The same
+  connector name under another registration cannot acquire an existing
+  binding or its admitted destinations (`sdlc/policy/security-awareness`). Every
   incoming turn delivered to a company-scoped session is preceded by a sanitized
   turn-context header naming the connector, opaque conversation ID,
   direct-message flag, connector-supplied thread identifier (when threaded) and
@@ -311,6 +314,11 @@ other contributions can still appear as context.
 
 ### The answer back
 
+For a provider requiring a verified destination, the selected conversation
+also needs the reply reference under `project/instrukt/spec/domain/company`.
+If verification fails, the answer stays unsent. Status, refusal and outage
+handling preserve that same audience (`sdlc/policy/security-awareness`).
+
 - **Universal explicit frontstage:** Raw turn output is never scraped from a
   runtime database or posted to any channel. Every company connector and role
   replies exclusively via
@@ -494,6 +502,11 @@ code-owned constants declared with the company conversation core
 (`project/instrukt/spec/domain/company`).
 
 ### After the agent was offline
+
+A push connector has no socket to reconnect and runs no discovery scan.
+Before acceptance it depends on provider redelivery. Reading a known
+discussion for context cannot recover an unseen question. After acceptance
+the local stream owns delivery (`project/instrukt/spec/feature/runner/event-transport`).
 
 A connector with history reads back what was written while disconnected
 (`project/instrukt/spec/feature/company/slack-connector`), using a minimal

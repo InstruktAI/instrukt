@@ -808,6 +808,8 @@ fn updating_a_migrated_task_keeps_its_pin_as_evidence_only() {
         "ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
         UPDATE todos SET agent='personal',tier='strong' WHERE slug='daily';
+        ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+        ALTER TABLE reflections DROP COLUMN native_issue;
         PRAGMA user_version=56;",
     )
     .unwrap();

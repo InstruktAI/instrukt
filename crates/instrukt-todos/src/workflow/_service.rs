@@ -27,9 +27,9 @@ use crate::evidence::{TodoEvidence, TodoStatus, WorkEvidence};
 use super::_flavor::{Flavor, FlavorError};
 use super::_observe::{ObservationError, observe};
 use super::_provider::{
-    PrerequisiteStanding, TodoLedger, derive_ledger, dispatch_phase, finalize_handoff_pending,
-    live_role_attempt, progress_fingerprint, standings, task_approval_satisfied,
-    waiting_for_human_approval,
+    PrerequisiteStanding, TodoLedger, authorized_task_plan, derive_ledger, dispatch_phase,
+    finalize_handoff_pending, live_role_attempt, progress_fingerprint, standings,
+    task_approval_satisfied, waiting_for_human_approval,
 };
 
 /// What deliberate pickup did about the execution claim before reading facts.
@@ -353,10 +353,13 @@ impl WorkflowAssignments for Workflow {
         let autostart_phase = dispatch_phase(&evidence);
         let work_gate_released =
             crate::evidence::work_gate_released(&evidence.stamps, &evidence.artifacts);
-        if evidence.kind == TodoKind::Task && task_approval_satisfied(&evidence) {
+        if evidence.kind == TodoKind::Task
+            && let Some(plan) = authorized_task_plan(&evidence)
+        {
             return Ok(Some(Assignment {
                 lane: Lane::TaskRun,
                 orchestrator: None,
+                authorized_task_plan: Some(plan),
                 state,
                 holder: published.holder,
                 held: published.held,
@@ -369,6 +372,7 @@ impl WorkflowAssignments for Workflow {
         Ok(Some(Assignment {
             lane: Lane::Work,
             orchestrator: Some(reading.flavor.orchestrator().clone()),
+            authorized_task_plan: None,
             state,
             holder: published.holder,
             held: published.held,
@@ -405,7 +409,7 @@ impl WorkflowAssignments for Workflow {
             }));
         }
         if evidence.kind == TodoKind::Task && task_approval_satisfied(&evidence) {
-            return Ok(Some(WorkflowMentionStanding::ApprovedScheduledTask));
+            return Ok(Some(WorkflowMentionStanding::ApprovedTask));
         }
         let others = related_evidence(self.evidence.as_ref(), project, &evidence)?;
         let observed = observe(&self.home, &project.root, &evidence, &others).map_err(|err| {
@@ -508,11 +512,23 @@ pub fn related_evidence(
     let mut out = Vec::new();
     let mut ids = BTreeSet::new();
     for prereq in &evidence.prerequisites {
-        if let crate::evidence::Prerequisite::Todo(slug) = prereq
-            && let Some(other) = store.evidence(project, slug)?
-            && ids.insert(other.id.clone())
-        {
-            out.push(other);
+        match prereq {
+            crate::evidence::Prerequisite::Todo(slug) => {
+                if let Some(other) = store.evidence(project, slug)?
+                    && ids.insert(other.id.clone())
+                {
+                    out.push(other);
+                }
+            }
+            crate::evidence::Prerequisite::DeliveredHolder { id, .. } => {
+                if !ids.contains(id)
+                    && let Some(other) = store.evidence_by_id(project, id)?
+                    && ids.insert(other.id.clone())
+                {
+                    out.push(other);
+                }
+            }
+            crate::evidence::Prerequisite::EmptyHolder(_) => {}
         }
     }
     for version in evidence.artifacts.iter().filter_map(|a| a.versions.last()) {
@@ -892,5 +908,43 @@ mod tests {
         let wf = Workflow::new(home, Arc::new(MemStore(map)), Env::default());
         let woken = wf.assignment(&project, &waiting.slug).unwrap().unwrap();
         assert_eq!(woken.lane, Lane::Work);
+    }
+
+    #[test]
+    fn related_evidence_resolves_delivered_holder_by_id_despite_slug_reuse() {
+        let shared = TodoSlug::parse("shared-group").unwrap();
+        // Order `reused` before `completed` in `MemStore`'s `BTreeMap` so a
+        // regression calling `store.evidence(project, slug)` returns `reused`
+        // and fails this test.
+        let mut reused = todo(TodoKind::Change).build();
+        reused.id = crate::work::TodoId::parse(&"11".repeat(16)).unwrap();
+        reused.slug = shared.clone();
+
+        let mut completed = todo(TodoKind::Change).status(TodoStatus::Delivered).build();
+        completed.id = crate::work::TodoId::parse(&"22".repeat(16)).unwrap();
+        completed.slug = shared.clone();
+
+        let mut subject = todo(TodoKind::Change).build();
+        subject.prerequisites = vec![crate::evidence::Prerequisite::DeliveredHolder {
+            id: completed.id.clone(),
+            slug: shared.clone(),
+        }];
+
+        let mut map = BTreeMap::new();
+        map.insert(reused.id.clone(), reused.clone());
+        map.insert(completed.id.clone(), completed.clone());
+        let store = MemStore(map);
+        let project = ProjectRef {
+            slug: ProjectSlug::parse("demo").unwrap(),
+            root: PathBuf::from("/tmp/demo"),
+        };
+
+        assert_eq!(
+            store.evidence(&project, &shared).unwrap().unwrap().id,
+            reused.id
+        );
+        let related = related_evidence(&store, &project, &subject).unwrap();
+        assert_eq!(related.len(), 1);
+        assert_eq!(related[0].id, completed.id);
     }
 }

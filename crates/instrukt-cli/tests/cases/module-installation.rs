@@ -87,7 +87,7 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -197,7 +197,7 @@ fn todos_install_shared_wakeup_and_event_transport_without_receiver() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n{}",
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\nllm: {{screening: [{{url: http://127.0.0.1:1/v1, model: test-screener}}]}}\n{}",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION,
             env.nats_declaration()
         ),
@@ -465,7 +465,7 @@ fn ticks_off_withdraws_owned_wakeup_and_reports_operator_scheduling() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm: {{screening: {{url: http://127.0.0.1:1/v1, model: test-screener}}}}\n",
+            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm: {{screening: [{{url: http://127.0.0.1:1/v1, model: test-screener}}]}}\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -1495,7 +1495,7 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nmodules: {{history: false}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -2098,7 +2098,7 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -2182,7 +2182,7 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
-            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nticks: off\nmodules: {{history: false}}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -2887,6 +2887,8 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let agents = c.env.instrukt_home().join("agents.yaml");
     let previous = "schema_version: 4\nroles: {planner: {tier: light}}\n";
     std::fs::write(&agents, previous).unwrap();
+    let deployment = r#"{"schema_version":1,"digest":"earlier"}"#;
+    std::fs::write(state.join("agents-deployment.json"), deployment).unwrap();
     let state_version = |path: &std::path::Path| -> u32 {
         Connection::open(path)
             .unwrap()
@@ -2912,9 +2914,9 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
-  "configuration [GLOBAL]: schema_version 9 is older than this build's 16; run `instrukt install` to back it up and migrate it",
+  "configuration [GLOBAL]: schema_version 9 is older than this build's 18; run `instrukt install` to back it up and migrate it",
   "configuration [HOME]/agents.yaml: schema_version 4 is older than this build's 5; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 45 is older than this build's 58; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 62; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
   "the legacy review publication store ([HOME]/state/review-publication.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
@@ -3007,11 +3009,41 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     );
     std::fs::remove_file(&backups).unwrap();
 
+    // Seed superseded private recovery copies (plain + numbered UTC), an
+    // invalid-timestamp lookalike, and unrelated operator files under backups/.
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let older_plain = backups.join("pre-migrate-20250101T000000Z");
+    let older_numbered = backups.join("pre-migrate-20250101T000000Z-2");
+    let lookalike = backups.join("pre-migrate-20250230T000000Z");
+    for (dir, body) in [
+        (&older_plain, "schema_version: 9\n"),
+        (&older_numbered, "schema_version: 9\n"),
+        (&lookalike, "keep-lookalike\n"),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cfg = dir.join("instrukt.yaml");
+        std::fs::write(&cfg, body).unwrap();
+        std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let older_state = older_numbered.join("state");
+    std::fs::create_dir_all(&older_state).unwrap();
+    std::fs::set_permissions(&older_state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let older_db = older_state.join("instrukt.db");
+    Connection::open(&older_db)
+        .unwrap()
+        .execute_batch("CREATE TABLE marker(id INT); PRAGMA journal_mode=DELETE;")
+        .unwrap();
+    std::fs::set_permissions(&older_db, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let operator_file = backups.join("operator-notes.txt");
+    std::fs::write(&operator_file, b"keep-operator-bytes\n").unwrap();
+
     assert_eq!(std::fs::read_to_string(&agents).unwrap(), previous);
     // Installing one module backs the home up as found, migrates every pending
     // store and legacy proposal DB, removes retired satellite files, migrates
-    // global config (surfacing retention_notice), and only then starts the
-    // runner service onto it.
+    // global config (surfacing retention_notice), retires superseded snapshots,
+    // and only then starts the runner service onto it.
     let before = manager.launches().len();
     let installed = c
         .env
@@ -3029,24 +3061,50 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     };
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
     [
-      "migrated [GLOBAL] from schema_version 9 to 16; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after: 90d only when capture and extraction are available"
+      "migrated [GLOBAL] from schema_version 9 to 18; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available"
     ]
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 45 to 58",
+      "migrated the state database ([DB]) from schema version 45 to 62",
       "consolidated legacy review stores into [DB] (1 settlements, 1 exemptions, 1 derived approvals) and removed retired files"
     ]
     "#);
+    assert!(!older_plain.exists(), "superseded snapshot must be retired");
+    assert!(
+        !older_numbered.exists(),
+        "superseded numbered snapshot must be retired"
+    );
+    assert_eq!(
+        std::fs::read(lookalike.join("instrukt.yaml")).unwrap(),
+        b"keep-lookalike\n"
+    );
+    assert_eq!(
+        std::fs::read(&operator_file).unwrap(),
+        b"keep-operator-bytes\n"
+    );
     let taken: Vec<_> = std::fs::read_dir(&backups)
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
-    assert_eq!(taken.len(), 1);
-    let backup = &taken[0];
+    assert_eq!(
+        taken.len(),
+        3,
+        "expected new backup + lookalike + operator file, got {taken:?}"
+    );
+    let new_backups: Vec<_> = taken
+        .iter()
+        .filter(|path| *path != &lookalike && *path != &operator_file)
+        .collect();
+    assert_eq!(new_backups.len(), 1);
+    let backup = new_backups[0];
     assert_eq!(
         std::fs::read_to_string(backup.join("agents.yaml")).unwrap(),
         previous
+    );
+    assert_eq!(
+        std::fs::read_to_string(backup.join("state/agents-deployment.json")).unwrap(),
+        deployment
     );
     assert_ne!(std::fs::read_to_string(&agents).unwrap(), previous);
     assert_eq!(
@@ -3904,7 +3962,7 @@ fn demanded_nats_registers_an_owned_server_and_withdrawal_keeps_its_store() {
     std::fs::write(
         &global,
         format!(
-            "schema_version: {}\nllm:\n  screening:\n    url: http://127.0.0.1:1/v1\n    model: test-screener\n",
+            "schema_version: {}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n",
             instrukt_core::config::GLOBAL_SCHEMA_VERSION
         ),
     )
@@ -5364,5 +5422,143 @@ expires_at: 2030-01-11T00:00:00Z
         format!(
             "Refused v1 show:\n{refused_err}\n---\nInstall --check:\n{check_out}\n---\nMigrated live show:\n{shown_out}\n---\nMigrated restore:\n{restored_out}"
         )
+    );
+}
+#[test]
+fn v17_global_screening_mapping_migrates_at_install_with_backup_and_is_idempotent() {
+    let env = TestEnv::new();
+    let home = env.home().to_path_buf();
+    let global = env.instrukt_home().join("instrukt.yaml");
+    std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+    let v17_yaml = "\
+schema_version: 17
+runner: {runtime: t3, disk_headroom_floor: 42}
+modules: {history: false}
+llm:
+  screening:
+    url: https://legacy.example.test/v1
+    model: legacy-screener
+    api_key: '${LEGACY_KEY}'
+    timeout: 45
+  transcription:
+    url: http://127.0.0.1:8000/v1
+    model: whisper-1
+";
+    std::fs::write(&global, v17_yaml).unwrap();
+
+    let first = env
+        .run(&home, ["install", "--module", "conversations", "--json"])
+        .success();
+    let first_report: serde_json::Value =
+        serde_json::from_slice(&first.get_output().stdout).unwrap();
+
+    // Pre-migration backup preserves the exact v17 bare-mapping file.
+    let backups: Vec<_> = std::fs::read_dir(env.instrukt_home().join("backups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(backups.len(), 1, "backups={backups:?}");
+    let normalize_notices = |report: &serde_json::Value| -> Vec<String> {
+        report["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| {
+                n.as_str()
+                    .unwrap()
+                    .replace(backups[0].to_str().unwrap(), "[BACKUP]")
+                    .replace(env.instrukt_home().to_str().unwrap(), "[HOME]")
+            })
+            .collect()
+    };
+    insta::assert_json_snapshot!(normalize_notices(&first_report), @r#"
+    [
+      "pre-migration backup written to [BACKUP]",
+      "migrated [HOME]/instrukt.yaml from schema_version 17 to 18"
+    ]
+    "#);
+    assert_eq!(
+        std::fs::read_to_string(backups[0].join("instrukt.yaml")).unwrap(),
+        v17_yaml
+    );
+
+    // Persisted global config is now v18 with a 1-entry screening list, preserved disk_headroom_floor,
+    // and untouched transcription.
+    let migrated_text = std::fs::read_to_string(&global).unwrap();
+    let migrated: serde_yaml_ng::Value = serde_yaml_ng::from_str(&migrated_text).unwrap();
+    assert_eq!(migrated["schema_version"].as_u64(), Some(18));
+    assert_eq!(migrated["runner"]["disk_headroom_floor"].as_u64(), Some(42));
+    let list = migrated["llm"]["screening"].as_sequence().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        list[0]["url"].as_str(),
+        Some("https://legacy.example.test/v1")
+    );
+    assert_eq!(list[0]["model"].as_str(), Some("legacy-screener"));
+    assert_eq!(list[0]["api_key"].as_str(), Some("${LEGACY_KEY}"));
+    assert_eq!(list[0]["timeout"].as_u64(), Some(45));
+    assert!(migrated["llm"]["transcription"].is_mapping());
+
+    // A second install performs no second conversion and writes no new backup.
+    let second = env
+        .run(&home, ["install", "--module", "conversations", "--json"])
+        .success();
+    let second_report: serde_json::Value =
+        serde_json::from_slice(&second.get_output().stdout).unwrap();
+    insta::assert_json_snapshot!(normalize_notices(&second_report), @"[]");
+    let backups_after: Vec<_> = std::fs::read_dir(env.instrukt_home().join("backups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(backups_after.len(), 1);
+    assert_eq!(std::fs::read_to_string(&global).unwrap(), migrated_text);
+}
+
+#[test]
+fn upgrade_preserves_older_backups_when_self_update_bookkeeping_is_unreadable() {
+    let mut env = TestEnv::new();
+    let home = env.home().to_path_buf();
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        env.instrukt_home().join("agents.yaml"),
+        "schema_version: 4\nroles: {planner: {tier: light}}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.instrukt_home().join("state/self-update.json"),
+        b"{not valid json",
+    )
+    .unwrap();
+    let backups = env.instrukt_home().join("backups");
+    let older = backups.join("pre-migrate-20250101T000000Z");
+    std::fs::create_dir_all(&older).unwrap();
+    std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&older, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(older.join("instrukt.yaml"), "older-kept\n").unwrap();
+    std::fs::set_permissions(
+        older.join("instrukt.yaml"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+
+    env.set_env("INSTRUKT_NOW", "2030-01-05T12:00:00Z");
+    env.run(&home, ["install"]).success();
+
+    assert_eq!(
+        std::fs::read_to_string(older.join("instrukt.yaml")).unwrap(),
+        "older-kept\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(backups.join("pre-migrate-20300105T120000Z/agents.yaml")).unwrap(),
+        "schema_version: 4\nroles: {planner: {tier: light}}\n"
     );
 }

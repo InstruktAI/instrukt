@@ -21,6 +21,7 @@ pub(super) fn stored_reference(path: &str) -> bool {
     [
         "webhooks",
         "github.apps",
+        "ingress.conversations",
         "members",
         "connectors",
         "mcp",

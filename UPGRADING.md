@@ -2,11 +2,39 @@
 
 ## 0.1.0
 
+### Shipped roles take Claude Opus 5.5 in place of Claude Fable 5.2
+
+Every shipped role that listed Claude Fable 5.2 now lists Claude Opus 5.5 at the
+same effort, in the same place in its order, except `architect`, which keeps
+Claude Fable 5.2 as its third candidate. An `agents.yaml` of your own keeps
+the candidates it sets. To keep Fable 5.2 in a role, name it in your own
+`roles.<role>.candidates` with `instrukt config patch --agents`.
+
+### Review the thread retention window before upgrading
+
+Check `runner.purge_finished_after` in the global configuration before the
+upgraded runner starts. A duration left in the file after an earlier release
+rejected it can now enable deletion. Set it to `off` if you are unsure.
+An omitted setting stays off. An earlier archive preference still converts
+to off.
+
+Use `instrukt config schema --global runner.purge_finished_after` to check
+the units and `instrukt config validate --global` to check the chosen value.
+The same window applies to dialogue and background work. A short window
+can allow deletion of existing threads on the next maintenance pass.
+Keep an independent runtime backup if you need to resume those threads.
+
+To stop further selection or before returning to an older release, set
+the window to `off` and validate the global configuration. Changing the
+setting or reverting the binary cannot restore deleted runtime threads.
+Captured dialogue preserves text only.
+
 ### Feature intake by the todo-orchestrator
 
 The `todo-orchestrator` now performs a feature's intake itself, and the
 shipped `intaker` role is gone. The shipped `roles.todo-orchestrator.candidates`
-take the models the `intaker` entry named. Where its runtime can switch a
+take the models the `intaker` entry named, except that the Claude candidate is
+Claude Opus 5.5. Where its runtime can switch a
 conversation's model, the orchestrator steps down to its profile's candidate
 under `default` once intake is over.
 
@@ -19,6 +47,27 @@ under `default` once intake is over.
    starting model for the whole todo.
 3. Remove a `roles.intaker` entry of your own. It stays valid, and no
    procedure uses it.
+
+### Disk headroom for unattended work
+
+1. After completing the pre-upgrade checks for this release, install the
+   published binary through the installer and run `instrukt install` on
+   each computer. It backs up the home before
+   converting the global configuration from version 16 to 17. Existing
+   settings survive. No project or company document needs editing.
+2. Check `instrukt config get --global runner.disk_headroom_floor` for the
+   effective floor in GiB. To override it, use `instrukt config patch` on
+   the global layer. The runner can defer new unattended work immediately
+   after upgrade, including on computers without remote backup.
+3. For push alerts, check event transport and the notification route in
+   `instrukt events status`. Match a disk alert's occurrence to the latest
+   stall on the emitting computer before using its directory references.
+   Pickup resumes automatically when all monitored volumes reach the
+   recovery mark.
+
+For a downgrade, preserve subsequent changes and restore a global document
+compatible with the older binary from the pre-migration backup. Reconcile
+later edits before resuming the service. Keep the local event history.
 
 ### MCP requests use the speaker's own access
 

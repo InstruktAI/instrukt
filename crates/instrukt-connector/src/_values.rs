@@ -1,10 +1,57 @@
 //! The values a connector and the connector host exchange.
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_outside::Wait;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+
+/// Whether a connector is opened for long-lived runner serving or a one-shot
+/// CLI/notification command, controlling whether `instrukt-outside::Gate`
+/// cooldown checks and waits apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallMode {
+    LongLived,
+    OneShot,
+}
+
+macro_rules! define_conversation_ingress_limits {
+    ($body_kib:literal, $headers:literal, $header_kib:literal, $deadline_secs:literal) => {
+        /// Maximum JSON request body size accepted on the conversation push
+        /// ingress endpoint.
+        pub const CONVERSATION_INGRESS_MAX_BODY_BYTES: usize = $body_kib * 1024;
+        /// Maximum HTTP header count accepted on the conversation push ingress
+        /// endpoint.
+        pub const CONVERSATION_INGRESS_MAX_HEADERS: usize = $headers;
+        /// Maximum single HTTP header value size accepted on the conversation
+        /// push ingress endpoint.
+        pub const CONVERSATION_INGRESS_MAX_HEADER_VALUE_BYTES: usize = $header_kib * 1024;
+        /// Total wall-clock response budget for the conversation push ingress
+        /// endpoint.
+        pub const CONVERSATION_INGRESS_DEADLINE: Duration = Duration::from_secs($deadline_secs);
+
+        /// Compile-time human-readable summary of the conversation push ingress
+        /// edge limits, derived from the same literals enforced by the server.
+        #[macro_export]
+        macro_rules! conversation_ingress_limits_text {
+            () => {
+                concat!(
+                    $body_kib,
+                    " KiB JSON bodies, ",
+                    $headers,
+                    " headers, ",
+                    $header_kib,
+                    " KiB per header, and an ",
+                    $deadline_secs,
+                    "s total response budget"
+                )
+            };
+        }
+    };
+}
+
+define_conversation_ingress_limits!(256, 64, 16, 8);
 
 /// Opaque, per-piece authorship evidence attached to an explicit reply or
 /// outreach post so the conversation core can distinguish the receiving
@@ -202,6 +249,136 @@ pub enum PermissionCheck {
     Degraded { finding: String, wait: Option<Wait> },
 }
 
+/// Public route identity supplied to [`crate::Kind::verify_ingress`] when
+/// verifying an inbound push webhook delivery without loading company secrets.
+#[derive(Debug, Clone, Copy)]
+pub struct IngressRoute<'a> {
+    pub kind: &'a str,
+    pub connector: &'a str,
+    pub registration: &'a BTreeMap<String, String>,
+    pub canonical_registration: &'a str,
+}
+
+/// Outcome of verifying one inbound push HTTP delivery for a conversation route.
+#[derive(Debug, Clone)]
+pub enum IngressOutcome {
+    /// Verified new addressed message ready for durable retention or relay.
+    Addressed(Box<Incoming>),
+    /// Authenticated provider activity that does not start a turn (respond 200
+    /// without publishing or relaying).
+    Ignored,
+}
+
+/// Classified refusal or transient outage during push HTTP ingress verification.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum IngressVerifyError {
+    /// Missing, invalid, expired, or mismatched provider authentication.
+    #[error("{0}")]
+    Unauthorized(String),
+    /// Malformed payload, unsupported route fields, or inconsistent parentage.
+    #[error("{0}")]
+    Malformed(String),
+    /// Temporary signing-key discovery or outside-gate unavailability (HTTP 503).
+    #[error("{0}")]
+    Unavailable(#[from] ConnectorError),
+}
+
+/// Maximum serialized byte size for a persisted credential-free reply reference.
+pub const MAX_REPLY_REFERENCE_BYTES: usize = 4096;
+
+/// Current wire version of [`ReplyReferenceEnvelope`].
+pub const REPLY_REFERENCE_VERSION: u8 = 1;
+
+/// Neutral, credential-free metadata envelope stored inside
+/// `Incoming.reply_reference` and `conversation_turns.reply_reference` for push
+/// connectors. Carries only immutable verified activity ordering time,
+/// registration/conversation bindings, and an opaque provider destination
+/// payload (never bearer tokens, secrets, raw cards, or download URLs).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyReferenceEnvelope {
+    pub version: u8,
+    pub registration: String,
+    pub conversation: String,
+    pub activity_at: Timestamp,
+    pub destination: String,
+}
+
+impl ReplyReferenceEnvelope {
+    /// Validate envelope version, non-empty fields, and exact match against
+    /// `expected_registration` and `expected_conversation`.
+    pub fn validate(
+        &self,
+        expected_registration: &str,
+        expected_conversation: &str,
+    ) -> Result<(), &'static str> {
+        if self.version != REPLY_REFERENCE_VERSION {
+            return Err("unsupported reply reference version");
+        }
+        if self.registration.trim().is_empty() || self.conversation.trim().is_empty() {
+            return Err("reply reference is missing registration or conversation");
+        }
+        if self.destination.trim().is_empty() {
+            return Err("reply reference is missing destination");
+        }
+        if self.registration != expected_registration {
+            return Err("reply reference registration does not match current registration");
+        }
+        if self.conversation != expected_conversation {
+            return Err("reply reference conversation does not match target conversation");
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for ReplyReferenceEnvelope {
+    /// Redacts `destination` so provider service URLs never enter diagnostics.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplyReferenceEnvelope")
+            .field("version", &self.version)
+            .field("registration", &self.registration)
+            .field("conversation", &self.conversation)
+            .field("activity_at", &self.activity_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Verified, credential-free request/destination metadata passed by the host
+/// to connector operations. Absent for connection kinds such as Slack; required
+/// for push kinds such as Teams.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct RequestContext<'a> {
+    pub registration: Option<&'a str>,
+    pub reply_reference: Option<&'a str>,
+    /// Verified attachments already carried on the inbound activity (for
+    /// example Connector media attachments that Graph message reads omit).
+    pub incoming_attachments: &'a [Attachment],
+}
+
+impl<'a> RequestContext<'a> {
+    pub const fn new(registration: Option<&'a str>, reply_reference: Option<&'a str>) -> Self {
+        Self {
+            registration,
+            reply_reference,
+            incoming_attachments: &[],
+        }
+    }
+
+    pub const fn with_incoming_attachments(mut self, attachments: &'a [Attachment]) -> Self {
+        self.incoming_attachments = attachments;
+        self
+    }
+}
+
+impl std::fmt::Debug for RequestContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestContext")
+            .field("registration", &self.registration)
+            .field("has_reply_reference", &self.reply_reference.is_some())
+            .field("incoming_attachments_len", &self.incoming_attachments.len())
+            .finish()
+    }
+}
+
 /// What a connector supplies for one message addressed to the agent, as it
 /// arrives. The company whose connector received it is the host's to add.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,6 +403,14 @@ pub struct Incoming {
     /// Provider-neutral references to files attached to this addressed message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// Opaque provider-neutral registration identity for push connectors;
+    /// absent and omitted for connection kinds such as Slack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<String>,
+    /// Bounded, credential-free verified destination envelope serialized for
+    /// push connectors; absent and omitted for connection kinds such as Slack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_reference: Option<String>,
 }
 
 /// A provider page and the in-memory continuation for the next request within
@@ -387,6 +572,11 @@ pub struct CapturedSource {
     /// Selected earlier messages, newest first, matching every
     /// [`ContextDecision::Take`] returned during capture.
     pub selected_newest_first: Vec<Earlier>,
+    /// Optional authoritative ordered attachment references from the addressed
+    /// provider record. `None` preserves `Incoming.attachments`; `Some(list)`
+    /// replaces it authoritatively (including `Some(vec![])` distinct from a
+    /// failed capture).
+    pub attachments: Option<Vec<Attachment>>,
 }
 
 /// What a connector declares about its channel.

@@ -247,6 +247,10 @@ impl Inspected<'_> {
         .flatten()
     }
 
+    pub(super) fn has_earlier_copies(&self) -> bool {
+        !self.earlier.is_empty()
+    }
+
     pub(super) fn prepare(&mut self, home: &Home) -> Result<Work, MigrationError> {
         if let Some(error) = self.stores.refused.pop() {
             return Err(error.into());

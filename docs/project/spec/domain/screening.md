@@ -1,5 +1,5 @@
 ---
-description: The screening bounded context — internal stateless capability-free calls to a configured OpenAI-compatible endpoint (`llm.screening`) and the stateless `instrukt is-safe` safety check over shuffled fragments.
+description: Stateless capability-free model calls over ordered endpoints and the independent safety checks that use them.
 ---
 # Screening — Spec
 
@@ -16,9 +16,8 @@ The context owns:
 
 - the internal reusable capability-free model client
   (`project/instrukt/spec/feature/screening/capability-free-calls`), which sends
-  a single tool-less chat-completions request to an OpenAI-compatible endpoint
-  configured under global `llm` (starting with `llm.screening`) and returns one
-  bounded text answer; and
+  the complete prompt to one admitted endpoint at a time until it obtains
+  one bounded text answer or exhausts the alternatives, and
 - the stateless safety check (`instrukt is-safe` and its matching internal Rust
   function, `project/instrukt/spec/feature/screening/untrusted-text-screening`),
   which screens untrusted text as shuffled 3-to-8-word fragments through more
@@ -33,16 +32,15 @@ comes from or what its caller does with an unsafe verdict.
 ## Ubiquitous language
 
 **Capability-free call**
-: One OpenAI-compatible `POST {url}/chat/completions` request that omits
-  `tools` and carries a single `user` message (the prompt) with no earlier
-  conversation, no other data and a `max_completion_tokens` cap on the answer.
-  Internal Rust capability only; never exposed as a standalone prompt-forwarding
-  CLI command.
+: One prompt and one answer bound. Each attempt sends one OpenAI-compatible
+  `POST {url}/chat/completions` with a single `user` message and
+  `max_completion_tokens`. There is no `tools` field, earlier conversation
+  or data from another attempt.
 
 **Endpoint**
-: The OpenAI-compatible chat-completions service (`url`, `model`, optional
-  `${NAME}` `api_key`, optional `timeout`) admitted from global
-  `llm.screening` (`project/instrukt/spec/feature/configuration/layered-configuration`).
+: One occurrence in the purpose's admitted sequence
+  (`project/instrukt/spec/domain/configuration`). It can serve the call
+  independently even when another occurrence uses the same server and model.
 
 **Answer bound**
 : The maximum number of completion tokens a capability-free call requests,
@@ -50,23 +48,16 @@ comes from or what its caller does with an unsafe verdict.
   `MAX_MAX_TOKENS` in `instrukt-screening`.
 
 **Unavailable**
-: Transient endpoint or transport unavailability as judged by the outside gate's
-  standard HTTP adapter with `Settings::default()`
-  (`project/instrukt/design/architecture/outside-gate`).
+: An attempt whose failure allows a later try through the outside gate.
 
-**Endpoint rejection**
-: The endpoint answers `400`, `413` or `422`, rejecting a request as one it
-  cannot serve (such as one too large for the model). Not transient
-  unavailability and not retried: an internal call returns `refused` and
-  `is-safe` returns `unsafe` with a fixed short reason. Any other non-`200`
-  status outside `outside-gate`'s transient unavailability table, or any
-  non-temporary client/TLS/protocol failure, is a defect that fails without
-  retrying.
+**Post-call refusal**
+: A request the endpoint rejects or a completion the client cannot use.
+  The endpoint has finished with this call. The refusal says nothing about
+  another endpoint or another prompt.
 
 **Waiting**
-: The state of a call or screening while the outside gate paces retries against
-  a temporarily unavailable endpoint; no `answered`, `safe` or `unsafe` outcome
-  is produced meanwhile.
+: No endpoint has answered and at least one has unfinished work. The wait
+  identifies the earliest next try.
 
 **Fragment**
 : For nonempty text of six or more words (whitespace-delimited runs), a
@@ -98,42 +89,29 @@ comes from or what its caller does with an unsafe verdict.
 
 ## Ownership boundary
 
-- **Owns:** the capability-free chat-completions request shape and response
-  admissibility (`200 OK` headers judged before reading the body capped by
-  `MAX_RESPONSE_BODY_BYTES` in `instrukt-screening`,
-  `finish_reason == "stop"`, `400`/`413`/`422` endpoint rejection vs defect);
-  3-to-8-word fragmentation, CSPRNG shuffling, classification prompt, two-check
-  execution rule, simple verdict parsing and pure boolean safety decision;
-  entry validation of prompts, screening text and answer bounds; and the
-  stateless `instrukt is-safe` command semantics.
-- **Does not own:** the `llm` / `llm.screening` configuration layer rules,
-  schema validation, URL admission rules (`admitted_address` + no embedded
-  credentials), withheld-only admission and `${NAME}` secret resolution
-  (`project/instrukt/spec/domain/configuration`,
-  `project/instrukt/spec/feature/configuration/layered-configuration`,
-  `project/instrukt/spec/feature/configuration/owned-files`); standard HTTP
-  unavailability judgment, `Retry-After` handling, backoff schedules, per-key
-  wait state and one-report-per-wait operator reporting
-  (`project/instrukt/design/architecture/outside-gate`), constructed by the
-  host and handed down; command admission and its action catalog
-  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`);
-  which external text is untrusted, who is an outside author, withholding
-  unsafe text from brief-governed agents or pointing a responsible person at
-  the source (each consumer's own context); or durable safety-verdict history
-  (deferred to the domain event ledger).
+- **Owns** the capability-free request, endpoint response classification,
+  ordered selection, exhaustion and the boundary between a completion and
+  a safety verdict. Screening also owns entry checks, fragmentation,
+  shuffling, the classification prompt, independent checks, verdict parsing
+  and `instrukt is-safe` command semantics.
+- **Consumes** purpose admission from `project/instrukt/spec/domain/configuration`,
+  timing and reporting from `project/instrukt/design/architecture/outside-gate`
+  and command admission from
+  `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+  Consumers decide which text needs screening and how to act on a verdict.
 - **Published contracts:**
   - CLI command: `instrukt is-safe [<file>] [--json]` (reads stdin by default
     or when `<file>` is `-`; reads `<file>` when supplied; stateless, read-only).
   - Internal Rust functions of `instrukt-screening`:
-    - `call(&LlmAdmission, prompt, max_tokens, &Gate, CallerWait, stop)` ->
-      `Result<CallOutcome, CallDefect>` (internal reusable client; no CLI).
-    - `is_safe(&LlmAdmission, text, &Gate, CallerWait, stop)` ->
-      `Result<SafeOutcome, CallDefect>` (in-memory safety check).
-- **Allowed dependencies:** `instrukt-core` (global `llm.screening` admission
-  with resolved `SecretValue`, `admitted_address` URL boundary) and
-  `instrukt-outside` (`Gate::call_async`, `CallerWait`, `Key`, `Settings`,
-  `http::build_client`, `http::judge_response`, `http::judge_reqwest_error`,
-  `runtime::block_on`), with `Gate` constructed by the host and handed down.
+    - `call` takes the capability-free form of `LlmAdmission`, prompt,
+      answer bound, host gate, caller wait and stop signal. It returns
+      `Result<CallOutcome, CallDefect>`.
+    - `is_safe` takes the same admission and execution controls with text
+      in place of prompt and bound. It returns `Result<SafeOutcome, CallDefect>`.
+      Both operations have asynchronous and metered entry points.
+- **Allowed dependencies** include `instrukt-core` for the typed
+  capability-free admission and `instrukt-outside` for ordered calls,
+  the HTTP adapter and client, metering and the runtime bridge.
 - **Implementation roots:** `crates/instrukt-screening/`, which depends on
   `instrukt-core` and `instrukt-outside`; `instrukt-cli` wires
   `instrukt is-safe`, constructs the foreground `Gate` and suppresses
@@ -151,71 +129,81 @@ transient in-process state inside the host-constructed `instrukt-outside::Gate`.
 
 ### What a caller waits for
 
-Every HTTP try runs through a `reqwest::Client` built by
-`instrukt_outside::http::build_client` with `follow_redirects: false`, the
-`CONNECT_TIMEOUT` connect timeout in `instrukt-screening`, the admitted
-`llm.screening.timeout` per-request timeout, and zero HTTP-client retries so
-`instrukt-outside::Gate` is the single retry layer. Every try uses `Gate::call_async` with
-`Key::new("screening", [host_port]).item(model)` (using the credential-free
-`host[:port]` from `llm.screening.url`), `Settings::default()` (standard HTTP
-unavailability rules and `Backoff::DEFAULT`), the caller's `CallerWait`
-(`CallerWait::UntilReturns` for foreground `instrukt is-safe`, or a bounded
-`CallerWait::Within(duration)` — including `Duration::ZERO` for a single try —
-for bounded internal callers), and a `stop` check.
+The caller waits for the outcome of one logical call under
+`project/instrukt/spec/feature/screening/capability-free-calls`. Screening
+supplies the admitted order and the response decisions below to the ordered
+call in `project/instrukt/design/architecture/outside-gate`. Every attempt
+uses its own entry's model, optional bearer credential and request timeout.
+Redirects and HTTP client retries are disabled. The same prompt and answer
+bound apply throughout.
 
-`instrukt-screening` checks `stop()` before every `Gate::call_async` call
-(before try 1 and before check 2) and after `Gate::call_async` returns before
-emitting any outcome. Foreground `instrukt is-safe` constructs a command-scoped
-`Gate` with `Report::foreground(stderr)` (no process-wide global) and cancels
-in-flight HTTP work on `SIGINT`/`SIGTERM` so an interrupted command emits
-nothing on stdout and exits with the signal's status.
+The wait scope includes the purpose, list position and an opaque identity
+for the admitted base address and model. The position distinguishes even
+identical entries. Repeated reads of unchanged configuration share the
+scope. Replacing the destination in a slot does not transfer its outage
+to the replacement. Neither key nor scope contains credential material.
+Reports identify the purpose and position without exposing paths or model
+output (`sdlc/policy/security-awareness`).
 
-A caller whose own wait is shorter than an outage either passes a bounded
-`CallerWait::Within(...)` (for in-process callers) or runs `instrukt is-safe`
-as background work of its runtime. In-process callers invoke
-`instrukt-screening` outside every lock another operation waits on.
+Foreground `instrukt is-safe` waits until resolution through a command-scoped
+gate. Its wait notices go to standard error. A signal cancels in-flight work.
+Daemon callers share a host gate across checks and invocations, including
+when different consumers use screening. In-process callers release shared
+locks before screening. A stop request takes precedence before dispatch,
+between checks and before returning an outcome.
 
 ### Response judgment order
 
-For each try, `(status, headers, received_at)` (with `received_at = gate.now()`
-stamped on header receipt) is judged BEFORE reading any response body:
+Screening judges status and headers at receipt. Only a `200` body is read.
 
-1. **`200 OK`:** the only status whose body is read, streamed up to
-   `MAX_RESPONSE_BODY_BYTES` in `instrukt-screening`. Mid-body transport errors
-   route through `instrukt_outside::http::judge_reqwest_error`. Body overflow
-   beyond `MAX_RESPONSE_BODY_BYTES`, invalid UTF-8, invalid JSON or missing
-   `choices[0]` produce `CallOutcome::Refused(MalformedAnswer)` without
-   retrying.
-   `choices[0].finish_reason == Some("stop")` is checked before accepting
-   `choices[0].message.content`; any other or missing `finish_reason` produces
-   `CallOutcome::Refused(CutOff)` without retrying, and missing or empty
-   `choices[0].message.content` produces `CallOutcome::Refused(MalformedAnswer)`.
-2. **`400`, `413`, `422`:** body is unread; produces
-   `CallOutcome::Refused(EndpointRejected { status })` without retrying.
-3. **`3xx` or non-`200` `2xx`:** body is unread; produces `CallDefect` without
-   retrying.
-4. **Any other `>= 400` status:** body is unread; delegated directly to
-   `project/instrukt/design/architecture/outside-gate` via
-   `instrukt_outside::http::judge_response` with `Settings::default()`.
-   Outcomes judged unavailable return `Tried::Unavailable` to the gate;
-   outcomes judged defects return `Tried::Defect` immediately without retrying.
-5. **Pre-response transport error:** judged via
-   `instrukt_outside::http::judge_reqwest_error` with `Settings::default()`.
+1. Stream the body under `MAX_RESPONSE_BODY_BYTES`. Overflow, invalid UTF-8,
+   an undecodable envelope or a missing first choice yields `MalformedAnswer`.
+   Inspect the first choice's finish reason before accepting content. A
+   missing reason or any value other than `stop` yields `CutOff`. Missing
+   or blank content after `stop` yields `MalformedAnswer`. Otherwise the
+   content is the answer, even if a downstream verdict parser rejects it.
+2. HTTP 400, 413 and 422 yield `EndpointRejected`. These and the two
+   unusable completion outcomes are post-call refusals.
+3. HTTP 408, 425, 429, 502, 503 and 504 are temporary. Screening applies
+   the outside gate's HTTP judgment with endpoint-wide waits, including
+   for 408 and 425. Every remaining status is an operational defect for
+   that entry, including 401, 402, 403 and all remaining server errors.
+   A retry header affects timing only on a temporary response.
+4. Transport failures before headers or during streaming use the outside
+   gate's transport judgment. Timeouts and lost connectivity hold the
+   endpoint. A permanent client, TLS or protocol error retires that entry.
+
+### Exhaustion
+
+The call's terminal evidence survives passes until an answer, cancellation
+or return to the caller. A temporary failure contributes no terminal
+evidence. Only after every entry has retired does screening combine failures
+under `project/instrukt/spec/feature/screening/capability-free-calls`.
+
+For an all-refusal result, report a malformed answer before a cutoff and a
+cutoff before an endpoint rejection. Among rejections use the lowest observed
+HTTP status. Use a fixed description for the selected class. This preserves
+a specific observed cause independent of order and never reflects an
+endpoint's finish string. Operational exhaustion carries a scrubbed defect,
+preserving a sole cause and using a fixed summary for multiple defects.
+Failures of the operation itself, such as inability to run the async runtime,
+propagate directly.
 
 ### Two-check screening rule
 
-Each screening runs two independent checks over one shuffle sequentially
-through the same `&Gate`. When an in-process caller supplies a bounded
-`CallerWait::Within(duration)` (`duration > 0`), one shared deadline bounds
-both sequential checks together so the combined operation stays within
-`duration`. If check 1 returns `Waiting`, `Stopped`, `Defect` or
-`EndpointRejected`, screening stops at once with that outcome; otherwise it
-checks `stop()` and runs check 2. Text is `Safe` only when both checks return
-`Verdict::Benign`. If either check returns `Verdict::Flagged`, checks disagree,
-a check's answer is an invalid verdict, or a check ends in `CutOff` or
-`MalformedAnswer`, screening returns `Unsafe { reason }` carrying the model's
-bounded short reason (when flagged, structurally capped in length with no
-code-side free-text quote scanner) or a fixed short reason otherwise.
+Two independent checks use one shuffle, one gate and one caller budget.
+Each starts a fresh call at the head of the admitted sequence. Only active
+gate waits carry across calls. A positive duration establishes one deadline
+before the first check. Zero allows one non-pausing pass per check, with
+each request still bounded by its endpoint timeout.
+
+A complete answer ends endpoint selection before verdict parsing. A flagged
+or invalid verdict is conclusive for that check. A check that exhausts all
+entries in refusals ends screening as `Unsafe` with the selected short reason.
+Entry refusal, waiting, stop and defect end screening without a verdict.
+For completed judgments the decision is
+`project/instrukt/spec/feature/screening/untrusted-text-screening`.
+A flagged reason takes precedence over a fixed invalid-verdict reason.
 
 ### Entry checks
 
@@ -223,10 +211,8 @@ Before any HTTP request is sent, `call` and `is_safe` refuse at entry (naming
 the cause and, for missing or invalid prerequisites, the repair door, without
 disclosing any secret or embedded credential material) when:
 
-- global `llm.screening` admission is `LlmAdmission::Unconfigured` or
-  `LlmAdmission::Withheld` under
-  `project/instrukt/spec/feature/configuration/layered-configuration` and
-  `project/instrukt/spec/feature/configuration/owned-files`;
+- configuration reports `llm.screening` unconfigured or withheld
+  (`project/instrukt/spec/domain/configuration`),
 - the prompt (`call`) or text (`is_safe`) is empty or whitespace-only (zero
   words), or `max_tokens` (`call`) is outside `MIN_MAX_TOKENS`..=`MAX_MAX_TOKENS`
   in `instrukt-screening`;
@@ -241,14 +227,25 @@ single fragment.
 | Surface / Outcome | Library return | CLI exit | CLI stdout | CLI stderr |
 | --- | --- | --- | --- | --- |
 | **Safe** | `Ok(SafeOutcome::Safe)` | `0` | `true` (or `{"safe":true}` with `--json`) | none (except prior outside-gate wait notices if recovered) |
-| **Unsafe** | `Ok(SafeOutcome::Unsafe { reason })` | `1` | `false` (or `{"safe":false,"reason":"..."}` with `--json`) | none (the unsafe verdict is the command's report) |
+| **Unsafe** | `Ok(SafeOutcome::Unsafe { reason })` | `1` | `false` (or `{"safe":false,"reason":"..."}` with `--json`) | prior gate notices only |
 | **Entry refusal** | `Ok(SafeOutcome::Refused(EntryRefusal))` / `Ok(CallOutcome::Refused(Entry(_)))` | `1` (usage error: `2`) | nothing | one line: `instrukt: <cause>[; <door>]` (scrubbed of secrets/credentials) |
 | **Waiting** (bounded wait expired) | `Ok(SafeOutcome::Waiting(Wait))` / `Ok(CallOutcome::Waiting(Wait))` | — (CLI uses `CallerWait::UntilReturns`) | — | — |
-| **Defect** | `Err(CallDefect)` | `1` | nothing | one line: `instrukt: <scrubbed cause>` (no secrets, credentials, prompts or raw bodies) |
+| **Defect** | `Err(CallDefect)` | `1` | nothing | scrubbed cause after any gate notices |
 | **Interrupted (`SIGINT`/`SIGTERM`)** | `Ok(SafeOutcome::Stopped)` / `Ok(CallOutcome::Stopped)` | signal default (`130`/`143`) | nothing | any prior outside-gate wait notice only |
 
-`call` additionally returns `Ok(CallOutcome::Answered(String))` or
-`Ok(CallOutcome::Refused(CutOff | EndpointRejected { status } | MalformedAnswer))`.
+`call` additionally returns an answer or the selected post-call refusal.
+Only exhaustion exposes such a refusal. Diagnostics and errors exclude
+prompts, response bodies, secret material and untrusted provider detail
+(`sdlc/policy/security-awareness`).
+
+### Outside call cost
+
+Idle cost is zero. For N entries a pass sends at most N charged requests
+per check. An oversized prompt rejected at the primary and answered at the
+next entry costs two per check, including on the next independent check.
+For M texts and one pass per check the ceiling is 2 × M × N. Each retry
+adds one charge per actual send. Unbounded waiting has no finite retry
+ceiling. Skipped entries cost nothing (`sdlc/policy/outside-call-cost`).
 
 ### Domain events emitted
 
@@ -260,12 +257,11 @@ None.
 
 ## Event subjects and origins
 
-This context emits no events. Durable recording of safety verdicts is outside
-this context and belongs to the future domain event ledger.
+This context emits no events.
 
 ## Use cases
 
-- **capability-free-calls** — `project/instrukt/spec/feature/screening/capability-free-calls` — internal tool-less single-message calls to the configured OpenAI-compatible endpoint returning one bounded text answer.
+- **capability-free-calls** — `project/instrukt/spec/feature/screening/capability-free-calls` — ordered attempts for one bounded text answer.
 - **untrusted-text-screening** — `project/instrukt/spec/feature/screening/untrusted-text-screening` — stateless boolean safety screening of untrusted text over shuffled 3-to-8-word fragments via `instrukt is-safe` and its matching internal function.
 
 ## Governing designs and decisions
@@ -283,12 +279,8 @@ this context and belongs to the future domain event ledger.
 
 ## Context map position
 
-- **configuration → screening — Customer / Supplier:** the global-only
-  `llm.screening` admission (`url`, `model`, optional resolved `api_key` from
-  `secrets.env`, optional `timeout`); when `modules.todos` is effectively on,
-  configuration also withholds `todos` admission while `llm.screening` is
-  absent or invalid (`project/instrukt/spec/feature/configuration/layered-configuration`),
-  while leaving unrelated modules running.
+- **configuration → screening — Customer / Supplier**. Screening consumes
+  one complete purpose admission from `project/instrukt/spec/domain/configuration`.
 - **screening → work — Customer / Supplier:** `instrukt-todos` invokes internal
   `instrukt_screening::is_safe` (outside every lock, via the host-supplied
   outside gate with `CallerWait::Within(Duration::ZERO)`) per outside GitHub
@@ -298,18 +290,18 @@ this context and belongs to the future domain event ledger.
   counted by the host's call meter and handed to the runner's record at the end
   of each pass and when a one-shot command ends
   (`project/instrukt/design/architecture/outside-gate`, Counting calls).
-- **Configured model endpoint — Anti-corruption layer:** translates the
-  configured OpenAI-compatible chat-completions endpoint into capability-free
-  calls, bringing every try through the host-supplied outside gate
-  (`project/instrukt/design/architecture/outside-gate`).
+- **Configured model endpoints — Anti-corruption layer**. Screening
+  translates each chat-completions response into an attempt outcome.
 
 ## Known caveats
 
 - The capability-free guarantee holds for a plain model with no built-in search
   or browsing; instrukt performs no runtime check on which model is configured,
   and a model that searches on its own is outside the guarantee.
-- Two independent checks of one shuffle by one model are separate tool-less
-  calls, not different judges.
+- Independent checks can use the same model or different models.
+- Persistent 429 responses can keep an unbounded caller waiting even when
+  the provider means that a quota requires operator intervention. Screening
+  leaves error bodies unread.
 - Nonempty texts of one to five words, or texts in scripts that do not separate
   words with whitespace, cannot be split into multiple 3-to-8-word fragments
   and are screened as a single fragment; containment still holds because each

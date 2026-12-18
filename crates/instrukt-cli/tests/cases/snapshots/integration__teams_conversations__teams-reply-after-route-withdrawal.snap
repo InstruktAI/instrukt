@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/teams-conversations.rs
+expression: c.env.normalized_stderr(&refused)
+---
+instrukt: clock overridden to the time in [TMP]/clock
+instrukt: conversation: push connector `teams` for company `acme` has no admitted route

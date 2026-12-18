@@ -53,7 +53,11 @@ sender of every answer and in front of the status line. A further connector of
 this kind has an app of its own, created from the same manifest with both names
 in it replaced by that connector's handle without the `@`.
 
-`crates/instrukt-connector-slack/src/app-manifest.yaml` owns the complete Slack app manifest, and `instrukt config schema --company <name> connectors.slack` prints it in full. Existing installations reinstall from the updated manifest when upgrading so the workspace grants `files:read` for downloading the files members send.
+The Slack declaration supplies the full app manifest and explains the read
+scopes for public channels, private channels and direct messages. After a
+scope change the administrator reinstalls the app and enters the newly
+issued bot token through private entry. This includes upgrading an app
+that lacks access to shared files (`sdlc/policy/security-awareness`).
 
 The app token is generated in the app's settings as an app-level token with
 the scope `connections:write`. The bot token is issued when the app is

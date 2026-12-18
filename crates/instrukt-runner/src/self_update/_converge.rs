@@ -580,6 +580,8 @@ pub fn complete_pending_convergence(cx: &PassContext<'_>) {
         return;
     }
 
+    let before_inventory = (pending.stage == ConvergenceStage::Converge)
+        .then(|| crate::installation::_rotation::capture_baseline(home));
     if pending.stage == ConvergenceStage::Converge
         && let Err(reason) = _install::invoke_install(&target_binary, home, true)
     {
@@ -604,46 +606,61 @@ pub fn complete_pending_convergence(cx: &PassContext<'_>) {
         return;
     }
 
-    match _install::assess_installed_binary(&target_binary, home, &pending.target_release) {
-        Ok(()) => {
-            state.last_outcome = Some(UpdateOutcome::Ok);
-            state.assessment = Some(UpdateAssessment::Healthy);
-            state.assessed_release = Some(pending.target_release.clone());
-            state.last_assessed_at = Some(now);
-            state.last_success_at = Some(now);
-            state.failure_stage = None;
-            state.last_error = None;
-            state.notified_failure_episode = None;
-            state.pending_convergence = None;
-            clear_superseded_hold(&mut state, &pending.target_release);
-            tracing::info!(
-                event = "self_update_post_restart_assessed_healthy",
-                target = %pending.target_release,
-            );
-        }
-        Err(reason) => {
-            let redacted = redact_error(&reason);
-            state.last_outcome = Some(UpdateOutcome::Failed);
-            state.failure_stage = Some(RecordedFailureStage::Assessment);
-            state.assessment = Some(UpdateAssessment::Unhealthy);
-            state.assessed_release = Some(pending.target_release.clone());
-            state.last_assessed_at = Some(now);
-            state.last_error = Some(redacted.clone());
-            state.pending_convergence = None;
-            notify_failure(
-                cx,
-                &mut state,
-                UpdateFailureStage::Assessment,
-                &pending.target_release,
-            );
-            tracing::error!(
-                event = "self_update_post_restart_assessment_failed",
-                target = %pending.target_release,
-                reason = %redacted,
-            );
-        }
+    let rotation_plan = if let Some(baseline) = before_inventory {
+        crate::installation::_rotation::identify_inline_successor(home, baseline)
+    } else {
+        crate::installation::_rotation::identify_restart_successor(home, pending.installed_at, now)
+    };
+    let assessed_healthy =
+        match _install::assess_installed_binary(&target_binary, home, &pending.target_release) {
+            Ok(()) => {
+                state.last_outcome = Some(UpdateOutcome::Ok);
+                state.assessment = Some(UpdateAssessment::Healthy);
+                state.assessed_release = Some(pending.target_release.clone());
+                state.last_assessed_at = Some(now);
+                state.last_success_at = Some(now);
+                state.failure_stage = None;
+                state.last_error = None;
+                state.notified_failure_episode = None;
+                state.pending_convergence = None;
+                clear_superseded_hold(&mut state, &pending.target_release);
+                tracing::info!(
+                    event = "self_update_post_restart_assessed_healthy",
+                    target = %pending.target_release,
+                );
+                true
+            }
+            Err(reason) => {
+                let redacted = redact_error(&reason);
+                state.last_outcome = Some(UpdateOutcome::Failed);
+                state.failure_stage = Some(RecordedFailureStage::Assessment);
+                state.assessment = Some(UpdateAssessment::Unhealthy);
+                state.assessed_release = Some(pending.target_release.clone());
+                state.last_assessed_at = Some(now);
+                state.last_error = Some(redacted.clone());
+                state.pending_convergence = None;
+                notify_failure(
+                    cx,
+                    &mut state,
+                    UpdateFailureStage::Assessment,
+                    &pending.target_release,
+                );
+                tracing::error!(
+                    event = "self_update_post_restart_assessment_failed",
+                    target = %pending.target_release,
+                    reason = %redacted,
+                );
+                false
+            }
+        };
+    let persisted = persist_state(home, &state, "post_restart_assessment");
+    if assessed_healthy
+        && persisted
+        && let Some(plan) = rotation_plan
+        && settled_healthy_for(home, &pending.target_release)
+    {
+        crate::installation::_rotation::retire_after_self_update(home, plan);
     }
-    record_state(home, &state, "post_restart_assessment");
 }
 
 /// Persists the post-swap convergence checkpoint, runs `instrukt install`
@@ -664,7 +681,7 @@ pub(super) fn converge_and_assess_installed_binary(
         stage: ConvergenceStage::Converge,
     });
     state.assessment = Some(UpdateAssessment::Pending);
-    record_state(home, state, "pending_converge");
+    let pending_persisted = persist_state(home, state, "pending_converge");
 
     if from_service {
         match _install::invoke_install(target_binary, home, true) {
@@ -708,6 +725,7 @@ pub(super) fn converge_and_assess_installed_binary(
         }
     }
 
+    let before_inventory = crate::installation::_rotation::capture_baseline(home);
     if let Err(reason) = _install::invoke_install(target_binary, home, false) {
         let redacted = redact_error(&reason);
         state.last_outcome = Some(UpdateOutcome::Failed);
@@ -725,40 +743,64 @@ pub(super) fn converge_and_assess_installed_binary(
         return false;
     }
 
-    match _install::assess_installed_binary(target_binary, home, installed_release) {
-        Ok(()) => {
-            state.last_outcome = Some(UpdateOutcome::Ok);
-            state.assessment = Some(UpdateAssessment::Healthy);
-            state.assessed_release = Some(installed_release.to_owned());
-            state.last_assessed_at = Some(now);
-            state.last_success_at = Some(now);
-            state.failure_stage = None;
-            state.last_error = None;
-            state.notified_failure_episode = None;
-            state.pending_convergence = None;
-            clear_superseded_hold(state, installed_release);
-            tracing::info!(
-                event = "self_update_applied",
-                target = %installed_release,
-            );
-        }
-        Err(reason) => {
-            let redacted = redact_error(&reason);
-            state.last_outcome = Some(UpdateOutcome::Failed);
-            state.failure_stage = Some(RecordedFailureStage::Assessment);
-            state.assessment = Some(UpdateAssessment::Unhealthy);
-            state.assessed_release = Some(installed_release.to_owned());
-            state.last_assessed_at = Some(now);
-            state.last_error = Some(redacted.clone());
-            state.pending_convergence = None;
-            notify_failure(cx, state, UpdateFailureStage::Assessment, installed_release);
-            tracing::error!(
-                event = "self_update_assessment_failed",
-                target = %installed_release,
-                reason = %redacted,
-            );
-        }
+    let rotation_plan =
+        crate::installation::_rotation::identify_inline_successor(home, before_inventory);
+    let assessed_healthy =
+        match _install::assess_installed_binary(target_binary, home, installed_release) {
+            Ok(()) => {
+                state.last_outcome = Some(UpdateOutcome::Ok);
+                state.assessment = Some(UpdateAssessment::Healthy);
+                state.assessed_release = Some(installed_release.to_owned());
+                state.last_assessed_at = Some(now);
+                state.last_success_at = Some(now);
+                state.failure_stage = None;
+                state.last_error = None;
+                state.notified_failure_episode = None;
+                state.pending_convergence = None;
+                clear_superseded_hold(state, installed_release);
+                tracing::info!(
+                    event = "self_update_applied",
+                    target = %installed_release,
+                );
+                true
+            }
+            Err(reason) => {
+                let redacted = redact_error(&reason);
+                state.last_outcome = Some(UpdateOutcome::Failed);
+                state.failure_stage = Some(RecordedFailureStage::Assessment);
+                state.assessment = Some(UpdateAssessment::Unhealthy);
+                state.assessed_release = Some(installed_release.to_owned());
+                state.last_assessed_at = Some(now);
+                state.last_error = Some(redacted.clone());
+                state.pending_convergence = None;
+                notify_failure(cx, state, UpdateFailureStage::Assessment, installed_release);
+                tracing::error!(
+                    event = "self_update_assessment_failed",
+                    target = %installed_release,
+                    reason = %redacted,
+                );
+                false
+            }
+        };
+    let persisted = persist_state(home, state, "install_settled");
+    if pending_persisted
+        && assessed_healthy
+        && persisted
+        && let Some(plan) = rotation_plan
+        && settled_healthy_for(home, installed_release)
+    {
+        crate::installation::_rotation::retire_after_self_update(home, plan);
     }
-    record_state(home, state, "install_settled");
     false
+}
+
+fn settled_healthy_for(home: &instrukt_core::home::Home, expected_release: &str) -> bool {
+    matches!(
+        read_state(home),
+        Ok(Some(state))
+            if state.pending_convergence.is_none()
+                && state.last_outcome == Some(UpdateOutcome::Ok)
+                && state.assessment == Some(UpdateAssessment::Healthy)
+                && state.assessed_release.as_deref() == Some(expected_release)
+    )
 }

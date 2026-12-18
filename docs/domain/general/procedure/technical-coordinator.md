@@ -46,8 +46,8 @@ start as a `company-agent` session — in either home scope:
   repository with its own `AGENTS.md` and project-layer configuration via
   `instrukt config`, gitignored by the company home, never hand-editing
   configuration files) and connecting adopted or self-hosted company services
-  via `instrukt config --company <name>` under
-  `company/procedure/onboarding/service-connection`. Leave day-to-day business
+  via `instrukt config --company <name>` under the company domain's
+  service-connection procedure. Leave day-to-day business
   operations and company knowledge curation to the company's business assistant
   (`company-agent`), keep machine-global (`--global`), agent-selection
   (`--agents`), host secrets, and operator-only host machinery on the platform
@@ -182,9 +182,8 @@ coordination:
      starts a new repository, coordinate it through the published
      SDLC pipeline (`instrukt todo list`, `instrukt todo create`,
      `instrukt todo show`). When creating a new software project or repository
-     (including under `projects/<name>/` in a company home), load and execute
-     `sdlc/procedure/greenfield-intake`
-     (`instrukt docs get sdlc/procedure/greenfield-intake --closure`) before
+     (including under `projects/<name>/` in a company home), run the
+     software domain's intake procedure for a new repository before
      scaffolding.
 
 4. **Execute, coordinate, and record durable truth.** Orient the human before

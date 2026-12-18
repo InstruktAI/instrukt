@@ -12,14 +12,16 @@
 //! process the configuration and profile loaders answer the admitted values
 //! instead of the files, so no part of it reads them on its own.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use serde_yaml_ng::Value;
 
 use super::_connectors::DeclaredConnector;
+use super::_conversation_routes::AdmittedConversationRoute;
 use super::_error::{ConfigError, Finding, FindingKind};
-use super::_layer::{Layer, inspected, read, read_committed_root_document};
+use super::_layer::{Layer, inspected, read_committed_root_document, read_usable};
 use super::_llm::LlmAdmission;
 use super::_module::Module;
 use super::_secrets::SecretSnapshot;
@@ -48,6 +50,10 @@ pub struct Admitted {
     agents: Arc<Agents>,
     companies: Vec<AdmittedCompany>,
     projects: Vec<AdmittedProject>,
+    /// Admitted global inbound conversation routes (`ingress.conversations`),
+    /// keyed by opaque route token, excluding any route withheld due to local
+    /// conflict or missing local secret.
+    conversation_routes: BTreeMap<String, AdmittedConversationRoute>,
     /// The retention window admitted: `None` while it is off or withheld.
     thread_retention: Option<jiff::SignedDuration>,
     /// Whether global `backup` findings withheld home backup admission.
@@ -158,14 +164,12 @@ impl Admitted {
     /// candidate incomplete; a finding against a project's module withholds
     /// that module.
     pub fn load(home: &Home) -> Result<Candidate, AdmissionError> {
-        // Admission reads and never writes: older documents are converted in
-        // memory, and the profiles are the shipped ones when there is no file.
+        // Admission reads and never writes: the global document obeys `home`'s
+        // opening policy (in-memory conversion on diagnostic/boundary openings,
+        // `OlderSchema` refusal otherwise), and profiles default to shipped ones
+        // when absent.
         let global_path = home.global_config();
-        let raw_global = read(&global_path)?.map(|doc| doc.value);
-        let global_layer = raw_global
-            .clone()
-            .map(|raw| inspected(&Layer::Global, &global_path, raw))
-            .transpose()?;
+        let global_layer = read_usable(home, &Layer::Global)?;
         let agents_path = home.agents_file();
         let agents_bytes = match std::fs::read(&agents_path) {
             Ok(bytes) => Some(bytes),
@@ -217,6 +221,7 @@ impl Admitted {
             agents: Some(&agents),
             projects: Some(&read_layers),
             secrets: None,
+            admit_routes_separately: true,
         };
         let mut findings = Vec::new();
         let mut thread_retention = super::_thread_retention::admitted(global_layer.as_ref());
@@ -333,6 +338,26 @@ impl Admitted {
                 }
             }
         }
+        let conversation_routes = if let Some(value) = &global_layer {
+            let this = crate::machine::existing_machine_id(home).ok().flatten();
+            let (admitted_routes, route_findings) =
+                super::_conversation_routes::admit_local_bindings(
+                    home,
+                    value,
+                    this.as_ref(),
+                    Some(&companies),
+                    None,
+                );
+            findings.extend(route_findings.into_iter().map(|finding| Finding {
+                document: global_path.clone(),
+                key: finding.key,
+                kind: finding.kind,
+                message: finding.message,
+            }));
+            admitted_routes
+        } else {
+            BTreeMap::new()
+        };
         let mut projects = Vec::new();
         let gates = ProjectGates {
             todos_withheld: todos_withheld || llm_screening_withheld,
@@ -359,6 +384,7 @@ impl Admitted {
                 agents,
                 companies,
                 projects,
+                conversation_routes,
                 thread_retention,
                 backup_withheld,
                 llm_screening_withheld,
@@ -482,6 +508,40 @@ impl Admitted {
     /// The published projects whose configuration was admitted.
     pub fn projects(&self) -> &[AdmittedProject] {
         &self.projects
+    }
+
+    /// The admitted global inbound conversation routes, keyed by opaque route
+    /// token.
+    pub fn conversation_routes(&self) -> &BTreeMap<String, AdmittedConversationRoute> {
+        &self.conversation_routes
+    }
+
+    /// One admitted inbound conversation route by its opaque route token.
+    pub fn conversation_route(&self, route: &str) -> Option<&AdmittedConversationRoute> {
+        self.conversation_routes.get(route)
+    }
+
+    /// The admitted inbound conversation route targeting `(company, connector)`,
+    /// if any.
+    pub fn conversation_route_for(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+    ) -> Option<&AdmittedConversationRoute> {
+        self.conversation_routes
+            .values()
+            .find(|route| &route.company == company && route.connector.as_str() == connector)
+    }
+
+    /// Admitted conversation routes whose destination computer is `computer`.
+    pub fn conversation_routes_for_destination(
+        &self,
+        computer: &crate::machine::MachineId,
+    ) -> Vec<&AdmittedConversationRoute> {
+        self.conversation_routes
+            .values()
+            .filter(|route| route.computer() == computer)
+            .collect()
     }
 
     /// Whether history extraction is on (machine-wide global setting).
@@ -629,13 +689,19 @@ fn admit_company(
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
     let mut resolved = std::collections::BTreeMap::new();
     for declared in &connectors {
-        for field in declared
-            .entry
-            .as_mapping()
-            .into_iter()
-            .flat_map(|e| e.values())
-        {
-            if let Some(reference) = field.as_str().filter(|t| super::is_secret_reference(t)) {
+        let Some(kind) = super::_connectors::declaration(&declared.kind) else {
+            continue;
+        };
+        for field in kind.fields {
+            if !matches!(field.rule, instrukt_connector::Rule::SecretReference { .. }) {
+                continue;
+            }
+            if let Some(reference) = declared
+                .entry
+                .get(field.name)
+                .and_then(Value::as_str)
+                .filter(|t| super::is_secret_reference(t))
+            {
                 let secret = secrets
                     .resolve(reference)
                     .map_err(|error| vec![unreadable(document.clone(), &error)])?;
@@ -1113,6 +1179,7 @@ mod tests {
             agents: Some(&agents),
             projects: None,
             secrets: None,
+            admit_routes_separately: false,
         };
         let (admitted, _) = admit_project(
             &home,
@@ -1189,6 +1256,7 @@ mod tests {
             agents,
             companies: Vec::new(),
             projects: Vec::new(),
+            conversation_routes: BTreeMap::new(),
             thread_retention: None,
             backup_withheld: false,
             llm_screening_withheld: false,

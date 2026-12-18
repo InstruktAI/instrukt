@@ -436,6 +436,80 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
     Ok(())
 }
 
+fn configure_real_install_machine(env: &mut TestEnv, fake: &FakeGitHub) -> Result<PathBuf> {
+    let target = configure_machine(env, fake, ReleaseChannel::Stable, None)?;
+    let body = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: stable\nmodules:\n  history: false\nrunner:\n  purge_finished_after: 90d\ngithub:\n  api_url: {}\n",
+        fake.url()
+    );
+    std::fs::write(env.instrukt_home().join("instrukt.yaml"), body)?;
+    Ok(target)
+}
+
+fn seed_private_snapshot(backups_root: &Path, name: &str, config_body: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(backups_root)?;
+    std::fs::set_permissions(backups_root, std::fs::Permissions::from_mode(0o700))?;
+    let dir = backups_root.join(name);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    let cfg = dir.join("instrukt.yaml");
+    std::fs::write(&cfg, config_body)?;
+    std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600))?;
+    Ok(dir)
+}
+
+const LEGACY_AGENTS_V4: &str = "schema_version: 4\nroles: {planner: {tier: light}}\n";
+
+/// Publishes a release wrapping the real `instrukt` candidate that seeds a
+/// pending `agents.yaml` v4 migration once on writing `install` entry.
+fn publish_real_install_candidate(
+    env: &TestEnv,
+    fake: &FakeGitHub,
+    log_path: Option<&Path>,
+    fail_check: bool,
+) -> Result<&'static str> {
+    let candidate = "0.1.1";
+    let real_bin = env!("CARGO_BIN_EXE_instrukt");
+    let marker = env.path("real-install.seeded");
+    let log_line = log_path
+        .map(|p| {
+            format!(
+                "  [ \"${{2:-}}\" = \"--self-update-from-service\" ] && printf 'install-from-service\\n' >> \"{}\"\n",
+                p.display()
+            )
+        })
+        .unwrap_or_default();
+    let check_cmd = if fail_check {
+        "printf 'synthetic external assessment failure\\n' >&2; exit 1".to_owned()
+    } else {
+        format!("exec \"{real_bin}\" \"$@\"")
+    };
+    let wrapper = format!(
+        "#!/bin/sh\nset -eu\n\
+         [ \"${{1:-}}\" = \"--version\" ] && {{ printf 'instrukt {candidate}\\n'; exit 0; }}\n\
+         [ \"${{1:-}}\" = \"install\" ] && [ \"${{2:-}}\" = \"--check\" ] && {{ {check_cmd}; }}\n\
+         if [ \"${{1:-}}\" = \"install\" ]; then\n\
+         {log_line}\
+           if [ ! -f \"{marker}\" ]; then\n\
+             printf '1' > \"{marker}\"\n\
+             printf '{LEGACY_AGENTS_V4}' > \"$INSTRUKT_HOME/agents.yaml\"\n\
+           fi\n\
+         fi\n\
+         exec \"{real_bin}\" \"$@\"\n",
+        marker = marker.display(),
+    );
+    let (name, bytes, sha) = build_release_archive(candidate, &wrapper)?;
+    publish_release(
+        fake,
+        "v0.1.1",
+        name.clone(),
+        bytes,
+        format!("{sha}  {name}\n"),
+        Some("2030-01-01T11:00:00Z"),
+    )?;
+    Ok(candidate)
+}
+
 /// Rule 5 wiring smoke test: real `instrukt run --service` detects a newer
 /// compatible release, atomically replaces the binary, invokes
 /// `install --self-update-from-service`, persists `pending_convergence` at
@@ -444,20 +518,15 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
 fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -> Result<()> {
     let mut env = TestEnv::new();
     let fake = crate::common::github::start();
-    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
+    let target_bin = configure_real_install_machine(&mut env, &fake)?;
     let call_log = env.path("service-handoff.log");
-
-    let candidate = "0.1.1";
-    let (archive_name, archive_bytes, sha256) =
-        build_release_archive(candidate, &stub_binary(candidate, &call_log))?;
-    publish_release(
-        &fake,
-        "v0.1.1",
-        archive_name.clone(),
-        archive_bytes,
-        format!("{sha256}  {archive_name}\n"),
-        Some("2030-01-01T11:00:00Z"),
+    let backups_root = env.instrukt_home().join("backups");
+    let older = seed_private_snapshot(
+        &backups_root,
+        "pre-migrate-20290101T000000Z",
+        "older-before-service-update\n",
     )?;
+    let candidate = publish_real_install_candidate(&env, &fake, Some(&call_log), false)?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     let mut child = env
@@ -508,6 +577,17 @@ fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -
     assert_eq!(pending.target_release, candidate);
     assert_eq!(pending.stage, ConvergenceStage::Assess);
 
+    // While pending restart assessment, both the older and newly written snapshots stay intact.
+    assert!(
+        older.is_dir(),
+        "older snapshot must remain while Assess is pending"
+    );
+    let created = backups_root.join("pre-migrate-20300101T120000Z");
+    assert_eq!(
+        std::fs::read_to_string(created.join("agents.yaml"))?,
+        "schema_version: 4\nroles: {planner: {tier: light}}\n"
+    );
+
     let standing = status_json(&env)?;
     assert_eq!(
         standing["self_update"]["standing"],
@@ -522,7 +602,8 @@ fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -
 
 /// Rule 5 wiring smoke test: after the service manager restarts `instrukt run --service`
 /// on the new binary, startup completes `pending_convergence { stage: "assess" }`
-/// by running `install --check` without re-invoking `install` or self-stopping.
+/// by running `install --check` without re-invoking `install` or self-stopping,
+/// and retires strictly older recovery copies only after healthy settlement.
 #[test]
 fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_running() -> Result<()> {
     let mut env = TestEnv::new();
@@ -535,6 +616,24 @@ fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_runnin
     )?;
     std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
 
+    let real_now = jiff::Timestamp::now();
+    let installed_at = real_now - jiff::SignedDuration::from_secs(30);
+    let assess_now = real_now + jiff::SignedDuration::from_secs(30);
+    let older_ts = real_now - jiff::SignedDuration::from_secs(3600);
+    let backups_root = env.instrukt_home().join("backups");
+    let older = seed_private_snapshot(
+        &backups_root,
+        &format!("pre-migrate-{}", older_ts.strftime("%Y%m%dT%H%M%SZ")),
+        "older-pre-restart\n",
+    )?;
+    let current = seed_private_snapshot(
+        &backups_root,
+        &format!("pre-migrate-{}", real_now.strftime("%Y%m%dT%H%M%SZ")),
+        "current-post-restart\n",
+    )?;
+    let operator_file = backups_root.join("operator-keep.txt");
+    std::fs::write(&operator_file, b"keep-restart-operator\n")?;
+
     let state_dir = env.instrukt_home().join("state");
     std::fs::create_dir_all(&state_dir)?;
     let state_file = state_dir.join("self-update.json");
@@ -544,19 +643,19 @@ fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_runnin
             "schema_version": 1,
             "etag_channel": "stable",
             "etag_api_url": fake.url(),
-            "next_poll_at": "2030-01-01T13:00:00Z",
-            "last_checked_at": "2030-01-01T12:07:00Z",
+            "next_poll_at": (assess_now + jiff::SignedDuration::from_secs(3600)).to_string(),
+            "last_checked_at": installed_at.to_string(),
             "assessment": "pending",
             "pending_convergence": {
                 "target_release": instrukt_core::BUILD_VERSION,
-                "installed_at": "2030-01-01T12:07:00Z",
+                "installed_at": installed_at.to_string(),
                 "stage": "assess"
             }
         })
         .to_string(),
     )?;
 
-    env.set_env("INSTRUKT_NOW", "2030-01-01T12:08:00Z");
+    env.set_env("INSTRUKT_NOW", &assess_now.to_string());
     let mut child = env
         .instrukt_process(env.home())
         .args(["run", "--service"])
@@ -565,17 +664,18 @@ fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_runnin
         .spawn()?;
 
     common::wait_until(
-        "run --service completes pending post-restart assessment",
+        "run --service completes pending post-restart assessment and retires older snapshot",
         Duration::from_secs(30),
         || {
-            std::fs::read(&state_file)
+            let healthy = std::fs::read(&state_file)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
                 .is_some_and(|v| {
                     v["pending_convergence"].is_null()
                         && v["assessment"] == UpdateAssessment::Healthy.as_str()
                         && v["assessed_release"] == instrukt_core::BUILD_VERSION
-                })
+                });
+            healthy && !older.exists()
         },
     );
 
@@ -586,6 +686,11 @@ fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_runnin
     let _ = child.kill();
     let _ = child.wait();
 
+    assert_eq!(
+        std::fs::read_to_string(current.join("instrukt.yaml"))?,
+        "current-post-restart\n"
+    );
+    assert_eq!(std::fs::read(&operator_file)?, b"keep-restart-operator\n");
     insta::assert_snapshot!(
         std::fs::read_to_string(&service_log)?.trim(),
         @"install-check"
@@ -749,31 +854,24 @@ fn converge_failure_records_real_install_unmet_findings_in_standing() -> Result<
         .join("\n"),
     )?;
 
+    let backups_root = env.instrukt_home().join("backups");
+    let older = seed_private_snapshot(
+        &backups_root,
+        "pre-migrate-20290101T000000Z",
+        "older-before-converge-failure\n",
+    )?;
     // Delegate `install` directly to the real candidate `instrukt` binary so
     // the runner parses the exact stdout/stderr produced by `instrukt install`.
-    let candidate = "0.1.1";
-    let real_bin = env!("CARGO_BIN_EXE_instrukt");
-    let wrapper = format!(
-        "#!/bin/sh\n\
-         set -eu\n\
-         if [ \"${{1:-}}\" = \"--version\" ]; then\n\
-           printf 'instrukt {candidate}\\n'\n\
-           exit 0\n\
-         fi\n\
-         exec \"{real_bin}\" \"$@\"\n"
-    );
-    let (archive_name, archive_bytes, sha256) = build_release_archive(candidate, &wrapper)?;
-    publish_release(
-        &fake,
-        "v0.1.1",
-        archive_name.clone(),
-        archive_bytes,
-        format!("{sha256}  {archive_name}\n"),
-        Some("2030-01-01T11:00:00Z"),
-    )?;
+    let _candidate = publish_real_install_candidate(&env, &fake, None, false)?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
+
+    assert!(older.is_dir(), "converge failure must keep older backup");
+    assert_eq!(
+        std::fs::read_to_string(backups_root.join("pre-migrate-20300101T120000Z/agents.yaml"))?,
+        LEGACY_AGENTS_V4
+    );
 
     let standing = status_json(&env)?;
     assert_eq!(
@@ -1664,5 +1762,88 @@ fn outdated_nats_server_reports_local_install_obstruction() -> Result<()> {
         ev_st["self_update"]["repair_door"].as_str().unwrap_or(""),
         @"inspect `last_error`; the previous binary remains intact, newer published releases remain eligible as fallback, and a changed canonical main revision or resolved condition retries on a later due pass"
     );
+    Ok(())
+}
+
+/// Unbound owner-interaction check: when real child `install` succeeds under
+/// self-update but post-install assessment fails, neither child nor parent
+/// retires the superseded recovery copy.
+#[test]
+fn self_update_preserves_older_and_new_backups_when_assessment_fails() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let _target_bin = configure_real_install_machine(&mut env, &fake)?;
+    let backups_root = env.instrukt_home().join("backups");
+    let older = seed_private_snapshot(
+        &backups_root,
+        "pre-migrate-20290101T000000Z",
+        "older-assessment-fail\n",
+    )?;
+    let _candidate = publish_real_install_candidate(&env, &fake, None, true)?;
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+
+    assert_eq!(
+        std::fs::read_to_string(older.join("instrukt.yaml"))?,
+        "older-assessment-fail\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(backups_root.join("pre-migrate-20300101T120000Z/agents.yaml"))?,
+        LEGACY_AGENTS_V4
+    );
+    let standing = status_json(&env)?;
+    assert_eq!(
+        standing["self_update"]["standing"],
+        UpdateStandingStatus::Failed.as_str()
+    );
+    assert_eq!(
+        standing["self_update"]["failure_stage"],
+        UpdateFailureStage::Assessment.as_str()
+    );
+    assert_eq!(
+        standing["self_update"]["assessment"],
+        UpdateAssessment::Unhealthy.as_str()
+    );
+    Ok(())
+}
+
+/// Unbound owner-interaction check: after real child `install` and real
+/// post-install assessment both succeed, self-update retires strictly older
+/// snapshots while preserving the new recovery copy and operator files.
+#[test]
+fn self_update_retires_older_backup_after_healthy_assessment() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let _target_bin = configure_real_install_machine(&mut env, &fake)?;
+    let backups_root = env.instrukt_home().join("backups");
+    let older = seed_private_snapshot(
+        &backups_root,
+        "pre-migrate-20290101T000000Z",
+        "older-assessment-pass\n",
+    )?;
+    let operator_file = backups_root.join("operator-keep.txt");
+    std::fs::write(&operator_file, b"keep-inline-operator\n")?;
+    let candidate = publish_real_install_candidate(&env, &fake, None, false)?;
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick"]).success();
+
+    assert!(!older.exists(), "superseded older backup must be retired");
+    assert_eq!(
+        std::fs::read_to_string(backups_root.join("pre-migrate-20300101T120000Z/agents.yaml"))?,
+        LEGACY_AGENTS_V4
+    );
+    assert_eq!(std::fs::read(&operator_file)?, b"keep-inline-operator\n");
+    let standing = status_json(&env)?;
+    assert_eq!(
+        standing["self_update"]["standing"],
+        UpdateStandingStatus::Ok.as_str()
+    );
+    assert_eq!(
+        standing["self_update"]["assessment"],
+        UpdateAssessment::Healthy.as_str()
+    );
+    assert_eq!(standing["self_update"]["assessed_release"], candidate);
     Ok(())
 }
