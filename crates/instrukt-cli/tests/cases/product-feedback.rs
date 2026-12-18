@@ -2162,7 +2162,7 @@ fn tick_retirement_reaches_eligible_key_past_full_preserved_page() -> anyhow::Re
     let mut fx = FeedbackCurationFixture::start()?;
     let home = Home::at_user_home(fx.env.home().to_path_buf());
 
-    // Seed 10 settled curator starts (> RETIREMENT_PAGE_LIMIT = 8).
+    // Seed enough settled curator starts to exceed RETIREMENT_PAGE_LIMIT.
     for day in 1u8..=10 {
         let note = format!("Observation for multi-page retirement slot {day:02}.");
         let due_at = format!("2030-01-{day:02}T03:15:10Z");
@@ -2199,9 +2199,9 @@ fn tick_retirement_reaches_eligible_key_past_full_preserved_page() -> anyhow::Re
     let cfg_text = std::fs::read_to_string(&cfg_path)?.replace("enabled: true", "enabled: false");
     std::fs::write(&cfg_path, cfg_text)?;
 
-    // Run one-shot `instrukt tick` sweeps past MaxAge spaced past DEFAULT_SWEEP
-    // (30m) so every tick executes a real sweep and time-hashed digest seeking
-    // reaches past the leading preserved page.
+    // Run one-shot `instrukt tick` sweeps past FEEDBACK_MAX_AGE, spaced past
+    // DEFAULT_SWEEP so every tick executes a real sweep and time-hashed digest
+    // seeking reaches past the leading preserved page.
     let mut retired = false;
     for hour in 0u8..24 {
         fx.tick_at(&format!("2030-01-20T{hour:02}:00:00Z"));
