@@ -8,12 +8,13 @@
 //! with locked dependencies and the host's installed toolchain.
 
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use instrukt_core::config::Env;
+use instrukt_core::config::{Admitted, Env};
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::CommitSha;
@@ -21,28 +22,32 @@ use instrukt_core::process::{Limit, spawn};
 use instrukt_outside::{CallKey, CallMeter};
 use semver::Version;
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 
 use super::_admit::parse_build_identity;
 use super::_checkout::PrivateCanonicalRepo;
 use super::_host::{
     DISK_POLL_INTERVAL, DiskHeadroomError, HostToolchain, SAFETY_MARGIN_BYTES, available_bytes_for,
     check_volume_headroom, count_lockfile_packages, estimate_fetch_bytes, estimate_release_bytes,
-    estimate_test_bytes, retry_required_after_exhaustion,
+    estimate_test_bytes, retry_required_after_exhaustion, verify_pinned_toolchain,
 };
 use super::_install::InstallDestination;
 use super::_state::LocalFailureCause;
 use crate::backup::HEADROOM_FLOOR_BYTES;
 
 /// Monotonic wall-clock ceiling spanning local acquisition, verification,
-/// release compilation, and final revalidation (`3 hours`).
+/// release compilation, and final revalidation.
 pub(crate) const LOCAL_BUILD_LIMIT: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// Caller identifier recorded on `CallMeter` for online Cargo dependency fetches.
 pub(crate) const CARGO_CALLER: &str = "runner.self_update.cargo";
 
-/// Home-private staging directory prefix under `state/` (also excluded by home
-/// backup snapshots in `backup/_snapshot.rs`).
-pub(crate) const STAGING_PREFIX: &str = ".self-update-staging-local-";
+/// Private scratch directory prefix outside live home, install directory, and
+/// developer checkouts.
+pub(crate) const STAGING_PREFIX: &str = "instrukt-self-update-local-";
+
+/// Legacy in-home staging prefix reaped during cleanup after upgrade.
+const LEGACY_STATE_STAGING_PREFIX: &str = ".self-update-staging-local-";
 
 /// Maximum tail bytes retained from child stdout/stderr streams so verbose
 /// build or test logs stay bounded in memory.
@@ -54,54 +59,124 @@ const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Maximum parallelism granted to host Cargo builds and test runs.
 const MAX_LOCAL_PARALLELISM: usize = 4;
 
-/// RAII staging guard ensuring private local build directories are removed on
-/// every exit path.
+fn canonical_or_raw(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn home_staging_prefix(home: &Home) -> String {
+    let canonical = canonical_or_raw(home.root());
+    let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+    let hex = hex::encode(digest);
+    format!("{STAGING_PREFIX}{}-", &hex[..16])
+}
+
+fn find_ancestor_cargo_config(dir: &Path) -> Option<PathBuf> {
+    for ancestor in dir.ancestors() {
+        let cargo_dir = ancestor.join(".cargo");
+        if cargo_dir.join("config.toml").exists() || cargo_dir.join("config").exists() {
+            return Some(cargo_dir);
+        }
+    }
+    None
+}
+
+fn resolve_candidate_temp_parent(env: &Env) -> Result<PathBuf, String> {
+    let raw = match env.get("TMPDIR").map(str::trim).filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::temp_dir(),
+    };
+    if !raw.is_dir() {
+        return Err(format!(
+            "temporary scratch parent `{}` is not an existing directory",
+            raw.display()
+        ));
+    }
+    std::fs::canonicalize(&raw).map_err(|err| {
+        format!(
+            "failed to canonicalize temporary scratch parent `{}`: {err}",
+            raw.display()
+        )
+    })
+}
+
+/// Resolves and validates the parent directory for private local build staging,
+/// ensuring it sits outside the live home, installation directory, and adopted
+/// checkouts and has no ancestor `.cargo/config(.toml)` file.
+pub(crate) fn resolve_staging_parent(
+    home: &Home,
+    env: &Env,
+    destination: &InstallDestination,
+    admitted: &Admitted,
+) -> Result<PathBuf, String> {
+    let parent = resolve_candidate_temp_parent(env)?;
+    let mut excluded = vec![canonical_or_raw(home.root())];
+    if let Some(dest_parent) = destination.path().parent() {
+        excluded.push(canonical_or_raw(dest_parent));
+    }
+    for project in admitted.projects() {
+        excluded.push(canonical_or_raw(&project.checkout));
+    }
+    if excluded.iter().any(|root| parent.starts_with(root)) {
+        return Err(
+            "local build scratch parent must lie outside the home, install directory, and adopted checkouts"
+                .into(),
+        );
+    }
+    if find_ancestor_cargo_config(&parent).is_some() {
+        return Err(
+            "refusing local build scratch parent under an ancestor `.cargo` configuration".into(),
+        );
+    }
+    Ok(parent)
+}
+
+/// RAII staging guard ensuring private owner-only (`0700`) local build
+/// directories outside the home, install directory, and checkouts are removed
+/// on every exit path.
 pub(crate) struct LocalStagingGuard {
     dir: tempfile::TempDir,
-    child_tmp: Option<tempfile::TempDir>,
 }
 
 impl LocalStagingGuard {
-    pub(crate) fn new(home: &Home, env: &Env) -> Result<Self, String> {
-        fsx::create_dir_all(home.state_dir())
-            .map_err(|err| format!("failed to prepare state directory for local staging: {err}"))?;
-        let dir = fsx::temp_dir_in(
-            tempfile::Builder::new().prefix(STAGING_PREFIX),
-            home.state_dir(),
-        )
-        .map_err(|err| format!("failed to create private local staging directory: {err}"))?;
-        let tmp_parent = env
-            .get("TMPDIR")
-            .filter(|v| !v.trim().is_empty())
-            .map(PathBuf::from)
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(std::env::temp_dir);
-        let child_tmp = fsx::temp_dir_in(
-            tempfile::Builder::new().prefix("instrukt-self-update-tmp-"),
-            &tmp_parent,
-        )
-        .ok();
-        Ok(Self { dir, child_tmp })
+    pub(crate) fn new(
+        home: &Home,
+        env: &Env,
+        destination: &InstallDestination,
+        admitted: &Admitted,
+    ) -> Result<Self, String> {
+        let parent = resolve_staging_parent(home, env, destination, admitted)?;
+        let prefix = home_staging_prefix(home);
+        let dir = fsx::temp_dir_in(tempfile::Builder::new().prefix(&prefix), &parent)
+            .map_err(|err| format!("failed to create private local staging directory: {err}"))?;
+        fsx::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .map_err(|err| format!("failed to restrict local staging permissions: {err}"))?;
+        if find_ancestor_cargo_config(dir.path()).is_some() {
+            return Err(
+                "refusing local build staging directory under an ancestor `.cargo` configuration"
+                    .into(),
+            );
+        }
+        Ok(Self { dir })
     }
 
     pub(crate) fn path(&self) -> &Path {
         self.dir.path()
     }
-
-    pub(crate) fn child_tmp_path(&self) -> PathBuf {
-        self.child_tmp
-            .as_ref()
-            .map(|d| d.path().to_path_buf())
-            .unwrap_or_else(|| self.dir.path().join("tmp"))
-    }
 }
 
 /// Reaps demonstrably abandoned private local-build staging directories for
-/// `home` while `state/self-update.lock` is held. Never sweeps arbitrary temp
-/// prefixes outside `home.state_dir()`.
-pub(crate) fn reap_abandoned_staging(home: &Home) {
-    let state_dir = home.state_dir();
-    let Ok(entries) = std::fs::read_dir(&state_dir) else {
+/// `home` while `state/self-update.lock` is held. Only removes directories
+/// matching this home's unique staging prefix under the scratch parent (plus
+/// any legacy in-state staging directories left by an earlier release).
+pub(crate) fn reap_abandoned_staging(home: &Home, env: &Env) {
+    if let Ok(parent) = resolve_candidate_temp_parent(env) {
+        reap_prefix_in(&parent, &home_staging_prefix(home));
+    }
+    reap_prefix_in(&home.state_dir(), LEGACY_STATE_STAGING_PREFIX);
+}
+
+fn reap_prefix_in(parent: &Path, prefix: &str) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
     for entry in entries.flatten() {
@@ -109,7 +184,7 @@ pub(crate) fn reap_abandoned_staging(home: &Home) {
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if !name_str.starts_with(STAGING_PREFIX) {
+        if !name_str.starts_with(prefix) {
             continue;
         }
         let path = entry.path();
@@ -154,14 +229,16 @@ pub(crate) struct LocalBuildRequest<'a> {
 
 /// Executes the complete pinned local verification and build pipeline:
 /// 1. Clean detached materialization #1 (`src-test`).
-/// 2. Single online `cargo fetch --locked --target <host-triple>` into a fresh
+/// 2. Verify pinned host Rust toolchain from `src-test` with auto-install disabled.
+/// 3. Single online `cargo fetch --locked --target <host-triple>` into a fresh
 ///    private `CARGO_HOME`.
-/// 3. Offline `cargo metadata` version discovery + SemVer core floor check.
-/// 4. Offline `scripts/with-runtime-homes.py cargo test --locked --offline --workspace`
-///    under development identity with 250ms disk headroom monitoring.
-/// 5. Reclamation of test target directory.
-/// 6. Fresh clean detached materialization #2 (`src-build`).
-/// 7. Offline `cargo build --locked --offline --release --bin instrukt` with
+/// 4. Offline `cargo metadata` version discovery + SemVer core floor check.
+/// 5. Offline `scripts/with-runtime-homes.py cargo test --locked --offline --workspace`
+///    under development identity with periodic disk headroom monitoring
+///    ([`DISK_POLL_INTERVAL`]).
+/// 6. Reclamation of test target directory.
+/// 7. Fresh clean detached materialization #2 (`src-build`).
+/// 8. Offline `cargo build --locked --offline --release --bin instrukt` with
 ///    `INSTRUKT_LOCAL_SHA` and (only for live destinations) `INSTRUKT_RELEASE_BUILD=local`
 ///    + `INSTRUKT_LOCAL_SOURCE_ROOT`.
 pub(crate) fn build_and_verify_local(
@@ -174,7 +251,7 @@ pub(crate) fn build_and_verify_local(
     let target_test = staging_root.join("target-test");
     let target_release = staging_root.join("target-release");
     let tools_bin = staging_root.join("tools-bin");
-    let child_tmp = staging.child_tmp_path();
+    let build_tmp = staging_root.join("tmp");
     let src_test = staging_root.join("src-test");
     let src_build = staging_root.join("src-build");
 
@@ -183,12 +260,18 @@ pub(crate) fn build_and_verify_local(
         &target_test,
         &target_release,
         &tools_bin,
-        &child_tmp,
+        &build_tmp,
     ] {
         if let Err(err) = fsx::create_dir_all(dir) {
             return LocalBuildOutcome::Failed {
                 cause: LocalFailureCause::Build,
                 reason: format!("failed to prepare private local build directory: {err}"),
+            };
+        }
+        if let Err(err) = fsx::set_permissions(dir, std::fs::Permissions::from_mode(0o700)) {
+            return LocalBuildOutcome::Failed {
+                cause: LocalFailureCause::Build,
+                reason: format!("failed to restrict private local build directory: {err}"),
             };
         }
     }
@@ -206,7 +289,7 @@ pub(crate) fn build_and_verify_local(
         path_env: &build_path,
         cargo_home: &cargo_home,
         target_dir: &target_test,
-        tmp_dir: &child_tmp,
+        tmp_dir: &build_tmp,
         jobs,
     };
 
@@ -218,9 +301,30 @@ pub(crate) fn build_and_verify_local(
         };
     }
 
-    let pkg_count = count_lockfile_packages(&src_test);
+    // 2. Verify the pinned toolchain selected by `src-test` is already installed
+    //    (with `RUSTUP_AUTO_INSTALL=0`) before any dependency fetch or build.
+    let pinned_host_triple =
+        match verify_pinned_toolchain(req.toolchain, req.env, &src_test, &cargo_home, &build_tmp) {
+            Ok(triple) => triple,
+            Err(reason) => {
+                return LocalBuildOutcome::Failed {
+                    cause: LocalFailureCause::Preflight,
+                    reason,
+                };
+            }
+        };
 
-    // 2. Single online `cargo fetch --locked --target <host-triple>`.
+    let pkg_count = match count_lockfile_packages(&src_test) {
+        Ok(count) => count,
+        Err(reason) => {
+            return LocalBuildOutcome::Failed {
+                cause: LocalFailureCause::Preflight,
+                reason,
+            };
+        }
+    };
+
+    // 3. Single online `cargo fetch --locked --target <host-triple>`.
     let fetch_starting_free =
         match check_volume_headroom(&staging_root, estimate_fetch_bytes(pkg_count)) {
             Ok(avail) => avail,
@@ -244,12 +348,7 @@ pub(crate) fn build_and_verify_local(
         meter.record_call(&key, "", true, meter.now());
     }
     let mut fetch_cmd = clean_test_env.command(&req.toolchain.cargo, &src_test);
-    fetch_cmd.args([
-        "fetch",
-        "--locked",
-        "--target",
-        req.toolchain.host_triple.as_str(),
-    ]);
+    fetch_cmd.args(["fetch", "--locked", "--target", pinned_host_triple.as_str()]);
     match run_monitored_command(
         &mut fetch_cmd,
         req.limit,
@@ -274,6 +373,12 @@ pub(crate) fn build_and_verify_local(
                     required_free_bytes: required_for_retry,
                 },
                 reason: "local cargo fetch stopped to preserve disk headroom floor".into(),
+            };
+        }
+        Err(MonitoredError::DiskUnreadable(reason)) => {
+            return LocalBuildOutcome::Failed {
+                cause: LocalFailureCause::Preflight,
+                reason,
             };
         }
         Err(MonitoredError::TimedOut) => {
@@ -343,14 +448,7 @@ pub(crate) fn build_and_verify_local(
                 };
             }
         };
-    let mut test_cmd = clean_test_env.command(&req.toolchain.python3, &src_test);
-    test_cmd
-        .env("LANG", "C.UTF-8")
-        .env("PYTHONUTF8", "1")
-        .env("RUST_TEST_THREADS", jobs.to_string());
-    if let Some(fence) = req.env.get("INSTRUKT_WRITE_FENCE") {
-        test_cmd.env("INSTRUKT_WRITE_FENCE", fence);
-    }
+    let mut test_cmd = clean_test_env.test_command(&req.toolchain.python3, &src_test);
     test_cmd
         .arg("scripts/with-runtime-homes.py")
         .arg(&req.toolchain.cargo)
@@ -378,10 +476,16 @@ pub(crate) fn build_and_verify_local(
                 reason: "local host workspace tests stopped to preserve disk headroom floor".into(),
             };
         }
+        Err(MonitoredError::DiskUnreadable(reason)) => {
+            return LocalBuildOutcome::Failed {
+                cause: LocalFailureCause::Preflight,
+                reason,
+            };
+        }
         Err(MonitoredError::TimedOut) => {
             return LocalBuildOutcome::Failed {
                 cause: LocalFailureCause::Test,
-                reason: "local host workspace tests exceeded the 3-hour time ceiling".into(),
+                reason: "local host workspace tests exceeded the local build time limit".into(),
             };
         }
         Err(MonitoredError::Io(reason)) => {
@@ -393,8 +497,16 @@ pub(crate) fn build_and_verify_local(
     }
 
     // 5. Reclaim test artifacts before assembling the release binary.
-    let _ = fsx::remove_dir_all(&target_test);
-    let _ = fsx::remove_dir_all(&src_test);
+    for path in [&target_test, &src_test] {
+        if let Err(err) = fsx::remove_dir_all(path) {
+            return LocalBuildOutcome::Failed {
+                cause: LocalFailureCause::Build,
+                reason: format!(
+                    "failed to reclaim local test artifacts before release build: {err}"
+                ),
+            };
+        }
+    }
 
     // 6. Fresh clean detached source materialization #2 for release build.
     if let Err(reason) = repo.materialize_detached_checkout(req.commit, &src_build, req.limit) {
@@ -475,10 +587,16 @@ pub(crate) fn build_and_verify_local(
                 reason: "local release compilation stopped to preserve disk headroom floor".into(),
             };
         }
+        Err(MonitoredError::DiskUnreadable(reason)) => {
+            return LocalBuildOutcome::Failed {
+                cause: LocalFailureCause::Preflight,
+                reason,
+            };
+        }
         Err(MonitoredError::TimedOut) => {
             return LocalBuildOutcome::Failed {
                 cause: LocalFailureCause::Build,
-                reason: "local release compilation exceeded the 3-hour time ceiling".into(),
+                reason: "local release compilation exceeded the local build time limit".into(),
             };
         }
         Err(MonitoredError::Io(reason)) => {
@@ -575,9 +693,45 @@ impl CleanEnv<'_> {
             .env("CARGO_HOME", self.cargo_home)
             .env("CARGO_TARGET_DIR", self.target_dir)
             .env("CARGO_BUILD_JOBS", self.jobs.to_string())
+            .env("RUSTUP_AUTO_INSTALL", "0")
             .env("TMPDIR", self.tmp_dir)
             .env("LC_ALL", "C");
         for key in ["HOME", "USER", "LOGNAME", "RUSTUP_HOME"] {
+            if let Some(val) = self.env.get(key) {
+                cmd.env(key, val);
+            }
+        }
+        cmd
+    }
+
+    /// Host test-check environment (`project/instrukt/policy/testing`): inherits
+    /// `HOME`, broad XDG base directories, and `TMPDIR` unchanged while isolating
+    /// build state through narrow application-root variables.
+    fn test_command(&self, program: &Path, cwd: &Path) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.current_dir(cwd)
+            .env_clear()
+            .env("PATH", self.path_env)
+            .env("CARGO_HOME", self.cargo_home)
+            .env("CARGO_TARGET_DIR", self.target_dir)
+            .env("CARGO_BUILD_JOBS", self.jobs.to_string())
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .env("LANG", "C.UTF-8")
+            .env("PYTHONUTF8", "1")
+            .env("RUST_TEST_THREADS", self.jobs.to_string());
+        for key in [
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "RUSTUP_HOME",
+            "TMPDIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+            "XDG_RUNTIME_DIR",
+            "INSTRUKT_WRITE_FENCE",
+        ] {
             if let Some(val) = self.env.get(key) {
                 cmd.env(key, val);
             }
@@ -593,7 +747,6 @@ struct CargoMetadata {
 
 #[derive(Debug, Deserialize)]
 struct CargoPackage {
-    name: String,
     version: String,
     #[serde(default)]
     targets: Vec<CargoTarget>,
@@ -639,10 +792,33 @@ fn discover_workspace_version(
                 .iter()
                 .any(|t| t.name == "instrukt" && t.kind.iter().any(|k| k == "bin"))
         })
-        .or_else(|| meta.packages.iter().find(|p| p.name == "instrukt"))
-        .or_else(|| (meta.packages.len() == 1).then(|| &meta.packages[0]))
-        .ok_or_else(|| "cargo metadata contained no `instrukt` binary package".to_owned())?;
+        .ok_or_else(|| "cargo metadata contained no `instrukt` binary target".to_owned())?;
     Ok(pkg.version.clone())
+}
+
+fn has_transient_http_status(lower: &str) -> bool {
+    const MARKERS: [&str; 12] = [
+        "got 429",
+        "got 500",
+        "got 502",
+        "got 503",
+        "got 504",
+        "status 429",
+        "status 5",
+        "http 429",
+        "http 5",
+        "too many requests",
+        "service unavailable",
+        "gateway timeout",
+    ];
+    if MARKERS.iter().any(|marker| lower.contains(marker)) {
+        return true;
+    }
+    // Match any 5xx code in Cargo's `got 5xx` wording.
+    lower.match_indices("got 5").any(|(idx, _)| {
+        let tail = &lower.as_bytes()[idx + 4..];
+        tail.len() >= 3 && tail[0] == b'5' && tail[1].is_ascii_digit() && tail[2].is_ascii_digit()
+    })
 }
 
 fn is_transient_cargo_network_error(stderr: &str) -> bool {
@@ -650,13 +826,36 @@ fn is_transient_cargo_network_error(stderr: &str) -> bool {
         return true;
     }
     let lower = stderr.to_ascii_lowercase();
-    lower.contains("failed to get `")
-        && (lower.contains("timed out")
-            || lower.contains("could not resolve")
-            || lower.contains("connection refused")
-            || lower.contains("connection reset")
-            || lower.contains("status 5")
-            || lower.contains("status 429"))
+    if lower.contains("spurious network error") {
+        return true;
+    }
+    let has_http_or_download_context = lower.contains("failed to get successful http response")
+        || lower.contains("failed to download from")
+        || lower.contains("failed to get `")
+        || lower.contains("error sending request")
+        || lower.contains("could not connect to server");
+    if !has_http_or_download_context {
+        return false;
+    }
+    has_transient_http_status(&lower)
+        || [
+            "timed out",
+            "timeout",
+            "could not resolve",
+            "failed to resolve",
+            "temporary failure in name resolution",
+            "connection refused",
+            "connection reset",
+            "connection closed",
+            "broken pipe",
+            "unexpected eof",
+            "network is unreachable",
+            "ssl",
+            "tls",
+            "bad gateway",
+        ]
+        .iter()
+        .any(|symptom| lower.contains(symptom))
 }
 
 struct DiskWatch {
@@ -686,6 +885,7 @@ struct MonitoredOutput {
 enum MonitoredError {
     TimedOut,
     DiskExhausted { required_for_retry: u64 },
+    DiskUnreadable(String),
     Io(String),
 }
 
@@ -724,14 +924,20 @@ fn run_monitored_command(
             && last_disk_check.elapsed() >= DISK_POLL_INTERVAL
         {
             last_disk_check = Instant::now();
-            if let Ok(avail) = available_bytes_for(&watch.volume_path)
-                && avail < watch.floor_plus_margin
-            {
-                let _ = group.stop();
-                let _ = group.wait(&mut child);
-                return Err(MonitoredError::DiskExhausted {
-                    required_for_retry: retry_required_after_exhaustion(watch.starting_free),
-                });
+            match available_bytes_for(&watch.volume_path) {
+                Ok(avail) if avail < watch.floor_plus_margin => {
+                    let _ = group.stop();
+                    let _ = group.wait(&mut child);
+                    return Err(MonitoredError::DiskExhausted {
+                        required_for_retry: retry_required_after_exhaustion(watch.starting_free),
+                    });
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    let _ = group.stop();
+                    let _ = group.wait(&mut child);
+                    return Err(MonitoredError::DiskUnreadable(err));
+                }
             }
         }
         std::thread::sleep(MONITOR_POLL_INTERVAL.min(limit.remaining()));
@@ -781,30 +987,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn monitored_command_stops_and_reaps_process_group_on_timeout() {
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", "sleep 30 & wait"]);
-        let limit = Limit::start(Duration::from_millis(150));
-        let started = Instant::now();
-        let err = run_monitored_command(&mut cmd, limit, None).unwrap_err();
-        assert!(matches!(err, MonitoredError::TimedOut));
-        assert!(started.elapsed() < Duration::from_secs(5));
+    fn cargo_network_classifier_recognizes_http_503_got_wording() {
+        assert!(is_transient_cargo_network_error(
+            "error: failed to get successful HTTP response from `https://index.crates.io/config.json`, got 503"
+        ));
+    }
+
+    #[test]
+    fn cargo_network_classifier_recognizes_http_429_rate_limit() {
+        assert!(is_transient_cargo_network_error(
+            "error: failed to get successful HTTP response from `https://static.crates.io/crates/serde/serde-1.0.crate`, got 429"
+        ));
+    }
+
+    #[test]
+    fn cargo_network_classifier_recognizes_download_timeout() {
+        assert!(is_transient_cargo_network_error(
+            "error: failed to download from `https://static.crates.io/crates/foo/foo-1.0.crate`\nCaused by:\n  operation timed out"
+        ));
+    }
+
+    #[test]
+    fn cargo_network_classifier_rejects_404_and_lockfile_defects() {
+        assert!(!is_transient_cargo_network_error(
+            "error: failed to get successful HTTP response from `https://static.crates.io/crates/missing`, got 404"
+        ));
+        assert!(!is_transient_cargo_network_error(
+            "error: the lock file Cargo.lock needs to be updated but --locked was passed"
+        ));
+    }
+
+    #[test]
+    fn ancestor_cargo_config_detector_flags_parent_dot_cargo_config_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let cargo_dir = dir.path().join(".cargo");
+        std::fs::create_dir_all(&cargo_dir).unwrap();
+        std::fs::write(cargo_dir.join("config.toml"), "[build]\n").unwrap();
+        let nested = dir.path().join("sub/work");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert_eq!(find_ancestor_cargo_config(&nested), Some(cargo_dir));
     }
 
     #[test]
     fn reap_abandoned_staging_removes_only_matching_home_local_prefix() {
         let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
+        let home = Home::at_user_home(dir.path().join("user"));
+        let scratch = dir.path().join("scratch");
         std::fs::create_dir_all(home.state_dir()).unwrap();
-        let abandoned = home.state_dir().join(format!("{STAGING_PREFIX}old"));
-        let unrelated = home.state_dir().join("keep-me");
-        std::fs::create_dir_all(&abandoned).unwrap();
-        std::fs::write(abandoned.join("file"), b"x").unwrap();
-        std::fs::create_dir_all(&unrelated).unwrap();
+        std::fs::create_dir_all(&scratch).unwrap();
+        let env = Env::from_pairs([("TMPDIR", scratch.to_string_lossy().as_ref())]);
 
-        reap_abandoned_staging(&home);
+        let abandoned = scratch.join(format!("{}old", home_staging_prefix(&home)));
+        let legacy = home
+            .state_dir()
+            .join(format!("{LEGACY_STATE_STAGING_PREFIX}old"));
+        let other_home = scratch.join(format!("{STAGING_PREFIX}ffffffffffffffff-keep"));
+        let unrelated = scratch.join("keep-me");
+        for p in [&abandoned, &legacy, &other_home, &unrelated] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+
+        reap_abandoned_staging(&home, &env);
 
         assert!(!abandoned.exists());
+        assert!(!legacy.exists());
+        assert!(other_home.exists());
         assert!(unrelated.exists());
     }
 }

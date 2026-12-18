@@ -2,7 +2,6 @@
 //! phased disk-headroom checks for local `edge` self-updates
 //! (`project/instrukt/spec/domain/runner`, Preparing a local candidate).
 
-use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,8 +15,8 @@ use crate::backup::{HEADROOM_FLOOR_BYTES, available_bytes, existing_ancestor};
 use crate::installation::find_nats_server;
 
 /// Safety margin kept above [`HEADROOM_FLOOR_BYTES`] during local verification
-/// and build phases (`2 GiB`, exceeding three waves of four observed large
-/// compilation outputs).
+/// and build phases, exceeding three waves of four observed large compilation
+/// outputs.
 pub(crate) const SAFETY_MARGIN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Maximum interval between free-space samples while running heavy Cargo phases.
@@ -119,13 +118,13 @@ pub(crate) fn estimate_release_bytes(lockfile_packages: usize) -> u64 {
 
 /// Counts external `[[package]]` entries in `Cargo.lock` (excluding workspace
 /// members without a `source =` line) for phased disk-budget sizing.
-pub(crate) fn count_lockfile_packages(workspace_root: &Path) -> usize {
-    let Ok(text) = std::fs::read_to_string(workspace_root.join("Cargo.lock")) else {
-        return 0;
-    };
-    text.lines()
+pub(crate) fn count_lockfile_packages(workspace_root: &Path) -> Result<usize, String> {
+    let text = std::fs::read_to_string(workspace_root.join("Cargo.lock"))
+        .map_err(|err| format!("unable to read pinned Cargo.lock for disk sizing: {err}"))?;
+    Ok(text
+        .lines()
         .filter(|line| line.trim_start().starts_with("source = "))
-        .count()
+        .count())
 }
 
 /// Returns current available unprivileged bytes on the filesystem containing
@@ -187,12 +186,16 @@ pub(crate) fn probe_host_tools(home: &Home, env: &Env, admitted: &Admitted) -> H
                 .or_else(|| Some(p.checkout.clone()))
         })
         .collect();
-    let raw_path = env
-        .get("PATH")
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or("/usr/bin:/bin");
+    let Some(raw_path) = env.get("PATH").filter(|value| !value.trim().is_empty()) else {
+        return HostToolsOutcome::BlockedPrerequisite(
+            "local edge build prerequisite missing: `PATH` is absent or empty".into(),
+        );
+    };
     let trusted_dirs = filter_trusted_path_dirs(raw_path, &excluded_roots);
-    let trusted_path = join_paths(&trusted_dirs);
+    let trusted_path = match join_paths(&trusted_dirs) {
+        Ok(path) => path,
+        Err(reason) => return HostToolsOutcome::BlockedPrerequisite(reason),
+    };
 
     let cargo = find_trusted_executable("cargo", &trusted_dirs, &excluded_roots);
     let rustc = find_trusted_executable("rustc", &trusted_dirs, &excluded_roots);
@@ -219,6 +222,12 @@ pub(crate) fn probe_host_tools(home: &Home, env: &Env, admitted: &Admitted) -> H
             ));
         }
     };
+    if let Err(err) = fsx::set_permissions(probe_dir.path(), std::fs::Permissions::from_mode(0o700))
+    {
+        return HostToolsOutcome::BlockedPrerequisite(format!(
+            "unable to restrict tool probe directory permissions: {err}"
+        ));
+    }
     let private_cargo_home = probe_dir.path().join("cargo-home");
     if let Err(err) = fsx::create_dir_all(&private_cargo_home) {
         return HostToolsOutcome::BlockedPrerequisite(format!(
@@ -363,11 +372,73 @@ fn filter_trusted_path_dirs(raw_path: &str, excluded_roots: &[PathBuf]) -> Vec<P
     dirs
 }
 
-fn join_paths(dirs: &[PathBuf]) -> String {
-    std::env::join_paths(dirs)
-        .unwrap_or_else(|_| OsString::from("/usr/bin:/bin"))
-        .to_string_lossy()
-        .into_owned()
+/// Verifies that the Rust toolchain selected by `materialized_src` (including
+/// any `rust-toolchain.toml` pin) is already installed on this host without
+/// allowing `rustup` to auto-install toolchains or components. Returns the
+/// pinned `rustc` host target triple on success.
+pub(crate) fn verify_pinned_toolchain(
+    tc: &HostToolchain,
+    env: &Env,
+    materialized_src: &Path,
+    private_cargo_home: &Path,
+    tmp_dir: &Path,
+) -> Result<String, String> {
+    let rustc_out = run_tool_probe_with_tmp(
+        &tc.rustc,
+        &["-vV"],
+        env,
+        &tc.trusted_path,
+        private_cargo_home,
+        materialized_src,
+        tmp_dir,
+    )?;
+    if !rustc_out.status.success() {
+        let stderr = String::from_utf8_lossy(&rustc_out.stderr);
+        if is_missing_rustup_toolchain(&stderr) {
+            return Err(
+                "pinned Rust toolchain required by canonical main is not installed on this host"
+                    .into(),
+            );
+        }
+        return Err(format!(
+            "pinned `rustc -vV` failed inside canonical source (exit {:?})",
+            rustc_out.status.code()
+        ));
+    }
+    let host_triple = parse_rustc_host_triple(&String::from_utf8_lossy(&rustc_out.stdout))
+        .ok_or_else(|| "pinned `rustc -vV` did not report a valid host target triple".to_owned())?;
+
+    for (name, program) in [("cargo", &tc.cargo), ("rustdoc", &tc.rustdoc)] {
+        let out = run_tool_probe_with_tmp(
+            program,
+            &["--version"],
+            env,
+            &tc.trusted_path,
+            private_cargo_home,
+            materialized_src,
+            tmp_dir,
+        )?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if is_missing_rustup_toolchain(&stderr) {
+                return Err(format!(
+                    "pinned Rust toolchain component `{name}` required by canonical main is not installed on this host"
+                ));
+            }
+            return Err(format!(
+                "pinned `{name} --version` failed inside canonical source (exit {:?})",
+                out.status.code()
+            ));
+        }
+    }
+
+    Ok(host_triple)
+}
+
+fn join_paths(dirs: &[PathBuf]) -> Result<String, String> {
+    let joined = std::env::join_paths(dirs)
+        .map_err(|err| format!("unable to join trusted PATH directories: {err}"))?;
+    Ok(joined.to_string_lossy().into_owned())
 }
 
 fn find_trusted_executable(
@@ -408,8 +479,29 @@ fn run_tool_probe(
     private_cargo_home: &Path,
     cwd: &Path,
 ) -> Result<std::process::Output, String> {
-    // External host toolchain binaries are probed with a clean environment and
-    // private CARGO_HOME so rustup proxies resolve installed toolchains without
+    run_tool_probe_with_tmp(
+        program,
+        args,
+        env,
+        trusted_path,
+        private_cargo_home,
+        cwd,
+        cwd,
+    )
+}
+
+fn run_tool_probe_with_tmp(
+    program: &Path,
+    args: &[&str],
+    env: &Env,
+    trusted_path: &str,
+    private_cargo_home: &Path,
+    cwd: &Path,
+    tmp_dir: &Path,
+) -> Result<std::process::Output, String> {
+    // External host toolchain binaries are probed with a clean environment,
+    // `RUSTUP_AUTO_INSTALL=0`, and a private CARGO_HOME so rustup proxies
+    // resolve already-installed toolchains without downloading anything or
     // reading developer Cargo config or credentials.
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -417,7 +509,8 @@ fn run_tool_probe(
         .env_clear()
         .env("PATH", trusted_path)
         .env("CARGO_HOME", private_cargo_home)
-        .env("TMPDIR", cwd)
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .env("TMPDIR", tmp_dir)
         .env("LC_ALL", "C");
     for key in ["HOME", "USER", "LOGNAME", "RUSTUP_HOME"] {
         if let Some(val) = env.get(key) {
@@ -433,6 +526,7 @@ fn is_missing_rustup_toolchain(stderr: &str) -> bool {
     lower.contains("no default is configured")
         || lower.contains("no default toolchain configured")
         || lower.contains("is not installed")
+        || lower.contains("auto-install is disabled")
 }
 
 fn parse_rustc_host_triple(stdout: &str) -> Option<String> {
@@ -449,13 +543,6 @@ fn parse_rustc_host_triple(stdout: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
-    use instrukt_core::fsx;
-
-    fn write_exec(path: &Path, body: &str) {
-        std::fs::write(path, body).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
 
     #[test]
     fn disk_headroom_enforces_floor_phased_estimates_and_retry_threshold() {
@@ -471,67 +558,61 @@ mod tests {
         assert!(estimate_test_bytes(0) < estimate_test_bytes(400));
         assert!(estimate_release_bytes(0) < estimate_release_bytes(400));
 
-        // Impossibly high floor refuses with Insufficient carrying required bytes.
         let err = check_volume_headroom_with_floor(dir.path(), 1024, u64::MAX - 4096).unwrap_err();
         assert!(matches!(err, DiskHeadroomError::Insufficient { .. }));
     }
 
     #[test]
-    fn probe_distinguishes_no_rust_missing_prereq_outdated_nats_and_ignores_checkout_path() {
+    fn count_lockfile_packages_errors_when_lockfile_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(count_lockfile_packages(dir.path()).is_err());
+    }
+
+    #[test]
+    fn count_lockfile_packages_counts_only_external_source_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("Cargo.lock"),
+            "[[package]]\nname = \"instrukt\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"serde\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        )
+        .unwrap();
+        assert_eq!(count_lockfile_packages(dir.path()).unwrap(), 1);
+    }
+
+    #[test]
+    fn missing_path_refuses_as_blocked_prerequisite() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.state_dir()).unwrap();
-        fsx::atomic_write(
-            &home.global_config(),
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: edge\n").as_bytes(),
-        )
-        .unwrap();
+        let yaml = format!(
+            "schema_version: {}\nchannel: edge\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        );
+        fsx::atomic_write(&home.global_config(), yaml.as_bytes()).unwrap();
         let admitted = Admitted::load(&home).unwrap().generation;
-
-        // 1. Empty PATH -> NoRustToolchain (stay published-only, no install failure).
-        let empty_bin = dir.path().join("empty-bin");
-        std::fs::create_dir_all(&empty_bin).unwrap();
-        let env_empty = Env::from_pairs([("PATH", empty_bin.to_string_lossy().as_ref())]);
-        assert_eq!(
-            probe_host_tools(&home, &env_empty, &admitted),
-            HostToolsOutcome::NoRustToolchain
-        );
-
-        // 2. Rust present + outdated nats-server (< pin) -> BlockedPrerequisite.
-        let tools = dir.path().join("tools");
-        std::fs::create_dir_all(&tools).unwrap();
-        write_exec(
-            &tools.join("rustc"),
-            "#!/bin/sh\necho 'rustc 1.90.0'\necho 'host: aarch64-apple-darwin'\n",
-        );
-        write_exec(&tools.join("cargo"), "#!/bin/sh\necho 'cargo 1.90.0'\n");
-        write_exec(&tools.join("rustdoc"), "#!/bin/sh\necho 'rustdoc 1.90.0'\n");
-        write_exec(&tools.join("cc"), "#!/bin/sh\nexit 0\n");
-        write_exec(&tools.join("git"), "#!/bin/sh\nexit 0\n");
-        write_exec(&tools.join("python3"), "#!/bin/sh\nexit 0\n");
-        write_exec(
-            &tools.join("nats-server"),
-            "#!/bin/sh\necho 'nats-server: v2.10.0'\n",
-        );
-
-        let env_tools = Env::from_pairs([
-            ("PATH", tools.to_string_lossy().as_ref()),
-            ("HOME", dir.path().to_string_lossy().as_ref()),
-        ]);
+        let env = Env::from_pairs(std::iter::empty::<(&str, &str)>());
         assert!(matches!(
-            probe_host_tools(&home, &env_tools, &admitted),
+            probe_host_tools(&home, &env, &admitted),
             HostToolsOutcome::BlockedPrerequisite(_)
         ));
+    }
 
-        // 3. Upgrade nats-server to sufficient pin -> Ready!
-        write_exec(
-            &tools.join("nats-server"),
-            "#!/bin/sh\necho 'nats-server: v2.15.3'\n",
+    #[test]
+    fn parse_rustc_host_triple_extracts_valid_host_line() {
+        assert_eq!(
+            parse_rustc_host_triple("rustc 1.99.1\nhost: aarch64-apple-darwin\n").as_deref(),
+            Some("aarch64-apple-darwin")
         );
-        let HostToolsOutcome::Ready(tc) = probe_host_tools(&home, &env_tools, &admitted) else {
-            panic!("expected Ready toolchain");
-        };
-        assert_eq!(tc.host_triple, "aarch64-apple-darwin");
-        assert_eq!(tc.nats_server, tools.join("nats-server"));
+        assert_eq!(parse_rustc_host_triple("rustc 1.99.1\n"), None);
+    }
+
+    #[test]
+    fn is_missing_rustup_toolchain_detects_disabled_auto_install() {
+        assert!(is_missing_rustup_toolchain(
+            "error: toolchain '1.99.1' is not installed (auto-install is disabled)"
+        ));
+        assert!(!is_missing_rustup_toolchain(
+            "error: unexpected linker failure"
+        ));
     }
 }

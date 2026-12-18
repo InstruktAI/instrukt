@@ -1241,7 +1241,7 @@ fn execute_pass_on_destination_with(
     let Some(_lock) = acquire_self_update_lock(home, "execute_pass") else {
         return false;
     };
-    _build::reap_abandoned_staging(home);
+    _build::reap_abandoned_staging(home, env);
     // A finite maintenance worker yields to any live `instrukt run` or
     // `instrukt run --service` holder; a simultaneous `tick` is not a takeover.
     if worker_mode && crate::runner::live_run_or_service_active(home) {

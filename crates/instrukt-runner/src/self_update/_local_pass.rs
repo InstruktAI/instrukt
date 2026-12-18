@@ -17,7 +17,7 @@ use super::_ancestry::{
 };
 use super::_build::{
     LOCAL_BUILD_LIMIT, LocalBuildOutcome, LocalBuildRequest, LocalStagingGuard,
-    build_and_verify_local,
+    build_and_verify_local, resolve_staging_parent,
 };
 use super::_checkout::{
     CheckoutEligibility, GitRemoteError, PrivateCanonicalRepo, check_adopted_checkout,
@@ -137,11 +137,9 @@ pub(super) fn execute_combined_edge_pass(
     let mut active_matches_tip = false;
 
     if let Some(ref tc) = toolchain {
-        let _ = instrukt_core::fsx::create_dir_all(home.state_dir());
         match observe_canonical_main_tip(
             &tc.git,
             &tc.trusted_path,
-            &home.state_dir(),
             opts.gate,
             meter,
             limit.remaining(),
@@ -154,7 +152,9 @@ pub(super) fn execute_combined_edge_pass(
                 {
                     state.failed_local_build = None;
                 }
-                let avail_disk = available_bytes_for(&home.state_dir()).ok();
+                let avail_disk = resolve_staging_parent(home, env, destination, admitted)
+                    .ok()
+                    .and_then(|parent| available_bytes_for(&parent).ok());
                 tip_suppressed = state
                     .failed_local_build
                     .as_ref()
@@ -235,8 +235,23 @@ pub(super) fn execute_combined_edge_pass(
         return false;
     };
 
-    // Check source-acquisition headroom before allocating private repo scratch.
-    if let Err(err) = check_volume_headroom(&home.state_dir(), SOURCE_FETCH_ESTIMATE_BYTES) {
+    // Resolve private scratch parent outside home, install dir, and checkouts,
+    // and check source-acquisition headroom before allocating private repo scratch.
+    let staging_parent = match resolve_staging_parent(home, env, destination, admitted) {
+        Ok(parent) => parent,
+        Err(reason) => {
+            let redacted = redact_error(&reason);
+            return settle_without_local_fetch(
+                epx,
+                state,
+                &api_base,
+                obs,
+                Some(&tip),
+                Some(&redacted),
+            );
+        }
+    };
+    if let Err(err) = check_volume_headroom(&staging_parent, SOURCE_FETCH_ESTIMATE_BYTES) {
         let reason = match err {
             DiskHeadroomError::Insufficient { required_bytes, .. } => {
                 state.failed_local_build = Some(FailedLocalBuild {
@@ -252,7 +267,7 @@ pub(super) fn execute_combined_edge_pass(
         return settle_without_local_fetch(epx, state, &api_base, obs, Some(&tip), Some(&reason));
     }
 
-    let staging = match LocalStagingGuard::new(home, env) {
+    let staging = match LocalStagingGuard::new(home, env, destination, admitted) {
         Ok(guard) => guard,
         Err(reason) => {
             let redacted = redact_error(&reason);
@@ -368,7 +383,7 @@ pub(super) fn execute_combined_edge_pass(
         )
         .unwrap_or(Ancestry::Unresolved)
     });
-    let avail_disk = available_bytes_for(&home.state_dir()).ok();
+    let avail_disk = available_bytes_for(staging.path()).ok();
 
     let input = EdgeAdmissionInput {
         active_raw: active_release,

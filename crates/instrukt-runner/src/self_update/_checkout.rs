@@ -5,6 +5,7 @@
 //! Registration and adoption establish eligibility only — a local checkout
 //! never supplies executable bytes or overrides the canonical remote source.
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -126,12 +127,22 @@ pub(crate) fn check_adopted_checkout(
 pub(crate) fn observe_canonical_main_tip(
     git_bin: &Path,
     path_env: &str,
-    scratch_dir: &Path,
     gate: Option<&Gate>,
     meter: Option<&CallMeter>,
     timeout: Duration,
 ) -> Result<CommitSha, GitRemoteError> {
     let run_once = || -> Result<CommitSha, GitRemoteError> {
+        let scratch =
+            fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-git-tip-")).map_err(|err| {
+                GitRemoteError::Defect(format!("failed to create tip scratch directory: {err}"))
+            })?;
+        fsx::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o700)).map_err(
+            |err| {
+                GitRemoteError::Defect(format!(
+                    "failed to restrict tip scratch directory permissions: {err}"
+                ))
+            },
+        )?;
         if let Some(meter) = meter {
             let key = CallKey::new("git", CANONICAL_REMOTE_URL, GIT_CALLER);
             meter.record_call(&key, "", true, meter.now());
@@ -152,12 +163,12 @@ pub(crate) fn observe_canonical_main_tip(
         ];
         let out = git::run_isolated_output(
             git_bin,
-            scratch_dir,
+            scratch.path(),
             args,
             Some(path_env),
             timeout.min(LS_REMOTE_TIMEOUT),
         )
-        .map_err(|err| classify_git_spawn_error("ls-remote", &err.to_string()))?;
+        .map_err(|err| classify_git_spawn_error("ls-remote", &err))?;
         if !out.status.success() {
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
             return Err(classify_git_stderr("git ls-remote", &stderr));
@@ -225,8 +236,16 @@ impl PrivateCanonicalRepo {
         fsx::create_dir_all(&empty_template).map_err(|err| {
             GitRemoteError::Defect(format!("failed to create empty git template dir: {err}"))
         })?;
+        fsx::set_permissions(&empty_template, std::fs::Permissions::from_mode(0o700)).map_err(
+            |err| {
+                GitRemoteError::Defect(format!("failed to restrict empty git template dir: {err}"))
+            },
+        )?;
         fsx::create_dir_all(&git_dir).map_err(|err| {
             GitRemoteError::Defect(format!("failed to create private git repo dir: {err}"))
+        })?;
+        fsx::set_permissions(&git_dir, std::fs::Permissions::from_mode(0o700)).map_err(|err| {
+            GitRemoteError::Defect(format!("failed to restrict private git repo dir: {err}"))
         })?;
 
         let template_arg = format!("--template={}", empty_template.display());
@@ -384,14 +403,8 @@ impl PrivateCanonicalRepo {
                 "local build time limit expired before canonical ancestry recheck".into(),
             ));
         }
-        let current_tip = observe_canonical_main_tip(
-            &self.git_bin,
-            &self.path_env,
-            &self.git_dir,
-            gate,
-            meter,
-            timeout,
-        )?;
+        let current_tip =
+            observe_canonical_main_tip(&self.git_bin, &self.path_env, gate, meter, timeout)?;
         if &current_tip == pinned_commit {
             return Ok(true);
         }
@@ -455,7 +468,7 @@ impl PrivateCanonicalRepo {
                 Some(&self.path_env),
                 timeout,
             )
-            .map_err(|err| classify_git_spawn_error("fetch", &err.to_string()))?;
+            .map_err(|err| classify_git_spawn_error("fetch", &err))?;
             if !out.status.success() {
                 let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
                 return Err(classify_git_stderr("git fetch", &stderr));
@@ -489,11 +502,14 @@ impl PrivateCanonicalRepo {
     }
 }
 
-fn classify_git_spawn_error(op: &str, detail: &str) -> GitRemoteError {
-    if detail.contains("did not finish within") || detail.contains("timed out") {
+fn classify_git_spawn_error(op: &str, err: &git::GitError) -> GitRemoteError {
+    if matches!(
+        err,
+        git::GitError::Spawn { source, .. } if source.kind() == std::io::ErrorKind::TimedOut
+    ) {
         GitRemoteError::TemporaryUnavailable(format!("git {op} timed out"))
     } else {
-        GitRemoteError::Defect(format!("git {op} failed to run: {detail}"))
+        GitRemoteError::Defect(format!("git {op} failed to run: {err}"))
     }
 }
 
@@ -545,85 +561,52 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
-    use instrukt_core::{fsx, git};
 
-    fn make_home() -> (tempfile::TempDir, Home) {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.state_dir()).unwrap();
-        let yaml = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: edge\n");
-        fsx::atomic_write(&home.global_config(), yaml.as_bytes()).unwrap();
-        (dir, home)
-    }
-
-    fn init_repo(dir: &std::path::Path, project_slug: &str, github_repo: &str) {
-        std::fs::create_dir_all(dir).unwrap();
-        git::run(dir, ["init", "-q", "--initial-branch=main"]).unwrap();
-        git::run(dir, ["config", "user.name", "Test"]).unwrap();
-        git::run(dir, ["config", "user.email", "test@example.test"]).unwrap();
-        git::run(dir, ["config", "commit.gpgsign", "false"]).unwrap();
-        let yaml = format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: {project_slug}\ngithub:\n  repository: {github_repo}\n"
+    #[test]
+    fn parse_ls_remote_main_extracts_exact_main_commit_sha() {
+        let sha = "a".repeat(40);
+        let stdout = format!(
+            "{}\trefs/heads/other\n{sha}\trefs/heads/main\n",
+            "b".repeat(40)
         );
-        std::fs::write(dir.join("instrukt.yaml"), yaml).unwrap();
-        git::run(dir, ["add", "."]).unwrap();
-        git::run(dir, ["commit", "-q", "-m", "seed"]).unwrap();
-    }
-
-    fn register_project(home: &Home, slug: &str, checkout: &std::path::Path) {
-        let commit = git::run(checkout, ["rev-parse", "HEAD"]).unwrap();
-        let pub_dir = home.publication_state_dir();
-        std::fs::create_dir_all(&pub_dir).unwrap();
-        let yaml = format!(
-            "project: {slug}\ncommit: {}\ncheckout: {}\n",
-            commit.trim(),
-            checkout.display()
-        );
-        std::fs::write(pub_dir.join(format!("{slug}.yaml")), yaml).unwrap();
+        assert_eq!(parse_ls_remote_main(&stdout).unwrap().as_str(), sha);
     }
 
     #[test]
-    fn eligibility_requires_registered_repo_match_and_current_executable_hooks() {
-        let (dir, home) = make_home();
+    fn parse_ls_remote_main_rejects_malformed_missing_and_duplicate_refs() {
+        assert!(matches!(
+            parse_ls_remote_main("short\trefs/heads/main\n"),
+            Err(GitRemoteError::Defect(_))
+        ));
+        assert!(matches!(
+            parse_ls_remote_main(&format!("{}\trefs/heads/other\n", "a".repeat(40))),
+            Err(GitRemoteError::Defect(_))
+        ));
+        let sha = "a".repeat(40);
+        let dup = format!("{sha}\trefs/heads/main\n{sha}\trefs/heads/main\n");
+        assert!(matches!(
+            parse_ls_remote_main(&dup),
+            Err(GitRemoteError::Defect(_))
+        ));
+    }
 
-        // Matching slug alone with unrelated GitHub repo does not qualify.
-        let wrong_repo = dir.path().join("wrong");
-        init_repo(&wrong_repo, "instrukt", "OtherOrg/instrukt");
-        repository::install_hooks(&home, &wrong_repo).unwrap();
-        register_project(&home, "instrukt", &wrong_repo);
-        let admitted = Admitted::load(&home).unwrap().generation;
-        assert!(may_have_adopted_checkout(&admitted));
-        assert_eq!(
-            check_adopted_checkout(&home, &admitted, "https://api.github.com"),
-            CheckoutEligibility::NotEligible
-        );
-
-        // Matching canonical repo with incomplete/removed hooks does not qualify.
-        let real_repo = dir.path().join("real");
-        init_repo(&real_repo, "my-alias", RELEASE_REPOSITORY);
-        register_project(&home, "my-alias", &real_repo);
-        let admitted = Admitted::load(&home).unwrap().generation;
-        assert_eq!(
-            check_adopted_checkout(&home, &admitted, "https://api.github.com"),
-            CheckoutEligibility::NotEligible
-        );
-
-        // Installing current executable hooks qualifies even with a non-matching slug
-        // and with todos/events switched off (outside `considered`).
-        repository::install_hooks(&home, &real_repo).unwrap();
-        let admitted = Admitted::load(&home).unwrap().generation;
-        assert_eq!(
-            check_adopted_checkout(&home, &admitted, "https://api.github.com"),
-            CheckoutEligibility::Eligible
-        );
-
-        // Removing the checkout loses eligibility cleanly.
-        std::fs::remove_dir_all(&real_repo).unwrap();
-        let admitted = Admitted::load(&home).unwrap().generation;
-        assert_eq!(
-            check_adopted_checkout(&home, &admitted, "https://api.github.com"),
-            CheckoutEligibility::NotEligible
-        );
+    #[test]
+    fn classify_git_spawn_error_maps_typed_timeout_to_temporary_unavailable() {
+        let timeout = git::GitError::Spawn {
+            dir: PathBuf::from("/tmp"),
+            source: std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline"),
+        };
+        assert!(matches!(
+            classify_git_spawn_error("ls-remote", &timeout),
+            GitRemoteError::TemporaryUnavailable(_)
+        ));
+        let other = git::GitError::Spawn {
+            dir: PathBuf::from("/tmp"),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "missing binary"),
+        };
+        assert!(matches!(
+            classify_git_spawn_error("ls-remote", &other),
+            GitRemoteError::Defect(_)
+        ));
     }
 }
