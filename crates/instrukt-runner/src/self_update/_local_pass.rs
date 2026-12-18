@@ -3,7 +3,6 @@
 //! (`project/instrukt/spec/domain/runner`).
 
 use instrukt_core::config::{Admitted, ReleaseChannel};
-use instrukt_core::ids::CommitSha;
 use instrukt_core::interfaces::UpdateFailureStage;
 use instrukt_core::process::Limit;
 
@@ -30,7 +29,8 @@ use super::_host::{
 use super::_install::{InstallDestination, TargetSnapshot};
 use super::_poll;
 use super::_state::{
-    FailedLocalBuild, InstallFailureSource, LocalFailureCause, SelfUpdateState, redact_error,
+    FailedLocalBuild, InstallFailureSource, LocalFailureCause, SelfUpdateState, Sha1Commit,
+    redact_error,
 };
 use super::{
     EdgeObservation, ObservedEdgeRelease, PassContext, PassOptions, PollAction,
@@ -133,7 +133,7 @@ pub(super) fn execute_combined_edge_pass(
     };
 
     let limit = Limit::start(LOCAL_BUILD_LIMIT);
-    let mut observed_tip: Option<CommitSha> = None;
+    let mut observed_tip: Option<Sha1Commit> = None;
     let mut tip_suppressed = false;
     let mut active_matches_tip = false;
 
@@ -657,8 +657,8 @@ pub(super) fn log_local_git_error(context: &'static str, err: &str) {
 fn compare_or_unresolved(
     repo: &PrivateCanonicalRepo,
     tc: &HostToolchain,
-    baseline: &CommitSha,
-    candidate: &CommitSha,
+    baseline: &Sha1Commit,
+    candidate: &Sha1Commit,
     context: &'static str,
 ) -> Ancestry {
     match compare_local_commits(
@@ -680,7 +680,7 @@ fn resolve_active_commit(
     repo: &PrivateCanonicalRepo,
     tc: &HostToolchain,
     active_id: &BuildIdentityVersion,
-) -> Option<CommitSha> {
+) -> Option<Sha1Commit> {
     match active_id {
         BuildIdentityVersion::LocalEdge { sha40, .. } => Some(sha40.clone()),
         BuildIdentityVersion::PublishedEdge { sha12, .. } => {
@@ -711,13 +711,12 @@ fn resolve_active_commit(
 
 #[cfg(test)]
 mod tests {
-    use super::super::_state::parse_sha1_commit;
     use super::*;
 
     #[test]
     fn published_fallback_without_graph_preserves_uncovered_failed_local_bookmark() {
         let failed = FailedLocalBuild {
-            commit: parse_sha1_commit(&"c".repeat(40)).unwrap(),
+            commit: Sha1Commit::parse(&"c".repeat(40)).unwrap(),
             cause: LocalFailureCause::Test,
         };
         let intermediate = format!("0.1.0+edge.{}", "b".repeat(12));
@@ -730,7 +729,7 @@ mod tests {
     #[test]
     fn published_fallback_without_graph_retires_bookmark_when_published_matches_failed_commit() {
         let failed = FailedLocalBuild {
-            commit: parse_sha1_commit(&"c".repeat(40)).unwrap(),
+            commit: Sha1Commit::parse(&"c".repeat(40)).unwrap(),
             cause: LocalFailureCause::Test,
         };
         let matching = format!("0.1.0+edge.{}", "c".repeat(12));

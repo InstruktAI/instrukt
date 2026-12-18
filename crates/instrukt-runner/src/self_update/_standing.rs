@@ -262,8 +262,7 @@ mod tests {
     #[test]
     fn install_repair_door_for_bookmarked_local_failure_mentions_fallback_and_retry() {
         use crate::self_update::_state::{
-            FailedLocalBuild, InstallFailureSource, LocalFailureCause, UpdateOutcome,
-            parse_sha1_commit,
+            FailedLocalBuild, InstallFailureSource, LocalFailureCause, Sha1Commit, UpdateOutcome,
         };
 
         let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
@@ -278,7 +277,7 @@ mod tests {
                 install_failure_source: Some(InstallFailureSource::Local),
                 last_error: Some("host tests failed".into()),
                 failed_local_build: Some(FailedLocalBuild {
-                    commit: parse_sha1_commit(&"a".repeat(40)).unwrap(),
+                    commit: Sha1Commit::parse(&"a".repeat(40)).unwrap(),
                     cause: LocalFailureCause::Test,
                 }),
                 ..Default::default()

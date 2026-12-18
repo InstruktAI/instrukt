@@ -10,7 +10,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use instrukt_core::git;
-use instrukt_core::ids::CommitSha;
 use instrukt_outside::http::{read_bounded_body, redact_url, send_metered};
 use instrukt_outside::{CallKey, CallMeter, ChargeRule};
 use jiff::Timestamp;
@@ -21,7 +20,7 @@ use super::_poll::{
     MIN_POLL_CADENCE, RELEASE_REPOSITORY, build_releases_client, check_download_url,
     compute_next_poll_at,
 };
-use super::_state::parse_sha1_commit;
+use super::_state::Sha1Commit;
 
 /// Maximum JSON response body read for GitHub ref/compare ancestry queries.
 const MAX_ANCESTRY_JSON_BYTES: usize = 256 * 1024;
@@ -33,7 +32,7 @@ pub(crate) const ANCESTRY_CALLER: &str = "runner.self_update.ancestry";
 /// against the active local canonical commit and canonical `main`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RemotePublishedProof {
-    pub published_sha40: CommitSha,
+    pub published_sha40: Sha1Commit,
     pub published_on_main: bool,
     pub published_vs_active: Ancestry,
     pub next_poll_at: Timestamp,
@@ -76,7 +75,7 @@ struct GitCompareResponse {
 /// where both sides are already equal).
 pub(crate) fn prove_published_against_local_remote(
     api_base: &str,
-    active_sha40: &CommitSha,
+    active_sha40: &Sha1Commit,
     published_sha12: &str,
     now: Timestamp,
     meter: Option<&CallMeter>,
@@ -88,11 +87,6 @@ pub(crate) fn prove_published_against_local_remote(
             next_poll_at: now + MIN_POLL_CADENCE,
         });
     }
-    let active_sha40 =
-        parse_sha1_commit(active_sha40.as_str()).map_err(|_| RemoteAncestryError::Defect {
-            reason: format!("invalid active local commit SHA `{active_sha40}`"),
-            next_poll_at: now + MIN_POLL_CADENCE,
-        })?;
     let client = build_releases_client().map_err(|reason| RemoteAncestryError::Defect {
         reason,
         next_poll_at: now + MIN_POLL_CADENCE,
@@ -116,7 +110,7 @@ pub(crate) fn prove_published_against_local_remote(
         let published_raw = match edge_ref.object.object_type.as_str() {
             "commit" => edge_ref.object.sha,
             "tag" => {
-                let tag_sha = parse_sha1_commit(&edge_ref.object.sha).map_err(|_| {
+                let tag_sha = Sha1Commit::parse(&edge_ref.object.sha).map_err(|_| {
                     RemoteAncestryError::Defect {
                         reason: "GitHub edge tag ref carries malformed object SHA".into(),
                         next_poll_at,
@@ -145,7 +139,7 @@ pub(crate) fn prove_published_against_local_remote(
             }
         };
         let published_sha40 =
-            parse_sha1_commit(&published_raw).map_err(|_| RemoteAncestryError::Defect {
+            Sha1Commit::parse(&published_raw).map_err(|_| RemoteAncestryError::Defect {
                 reason: "GitHub edge ref commit SHA is malformed".into(),
                 next_poll_at,
             })?;
@@ -172,7 +166,7 @@ pub(crate) fn prove_published_against_local_remote(
             });
         }
         let main_sha40 =
-            parse_sha1_commit(&main_ref.object.sha).map_err(|_| RemoteAncestryError::Defect {
+            Sha1Commit::parse(&main_ref.object.sha).map_err(|_| RemoteAncestryError::Defect {
                 reason: "GitHub main ref does not point to a valid commit SHA".into(),
                 next_poll_at,
             })?;
@@ -195,7 +189,7 @@ pub(crate) fn prove_published_against_local_remote(
         };
 
         // 4. Compare active local commit against published commit (eliding when equal).
-        let published_vs_active = if published_sha40 == active_sha40 {
+        let published_vs_active = if published_sha40 == *active_sha40 {
             Ancestry::Equal
         } else {
             let cmp_url = format!(
@@ -313,23 +307,21 @@ pub(crate) fn compare_local_commits(
     repo_dir: &Path,
     git_bin: &Path,
     path_env: &str,
-    baseline: &CommitSha,
-    candidate: &CommitSha,
+    baseline: &Sha1Commit,
+    candidate: &Sha1Commit,
 ) -> Result<Ancestry, String> {
-    let baseline = parse_sha1_commit(baseline.as_str())?;
-    let candidate = parse_sha1_commit(candidate.as_str())?;
     if baseline == candidate {
         return Ok(Ancestry::Equal);
     }
-    if !commit_exists(repo_dir, git_bin, path_env, &baseline)?
-        || !commit_exists(repo_dir, git_bin, path_env, &candidate)?
+    if !commit_exists(repo_dir, git_bin, path_env, baseline)?
+        || !commit_exists(repo_dir, git_bin, path_env, candidate)?
     {
         return Ok(Ancestry::Unresolved);
     }
-    if is_ancestor(repo_dir, git_bin, path_env, &baseline, &candidate)? {
+    if is_ancestor(repo_dir, git_bin, path_env, baseline, candidate)? {
         return Ok(Ancestry::CandidateNewer);
     }
-    if is_ancestor(repo_dir, git_bin, path_env, &candidate, &baseline)? {
+    if is_ancestor(repo_dir, git_bin, path_env, candidate, baseline)? {
         return Ok(Ancestry::CandidateOlder);
     }
     Ok(Ancestry::Unrelated)
@@ -343,7 +335,7 @@ pub(crate) fn resolve_unique_short_commit(
     git_bin: &Path,
     path_env: &str,
     short_sha: &str,
-) -> Result<Option<CommitSha>, String> {
+) -> Result<Option<Sha1Commit>, String> {
     if short_sha.len() < 7
         || !short_sha
             .bytes()
@@ -362,7 +354,7 @@ pub(crate) fn resolve_unique_short_commit(
     .map_err(|err| format!("git rev-parse failed for `{short_sha}`: {err}"))?;
     if out.status.success() {
         let raw = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        let sha = parse_sha1_commit(&raw)
+        let sha = Sha1Commit::parse(&raw)
             .map_err(|_| format!("unexpected rev-parse commit output `{raw}`"))?;
         return Ok(Some(sha));
     }
@@ -388,7 +380,7 @@ pub(crate) fn peel_tag_commit(
     git_bin: &Path,
     path_env: &str,
     tag_name: &str,
-) -> Result<Option<CommitSha>, String> {
+) -> Result<Option<Sha1Commit>, String> {
     if tag_name.is_empty()
         || tag_name.contains("..")
         || tag_name.starts_with('-')
@@ -408,7 +400,7 @@ pub(crate) fn peel_tag_commit(
     if out.status.success() {
         let raw = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         let sha =
-            parse_sha1_commit(&raw).map_err(|_| format!("unexpected peeled tag commit `{raw}`"))?;
+            Sha1Commit::parse(&raw).map_err(|_| format!("unexpected peeled tag commit `{raw}`"))?;
         return Ok(Some(sha));
     }
     if out.status.code() == Some(1) && out.stderr.is_empty() {
@@ -424,7 +416,7 @@ fn commit_exists(
     repo_dir: &Path,
     git_bin: &Path,
     path_env: &str,
-    sha: &CommitSha,
+    sha: &Sha1Commit,
 ) -> Result<bool, String> {
     let spec = format!("{sha}^{{commit}}");
     let out = git::run_isolated_output(
@@ -451,8 +443,8 @@ fn is_ancestor(
     repo_dir: &Path,
     git_bin: &Path,
     path_env: &str,
-    ancestor: &CommitSha,
-    descendant: &CommitSha,
+    ancestor: &Sha1Commit,
+    descendant: &Sha1Commit,
 ) -> Result<bool, String> {
     let out = git::run_isolated_output(
         git_bin,

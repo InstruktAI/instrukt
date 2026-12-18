@@ -9,12 +9,11 @@ use std::net::TcpListener;
 use instrukt_core::config::{Configuration, Env, GLOBAL_SCHEMA_VERSION, ReleaseChannel};
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
-use instrukt_core::ids::CommitSha;
 use instrukt_core::interfaces::UpdateAssessment;
 use instrukt_runner::self_update::{
     ConvergenceStage, FailedLocalBuild, LocalFailureCause, PassContext, PollAction,
-    STATE_SCHEMA_VERSION, SelfUpdateState, host_target_triple, poll_channel, read_state,
-    write_state,
+    STATE_SCHEMA_VERSION, SelfUpdateState, Sha1Commit, host_target_triple, poll_channel,
+    read_state, write_state,
 };
 use jiff::{SignedDuration, Timestamp};
 
@@ -92,9 +91,10 @@ fn golden_pre_change_v1_state_normalizes_and_round_trips_without_losing_facts() 
     // Round-trip through current writer preserves every field and adds failed_local_build cleanly.
     let mut updated = loaded.clone();
     updated.failed_local_build = Some(FailedLocalBuild {
-        commit: CommitSha::parse(&"c".repeat(40))?,
+        commit: Sha1Commit::parse(&"c".repeat(40))?,
         cause: LocalFailureCause::Disk {
-            required_free_bytes: 25 * 1024 * 1024 * 1024,
+            required_free_bytes: std::num::NonZeroU64::new(25 * 1024 * 1024 * 1024)
+                .ok_or("non-zero disk budget")?,
         },
     });
     write_state(&home, &updated)?;

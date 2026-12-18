@@ -2,6 +2,7 @@
 //! phased disk-headroom checks for local `edge` self-updates
 //! (`project/instrukt/spec/domain/runner`, Preparing a local candidate).
 
+use std::num::NonZeroU64;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -62,7 +63,7 @@ pub(crate) enum HostToolsOutcome {
 pub(crate) enum DiskHeadroomError {
     Insufficient {
         available_bytes: u64,
-        required_bytes: u64,
+        required_bytes: NonZeroU64,
     },
     Unreadable(String),
 }
@@ -77,8 +78,9 @@ pub(crate) fn phase_required_bytes(estimated_write_bytes: u64) -> u64 {
 
 /// Computes the free-space threshold required before retrying the same failed
 /// canonical tip after an in-flight disk exhaustion from `starting_free_bytes`.
-pub(crate) fn retry_required_after_exhaustion(starting_free_bytes: u64) -> u64 {
-    starting_free_bytes.saturating_add(SAFETY_MARGIN_BYTES)
+pub(crate) fn retry_required_after_exhaustion(starting_free_bytes: u64) -> NonZeroU64 {
+    NonZeroU64::new(starting_free_bytes.saturating_add(SAFETY_MARGIN_BYTES))
+        .unwrap_or(NonZeroU64::MIN)
 }
 
 /// Estimates bounded disk writes for `cargo fetch` based on locked package count.
@@ -147,7 +149,7 @@ pub(crate) fn check_volume_headroom(
     if available < required {
         return Err(DiskHeadroomError::Insufficient {
             available_bytes: available,
-            required_bytes: required,
+            required_bytes: NonZeroU64::new(required).unwrap_or(NonZeroU64::MIN),
         });
     }
     Ok(available)
@@ -166,7 +168,7 @@ pub(crate) fn check_volume_headroom_with_floor(
     if available < required {
         return Err(DiskHeadroomError::Insufficient {
             available_bytes: available,
-            required_bytes: required,
+            required_bytes: NonZeroU64::new(required).unwrap_or(NonZeroU64::MIN),
         });
     }
     Ok(available)
@@ -552,7 +554,7 @@ mod tests {
             HEADROOM_FLOOR_BYTES + SAFETY_MARGIN_BYTES + 1024
         );
         assert_eq!(
-            retry_required_after_exhaustion(30 * 1024 * 1024 * 1024),
+            retry_required_after_exhaustion(30 * 1024 * 1024 * 1024).get(),
             30 * 1024 * 1024 * 1024 + SAFETY_MARGIN_BYTES
         );
         assert!(estimate_test_bytes(0) < estimate_test_bytes(400));

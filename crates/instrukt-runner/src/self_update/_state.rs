@@ -1,6 +1,7 @@
 //! Atomic local bookkeeping (`state/self-update.json`) and error redaction
 //! (`project/instrukt/spec/feature/runner/self-update`).
 
+use std::num::NonZeroU64;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
@@ -76,6 +77,53 @@ impl From<&HeldRelease> for HeldReleaseSummary {
     }
 }
 
+/// Validated 40-character lowercase hexadecimal Git SHA-1 commit identifier.
+///
+/// Wraps [`instrukt_core::ids::CommitSha`] and establishes the exact 40-hex
+/// SHA-1 invariant once at construction (including deserialization), so callers
+/// never re-validate commit identifiers at point of use.
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
+pub struct Sha1Commit(instrukt_core::ids::CommitSha);
+
+impl Sha1Commit {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        let sha = instrukt_core::ids::CommitSha::parse(value).map_err(|err| err.to_string())?;
+        if sha.as_str().len() != 40 {
+            return Err(format!(
+                "commit `{value}` must be 40 lowercase hexadecimal characters"
+            ));
+        }
+        Ok(Self(sha))
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Display for Sha1Commit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl TryFrom<String> for Sha1Commit {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value)
+    }
+}
+
+impl From<Sha1Commit> for String {
+    fn from(value: Sha1Commit) -> Self {
+        value.0.as_str().to_owned()
+    }
+}
+
 /// Typed cause of a failed or blocked local canonical `main` build attempt.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -86,7 +134,7 @@ pub enum LocalFailureCause {
     Preflight,
     /// Insufficient disk headroom; retrying the same tip requires at least
     /// `required_free_bytes` available on the affected volume.
-    Disk { required_free_bytes: u64 },
+    Disk { required_free_bytes: NonZeroU64 },
     /// Host release compilation failed on this exact canonical commit.
     Build,
     /// Host workspace test suite failed on this exact canonical commit.
@@ -97,37 +145,16 @@ pub enum LocalFailureCause {
 /// canonical `main` build (`project/instrukt/spec/domain/runner`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FailedLocalBuild {
-    pub commit: instrukt_core::ids::CommitSha,
+    pub commit: Sha1Commit,
     pub cause: LocalFailureCause,
 }
 
 impl FailedLocalBuild {
-    pub fn validate(&self) -> Result<(), String> {
-        if self.commit.as_str().len() != 40 {
-            return Err(format!(
-                "failed_local_build.commit must be 40 lowercase hex chars (got `{}`)",
-                self.commit
-            ));
-        }
-        if let LocalFailureCause::Disk {
-            required_free_bytes,
-        } = self.cause
-            && required_free_bytes == 0
-        {
-            return Err("failed_local_build disk budget must be positive".into());
-        }
-        Ok(())
-    }
-
     /// Whether this failed revision suppresses rebuilding `tip` without a
     /// changed canonical commit (for `Build`/`Test`) or without meeting the
     /// recorded headroom threshold (for `Disk`). `Preflight` is rechecked
     /// cheaply on every due pass.
-    pub fn blocks_same_tip(
-        &self,
-        tip: &instrukt_core::ids::CommitSha,
-        available_bytes: Option<u64>,
-    ) -> bool {
+    pub fn blocks_same_tip(&self, tip: &Sha1Commit, available_bytes: Option<u64>) -> bool {
         if self.commit != *tip {
             return false;
         }
@@ -135,22 +162,10 @@ impl FailedLocalBuild {
             LocalFailureCause::Build | LocalFailureCause::Test => true,
             LocalFailureCause::Disk {
                 required_free_bytes,
-            } => available_bytes.is_none_or(|avail| avail < required_free_bytes),
+            } => available_bytes.is_none_or(|avail| avail < required_free_bytes.get()),
             LocalFailureCause::Preflight => false,
         }
     }
-}
-
-/// Parses a 40-character lowercase hexadecimal SHA-1 commit identifier using
-/// [`instrukt_core::ids::CommitSha`].
-pub fn parse_sha1_commit(value: &str) -> Result<instrukt_core::ids::CommitSha, String> {
-    let sha = instrukt_core::ids::CommitSha::parse(value).map_err(|err| err.to_string())?;
-    if sha.as_str().len() != 40 {
-        return Err(format!(
-            "commit `{value}` must be 40 lowercase hexadecimal characters"
-        ));
-    }
-    Ok(sha)
 }
 
 /// Bounded local self-update bookkeeping persisted atomically (`0600`) under
@@ -316,14 +331,6 @@ pub fn read_state(home: &Home) -> Result<Option<SelfUpdateState>, UpdateStanding
             ),
         });
     }
-    if let Some(ref failed) = state.failed_local_build
-        && let Err(reason) = failed.validate()
-    {
-        return Err(UpdateStandingError {
-            path: raw_path,
-            reason: format!("invalid self-update state: {reason}"),
-        });
-    }
     Ok(Some(state))
 }
 
@@ -331,14 +338,6 @@ pub fn read_state(home: &Home) -> Result<Option<SelfUpdateState>, UpdateStanding
 /// leaf-inclusive symlink confinement checks.
 pub fn write_state(home: &Home, state: &SelfUpdateState) -> Result<(), UpdateStandingError> {
     let raw_path = home.self_update_state_file();
-    if let Some(ref failed) = state.failed_local_build
-        && let Err(reason) = failed.validate()
-    {
-        return Err(UpdateStandingError {
-            path: raw_path,
-            reason: format!("refusing to write invalid self-update state: {reason}"),
-        });
-    }
     let confined =
         fsx::confined(&home.state_dir(), Path::new("self-update.json")).map_err(|err| {
             UpdateStandingError {
@@ -425,20 +424,21 @@ mod tests {
     }
 
     #[test]
-    fn write_state_refuses_invalid_failed_local_build_disk_budget() {
+    fn sha1_commit_rejects_64_hex_sha256_value() {
+        assert!(Sha1Commit::parse(&"a".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn read_state_refuses_zero_disk_budget() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.state_dir()).unwrap();
-        let state = SelfUpdateState {
-            failed_local_build: Some(FailedLocalBuild {
-                commit: parse_sha1_commit(&"a".repeat(40)).unwrap(),
-                cause: LocalFailureCause::Disk {
-                    required_free_bytes: 0,
-                },
-            }),
-            ..SelfUpdateState::default()
-        };
-        assert!(write_state(&home, &state).is_err());
+        let raw = format!(
+            r#"{{"schema_version":1,"failed_local_build":{{"commit":"{}","cause":{{"kind":"disk","required_free_bytes":0}}}}}}"#,
+            "a".repeat(40)
+        );
+        std::fs::write(home.self_update_state_file(), raw).unwrap();
+        assert!(read_state(&home).is_err());
     }
 
     #[test]

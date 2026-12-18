@@ -5,7 +5,6 @@
 use std::path::Path;
 
 use instrukt_core::config::{Admitted, Configuration, ReleaseChannel};
-use instrukt_core::ids::CommitSha;
 use instrukt_core::interfaces::{UpdateAssessment, UpdateFailureStage};
 use instrukt_core::process::Limit;
 
@@ -23,7 +22,7 @@ use super::_local_pass::{EdgePassContext, log_local_git_error};
 use super::_poll;
 use super::_state::{
     ConvergenceStage, FailedLocalBuild, InstallFailureSource, LocalFailureCause,
-    PendingConvergence, SelfUpdateState, UpdateOutcome, read_state, redact_error,
+    PendingConvergence, SelfUpdateState, Sha1Commit, UpdateOutcome, read_state, redact_error,
 };
 use super::{
     EdgeObservation, InstallTarget, ObservedEdgeRelease, PassContext, PassMode,
@@ -166,7 +165,7 @@ pub(super) struct RevalidationContext<'a> {
     pub repo: &'a PrivateCanonicalRepo,
     pub tc: &'a HostToolchain,
     pub api_base: &'a str,
-    pub commit: &'a CommitSha,
+    pub commit: &'a Sha1Commit,
     pub active_id: &'a BuildIdentityVersion,
     pub limit: Limit,
 }

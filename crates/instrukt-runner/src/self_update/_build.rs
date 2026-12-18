@@ -8,6 +8,7 @@
 //! with locked dependencies and the host's installed toolchain.
 
 use std::io::Read;
+use std::num::NonZeroU64;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -17,7 +18,6 @@ use std::time::{Duration, Instant};
 use instrukt_core::config::{Admitted, Env};
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
-use instrukt_core::ids::CommitSha;
 use instrukt_core::process::{Limit, spawn};
 use instrukt_outside::{CallKey, CallMeter};
 use semver::Version;
@@ -32,7 +32,7 @@ use super::_host::{
     estimate_test_bytes, retry_required_after_exhaustion, verify_pinned_toolchain,
 };
 use super::_install::InstallDestination;
-use super::_state::LocalFailureCause;
+use super::_state::{LocalFailureCause, Sha1Commit};
 use crate::backup::HEADROOM_FLOOR_BYTES;
 
 /// Monotonic wall-clock ceiling spanning local acquisition, verification,
@@ -218,7 +218,7 @@ pub(crate) enum LocalBuildOutcome {
 
 /// Parameters for one host verification + release compilation pass.
 pub(crate) struct LocalBuildRequest<'a> {
-    pub commit: &'a CommitSha,
+    pub commit: &'a Sha1Commit,
     pub active_core: &'a Version,
     pub toolchain: &'a HostToolchain,
     pub destination: &'a InstallDestination,
@@ -884,7 +884,7 @@ struct MonitoredOutput {
 #[derive(Debug)]
 enum MonitoredError {
     TimedOut,
-    DiskExhausted { required_for_retry: u64 },
+    DiskExhausted { required_for_retry: NonZeroU64 },
     DiskUnreadable(String),
     Io(String),
 }

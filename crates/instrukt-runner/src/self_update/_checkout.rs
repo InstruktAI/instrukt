@@ -14,7 +14,6 @@ use instrukt_core::fsx;
 use instrukt_core::git;
 use instrukt_core::github::{self, ResolveError};
 use instrukt_core::home::Home;
-use instrukt_core::ids::CommitSha;
 use instrukt_core::process::Limit;
 use instrukt_core::repository;
 use instrukt_outside::{
@@ -24,7 +23,7 @@ use instrukt_outside::{
 use super::_admit::Ancestry;
 use super::_ancestry::compare_local_commits;
 use super::_poll::RELEASE_REPOSITORY;
-use super::_state::parse_sha1_commit;
+use super::_state::Sha1Commit;
 
 /// Fixed canonical HTTPS repository URL fetched for local `edge` builds.
 pub(crate) const CANONICAL_REMOTE_URL: &str = "https://github.com/InstruktAI/instrukt.git";
@@ -130,8 +129,8 @@ pub(crate) fn observe_canonical_main_tip(
     gate: Option<&Gate>,
     meter: Option<&CallMeter>,
     timeout: Duration,
-) -> Result<CommitSha, GitRemoteError> {
-    let run_once = || -> Result<CommitSha, GitRemoteError> {
+) -> Result<Sha1Commit, GitRemoteError> {
+    let run_once = || -> Result<Sha1Commit, GitRemoteError> {
         let scratch =
             fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-git-tip-")).map_err(|err| {
                 GitRemoteError::Defect(format!("failed to create tip scratch directory: {err}"))
@@ -179,8 +178,8 @@ pub(crate) fn observe_canonical_main_tip(
     run_gated_git(gate, "ls-remote", run_once)
 }
 
-fn parse_ls_remote_main(stdout: &str) -> Result<CommitSha, GitRemoteError> {
-    let mut matched: Option<CommitSha> = None;
+fn parse_ls_remote_main(stdout: &str) -> Result<Sha1Commit, GitRemoteError> {
+    let mut matched: Option<Sha1Commit> = None;
     for raw in stdout.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -190,7 +189,7 @@ fn parse_ls_remote_main(stdout: &str) -> Result<CommitSha, GitRemoteError> {
             continue;
         };
         if ref_name == "refs/heads/main" {
-            let parsed = parse_sha1_commit(sha).map_err(|_| {
+            let parsed = Sha1Commit::parse(sha).map_err(|_| {
                 GitRemoteError::Defect(format!(
                     "canonical main ref reported malformed commit `{sha}`"
                 ))
@@ -230,7 +229,7 @@ impl PrivateCanonicalRepo {
         gate: Option<&Gate>,
         meter: Option<&CallMeter>,
         limit: Limit,
-    ) -> Result<(Self, CommitSha), GitRemoteError> {
+    ) -> Result<(Self, Sha1Commit), GitRemoteError> {
         let empty_template = scratch_root.join("empty-template");
         let git_dir = scratch_root.join("canonical.git");
         fsx::create_dir_all(&empty_template).map_err(|err| {
@@ -301,12 +300,10 @@ impl PrivateCanonicalRepo {
     /// empty template, hooks/filters/submodules disabled).
     pub(crate) fn materialize_detached_checkout(
         &self,
-        commit: &CommitSha,
+        commit: &Sha1Commit,
         dest_dir: &Path,
         limit: Limit,
     ) -> Result<(), String> {
-        let commit = parse_sha1_commit(commit.as_str())
-            .map_err(|_| format!("refusing to materialize malformed commit `{commit}`"))?;
         fsx::create_dir_all(dest_dir)
             .map_err(|err| format!("failed to create clean source directory: {err}"))?;
         let template_arg = format!("--template={}", self.empty_template.display());
@@ -392,7 +389,7 @@ impl PrivateCanonicalRepo {
     /// or side-branch tip returns `Ok(false)`.
     pub(crate) fn recheck_canonical_main_membership(
         &self,
-        pinned_commit: &CommitSha,
+        pinned_commit: &Sha1Commit,
         gate: Option<&Gate>,
         meter: Option<&CallMeter>,
         limit: Limit,
@@ -478,7 +475,7 @@ impl PrivateCanonicalRepo {
         run_gated_git(gate, "fetch", run_once)
     }
 
-    fn resolve_ref(&self, spec: &str) -> Result<CommitSha, GitRemoteError> {
+    fn resolve_ref(&self, spec: &str) -> Result<Sha1Commit, GitRemoteError> {
         let out = git::run_isolated_output(
             &self.git_bin,
             &self.git_dir,
@@ -494,7 +491,7 @@ impl PrivateCanonicalRepo {
             )));
         }
         let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        parse_sha1_commit(&sha).map_err(|_| {
+        Sha1Commit::parse(&sha).map_err(|_| {
             GitRemoteError::Defect(format!(
                 "fetched ref `{spec}` resolved to malformed commit `{sha}`"
             ))

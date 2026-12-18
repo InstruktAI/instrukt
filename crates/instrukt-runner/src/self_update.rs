@@ -45,7 +45,7 @@ pub use _standing::{Standing, events_status_json};
 pub use _state::{
     ConvergenceStage, FailedLocalBuild, HeldRelease, InstallFailureSource, LocalFailureCause,
     MAX_APPLIED_EDGE_IDENTITIES, PendingConvergence, STATE_SCHEMA_VERSION, SelfUpdateState,
-    UpdateOutcome, read_state, write_state,
+    Sha1Commit, UpdateOutcome, read_state, write_state,
 };
 
 /// Verified release target selected by channel admission for installation.
