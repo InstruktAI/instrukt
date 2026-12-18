@@ -13,6 +13,7 @@ use instrukt_core::fsx;
 use instrukt_core::git;
 use instrukt_core::github::{self, ResolveError};
 use instrukt_core::home::Home;
+use instrukt_core::ids::CommitSha;
 use instrukt_core::process::Limit;
 use instrukt_core::repository;
 use instrukt_outside::{
@@ -22,7 +23,7 @@ use instrukt_outside::{
 use super::_admit::Ancestry;
 use super::_ancestry::compare_local_commits;
 use super::_poll::RELEASE_REPOSITORY;
-use super::_state::is_full_commit_sha;
+use super::_state::parse_sha1_commit;
 
 /// Fixed canonical HTTPS repository URL fetched for local `edge` builds.
 pub(crate) const CANONICAL_REMOTE_URL: &str = "https://github.com/InstruktAI/instrukt.git";
@@ -129,8 +130,8 @@ pub(crate) fn observe_canonical_main_tip(
     gate: Option<&Gate>,
     meter: Option<&CallMeter>,
     timeout: Duration,
-) -> Result<String, GitRemoteError> {
-    let run_once = || -> Result<String, GitRemoteError> {
+) -> Result<CommitSha, GitRemoteError> {
+    let run_once = || -> Result<CommitSha, GitRemoteError> {
         if let Some(meter) = meter {
             let key = CallKey::new("git", CANONICAL_REMOTE_URL, GIT_CALLER);
             meter.record_call(&key, "", true, meter.now());
@@ -167,8 +168,8 @@ pub(crate) fn observe_canonical_main_tip(
     run_gated_git(gate, "ls-remote", run_once)
 }
 
-fn parse_ls_remote_main(stdout: &str) -> Result<String, GitRemoteError> {
-    let mut matched: Option<String> = None;
+fn parse_ls_remote_main(stdout: &str) -> Result<CommitSha, GitRemoteError> {
+    let mut matched: Option<CommitSha> = None;
     for raw in stdout.lines() {
         let line = raw.trim();
         if line.is_empty() {
@@ -178,17 +179,17 @@ fn parse_ls_remote_main(stdout: &str) -> Result<String, GitRemoteError> {
             continue;
         };
         if ref_name == "refs/heads/main" {
-            if !is_full_commit_sha(sha) {
-                return Err(GitRemoteError::Defect(format!(
+            let parsed = parse_sha1_commit(sha).map_err(|_| {
+                GitRemoteError::Defect(format!(
                     "canonical main ref reported malformed commit `{sha}`"
-                )));
-            }
+                ))
+            })?;
             if matched.is_some() {
                 return Err(GitRemoteError::Defect(
                     "canonical remote returned duplicate refs/heads/main entries".into(),
                 ));
             }
-            matched = Some(sha.to_owned());
+            matched = Some(parsed);
         }
     }
     matched.ok_or_else(|| {
@@ -218,7 +219,7 @@ impl PrivateCanonicalRepo {
         gate: Option<&Gate>,
         meter: Option<&CallMeter>,
         limit: Limit,
-    ) -> Result<(Self, String), GitRemoteError> {
+    ) -> Result<(Self, CommitSha), GitRemoteError> {
         let empty_template = scratch_root.join("empty-template");
         let git_dir = scratch_root.join("canonical.git");
         fsx::create_dir_all(&empty_template).map_err(|err| {
@@ -281,15 +282,12 @@ impl PrivateCanonicalRepo {
     /// empty template, hooks/filters/submodules disabled).
     pub(crate) fn materialize_detached_checkout(
         &self,
-        commit: &str,
+        commit: &CommitSha,
         dest_dir: &Path,
         limit: Limit,
     ) -> Result<(), String> {
-        if !is_full_commit_sha(commit) {
-            return Err(format!(
-                "refusing to materialize malformed commit `{commit}`"
-            ));
-        }
+        let commit = parse_sha1_commit(commit.as_str())
+            .map_err(|_| format!("refusing to materialize malformed commit `{commit}`"))?;
         fsx::create_dir_all(dest_dir)
             .map_err(|err| format!("failed to create clean source directory: {err}"))?;
         let template_arg = format!("--template={}", self.empty_template.display());
@@ -331,7 +329,7 @@ impl PrivateCanonicalRepo {
             "--no-tags",
             "--no-recurse-submodules",
             &git_dir_str,
-            commit,
+            commit.as_str(),
         ])?;
         run_local(&[
             "-c",
@@ -357,7 +355,7 @@ impl PrivateCanonicalRepo {
         // Confirm detached HEAD matches exact pinned commit and working tree is clean.
         let head_out = run_local(&["rev-parse", "--verify", "HEAD^{commit}"])?;
         let head = String::from_utf8_lossy(&head_out.stdout).trim().to_owned();
-        if head != commit {
+        if head != commit.as_str() {
             return Err(format!(
                 "materialized HEAD `{head}` does not match pinned commit `{commit}`"
             ));
@@ -375,7 +373,7 @@ impl PrivateCanonicalRepo {
     /// or side-branch tip returns `Ok(false)`.
     pub(crate) fn recheck_canonical_main_membership(
         &self,
-        pinned_commit: &str,
+        pinned_commit: &CommitSha,
         gate: Option<&Gate>,
         meter: Option<&CallMeter>,
         limit: Limit,
@@ -394,7 +392,7 @@ impl PrivateCanonicalRepo {
             meter,
             timeout,
         )?;
-        if current_tip == pinned_commit {
+        if &current_tip == pinned_commit {
             return Ok(true);
         }
         self.fetch_refspec(
@@ -467,7 +465,7 @@ impl PrivateCanonicalRepo {
         run_gated_git(gate, "fetch", run_once)
     }
 
-    fn resolve_ref(&self, spec: &str) -> Result<String, GitRemoteError> {
+    fn resolve_ref(&self, spec: &str) -> Result<CommitSha, GitRemoteError> {
         let out = git::run_isolated_output(
             &self.git_bin,
             &self.git_dir,
@@ -483,12 +481,11 @@ impl PrivateCanonicalRepo {
             )));
         }
         let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-        if !is_full_commit_sha(&sha) {
-            return Err(GitRemoteError::Defect(format!(
+        parse_sha1_commit(&sha).map_err(|_| {
+            GitRemoteError::Defect(format!(
                 "fetched ref `{spec}` resolved to malformed commit `{sha}`"
-            )));
-        }
-        Ok(sha)
+            ))
+        })
     }
 }
 

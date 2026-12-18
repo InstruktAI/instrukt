@@ -72,8 +72,9 @@ impl From<&HeldRelease> for HeldReleaseSummary {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LocalFailureCause {
-    /// Missing host verification prerequisite or launch refusal; rechecked
-    /// cheaply on later due passes without fetching source or dependencies.
+    /// Missing host verification prerequisite, missing pinned toolchain, or
+    /// unreadable headroom/lockfile/source state; rechecked cheaply on later
+    /// due passes without fetching source or dependencies.
     Preflight,
     /// Insufficient disk headroom; retrying the same tip requires at least
     /// `required_free_bytes` available on the affected volume.
@@ -88,13 +89,13 @@ pub enum LocalFailureCause {
 /// canonical `main` build (`project/instrukt/spec/domain/runner`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FailedLocalBuild {
-    pub commit: String,
+    pub commit: instrukt_core::ids::CommitSha,
     pub cause: LocalFailureCause,
 }
 
 impl FailedLocalBuild {
     pub fn validate(&self) -> Result<(), String> {
-        if !is_full_commit_sha(&self.commit) {
+        if self.commit.as_str().len() != 40 {
             return Err(format!(
                 "failed_local_build.commit must be 40 lowercase hex chars (got `{}`)",
                 self.commit
@@ -114,8 +115,12 @@ impl FailedLocalBuild {
     /// changed canonical commit (for `Build`/`Test`) or without meeting the
     /// recorded headroom threshold (for `Disk`). `Preflight` is rechecked
     /// cheaply on every due pass.
-    pub fn blocks_same_tip(&self, tip: &str, available_bytes: Option<u64>) -> bool {
-        if self.commit != tip {
+    pub fn blocks_same_tip(
+        &self,
+        tip: &instrukt_core::ids::CommitSha,
+        available_bytes: Option<u64>,
+    ) -> bool {
+        if self.commit != *tip {
             return false;
         }
         match self.cause {
@@ -128,11 +133,16 @@ impl FailedLocalBuild {
     }
 }
 
-pub(crate) fn is_full_commit_sha(value: &str) -> bool {
-    value.len() == 40
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+/// Parses a 40-character lowercase hexadecimal SHA-1 commit identifier using
+/// [`instrukt_core::ids::CommitSha`].
+pub fn parse_sha1_commit(value: &str) -> Result<instrukt_core::ids::CommitSha, String> {
+    let sha = instrukt_core::ids::CommitSha::parse(value).map_err(|err| err.to_string())?;
+    if sha.as_str().len() != 40 {
+        return Err(format!(
+            "commit `{value}` must be 40 lowercase hexadecimal characters"
+        ));
+    }
+    Ok(sha)
 }
 
 /// Bounded local self-update bookkeeping persisted atomically (`0600`) under

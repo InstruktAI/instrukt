@@ -218,7 +218,9 @@ fn resolve_install_destination_with(
         if canonical_location(&target) == canonical_location(&exe) {
             return Ok(Some(InstallDestination::Live { path: target }));
         }
-        return Ok(Some(InstallDestination::Isolated { path: target }));
+        return Err(format!(
+            "refusing INSTRUKT_INSTALL_DIR `{raw_dir}` on live home; live self-update replaces only the running executable"
+        ));
     }
 
     if is_dev || !is_live_home {
@@ -935,6 +937,19 @@ mod tests {
                 &user_home,
                 false,
                 &link_env,
+                || Ok(live_exe.clone()),
+            )
+            .is_err()
+        );
+
+        // Live home with divergent INSTRUKT_INSTALL_DIR is refused instead of constructing Isolated.
+        assert!(
+            resolve_install_destination_with(
+                BuildIdentity::Release,
+                &live_home_dir,
+                &user_home,
+                false,
+                &iso_env,
                 || Ok(live_exe.clone()),
             )
             .is_err()

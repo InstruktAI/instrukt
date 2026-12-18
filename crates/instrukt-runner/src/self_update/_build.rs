@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use instrukt_core::config::Env;
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
+use instrukt_core::ids::CommitSha;
 use instrukt_core::process::{Limit, spawn};
 use instrukt_outside::{CallKey, CallMeter};
 use semver::Version;
@@ -142,7 +143,7 @@ pub(crate) enum LocalBuildOutcome {
 
 /// Parameters for one host verification + release compilation pass.
 pub(crate) struct LocalBuildRequest<'a> {
-    pub commit: &'a str,
+    pub commit: &'a CommitSha,
     pub active_core: &'a Version,
     pub toolchain: &'a HostToolchain,
     pub destination: &'a InstallDestination,
@@ -427,14 +428,16 @@ pub(crate) fn build_and_verify_local(
         ..clean_test_env
     };
     let mut build_cmd = clean_build_env.command(&req.toolchain.cargo, &src_build);
-    build_cmd.env("INSTRUKT_LOCAL_SHA", req.commit).args([
-        "build",
-        "--locked",
-        "--offline",
-        "--release",
-        "--bin",
-        "instrukt",
-    ]);
+    build_cmd
+        .env("INSTRUKT_LOCAL_SHA", req.commit.as_str())
+        .args([
+            "build",
+            "--locked",
+            "--offline",
+            "--release",
+            "--bin",
+            "instrukt",
+        ]);
     if req.destination.is_live() {
         let canonical_src = match std::fs::canonicalize(&src_build) {
             Ok(p) => p,

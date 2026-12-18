@@ -3,6 +3,7 @@
 //! (`project/instrukt/spec/domain/runner`).
 
 use instrukt_core::config::{Admitted, Configuration, ReleaseChannel};
+use instrukt_core::ids::CommitSha;
 use instrukt_core::interfaces::UpdateFailureStage;
 use instrukt_core::process::Limit;
 
@@ -131,7 +132,7 @@ pub(super) fn execute_combined_edge_pass(
     };
 
     let limit = Limit::start(LOCAL_BUILD_LIMIT);
-    let mut observed_tip: Option<String> = None;
+    let mut observed_tip: Option<CommitSha> = None;
     let mut tip_suppressed = false;
     let mut active_matches_tip = false;
 
@@ -161,7 +162,7 @@ pub(super) fn execute_combined_edge_pass(
                 active_matches_tip = match &active_id {
                     BuildIdentityVersion::LocalEdge { sha40, .. } => sha40 == &tip,
                     BuildIdentityVersion::PublishedEdge { sha12, .. } => {
-                        tip.starts_with(sha12.as_str())
+                        tip.as_str().starts_with(sha12.as_str())
                     }
                     BuildIdentityVersion::Stable(_) => false,
                 };
@@ -222,7 +223,7 @@ pub(super) fn execute_combined_edge_pass(
             state,
             &api_base,
             obs,
-            observed_tip.as_deref(),
+            observed_tip.as_ref(),
             local_blocked_reason.as_deref(),
         );
     }
@@ -328,7 +329,7 @@ pub(super) fn execute_combined_edge_pass(
             _ => None,
         });
 
-    let published_on_main = published_sha40.as_deref().map(|pub_sha| {
+    let published_on_main = published_sha40.as_ref().map(|pub_sha| {
         matches!(
             compare_local_commits(
                 repo.git_dir(),
@@ -340,14 +341,14 @@ pub(super) fn execute_combined_edge_pass(
             Ok(Ancestry::Equal | Ancestry::CandidateNewer)
         )
     });
-    let published_vs_active = match (active_sha40.as_deref(), published_sha40.as_deref()) {
+    let published_vs_active = match (active_sha40.as_ref(), published_sha40.as_ref()) {
         (Some(act), Some(pub_sha)) => Some(
             compare_local_commits(repo.git_dir(), &tc.git, &tc.trusted_path, act, pub_sha)
                 .unwrap_or(Ancestry::Unresolved),
         ),
         _ => None,
     };
-    let tip_vs_active = active_sha40.as_deref().map(|act| {
+    let tip_vs_active = active_sha40.as_ref().map(|act| {
         compare_local_commits(
             repo.git_dir(),
             &tc.git,
@@ -357,7 +358,7 @@ pub(super) fn execute_combined_edge_pass(
         )
         .unwrap_or(Ancestry::Unresolved)
     });
-    let tip_vs_published = published_sha40.as_deref().map(|pub_sha| {
+    let tip_vs_published = published_sha40.as_ref().map(|pub_sha| {
         compare_local_commits(
             repo.git_dir(),
             &tc.git,
@@ -417,7 +418,7 @@ pub(super) fn execute_combined_edge_pass(
                 return false;
             };
             let clear_failed_local = state.failed_local_build.as_ref().is_none_or(|failed| {
-                published_sha40.as_deref().is_some_and(|pub_sha| {
+                published_sha40.as_ref().is_some_and(|pub_sha| {
                     matches!(
                         compare_local_commits(
                             repo.git_dir(),
@@ -467,7 +468,7 @@ pub(super) fn execute_combined_edge_pass(
                         now: (opts.clock)(),
                         ..*cx
                     };
-                    record_install_failure(&cx_now, state, &redacted, &commit);
+                    record_install_failure(&cx_now, state, &redacted, commit.as_str());
                     record_state(home, state, "local_build_failed");
                     false
                 }
@@ -502,7 +503,7 @@ fn settle_without_local_fetch(
     state: &mut SelfUpdateState,
     api_base: &str,
     obs: EdgeObservation,
-    observed_tip: Option<&str>,
+    observed_tip: Option<&CommitSha>,
     local_blocked_reason: Option<&str>,
 ) -> bool {
     let cx = epx.cx;
@@ -516,12 +517,12 @@ fn settle_without_local_fetch(
                     .failed_local_build
                     .as_ref()
                     .is_none_or(|failed| match observed_tip {
-                        Some(tip) if tip == failed.commit => {
+                        Some(tip) if *tip == failed.commit => {
                             parse_build_identity(&target.expected_release)
                                 .ok()
                                 .is_some_and(|id| match id {
                                     BuildIdentityVersion::PublishedEdge { sha12, .. } => {
-                                        failed.commit.starts_with(sha12.as_str())
+                                        failed.commit.as_str().starts_with(sha12.as_str())
                                     }
                                     _ => false,
                                 })
@@ -564,7 +565,7 @@ fn resolve_active_commit(
     repo: &PrivateCanonicalRepo,
     tc: &HostToolchain,
     active_id: &BuildIdentityVersion,
-) -> Option<String> {
+) -> Option<CommitSha> {
     match active_id {
         BuildIdentityVersion::LocalEdge { sha40, .. } => Some(sha40.clone()),
         BuildIdentityVersion::PublishedEdge { sha12, .. } => {
@@ -624,7 +625,7 @@ struct RevalidationContext<'a> {
     repo: &'a PrivateCanonicalRepo,
     tc: &'a HostToolchain,
     api_base: &'a str,
-    commit: &'a str,
+    commit: &'a CommitSha,
     active_id: &'a BuildIdentityVersion,
     limit: Limit,
 }
@@ -766,7 +767,7 @@ fn revalidate_and_install_local(
             DiskHeadroomError::Unreadable(detail) => (LocalFailureCause::Preflight, detail),
         };
         state.failed_local_build = Some(FailedLocalBuild {
-            commit: rv.commit.to_owned(),
+            commit: rv.commit.clone(),
             cause,
         });
         record_install_failure(

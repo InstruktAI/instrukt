@@ -130,7 +130,10 @@ pub enum BuildIdentityVersion {
     /// Published rolling edge release `<major>.<minor>.<patch>+edge.<sha12>`.
     PublishedEdge { core: Version, sha12: String },
     /// Host-built canonical main build `<major>.<minor>.<patch>+local.<sha40>`.
-    LocalEdge { core: Version, sha40: String },
+    LocalEdge {
+        core: Version,
+        sha40: instrukt_core::ids::CommitSha,
+    },
 }
 
 impl BuildIdentityVersion {
@@ -175,7 +178,10 @@ pub enum EdgeSourceDecision {
     /// Build, test, and install `commit` from canonical `main`. `withhold_etag`
     /// is `true` when an eligible published release was deferred in favor of
     /// this newer local tip.
-    BuildLocal { commit: String, withhold_etag: bool },
+    BuildLocal {
+        commit: instrukt_core::ids::CommitSha,
+        withhold_etag: bool,
+    },
 }
 
 /// Inputs to the pure combined `edge` decision (`decide_edge_update`).
@@ -190,7 +196,7 @@ pub struct EdgeAdmissionInput<'a> {
     /// `published` relative to `active` (`CandidateNewer` means `active < published`).
     pub published_vs_active: Option<Ancestry>,
     /// Observed canonical `main` tip when the host is locally eligible.
-    pub observed_tip: Option<&'a str>,
+    pub observed_tip: Option<&'a instrukt_core::ids::CommitSha>,
     /// `observed_tip` relative to `active` (`CandidateNewer` means `active < tip`).
     pub tip_vs_active: Option<Ancestry>,
     /// `observed_tip` relative to `published` (`CandidateNewer` means `published < tip`).
@@ -244,14 +250,10 @@ pub fn parse_build_identity(raw: &str) -> Result<BuildIdentityVersion, Admission
         });
     }
     if let Some(sha40) = build.strip_prefix("local.") {
-        if sha40.len() == 40
-            && sha40
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
+        if let Ok(parsed_sha) = super::_state::parse_sha1_commit(sha40) {
             return Ok(BuildIdentityVersion::LocalEdge {
                 core,
-                sha40: sha40.to_owned(),
+                sha40: parsed_sha,
             });
         }
         return Err(AdmissionError::InvalidActiveVersion {
@@ -343,7 +345,7 @@ pub fn decide_edge_update(
         if ahead_of_active && ahead_of_published {
             let deferring_published = published_eligible.is_some();
             return Ok(EdgeSourceDecision::BuildLocal {
-                commit: tip.to_owned(),
+                commit: tip.clone(),
                 withhold_etag: withhold_etag || deferring_published,
             });
         }
@@ -766,12 +768,25 @@ mod tests {
         ));
     }
 
+    fn edge_manifest(sha: &instrukt_core::ids::CommitSha, updated_at: &str) -> EdgeManifest {
+        EdgeManifest {
+            identity: format!("0.1.0+edge.{}", &sha.as_str()[..12]),
+            archive_name: format!("instrukt-{}.tar.gz", &sha.as_str()[..12]),
+            sha256: "0".repeat(64),
+            asset_updated_at: Some(updated_at.into()),
+        }
+    }
+
     #[test]
-    fn parse_build_identity_distinguishes_stable_published_edge_and_local_edge() {
+    fn parse_build_identity_accepts_stable_semver() {
         assert_eq!(
             parse_build_identity("0.4.1").unwrap(),
             BuildIdentityVersion::Stable(Version::new(0, 4, 1))
         );
+    }
+
+    #[test]
+    fn parse_build_identity_accepts_published_edge() {
         assert_eq!(
             parse_build_identity("0.4.1+edge.abcdef012345").unwrap(),
             BuildIdentityVersion::PublishedEdge {
@@ -779,7 +794,11 @@ mod tests {
                 sha12: "abcdef012345".into(),
             }
         );
-        let sha40 = "a".repeat(40);
+    }
+
+    #[test]
+    fn parse_build_identity_accepts_local_edge_commit_sha() {
+        let sha40 = super::super::_state::parse_sha1_commit(&"a".repeat(40)).unwrap();
         assert_eq!(
             parse_build_identity(&format!("0.4.1+local.{sha40}")).unwrap(),
             BuildIdentityVersion::LocalEdge {
@@ -787,35 +806,36 @@ mod tests {
                 sha40,
             }
         );
+    }
+
+    #[test]
+    fn parse_build_identity_rejects_short_local_sha() {
         assert!(parse_build_identity("0.4.1+local.short").is_err());
+    }
+
+    #[test]
+    fn parse_build_identity_rejects_uppercase_edge_sha() {
         assert!(parse_build_identity("0.4.1+edge.ABCDEF012345").is_err());
+    }
+
+    #[test]
+    fn parse_build_identity_rejects_prerelease_version() {
         assert!(parse_build_identity("0.4.1-rc.1").is_err());
+    }
+
+    #[test]
+    fn parse_build_identity_rejects_unknown_build_metadata() {
         assert!(parse_build_identity("0.4.1+unknown.abc").is_err());
     }
 
     #[test]
-    fn combined_edge_decision_honors_rejoin_priority_non_downgrade_fallback_and_disk_threshold() {
-        use super::super::_state::{FailedLocalBuild, LocalFailureCause};
-
-        let sha_a = "1".repeat(40);
-        let sha_b = "2".repeat(40);
-        let sha_c = "3".repeat(40);
+    fn combined_edge_decision_ignores_older_published_without_downgrading_active_local() {
+        let sha_a = super::super::_state::parse_sha1_commit(&"1".repeat(40)).unwrap();
+        let sha_b = super::super::_state::parse_sha1_commit(&"2".repeat(40)).unwrap();
         let local_b_str = format!("0.1.0+local.{sha_b}");
         let local_b = parse_build_identity(&local_b_str).unwrap();
-        let edge_a = EdgeManifest {
-            identity: format!("0.1.0+edge.{}", &sha_a[..12]),
-            archive_name: "a.tar.gz".into(),
-            sha256: "0".repeat(64),
-            asset_updated_at: Some("2030-01-10T00:00:00Z".into()),
-        };
-        let edge_b = EdgeManifest {
-            identity: format!("0.1.0+edge.{}", &sha_b[..12]),
-            archive_name: "b.tar.gz".into(),
-            sha256: "0".repeat(64),
-            asset_updated_at: Some("2030-01-11T00:00:00Z".into()),
-        };
+        let edge_a = edge_manifest(&sha_a, "2030-01-10T00:00:00Z");
 
-        // 1. Active local B vs older published A (even with newer timestamp): never downgrade.
         let decision = decide_edge_update(&EdgeAdmissionInput {
             active_raw: &local_b_str,
             active: &local_b,
@@ -838,9 +858,16 @@ mod tests {
                 withhold_etag: false
             }
         );
+    }
 
-        // 2. Published B reaches active local B (equality) even while main advanced to C:
-        // published rejoin wins immediately over building C.
+    #[test]
+    fn combined_edge_decision_rejoins_at_equality_over_newer_main_tip() {
+        let sha_b = super::super::_state::parse_sha1_commit(&"2".repeat(40)).unwrap();
+        let sha_c = super::super::_state::parse_sha1_commit(&"3".repeat(40)).unwrap();
+        let local_b_str = format!("0.1.0+local.{sha_b}");
+        let local_b = parse_build_identity(&local_b_str).unwrap();
+        let edge_b = edge_manifest(&sha_b, "2030-01-11T00:00:00Z");
+
         let decision = decide_edge_update(&EdgeAdmissionInput {
             active_raw: &local_b_str,
             active: &local_b,
@@ -857,12 +884,44 @@ mod tests {
             last_applied_asset_updated_at: None,
         })
         .unwrap();
-        assert_eq!(
-            decision,
-            EdgeSourceDecision::InstallPublished(edge_b.clone())
-        );
+        assert_eq!(decision, EdgeSourceDecision::InstallPublished(edge_b));
+    }
 
-        // 3. Unresolved proof for active local B authorizes no replacement and withholds ETag.
+    #[test]
+    fn combined_edge_decision_rejoins_when_published_supersedes_active_local() {
+        let sha_b = super::super::_state::parse_sha1_commit(&"2".repeat(40)).unwrap();
+        let sha_c = super::super::_state::parse_sha1_commit(&"3".repeat(40)).unwrap();
+        let sha_d = super::super::_state::parse_sha1_commit(&"4".repeat(40)).unwrap();
+        let local_b_str = format!("0.1.0+local.{sha_b}");
+        let local_b = parse_build_identity(&local_b_str).unwrap();
+        let edge_c = edge_manifest(&sha_c, "2030-01-12T00:00:00Z");
+
+        let decision = decide_edge_update(&EdgeAdmissionInput {
+            active_raw: &local_b_str,
+            active: &local_b,
+            published: Some(&edge_c),
+            published_on_main: Some(true),
+            published_vs_active: Some(Ancestry::CandidateNewer),
+            observed_tip: Some(&sha_d),
+            tip_vs_active: Some(Ancestry::CandidateNewer),
+            tip_vs_published: Some(Ancestry::CandidateNewer),
+            local_blocked: false,
+            failed_local: None,
+            available_disk_bytes: None,
+            applied_history: &[],
+            last_applied_asset_updated_at: None,
+        })
+        .unwrap();
+        assert_eq!(decision, EdgeSourceDecision::InstallPublished(edge_c));
+    }
+
+    #[test]
+    fn combined_edge_decision_withholds_etag_when_local_proof_is_unresolved() {
+        let sha_b = super::super::_state::parse_sha1_commit(&"2".repeat(40)).unwrap();
+        let local_b_str = format!("0.1.0+local.{sha_b}");
+        let local_b = parse_build_identity(&local_b_str).unwrap();
+        let edge_b = edge_manifest(&sha_b, "2030-01-11T00:00:00Z");
+
         let decision = decide_edge_update(&EdgeAdmissionInput {
             active_raw: &local_b_str,
             active: &local_b,
@@ -885,14 +944,24 @@ mod tests {
                 withhold_etag: true
             }
         );
+    }
 
-        // 4. Active published A, tip C failed tests, intermediate published B appears -> fallback to B.
+    #[test]
+    fn combined_edge_decision_falls_back_to_published_when_tip_failed_tests() {
+        use super::super::_state::{FailedLocalBuild, LocalFailureCause};
+
+        let sha_a = super::super::_state::parse_sha1_commit(&"1".repeat(40)).unwrap();
+        let sha_b = super::super::_state::parse_sha1_commit(&"2".repeat(40)).unwrap();
+        let sha_c = super::super::_state::parse_sha1_commit(&"3".repeat(40)).unwrap();
+        let edge_a = edge_manifest(&sha_a, "2030-01-10T00:00:00Z");
+        let edge_b = edge_manifest(&sha_b, "2030-01-11T00:00:00Z");
         let active_a_str = edge_a.identity.clone();
         let active_a = parse_build_identity(&active_a_str).unwrap();
         let failed_c = FailedLocalBuild {
             commit: sha_c.clone(),
             cause: LocalFailureCause::Test,
         };
+
         let decision = decide_edge_update(&EdgeAdmissionInput {
             active_raw: &active_a_str,
             active: &active_a,
@@ -909,18 +978,25 @@ mod tests {
             last_applied_asset_updated_at: None,
         })
         .unwrap();
-        assert_eq!(
-            decision,
-            EdgeSourceDecision::InstallPublished(edge_b.clone())
-        );
+        assert_eq!(decision, EdgeSourceDecision::InstallPublished(edge_b));
+    }
 
-        // 5. Disk stop suppresses same tip until headroom meets threshold, then allows retry.
+    #[test]
+    fn combined_edge_decision_suppresses_disk_failed_tip_below_threshold() {
+        use super::super::_state::{FailedLocalBuild, LocalFailureCause};
+
+        let sha_a = super::super::_state::parse_sha1_commit(&"1".repeat(40)).unwrap();
+        let sha_c = super::super::_state::parse_sha1_commit(&"3".repeat(40)).unwrap();
+        let edge_a = edge_manifest(&sha_a, "2030-01-10T00:00:00Z");
+        let active_a_str = edge_a.identity.clone();
+        let active_a = parse_build_identity(&active_a_str).unwrap();
         let disk_c = FailedLocalBuild {
             commit: sha_c.clone(),
             cause: LocalFailureCause::Disk {
                 required_free_bytes: 30_000,
             },
         };
+
         let suppressed = decide_edge_update(&EdgeAdmissionInput {
             active_raw: &active_a_str,
             active: &active_a,
@@ -943,6 +1019,23 @@ mod tests {
                 withhold_etag: false
             }
         );
+    }
+
+    #[test]
+    fn combined_edge_decision_retries_disk_failed_tip_once_headroom_meets_threshold() {
+        use super::super::_state::{FailedLocalBuild, LocalFailureCause};
+
+        let sha_a = super::super::_state::parse_sha1_commit(&"1".repeat(40)).unwrap();
+        let sha_c = super::super::_state::parse_sha1_commit(&"3".repeat(40)).unwrap();
+        let edge_a = edge_manifest(&sha_a, "2030-01-10T00:00:00Z");
+        let active_a_str = edge_a.identity.clone();
+        let active_a = parse_build_identity(&active_a_str).unwrap();
+        let disk_c = FailedLocalBuild {
+            commit: sha_c.clone(),
+            cause: LocalFailureCause::Disk {
+                required_free_bytes: 30_000,
+            },
+        };
 
         let recovered = decide_edge_update(&EdgeAdmissionInput {
             active_raw: &active_a_str,
