@@ -35,8 +35,9 @@ tools (`system/principle/security-under-compromise`).
    observations set aside as low value and why. Never seek excluded inputs
    or screening reasons.
 3. Write one plain Markdown digest in this thread. After posting it, run
-   `instrukt events alert --feedback-digest` once. The command supplies the
-   link to this thread. Supply no text or destination.
+   `instrukt events alert` in its feedback-digest form once (check
+   `instrukt events alert -h`). The command supplies the link to this thread.
+   Supply no text or destination.
 
 ## Outputs
 

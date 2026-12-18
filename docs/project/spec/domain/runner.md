@@ -960,7 +960,7 @@ tracks unsettled observations (`sdlc/policy/state-storage`).
 
 Only after handoff may the reader acknowledge each member of the judged
 batch, including exclusions. Digest completion and operator alert delivery
-are independent of settlement (`sdlc/concept/defect-evidence`).
+are independent of settlement.
 <!-- /planned:upstream-feedback-loop -->
 
 #### Conversation intake through ingress

@@ -55,10 +55,11 @@ service response cannot supply that agreement.
    permission to send those words to the configured collector. Only an
    explicit yes to that text releases it. Stop on silence or refusal. After
    any edit show it again and get fresh confirmation.
-6. **Send once.** Use `instrukt feedback --text <text>` with precisely the
-   note as one literal argument. In a shell single-quote it and escape
-   embedded single quotes. Never change settings or choose another channel
-   to send it (`general/principle/agent-boundaries`).
+6. **Send once.** Submit through `instrukt feedback` (check `instrukt feedback -h`
+   for its text option) with precisely the note as one literal argument. In a
+   shell single-quote it and escape embedded single quotes. Never change
+   settings or choose another channel to send it
+   (`general/principle/agent-boundaries`).
 
 ## Outputs
 

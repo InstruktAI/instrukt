@@ -15,43 +15,24 @@ exposing tool-bearing agents to unscreened public input
 (`system/principle/security-under-compromise`,
 `project/instrukt/principle/one-home-per-concern`).
 
-The flow has three separated stages:
+The flow separates submission, ingress, and nightly curation across three
+independent opt-in stages:
 
-1. **Sender (`instrukt feedback`).** An imperative one-way CLI command sends
-   size-bounded, plain-English generalized feedback by direct HTTPS POST to the
-   computer's globally configured destination. It defaults to `off` (zero
-   outbound traffic), supports `upstream`
-   (`https://feedback.instrukt.ai/hooks/inbound/feedback`) or a custom HTTPS
-   URL with an optional secret reference from machine-local `secrets.env`,
-   accumulates no local guest bucket, runs no local rate-limit or regex
-   scrubbing machinery, and emits no platform events.
-2. **Receive-only ingress (`/hooks/inbound/feedback`).** On the designated
-   ingress computer, when explicitly enabled in global configuration, the
-   existing loopback webhook receiver accepts `POST` submissions under the
-   existing `/hooks/inbound` prefix, validates method, payload size, minimal
-   JSON shape, and optional shared secret, publishes immediately to a dedicated
-   bounded cluster NATS JetStream stream (`INSTRUKT_FEEDBACK`), and returns
-   accepted (`202`). It stores nothing locally and runs no model on ingress.
-3. **Nightly safety-screened curation.** On the explicitly named reacting
-   computer (distinct from the ingress computer and free of public listeners), a
-   scheduled nightly job pulls pending messages from `INSTRUKT_FEEDBACK` through
-   a durable consumer. On empty days it finishes silently without screening,
-   starting a thread, or notifying. When pending submissions exist, it screens
-   each submission through `instrukt-screening` (`is_safe`) first, discarding
-   unsafe entries before any agent sees them; when safe submissions remain, it
-   hands the screened batch to a runtime agent thread (model selected through
-   `agents.yaml`) and acknowledges consumed messages only after handoff
-   succeeds. That agent groups the observations by owning domain into a plain
-   Markdown digest in its own thread and calls `instrukt events alert` so the
-   platform administrator receives a concise notification with the deep link
-   back to that thread.
+1. **Sender (`instrukt feedback`).** One-way CLI submission of a generalized
+   plain-text observation to the machine's globally configured collector.
+2. **Receive-only ingress (`/hooks/inbound/feedback`).** Opt-in loopback intake
+   on the ingress computer into an isolated, retention-bounded cluster stream
+   (`INSTRUKT_FEEDBACK`).
+3. **Nightly safety-screened curation.** Scheduled pulls on the distinct
+   reacting computer that screen observations through `instrukt-screening`,
+   hand safe batches to a focused curation thread, and alert the operator with
+   a link to that thread.
 
 Global configuration ownership and validation live in
 `project/instrukt/spec/feature/configuration/layered-configuration`; role
-capability admission (granting `default`, `company-agent`, and standing/platform
-roles while withholding focused unattended builder/worker roles) lives in
-`project/instrukt/spec/feature/configuration/roles-and-capabilities`; ingress
-placement and loopback edge termination live in
+capability admission (granting non-focused roles while excluding focused roles)
+lives in `project/instrukt/spec/feature/configuration/roles-and-capabilities`;
+ingress placement and loopback edge termination live in
 `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`;
 untrusted-text safety screening lives in
 `project/instrukt/spec/feature/screening/untrusted-text-screening`; runtime
@@ -87,11 +68,9 @@ concise reference-and-link operator alerting lives in
   bucket accumulation, no client-side rate limiting, no regex scrubbing engine
   (clean generalized prose is governed by agent briefs and
   `system/policy/public-surface-privacy`), and no cross-guest NATS traffic.
-- **Role admission:** Capability admission is enforced by
+- **Role admission:** Capability admission is owned by
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`:
-  `default`, `company-agent`, and standing/platform agent roles hold the grant,
-  while focused unattended `builder` and `worker` roles do not, keeping
-  untrusted code/repository sessions free of an outbound POST surface
+  non-focused roles hold the submission grant while focused roles are excluded
   (`system/principle/security-under-compromise`).
 
 ### Ingress contract (`/hooks/inbound/feedback`)
@@ -197,10 +176,6 @@ Then the run finishes silently without screening, launching a thread, or notifyi
 - Stream retention bounds (`max_messages` and `max_age`) cap pending volume;
   submissions that expire before a successful nightly run are dropped by
   JetStream retention.
-- Because the curation agent runs in a normal tool-bearing runtime thread so
-  the administrator can read the digest and delegate follow-up work directly,
-  untrusted-text screening (`is_safe`) is a mandatory gate before any
-  submission reaches that thread.
 
 ## See Also
 
