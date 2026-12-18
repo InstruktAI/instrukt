@@ -10,7 +10,7 @@
 # the full workspace on a tagged revision, and workflow_dispatch runs it by
 # hand (with optional stt_timings, test_filter, candidate_ref, and
 # candidate_sha inputs for diagnostic, filtered, or candidate-verification
-# runs; default dispatch and un-narrowed workflow_call run the full suite).
+# runs; default dispatch and workflow_call run the full suite).
 name: macos
 
 on:
