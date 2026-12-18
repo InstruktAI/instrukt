@@ -94,7 +94,9 @@ fn project_standing(
         last_success_at: state.last_success_at,
         last_assessed_at: state.last_assessed_at,
         assessed_release: state.assessed_release.clone(),
-        failure_stage: state.failure_stage,
+        failure_stage: state
+            .failure_stage
+            .map(crate::self_update::_state::RecordedFailureStage::stage),
         last_error: state.last_error.clone(),
     }
 }
@@ -106,8 +108,9 @@ pub fn events_status_json(home: &Home) -> serde_json::Value {
     match Standing.standing(home) {
         Ok(standing) => {
             let is_local_install_failure = read_state(home).ok().flatten().is_some_and(|state| {
-                state.install_failure_source
-                    == Some(crate::self_update::_state::InstallFailureSource::Local)
+                state
+                    .failure_stage
+                    .is_some_and(crate::self_update::_state::RecordedFailureStage::is_local_install)
                     || state.failed_local_build.is_some()
             });
             let repair_door: Option<&'static str> = match standing.standing {
@@ -232,7 +235,9 @@ mod tests {
 
     #[test]
     fn install_repair_door_for_published_failure_mentions_next_due_poll() {
-        use crate::self_update::_state::{InstallFailureSource, UpdateOutcome};
+        use crate::self_update::_state::{
+            InstallFailureSource, RecordedFailureStage, UpdateOutcome,
+        };
 
         let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
         let (_dir_stable, home_stable) = make_home("stable");
@@ -242,8 +247,9 @@ mod tests {
                 last_checked_at: Some(t0),
                 last_attempt_at: Some(t0),
                 last_outcome: Some(UpdateOutcome::Failed),
-                failure_stage: Some(UpdateFailureStage::Install),
-                install_failure_source: Some(InstallFailureSource::Published),
+                failure_stage: Some(RecordedFailureStage::Install(
+                    InstallFailureSource::Published,
+                )),
                 last_error: Some("archive checksum mismatch".into()),
                 ..Default::default()
             },
@@ -262,7 +268,8 @@ mod tests {
     #[test]
     fn install_repair_door_for_bookmarked_local_failure_mentions_fallback_and_retry() {
         use crate::self_update::_state::{
-            FailedLocalBuild, InstallFailureSource, LocalFailureCause, Sha1Commit, UpdateOutcome,
+            FailedLocalBuild, InstallFailureSource, LocalFailureCause, RecordedFailureStage,
+            Sha1Commit, UpdateOutcome,
         };
 
         let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
@@ -273,8 +280,7 @@ mod tests {
                 last_checked_at: Some(t0),
                 last_attempt_at: Some(t0),
                 last_outcome: Some(UpdateOutcome::Failed),
-                failure_stage: Some(UpdateFailureStage::Install),
-                install_failure_source: Some(InstallFailureSource::Local),
+                failure_stage: Some(RecordedFailureStage::Install(InstallFailureSource::Local)),
                 last_error: Some("host tests failed".into()),
                 failed_local_build: Some(FailedLocalBuild {
                     commit: Sha1Commit::parse(&"a".repeat(40)).unwrap(),
@@ -296,7 +302,9 @@ mod tests {
 
     #[test]
     fn install_repair_door_for_bookmarkless_local_obstruction_mentions_fallback_and_retry() {
-        use crate::self_update::_state::{InstallFailureSource, UpdateOutcome};
+        use crate::self_update::_state::{
+            InstallFailureSource, RecordedFailureStage, UpdateOutcome,
+        };
 
         let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
         let (_dir_edge, home_edge) = make_home("edge");
@@ -306,8 +314,7 @@ mod tests {
                 last_checked_at: Some(t0),
                 last_attempt_at: Some(t0),
                 last_outcome: Some(UpdateOutcome::Failed),
-                failure_stage: Some(UpdateFailureStage::Install),
-                install_failure_source: Some(InstallFailureSource::Local),
+                failure_stage: Some(RecordedFailureStage::Install(InstallFailureSource::Local)),
                 last_error: Some("local edge build prerequisite missing: `rustdoc`".into()),
                 ..Default::default()
             },

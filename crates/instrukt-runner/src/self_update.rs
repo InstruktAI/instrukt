@@ -48,9 +48,9 @@ pub(crate) use _route::{execute_deferred_pass, maintenance_pass, tick_route_pass
 pub use _standing::{Standing, events_status_json};
 pub use _state::{
     ConvergenceStage, FailedLocalBuild, HeldRelease, InstallFailureSource, LocalFailureCause,
-    MAX_APPLIED_EDGE_IDENTITIES, PendingConvergence, PreflightCheck, STATE_SCHEMA_VERSION,
-    SelfUpdateState, Sha1Commit, ToolchainPinContent, ToolchainPinFile, UpdateOutcome, read_state,
-    write_state,
+    MAX_APPLIED_EDGE_IDENTITIES, PendingConvergence, PreflightCheck, RecordedFailureStage,
+    STATE_SCHEMA_VERSION, SelfUpdateState, Sha1Commit, ToolchainPinContent, ToolchainPinFile,
+    UpdateOutcome, read_state, write_state,
 };
 
 /// Verified release target selected by channel admission for installation.
@@ -597,11 +597,11 @@ fn settle_failure_after_poll(
     }
     let clears = match action {
         PollAction::UpToDate => match state.failure_stage {
-            Some(UpdateFailureStage::Poll) => true,
-            Some(UpdateFailureStage::Install) => !local_obstruction_holds,
+            Some(RecordedFailureStage::Poll) => true,
+            Some(RecordedFailureStage::Install(_)) => !local_obstruction_holds,
             _ => false,
         },
-        PollAction::Install(_) => state.failure_stage == Some(UpdateFailureStage::Poll),
+        PollAction::Install(_) => state.failure_stage == Some(RecordedFailureStage::Poll),
         PollAction::NotDue | PollAction::TemporaryUnavailable(_) | PollAction::Failed(_) => false,
     };
     if clears {
@@ -612,7 +612,6 @@ fn settle_failure_after_poll(
 fn end_recorded_failure(state: &mut SelfUpdateState) {
     state.last_outcome = Some(UpdateOutcome::Ok);
     state.failure_stage = None;
-    state.install_failure_source = None;
     state.last_error = None;
 }
 
@@ -627,8 +626,7 @@ fn record_poll_scope(state: &mut SelfUpdateState, channel: ReleaseChannel, api_u
 fn record_poll_failure(state: &mut SelfUpdateState, redacted: &str, now: Timestamp) {
     state.last_attempt_at = Some(now);
     state.last_outcome = Some(UpdateOutcome::Failed);
-    state.failure_stage = Some(UpdateFailureStage::Poll);
-    state.install_failure_source = None;
+    state.failure_stage = Some(RecordedFailureStage::Poll);
     state.last_error = Some(redacted.to_owned());
 }
 
@@ -746,8 +744,7 @@ pub(super) fn record_install_failure(
 ) {
     state.last_attempt_at = Some(cx.now);
     state.last_outcome = Some(UpdateOutcome::Failed);
-    state.failure_stage = Some(UpdateFailureStage::Install);
-    state.install_failure_source = Some(source);
+    state.failure_stage = Some(RecordedFailureStage::Install(source));
     state.last_error = Some(redacted.to_owned());
     tracing::warn!(
         event = "self_update_install_failed",
@@ -875,7 +872,7 @@ fn execute_pass_on_destination(
         && state.last_outcome == Some(UpdateOutcome::Failed)
         && matches!(
             state.failure_stage,
-            Some(UpdateFailureStage::Converge | UpdateFailureStage::Assessment)
+            Some(RecordedFailureStage::Converge | RecordedFailureStage::Assessment)
         )
         && _install::assess_installed_binary(target_binary, home, &active_release).is_ok()
     {

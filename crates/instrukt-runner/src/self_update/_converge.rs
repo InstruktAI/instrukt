@@ -22,8 +22,8 @@ use super::_local_pass::{EdgePassContext, log_local_git_error};
 use super::_poll;
 use super::_state::{
     ConvergenceStage, FailedLocalBuild, InstallFailureSource, LocalFailureCause,
-    PendingConvergence, PreflightCheck, SelfUpdateState, Sha1Commit, UpdateOutcome, read_state,
-    redact_error,
+    PendingConvergence, PreflightCheck, RecordedFailureStage, SelfUpdateState, Sha1Commit,
+    UpdateOutcome, read_state, redact_error,
 };
 use super::{
     EdgeObservation, InstallTarget, ObservedEdgeRelease, PassContext, PassMode,
@@ -585,8 +585,7 @@ pub fn complete_pending_convergence(cx: &PassContext<'_>) {
     {
         let redacted = redact_error(&reason);
         state.last_outcome = Some(UpdateOutcome::Failed);
-        state.failure_stage = Some(UpdateFailureStage::Converge);
-        state.install_failure_source = None;
+        state.failure_stage = Some(RecordedFailureStage::Converge);
         state.assessment = Some(UpdateAssessment::Unhealthy);
         state.last_error = Some(redacted.clone());
         state.pending_convergence = None;
@@ -613,7 +612,6 @@ pub fn complete_pending_convergence(cx: &PassContext<'_>) {
             state.last_assessed_at = Some(now);
             state.last_success_at = Some(now);
             state.failure_stage = None;
-            state.install_failure_source = None;
             state.last_error = None;
             state.notified_failure_episode = None;
             state.pending_convergence = None;
@@ -626,8 +624,7 @@ pub fn complete_pending_convergence(cx: &PassContext<'_>) {
         Err(reason) => {
             let redacted = redact_error(&reason);
             state.last_outcome = Some(UpdateOutcome::Failed);
-            state.failure_stage = Some(UpdateFailureStage::Assessment);
-            state.install_failure_source = None;
+            state.failure_stage = Some(RecordedFailureStage::Assessment);
             state.assessment = Some(UpdateAssessment::Unhealthy);
             state.assessed_release = Some(pending.target_release.clone());
             state.last_assessed_at = Some(now);
@@ -695,8 +692,7 @@ pub(super) fn converge_and_assess_installed_binary(
             Err(reason) => {
                 let redacted = redact_error(&reason);
                 state.last_outcome = Some(UpdateOutcome::Failed);
-                state.failure_stage = Some(UpdateFailureStage::Converge);
-                state.install_failure_source = None;
+                state.failure_stage = Some(RecordedFailureStage::Converge);
                 state.assessment = Some(UpdateAssessment::Unhealthy);
                 state.last_error = Some(redacted.clone());
                 state.pending_convergence = None;
@@ -715,8 +711,7 @@ pub(super) fn converge_and_assess_installed_binary(
     if let Err(reason) = _install::invoke_install(target_binary, home, false) {
         let redacted = redact_error(&reason);
         state.last_outcome = Some(UpdateOutcome::Failed);
-        state.failure_stage = Some(UpdateFailureStage::Converge);
-        state.install_failure_source = None;
+        state.failure_stage = Some(RecordedFailureStage::Converge);
         state.assessment = Some(UpdateAssessment::Unhealthy);
         state.last_error = Some(redacted.clone());
         state.pending_convergence = None;
@@ -738,7 +733,6 @@ pub(super) fn converge_and_assess_installed_binary(
             state.last_assessed_at = Some(now);
             state.last_success_at = Some(now);
             state.failure_stage = None;
-            state.install_failure_source = None;
             state.last_error = None;
             state.notified_failure_episode = None;
             state.pending_convergence = None;
@@ -751,8 +745,7 @@ pub(super) fn converge_and_assess_installed_binary(
         Err(reason) => {
             let redacted = redact_error(&reason);
             state.last_outcome = Some(UpdateOutcome::Failed);
-            state.failure_stage = Some(UpdateFailureStage::Assessment);
-            state.install_failure_source = None;
+            state.failure_stage = Some(RecordedFailureStage::Assessment);
             state.assessment = Some(UpdateAssessment::Unhealthy);
             state.assessed_release = Some(installed_release.to_owned());
             state.last_assessed_at = Some(now);

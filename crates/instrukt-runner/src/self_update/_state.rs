@@ -35,12 +35,38 @@ pub enum UpdateOutcome {
     Failed,
 }
 
-/// Source of the most recent `UpdateFailureStage::Install` obstruction.
+/// Source of an `UpdateFailureStage::Install` obstruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallFailureSource {
     Published,
     Local,
+}
+
+/// Recorded stage of an active self-update failure, carrying
+/// [`InstallFailureSource`] only on the `Install` variant so an install source
+/// is unrepresentable without an `Install`-stage failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordedFailureStage {
+    Poll,
+    Install(InstallFailureSource),
+    Converge,
+    Assessment,
+}
+
+impl RecordedFailureStage {
+    pub fn stage(self) -> UpdateFailureStage {
+        match self {
+            Self::Poll => UpdateFailureStage::Poll,
+            Self::Install(_) => UpdateFailureStage::Install,
+            Self::Converge => UpdateFailureStage::Converge,
+            Self::Assessment => UpdateFailureStage::Assessment,
+        }
+    }
+
+    pub fn is_local_install(self) -> bool {
+        matches!(self, Self::Install(InstallFailureSource::Local))
+    }
 }
 
 /// Remaining post-replacement convergence stage tracked across an in-service
@@ -246,52 +272,171 @@ impl FailedLocalBuild {
 /// Bounded local self-update bookkeeping persisted atomically (`0600`) under
 /// `state/self-update.lock` outside `state/instrukt.db`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "RawSelfUpdateState", into = "RawSelfUpdateState")]
 pub struct SelfUpdateState {
     pub schema_version: u32,
-    #[serde(default)]
     pub etag: Option<String>,
-    #[serde(default)]
     pub etag_channel: Option<ReleaseChannel>,
-    #[serde(default)]
     pub etag_api_url: Option<String>,
-    #[serde(default)]
     pub next_poll_at: Option<Timestamp>,
-    #[serde(default)]
     pub last_checked_at: Option<Timestamp>,
-    #[serde(default)]
     pub last_attempt_at: Option<Timestamp>,
-    #[serde(default)]
     pub last_success_at: Option<Timestamp>,
-    #[serde(default)]
     pub last_assessed_at: Option<Timestamp>,
-    #[serde(default)]
     pub assessed_release: Option<String>,
-    #[serde(default)]
     pub applied_edge_identities: Vec<String>,
-    #[serde(default)]
     pub last_applied_asset_updated_at: Option<String>,
-    #[serde(default)]
     pub held_release: Option<HeldRelease>,
-    #[serde(default)]
     pub held_event_emitted_for: Option<String>,
-    #[serde(default)]
     pub notified_held_release: Option<String>,
-    #[serde(default)]
     pub notified_failure_episode: Option<String>,
-    #[serde(default)]
     pub last_outcome: Option<UpdateOutcome>,
-    #[serde(default)]
     pub assessment: Option<UpdateAssessment>,
-    #[serde(default)]
-    pub failure_stage: Option<UpdateFailureStage>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub install_failure_source: Option<InstallFailureSource>,
-    #[serde(default)]
+    pub failure_stage: Option<RecordedFailureStage>,
     pub last_error: Option<String>,
-    #[serde(default)]
     pub pending_convergence: Option<PendingConvergence>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_local_build: Option<FailedLocalBuild>,
+}
+
+/// Persisted v1 JSON wire shape for [`SelfUpdateState`]. Enforces that
+/// `install_failure_source` appears only alongside `failure_stage: "install"`.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct RawSelfUpdateState {
+    schema_version: u32,
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    etag_channel: Option<ReleaseChannel>,
+    #[serde(default)]
+    etag_api_url: Option<String>,
+    #[serde(default)]
+    next_poll_at: Option<Timestamp>,
+    #[serde(default)]
+    last_checked_at: Option<Timestamp>,
+    #[serde(default)]
+    last_attempt_at: Option<Timestamp>,
+    #[serde(default)]
+    last_success_at: Option<Timestamp>,
+    #[serde(default)]
+    last_assessed_at: Option<Timestamp>,
+    #[serde(default)]
+    assessed_release: Option<String>,
+    #[serde(default)]
+    applied_edge_identities: Vec<String>,
+    #[serde(default)]
+    last_applied_asset_updated_at: Option<String>,
+    #[serde(default)]
+    held_release: Option<HeldRelease>,
+    #[serde(default)]
+    held_event_emitted_for: Option<String>,
+    #[serde(default)]
+    notified_held_release: Option<String>,
+    #[serde(default)]
+    notified_failure_episode: Option<String>,
+    #[serde(default)]
+    last_outcome: Option<UpdateOutcome>,
+    #[serde(default)]
+    assessment: Option<UpdateAssessment>,
+    #[serde(default)]
+    failure_stage: Option<UpdateFailureStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    install_failure_source: Option<InstallFailureSource>,
+    #[serde(default)]
+    last_error: Option<String>,
+    #[serde(default)]
+    pending_convergence: Option<PendingConvergence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_local_build: Option<FailedLocalBuild>,
+}
+
+impl TryFrom<RawSelfUpdateState> for SelfUpdateState {
+    type Error = String;
+
+    fn try_from(raw: RawSelfUpdateState) -> Result<Self, Self::Error> {
+        let failure_stage = match (raw.failure_stage, raw.install_failure_source) {
+            (None, None) => None,
+            (Some(UpdateFailureStage::Poll), None) => Some(RecordedFailureStage::Poll),
+            (Some(UpdateFailureStage::Converge), None) => Some(RecordedFailureStage::Converge),
+            (Some(UpdateFailureStage::Assessment), None) => Some(RecordedFailureStage::Assessment),
+            (Some(UpdateFailureStage::Install), Some(source)) => {
+                Some(RecordedFailureStage::Install(source))
+            }
+            // Shipped v1 state files predate `install_failure_source`; an
+            // existing `install` failure written by a shipped binary originated
+            // from a published release install.
+            (Some(UpdateFailureStage::Install), None) => Some(RecordedFailureStage::Install(
+                InstallFailureSource::Published,
+            )),
+            (other, Some(source)) => {
+                return Err(format!(
+                    "install_failure_source `{source:?}` is invalid for failure_stage `{other:?}`"
+                ));
+            }
+        };
+        Ok(Self {
+            schema_version: raw.schema_version,
+            etag: raw.etag,
+            etag_channel: raw.etag_channel,
+            etag_api_url: raw.etag_api_url,
+            next_poll_at: raw.next_poll_at,
+            last_checked_at: raw.last_checked_at,
+            last_attempt_at: raw.last_attempt_at,
+            last_success_at: raw.last_success_at,
+            last_assessed_at: raw.last_assessed_at,
+            assessed_release: raw.assessed_release,
+            applied_edge_identities: raw.applied_edge_identities,
+            last_applied_asset_updated_at: raw.last_applied_asset_updated_at,
+            held_release: raw.held_release,
+            held_event_emitted_for: raw.held_event_emitted_for,
+            notified_held_release: raw.notified_held_release,
+            notified_failure_episode: raw.notified_failure_episode,
+            last_outcome: raw.last_outcome,
+            assessment: raw.assessment,
+            failure_stage,
+            last_error: raw.last_error,
+            pending_convergence: raw.pending_convergence,
+            failed_local_build: raw.failed_local_build,
+        })
+    }
+}
+
+impl From<SelfUpdateState> for RawSelfUpdateState {
+    fn from(state: SelfUpdateState) -> Self {
+        let (failure_stage, install_failure_source) = match state.failure_stage {
+            None => (None, None),
+            Some(RecordedFailureStage::Poll) => (Some(UpdateFailureStage::Poll), None),
+            Some(RecordedFailureStage::Install(source)) => {
+                (Some(UpdateFailureStage::Install), Some(source))
+            }
+            Some(RecordedFailureStage::Converge) => (Some(UpdateFailureStage::Converge), None),
+            Some(RecordedFailureStage::Assessment) => (Some(UpdateFailureStage::Assessment), None),
+        };
+        Self {
+            schema_version: state.schema_version,
+            etag: state.etag,
+            etag_channel: state.etag_channel,
+            etag_api_url: state.etag_api_url,
+            next_poll_at: state.next_poll_at,
+            last_checked_at: state.last_checked_at,
+            last_attempt_at: state.last_attempt_at,
+            last_success_at: state.last_success_at,
+            last_assessed_at: state.last_assessed_at,
+            assessed_release: state.assessed_release,
+            applied_edge_identities: state.applied_edge_identities,
+            last_applied_asset_updated_at: state.last_applied_asset_updated_at,
+            held_release: state.held_release,
+            held_event_emitted_for: state.held_event_emitted_for,
+            notified_held_release: state.notified_held_release,
+            notified_failure_episode: state.notified_failure_episode,
+            last_outcome: state.last_outcome,
+            assessment: state.assessment,
+            failure_stage,
+            install_failure_source,
+            last_error: state.last_error,
+            pending_convergence: state.pending_convergence,
+            failed_local_build: state.failed_local_build,
+        }
+    }
 }
 
 impl Default for SelfUpdateState {
@@ -316,7 +461,6 @@ impl Default for SelfUpdateState {
             last_outcome: None,
             assessment: None,
             failure_stage: None,
-            install_failure_source: None,
             last_error: None,
             pending_convergence: None,
             failed_local_build: None,
@@ -526,6 +670,32 @@ mod tests {
             "a".repeat(40)
         );
         std::fs::write(home.self_update_state_file(), raw).unwrap();
+        assert!(read_state(&home).is_err());
+    }
+
+    #[test]
+    fn read_state_refuses_install_failure_source_without_failure_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        std::fs::write(
+            home.self_update_state_file(),
+            r#"{"schema_version":1,"install_failure_source":"local"}"#,
+        )
+        .unwrap();
+        assert!(read_state(&home).is_err());
+    }
+
+    #[test]
+    fn read_state_refuses_install_failure_source_with_non_install_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        std::fs::write(
+            home.self_update_state_file(),
+            r#"{"schema_version":1,"failure_stage":"poll","install_failure_source":"local"}"#,
+        )
+        .unwrap();
         assert!(read_state(&home).is_err());
     }
 
