@@ -3,17 +3,42 @@
 //! inputs without modifying any live installation.
 
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use instrukt_core::{fsx, git};
 
+#[path = "../build.rs"]
+mod build_script;
+
+const PROBE_ENV: &str = "INSTRUKT_BUILD_IDENTITY_PROBE";
+
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// Child-process entrypoint for running `build.rs` in an isolated subprocess
+/// with controlled Cargo/identity environment variables and zero `rustc` or
+/// toolchain invocation at test time.
+#[test]
+fn build_script_probe_dispatch() {
+    if std::env::var_os(PROBE_ENV).is_none() {
+        return;
+    }
+    let code = match build_script::main() {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("Error: {err:?}");
+            1
+        }
+    };
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    std::process::exit(code);
+}
 
 struct Probe {
     _dir: tempfile::TempDir,
-    binary: PathBuf,
     workspace: PathBuf,
     manifest_dir: PathBuf,
     head_sha: String,
@@ -57,26 +82,8 @@ impl Probe {
         let head_sha = git::run(&workspace, ["rev-parse", "HEAD"])?;
         git::run(&workspace, ["checkout", "-q", "--detach", &head_sha])?;
 
-        let binary = dir.path().join("build-script-probe");
-        let core_manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let build_rs = core_manifest.join("build.rs");
-        let compiled = Command::new("rustc")
-            .args(["--edition", "2024"])
-            .arg(&build_rs)
-            .arg("-o")
-            .arg(&binary)
-            .env("CARGO_MANIFEST_DIR", &manifest_dir)
-            .env("CARGO_PKG_VERSION", "0.1.0")
-            .output()?;
-        assert!(
-            compiled.status.success(),
-            "compiling build.rs failed: {}",
-            String::from_utf8_lossy(&compiled.stderr)
-        );
-
         Ok(Self {
             _dir: dir,
-            binary,
             workspace,
             manifest_dir,
             head_sha,
@@ -89,7 +96,13 @@ impl Probe {
         version: &str,
         extra_env: &[(&str, OsString)],
     ) -> TestResult<Output> {
-        let mut cmd = Command::new(&self.binary);
+        let mut cmd = Command::new(std::env::current_exe()?);
+        cmd.args([
+            "--exact",
+            "build_script_probe_dispatch",
+            "--nocapture",
+            "--quiet",
+        ]);
         for key in [
             "INSTRUKT_EDGE_SHA",
             "INSTRUKT_LOCAL_SHA",
@@ -99,7 +112,8 @@ impl Probe {
         ] {
             cmd.env_remove(key);
         }
-        cmd.env("CARGO_MANIFEST_DIR", &self.manifest_dir)
+        cmd.env(PROBE_ENV, "1")
+            .env("CARGO_MANIFEST_DIR", &self.manifest_dir)
             .env("CARGO_PKG_VERSION", version)
             .env("PROFILE", profile);
         for (key, value) in extra_env {
