@@ -129,56 +129,6 @@ fn maintenance_worker_yields_when_live_run_takes_over_before_swap() -> Result<()
     Ok(())
 }
 
-#[test]
-fn maintenance_environment_preserves_target_and_fence_and_unsets_absent_install_dir() -> Result<()>
-{
-    let mut env = TestEnv::new();
-    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
-    let exe = env.path("bin/instrukt");
-    let path_env = env.injected("PATH").unwrap_or("/usr/bin:/bin").to_owned();
-
-    // Case 1: INSTRUKT_INSTALL_DIR and INSTRUKT_WRITE_FENCE present -> forwarded verbatim.
-    let install_dir = env.path("isolated-target-bin");
-    let fence = "/tmp/fence-a:record=/tmp/fence-log";
-    let with_target = instrukt_core::config::Env::from_pairs([
-        (
-            "INSTRUKT_INSTALL_DIR",
-            install_dir.to_string_lossy().as_ref(),
-        ),
-        ("INSTRUKT_WRITE_FENCE", fence),
-        ("INSTRUKT_NOW", "2030-01-01T12:00:00Z"),
-        ("SECRET_TOKEN", "must-never-leak"),
-    ]);
-    let maint =
-        instrukt_runner::install::maintenance_environment(&home, &with_target, &exe, &path_env)?;
-    assert_eq!(
-        maint.set.get("INSTRUKT_INSTALL_DIR").map(String::as_str),
-        Some(install_dir.to_string_lossy().as_ref())
-    );
-    assert_eq!(
-        maint.set.get("INSTRUKT_WRITE_FENCE").map(String::as_str),
-        Some(fence)
-    );
-    assert!(!maint.set.contains_key("SECRET_TOKEN"));
-
-    // Case 2: INSTRUKT_INSTALL_DIR absent -> listed in `unset` so a service
-    // manager's default environment cannot inject an install target.
-    let without_target = instrukt_core::config::Env::from_pairs([("INSTRUKT_WRITE_FENCE", fence)]);
-    let maint_absent =
-        instrukt_runner::install::maintenance_environment(&home, &without_target, &exe, &path_env)?;
-    assert!(!maint_absent.set.contains_key("INSTRUKT_INSTALL_DIR"));
-    assert!(maint_absent.unset.contains(&"INSTRUKT_INSTALL_DIR"));
-    assert_eq!(
-        maint_absent
-            .set
-            .get("INSTRUKT_WRITE_FENCE")
-            .map(String::as_str),
-        Some(fence)
-    );
-    let _ = &mut env;
-    Ok(())
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_systemd_transient_submission_refusal_fallback_and_uncertain_handling() -> Result<()> {

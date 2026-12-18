@@ -19,19 +19,15 @@ mod _workflow;
 
 use anyhow::Context as _;
 use instrukt_runner::{
-    install::{MaintenanceEnvironment, Scheduler, WakeUp},
+    install::{Scheduler, WakeUp},
     installation::{self, InstallScope},
     runner::{self, LaunchOutcome, Maintenance, WorkerIdentity},
 };
 use std::{
-    io::Read as _,
     os::unix::process::CommandExt as _,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
 
@@ -378,27 +374,38 @@ fn start_maintenance(ctx: &Ctx, maintenance: Maintenance) -> anyhow::Result<Laun
     instrukt_core::git::strip_repository_env(&mut command)
         .args(arguments)
         .env("INSTRUKT_HOME", ctx.home.root())
-        .current_dir(&ctx.cwd)
+        .current_dir(&ctx.cwd);
+    spawn_detached_maintenance_process(owner, &mut command, true)
+}
+
+fn spawn_detached_maintenance_process(
+    owner: &'static str,
+    command: &mut Command,
+    propagate_reaper_error: bool,
+) -> anyhow::Result<LaunchOutcome> {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
     let mut child = command.spawn()?;
     let pid = child.id();
-    if let Err(error) = std::thread::Builder::new()
+    let reaper = std::thread::Builder::new()
         .name(format!("{owner}-maintenance-reaper"))
         .spawn(move || match child.wait() {
             Ok(status) if status.success() => {}
-            Ok(status) => tracing::warn!(event="maintenance_process_failed",owner,%status),
-            Err(error) => tracing::warn!(event="maintenance_process_unobserved",owner,%error),
-        })
-    {
+            Ok(status) => tracing::warn!(event = "maintenance_process_failed", owner, %status),
+            Err(error) => tracing::warn!(event = "maintenance_process_unobserved", owner, %error),
+        });
+    if let Err(error) = reaper {
+        if propagate_reaper_error {
+            return Err(error.into());
+        }
+        // A post-spawn reaper failure cannot justify launching a second worker.
         tracing::warn!(event = "maintenance_reaper_unstarted", owner, pid, %error);
     }
     Ok(LaunchOutcome::Started(WorkerIdentity::Process(pid)))
 }
-
-static TRANSIENT_NONCE: AtomicU64 = AtomicU64::new(1);
 
 fn start_self_update_maintenance(ctx: &Ctx, budget: Duration) -> LaunchOutcome {
     if budget.is_zero() {
@@ -410,7 +417,12 @@ fn start_self_update_maintenance(ctx: &Ctx, budget: Duration) -> LaunchOutcome {
             return LaunchOutcome::Refused(format!("cannot locate instrukt executable: {error}"));
         }
     };
-    let path_env = std::env::var("PATH").unwrap_or_default();
+    let path_env = match std::env::var("PATH") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            return LaunchOutcome::Refused("PATH is not set in the runner environment".into());
+        }
+    };
     let process_env = instrukt_core::config::Env::from_process();
     let maint_env = match instrukt_runner::install::maintenance_environment(
         &ctx.home,
@@ -432,172 +444,31 @@ fn start_self_update_maintenance(ctx: &Ctx, budget: Duration) -> LaunchOutcome {
     } else {
         ctx.cwd.as_path()
     };
-    launch_self_update_worker(&SelfUpdateLaunch {
-        home: &ctx.home,
-        executable: &executable,
-        work_dir,
-        path_env: &path_env,
-        maint_env: &maint_env,
-        scheduler,
-        invocation_id,
-        budget,
-    })
-}
-
-struct SelfUpdateLaunch<'a> {
-    home: &'a instrukt_core::home::Home,
-    executable: &'a Path,
-    work_dir: &'a Path,
-    path_env: &'a str,
-    maint_env: &'a MaintenanceEnvironment,
-    scheduler: Scheduler,
-    invocation_id: Option<&'a str>,
-    budget: Duration,
-}
-
-fn launch_self_update_worker(launch: &SelfUpdateLaunch<'_>) -> LaunchOutcome {
-    let managed_systemd = launch.scheduler == Scheduler::SystemdUser
-        && launch
-            .invocation_id
-            .is_some_and(|value| !value.trim().is_empty());
+    let managed_systemd = scheduler == Scheduler::SystemdUser
+        && invocation_id.is_some_and(|value| !value.trim().is_empty());
     if managed_systemd {
-        launch_systemd_transient(launch)
+        instrukt_runner::install::launch_systemd_transient(
+            &instrukt_runner::install::SystemdTransientLaunch {
+                home: &ctx.home,
+                executable: &executable,
+                work_dir,
+                path_env: &path_env,
+                maint_env: &maint_env,
+                budget,
+            },
+        )
     } else {
-        launch_process_group_worker(launch.executable, launch.work_dir, launch.maint_env)
-    }
-}
-
-fn launch_process_group_worker(
-    executable: &Path,
-    work_dir: &Path,
-    maint_env: &MaintenanceEnvironment,
-) -> LaunchOutcome {
-    let mut command = Command::new(executable);
-    command
-        .env_clear()
-        .envs(&maint_env.set)
-        .args(["tick", "--self-update"])
-        .current_dir(work_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            return LaunchOutcome::Refused(format!(
+        let mut command = Command::new(&executable);
+        command
+            .env_clear()
+            .envs(&maint_env.set)
+            .args(["tick", "--self-update"])
+            .current_dir(work_dir);
+        match spawn_detached_maintenance_process("self-update", &mut command, false) {
+            Ok(outcome) => outcome,
+            Err(error) => LaunchOutcome::Refused(format!(
                 "cannot spawn self-update maintenance worker: {error}"
-            ));
-        }
-    };
-    let pid = child.id();
-    // A post-spawn reaper failure cannot justify a second launch.
-    if let Err(error) = std::thread::Builder::new()
-        .name("self-update-maintenance-reaper".into())
-        .spawn(move || match child.wait() {
-            Ok(status) if status.success() => {}
-            Ok(status) => {
-                tracing::warn!(event = "maintenance_process_failed", owner = "self-update", %status);
-            }
-            Err(error) => {
-                tracing::warn!(event = "maintenance_process_unobserved", owner = "self-update", %error);
-            }
-        })
-    {
-        tracing::warn!(
-            event = "maintenance_reaper_unstarted",
-            owner = "self-update",
-            pid,
-            %error
-        );
-    }
-    LaunchOutcome::Started(WorkerIdentity::Process(pid))
-}
-
-fn launch_systemd_transient(launch: &SelfUpdateLaunch<'_>) -> LaunchOutcome {
-    let Some(systemd_run) = std::env::split_paths(launch.path_env)
-        .map(|dir| dir.join("systemd-run"))
-        .find(|candidate| candidate.is_file())
-    else {
-        return LaunchOutcome::Refused("systemd-run is not available on PATH".into());
-    };
-    let nonce = TRANSIENT_NONCE.fetch_add(1, Ordering::Relaxed);
-    let unit = instrukt_runner::install::transient_self_update_unit(launch.home, nonce);
-    let mut command = Command::new(&systemd_run);
-    command
-        .arg("--user")
-        .arg(format!("--unit={unit}"))
-        .arg("--service-type=exec")
-        .arg("--collect")
-        .arg(format!("--working-directory={}", launch.work_dir.display()))
-        .arg("--property=StandardInput=null")
-        .arg("--property=StandardOutput=null")
-        .arg("--property=StandardError=null");
-    for key in &launch.maint_env.unset {
-        command.arg(format!("--property=UnsetEnvironment={key}"));
-    }
-    for (key, value) in &launch.maint_env.set {
-        command.arg(format!("--setenv={key}={value}"));
-    }
-    command
-        .arg("--")
-        .arg(launch.executable)
-        .arg("tick")
-        .arg("--self-update")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .process_group(0);
-
-    let (mut child, group) = match instrukt_core::process::spawn(&mut command) {
-        Ok(pair) => pair,
-        Err(error) => {
-            return LaunchOutcome::Refused(format!(
-                "cannot spawn systemd-run for self-update worker: {error}"
-            ));
-        }
-    };
-    let mut stderr_pipe = child.stderr.take();
-    let limit = instrukt_core::process::Limit::start(launch.budget);
-    let mut pause = Duration::from_millis(5);
-    loop {
-        match group.try_wait(&mut child) {
-            Ok(Some(status)) => {
-                let _ = group.stop();
-                if status.success() {
-                    return LaunchOutcome::Started(WorkerIdentity::TransientUnit(unit));
-                }
-                let mut err_buf = Vec::new();
-                if let Some(ref mut pipe) = stderr_pipe {
-                    let _ = pipe.take(1024).read_to_end(&mut err_buf);
-                }
-                let detail = String::from_utf8_lossy(&err_buf).trim().to_owned();
-                let reason = if detail.is_empty() {
-                    format!("systemd-run exited with {status}")
-                } else {
-                    format!("systemd-run failed ({status}): {detail}")
-                };
-                return LaunchOutcome::Refused(reason);
-            }
-            Ok(None) => {
-                let remaining = limit.remaining();
-                if remaining.is_zero() {
-                    let _ = group.stop();
-                    let _ = group.wait(&mut child);
-                    return LaunchOutcome::Uncertain(
-                        "systemd-run timed out waiting for exec acknowledgement".into(),
-                    );
-                }
-                std::thread::sleep(pause.min(remaining));
-                pause = (pause * 2).min(Duration::from_millis(50));
-            }
-            Err(error) => {
-                let _ = group.stop();
-                let _ = group.wait(&mut child);
-                return LaunchOutcome::Uncertain(format!(
-                    "could not observe systemd-run submission outcome: {error}"
-                ));
-            }
+            )),
         }
     }
 }
@@ -622,103 +493,5 @@ fn map_speaker_error(error: instrukt_company::conversations::SpeakerError) -> Mc
         other => McpError::Turn {
             cause: other.to_string(),
         },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    use super::*;
-
-    #[test]
-    fn systemd_transient_adapter_records_allowlist_unsets_and_classifies_refusal_vs_uncertain() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = instrukt_core::home::Home::at_user_home(dir.path().to_path_buf());
-        let fake_bin = dir.path().join("bin");
-        std::fs::create_dir_all(&fake_bin).unwrap();
-        let record_log = dir.path().join("systemd-run.args");
-        let exe = dir.path().join("instrukt");
-
-        // 1. Recording systemd-run succeeds -> Started(TransientUnit(..)) with exact args & UnsetEnvironment.
-        let stub = fake_bin.join("systemd-run");
-        std::fs::write(
-            &stub,
-            format!(
-                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\nexit 0\n",
-                record_log.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let env = instrukt_core::config::Env::from_pairs([(
-            "INSTRUKT_WRITE_FENCE",
-            "/tmp/fence:record=/tmp/f",
-        )]);
-        let path_str = fake_bin.to_string_lossy().into_owned();
-        let maint_env =
-            instrukt_runner::install::maintenance_environment(&home, &env, &exe, &path_str)
-                .unwrap();
-        let outcome = launch_systemd_transient(&SelfUpdateLaunch {
-            home: &home,
-            executable: &exe,
-            work_dir: dir.path(),
-            path_env: &path_str,
-            maint_env: &maint_env,
-            scheduler: Scheduler::SystemdUser,
-            invocation_id: Some("inv-1"),
-            budget: Duration::from_secs(5),
-        });
-        assert!(matches!(
-            outcome,
-            LaunchOutcome::Started(WorkerIdentity::TransientUnit(_))
-        ));
-        let args: Vec<String> = std::fs::read_to_string(&record_log)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        assert!(args.iter().any(|a| a == "--user"));
-        assert!(args.iter().any(|a| a == "--service-type=exec"));
-        assert!(args.iter().any(|a| a == "--collect"));
-        assert!(
-            args.iter()
-                .any(|a| a == "--property=UnsetEnvironment=INSTRUKT_INSTALL_DIR"),
-            "absent INSTRUKT_INSTALL_DIR must be explicitly unset on systemd manager launch: {args:?}"
-        );
-        assert!(
-            args.iter()
-                .any(|a| a == "--setenv=INSTRUKT_WRITE_FENCE=/tmp/fence:record=/tmp/f")
-        );
-        assert_eq!(args.last().map(String::as_str), Some("--self-update"));
-
-        // 2. Non-zero exit -> definite Refused.
-        std::fs::write(&stub, "#!/bin/sh\necho 'unit refused' >&2\nexit 1\n").unwrap();
-        let refused = launch_systemd_transient(&SelfUpdateLaunch {
-            home: &home,
-            executable: &exe,
-            work_dir: dir.path(),
-            path_env: &path_str,
-            maint_env: &maint_env,
-            scheduler: Scheduler::SystemdUser,
-            invocation_id: Some("inv-2"),
-            budget: Duration::from_secs(5),
-        });
-        assert!(matches!(refused, LaunchOutcome::Refused(_)));
-
-        // 3. Hanging submission past startup budget -> Uncertain (never Refused).
-        std::fs::write(&stub, "#!/bin/sh\nsleep 10\n").unwrap();
-        let uncertain = launch_systemd_transient(&SelfUpdateLaunch {
-            home: &home,
-            executable: &exe,
-            work_dir: dir.path(),
-            path_env: &path_str,
-            maint_env: &maint_env,
-            scheduler: Scheduler::SystemdUser,
-            invocation_id: Some("inv-3"),
-            budget: Duration::from_millis(120),
-        });
-        assert!(matches!(uncertain, LaunchOutcome::Uncertain(_)));
     }
 }

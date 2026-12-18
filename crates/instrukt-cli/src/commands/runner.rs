@@ -51,8 +51,9 @@ pub struct TickArgs {
 /// One wake-up, as the OS scheduler invokes it every minute. Exits at once
 /// while `instrukt run` holds the runner lock.
 pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    // `--self-update` is exclusive with the other hidden switches; when only
-    // the older switches are combined, capture takes precedence.
+    // `--self-update` is exclusive with the other hidden switches; when
+    // activity capture and retention maintenance are combined, capture takes
+    // precedence.
     let command = if args.self_update {
         Command::MaintainSelfUpdate
     } else if args.activity_capture {

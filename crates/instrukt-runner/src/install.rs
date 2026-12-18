@@ -282,15 +282,17 @@ pub struct MaintenanceEnvironment {
 /// Optional isolation, clock, temp, toolchain, and locale variables forwarded
 /// to a maintenance worker only when present, and explicitly unset on manager
 /// launches when absent.
-const MAINTENANCE_OPTIONAL_VARIABLES: [&str; 14] = [
+const MAINTENANCE_OPTIONAL_VARIABLES: [&str; 16] = [
     "INSTRUKT_INSTALL_DIR",
     "XDG_BIN_HOME",
     instrukt_core::fsx::FENCE_VARIABLE,
     "INSTRUKT_NOW",
     "TMPDIR",
     "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
     "XDG_STATE_HOME",
     "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR",
     "RUSTUP_HOME",
     "CARGO_HOME",
     "GIT_CONFIG_GLOBAL",
@@ -298,6 +300,121 @@ const MAINTENANCE_OPTIONAL_VARIABLES: [&str; 14] = [
     "LANG",
     "LC_ALL",
 ];
+
+static TRANSIENT_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Parameters for launching one finite self-update maintenance worker as a
+/// systemd user transient service unit.
+pub struct SystemdTransientLaunch<'a> {
+    pub home: &'a instrukt_core::home::Home,
+    pub executable: &'a Path,
+    pub work_dir: &'a Path,
+    pub path_env: &'a str,
+    pub maint_env: &'a MaintenanceEnvironment,
+    pub budget: Duration,
+}
+
+/// Submits one ephemeral `--service-type=exec --collect` transient unit via
+/// `systemd-run --user` bounded by `launch.budget`.
+pub fn launch_systemd_transient(
+    launch: &SystemdTransientLaunch<'_>,
+) -> crate::runner::LaunchOutcome {
+    use std::io::Read as _;
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::Ordering;
+
+    use crate::runner::{LaunchOutcome, WorkerIdentity};
+
+    let Some(systemd_run) = std::env::split_paths(launch.path_env)
+        .map(|dir| dir.join("systemd-run"))
+        .find(|candidate| candidate.is_file())
+    else {
+        return LaunchOutcome::Refused("systemd-run is not available on PATH".into());
+    };
+    let nonce = TRANSIENT_NONCE.fetch_add(1, Ordering::Relaxed);
+    let unit = transient_self_update_unit(launch.home, nonce);
+    // Invokes external `systemd-run` because systemd exposes transient
+    // user-service submission and exec-readiness handoff only through its CLI
+    // / D-Bus client binary, with no native Rust library binding here.
+    let mut command = Command::new(&systemd_run);
+    command
+        .arg("--user")
+        .arg(format!("--unit={unit}"))
+        .arg("--service-type=exec")
+        .arg("--collect")
+        .arg(format!("--working-directory={}", launch.work_dir.display()))
+        .arg("--property=StandardInput=null")
+        .arg("--property=StandardOutput=null")
+        .arg("--property=StandardError=null");
+    for key in &launch.maint_env.unset {
+        command.arg(format!("--property=UnsetEnvironment={key}"));
+    }
+    for (key, value) in &launch.maint_env.set {
+        command.arg(format!("--setenv={key}={value}"));
+    }
+    command
+        .arg("--")
+        .arg(launch.executable)
+        .arg("tick")
+        .arg("--self-update")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .process_group(0);
+
+    let (mut child, group) = match instrukt_core::process::spawn(&mut command) {
+        Ok(pair) => pair,
+        Err(error) => {
+            return LaunchOutcome::Refused(format!(
+                "cannot spawn systemd-run for self-update worker: {error}"
+            ));
+        }
+    };
+    let mut stderr_pipe = child.stderr.take();
+    let limit = instrukt_core::process::Limit::start(launch.budget);
+    let mut pause = Duration::from_millis(5);
+    loop {
+        match group.try_wait(&mut child) {
+            Ok(Some(status)) => {
+                let _ = group.stop();
+                if status.success() {
+                    return LaunchOutcome::Started(WorkerIdentity::TransientUnit(unit));
+                }
+                let mut err_buf = Vec::new();
+                if let Some(ref mut pipe) = stderr_pipe {
+                    let _ = pipe.take(1024).read_to_end(&mut err_buf);
+                }
+                let detail = String::from_utf8_lossy(&err_buf).trim().to_owned();
+                let reason = if detail.is_empty() {
+                    format!("systemd-run exited with {status}")
+                } else {
+                    format!("systemd-run failed ({status}): {detail}")
+                };
+                return LaunchOutcome::Refused(reason);
+            }
+            Ok(None) => {
+                let remaining = limit.remaining();
+                if remaining.is_zero() {
+                    let _ = group.stop();
+                    let _ = group.wait(&mut child);
+                    return LaunchOutcome::Uncertain(
+                        "systemd-run timed out waiting for exec acknowledgement".into(),
+                    );
+                }
+                std::thread::sleep(pause.min(remaining));
+                pause = (pause * 2).min(Duration::from_millis(50));
+            }
+            Err(error) => {
+                let _ = group.stop();
+                let _ = group.wait(&mut child);
+                return LaunchOutcome::Uncertain(format!(
+                    "could not observe systemd-run submission outcome: {error}"
+                ));
+            }
+        }
+    }
+}
 
 /// Builds a unique ephemeral systemd transient service unit name scoped to
 /// `home` for one finite self-update worker invocation.
@@ -844,5 +961,53 @@ mod tests {
             }
         }
         assert!(registration_files(Scheduler::Crontab, &wake).is_empty());
+    }
+
+    #[test]
+    fn maintenance_environment_forwards_target_and_fence_and_drops_unrelated_vars() {
+        let home = instrukt_core::home::Home::at_user_home(PathBuf::from("/home/dev"));
+        let exe = PathBuf::from("/opt/instrukt");
+        let env = instrukt_core::config::Env::from_pairs([
+            ("INSTRUKT_INSTALL_DIR", "/tmp/isolated-bin"),
+            (
+                instrukt_core::fsx::FENCE_VARIABLE,
+                "/tmp/fence:record=/tmp/log",
+            ),
+            ("INSTRUKT_NOW", "2030-01-01T12:00:00Z"),
+            ("SECRET_TOKEN", "must-not-forward"),
+        ]);
+        let maint = maintenance_environment(&home, &env, &exe, "/usr/bin:/bin").unwrap();
+        assert_eq!(
+            maint.set.get("INSTRUKT_INSTALL_DIR").map(String::as_str),
+            Some("/tmp/isolated-bin")
+        );
+        assert_eq!(
+            maint
+                .set
+                .get(instrukt_core::fsx::FENCE_VARIABLE)
+                .map(String::as_str),
+            Some("/tmp/fence:record=/tmp/log")
+        );
+        assert!(!maint.set.contains_key("SECRET_TOKEN"));
+    }
+
+    #[test]
+    fn maintenance_environment_unsets_absent_install_dir() {
+        let home = instrukt_core::home::Home::at_user_home(PathBuf::from("/home/dev"));
+        let exe = PathBuf::from("/opt/instrukt");
+        let env = instrukt_core::config::Env::from_pairs([(
+            instrukt_core::fsx::FENCE_VARIABLE,
+            "/tmp/fence:record=/tmp/log",
+        )]);
+        let maint = maintenance_environment(&home, &env, &exe, "/usr/bin:/bin").unwrap();
+        assert!(!maint.set.contains_key("INSTRUKT_INSTALL_DIR"));
+        assert!(maint.unset.contains(&"INSTRUKT_INSTALL_DIR"));
+        assert_eq!(
+            maint
+                .set
+                .get(instrukt_core::fsx::FENCE_VARIABLE)
+                .map(String::as_str),
+            Some("/tmp/fence:record=/tmp/log")
+        );
     }
 }
