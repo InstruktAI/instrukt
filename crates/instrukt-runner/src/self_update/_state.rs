@@ -30,6 +30,14 @@ pub enum UpdateOutcome {
     Failed,
 }
 
+/// Source of the most recent `UpdateFailureStage::Install` obstruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallFailureSource {
+    Published,
+    Local,
+}
+
 /// Remaining post-replacement convergence stage tracked across an in-service
 /// restart (`project/instrukt/spec/domain/runner`, Self-update).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -186,6 +194,8 @@ pub struct SelfUpdateState {
     pub assessment: Option<UpdateAssessment>,
     #[serde(default)]
     pub failure_stage: Option<UpdateFailureStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_failure_source: Option<InstallFailureSource>,
     #[serde(default)]
     pub last_error: Option<String>,
     #[serde(default)]
@@ -216,6 +226,7 @@ impl Default for SelfUpdateState {
             last_outcome: None,
             assessment: None,
             failure_stage: None,
+            install_failure_source: None,
             last_error: None,
             pending_convergence: None,
             failed_local_build: None,

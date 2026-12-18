@@ -105,16 +105,17 @@ fn project_standing(
 pub fn events_status_json(home: &Home) -> serde_json::Value {
     match Standing.standing(home) {
         Ok(standing) => {
-            let has_local_failure = read_state(home)
-                .ok()
-                .flatten()
-                .is_some_and(|state| state.failed_local_build.is_some());
+            let is_local_install_failure = read_state(home).ok().flatten().is_some_and(|state| {
+                state.install_failure_source
+                    == Some(crate::self_update::_state::InstallFailureSource::Local)
+                    || state.failed_local_build.is_some()
+            });
             let repair_door: Option<&'static str> = match standing.standing {
                 UpdateStandingStatus::Failed => match standing.failure_stage {
                     Some(UpdateFailureStage::Converge | UpdateFailureStage::Assessment) => Some(
                         "inspect `last_error` and run `instrukt install --check` and `instrukt install`; pre-migration backups remain under `~/.instrukt/backups/pre-migrate-*`",
                     ),
-                    Some(UpdateFailureStage::Install) if has_local_failure => Some(
+                    Some(UpdateFailureStage::Install) if is_local_install_failure => Some(
                         "inspect `last_error`; the previous binary remains intact, newer published releases remain eligible as fallback, and a changed canonical main revision or resolved condition retries on a later due pass",
                     ),
                     Some(UpdateFailureStage::Install) => Some(
@@ -230,13 +231,10 @@ mod tests {
     }
 
     #[test]
-    fn install_repair_door_distinguishes_published_retry_from_local_build_failure() {
-        use crate::self_update::_state::{
-            FailedLocalBuild, LocalFailureCause, UpdateOutcome, parse_sha1_commit,
-        };
+    fn install_repair_door_for_published_failure_mentions_next_due_poll() {
+        use crate::self_update::_state::{InstallFailureSource, UpdateOutcome};
 
         let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
-
         let (_dir_stable, home_stable) = make_home("stable");
         write_state(
             &home_stable,
@@ -245,6 +243,7 @@ mod tests {
                 last_attempt_at: Some(t0),
                 last_outcome: Some(UpdateOutcome::Failed),
                 failure_stage: Some(UpdateFailureStage::Install),
+                install_failure_source: Some(InstallFailureSource::Published),
                 last_error: Some("archive checksum mismatch".into()),
                 ..Default::default()
             },
@@ -258,7 +257,16 @@ mod tests {
             stable_door,
             @"inspect `last_error`; the previous binary remains intact and the release will be retried on the next due poll"
         );
+    }
 
+    #[test]
+    fn install_repair_door_for_bookmarked_local_failure_mentions_fallback_and_retry() {
+        use crate::self_update::_state::{
+            FailedLocalBuild, InstallFailureSource, LocalFailureCause, UpdateOutcome,
+            parse_sha1_commit,
+        };
+
+        let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
         let (_dir_edge, home_edge) = make_home("edge");
         write_state(
             &home_edge,
@@ -267,11 +275,41 @@ mod tests {
                 last_attempt_at: Some(t0),
                 last_outcome: Some(UpdateOutcome::Failed),
                 failure_stage: Some(UpdateFailureStage::Install),
+                install_failure_source: Some(InstallFailureSource::Local),
                 last_error: Some("host tests failed".into()),
                 failed_local_build: Some(FailedLocalBuild {
                     commit: parse_sha1_commit(&"a".repeat(40)).unwrap(),
                     cause: LocalFailureCause::Test,
                 }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let edge_door = events_status_json(&home_edge)["repair_door"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        insta::assert_snapshot!(
+            edge_door,
+            @"inspect `last_error`; the previous binary remains intact, newer published releases remain eligible as fallback, and a changed canonical main revision or resolved condition retries on a later due pass"
+        );
+    }
+
+    #[test]
+    fn install_repair_door_for_bookmarkless_local_obstruction_mentions_fallback_and_retry() {
+        use crate::self_update::_state::{InstallFailureSource, UpdateOutcome};
+
+        let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
+        let (_dir_edge, home_edge) = make_home("edge");
+        write_state(
+            &home_edge,
+            &SelfUpdateState {
+                last_checked_at: Some(t0),
+                last_attempt_at: Some(t0),
+                last_outcome: Some(UpdateOutcome::Failed),
+                failure_stage: Some(UpdateFailureStage::Install),
+                install_failure_source: Some(InstallFailureSource::Local),
+                last_error: Some("local edge build prerequisite missing: `rustdoc`".into()),
                 ..Default::default()
             },
         )

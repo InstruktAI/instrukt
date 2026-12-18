@@ -29,7 +29,9 @@ use super::_host::{
 };
 use super::_install::{InstallDestination, TargetSnapshot};
 use super::_poll;
-use super::_state::{FailedLocalBuild, LocalFailureCause, SelfUpdateState, redact_error};
+use super::_state::{
+    FailedLocalBuild, InstallFailureSource, LocalFailureCause, SelfUpdateState, redact_error,
+};
 use super::{
     EdgeObservation, ObservedEdgeRelease, PassContext, PassOptions, PollAction,
     clear_superseded_hold, notify_failure, observe_edge_release, persist_state,
@@ -219,7 +221,13 @@ pub(super) fn execute_combined_edge_pass(
         }
         EdgeObservation::TemporaryUnavailable(_) => {
             if let Some(reason) = local_blocked_reason {
-                record_install_failure(cx, state, &reason, active_release);
+                record_install_failure(
+                    cx,
+                    state,
+                    InstallFailureSource::Local,
+                    &reason,
+                    active_release,
+                );
             }
             record_state(home, state, "poll_unavailable");
             return false;
@@ -516,7 +524,13 @@ pub(super) fn execute_combined_edge_pass(
                         now: (opts.clock)(),
                         ..*cx
                     };
-                    record_install_failure(&cx_now, state, &redacted, commit.as_str());
+                    record_install_failure(
+                        &cx_now,
+                        state,
+                        InstallFailureSource::Local,
+                        &redacted,
+                        commit.as_str(),
+                    );
                     record_state(home, state, "local_build_failed");
                     false
                 }
@@ -593,7 +607,13 @@ fn settle_without_local_fetch(
         }
         PollAction::UpToDate => {
             if let Some(reason) = local_blocked_reason {
-                record_install_failure(cx, state, reason, epx.active_release);
+                record_install_failure(
+                    cx,
+                    state,
+                    InstallFailureSource::Local,
+                    reason,
+                    epx.active_release,
+                );
             } else {
                 settle_failure_after_poll(
                     state,
@@ -606,7 +626,13 @@ fn settle_without_local_fetch(
         }
         PollAction::TemporaryUnavailable(_) => {
             if let Some(reason) = local_blocked_reason {
-                record_install_failure(cx, state, reason, epx.active_release);
+                record_install_failure(
+                    cx,
+                    state,
+                    InstallFailureSource::Local,
+                    reason,
+                    epx.active_release,
+                );
             }
             record_state(cx.home, state, "edge_unavailable");
             false

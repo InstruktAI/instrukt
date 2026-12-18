@@ -43,7 +43,7 @@ use _route::{PassMode, PassOptions};
 pub(crate) use _route::{execute_deferred_pass, maintenance_pass, tick_route_pass};
 pub use _standing::{Standing, events_status_json};
 pub use _state::{
-    ConvergenceStage, FailedLocalBuild, HeldRelease, LocalFailureCause,
+    ConvergenceStage, FailedLocalBuild, HeldRelease, InstallFailureSource, LocalFailureCause,
     MAX_APPLIED_EDGE_IDENTITIES, PendingConvergence, STATE_SCHEMA_VERSION, SelfUpdateState,
     UpdateOutcome, read_state, write_state,
 };
@@ -607,6 +607,7 @@ fn settle_failure_after_poll(
 fn end_recorded_failure(state: &mut SelfUpdateState) {
     state.last_outcome = Some(UpdateOutcome::Ok);
     state.failure_stage = None;
+    state.install_failure_source = None;
     state.last_error = None;
 }
 
@@ -622,6 +623,7 @@ fn record_poll_failure(state: &mut SelfUpdateState, redacted: &str, now: Timesta
     state.last_attempt_at = Some(now);
     state.last_outcome = Some(UpdateOutcome::Failed);
     state.failure_stage = Some(UpdateFailureStage::Poll);
+    state.install_failure_source = None;
     state.last_error = Some(redacted.to_owned());
 }
 
@@ -733,12 +735,14 @@ pub fn make_gate(clock: Arc<dyn Fn() -> Timestamp + Send + Sync>) -> Arc<instruk
 pub(super) fn record_install_failure(
     cx: &PassContext<'_>,
     state: &mut SelfUpdateState,
+    source: InstallFailureSource,
     redacted: &str,
     target_release: &str,
 ) {
     state.last_attempt_at = Some(cx.now);
     state.last_outcome = Some(UpdateOutcome::Failed);
     state.failure_stage = Some(UpdateFailureStage::Install);
+    state.install_failure_source = Some(source);
     state.last_error = Some(redacted.to_owned());
     tracing::warn!(
         event = "self_update_install_failed",
@@ -840,7 +844,13 @@ fn execute_pass_on_destination(
         Ok(active) => active,
         Err(reason) => {
             let redacted = _state::redact_error(&reason);
-            record_install_failure(cx, &mut state, &redacted, instrukt_core::BUILD_VERSION);
+            record_install_failure(
+                cx,
+                &mut state,
+                InstallFailureSource::Published,
+                &redacted,
+                instrukt_core::BUILD_VERSION,
+            );
             record_state(home, &state, "active_release_unreadable");
             return false;
         }
@@ -902,7 +912,13 @@ fn execute_pass_on_destination(
                 let preflight_msg = _state::redact_error(&format!(
                     "local self-update worker launch refused: {launch_reason}"
                 ));
-                record_install_failure(cx, &mut state, &preflight_msg, &active_release);
+                record_install_failure(
+                    cx,
+                    &mut state,
+                    InstallFailureSource::Local,
+                    &preflight_msg,
+                    &active_release,
+                );
                 record_state(home, &state, "launch_refusal_preserved");
             } else {
                 record_state(home, &state, "poll_settled");
