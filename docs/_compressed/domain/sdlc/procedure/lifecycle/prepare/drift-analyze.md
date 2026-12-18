@@ -1,10 +1,10 @@
 ---
-source_sha256: debf3d3657b254eef9a26fbe39621841c83b8440205f9fa6b01dc60dbec64f7f
+source_sha256: 587507a94935f905a6ba7417fe2417ea0fa20d1aec9154aa6af7a79920740426
 model: gpt-6.2-astra
 ---
 - preconditions = active undelivered slug; factual ledger identifies pending artifacts and evidence classes. Preparation hold and work-entry return use identical per-class judgment and per-artifact stamp. Individual command help = `instrukt <command> -h`.
 ### 1. Identify pending artifacts and classes
-- MUST read `instrukt todo show {slug} --json` and dispatching `todo-owner` brief; enumerate every pending class per artifact -- collapsed status shows only most blocking.
+- MUST read `instrukt todo show {slug} --json`; enumerate every pending class per artifact -- collapsed status shows only most blocking.
 - code = `codebase_sha_at_write` vs current `origin/main` HEAD within `referenced_paths`.
 - upstream-artifact = persisted `upstream_digests` (spec name `upstream_artifact_digests`) vs each named upstream artifact's current digest.
 - owned-snippet = `owned_snippet_digests` vs current digest of each snippet owned by todo via write-time `delivered_by` membership.
@@ -21,8 +21,8 @@ model: gpt-6.2-astra
 - MUST assess exact current evidence for every pending class; record unavailable baseline SHA/digest/snippet or unresolved reference and evidence assessed. Missing history alone neither matching digest nor automatic substantive; age alone never triggers drift. Cosmetic only if claims still hold; insufficient evidence for clean classification -> record gap and stamp substantive.
 ### 3. Stamp verdict per artifact
 - MUST stamp once per artifact, naming every evaluated class and its finding in reason: all cosmetic -> `instrukt todo stamp {slug} --drift-reviewed <artifact> cosmetic <reason>`; any substantive -> `instrukt todo stamp {slug} --drift-reviewed <artifact> substantive <reason>`. Substantive clears artifact and every downstream review verdict.
-- evidence anchor = record-writing boundary captures assessed artifact, current code, upstream artifacts, snippets, dependency evidence and unavailable provenance/unresolved references at stamp; analyzer supplies judgment and reason, never invented provenance flags.
-- cosmetic stamp = settles unchanged anchored evidence including unresolved condition; movement on any anchored dimension -> lazy expiry at future derivation and redispatch. Substantive -> owning layer (intake, architecture, diagnosis, plan) re-derives; fresh artifact write clears stamps.
-### 4. Go idle
-- MUST end worker turn once each pending artifact carries `--drift-reviewed <artifact> cosmetic|substantive <reason>`; ended turn alone completes nothing. Dispatching `todo-owner` reads updated `instrukt todo show {slug} --json` and routes next primitive in prose.
-- NEVER rewrite prepare artifacts, approve gates, start build, prompt re-derivation or prescribe next step -- analyzer only classifies.
+- evidence anchor = record-writing boundary captures assessed artifact, current code, upstream artifacts, snippets, dependency evidence and unavailable provenance/unresolved references at stamp; supply judgment and reason, never invented provenance flags.
+- cosmetic stamp = settles unchanged anchored evidence including unresolved condition; movement on any anchored dimension -> lazy expiry at future derivation and re-assessment. Substantive -> owning layer (intake, architecture, diagnosis, plan) re-derives; fresh artifact write clears stamps.
+### 4. Continue from updated ledger
+- MUST once each pending artifact carries `--drift-reviewed <artifact> cosmetic|substantive <reason>` re-read `instrukt todo show {slug} --json` and continue under `sdlc/procedure/lifecycle/overview`: proceed when all cosmetic, or re-derive invalidated preparation layer(s) (re-engaging human approval on substantive `prd` drift) before crossing build entry.
+- MUST finish classifying and stamping every pending artifact before rewriting prepare artifacts or crossing build entry.
