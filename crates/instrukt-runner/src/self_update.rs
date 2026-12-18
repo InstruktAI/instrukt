@@ -20,7 +20,7 @@ mod _tests;
 
 use std::sync::Arc;
 
-use instrukt_core::config::{Admitted, Configuration, Env, ReleaseChannel};
+use instrukt_core::config::{Configuration, Env, ReleaseChannel};
 use instrukt_core::fsx::LockGuard;
 use instrukt_core::home::Home;
 use instrukt_core::interfaces::{UpdateAssessment, UpdateFailureStage};
@@ -39,6 +39,7 @@ pub use _admit::{
 };
 pub use _converge::complete_pending_convergence;
 pub use _poll::RELEASE_REPOSITORY;
+use _route::{PassMode, PassOptions};
 pub(crate) use _route::{execute_deferred_pass, maintenance_pass, tick_route_pass};
 pub use _standing::{Standing, events_status_json};
 pub use _state::{
@@ -729,45 +730,6 @@ pub fn make_gate(clock: Arc<dyn Fn() -> Timestamp + Send + Sync>) -> Arc<instruk
     ))
 }
 
-/// Execution mode of one serialized self-update pass.
-#[derive(Clone, Copy)]
-pub(super) enum PassMode<'a> {
-    /// Inline or deferred runner pass (`instrukt tick`, `instrukt run`, or
-    /// `instrukt run --service`).
-    Inline { from_service: bool },
-    /// Finite maintenance worker (`instrukt tick --self-update`) that yields
-    /// to any live `instrukt run` or `instrukt run --service` holder.
-    MaintenanceWorker,
-    /// Published-only fallback after a definite maintenance-worker launch
-    /// refusal; preserves `reason` as an install preflight obstruction on
-    /// no-change outcomes.
-    LaunchRefusalFallback { reason: &'a str },
-}
-
-impl<'a> PassMode<'a> {
-    pub(super) fn is_from_service(self) -> bool {
-        matches!(self, Self::Inline { from_service: true })
-    }
-
-    pub(super) fn is_worker(self) -> bool {
-        matches!(self, Self::MaintenanceWorker)
-    }
-
-    pub(super) fn launch_refusal_reason(self) -> Option<&'a str> {
-        match self {
-            Self::LaunchRefusalFallback { reason } => Some(reason),
-            Self::Inline { .. } | Self::MaintenanceWorker => None,
-        }
-    }
-}
-
-pub(super) struct PassOptions<'a> {
-    pub admitted: Option<&'a Admitted>,
-    pub gate: Option<&'a instrukt_outside::Gate>,
-    pub mode: PassMode<'a>,
-    pub clock: &'a (dyn Fn() -> Timestamp + Sync),
-}
-
 pub(super) fn record_install_failure(
     cx: &PassContext<'_>,
     state: &mut SelfUpdateState,
@@ -822,13 +784,12 @@ pub(super) fn acquire_self_update_lock(home: &Home, context: &'static str) -> Op
     }
 }
 
-pub(super) fn execute_pass_on_destination(
+fn execute_pass_on_destination(
     cx: &PassContext<'_>,
     destination: &_install::InstallDestination,
     opts: &PassOptions<'_>,
 ) -> bool {
     let PassOptions {
-        admitted,
         gate,
         mode,
         clock: _clock,
@@ -914,7 +875,7 @@ pub(super) fn execute_pass_on_destination(
     }
 
     if channel == ReleaseChannel::Edge
-        && let Some(admitted) = admitted
+        && let Some(admitted) = mode.admitted_for_local_edge()
     {
         let epx = _local_pass::EdgePassContext {
             cx,

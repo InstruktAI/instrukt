@@ -11,9 +11,67 @@ use super::_checkout;
 use super::_install::{self, InstallDestination};
 use super::_poll;
 use super::_state::{read_state, redact_error};
-use super::{
-    PassContext, PassMode, PassOptions, acquire_self_update_lock, execute_pass_on_destination,
-};
+use super::{PassContext, acquire_self_update_lock, execute_pass_on_destination};
+
+/// Execution mode of one serialized self-update pass.
+///
+/// The mode determines whether local canonical `main` admission is permitted,
+/// making a launch-refusal fallback with local-build admission unrepresentable.
+#[derive(Clone, Copy)]
+pub(super) enum PassMode<'a> {
+    /// Inline or deferred runner pass (`instrukt tick`, `instrukt run`, or
+    /// `instrukt run --service`). `admitted` is `Some` when local `edge`
+    /// evaluation is permitted on this pass, or `None` for published-only
+    /// inline passes.
+    Inline {
+        from_service: bool,
+        admitted: Option<&'a Admitted>,
+    },
+    /// Finite maintenance worker (`instrukt tick --self-update`) that yields
+    /// to any live `instrukt run` or `instrukt run --service` holder.
+    MaintenanceWorker { admitted: &'a Admitted },
+    /// Published-only fallback after a definite maintenance-worker launch
+    /// refusal; never carries local-build admission and preserves `reason` as
+    /// an install preflight obstruction on no-change outcomes.
+    LaunchRefusalFallback { reason: &'a str },
+}
+
+impl<'a> PassMode<'a> {
+    pub(super) fn is_from_service(self) -> bool {
+        matches!(
+            self,
+            Self::Inline {
+                from_service: true,
+                ..
+            }
+        )
+    }
+
+    pub(super) fn is_worker(self) -> bool {
+        matches!(self, Self::MaintenanceWorker { .. })
+    }
+
+    pub(super) fn admitted_for_local_edge(self) -> Option<&'a Admitted> {
+        match self {
+            Self::Inline { admitted, .. } => admitted,
+            Self::MaintenanceWorker { admitted } => Some(admitted),
+            Self::LaunchRefusalFallback { .. } => None,
+        }
+    }
+
+    pub(super) fn launch_refusal_reason(self) -> Option<&'a str> {
+        match self {
+            Self::LaunchRefusalFallback { reason } => Some(reason),
+            Self::Inline { .. } | Self::MaintenanceWorker { .. } => None,
+        }
+    }
+}
+
+pub(super) struct PassOptions<'a> {
+    pub gate: Option<&'a instrukt_outside::Gate>,
+    pub mode: PassMode<'a>,
+    pub clock: &'a (dyn Fn() -> Timestamp + Sync),
+}
 
 /// Minute wake window used to bound maintenance worker startup wait.
 const MINUTE_WAKE_WINDOW: Duration = Duration::from_secs(60);
@@ -71,10 +129,10 @@ pub(crate) fn tick_route_pass(
             cx,
             &destination,
             &PassOptions {
-                admitted: None,
                 gate: None,
                 mode: PassMode::Inline {
                     from_service: false,
+                    admitted: None,
                 },
                 clock: &|| cx.now,
             },
@@ -131,7 +189,6 @@ pub(crate) fn tick_route_pass(
                 cx,
                 &destination,
                 &PassOptions {
-                    admitted: None,
                     gate: None,
                     mode: PassMode::LaunchRefusalFallback { reason: &redacted },
                     clock: &|| cx.now,
@@ -167,9 +224,8 @@ pub(crate) fn maintenance_pass(
         &cx,
         &destination,
         &PassOptions {
-            admitted: Some(admitted),
             gate: None,
-            mode: PassMode::MaintenanceWorker,
+            mode: PassMode::MaintenanceWorker { admitted },
             clock,
         },
     );
@@ -192,9 +248,11 @@ pub(crate) fn execute_deferred_pass(
         cx,
         &destination,
         &PassOptions {
-            admitted: Some(admitted),
             gate,
-            mode: PassMode::Inline { from_service },
+            mode: PassMode::Inline {
+                from_service,
+                admitted: Some(admitted),
+            },
             clock,
         },
     )

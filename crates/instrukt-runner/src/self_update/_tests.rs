@@ -304,6 +304,7 @@ fn convergence_failure_preserves_new_binary_backup_and_surfaces_unhealthy_standi
         *target,
         PassMode::Inline {
             from_service: false,
+            admitted: None,
         },
         None,
         true,
