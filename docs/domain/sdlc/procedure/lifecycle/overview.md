@@ -123,7 +123,9 @@ task occurrences. Optional-specialist completion and skip stamps
      `<slug>/work`. When a todo is classified irreversible with
      `workflow.irreversible_sign_off` enabled and no current human sign-off
      exists yet, record the one-way-door crossing, concrete mitigation, and
-     rollback/recovery posture in the todo's preparation context (or `log`) and
+     rollback/recovery posture in `implementation-plan` (and `architecture` when
+     present — never `log` alone, which is excluded from the irreversibility
+     sign-off preparation digest, and never by rewriting `input` or `prd`) and
      attempt `instrukt todo stamp {slug} --build-started`: the refusal records
      native `irreversibility_wait` and activates
      `waiting_for_irreversibility_sign_off` across both local conversation and
@@ -135,10 +137,12 @@ task occurrences. Optional-specialist completion and skip stamps
      sign-off without re-obtaining sign-off; whenever a mid-build design
      revision crosses a new one-way door or alters a signed-off one-way-door
      crossing, mitigation, or rollback/recovery posture, classify
-     irreversibility if needed, update the affected preparation artifact (so any
-     prior sign-off invalidates), and when `workflow.irreversible_sign_off` is
-     on attempt `--build-started` to activate native sign-off waiting, obtain
-     fresh human sign-off, and re-cross `--build-started` before continuing
+     irreversibility if needed, update `implementation-plan` (and `architecture`
+     when present) with the revised crossing, mitigation, and rollback/recovery
+     posture so any prior sign-off invalidates, and when
+     `workflow.irreversible_sign_off` is on attempt `--build-started` to
+     activate native sign-off waiting, obtain fresh human sign-off, and re-cross
+     `--build-started` before continuing
      (`sdlc/policy/preparation-artifact-quality`). If `--build-started` refuses
      for missing human PRD approval, `workflow.irreversible_sign_off`, or a
      `runner.autostart.work` hold, honor the gate (present required human

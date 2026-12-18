@@ -12,8 +12,8 @@ use super::_units::{self, Decision, Fallback, RepositoryUnits, UnitFinding, Unit
 use super::{CompressionScope, PublicationError, RepositoryView};
 use crate::config::{CONFIG_FILE_NAME, OfflineDefaults, RootDocument, classify_root};
 use crate::docs::{
-    self, Corpus, INDEX_FILE, Lens, Position, PositionIndex, RefTarget, RenderContext, Rendered,
-    Taxonomy, Values, View,
+    self, Corpus, INDEX_FILE, Lens, Position, PositionIndex, RenderContext, Rendered, Taxonomy,
+    Values, View,
 };
 use crate::ids::{DomainName, ProjectSlug, SnippetId, TodoSlug};
 
@@ -406,19 +406,15 @@ fn measure_reading_paths(
 
     // Ambient `docs/system/` baseline snippets loaded at startup are omitted
     // from non-system closures, matching `instrukt docs get <id> --closure`.
-    let mut ambient_system = BTreeSet::new();
-    if let Some(sys_index) = indexes.get(system) {
-        let mut expanded = Vec::new();
-        let mut visited = BTreeSet::new();
-        for id in sys_index.expanded() {
-            collect_closure(id, corpus, indexes, lens, &mut visited, &mut expanded);
-        }
-        for id in expanded {
-            if id.domain().as_ref() == Some(system) {
-                ambient_system.insert(id);
-            }
-        }
-    }
+    let ambient_system: BTreeSet<SnippetId> = indexes
+        .get(system)
+        .map(|sys_index| {
+            docs::checkout_closure(sys_index.expanded(), corpus, indexes, lens, true)
+                .into_iter()
+                .filter(|id| id.domain().as_ref() == Some(system))
+                .collect()
+        })
+        .unwrap_or_default();
 
     let units_repo = RepositoryUnits::of(view);
     let cx = RenderContext {
@@ -477,11 +473,7 @@ fn measure_reading_paths(
         if domain == system {
             continue;
         }
-        let mut order = Vec::new();
-        let mut visited = BTreeSet::new();
-        for id in index.expanded() {
-            collect_closure(id, corpus, indexes, lens, &mut visited, &mut order);
-        }
+        let closure_ids = docs::checkout_closure(index.expanded(), corpus, indexes, lens, true);
         let mut stats = ReadingPathBudget {
             kind: ReadingPathKind::Domain,
             id: domain.as_str().to_owned(),
@@ -493,7 +485,7 @@ fn measure_reading_paths(
             compressed_snippets: 0,
             prose_snippets: 0,
         };
-        for id in order {
+        for id in closure_ids {
             if ambient_system.contains(&id) {
                 continue;
             }
@@ -528,9 +520,8 @@ fn measure_reading_paths(
     role_procedures.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (proc_id, role) in role_procedures {
-        let mut order = Vec::new();
-        let mut visited = BTreeSet::new();
-        collect_closure(&proc_id, corpus, indexes, lens, &mut visited, &mut order);
+        let closure_ids =
+            docs::checkout_closure(std::slice::from_ref(&proc_id), corpus, indexes, lens, true);
         let omit_system = proc_id.domain().as_ref() != Some(system);
         let mut stats = ReadingPathBudget {
             kind: ReadingPathKind::Procedure,
@@ -543,7 +534,7 @@ fn measure_reading_paths(
             compressed_snippets: 0,
             prose_snippets: 0,
         };
-        for id in order {
+        for id in closure_ids {
             if omit_system && ambient_system.contains(&id) {
                 continue;
             }
@@ -563,41 +554,6 @@ fn measure_reading_paths(
     }
 
     out
-}
-
-fn collect_closure(
-    id: &SnippetId,
-    corpus: &Corpus,
-    indexes: &BTreeMap<DomainName, PositionIndex>,
-    lens: Lens<'_>,
-    visited: &mut BTreeSet<SnippetId>,
-    order: &mut Vec<SnippetId>,
-) {
-    if !visited.insert(id.clone()) {
-        return;
-    }
-    let Some(snippet) = corpus.snippet(id) else {
-        return;
-    };
-    let View::Visible { version, .. } = snippet.view(lens) else {
-        return;
-    };
-    for reference in version.required_reads() {
-        match &reference.target {
-            Some(RefTarget::Snippet(target_id)) => {
-                collect_closure(target_id, corpus, indexes, lens, visited, order);
-            }
-            Some(RefTarget::Domain(domain)) => {
-                if let Some(index) = indexes.get(domain) {
-                    for expanded_id in index.expanded() {
-                        collect_closure(expanded_id, corpus, indexes, lens, visited, order);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    order.push(id.clone());
 }
 
 struct CheckoutGlobal<'a> {
@@ -999,5 +955,40 @@ mod tests {
             proc_path.compressed_bytes + proc_path.prose_bytes
         );
         assert!(proc_path.words >= 6000);
+
+        // Lens-aware closure: a pending required read inside a planned block is included under
+        // Lens::Target(&slug) and omitted under Lens::Current.
+        let todo = TodoSlug::parse("add-extra").unwrap();
+        let extra = "---\ndescription: Extra.\ndelivered_by:\n  - add-extra\n---\n# Extra — Policy\n\n## Rules\n\n- Extra pending rule.\n";
+        let proc_with_pending = "---\ndescription: Run role.\nrole: worker\n---\n# Worker — Procedure\n\n## Required reads\n\n- system/policy/sys\n- acme\n<!-- planned:add-extra -->\n- acme/policy/extra\n<!-- /planned -->\n\n## Steps\n\n- Do work.\n";
+        write_file(root, "docs/domain/acme/policy/extra.md", extra);
+        write_file(
+            root,
+            "docs/domain/acme/procedure/work.md",
+            proc_with_pending,
+        );
+
+        let current_report = check_budget_in_view(RepositoryView::WorkingTree(root), None).unwrap();
+        assert!(current_report.passed(), "{current_report:?}");
+        let current_proc = current_report
+            .reading_paths
+            .iter()
+            .find(|p| p.id == "acme/procedure/work")
+            .unwrap();
+        assert_eq!(current_proc.prose_snippets, 1);
+
+        let target_report =
+            check_budget_in_view(RepositoryView::WorkingTree(root), Some(&todo)).unwrap();
+        assert!(target_report.passed(), "{target_report:?}");
+        let target_proc = target_report
+            .reading_paths
+            .iter()
+            .find(|p| p.id == "acme/procedure/work")
+            .unwrap();
+        assert_eq!(
+            target_proc.prose_snippets, 2,
+            "target lens must include pending required read from planned block"
+        );
+        assert!(target_proc.bytes > current_proc.bytes);
     }
 }

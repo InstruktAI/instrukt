@@ -317,13 +317,12 @@ before full code reality is met, not stone tablets.
   mitigation factors, or rollback/recovery posture — because `log` and pending
   snippets are excluded from the irreversibility sign-off preparation digest,
   the continuing owner MUST classify irreversibility if not yet classified and
-  update the affected preparation artifact (`implementation-plan` or
-  `architecture` when present, or `prd`/`input` otherwise) with the revised
-  crossing, mitigation, and rollback/recovery posture so any prior sign-off
-  invalidates; when `workflow.irreversible_sign_off` is enabled, attempt
-  `--build-started` to activate native sign-off waiting, obtain fresh human
-  irreversibility sign-off, and re-cross `--build-started` before continuing
-  executable work or handing off. A
+  update `implementation-plan` (and `architecture` when present) with the
+  revised crossing, mitigation, and rollback/recovery posture so any prior
+  sign-off invalidates; when `workflow.irreversible_sign_off` is enabled,
+  attempt `--build-started` to activate native sign-off waiting, obtain fresh
+  human irreversibility sign-off, and re-cross `--build-started` before
+  continuing executable work or handing off. A
   delegated builder pauses and surfaces any design contradiction to
   `todo-orchestrator` for design reconsideration rather than silently inventing
   parallel mechanisms or patching around it.

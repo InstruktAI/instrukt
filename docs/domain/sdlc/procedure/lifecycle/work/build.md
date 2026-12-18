@@ -82,12 +82,14 @@ rejection pass.)
        `runner.autostart.work` holds, and recording the `<slug>/work` branch for
        PR reflection). When the todo is classified irreversible with
        `workflow.irreversible_sign_off` enabled and no current human sign-off,
-       attempting `--build-started` records native `irreversibility_wait` and
-       refuses so native GitHub and local sign-off wakeups activate cleanly
-       without needing `plan-reviewer` or a manual hold
-       (`sdlc/procedure/lifecycle/overview`). Never write or rewrite a
-       preparation artifact after human irreversibility sign-off without
-       re-obtaining sign-off.
+       record the one-way-door crossing, concrete mitigation, and
+       rollback/recovery posture in `implementation-plan` (and `architecture`
+       when present — never `log` alone, and never by rewriting `input` or
+       `prd`), then attempt `--build-started` so native `irreversibility_wait`
+       and GitHub/local sign-off wakeups activate cleanly without needing
+       `plan-reviewer` or a manual hold (`sdlc/procedure/lifecycle/overview`).
+       Never write or rewrite a preparation artifact after human irreversibility
+       sign-off without re-obtaining sign-off.
      - An optional delegated `builder` never writes or rewrites
        `implementation-plan` or other upstream preparation artifacts; it
        confirms from `instrukt todo show {slug}` that active build-entry
@@ -120,9 +122,10 @@ rejection pass.)
        one-way-door crossing, mitigation, or rollback/recovery posture —
        classify irreversibility if needed and update `implementation-plan` (and
        `architecture` when present); when `workflow.irreversible_sign_off` is
-       enabled, run `plan-reviewer`, obtain fresh human irreversibility
-       sign-off, and re-cross `--build-started` before continuing executable
-       edits. A delegated `builder` pauses and
+       enabled, attempt `--build-started` to activate native sign-off waiting,
+       obtain fresh human irreversibility sign-off, and re-cross
+       `--build-started` before continuing executable edits. A delegated
+       `builder` pauses and
        surfaces any design contradiction to `todo-orchestrator`.
 3. **Implement cleanly inside `<slug>/work`.**
    - Resolve the active worktree root with `git rev-parse --show-toplevel` and
