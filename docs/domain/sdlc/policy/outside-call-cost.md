@@ -23,10 +23,15 @@ description: What a system may spend on a service it does not run — calls foll
   arrive, such as a service that sends nothing or an installation no service
   can reach; it is a setting that installation declares, and its design
   states what it costs per subject and per hour.
-- **The system knows what it wrote from its own record.** It writes to an
-  outside service where its record differs from what it last wrote there, and
-  reads its own writes back only when an event or the safety net reports that
-  someone else changed them.
+- **Prefer knowing recurring external state from the system's own record,
+  weighed against architectural economy.** For repeated or sweeping reflection,
+  write where the local record differs from what was last written and read back
+  only on an event, safety net, write confirmation, or uncertain-write
+  recovery. For rare or one-shot event-driven transitions, bounded live
+  reconciliation is permitted when maintaining a persistent local mirror, cache,
+  or TTL retention state machine would add disproportionate complexity relative
+  to the measured call cost (`sdlc/policy/code-quality`); explicitly state
+  cold-start and ambiguous-write behavior.
 - **A design that calls an outside service states its cost.** Anything that
   runs without a request (a loop, a schedule, a retry, a sweep) and anything
   that calls a service the project does not run states three numbers: the

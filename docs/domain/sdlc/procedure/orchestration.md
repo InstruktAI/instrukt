@@ -53,18 +53,18 @@ The workflow boundary refuses every preparation or build verdict unless the
 phase-specific report exists and binds its current digest together with the
 current reviewed target. The orchestrator verifies the report's substance:
 
-1. Open the current phase-specific report and confirm every required review
-   lane or preparation-review section is present with substantive analysis.
-2. When the review reports zero Important-or-higher findings, verify the
-   required `Why No Issues` evidence is specific to the target.
+1. Open the current phase-specific report and confirm it substantively judges
+   the whole change and the surfaces actually touched, with grounded `Method:`
+   and evidence on every finding.
+2. When the review reports zero blocking findings, verify the required
+   `Why No Issues` evidence is specific to the target.
 3. If either check fails, reject the review and re-dispatch with the reviewer
    role's configured selection, passing only coordinates naming the prior
-   report digest and the missing sections or lanes
-   (`sdlc/procedure/lifecycle/review`).
+   report digest and the missing substance (`sdlc/procedure/lifecycle/review`).
 
-This is a document-quality check, not a second code or artifact review. Digest
-binding proves which report exists; the orchestrator verifies that the reviewer
-actually did the work recorded there.
+This is a substance check, not a second code review and not a checklist-form
+audit. Digest binding proves which report exists; the orchestrator verifies
+that the reviewer actually examined the change.
 
 ### Orchestration Loop
 
@@ -262,46 +262,40 @@ completed todo orchestrator threads, session ending and cleanup belong to the
 runtime. If
 recovery cannot complete, preserve the pending step and report the anomaly.
 
-### Review Threshold Handling (Orchestrator-Owned)
+### Review Convergence & Upward Correction (Orchestrator-Owned)
 
-When a preparation or work review reaches its documented threshold, the count
-is reported once and nothing is refused. Continuation stays with this
-orchestrator: it requests another pass only when it can establish what remains
-unresolved and why the next act resolves it within the frozen scope
-(`sdlc/procedure/lifecycle/review`). The reviewer retains its verdict, the
-producer retains its finding dispositions, and this orchestrator retains
-lifecycle execution and state mutation.
-`general/policy/human-contract` governs any escalation.
+This session owns convergence and proportion across the review loop
+(`sdlc/procedure/lifecycle/review`). When a review reaches its documented
+threshold, repeats on the same invariant, or remediation begins adding
+disproportionate machinery (caches, recovery state machines, cross-context
+coupling) relative to the authorized outcome, stop symptom patching:
 
-1. Inspect current evidence:
-   - `instrukt todo artifacts read {slug} review-findings`
-   - Fix commits since `review_baseline_commit`
+1. Inspect current evidence (`review-findings`, commits since baseline, and the
+   architectural-cost questions in `sdlc/policy/preparation-artifact-quality`).
 2. Decide and act:
-   - If any unresolved **Requirement-Violation**, **Critical**, or **Important**
-     finding remains, keep `review=changes_requested`. Record the blocker summary
-     in the phase-specific review artifact. Preserve the required sessions
-     and name the next contribution's agent owner. No approve is stamped
-     while a finding remains unresolved.
-   - If every finding is resolved, have the responsible reviewer record the approving verdict. The verdict is
-     arithmetic: zero unresolved findings means APPROVE.
-   - If the loop is stuck or its remediation has become disproportionate to the
-     concern, stop continuation, record the grounded cause, and route the next
-     contribution under the shared review procedure. A technical recovery,
-     return to an owning phase, or further bounded review does not require
-     human approval. A decision in the closed human lane does.
-3. Record rationale in todo artifacts so the closure is auditable.
+   - If unresolved blocking findings remain and a clean, proportionate fix
+     resolves them within frozen intent, remediate (directly as continuing
+     engineering owner or via the responsible producer) and return for focused
+     delta re-review. No `APPROVE` is stamped while a blocking finding stands.
+   - If the loop is churning, repeating on the same invariant, or exposing a
+     flawed design premise, **reopen the design**: compare the current approach
+     against the smallest working extension of an existing flow (consulting one
+     independent adversarial peer under `sdlc/policy/peer-invocation` when
+     consequential) and simplify before another review pass. Never prescribe
+     ad-hoc workarounds in a worker brief or transfer technical trade-offs
+     (cache retention, API call strategies, module boundaries) to the human
+     (`general/principle/stewardship`).
+   - If every finding is resolved, have the responsible reviewer record the
+     approving verdict.
+3. Record concise rationale in the todo `log` so the technical turn is
+   auditable.
 
-The orchestrator never stamps an outcome on a worker's behalf. The responsible
-worker writes the complete phase-specific report and stamps its own verdict.
-If the stamp is missing, read the child's ending and current evidence, then
-return that obligation to the retained worker through a bounded follow-up.
-Preserve unresolved absence through the recovery path.
-
-The orchestrator must not rebrand Requirement-Violation, Critical, or Important
-findings as "non-blocking", "follow-up", "suggestion", or any other reduced
-category to reach approve. Per the review procedure severity schema, such
-findings block regardless of round count. The schema has three tiers and every
-tier blocks the verdict — there is no fourth tier and no deferral path.
+The orchestrator never stamps a verdict on an independent reviewer's or
+verifier's behalf, and never rebrands unresolved blocking findings as
+non-blocking to force approval. Where a finding rests solely on an ungrounded
+premise or a tier-4 craft preference with no material consequence
+(`sdlc/policy/code-quality`), contest and reject it on the record through
+`sdlc/procedure/lifecycle/fix-review-findings` rather than silencing it.
 
 ## Preconditions
 

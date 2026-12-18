@@ -1,6 +1,6 @@
 ---
 eval: true
-description: Review a lifecycle build by slug against its prepared intent, plan, implementation, and shared review contract.
+description: Independently review a lifecycle build by slug against its approved intent, repository architecture, and shared whole-change review contract.
 role: build-reviewer
 parameters:
   - name: slug
@@ -12,33 +12,31 @@ parameters:
 ## Required reads
 
 - [sdlc/procedure/lifecycle/review](../review.md)
-- [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
-- [sdlc/policy/definition-of-done](../../../policy/definition-of-done.md)
-- [sdlc/policy/testing](../../../policy/testing.md)
-- [sdlc/policy/code-quality](../../../policy/code-quality.md)
-- [sdlc/policy/code-quality-practices](../../../policy/code-quality-practices.md)
-- [sdlc/policy/backward-compatibility-hygiene](../../../policy/backward-compatibility-hygiene.md)
-- [sdlc/policy/security-awareness](../../../policy/security-awareness.md)
 
 ## Goal
 
-Perform independent static white-box review of the implementation dispatched
-for one slug against its approved intent, prepared artifacts, and standards,
-ahead of downstream live behavioral verification (`sdlc/procedure/lifecycle/overview`).
-The slug supplies the review context; the shared review procedure supplies the
-review judgment and static review boundary (`sdlc/procedure/lifecycle/review`).
+Perform independent static white-box review of the committed candidate HEAD for
+one slug against its approved intent, repository architecture and homes, and
+engineering standards, ahead of downstream live behavioral verification
+(`sdlc/procedure/lifecycle/overview`). Load surface-triggered specialist
+policies (`sdlc/policy/definition-of-done-lanes`, `sdlc/policy/testing`,
+`sdlc/policy/quality-predicate-registry`, `sdlc/policy/backward-compatibility-hygiene`,
+`sdlc/policy/security-awareness`, `sdlc/policy/code-quality-practices`,
+`sdlc/policy/preparation-artifact-quality`) on demand for the surfaces the diff
+actually touches. The shared review procedure (`sdlc/procedure/lifecycle/review`) owns execution,
+consequence-based severity, and the static review boundary;
+`sdlc/policy/definition-of-done-lanes` defines the five organizing lenses and
+surface-triggered specialist checks.
 
 ## Preconditions
 
-- The slug was supplied by the dispatching `todo-orchestrator`.
+- The slug was supplied by `todo-orchestrator`, and `<slug>/work` holds a clean
+  committed candidate HEAD for review.
 - The `input` artifact resolves for every kind; a feature also has its approved
-  `prd`, and a bug has its `diagnosis` when diagnosis was dispatched.
-- `implementation-plan` and `plan-review-findings` are readable when planning
-  was dispatched (fast-track bounded bugs and small localized changes review
-  directly against `input` and any settled `diagnosis`).
-- `architecture` is readable when present and not skipped.
-- `quality-checklist` is readable when present.
-- The build phase completed for the slug.
+  `prd`, and a bug has its `diagnosis` when diagnosis was recorded.
+- Optional preparation artifacts (`architecture`, `implementation-plan`,
+  `plan-review-findings`, `quality-checklist`) are read when present; their
+  absence on the default continuing-owner route is normal, not a defect.
 
 ## Steps
 
@@ -50,56 +48,44 @@ Apply these configured action values to the identified assignment and session.
 
 <!-- @config: runtime.message_peer -->
 
-### 1. Establish the slug's review context
+### 1. Establish the slug's review context from primary sources first
 
 Use the slug supplied by the dispatch. A build reviewer never selects work from
 `instrukt todo list`.
 
-Apply the artifact-discovery rule from
-`sdlc/policy/preparation-artifact-quality`: list the slug's
-artifacts, read `log` when present, and read every artifact relevant to the
-review.
+List the slug's artifacts (`instrukt todo artifacts list {slug}`) and ground
+from primary sources **before** reading the diff or the author's design notes:
 
-Read in full (for every artifact present on the slug):
+1. **Authorized intent:** read `input` and, for a feature, approved `prd`. For
+   a bug, also read `diagnosis` when present. Derived artifacts never replace
+   `input`.
+2. **Existing system & homes:** read the project's architecture homes map
+   (`homes` when present), relevant domain/feature specs via `instrukt docs`,
+   and trace the nearest working comparable flow in the codebase so you form an
+   independent view of the smallest economical extension before seeing the
+   author's implementation.
+3. **Author context (when present):** read `log`, any optional `architecture`,
+   `implementation-plan`, `plan-review-findings`, or `quality-checklist`, and
+   the pending doc snippets authored in `<slug>/work`.
 
-- `input` and, for a feature, `prd`. For a bug, also read `diagnosis` when present.
-  Derived artifacts do not replace `input`.
+The recorded `input` and its approved derivations outrank any optional plan or
+design note as scope authority. A behavioral delta that the intent does not
+call for is a Critical scope finding even if a plan included it. For a bug,
+`input` sharpened by `diagnosis` is the scope authority.
 
-- `architecture` when present, plus the pending domain or design snippets
-  authored in `<slug>/work`.
-- `implementation-plan` and `plan-review-findings` when present.
-- `quality-checklist` when present.
-- The relevant project README, generated agent instructions, and current
-  project documentation through `instrukt docs`.
-
-The recorded `input` and its approved derivations outrank the plan as scope authority. A behavioral delta
-that the intent does not call for is a Critical scope finding even when the
-approved plan contains it. For a bug, `input` sharpened by `diagnosis` is the
-scope authority.
-
-The plan's file placement, helper names, and decomposition anticipate the work
-and do not bound it (`sdlc/policy/preparation-artifact-quality`). A difference
-between them and the diff is not a finding by itself; a finding cites the
-contract the difference violates and establishes the contradiction
-(`sdlc/procedure/lifecycle/review`). The departures the builder recorded in
-`log` are its stated reasons, and the review checks them independently against
-the diff.
-
-State what every required outcome promises before running a lane. Reading only
-the diff is insufficient.
+Any optional plan's file placement, helper names, and decomposition are a
+working hypothesis and do not bind the implementation. A difference between
+them and the diff is not a finding by itself; a finding cites the contract the
+difference violates and establishes its material consequence
+(`sdlc/procedure/lifecycle/review`).
 
 Reconstruct the required outcomes independently from the intent, contract
-delta, applicable governing principles, and verified blast radius. Compare
-that set with the plan and the diff; checking only the plan's listed tasks can
-miss an escaped regression. Trace both directions: each required outcome to
-the implementation that delivers it, and each material element of the diff to
-authorized intent or a principle applied to verified substrate. An element
-tracing to neither is invention and a finding. Handling of an unreachable
-condition (`sdlc/concept/defect-evidence`) traces to neither unless the plan
-carries it or `sdlc/policy/security-awareness` requires it on a path a party
-without reach to the asset can drive input into. An outcome absent from the plan
-is a preparation defect reported to the orchestrator for its kickback decision; an outcome the diff fails to
-deliver is a build finding.
+delta, applicable governing principles, and verified blast radius. Trace both
+directions: each required outcome to the implementation and real proof that
+deliver it, and each material mechanism, durable store, or protocol in the diff
+to authorized intent and architectural economy (asking whether a smaller
+extension of an existing path would suffice). An element tracing to neither is
+invention or disproportionate cost and a finding.
 
 Use merge-base to focus the implementation diff:
 
@@ -111,21 +97,18 @@ git diff $(git merge-base HEAD origin/main)..HEAD
 Orchestrator-managed state files are task context. Do not raise findings for
 them unless the review scope explicitly includes planning or state edits.
 
-### 2. Check build completeness
+### 2. Check delivery completeness and deferrals
 
-- When `implementation-plan` is present, every planned task is delivered by a
-  commit or explicitly deferred under the plan; when no plan was dispatched
-  (fast track), the recorded `input` intent (sharpened by `diagnosis` when
-  present) is completely delivered.
-- Every deferred task is justified. A deferred task whose subject is a defect
-  in the delivered change is not justified: the delivery is incomplete.
+- Every material outcome in the authorized intent (`prd`, or `input` sharpened
+  by `diagnosis`) is completely delivered by the committed HEAD.
+- Every recorded deferral (`deferrals` or `log` when present) is genuinely out
+  of scope; a deferral whose subject is a defect in the delivered change leaves
+  the delivery incomplete.
 - Every ratchet candidate names the structural-ratchet condition that failed
-  (`sdlc/policy/definition-of-done`); a qualifying deepening left undone is
-  unjustified.
-- An observation needs no justification. One whose subject lies inside the
-  delivered change is judged as a defect of the delivery.
+  (`sdlc/policy/definition-of-done`); a qualifying deepening left undone on the
+  change path is unjustified.
 
-An undelivered task without a deferral, or an unjustified deferral, yields
+An undelivered required outcome or an unjustified deferral yields
 `REQUEST CHANGES`.
 
 ### 3. Execute the shared review contract
@@ -134,18 +117,19 @@ Execute `sdlc/procedure/lifecycle/review` in full.
 
 For this invocation:
 
-- The target is the dispatched slug.
+- The target is the dispatched slug's exact committed HEAD.
 - The applicable contract is the approved intent and its success criteria.
-- The scope lane runs.
-- All catalog lanes run according to their trigger conditions.
+- Evaluate whole-change across the five organizing lenses, loading specialist
+  checks from `sdlc/policy/definition-of-done-lanes` and domain/language
+  policies on demand for the surfaces the diff touches.
 - Static review boundary: downstream live verification
   (`sdlc/procedure/lifecycle/work/verify`) and suite execution
   (`sdlc/procedure/lifecycle/integrate`) run in their own stages
   (`sdlc/procedure/lifecycle/review`).
-- Builder entries in `quality-checklist` direct attention but never
+- Author notes in `log` or `quality-checklist` direct attention but never
   substitute for independent review of the diff.
 
-- **Post-build irreversibility check (repository todos):** Verify that the committed diff implements the prepared mitigation and rollback/recovery safeguards for classified todos, and check whether the implementation introduced a previously unseen one-way door (`general/principle/intelligence-boundaries`). When the diff crosses an unclassified one-way door, record the irreversible classification and one-way-door reason directly through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`) so the opt-in sign-off gate stops hand-off until human sign-off (`general/policy/leadership`), and file findings when mitigation or rollback coverage is missing.
+- **Post-build irreversibility check (repository todos):** Verify that the committed diff implements the currently signed-off mitigation and rollback/recovery safeguards for classified todos — and if a mid-build design revision changed the one-way-door crossing, mitigation factors, or rollback/recovery posture without updating `implementation-plan` (or `architecture`) and re-obtaining fresh human irreversibility sign-off (`sdlc/policy/preparation-artifact-quality`, `sdlc/procedure/lifecycle/review`), file a **Critical** finding — and check whether the implementation introduced a previously unseen one-way door (`general/principle/intelligence-boundaries`). When the diff crosses an unclassified one-way door, record the irreversible classification and one-way-door reason directly through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`) so the opt-in sign-off gate stops hand-off until human sign-off (`general/policy/leadership`), and file findings when mitigation or rollback coverage is missing.
 
 ### 4. Persist the build-review result
 

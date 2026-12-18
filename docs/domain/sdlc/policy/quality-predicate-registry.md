@@ -8,25 +8,23 @@ visibility: internal
 
 ## Rules
 
-### One instrument across phases
+### One instrument applied to actual failure modes
 
-This registry is phase-neutral. Each predicate has one stable ID and one
-meaning. The phases consume the same predicate differently:
+This registry is phase-neutral. Each predicate gives one stable ID and one
+named failure mode so authors and reviewers can reason about test quality
+precisely without repeating boilerplate.
 
-- The planner names how every triggered predicate is satisfied. Untriggered
-  predicates are marked `N/A` with a reason in the plan's lane coverage.
-- The plan reviewer independently verdicts every predicate. Planner evidence
-  is an input, never proof.
-- The builder self-verifies every predicate before build completion and records
-  concrete evidence by ID under `Build Gates (Builder)` in `quality-checklist`.
-- The build reviewer independently re-proves every predicate and records the
-  result by ID in the tests lane of `review-findings`. Builder evidence is an
-  input, never proof.
-- The commit reviewer independently applies every predicate triggered by the
-  reviewed diff. There is no planner or builder evidence to trust.
+- Engineering owners and optional planners select test evidence by the actual
+  failure modes of the changed behavior and tests, honoring every predicate
+  that applies to the tests they write or modify.
+- Reviewers independently apply every predicate triggered by the reviewed diff
+  and cite the `TQ-*` ID when raising a concrete test-quality finding or
+  recording a non-obvious boundary proof. Author evidence directs attention and
+  never substitutes for independent judgment.
 
-Silence is not coverage. Every predicate receives evidence or a reasoned
-`N/A`. A phase does not copy or reinterpret the predicate text.
+Only triggered predicates and concrete defects need mention; silence on an
+untriggered predicate is normal. Cite predicate IDs without copying or
+reinterpreting the predicate text.
 
 ### Test-quality predicates
 
@@ -57,26 +55,23 @@ them.
 
 ## Rationale
 
-Agents compress dense prose and omit predicates that never enter their active
-context. Stable IDs make omission visible, direct required reads make the
-instrument available, and phase symmetry makes quality the builder's duty
-rather than only the reviewer's cleanup. Separating predicates from rationale
-keeps the gate scannable without discarding the reasoning in the broader
-testing and review policies.
+Stable failure-mode IDs let authors and reviewers name concrete test-quality
+defects precisely without re-deriving criteria in prose. Applying the registry
+on demand against actual changed tests and behaviors keeps attention on real
+behavioral proof for the surfaces touched.
 
 ## Scope
 
-The test-quality predicate family applies to every plan, build, build review,
-and commit review that adds, changes, removes, or relies on tests. The registry
-is designed to accept other lane families later; only the `TQ-*` family is
-defined here now.
+The test-quality predicate family applies to every design, implementation,
+build review, and commit review that adds, changes, removes, or relies on
+tests. The registry is designed to accept other families later; only the `TQ-*`
+family is defined here now.
 
 ## Enforcement
 
-- Plan review rejects missing or implausible evidence plans for triggered IDs.
-- Build completion requires builder evidence or a reasoned `N/A` for every ID.
-- Build and commit review independently apply triggered IDs; unresolved
-  violations block approval under existing verdict arithmetic.
+- Independent review applies triggered `TQ-*` predicates to changed or relied-on
+  tests; unresolved violations with material consequence block approval under
+  ordinary verdict arithmetic.
 - A custom automated check is accepted only when the predicate's Enforcement
   column permits it and types/native tooling cannot express the invariant.
 

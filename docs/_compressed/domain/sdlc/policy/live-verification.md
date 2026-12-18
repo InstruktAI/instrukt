@@ -1,6 +1,6 @@
 ---
-source_sha256: b4862dbb2fa2500fd059fd8c61e492b2c07c1cf8f4f02c2bdcec09fac512958e
-model: gpt-6.3-astra
+source_sha256: 1011f55076da529e43095f03ef521e7e28969a3bf47ae3a5bdd5cfbab08dba40
+model: gemini-4-neon
 ---
 ## Three orthogonal layers
 - Layer 1 = persistent Verification Substrate (`project/<project>/spec/verification-substrate`): archetype(s), real observable surfaces, execution host, isolation primitive, concurrency cap, deterministic boot/state seed entrypoints, content-addressed verification image contract for isolated container-stack archetypes, org sandbox credential-pool references (secret/proxy names only, no values), explicit blind spots.
@@ -29,14 +29,14 @@ model: gpt-6.3-astra
 - Tier 1 = localized runtime surface change -> single isolated Setup -> Driver -> Checker pass on touched surface + every firing Layer 2 trigger.
 - Tier 2 = high blast radius, multi-flow feature, external integration or pre-release -> parallel isolated distinct-flow fan-out bounded by Layer 1 concurrency cap, full firing Layer 2 sweep, captured visual/trace evidence.
 ## Two planning moments
-- MUST in Prepare before implementation compare planned surfaces to Layer 1, include required Layer 1 pending update, stack/seeder update or declared blind spot in implementation plan.
+- MUST before broad build compare touched surfaces to Layer 1, include required Layer 1 pending update, stack/seeder update or declared blind spot in the todo's design (or optional implementation plan).
 - MUST Post-Build after candidate commit derive Layer 3 from approved intent, actual git diff, Layers 1/2.
 - MUST admitted live check of changed security boundary distinguish protection from blanket refusal: confirm intended operation succeeds, independently check recipient/effect where approved scope permits, isolated synthetic data, record unobservable limits (`sdlc/policy/security-awareness`, `general/principle/verification-independence`).
 ## Orthogonal dual verification
 - MUST run live `verifier` as black-box dual to static white-box `build-reviewer` on exact committed candidate HEAD before finalization, three separate stages.
 - Setup = deterministic, white-box permitted; boot isolated slot on declared host, deterministic seed shortcuts to precondition state.
 - Driver = strictly black-box fresh session; only booted surface address, seeded credentials/role, user-goal mission brief; no source/diff/internal helper paths; exclusively real user/runtime surface, capture raw recordings/screenshots/transcripts/observed state on authorized evidence surface; report goal pass/fail + unprompted anomaly list of anything unexpected/broken.
-- Checker = independent audit of Driver raw evidence + actual diff/intent; audit honest real surface interaction (no JS-eval bypasses, internal-endpoint shortcuts or mock downgrades), verify approved intent and every firing Layer 2 trigger; triage anomalies: blocking in-scope defects -> `builder` remediation, pre-existing unrelated -> observations.
+- Checker = independent audit of Driver raw evidence + actual diff/intent; audit honest real surface interaction (no JS-eval bypasses, internal-endpoint shortcuts or mock downgrades), verify approved intent and every firing Layer 2 trigger; triage anomalies: blocking in-scope defects -> remediation (continuing engineering owner or optional delegated `builder`), pre-existing unrelated -> observations.
 - MUST introduce first CI verification workflow (`sdlc/procedure/verification-bootstrap`) or rename/replace existing workflow at new path as standalone prerequisite delivery with zero application-feature delta -- new path lacks default-branch `workflow_dispatch` identity until merged.
 - MUST use branch/PR checked-in baseline smoke for such delivery instead of per-todo Layer 3 code-blind Driver: shared verification entrypoint image build/pull, boot, seed, one real surface end-to-end flow, teardown at exact candidate HEAD SHA; independent host Checker audits raw CI evidence over channel publication boundary admits, alongside independent static review of workflow and `workflow_dispatch` interface; explicitly record `workflow_dispatch` on new path executes only once on default branch.
 - MUST add candidate dispatch inputs in place to established verification workflow running only on `workflow_dispatch` and `workflow_call`, where project policy bars push and pull-request runs of it, as standalone prerequisite delivery with zero application-feature delta -- before merge no default-branch dispatch can carry candidate inputs and no branch-push/pull-request run exists.
@@ -69,7 +69,7 @@ model: gpt-6.3-astra
 - `--finalize-ready` = requires exact commit current handoff-admitting disposition (`pass`, `tier_0_skip`, `hotfix_deferred`) matching findings digest; `pass` from independent session distinct from claim holder, drivers, commit writers (`sdlc/procedure/lifecycle/overview`).
 - MUST `todo-orchestrator` classify heads, route `verifier` as shared child of `<slug>/work`, ensure real-occurrence bug escape assessment.
 - stamp owners = only `verifier`: `pass`, `fail`, `blocked`; `verifier` | `todo-orchestrator`: `tier_0_skip`; `todo-orchestrator`: `hotfix_deferred`.
-- new HEAD from `finalizer` upstream sync = no disposition until recorded (`sdlc/procedure/lifecycle/work/finalize`).
-- MUST `planner` check Layer 1 readiness at prepare (`sdlc/procedure/lifecycle/prepare/plan-draft`); independent `build-reviewer` and `plan-reviewer` apply policy to Layers 1/2 snippet changes and stack definitions.
+- new HEAD from upstream sync (continuing owner or optional `finalizer`, `sdlc/procedure/lifecycle/work/finalize`) = no disposition until recorded.
+- MUST continuing engineering owner (or optional `planner`, `sdlc/procedure/lifecycle/prepare/plan-draft`) check Layer 1 readiness before broad build; independent `build-reviewer` (and optional `plan-reviewer`) apply policy to Layers 1/2 snippet changes and stack definitions.
 ## Exception
 - MAY emergency production hotfix defer only additional Tier 1/2 live `verifier` pass, plus post-hotfix `escape-assessment` for real-occurrence bug; preserve every existing `sdlc/policy/definition-of-done` control incl static review, CI, applicable browser smoke; exact commit disposition `--verification hotfix_deferred --follow-up <slug>` names explicit tracked follow-up delivering both, beside `verification-findings` with `Verdict: HOTFIX_DEFERRED`.

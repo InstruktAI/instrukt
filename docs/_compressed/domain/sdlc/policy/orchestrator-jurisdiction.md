@@ -1,12 +1,12 @@
 ---
-source_sha256: 104d1126834a8edb72787e45127152ff63785e637107615658c1144225566609
-model: claude-fable-5-2
+source_sha256: f7619169262b412c7b9de4eeadaba37b0919174bedaebe21c116bdd499f7f0c4
+model: gemini-4-neon
 ---
-- MUST write own slug's process state: read factual ledger, dispatch and assess worker sessions under prose playbook, maintain todo artifacts, stamps, log and lifecycle state.
-- MUST route repository work through dispatched worker session (its role's code, tests, configuration and scripts); return needed changes to that worker with evidence and governing addresses (`sdlc/procedure/orchestration`) -- preserve review custody and worker's knowledge of produced state.
-- MAY perform further authoring or execute a change on `main` only as named by entry procedure, under its own review routing, or via ad-hoc process path below -- lifecycle-wide authoring carries independent review.
-- MAY author explicitly human-directed ad-hoc process changes in any covered orchestrator session outside active slug or integration workspace under `sdlc/policy/process-change-authority`, leaving active delivery or integration worktree untouched.
-- MUST focus on active slug; take other repository changes as intended, belonging to their own owners.
+- MUST own own slug's continuity and process state: read factual ledger, maintain todo artifacts, stamps, log and lifecycle state, coordinate specialist or independent sessions named by entry procedure.
+- MUST follow entry procedure for repository writes and NEVER write beyond what its entry procedure assigns (except human-directed ad-hoc process path below): where an entry procedure assigns direct repository writes (e.g. `sdlc/procedure/lifecycle/overview` assigning `todo-orchestrator` continuing engineering ownership -- discovery, design, early executable proof, implementation, testing and remediation -- directly inside `<slug>/work` while no child workspace attempt is open, or `sdlc/procedure/lifecycle/integrate` assigning `integrator` promotion writes on `main`), those named writes are inside that orchestrator's jurisdiction under that procedure's review routing.
+- MUST keep independent final review (`build-reviewer`), independent behavioral verification (`verifier`) and promotion to `main` (`integrator`) strictly separate sessions (`general/principle/verification-independence`).
+- NEVER edit `<slug>/work` while a delegated worker attempt (`builder`, `planner`, `architect`, etc.) is open -- repository work reaches `<slug>/work` through that worker session while active; return changes with evidence/addresses (`sdlc/procedure/orchestration`) or, where entry procedure assigns continuing ownership, resume directly only after attempt is cleanly released.
+- MAY author explicitly human-directed ad-hoc process changes outside active slug or integration workspace under `sdlc/policy/process-change-authority`, leaving active delivery or integration worktree untouched.
+- MUST focus on active slug; treat other repository changes as intended by their own owners.
 - scope = every orchestrator session (`todo-orchestrator`, `integrator`, `sdlc-coordinator`), every project.
-- MUST have build and commit reviewers read todo log and commits under claim; change outside dispatched worker session, entry-procedure assignment and human-directed ad-hoc process change under `sdlc/policy/process-change-authority` = scope finding.
-- exceptions = none.
+- enforcement = build and commit reviewers read todo log and commits under claim to verify authorized scope and no writer/orchestrator self-approval of build review or verification (`sdlc/procedure/lifecycle/overview`); any change produced outside a dispatched worker session, outside what entry procedure assigns (incl. editing `<slug>/work` during open child attempt), and outside human-directed ad-hoc process change under `sdlc/policy/process-change-authority` -- or mixing ad-hoc process change into active delivery or integration worktree -- is a scope finding; exceptions = none.

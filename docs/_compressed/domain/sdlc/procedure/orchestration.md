@@ -1,6 +1,6 @@
 ---
-source_sha256: 317bc7db45f656bc644957b679278ec508fb84423d806ee16070b8d7644cfe99
-model: claude-fable-5-2
+source_sha256: 10bda4526d8e1241ba47d711d52d22f3b99bac9a9ae413856cd2820f98f33633
+model: gemini-4-neon
 ---
 ## Dispatch Rules
 - MUST classify change for reviewer selection only, never in brief: code, mixed code/docs, directive docs and other substantive changes -> stronger; docs changing what snippet establishes but directing no agent differently -> lighter (`general/policy/documentation-discipline`); reviewer sizes review from diff (`sdlc/procedure/lifecycle/review`).
@@ -11,10 +11,10 @@ model: claude-fable-5-2
 - role order = performance and cost weighed by person configuring it; parent/orchestrator MUST take first available role candidate in `~/.instrukt/agents.yaml`; assignment carries profile/model/effort/native options, procedure supplies role.
 - MAY fallback to next configured available entry after proven rejection before native session creation (`instrukt todo attempt --not-started`); ambiguous start retains identity for reconciliation, no duplicate.
 ## Review Quality Gate (Orchestrator-Owned)
-- workflow boundary refuses every preparation/build verdict unless phase-specific report exists and binds current digest + current reviewed target; orchestrator checks substance, not second code/artifact review.
-1. MUST open current report and confirm every required lane/preparation-review section present with substantive analysis.
-2. MUST for zero Important-or-higher findings verify required `Why No Issues` evidence target-specific.
-3. MUST if either fails reject review and re-dispatch with configured reviewer role selection, coordinates only naming prior report digest and missing sections/lanes (`sdlc/procedure/lifecycle/review`).
+- workflow boundary refuses every preparation/build verdict unless phase-specific report exists and binds current digest + current reviewed target; substance check, not second code review or checklist-form audit.
+1. MUST open current phase-specific report and confirm it substantively judges whole change and surfaces actually touched, with grounded `Method:` and evidence on every finding.
+2. MUST when review reports zero blocking findings verify required `Why No Issues` evidence target-specific.
+3. MUST if either check fails reject review and re-dispatch with configured reviewer role selection, coordinates only naming prior report digest and missing substance (`sdlc/procedure/lifecycle/review`).
 ## Orchestration Loop
 1. MUST call `instrukt todo work {slug}` (| `instrukt todo show {slug} --json`) to claim active todo and inspect factual ledger; scope slug, future pickup runner.
 2. MUST read artifacts, digests, stamps, claims, bindings, git state, open findings, gate status; code enforces only three hard integrity invariants; choose next composable primitive from prose `sdlc/procedure/lifecycle/overview`.
@@ -65,16 +65,16 @@ model: claude-fable-5-2
 - MUST inspect via configured runtime status/conversation reads and work records; recover executing worker within brief via native child messaging.
 - availability selection = runtime checks + ordered dispatch contract; no manual provider-status mutation/restart/quota timer; scheduled reply check observes/routes via this section; elapsed time alone retries nothing.
 - MUST distinguish start failure vs failed observation vs execution started incomplete; proven pre-session rejection -> retry via native runtime supported availability selection; ambiguous start retains identity/pending work for reconciliation; if recovery cannot complete preserve pending step/report anomaly.
-## Review Threshold Handling (Orchestrator-Owned)
-- MUST at documented prep/work review threshold report count once, refuse nothing; orchestrator owns continuation, requests another pass only if establishes unresolved matters + why next act resolves within frozen scope (`sdlc/procedure/lifecycle/review`); reviewer owns verdict, producer owns findings dispositions, orchestrator owns lifecycle/state mutation; escalation governed by `general/policy/human-contract`.
-1. MUST inspect current evidence: `instrukt todo artifacts read {slug} review-findings`; fix commits since `review_baseline_commit`.
+## Review Convergence & Upward Correction (Orchestrator-Owned)
+- owns convergence and proportion across review loop (`sdlc/procedure/lifecycle/review`); when review reaches documented threshold, repeats on same invariant, or remediation begins adding disproportionate machinery (caches, recovery state machines, cross-context coupling) relative to authorized outcome, stop symptom patching:
+1. MUST inspect current evidence (`review-findings`, commits since baseline, architectural-cost questions in `sdlc/policy/preparation-artifact-quality`).
 2. MUST decide and act:
-- any unresolved Requirement-Violation | Critical | Important -> keep `review=changes_requested`, record blocker summary in phase-specific review artifact, preserve required sessions/name next contribution agent owner; no approve while finding unresolved.
-- all findings resolved -> responsible reviewer records approving verdict; zero unresolved = APPROVE.
-- stuck loop | disproportionate remediation -> stop continuation, record grounded cause, route next contribution under shared review procedure; technical recovery/return owning phase/further bounded review no human approval; closed human lane decision requires it.
-3. MUST record rationale in todo artifacts for audit.
-- NEVER orchestrator stamp on worker's behalf; responsible worker writes complete phase-specific report and stamps own verdict; missing stamp -> read child ending/current evidence, return obligation to retained worker via bounded follow-up; unresolved absence via recovery.
-- NEVER rebrand Requirement-Violation, Critical or Important as "non-blocking", "follow-up", "suggestion" or any reduced category to approve; all three schema tiers block regardless of round count, no fourth tier or deferral.
+- unresolved blocking findings with clean proportionate fix within frozen intent -> remediate (directly as continuing engineering owner or via responsible producer) and return for focused delta re-review; NEVER stamp `APPROVE` while blocking finding stands.
+- churning loop, repeating on same invariant, or exposing flawed design premise -> reopen design: compare current approach against smallest working extension of existing flow (consulting one independent adversarial peer under `sdlc/policy/peer-invocation` when consequential) and simplify before another review pass; NEVER prescribe ad-hoc workarounds in worker brief or transfer technical trade-offs (cache retention, API call strategies, module boundaries) to human (`general/principle/stewardship`).
+- every finding resolved -> responsible reviewer records approving verdict.
+3. MUST record concise rationale in todo `log` so technical turn is auditable.
+- NEVER orchestrator stamp verdict on independent reviewer's or verifier's behalf; NEVER rebrand unresolved blocking findings as non-blocking to force approval.
+- finding resting solely on ungrounded premise or tier-4 craft preference with no material consequence (`sdlc/policy/code-quality`) -> contest and reject on the record through `sdlc/procedure/lifecycle/fix-review-findings` rather than silencing it.
 ## Preconditions
 - target todo + configured workflow flavor (`workflow.yaml`); factual ledger (`instrukt todo show <slug> --json`) and runtime supply evidence for next step.
 ## Steps

@@ -8,40 +8,43 @@ visibility: local
 
 ## Rules
 
-- **Only the todo orchestrator invokes a peer.** When a material design
-  judgment during preparation is still uncertain after grounding, the todo
-  orchestrator (`todo-orchestrator`) takes it to one adversarial peer before
-  acting on it. An existing independent challenger on that exact decision
-  counts as that peer.
-- **Dispatched sessions invoke none.** A reviewer, diagnoser, builder or other
-  dispatched session puts what it cannot resolve into its own output and
-  artifacts, where the session that dispatched it reads it and routes the next
-  contribution.
-- **Send the problem, never the answer.** For judgment formation, send the
-  problem, the evidence and source pointers — never the answer or the shape you
-  expect. The peer establishes independent coverage first; only then do
-  conclusions meet, over several breaths when the disagreement warrants them.
+- **The continuing owner invokes an independent peer when design judgment
+  matters.** The todo's continuing engineering owner (`todo-orchestrator`)
+  consults one independent adversarial peer whenever a consequential
+  architectural choice is uncertain after grounding, before committing large
+  implementation effort to an unproved design, or when implementation evidence
+  or repeated review failures suggest the design itself is disproportionate or
+  wrong. Prefer a different frontier model family where available to reduce
+  correlated blind spots.
+- **Dispatched sessions invoke none.** A reviewer, verifier, diagnoser, or
+  other dispatched child puts unresolved questions into its own output and
+  artifacts so the dispatching owner decides the next move.
+- **Send the problem, never the answer.** For independent judgment formation
+  and design challenge, send the problem, real constraints, and primary-source
+  pointers — never a preferred architecture or pre-framed verdict. Let the peer
+  reconstruct the smallest working extension independently before comparing
+  designs; only after independent coverage do proposals meet directly.
 - **Artifact review receives the artifact, never a verdict.** A reviewer
-  necessarily receives the artifact under review, but never a preferred verdict,
-  and still grounds independently before reconciling.
+  necessarily receives the target under review, never a preferred verdict, and
+  grounds independently before reconciling.
 
 ## Rationale
 
-- Design judgment is formed in preparation. After it, every uncertain point
-  already has a contract-named owner or route — a review verdict, a halt, a
-  kickback, a bug filing — so a peer there adds a second opinion where the
-  process already decides.
-- A dispatched session that treats its own uncertainty as licence to consult
-  commissions work outside the routing its orchestrator owns, and out of sight
-  of the gate that judges the result.
-- A peer handed a frame grades that frame, which is agreement wearing a
-  challenger's name.
+- Brownfield architecture is often falsified only when real code meets real
+  callers or external contracts. Restricting peer challenge to pre-build
+  paperwork leaves the owner patching a bad design instead of reconsidering it
+  while change is still cheap.
+- A dispatched session consulting peers on its own fragments coordination and
+  hides design turns from the owner.
+- A peer handed a pre-baked frame grades that frame instead of independently
+  challenging whether the mechanism should exist at all.
 - What an agent reads shapes what it does (`general/principle/priming`), so the
-  invitation lives only in the brief of the role it is meant for.
+  peer-challenge mandate stays focused and unbloated.
 
 ## Scope
 
-- The todo orchestrator (`todo-orchestrator`), through its brief.
+- The todo's continuing engineering owner (`todo-orchestrator`), through its
+  brief.
 
 ## Enforcement
 

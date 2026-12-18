@@ -1,5 +1,5 @@
 ---
-description: 'Top-level software development lifecycle design: shared artifact authority, role lenses, rigor model, and phase boundaries.'
+description: 'Top-level software development lifecycle design: shared artifact authority, continuing ownership and independent boundaries, rigor model, and phase boundaries.'
 visibility: internal
 ---
 
@@ -17,7 +17,7 @@ This design is intentionally above machine implementation details. It defines:
 
 - the phase boundaries of the lifecycle
 - the authority relationship between lifecycle artifacts
-- the role lenses used to produce high-quality artifacts and changes
+- the split between continuing engineering ownership and independent boundaries
 - the split between automation and judgment
 
 The lifecycle is designed for autonomy without losing rigor.
@@ -39,59 +39,85 @@ The lifecycle is designed for autonomy without losing rigor.
 ## Invariants
 
 - Downstream work derives from upstream artifact authority instead of
-  re-inventing it.
+  re-inventing it (`input`, approved `prd` for features, verified `diagnosis`
+  for bugs).
 - PRD intent and feature-spec acceptance scenarios stay in the same hot scope
-  so acceptance does not drift from intent.
-- `implementation-plan` derives from PRD intent, optional architecture, and
-  in-scope feature-spec scenarios.
+  at intake so acceptance does not drift from intent.
+- One continuing engineering owner carries repository reality, design, early
+  executable seam proof, implementation, testing, pending docs, and remediation
+  continuously inside `<slug>/work`; optional specialist phases (`architecture`,
+  formal multi-task `implementation-plan`) derive from upstream intent when
+  scale, cross-cutting risk, or multi-session coordination warrants them.
 - Automation computes what can be computed so human and AI judgment can focus on
-  interpretation, trade-offs, and decisions.
+  interpretation, architectural trade-offs, and decisions.
 - Structural context is an SDLC input where available; it does not replace
   judgment.
-- Humans enter at explicit judgment touchpoints rather than through accidental
-  hidden process breaks.
-- AI performs most artifact and code work, but only inside explicit artifact and
-  process boundaries.
+- Humans enter at explicit product, exposure, and irreversibility touchpoints
+  rather than technical arbitration or accidental process breaks.
+- Independent verification holds the hard trust boundaries: exclusive workspace
+  attempts, independent exact-SHA static review (`build-reviewer`) and live
+  behavioral verification (`verifier`), human approval/irreversibility gates,
+  and integrator-only `main`.
 
 ## Primary flows
 
-### Prepare
+### Prepare (Product Intent & Optional Specialist Shaping)
 
-Prepare turns a problem impulse into aligned build artifacts through a
-persistent pair of workers.
+For `kind: feature`, Prepare turns a product impulse into an independently
+reviewed, human-approved `prd` and pending feature-spec scenarios authored by
+the continuing owner (`todo-orchestrator`) directly with the human. For
+`change` and `bug` work, Prepare settles root cause (`diagnosis` for non-obvious
+bugs) and moves straight into continuing-owner discovery, design, and build.
 
 Produces:
 
-- `prd`
-- optional `architecture`
-- `implementation-plan`
+- `prd` + pending feature-spec scenarios (for `kind: feature`)
+- `diagnosis` (for non-obvious `kind: bug`)
+- a concise build-entry note in `implementation-plan` for every repository todo
+  before `--build-started` (or optional specialist `architecture` and formal
+  multi-task `implementation-plan` when scale, cross-cutting risk, or
+  multi-session coordination warrants them)
 
 Rigor is preserved by:
 
-- pair-based discovery that surfaces hidden assumptions before writing
-- converging PRD intent before downstream work
-- human approval of the PRD before derived artifacts
+- grounding in repository reality (architecture `homes`, working sibling flow,
+  relevant specs, overlapping work, authoritative checks) before designing
 - keeping acceptance scenarios close to intent while context is hot
-- deriving the plan from PRD intent, optional architecture, and scenarios
-- turn-based writer/reviewer accountability for each artifact
+- independent `prd-reviewer` review before human PRD approval on features
+- adversarial peer challenge (`sdlc/policy/peer-invocation`) on consequential
+  architectural choices for substantial, cross-cutting, or external-boundary
+  work before committing broad code (omitted on routine localized changes)
 
-### Work
+### Work (Continuing Engineering Ownership)
 
-Work realizes the prepared artifacts in code.
+Work realizes approved intent in `<slug>/work` through one continuing
+engineering owner.
 
 Flow:
 
-- build
-- review
-- fix
-- review again
-- repeat until approved
+- orient in repository reality & record the build-entry note in
+  `implementation-plan` (plus optional `log` design note, or optional
+  specialist `architecture` / formal `implementation-plan`, before
+  irreversibility sign-off; irreversible todos run `plan-reviewer` before human
+  sign-off)
+- classify irreversibility & cross `--build-started` build entry
+- prove the riskiest seam in an early thin compiling slice, then implement,
+  test, and author pending docs with continuous deterministic checks
+- independent exact-SHA static review (`build-reviewer`) + live verification
+  (`verifier`)
+- remediate directly or reconsider/simplify the design upward, then re-verify
+  until independently approved
 
 Rigor is preserved by:
 
-- building against the authoritative artifact chain
-- reviewing against intent, acceptance, execution, and quality
-- re-validating every fix instead of assuming patches are safe
+- continuing repository understanding from discovery through remediation inside
+  one engineering owner
+- four-tier engineering judgment (*Outcomes & invariants → Architectural
+  economy → Proportionate cost/resilience → Local craft*)
+- whole-change consequence-based independent review and orthogonal black-box
+  live verification on the exact candidate HEAD
+- re-validating every fix and pruning flawed mechanisms instead of layering
+  defensive patches
 
 ### Integration
 
@@ -102,46 +128,36 @@ Rigor is preserved by:
 
 - considering queue context and overlap before landing
 - making sequencing explicit instead of accidental
+- requiring focused behavioral verification whenever concurrent deliveries or a
+  moved `main` touch a shared invariant
 - validating cutover safety and post-landing system coherence
 
-### Shared role lenses
+### Ownership and independence boundaries
 
-The lifecycle uses two stable lenses:
+The lifecycle separates **continuing engineering ownership** from
+**independent judgment at hard boundaries**:
 
-- `A`: intent, scope, meaning, outcome fidelity
-- `B`: rigor, precision, structure, execution realism
+| Lifecycle boundary          | Owner                                                | Independent check                                        |
+| --------------------------- | ---------------------------------------------------- | -------------------------------------------------------- |
+| Feature `prd` & scenarios   | `todo-orchestrator` (with human)                     | `prd-reviewer` -> human `prd_approved`                   |
+| Discovery, design & build   | `todo-orchestrator` (or optional specialists)        | adversarial peer (`sdlc/policy/peer-invocation`, on consequential architectural work) |
+| Candidate static review     | —                                                    | independent `build-reviewer` (whole-change, exact HEAD)  |
+| Live behavioral proof       | —                                                    | independent `verifier` (black-box, exact HEAD)           |
+| Remediation & simplification| `todo-orchestrator` (or delegated producer)          | fresh exact-SHA `build-reviewer` + `verifier`            |
+| Promotion to `main`         | standing `integrator`                                | required CI checks + shared-invariant behavioral check   |
 
-The lens is authoritative. Configuration maps each lens to a worker with the
-corresponding capabilities; worker selection does not define the lens.
-
-During discovery, there are no roles — both lenses explore freely. Roles
-(writer, reviewer) are assigned only when an artifact needs to be produced.
-
-Writer/reviewer by artifact or step:
-
-| Lifecycle element     | Writer | Reviewer | Mode       |
-| --------------------- | ------ | -------- | ---------- |
-| `discovery`           | —      | —        | pair-based |
-| `prd`                 | `A`    | human    | turn-based |
-| `architecture`        | `A`    | `B`      | turn-based |
-| `implementation-plan` | `B`    | `A`      | turn-based |
-| `build`               | `B`    | —        | turn-based |
-| `review`              | —      | `A`      | turn-based |
-| `fix`                 | `B`    | —        | turn-based |
-
-Integration does not follow the writer/reviewer split. Both lenses are active
-simultaneously: `A` guards whether landing preserves intended system behavior,
-`B` guards whether the sequencing and cutover are mechanically safe. Neither
-writes alone — the integration decision requires both perspectives at once.
+Integration guards both intended system behavior and mechanical/cutover safety
+simultaneously before advancing `main`.
 
 ### Shared rigor model
 
 The lifecycle preserves rigor by combining:
 
-- explicit artifact authority
-- explicit review and approval boundaries
-- pair-based discovery that surfaces what one perspective would miss
-- turn-based production with review from the other lens
+- continuing ownership inside `<slug>/work` with repository-first orientation
+- explicit upstream intent authority and human product/irreversibility gates
+- early executable proof of the riskiest seam and adversarial peer challenge on
+  consequential architectural choices before broad expansion
+- independent whole-change review and live verification bound to exact SHAs
 - aggressive supporting automation that computes facts for judgment
 
 ### Persistent quality focus points
@@ -162,11 +178,12 @@ These are continuous pressures across the lifecycle, not isolated later phases:
 
 - Feature-spec acceptance scenarios drift from PRD intent because they are
   written cold or too late.
-- `implementation-plan` drifts from PRD intent and feature-spec scenarios
-  because it is treated as an independent reinterpretation.
-- Builders consume only one artifact and lose the full authority chain.
-- Review checks only local correctness and ignores intent or acceptance.
-- Integration is treated as “merge after approval” instead of concurrency-safe
+- Fragmented handoffs across separate sessions lose repository context and turn
+  design flaws into defensive local patches.
+- Review focuses on shallow surface checklists instead of judging whole-change
+  architectural economy, real defects, and intent fidelity.
+- Risky runtime or migration seams remain unproven until late integration.
+- Integration is treated as "merge after approval" instead of concurrency-safe
   system convergence.
 - Structural context is unavailable or ignored, causing grep-driven planning,
   duplicated paths, zombie code, and hidden impact.

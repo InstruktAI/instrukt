@@ -42,30 +42,20 @@ the authoring session.
    (`general/policy/documentation-discipline`, `sdlc/policy/no-semantic-validators`). Machine-parsed
    executable assets (such as shipped workflow definitions) and spec-bound release snapshots
    (rule 12) remain governed by their own contracts.
-2. **The scenario author and the test binder are distinct roles.** A scenario is authored and
-   frozen at intake, under authorized intent, per
-   `sdlc/procedure/feature-spec-authoring` — agent-authored and agent-audited, with
-   independent preparation review as the check that the scenario derives from the authorized
-   intent rather than from the code that will satisfy it. A later build pass binds it. A test
-   is never written by the same pass that authored its scenario — that is grading one's own work and
-   collapses the guarantee.
+2. **Scenarios derive from authorized intent and are independently audited, never reverse-engineered from code.**
+   - **Feature work (Category A):** Scenarios are authored and frozen at intake under authorized intent per `sdlc/procedure/feature-spec-authoring`, audited by independent PRD review before human approval, and bound during implementation — preserving independent upstream derivation audit and human approval ahead of build, followed by independent `build-reviewer` verification of bindings and mutations.
+   - **Continuing-owner `change` and `bug` work (no separate planner):** Pending scenario updates — and, for a `bug`, at most one regression scenario encoding exactly the reported symptom (reusing an existing scenario only when it specifies the failing situation and outcomes; a test of the internal cause alone cannot reproduce a caller-observed symptom) — are authored and reserved via `instrukt specs reserve` in `<slug>/work` **before** binding their tests. Independent `build-reviewer` explicitly verifies both that every authored or modified scenario derives strictly from authorized `input`/`diagnosis` rather than reverse-engineering the code, and that each bound test kills the real production mutation at the smallest real boundary. When an optional planning pass is dispatched (`sdlc/procedure/lifecycle/prepare/plan-draft`), scenario authoring and reservation occur in that pass ahead of binding. Any scenario beyond authorized intent (or beyond the single regression scenario on a bug) is invention and a blocking finding.
 
-   The bug lane, which has no intake, carries one bounded exception: the
-   bug's plan phase authors at most one pending regression scenario encoding exactly the reported
-   symptom (see `sdlc/procedure/lifecycle/prepare/plan-draft`, bug-scope clamp), and the build pass binds it — the
-   author/binder separation holds across the phases. Reuse an existing scenario only when it specifies the failing situation and outcomes. A test of the internal cause alone cannot reproduce a symptom experienced by a caller. Any scenario beyond that one is invention, not
-   the exception.
-
-   **When a builder or reviewer proposes more behavior coverage**, check the existing obligations for smoke and migration fixtures, then locate the behavior:
+   **When an owner or reviewer proposes more behavior coverage**, check the existing obligations for smoke and migration fixtures, then locate the behavior:
    - the behavior is among an existing scenario's required outcomes: that scenario's one test checks
      it (rule 8);
    - it concerns the project's own decision or interaction: consider an unbound test under rules 3–6. Omit a check when the language or project does not admit it, or it adds no distinct protection;
    - it is a new user goal: that is new intent, which only the human brings
-     (`general/policy/human-contract`). No agent authors it, and neither a builder nor a reviewer
+     (`general/policy/human-contract`). No agent authors it, and neither an owner nor a reviewer
      admits it alone.
 
-   Wanting a test, or being unable to guarantee behavior without one, is never grounds for a
-   scenario. A scenario added or widened inside a build pass is a review finding, not a remedy.
+   Wanting a test, or being unable to guarantee behavior without one, is never grounds for an
+   unauthorized scenario. A scenario invented or widened beyond authorized intent is a review finding, not a remedy.
 
 3. **Language and project policies govern eligibility.** An unbound internal decision or interaction test requires permission from the applicable language testing policy and must fit the project ruling. The specific migration obligation in rule 1 applies independently of permission for discretionary internal tests.
 
@@ -105,9 +95,10 @@ the authoring session.
    behavior it claims to add. A binding to a non-existent scenario is an orphan; it too
    fails the check.
 
-   Every planned binding needs an uncontested reservation before build.
-   Follow `sdlc/procedure/lifecycle/prepare/plan-draft` for reservation and
-   conflict handling.
+   Every scenario binding needs an uncontested reservation (`instrukt specs reserve`)
+   in `<slug>/work` before binding tests — authored directly by the continuing
+   engineering owner on the standard route, or during planning when
+   `sdlc/procedure/lifecycle/prepare/plan-draft` is dispatched.
 
 9. **A changed scenario forces its bound test to be revisited.** When a scenario's Gherkin changes,
    the bound test is re-derived from the new contract before the change is done (rule 10) — the
@@ -204,17 +195,24 @@ the authoring session.
 ## Rationale
 
 - Verification independence (`general/principle/verification-independence`) is
-  preserved by upstream role separation — scenarios are authored and reviewed
-  under authorized intent before the builder binds them — so SDLC deliveries
-  carry scenario-bound tests by default while ad-hoc scripts outside the SDLC
-  lifecycle carry no scenario-bound test burden. Explicit project opt-out
-  remains available for repositories that intentionally keep no test corpus.
+  preserved by the independent review and approval chain — feature scenarios are
+  independently audited in PRD review and approved by the human ahead of build,
+  optional `plan-reviewer` may audit scenario derivation and reservations ahead
+  of implementation when a plan is drafted, and independent `build-reviewer`
+  verifies scenario derivation (on continuing-owner `change`/`bug` work),
+  actual scenario bindings, and real-boundary mutation killing on every
+  delivery — so SDLC deliveries carry honest scenario-bound tests by default
+  while ad-hoc scripts outside the SDLC lifecycle carry no scenario-bound test
+  burden. Explicit project opt-out remains available for repositories that
+  intentionally keep no test corpus.
 - A complete scenario binding preserves the independently specified outcome. Tests of decisions and interactions catch failures at their owner without replaying unrelated parts of that journey.
-- Binding to tech-agnostic Gherkin authored upstream of the build — under authorized intent, with
-  independent derivation review — removes agent discretion over what to assert, makes coverage
-  objective and non-redundant, and lets the same scenarios bind to a future re-implementation — a
-  migration parity oracle. The independence is in the role separation and the review chain, not in
-  which species typed the sentence.
+- Binding to tech-agnostic Gherkin derived from authorized intent — with
+  independent derivation review (ahead of build for features, and at independent
+  build review or optional plan review for continuing-owner `change`/`bug` work)
+  — removes agent discretion over what to assert, makes coverage objective and
+  non-redundant, and lets the same scenarios bind to a future re-implementation
+  — a migration parity oracle. The independence is in the independent review and
+  approval chain, not in which species typed the sentence.
 - Where the applicable language policy determines that compile-time guarantees do not justify
   agent-authored unit tests, such a test grades its own code and drifts to green-theater; functional
   tests catch the real composition failures.

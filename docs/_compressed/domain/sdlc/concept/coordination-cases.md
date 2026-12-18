@@ -1,5 +1,5 @@
 ---
-source_sha256: 4d2fcbb3c785fc19532f937f726acb941a4192dd92b9ad3a1835b16bad3081a1
+source_sha256: f914a82b14890505ca6b56545e1f7db8e8167ba0e3b5b092c47929714e61b9e1
 model: gemini-4-neon
 ---
 - catalog = recognition semantics/runtime branches for `sdlc/procedure/lifecycle/coordinate` (posture/mechanism); outsider reads role session states, judgment owner, smallest coordinator act, stop, settlement; read applicable case on fleet-attention event or message, not checklist; most sessions need nothing.
@@ -122,7 +122,7 @@ model: gemini-4-neon
 - stop leave/one pointer/report; watch only in-session handoff until work evidence uptake or grounded state explains wait.
 
 ### NC-17 Referenced-path drift
-- evidence = grounding stamps, path refs/current fingerprints, ledger drift (`sdlc/procedure/lifecycle/overview`); judgment = only dispatched `drift-analyzer` impact/stamp; execution = `todo-orchestrator` dispatch analysis/rederivation from ledger; state = todo record invalidation/drift stamps.
+- evidence = grounding stamps, path refs/current fingerprints, ledger drift (`sdlc/procedure/lifecycle/overview`); judgment/execution = continuing engineering owner (`todo-orchestrator`) or optional dispatched `drift-analyzer` judges and stamps `--drift-reviewed` from ledger; state = todo record invalidation/drift stamps.
 - NEVER classify/dispatch analyzer independently; point live orchestrator only ledger pending/substantive drift; no owner/recovery -> preserve mechanism finding; stop pointer/unresolved finding; settle digest/path-bound `drift-reviewed` verdict + re-entry/continuation.
 
 ### NC-18 Dependency ordering
@@ -136,8 +136,8 @@ model: gemini-4-neon
 - MUST present both addresses as potential collision not duplicate verdict; stop pointer; settle recorded disposition + roles act | grounded both intentional.
 
 ### NC-20-a Deferral overlap before creation
-- evidence = deferral entry, open todos, suggested outcome/dependency rationale (`sdlc/procedure/lifecycle/work/deferrals`, creation discipline); judgment/execution = dispatched deferral worker mandatory minimal overlap/create/no-op; state = creation mechanism.
-- MUST only live worker + positive skipped check point deferral/existing todo addresses; stop one pointer; settle recorded decision/create/link/no-op.
+- evidence = deferral entry, open todos, suggested outcome/dependency rationale (`sdlc/procedure/lifecycle/work/deferrals`, creation discipline); judgment/execution = continuing engineering owner (`todo-orchestrator`) or optional dispatched `deferrer` mandatory minimal overlap/create/no-op (and records `--deferrals-processed` once disposed); state = creation mechanism.
+- MUST only live owner + positive skipped check point deferral/existing todo addresses; stop one pointer; settle recorded decision/create/link/no-op.
 
 ### NC-20-b Deferral overlap after creation
 - evidence = created deferral todo/creation record/origin deferral/overlapping open todo/transcript or derived artifacts; judgment/execution = live claimant per todo/session record audit repair/retirement; state = lifecycle.
@@ -237,7 +237,7 @@ model: gemini-4-neon
 
 ### NC-44-b Compatible subsystem extensions
 - evidence = both plans/work, subsystem/contracts; judgment/execution = Coordinator boundary, each orchestrator own work.
-- MUST send each claimant boundary by address, dependency `instrukt todo update <slug> --after <other>`; nobody else told; settle dependency recorded/both owners work boundary.
+- MUST send each claimant boundary by address and record dependency through `instrukt todo update`, preserving every still-live prerequisite and omitting already-delivered ones (`sdlc/policy/todo-creation-discipline`; check help per `general/policy/command-contract-read`); nobody else told; settle dependency recorded/both owners work boundary.
 
 ### NC-44-c Incompatible behavior
 - evidence = both specified behaviors/creation records; judgment = concerned people via origins.

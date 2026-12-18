@@ -28,12 +28,14 @@ Legacy todos may still reference `requirements-review-findings` → `requirement
 current feature preparation reviews the PRD under
 `sdlc/procedure/lifecycle/overview`.
 
-The unified `todo-orchestrator` routes remediation to the owning role. During
-a code build-review loop the target is `review-findings` → code in `<slug>/work`;
-a finding that invalidates an upstream artifact (`prd`, `architecture`,
-`implementation-plan`) is surfaced back to `todo-orchestrator` so it can route
-the owning preparation role rather than having the builder silently alter
-approved scope.
+The continuing engineering owner (`todo-orchestrator`) normally handles
+remediation directly in `<slug>/work`, or routes it to the delegated producer
+when a worker produced the artifact. When a finding exposes a flawed design
+premise or disproportionate machinery, reconsider the design itself (comparing
+against the smallest working extension of an existing flow, consulting an
+independent peer under `sdlc/policy/peer-invocation` when consequential) rather
+than layering defensive patches; only a finding that changes human-authorized
+product intent returns to the intent layer.
 
 A finding against a prepare artifact's own narrative does not automatically
 bounce, though — check it first against the record-drift exception in
@@ -139,14 +141,17 @@ procedure is ever dispatched.
    the worktree belongs to the task — commit all changed files in the worktree.
    An evidence-only rejection pass with no target edits creates no empty commit.
 
-6. **Stamp build completion** after code-review remediation (including an
-   evidence-only rejection pass): `instrukt todo stamp {slug} --build-complete`.
-   For non-code prepare artifact fixes, use the verdict or artifact stamp named in the dispatch message instead.
+6. **Release delegated attempt when delegated.** If running inside a delegated
+   `builder` attempt, stamp `instrukt todo stamp {slug} --build-complete`
+   (including on an evidence-only rejection pass); for a delegated non-code
+   prepare worker, use the role completion stamp named in the dispatch message.
+   When remediating directly as the continuing engineering owner, proceed
+   directly to re-review without stamping `--build-complete`.
 
-7. **Report FIX COMPLETE.** Report FIX COMPLETE in your session output. The reviewer
-   reads your Dispositions section and your commits; you message no other session.
-   Your failure mode is scope expansion — address each finding precisely without
-   improving adjacent code.
+7. **Report FIX COMPLETE (when delegated).** The continuing reviewer reads your
+   Dispositions section and your commits. Your failure mode is defensive scope
+   expansion — prefer removing or simplifying a flawed mechanism over layering
+   further state or rules to harden it (`sdlc/policy/code-quality`).
 
 ## Outputs
 

@@ -1,13 +1,14 @@
 ---
-source_sha256: cecec4b8724c39322ed6bf0ba510a3130c9a7221832bfcc8f2680b6ae3280f35
-model: gpt-6.3-astra
+source_sha256: df948cd03bf5dd5a6616498fd37df0dee1a12de4d2197f4e19fb9f371988e7e3
+model: gemini-4-neon
 ---
-- goal = focused plan phase within own wider prepare lifecycle; derive builder-executable/no-guess, review-aware/no-surprise `implementation-plan` from approved intent and optional reviewer-approved `architecture` (delivery reasoning plus pending domain-spec/design-doc snippets in `<slug>/work`) | dependent child split when not coherent atomic delivery per step 2 (`sdlc/policy/definition-of-ready`).
+- goal = optional specialist procedure invoked when coordination, multi-session resumption or complex cross-cutting work genuinely earns a formal `implementation-plan` (on the standard route, continuing engineering owner works directly from discovery and thin-slice proof in `<slug>/work`, `sdlc/procedure/lifecycle/overview`); load specialist policies (`sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry`, `sdlc/policy/no-semantic-validators`, `sdlc/policy/code-quality-practices`, `sdlc/policy/definition-of-done-lanes`) on demand for touched surfaces.
+- outcome = concise falsifiable `implementation-plan` from approved intent and any optional `architecture` + pending design snippets in `<slug>/work` giving clear boundaries, owners, architectural-cost reasoning and first thin-slice proving step without micromanaging implementation details (`sdlc/policy/preparation-artifact-quality`), or propose/create dependent child work items when step 2 finds multiple independently shippable product outcomes.
 
 ## Preconditions
 
-1. approved intent resolves (`sdlc/concept/approved-intent-artifact`): `prd` for `feature`, with current independent review and human approval; `input` for `change` or `bug` (change has no PRD by design); every kind retains `input` incl seeded `implementation-plan`, seed = technical hypothesis not intent authority; human-origin entry comparison applies to `input` not derived requirements/plan (`sdlc/policy/todo-creation-discipline`).
-2. `architecture` reviewer-approved | explicitly skipped.
+1. approved intent resolves (`sdlc/concept/approved-intent-artifact`): `prd` for `feature`, with current independent review and human approval before this phase; `input` for `change` or `bug` (change has no PRD by design); every kind retains `input` incl seeded `implementation-plan`, seed = technical hypothesis not intent authority; human-origin entry comparison applies to `input` not derived requirements/plan (`sdlc/policy/todo-creation-discipline`).
+2. optional `architecture` read when present.
 3. slug active (not icebox/delivered).
 
 ## Steps
@@ -33,7 +34,7 @@ model: gpt-6.3-astra
 
 - re-entry = base case, fresh first time only; MUST read factual ledger `instrukt todo show {slug}` and orchestrator brief, ground in current artifacts/findings/provenance/stamps; no synthetic dispatch-reason header/token selects behavior.
 - fresh (no prior plan) -> approved intent + optional approved architecture, full step 2 atomicity and step 3 draft.
-- seeded (supplied plan first entry, no prior review) -> draft basis not oracle; steps 1, 2, 2c; verify every task vs code/input/domain specs, record divergences per `sdlc/policy/preparation-artifact-quality`; step 4b snippets/references/blast-radius verification, refine seed step 3; no skipping grounding or review.
+- seeded (supplied plan first entry, no prior review) -> draft basis not oracle; steps 1, 2, 2c; verify every task vs code/input/domain specs, record divergences per `sdlc/policy/preparation-artifact-quality`; step 4b snippets/references/blast-radius verification, refine seed step 3; NEVER skips grounding; once refined, `todo-orchestrator` decides whether to dispatch optional `plan-reviewer` or proceed directly to build entry.
 - substantive re-derivation (record invalidates grounding) -> read existing plan/evidence, rederive affected tasks/preserve unaffected, distinguish changed code vs upstream artifacts, skip atomicity -> 4c.
 - kickback -> read `todo-orchestrator` recorded reason in `input` first (why build failed, localized replan vs bound feature-spec scenarios); re-ground reason+code; materially revised human-lineage input one fresh read-only entry comparison (`sdlc/policy/todo-creation-discipline`).
 - findings revision -> read `plan-review-findings` with plan, apply validation/disposition/evidence rules of `sdlc/procedure/lifecycle/fix-review-findings`, preserve unaffected tasks/carry changed premises through dependents; this procedure retains writing/advancement; skip atomicity -> 4c.
@@ -47,7 +48,7 @@ model: gpt-6.3-astra
 - direction = precedence default, intent overrides.
 - premise yields -> descope overlap, note boundary Intent & scope; true intent duplicate surface human not silent continuation/drop.
 - premise supersedes (replaces/broadens/obsoletes) -> living orchestrator best-effort informational configured runtime message + human surface; dormant surface and MAY freeze (`instrukt todo freeze`, reversible); claimed building halt only on certainty, otherwise surface and let proceed.
-- undeclared dependency -> `instrukt todo update {slug} --after {dep}`.
+- undeclared dependency -> record edge through `instrukt todo update`, preserving every still-live prerequisite and omitting already-delivered ones (`sdlc/policy/todo-creation-discipline`; check command help per `general/policy/command-contract-read`).
 - MUST fold overlap into Intent & scope, dependencies alongside recorded edges; no separate artifact, output scope boundary and `after` edges.
 
 ### 1d. Make no-PRD intent reviewable
@@ -58,14 +59,15 @@ model: gpt-6.3-astra
 
 ### 1e. Structural decision absent reviewed architecture
 
-- MUST carry architecture reasoning in plan for structural decision not in reviewed architecture (change/bug, feature skipped architecture) per `sdlc/policy/preparation-artifact-quality`: governing paradigms placing every caller-visible operation, alternatives incl paradigm-native, durable design pending carriers naming slug per `sdlc/procedure/lifecycle/prepare/architecture`; bug diagnosis prescribing decision previously failed -> reopen here, every such diagnosis -> record failure in design's `Failure modes`.
+- MUST carry architecture reasoning in plan for structural decision not in reviewed architecture (change/bug, feature skipped architecture) per `sdlc/policy/preparation-artifact-quality`: governing paradigms placing every caller-visible operation, alternatives incl paradigm-native, durable design pending carriers naming slug per `sdlc/procedure/lifecycle/prepare/architecture`; bug diagnosis prescribing decision previously failed -> reopen here, every plan whose diagnosis names one -> record failure in that design's `Failure modes`.
 
 ### 2. Atomicity
 
-- MUST apply scope/size gate `sdlc/policy/definition-of-ready` to grounded surface, record verdict before drafting; fail -> stop, no plan; pass -> continue.
-- MUST `input` | `log` records origin-settled single-todo decision -> keep one `implementation-plan` with durable task/phase boundaries (`sdlc/policy/definition-of-ready`), unless grounded evidence shows single delivery cannot satisfy gate -> stop/return concrete contradiction through orchestrator.
-- MUST apply split release boundary (`general/policy/human-contract`) before children: `change`/`bug` without approved PRD and no human release in origin conversation -> stop without filing, return proposed slices/dependency order/why not coherent delivery via orchestrator for human release.
-- MUST feature approved `prd` | human-released split -> group parent: read full authorized scope and approved architecture context; each independently deliverable child via `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <slug>`, partition only parent's scope, no added functional/business scope; each child `input` copies human constraints and origin-conversation pointer verbatim alongside narrow scope (parent reference never substitutes); act only after confirmed local filing; dependencies via `instrukt todo update <child> --after <dep>`; parent now structural stateless holder, frozen input source, no follow-up writes/direct prepare/work; only children prepare/work targets.
+- MUST apply scope-and-size gate of `sdlc/policy/definition-of-ready` to grounded surface, record verdict before drafting; fail -> STOP, NEVER draft a plan; pass -> continue.
+- MUST `input` | `log` records origin-settled single-todo decision -> keep one delivery with compiling increments and early seam proof (`sdlc/policy/definition-of-ready`), unless grounded evidence shows single delivery cannot satisfy gate -> stop/return concrete contradiction through orchestrator.
+- technical decomposition within settled intent is agent-owned (`general/principle/stewardship`): staging compiling increments inside `<slug>/work` or extracting a foundational technical seam (runtime adapter capability, shared migration) into a prerequisite child while preserving exact authorized outcome and cutover needs no human release; group parent and file children directly with verbatim constraints and origin pointer.
+- MUST product-scope or cutover splits on `change`/`bug` (no approved `prd`) altering user-visible commitments, delivery priority or cutover without human release -> stop without creating children and return proposed product partition through orchestrator for human release (`general/policy/human-contract`).
+- MUST when grouping children (technical seam split, approved `feature` `prd`, or human-released product split) load `sdlc/policy/todo-creation-discipline` on demand and apply its grouped-child partitioning rules (partitioning only existing parent scope with creation-time prerequisite ordering and parent pending-carrier reconciliation): act on a child only once filing reports it created; stop treating parent as prepare/work-ready (now stateless structural holder).
 
 ### 2c. Blast radius before drafting
 
@@ -74,7 +76,7 @@ model: gpt-6.3-astra
 
 ### 2d. Reserve scenario test bindings before tasks
 
-- MUST unless project opts out under `sdlc/policy/testing` reserve every scenario to bind in `<slug>/work` before drafting tasks; read each touched spec on main and in `<slug>/work`, use `instrukt docs index` and `instrukt docs get` for todo's pending view, inspect inventory and bindings via `instrukt specs coverage`.
+- MUST unless project opts out under `sdlc/policy/testing` reserve every scenario to bind in `<slug>/work` BEFORE drafting tasks (skipping lets concurrent prepare collide and plan-review check never excuses skipping early reservation); read each touched spec on main and in `<slug>/work`, use `instrukt docs index` and `instrukt docs get` for todo's pending view, inspect inventory and bindings via `instrukt specs coverage`.
 - MUST check each proposed binding against on-main claims via `instrukt specs reserve` (reports conflicts); pending carrier establishes reservation, never nest markers.
 - authored scenario -> own `planned:<slug>` block under `## Use cases`, delivering todo binder.
 - existing live unbound -> wrap scenario UC heading block (three hashes, space, UC- then ellipsis) in `planned-change:<slug>` unchanged; fold clears wrap, test binding permanent record.
@@ -93,10 +95,10 @@ model: gpt-6.3-astra
 - MUST current published path -> read delivered `project/<project>/spec/verification-substrate` without `--target`; only if unlisted in current docs AND absent candidate report missing fill and use generic matrix.
 - MUST approved `input` standalone verification bootstrap | CI workflow path migration -> no application change (`sdlc/policy/live-verification`), do NOT stop on missing default-branch workflow; verify reviewed pending Layer 1/2 fills per `sdlc/policy/todo-creation-discipline` written-ahead/review and `general/spec/snippet-authoring-schema`, `general/procedure/doc-snippet-authoring`, `sdlc/procedure/verification-bootstrap`: `delivered_by: [{slug}]` omitted from `docs/project/index.yaml` while pending, edits use markers/companions; standalone bootstrap missing reviewed fills -> stop/log entry-boundary gap, no unreviewed contract planning.
 - MUST standalone plan implementation only per `sdlc/procedure/verification-bootstrap`: `verification/` stack/seeders/CI workflow checked-in branch/`pull_request` exact-SHA baseline smoke per `sdlc/procedure/lifecycle/work/verify`, live self-healing probe; no builder docs/marker tasks; note newly delivered fill IDs for post-fold `docs/project/index.yaml` `listed` registration/rendering in `sdlc/procedure/lifecycle/integrate`.
-- MUST app delivery with surface `execution_host: ci` and no CI workflow on canonical -> no first-time CI embedded or stale plan; clean `<slug>/work` (discard scratch, preserve committed prep), `log` missing workflow, release `--role-complete`, return no plan; `todo-orchestrator` places after standalone prerequisite bootstrap (`--after` + `--unclaim`, `sdlc/procedure/lifecycle/overview`).
+- MUST app delivery with surface `execution_host: ci` and no CI workflow on canonical -> no first-time CI embedded or stale plan; clean `<slug>/work` (discard scratch, preserve committed prep), `log` missing workflow, release `--role-complete`, return no plan; `todo-orchestrator` orders after standalone prerequisite bootstrap (`sdlc/procedure/lifecycle/overview`).
 - MUST if CI workflow exists on canonical | host `local` check `git log -1 --format=%H "<canonical-ref>" -- verification/` exit `0`; nonempty `<stack-commit>` -> `git merge-base --is-ancestor "<stack-commit>" HEAD`; exit `1` -> Task 1 fetch and merge accepted `<canonical-ref>` into `<slug>/work` first in `implementation-plan` for either `ci` or `local`, admitted `builder` incorporates delivered stack/seeders in candidate commit before application/in-scope verification tasks; status other than `0`/`1` fatal as above.
 - MUST live surface/runtime dependency/seeder added/altered AND target `verification/` or Layer 1 files present in worktree (or Task 1 brings verification without needing pre-plan Layer 1 edit to absent file) -> author any Layer 1 carrier step 4b not builder, matching verification implementation task in plan.
-- MUST pre-plan pending Layer 1 edit required (`general/policy/documentation-discipline`) against newly landed `docs/project/spec/verification-substrate.md` absent from retained worktree -> tracked substrate extension prerequisite change starting post-bootstrap canonical, `--after` without `--hold`, NEVER merge canonical during preparation; Task 1 (`merge <canonical-ref>`) after prerequisite delivery so candidate SHA carries delivered stack.
+- MUST pre-plan pending Layer 1 edit required (`general/policy/documentation-discipline`) against newly landed `docs/project/spec/verification-substrate.md` absent from retained worktree -> tracked substrate extension prerequisite change starting post-bootstrap canonical, ordered via prerequisite without hold, NEVER merge canonical during preparation; Task 1 (`merge <canonical-ref>`) after prerequisite delivery so candidate SHA carries delivered stack.
 - MUST external paid/legal third-party identity lacks both local emulator and org sandbox credential-pool entry -> declare blind spot upfront.
 
 ### 3. Draft plan
@@ -122,12 +124,12 @@ model: gpt-6.3-astra
 - MUST real occurrence (`sdlc/concept/defect-evidence`) name expected Escape Ratchet disposition (`sdlc/policy/live-verification`): `regression-graduated` regression under single-regression exception; `trigger-added` Layer 2 | `substrate-upgraded` Layer 1/stack for restoration fix -> tracked follow-up cited in `escape-assessment` preserving `doc_impact_none`; `todo-orchestrator` persists assessment before finalization.
 - MUST ambiguous/stale symptom resolve via diagnosis; only intended-behavior ambiguity held as one human question (`general/policy/human-contract`), never infer (Recovery 1 inference not bug).
 
-### 4. Anticipate review lanes
+### 4. Architectural-cost check & triggered risk anticipation
 
-- MUST DoD-driven review awareness per preparation quality: complete report one line every lane in `sdlc/policy/definition-of-done-lanes`, triggered/how satisfied | `N/A`/reason; silence no coverage; N/A full compliance, never add work just to tick lane.
-- MUST deliverable lanes tests/security/docs/config/browser/UI/ADR name task and artifact (docs via 4b); tests line governing project contract and relevant tasks' test evidence.
-- MUST no-artifact lanes `code` Duplication, `paradigm` Component reuse, `simplify` check own `referenced-paths`, no task re-derives/mirrors/reimplements existing cited symbol; shared logic extract once/task then others call; duplicating symbol defect fix before plan complete; diagnosis census verdict every entry not just chosen paths; `simplify` also smallest alternative achieving same outcome via existing paths (`sdlc/policy/substrate-anchoring`), name it and reason each extra task/file/mechanism.
-- MUST size budget from smallest alternative: net production lines, every new durable state/storage file/dependency tied to criterion served; line decomposition builder's choice; separate test lines budget vs bound use cases; budget binds build (`sdlc/policy/preparation-artifact-quality`).
+- MUST ground plan's design economy explicitly before finalizing:
+  - Smallest working extension & falsifying experiment: name nearest existing end-to-end operation in repo, precise missing capability, every new durable store/protocol/recovery obligation and why existing owner cannot absorb it, rejected smaller working extension, and first executable thin-slice experiment proving hardest seam before broad expansion (`sdlc/policy/preparation-artifact-quality`).
+  - Reuse & duplication check: verify against `referenced-paths` (and any diagnosis implementation census) that no task re-derives/mirrors/re-implements logic an existing symbol or project home already provides; extract once and reuse.
+  - Triggered surface risks: briefly note how plan satisfies only specialist obligations actually triggered by changed surfaces (tests/scenario bindings, security boundaries, config surface, schema forward migrations, ADR discipline, process-change authority); omit untriggered surfaces; NEVER add a task solely to satisfy a checklist.
 
 ### 4a. Standing-agent event subscriptions
 
@@ -144,13 +146,13 @@ model: gpt-6.3-astra
 
 ### 4c. Validate revision
 
-- MUST apply task-composition/changed-premise rules `sdlc/policy/preparation-artifact-quality` before revised plan; refresh complete lanes and docs (4,4b).
+- MUST apply task-composition/changed-premise rules `sdlc/policy/preparation-artifact-quality` before revised plan; refresh architectural-cost check and doc reflection (4, 4b).
 
 ### 5. Write artifacts
 
 - MUST atomic -> `instrukt todo artifacts write {slug} implementation-plan <content>` full tasks/rationale/build-time verification (unit/integration tests, static checks, Layer 1/2 readiness) from approved intent + optional reviewed architecture reasoning/pending design in `<slug>/work`; NEVER prescribe `verifier` Layer 3 `verification-plan`, oracle, unprovisioned credential demands absent from `project/<project>/spec/verification-substrate`, or `BLOCKED` conditions (`sdlc/policy/live-verification`); each task references delivered intent criteria and Category A feature-spec scenarios (`sdlc/policy/preparation-artifact-quality`).
 - NEVER write grounding fields directly; work record provenance, fact provider grounding/current worktree facts.
-- MUST grouping per step 2 release boundary only: create independent children, parent frozen-input stateless holder, no further writes/prepare/work to parent; child inputs verbatim human constraints/origin pointer and relevant intent slice/approved architecture-snippet context; unreleased change/bug return partition/order/rationale to `todo-orchestrator`, no filing.
+- MUST grouping under step 2 release boundary (purely technical seam split preserving authorized outcome, `feature` with approved `prd`, or human-released product/scope split): partition grouped children under `sdlc/policy/todo-creation-discipline` (loaded on demand in Step 2), one child per independently deliverable slice or foundational seam; parent = frozen-input stateless holder, no follow-up writes/prepare/work; child `input` copies verbatim human constraints/origin pointer (`general/policy/human-contract`) + relevant intent slice and approved architecture-snippet context; unreleased product/scope split on `change`/`bug` -> file no children, return partition/order/rationale to `todo-orchestrator`.
 
 ### 6. Boundaries
 
@@ -159,18 +161,19 @@ model: gpt-6.3-astra
 
 ### 7. Complete and return to todo-orchestrator
 
-- atomic -> `instrukt todo stamp {slug} --role-complete`, inspect `instrukt todo show {slug}`; dispatcher `todo-orchestrator` reads `instrukt todo show {slug} --json`, dispatches independent `plan-reviewer`; review complete current `plan-review-findings` + `plan_review` verdict stamp; approval -> orchestrator advances build; `needs_work` -> here with findings for fix/evidence-backed rejection/rederivation per 1b.
-- released grouping -> stamp `instrukt todo stamp {slug} --role-complete` from clean workspace; report children/order to `todo-orchestrator`; holder no plan review.
-- unreleased split -> log proposed partition/orders/scope-size rationale (`instrukt todo artifacts write {slug} log <content>`), clean attempt release via `instrukt todo stamp {slug} --role-complete`, return no children; `todo-orchestrator` presents for human release and retains claim | places `--hold` while waiting (`sdlc/procedure/lifecycle/overview`).
+When dispatched as a separate specialist role:
+- atomic -> stamp `instrukt todo stamp {slug} --role-complete`, inspect `instrukt todo show {slug}`; `todo-orchestrator` decides whether to dispatch optional `plan-reviewer` or proceed directly to thin-slice proof and implementation.
+- authorized child grouping (technical seam split, `feature` with approved `prd`, or human-released product split) -> stamp `instrukt todo stamp {slug} --role-complete` from clean workspace; report child slugs and dependency order to `todo-orchestrator`; holder has no plan review.
+- unreleased product/scope split (`change`/`bug` without approved `prd` altering product scope) -> log proposed partition/dependency order/scope-size rationale (`instrukt todo artifacts write {slug} log <content>`), clean attempt release via `instrukt todo stamp {slug} --role-complete`, return without filing children; `todo-orchestrator` presents for human release and retains claim | places `--hold` while waiting (`sdlc/procedure/lifecycle/overview`).
 
 ## Outputs
 
 1. atomic = `instrukt todo artifacts read {slug} implementation-plan`.
-2. released grouping = children verbatim constraints/origin pointer, dependency links, stateless holder frozen input only.
-3. unreleased change/bug split = partition/order via `todo-orchestrator` for release, no filed children.
+2. authorized grouped case = children carrying verbatim constraints/origin pointer, dependency links, stateless holder frozen input only.
+3. unreleased product/scope split case (`change`/`bug` altering delivered product scope without human release) = proposed partition and dependency order returned through `todo-orchestrator`, no filed children.
 
 ## Recovery
 
 1. MUST ambiguous intent note in plan, likely in-authority interpretation marked `[inferred]`; unresolved product/business choice human-owned, not inferred; bug resolves diagnosis or intended behavior human question, never inference (3c).
-2. MUST incoherent delivery under `sdlc/policy/definition-of-ready` apply step 2 release/group rules, unreleased change/bug partition returned, released children verbatim constraints/origin pointer.
+2. MUST incoherent delivery under `sdlc/policy/definition-of-ready` apply step 2 release boundary and grouping rules (executing agent-owned technical seam splits directly, returning only unreleased product/scope splits on `change`/`bug` for human release, copying verbatim constraints/origin pointer into every child).
 3. MUST missing upstream-referenced file check should be created vs upstream stale.

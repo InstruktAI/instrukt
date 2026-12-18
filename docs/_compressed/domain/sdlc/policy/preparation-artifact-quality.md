@@ -1,6 +1,6 @@
 ---
-source_sha256: d90ddf0924e7d5cdc029121ae600375b2d67396a423682b0cb75d4a3a03ff0bf
-model: claude-fable-5-2
+source_sha256: d3493290c4d59ced64362058dcd21f5f4d746fc6b5d35d4f56649c6cd0fb4e8b
+model: gemini-4-neon
 ---
 ## Referencing upstream intent
 
@@ -11,11 +11,10 @@ model: claude-fable-5-2
 
 ## Governing contracts
 
-- MUST before creating | reviewing any preparation artifact walk every project policy; project context map and every listed cross-cutting design; domain spec of each touched bounded context and every feature spec, governing design and decision record it indexes (`sdlc/spec/domain-spec`); published contracts those entries cite and baseline of each entered published domain.
-- MUST first mechanism-deciding artifact (architecture if phase runs, else implementation plan) carry Governing contracts section: each reached contract bearing on work and how honored; departure -> conflict + why target requires it; omitted reached contract = author's declaration it does not bear.
-- MUST later artifacts reference that section, never restate.
-- MUST every preparation review independently walk same entries before reading section, then compare; missing bearing contract | contradicted claimed compliance = finding.
-- MUST name missing entry points (no context map, touched context without domain spec, touched file outside all domain spec implementation roots) as gaps in section; continue from existing entries; leave gaps recorded for project to close.
+- MUST before designing | reviewing a preparation artifact ground against the project contracts governing touched contexts and surfaces: project architecture homes map (`homes`, when present), context map and cross-cutting designs governing touched surfaces; domain spec of each touched bounded context and feature specs, governing designs and decision records relevant to touched area (`sdlc/spec/domain-spec`); relevant project policies and published domain contracts governing entered surfaces (no exhaustive inventory of unrelated policies).
+- MUST when a formal `architecture` or `implementation-plan` artifact is authored have the first mechanism-deciding artifact carry a concise Governing contracts section naming bearing contracts and how honored (departure -> conflict + why target requires it); later artifacts reference that section, never restate.
+- MUST every review of that artifact independently check the same governing entry points before reading that section, then compare; a bearing governing contract contradicted or silently ignored = finding against the artifact.
+- MUST note missing entry points (no context map, touched context without domain spec, touched file outside all domain spec implementation roots) as gaps while work continues from existing entry points.
 - domain specs = ground truth required to evaluate grounding, leakage and review-awareness.
 
 ## Artifact discovery and related work
@@ -58,25 +57,23 @@ model: claude-fable-5-2
 
 - `input` = human WHAT/WHY before intake; durable-doc WHERE = intake classification (`sdlc/procedure/lifecycle/prepare/intake` step 1.5).
 - NEVER prescribe specific feature-spec/domain-spec/design-doc paths (e.g. `docs/project/spec/feature/<x>/<y>.md`, especially todo-slug path -> slug-named non-feature snippet, `documentation-first-development` section 8a/8b); implementation paths/file locations; event names/schema fields/CLI verbs/config keys not directly observable behavior (architecture after classification/grounding) -- intake must freely classify Category A/B/C.
-- MUST input carry user/operator-language intent (not implementation prescription e.g. `instrukt todo update <slug> --slug <new-slug>`), affected actors/surfaces at audience level, observable acceptance shape, existing brownfield code/docs for grounding not destinations; explicitly NOT feature when author knows Category B (contract/surface refinement) | C (implementation-only).
+- PREFER input carrying user/operator-language intent (not implementation prescription e.g. `instrukt todo update <slug> --slug <new-slug>`), affected actors/surfaces at audience level, observable acceptance shape, existing brownfield code/docs for grounding not destinations; explicitly NOT feature when author knows Category B (contract/surface refinement) | C (implementation-only).
 
 ## Consuming upstream intent
 
-- MUST treat any mechanism in `input` | `prd` or unreviewed suggestion as hypothesis, never directive; consuming author owns HOW, independently reviewed `architecture` decisions bind.
+- MUST treat any mechanism in `input` | `prd` or unreviewed suggestion as hypothesis, never directive; even a reviewed design remains revisable when implementation evidence disproves its premise; consuming author owns HOW.
 - MUST open pointed-to code and verify every named mechanism does what upstream assumes; unverified adoption defective even if correct.
 - MUST follow verified reality over suggestion; record divergence in produced artifact in one line ("input suggested X; using Y because <code reality>"); stewardship call without stopping human; surface only where correction changes scope/intent -> re-enter upstream layer, never quietly widen.
 - acceptance shape (deliverable, observer experience, kind of thing produced) = WHAT even with mechanism word; NEVER treat divergence as HOW and proceed.
 - MUST on acceptance divergence stop and re-enter intent layer with one question | where input contradicts standing principle, own goal or verified substrate, resolve under `general/policy/human-contract` and `general/policy/conflict-resolution` instead of copying defect.
 - NEVER reject input for HOW; keep and test lead.
 
-## Implementation within prepared contracts
+## Technical designs are falsifiable hypotheses
 
-- reviewed plan placement/helper names/decomposition = hypotheses not bounds unless themselves decided by binding ownership/layering/invariant etc.
-- MUST builder honor settled intent outcomes/success criteria, scope, bounded-context ownership, published contracts, invariants, accepted risk, quality gates, every reviewed architecture decision, reviewed plan tasks and size budget.
-- MUST exceeding budget record criterion served by each excess part in `log`; remove excess no criterion requires before review.
-- MUST reviewed architecture decision contradicted by code -> kickback under `sdlc/procedure/lifecycle/work/build` whatever builder adaptation.
-- MUST within bounds builder decide placement/names/decomposition from code incl. module split to meet quality limit, never lower quality floor; record departures and reasons in todo `log` for build reviewer; NEVER edit plan/prepare-owned artifacts to match build.
-- MUST build review judge actual diff; placement/name/decomposition difference alone neither finding nor plan defect; finding cites violated contract and establishes contradiction (`sdlc/procedure/lifecycle/review`); kickback only per triggers of `sdlc/procedure/lifecycle/work/build`.
+- authorized intent (`input`, approved `prd`, verified bug `diagnosis`), standing invariants (`sdlc/policy/code-quality`) and bounded-context ownership bind delivery; technical designs and implementation plans (file placement, helper names, decomposition, intermediate mechanisms, estimates) = falsifiable engineering hypotheses, not stone tablets.
+- MUST reconsider design immediately when implementation reveals disproportionate state, duplicated existing operation or external contract collision rather than building defensive machinery: on a reversible todo -- or when a revision on an irreversible todo preserves signed-off one-way-door crossing, mitigation factors and rollback/recovery posture unchanged -- continuing owner revises design directly (independent peer challenge on consequential turns, `sdlc/policy/peer-invocation`), updates affected pending design snippets in `<slug>/work`, and records disproving evidence and updated technical decision in `log`; whenever a revision crosses a new one-way door or on an irreversible todo alters signed-off one-way-door crossing, mitigation factors or rollback/recovery posture (because `log` and pending snippets are excluded from irreversibility sign-off preparation digest), continuing owner MUST classify irreversibility if not yet classified and update `implementation-plan` (and `architecture` when present) with revised crossing, mitigation and rollback/recovery posture so any prior sign-off invalidates, and when `workflow.irreversible_sign_off` is enabled run `plan-reviewer`, obtain fresh human irreversibility sign-off and re-cross `--build-started` before continuing executable work or handing off; delegated builder pauses and surfaces any design contradiction to `todo-orchestrator` for design reconsideration rather than silently inventing parallel mechanisms or patching around it.
+- MUST evaluate complexity by architectural consequences throughout design, implementation and review, NOT line budgets (mapping lines to a criterion proves nothing): (1) new durable state/schemas/retention lifecycles, (2) new protocol/synchronization/recovery behavior future engineers must understand, (3) callers knowing more (`sdlc/principle/module-depth`), (4) existing operations/homes duplicated or left redundant (`sdlc/policy/substrate-anchoring`), (5) whether outcome survives cleanly if mechanism disappeared; material implementation growth departure -> reassess whole approach against smallest working extension of existing end-to-end flow before expanding.
+- MUST independent review judge actual diff; placement/helper-name/decomposition difference from draft plan is never a finding by itself; finding cites invariant, outcome or architectural-economy breach with material consequence (`sdlc/procedure/lifecycle/review`).
 
 ## Missing upstream intent
 
@@ -86,7 +83,7 @@ model: claude-fable-5-2
 ## Scope and ownership
 
 - MUST state authorized outcome horizon from intent and situation not kind alone: restorative = observed wrong behavior + diagnosed causal mechanism for bug, betterment only coherent durable restoration not adjacent product scope; implementation-internal = preserved contract; product shaping = enrich sparse input with situation-specific domain intelligence on shapes/cases/consequences already implied, never add guarantees another sound realization could omit even with strong rationale.
-- MUST feature PRD carry horizon to independent review/human approval; change | bug without PRD -> plan Intent & scope and existing plan review apply same shaping contract; product outcome beyond input authority -> re-enter product-intent path, never launder expansion into implementation scope.
+- MUST feature PRD carry horizon to independent review/human approval; change | bug without PRD -> continuing engineering owner's design notes (or optional `implementation-plan` Intent & scope when drafted) carry horizon, enforced at independent build review (or optional plan review); product outcome beyond input authority -> re-enter product-intent path, never launder expansion via design notes or plan.
 - MUST author own mechanism inside horizon/context ownership; return changed horizon, documented product contract or context boundary to owning authority; future concern enters present scope only if constrains today's coherent choice, else drop | defer with meaningful trigger.
 - adjacent risk/defect/omission/unknown/prerequisite = evidence not authority to implement/strengthen/validate/prove adjacent owner behavior; MUST state owned handoff at existing boundary and reference downstream contract for rest.
 - MUST adjacent contract unable to support authorized outcome -> dependency | blocker | explicit scope-change proposal to intent owner; NEVER convert concern into current criteria, runtime-specific branches, new success detection, duplicated policy or wrong-context proof obligation.
@@ -109,23 +106,23 @@ model: claude-fable-5-2
 - MUST name applicable affected services/modules/events/surfaces/state ownership; current patterns reused/adapted/replaced/retired where relation matters and why tied to target; distinguish state/solution evidence/inference/assumptions; explicitly record open architectural questions not hide in tasks.
 - structural decision = shapes beyond work: decision record, cross-cutting design/domain-spec model rework, caller outcome delivery, record system of record, durable state location (`sdlc/policy/state-storage`), resource every operation caller crosses; MUST architecture treatment regardless of kind.
 - MUST structural author name governing paradigm per concern (platform defaults `sdlc/principle/architectural-defaults` + designs reached in governing-contracts walk), place every caller-visible operation in it with what callers wait for; decision record alternatives include native option, rejection carries argument; independent reviewer build paradigm-native alternative before reading author's, judge against it.
-- MUST reviewed architecture carry decision in architecture phase | if none (change/bug no phase, feature skipped) plan carry same reasoning in own sections, durable design authored into snippets, plan review apply `sdlc/procedure/lifecycle/prepare/review-architecture` to part.
+- MUST optional `architecture` phase carry decision when it runs | on default continuing-owner route (or `change`/`bug` with no separate architecture phase), continuing owner carries same structural reasoning in design note (`log` | optional `implementation-plan`), authors durable design into affected pending snippets in `<slug>/work`, consults independent adversarial peer before broad implementation (`sdlc/policy/peer-invocation`), and independent `build-review` (or `plan-review` when optional formal plan dispatched) applies `sdlc/procedure/lifecycle/prepare/review-architecture` criteria.
 - MUST bug settled diagnosis naming prescribing design/decision record already producing this failure per its `Failure modes` -> structural remedy reopens decision (supersede/amend), local repair only what reopened decision leaves; removing prescribed cause within bug causal scope; changed human-owned outcome returned to human (`general/policy/human-contract`).
 - MUST prepare record failure in prescribing design's `Failure modes` with plan documentation reflection whether repeat or not.
 
 ## Delivery and review awareness
 
 - PRD owns observable outcomes; architecture owns technical reconciliation; MUST plan name delivering task per outcome and architecture constraint, concrete deliverable each task; unless project opts out under `sdlc/policy/testing`, name scenario-bound test for task delivering scenario; internal change -> admitted owner-level proof or why no additional test warranted.
-- NEVER preparation prescribe log records/runtime delivery evidence (runtime log judgment integrator after activation); PRD mechanism-free no DoD-implications block.
+- NEVER preparation prescribe log records/runtime delivery evidence; PRD mechanism-free no DoD-implications block.
 - MUST changed operation caller waits on -> plan state per caller what waits for, shared resources operation holds and who else holds them, whether outcome arrives within deadline (`sdlc/policy/code-quality-practices`, Concurrency); plan review check before build, build review check code against it.
 - MUST plan state and review verify task composition on shared surface; any two tasks changing | newly calling same function/predicate/record read together in applied order: after both land each still meets scenario.
 - MUST reused predicate/filter/matcher/classifier at new site -> plan enumerate complete set of inputs matched at new site, not original purpose/other callers; blast radius = all flows through site not other callers of unchanged predicate.
-- MUST each preparation/build review pass write complete report before stamp: `prd-review-findings`, `architecture-review-findings`, `plan-review-findings`, `review-findings`; clean same complete lane/verdict structure as rejection.
-- verdict binds reviewed target digest + report current digest; absent report | target rewrite | later report rewrite -> non-current, lifecycle reviews again; report evidence not authority; MUST read report for analysis, stamp for workflow decision, never infer one from other.
+- MUST every independent review pass write concise evidence-backed report before stamp: `prd-review-findings`, `architecture-review-findings`, `plan-review-findings`, `review-findings`; clean pass records target, verdict and concrete `Why No Issues` evidence without padding with unused lane inventories or repeated boilerplate.
+- verdict binds reviewed target digest + report current digest; absent report | target rewrite | later report rewrite -> non-current, routes through review again; report evidence not authority; MUST read report for analysis, stamp for workflow decision, never infer one from other.
 
 ## Acceptance scenarios
 
-- MUST feature specs state behavioral contracts in prose; admitted user goals under `sdlc/procedure/feature-spec-authoring` = Gherkin use cases, stakeholder actors, behavior language, immutable identities; admission precedes quality checks, observability alone not admission.
+- MUST feature specs state behavioral contracts in prose; admitted user goals under `sdlc/procedure/feature-spec-authoring` = Gherkin use cases, stakeholder actors, behavior language, immutable identities; admission precedes quality checks, observability alone not admission; preparation creates no executable tests.
 - MUST scenarios encode observable inputs/outputs/side effects not structure/internal calls; every sentence survives behavior-preserving refactor.
 - MUST each `Then` assert decision own context owns; other context outcome | scenario solely re-observing other's rule through own surface = consumer restatement (`general/policy/snippet-value-contract`), remove before review with owner once by id.
 - NEVER prescribe logger-call/log-level/metric/trace/config/model/native-shape/private-helper/constructor-wiring/mock-call-echo assertions; logs diagnostic not feature behavior; test config/native models through accepted/rejected external inputs, wire/API payloads | effective runtime behavior.
@@ -134,15 +131,16 @@ model: claude-fable-5-2
 
 ## Plan quality
 
-- MUST each task begin references by artifact path/header to upstream items delivered (e.g. `Delivers: prd#criterion-a, prd#criterion-b, architecture#event-naming, docs/project/spec/feature/workflow/todo-rename#scenario-rename-conflict`); body name each reference with change satisfying it; undelivered references/untraceable work/copied upstream text defective.
+- continuing-owner build-entry note = on default route without separate specialist planning pass, concise build-entry note in `implementation-plan` carrying target scope, brief approach, concrete one-way-door mitigation and rollback/recovery posture when irreversible, verified root-cause statement when obvious `bug` skipped separate `diagnosis`, and one ` ```referenced-paths ` block of expected touched files for code-drift detection satisfies build entry without requiring formal multi-task plan structure below.
+- MUST formal `implementation-plan` tasks (authored when optional planning pass dispatched) begin with references by artifact path/header to upstream items delivered (e.g. `Delivers: prd#criterion-a, prd#criterion-b, architecture#event-naming, docs/project/spec/feature/workflow/todo-rename#scenario-rename-conflict`); body name each reference with change satisfying it; undelivered references/untraceable work/copied upstream text defective.
 - MUST each task rationale why approach not just what; rationale rests on governing contract never precedent; check precedent-suggested step against act's contract before adoption, drop unsupported step.
 - MUST scenario-binding tasks name specific scenario-bound test unless project opts out under `sdlc/policy/testing`; NEVER logger/config/native-shape/private-helper/wiring assertions as deliverables.
 - MUST tasks trace to approved intent artifact/architecture/feature-spec scenarios; no orphan tasks or orphan intent criteria; explicit referenced file paths in tasks for grounding/staleness review.
-- MUST implementation plan exactly one ` ```referenced-paths ` fenced contract block listing every grounded expected create/modify file; authoritative drift surface not builder edit allowlist; per-task prose file mentions MAY ground builder but not drift contract.
+- MUST implementation plan declare exactly one ` ```referenced-paths ` fenced contract block listing every grounded expected create/modify file; authoritative code drift surface not builder edit allowlist; per-task prose file mentions MAY ground builder but not drift contract.
 - MUST remediation changing premise (mechanism/scope boundary) align every dependent statement same revision incl. tasks/blast radius/lane coverage; disposition names changed premise and sections carried through.
 
 ## Scope, enforcement and exception
 
-- scope = all preparation artifacts (`prd`, `architecture`, `implementation-plan`, readiness reports), creators/reviewers (intake, architecture, plan, reviewers, gate assessors), builders/build reviewers/`todo-orchestrator` when implementation meets plan.
+- scope = all preparation artifacts (`prd`, `architecture`, `implementation-plan`, readiness reports), agents creating or reviewing them (intake, architecture, plan, reviewers, gate assessors), and builders, build reviewers and `todo-orchestrator` sessions where implementation meets plan.
 - MUST creator self-check before delivery; reviewers validate policy and flag violations as findings; DOR gate verifies cross-artifact coherence assuming individual quality.
 - MAY emergency hotfix skip formal preparation with explicit follow-up.

@@ -39,34 +39,32 @@ makes the dereference cheap.
 
 ### Governing contracts
 
-Before creating or reviewing a preparation artifact, walk the project's fixed
-entry points to the contracts that govern the work:
+Before designing or reviewing a preparation artifact, ground against the
+project contracts that govern the touched contexts and surfaces:
 
-- every project policy;
-- the project's context map and every cross-cutting design it lists;
-- the domain spec of each bounded context the work touches, and every feature
-  spec, governing design and decision record that spec indexes
+- the project's architecture homes map (`homes`, when present), context map,
+  and cross-cutting designs governing the touched surfaces;
+- the domain spec of each bounded context the work touches, and the feature
+  specs, governing designs, and decision records relevant to the touched area
   (`sdlc/spec/domain-spec`);
-- the published contracts those entries cite, and the baseline of every
-  published domain the work enters.
+- relevant project policies and published domain contracts governing the
+  surfaces the work enters (no exhaustive inventory of unrelated policies).
 
-The artifact that first decides the work's mechanism — the architecture where
-that phase runs, otherwise the implementation plan — carries a **Governing
-contracts** section. It names each contract the walk reaches that bears on the
-work and states how the work honours it; a departure from one names the
-conflict and why the target requires it. A reached contract the section leaves
-unnamed is thereby declared not to bear on the work, and that declaration is
-the author's. Later artifacts reference the section and do not restate it.
+When a formal `architecture` or `implementation-plan` artifact is authored, the
+artifact that first decides the mechanism carries a concise **Governing
+contracts** section naming the governing contracts that bear on the work and
+stating how the work honours them (or naming any conflict and why the target
+requires departure). Later artifacts reference that section rather than
+restating it.
 
-Every review of a preparation artifact walks the same entry points itself
-before it reads that section, then compares. A contract that bears and is
-missing, or a stated way of honouring one that the reviewer can contradict, is
-a finding against the artifact.
+Every review of that artifact checks the same governing entry points
+independently before reading that section, then compares. A governing contract
+that bears on the work and is contradicted or silently ignored is a finding
+against the artifact.
 
 An entry point the project lacks — no context map, a touched context without a
 domain spec, a touched file outside every domain spec's implementation roots —
-is named in the section as a gap. The walk continues from the entry points that
-exist, and the gap stays recorded for the project to close.
+is noted as a gap while work continues from the entry points that exist.
 
 Domain specs are the ground truth. Grounding, leakage detection, and
 review-awareness cannot be evaluated without them.
@@ -258,9 +256,9 @@ the code.
 
 Any mechanism named in an upstream intent artifact (`input` or `prd`), or any
 unreviewed mechanism suggestion, is a **hypothesis to verify against the
-codebase, never a directive to execute** (whereas independently reviewed
-`architecture` decisions bind downstream planning and implementation under
-*Implementation honors reviewed design* below). The author consuming an intent
+codebase, never a directive to execute** (and even a reviewed design remains
+revisable when implementation evidence disproves its premise under *Technical
+designs are falsifiable hypotheses* below). The author consuming an intent
 artifact owns the HOW.
 
 - **Treat every named mechanism as a grounding lead, not a settled decision.**
@@ -294,38 +292,59 @@ against the code is defective **even when the mechanism happens to be correct**:
 the defect is the unverified adoption, because the next wrong guess rides the
 same unchecked path.
 
-### Implementation is the builder's within prepared contracts
+### Technical designs are falsifiable hypotheses; authorized intent is binding
 
-A reviewed plan's file placement, helper names, and decomposition anticipate the
-work and do not bound it: they are the plan's hypotheses about how to deliver it.
+Authorized intent — the human's recorded outcomes, constraints, exclusions,
+and approved product decisions (`input`, approved `prd`, and verified bug
+`diagnosis`), together with standing invariants (`sdlc/policy/code-quality`)
+and bounded-context ownership — binds delivery. Technical designs and
+implementation plans (file placement, helper names, decomposition, intermediate
+mechanisms, and estimates) are **falsifiable engineering hypotheses** written
+before full code reality is met, not stone tablets.
 
-Everything else the prepared artifacts settle binds the builder as they state
-it: the intent's outcomes and success criteria, scope, bounded-context
-ownership, published contracts, invariants, the risk the artifacts accepted,
-applicable quality gates, every decision the reviewed architecture makes, the
-reviewed plan's tasks, and the plan's size budget. A build that exceeds the
-budget records in `log` the criterion each excess part serves; an excess no
-criterion requires is removed before review. A placement, name, or decomposition that one of these
-itself decides — an ownership boundary, a layering rule, an invariant — binds as
-that decision, not as a plan detail.
-
-A reviewed architecture decision that code reality contradicts is not settled
-inside the work phase; it goes to kickback under
-`sdlc/procedure/lifecycle/work/build`, whatever the builder's own adaptation
-would be.
-
-Within those bounds the builder decides placement, names, and decomposition from
-the code in front of it, including splitting a module to meet a quality limit,
-and never lowers the quality floor to do so. A departure from what the plan
-names is recorded in the todo `log` with its reason, where the build reviewer
-reads it. The plan and other prepare-owned artifacts are not edited to match the
-build.
-
-Build review judges the actual diff. A difference from the plan's placement,
-names, or decomposition is neither a finding nor a plan defect by itself: a
-finding cites the contract the difference violates and establishes the
-contradiction (`sdlc/procedure/lifecycle/review`), and a kickback rests on the
-triggers of `sdlc/procedure/lifecycle/work/build`, never on the difference.
+- **Reconsider the design when implementation disproves it.** When coding
+  reveals that a planned mechanism adds disproportionate state, duplicates an
+  existing operation, or collides with an external contract, reconsider the
+  approach immediately rather than building defensive machinery around a flawed
+  premise. On a reversible todo — or when a revision on an irreversible todo
+  preserves the signed-off one-way-door crossing, mitigation factors, and
+  rollback/recovery posture unchanged — a continuing engineering owner revises
+  the design directly (with an independent peer challenge on consequential
+  turns, `sdlc/policy/peer-invocation`), updates any affected pending design
+  snippets in `<slug>/work`, and records the disproving evidence and updated
+  technical decision in `log`. Whenever a revision crosses a new one-way door —
+  or on an irreversible todo alters the signed-off one-way-door crossing,
+  mitigation factors, or rollback/recovery posture — because `log` and pending
+  snippets are excluded from the irreversibility sign-off preparation digest,
+  the continuing owner MUST classify irreversibility if not yet classified and
+  update `implementation-plan` (and `architecture` when present) with the
+  revised crossing, mitigation, and rollback/recovery posture so any prior
+  sign-off invalidates; when `workflow.irreversible_sign_off` is enabled, run
+  `plan-reviewer`, obtain fresh human irreversibility sign-off, and re-cross
+  `--build-started` before continuing executable work or handing off. A
+  delegated builder pauses and surfaces any design contradiction to
+  `todo-orchestrator` for design reconsideration rather than silently inventing
+  parallel mechanisms or patching around it.
+- **Evaluate complexity by architectural consequences, not line budgets.**
+  Mapping lines of code to a success criterion does not establish that the
+  criterion requires that much machinery. Interrogate the actual engineering
+  cost throughout design, implementation, and review:
+  1. What new durable state, schemas, or retention lifecycles now exist?
+  2. What new protocol, synchronization, or recovery behavior must future
+     engineers understand?
+  3. Which callers know more than they did before (`sdlc/principle/module-depth`)?
+  4. Which existing operation or home (`sdlc/policy/substrate-anchoring`) is
+     being duplicated or left redundant?
+  5. Could the authorized outcome still be delivered cleanly if this mechanism
+     disappeared?
+  When measured implementation growth materially departs from the design's
+  expectations, reassess the whole approach against the smallest working
+  extension of an existing end-to-end flow before expanding further.
+- **Independent review judges the actual diff.** A difference from a draft
+  plan's placement, names, or decomposition is never a finding by itself; a
+  finding cites the invariant, outcome, or architectural-economy breach the
+  diff introduces and establishes the material consequence
+  (`sdlc/procedure/lifecycle/review`).
 
 ### Missing upstream intent — reconstruct before you invent or escalate
 
@@ -362,11 +381,12 @@ horizon is derived from intent and situation, not from the todo kind alone:
   reason for it, however well argued, does not make it scope.
 
 For a feature, the PRD carries the horizon into independent review and human
-approval. For change or bug work without a PRD, the plan's _Intent & scope_
-carries the horizon and the existing plan review applies the same shaping
-contract. If shaping discovers a product outcome beyond the authority of the
-input, the work re-enters the product-intent path; a plan never launders that
-expansion into implementation scope.
+approval. For `change` or `bug` work without a PRD, the continuing engineering
+owner's design notes (or an optional `implementation-plan`'s _Intent & scope_
+when drafted) carry the horizon, enforced at independent build review (or
+optional plan review). If shaping discovers a product outcome beyond the
+authority of the input, the work re-enters the product-intent path; neither
+design notes nor a plan may launder that expansion into implementation scope.
 
 Inside the authorized horizon, the author owns mechanism within each affected
 bounded context's ownership contract. A decision that changes the horizon, a
@@ -529,12 +549,17 @@ architecture treatment whatever the todo's kind:
 - Its independent reviewer builds the paradigm-native alternative before
   reading the author's, and judges the decision against it.
 
-Where a reviewed architecture carries the decision, this is the architecture
-phase. Where none does — a change or bug, whose lane has no architecture phase,
-or a feature whose architecture was skipped — the plan carries the same
-reasoning in its own sections, authors the durable design into the snippets,
-and its plan review applies the architecture review
-(`sdlc/procedure/lifecycle/prepare/review-architecture`) to that part.
+Where an optional `architecture` phase carries the decision, its architecture
+review applies this check. On the default continuing-owner route (or a `change`
+or `bug` with no separate architecture phase), the continuing engineering owner
+carries the same structural reasoning in its design note (`log` or optional
+`implementation-plan`), authors the durable design into the affected pending
+snippets in `<slug>/work`, consults an independent adversarial peer before
+broad implementation (`sdlc/policy/peer-invocation`), and independent
+`build-review` (or `plan-review` when an optional formal plan is dispatched)
+applies the architecture review criteria
+(`sdlc/procedure/lifecycle/prepare/review-architecture`) to that structural
+decision.
 
 A bug whose settled diagnosis names a prescribing design or decision record
 that has already produced this failure, as that design's `Failure modes`
@@ -591,17 +616,18 @@ answers a different question and returns a reassuring empty set.
 
 ### Review report artifacts
 
-Every preparation and build review pass writes its complete report before it
-stamps a verdict: `prd-review-findings`, `architecture-review-findings`,
-`plan-review-findings`, or `review-findings`. A clean pass writes the same
-complete lane and verdict structure as a rejecting pass, so the current report
-always describes the pass that produced the current stamp.
+Every independent review pass writes its concise, evidence-backed report before
+it stamps a verdict (`prd-review-findings`, `architecture-review-findings`,
+`plan-review-findings`, or `review-findings`). A clean pass records its target,
+verdict, and concrete `Why No Issues` evidence without padding the report with
+unused lane inventories or repeated boilerplate, so the current report always
+explains the pass that produced the current stamp.
 
 The verdict state binds the reviewed target digest and the report artifact's
 current digest. An absent report, a target rewrite, or a later report rewrite
-leaves the verdict non-current and the lifecycle routes through review again.
-The report remains evidence, not authority: read its content for the analysis
-and the stamp for the workflow decision, and never infer one from the other.
+leaves the verdict non-current and routes through review again. The report
+remains evidence, not authority: read its content for the analysis and the
+stamp for the workflow decision, and never infer one from the other.
 
 ### Acceptance scenario quality
 
@@ -638,7 +664,18 @@ does not admit a use case. Preparation creates no executable tests. Quality rule
 
 ### Plan-specific quality
 
-Plans must provide enough detail for a builder to execute without guessing:
+Formal `implementation-plan` artifacts (authored when an optional planning pass
+is dispatched to guide a separate builder or coordinate multi-session work) must
+provide enough detail to execute without guessing:
+
+*(Continuing-owner build-entry note: on the default continuing-owner route
+without a separate specialist planning pass, a concise build-entry note in
+`implementation-plan` carrying target scope, brief approach, concrete
+one-way-door mitigation and rollback/recovery posture when irreversible, a
+verified root-cause statement when an obvious `bug` skipped a separate
+`diagnosis` artifact, and one ` ```referenced-paths ` block of expected touched
+files for code-drift detection satisfies build entry without requiring the
+formal multi-task plan structure below.)*
 
 - **Every task begins with references to the upstream items it delivers** —
   by artifact path and section header, e.g.

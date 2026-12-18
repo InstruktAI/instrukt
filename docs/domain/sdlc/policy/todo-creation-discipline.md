@@ -114,11 +114,13 @@ once, deduplicated, while preserving the existing restoration obligation.
 
 ### Decide before creating
 
-- **Pending contracts are written before the plan.** Who writes them is
+- **Pending contracts are written ahead of implementation (and before any
+  optional formal plan is drafted).** Who writes them is
   `general/policy/documentation-discipline` (Functionality is doc-driven): the
   creating session when it holds context a handoff would lose, otherwise the
-  claimant at preparation entry, through the workers it dispatches in the
-  todo's worktree. A creating session
+  claimant (`todo-orchestrator`, acting directly as the continuing engineering
+  owner — or through optional specialist workers it dispatches — in the todo's
+  worktree). A creating session
   writes them as pending carriers naming the todo, in a one-off worktree under
   `general/policy/commits`, commits with `instrukt repo commit --todo <slug>
   --review` (they owe that independent review),
@@ -146,12 +148,43 @@ once, deduplicated, while preserving the existing restoration obligation.
   (`general/policy/human-contract`). Leave technical investigation to
   preparation when only the kind is at issue.
 - **Place a filing by what it waits on.** Converged work waiting on another
-  todo is created with `--after <slugs>`, and leaves the wait on its own when
-  they deliver. Converged work waiting on a concrete condition outside the
-  project's todos — the merge of a branch carrying its written-ahead
-  contracts included — is created held (`instrukt todo create`), its reason
-  naming that condition and its hold stating whether it waits on a person
-  under the hold rules above, so it is held from its first revision.
+  todo declares that prerequisite at creation (`instrukt todo create`), and
+  leaves the wait on its own when the prerequisite delivers. When updating
+  prerequisites later through `instrukt todo update`, preserve every still-live
+  prerequisite and omit already-delivered ones (check command help for exact
+  flags per `general/policy/command-contract-read`). Converged work waiting on
+  a concrete condition outside the project's todos — the merge of a branch
+  carrying its written-ahead contracts included — is created held
+  (`instrukt todo create`), its reason naming that condition and its hold
+  stating whether it waits on a person under the hold rules above, so it is
+  held from its first revision.
+- **Partition grouped children without losing ordering or pending contracts.**
+  When splitting an existing todo into grouped children through
+  `instrukt todo create` (which permanently converts the parent into a
+  stateless structural holder with frozen source `input`, while each child
+  carries its own prepare/work track):
+  1. Read the parent's full authorized scope first; each child partitions the
+     parent's existing scope without adding functional or business scope absent
+     from the parent, and copies the human's constraints and
+     originating-conversation pointer verbatim into its `input`
+     (`general/policy/human-contract`).
+  2. Create foundational or prerequisite children first and declare every
+     dependent child's prerequisite ordering at creation time (grouping adds no
+     dependency edge on its own); later prerequisite updates follow the rule
+     above.
+  3. Reconcile parent pending documentation cleanly before proceeding. Because
+     grouping rewrites pending carriers only in the caller's working tree and
+     each child's worktree starts from canonical `main`: (a) whenever parent
+     pending carriers are already published on `main` (or whenever publishing
+     partitioned carriers ahead), create affected children held from their
+     first revision naming the reassignment branch's merge onto `main` and
+     publish the partitioned carriers onto `main` through the written-ahead
+     one-off worktree, independent review, and `instrukt repo submit` path
+     above so no parent markers remain orphaned on `main` and no foundation
+     delivery folds dependent contracts prematurely; (b) when parent pending
+     documentation exists only locally (absent from `main`), either publish it
+     ahead via path (a) or carry each child's contract slice in its `input` for
+     authoring in `<child>/work`.
 - **Run the bounded creation check before every `instrukt todo create`.** It
   is the live-work check of `general/procedure/repository-authoring`: the
   todos with each plausible match's `input`, non-todo worktrees and branches,
@@ -255,10 +288,10 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   saw, where, and how it came to see it — through the channel its own
   procedure names, or else in its final report. The governing session decides
   each observation under this standard. A build's entries and a verifier's
-  pre-existing observations are decided by the deferral worker
-  `todo-orchestrator` dispatches: deciding them, and creating or filing what
-  this policy admits, is that worker's job
-  (`sdlc/procedure/lifecycle/work/deferrals`).
+  pre-existing observations are decided by the continuing engineering owner
+  (`todo-orchestrator`) directly — or by an optional dispatched deferrer
+  (`sdlc/procedure/lifecycle/work/deferrals`): deciding them, and creating or
+  filing what this policy admits, happens before finalization.
 
 - **A defect contradicts a current contract.** A defect is observed behavior
   that a current contract states otherwise: a snippet without pending

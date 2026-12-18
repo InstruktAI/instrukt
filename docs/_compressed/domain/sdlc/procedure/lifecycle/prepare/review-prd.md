@@ -1,11 +1,11 @@
 ---
-source_sha256: 57c85eb90126340f1fedb186795307fe0444d345e2f606799b3dcfd4080ab2d6
-model: claude-fable-5-2
+source_sha256: 16e8e7c6b74fd783ca17b91d0b75a32e1d09fa116c153869cb59d50609db078c
+model: gemini-4-neon
 ---
 - goal = trustworthy `prd` product contract ready for human approval; judge approval carry; audit authority, feasibility premises, standing principles, retained reasoning; independently probe supported omissions; architecture decomposition, implementation mechanism, concrete proof downstream.
 - preconditions = `feature` todo, drafted `prd`, not entered human approval, independent dispatch from drafting context.
 ## 1. Ground
-- MUST discover artifacts; read `input`, drafted `prd`, relevant `log`/deferral material; load relevant product/domain snippets.
+- MUST discover artifacts; read `input`, drafted `prd`, any pending feature-spec snippets/scenarios in `<slug>/work` (`git diff` under `docs/project/spec/feature/` and `--target {slug}` pending view vs current contract), and relevant `log`/deferral material; load relevant product/domain snippets.
 - MUST use `input` as behavioral scope basis (`sdlc/policy/todo-creation-discipline`); concrete contradiction/unresolved human-owned choice -> publishable finding, conversation content stays in runtime per same policy, `todo-orchestrator` returns to origin (`general/policy/human-contract`).
 - NEVER treat intent fidelity as factual/quantitative soundness or exemption from principles (`general/policy/human-contract`, `general/policy/grounding`, `general/policy/conflict-resolution`).
 - MUST verify checkable premises against substrate, reject self-inflicted failure modes left under Risks (`sdlc/policy/preparation-artifact-quality`); distinguish current observable behavior, credible intended state, implementation detail, prior art, assumptions.
@@ -15,6 +15,7 @@ model: claude-fable-5-2
 - MUST ensure explicit authorized horizon consistent with source intent.
 - MUST every consequential product/business detail be carried by input; if another admissible realization (`sdlc/policy/preparation-artifact-quality`) satisfies input while omitting/varying detail, unspecified -> cannot enter as decided scope; stated rationale (incl follows from outcome) never substitutes for authority.
 - MUST each consequential inclusion carried by input and each exclusion justify belonging here on inspectable premise/named assumption.
+- MUST verify every pending feature-spec scenario authored at intake derives strictly from authorized `input` and `prd` outcomes (no unrequested user goals, no scope inflation beyond PRD, no implementation mechanism baked into behavioral outcomes -- `sdlc/policy/testing`).
 - MUST present slice coherent for project scale/phase; future concern only if constrains today's choice or meaningful deferral trigger.
 - MUST observable outcomes complete, mechanism-free; human-owned judgments visible, never invented/hidden.
 - MUST every open decision meet open-decision admissibility bar (`sdlc/policy/preparation-artifact-quality`): evaluate listed options against existing-path, forward-migration and fallback checks (`sdlc/policy/definition-of-done-lanes`) on same footing as settled scope, recording finding under applicable lane severity whenever option fails rather than treating open-decision framing as exemption.

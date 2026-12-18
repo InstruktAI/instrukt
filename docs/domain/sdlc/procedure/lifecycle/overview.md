@@ -16,20 +16,18 @@ parameters:
 - general
 - [general/principle/session-lifecycle](../../../general/principle/session-lifecycle.md)
 - [sdlc/procedure/orchestration](../orchestration.md)
-- [general/concept/agent-characteristics](../../../general/concept/agent-characteristics.md)
 - [general/policy/commits](../../../general/policy/commits.md)
 - [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
-- [sdlc/policy/todo-creation-discipline](../../policy/todo-creation-discipline.md)
-- [sdlc/policy/process-change-authority](../../policy/process-change-authority.md)
 
 ## Goal
 
-Drive a todo end-to-end in a single unified `todo-orchestrator` session using
-one `<slug>/work` worktree and a facts-only ledger (`instrukt todo show <slug>`
-/ `instrukt todo work <slug>`). Code enforces only facts and three hard
-integrity invariants; intelligence routes composable primitives in prose
-according to scope, blast radius, and risk — never a rigid 42-state transition
-table.
+Drive a todo end-to-end as its **continuing engineering owner** in one
+`todo-orchestrator` session using one `<slug>/work` worktree and a facts-only
+ledger (`instrukt todo show <slug>` / `instrukt todo work <slug>`). Give
+frontier intelligence repository truth, end-to-end engineering ownership from
+discovery through remediation, early independent challenge and executable
+evidence, and hard mechanical boundaries around consequences that cannot safely
+be left to judgment (`sdlc/policy/code-quality`).
 
 ### What Code Enforces (Three Hard Integrity Invariants)
 
@@ -43,9 +41,9 @@ table.
    that admits handoff (`pass`, `tier_0_skip` or `hotfix_deferred`, bound to
    the current `verification-findings` report). Reviewers stamp their own
    verdicts and independent verifiers their own `pass`, `fail` or `blocked`;
-   an approval or a `pass` recorded by the orchestrator or any writer is
-   refused. Only the standing `integrator` writes `main`, and only for that
-   handed-off SHA once its CI is green.
+   an approval or a `pass` recorded by the owner or any writer is refused. Only
+   the standing `integrator` writes `main`, and only for that handed-off SHA
+   once its CI is green.
 3. **Human-owned approval gates:** a human approves the PRD (required for
    `feature` todos and any todo carrying a `prd` artifact before build or
    finalization), the task plan (required before its preparer executes a
@@ -55,102 +53,181 @@ table.
    approval is a person's decision (`general/policy/leadership`,
    `general/principle/trust-and-guardrails`).
 
-### Composable Primitives & Prose Routing
+### Continuing Engineering Ownership (Default Route)
 
-Choose only the primitives that earn their keep for this todo's actual scope
-and blast radius. Every route is reversible: if a fast-tracked build discovers
-unexpected blast radius or needs a contract/spec rewrite, pause implementation
-and route to `planner`, your own intake, or doc updates cleanly in the same
-`<slug>/work` worktree.
+One continuing engineering owner (`todo-orchestrator`, operating under
+`sdlc/policy/orchestrator-jurisdiction`) owns discovery, technical design,
+early executable proof, implementation, testing, pending documentation updates,
+and remediation directly in `<slug>/work` while no child workspace attempt is
+open. Separate `architect`, `planner`, `plan-reviewer`, `builder`, `deferrer`,
+and `finalizer` dispatches are **optional specialist procedures**, invoked only
+when scale, specialization, or genuine architectural contention earns the
+handoff.
 
-- **Bounded 5-minute bug or small localized change:**
-  1. Check blast radius yourself (`sdlc/procedure/blast-radius-discovery`). For
-     a bug whose root cause is non-obvious, dispatch `diagnoser`
-     (`sdlc/procedure/lifecycle/prepare/diagnose-peer`) and settle the
-     diagnosis first.
-  2. Dispatch `builder` (`sdlc/procedure/lifecycle/work/build`) directly in
-     `<slug>/work` — no mandatory `implementation-plan`, `setup`, or
-     `quality-checklist` ceremony.
-  3. Dispatch an independent `build-reviewer`
+Keep the **hard-boundary and consequential-evidence stamps** in normal flow:
+build entry (`--build-started`, which enforces PRD approval, irreversibility
+sign-off, `runner.autostart.work` holds, and records the `<slug>/work` branch
+for PR reflection and owner-approval gates), independent `build_review`
+verdicts, independent `--verification` dispositions, human approval and
+irreversibility gates, `--drift-reviewed` (whenever the factual ledger reports
+pending drift on a retained preparation artifact), `--deferrals-processed`
+(whenever a `deferrals` artifact exists on the todo, recorded directly by the
+continuing owner or optional `deferrer` after triaging entries so the ledger's
+open-deferrals check clears), `--finalize-ready`, `--kickback`, and scheduled
+task occurrences. Optional-specialist completion and skip stamps
+(`architecture_review`, `plan_review`, `architecture_skipped`, `intent-checked`,
+`build-complete`) are used only when an optional specialist pass runs (or when
+`plan_review` activates native irreversibility sign-off waiting, or
+`--build-complete` clears a stale finalize-ready state on a same-head revision).
+
+- **Repository work (`bug`, `change`, or `feature` after human PRD approval):**
+  1. **Orient in repository reality first.** Ground five things before designing
+     or writing code: (a) **the outcome** — read `input`, approved `prd`, `log`,
+     material constraints, exclusions, and human decisions; (b) **the existing
+     system** — locate the owning bounded context, read the project's
+     architecture homes map (`homes` when present), and trace a working sibling
+     capability end-to-end; (c) **surrounding work** — check `instrukt todo list`
+     and active worktrees for overlapping shared-contract work or contested
+     ownership (serialize genuinely conflicting decisions through
+     `instrukt todo update`, preserving every still-live prerequisite and
+     omitting already-delivered ones under
+     `sdlc/policy/todo-creation-discipline`, while independent work continues);
+     (d) **executable evidence** — identify how to exercise existing behavior,
+     where tests live, and which checks are authoritative; and (e) **the
+     mandate** — own the smallest complete solution justified by the outcome and
+     reconsider it whenever evidence changes
+     (`sdlc/procedure/lifecycle/work/build`). For a non-obvious bug, establish
+     the verified root cause first (`sdlc/procedure/lifecycle/prepare/diagnose`
+     or an optional independent `diagnoser`). If the factual ledger reports
+     pending drift on a retained preparation artifact (`prd`, `architecture`, or
+     `implementation-plan`), adjudicate and record `--drift-reviewed` yourself
+     (or via optional `drift-analyzer`) before building so substantive PRD drift
+     re-engages human approval.
+  2. **Design and challenge before crossing build entry.**
+     - For substantial, cross-cutting, or external-boundary work:
+       - Write a concise, falsifiable design note in `log` (or include it in the
+         build-entry `implementation-plan` note below *before* irreversibility
+         sign-off so later preparation writes never invalidate sign-off): the
+         nearest existing end-to-end operation, the precise missing capability,
+         any new durable state or contracts, why a smaller extension does not
+         suffice, and the smallest executable experiment that can prove the
+         design wrong.
+       - Consult one independent adversarial peer (`sdlc/policy/peer-invocation`)
+         on consequential architectural choices *before* committing broad code,
+         sending the problem and primary sources rather than a preferred answer.
+     - **Build-entry note (all repository todos, routine and substantial):**
+       when no qualifying `implementation-plan` already exists, the continuing
+       engineering owner alone (never a delegated `builder`, and never
+       overwriting an existing qualifying plan) writes a concise build-entry
+       note into `implementation-plan` (target scope, brief approach, concrete
+       one-way-door mitigation and rollback/recovery posture when irreversible,
+       verified root-cause statement when an obvious `bug` skipped a separate
+       `diagnosis` artifact, and one ` ```referenced-paths ` block of expected
+       touched files for code-drift detection — under the continuing-owner
+       build-entry note contract in `sdlc/policy/preparation-artifact-quality`)
+       *before* Step 3 irreversibility classification and `--build-started`. For
+       ordinary reversible todos (or when `workflow.irreversible_sign_off` is
+       off), proceed directly to Step 3 with no `planner` or `plan-reviewer`
+       dispatch. When a todo is classified irreversible with
+       `workflow.irreversible_sign_off` enabled and no current human sign-off
+       exists yet, author any required pending contract/scenario updates and
+       reserve scenario bindings (`instrukt specs reserve`) in `<slug>/work`
+       first, then run `plan-reviewer` on `implementation-plan`
+       (`plan_review: approve`, under
+       `sdlc/procedure/lifecycle/prepare/review-plan`'s build-entry note
+       contract) before unclaiming for sign-off — never place a manual `--hold`
+       for sign-off, because manual holds suppress GitHub mention wakeups and
+       block `--build-started` after local sign-off, whereas
+       `plan_review: approve` activates native
+       `waiting_for_irreversibility_sign_off` across both local conversation and
+       GitHub channels without premature re-dispatch.
+  3. **Classify irreversibility and cross the build-entry gate.** Before
+     writing executable code (including any thin-slice proof) on either the
+     continuing-owner route or an optional delegated `builder` route, classify
+     one-way-door irreversibility honestly via `instrukt todo stamp` when
+     applicable and record `instrukt todo stamp {slug} --build-started` from
+     `<slug>/work`. When first classifying a todo irreversible here (with
+     `workflow.irreversible_sign_off` enabled and no current human sign-off yet),
+     ensure `implementation-plan` carries the crossing, concrete mitigation, and
+     rollback/recovery posture, author any required pending contract/scenario
+     updates and reserve bindings (`instrukt specs reserve`), and run
+     `plan-reviewer` (`plan_review: approve`) before unclaiming for sign-off so
+     native `waiting_for_irreversibility_sign_off` activates cleanly across both
+     local and GitHub channels. Never write or rewrite `architecture` or
+     `implementation-plan` after human irreversibility sign-off without
+     re-obtaining sign-off (and whenever a mid-build design revision crosses a
+     new one-way door or alters a signed-off one-way-door crossing, mitigation,
+     or rollback/recovery posture, classify irreversibility if needed, update
+     `implementation-plan` — and `architecture` when present — and when
+     `workflow.irreversible_sign_off` is on run `plan-reviewer`, obtain fresh
+     human sign-off, and re-cross `--build-started` before continuing,
+     `sdlc/policy/preparation-artifact-quality`). If `--build-started` refuses
+     for missing human PRD approval, `workflow.irreversible_sign_off`, or a
+     `runner.autostart.work` hold, honor the gate (present required human
+     context, release claim or stop per Waiting and re-dispatch below) before
+     writing code.
+  4. **Prove the hardest seam early, implement, author pending docs, and run
+     deterministic checks.** Execute directly under
+     `sdlc/procedure/lifecycle/work/build` (loading `sdlc/policy/testing`,
+     language policies, or `sdlc/procedure/blast-radius-discovery` on demand for
+     the surfaces touched). On continuing-owner `change` or `bug` work (without
+     a separate specialist `planner` pass), author any pending scenario updates
+     (pending markers establish ownership) and reserve scenario bindings via
+     `instrukt specs reserve` (checking cross-todo claims) **before** binding
+     tests. For substantial or risky work, build and run a **thin executable
+     slice** through the hardest seam first (exercising real compilation without
+     test-only deps, affected external/adapter contracts, and prior-schema
+     migrations where touched) and reconsider/simplify the design immediately if
+     reality exposes disproportionate state, duplication, or contract friction
+     (re-obtaining human irreversibility sign-off via updated
+     `implementation-plan` whenever a revision alters a signed-off one-way-door
+     crossing, mitigation, or rollback posture). Keep pending spec/doc updates
+     in `<slug>/work` alongside the code
+     (`general/procedure/doc-snippet-authoring`), run relevant deterministic
+     build, lint, migration, and contract checks continuously as each increment
+     lands, and preserve recovery continuity in `log` — current technical
+     decisions, their reasons, consequential rejected approaches, executable
+     evidence, and open uncertainties — so a successor can resume intelligent
+     ownership without reconstructing this conversation. When any out-of-scope
+     entries are recorded in `deferrals`, load
+     `sdlc/policy/todo-creation-discipline` on demand, triage every entry
+     directly, and record `instrukt todo stamp {slug} --deferrals-processed`
+     (or dispatch optional `deferrer`) before finalization.
+  5. **Independent review & live verification on the exact clean HEAD.**
+     Dispatch an independent `build-reviewer`
      (`sdlc/procedure/lifecycle/work/review-build`) against the exact clean
-     committed HEAD, and execute live verification for that exact HEAD per
-     Step 4b (`sdlc/policy/live-verification`, pushing `origin/<slug>/work`
-     first whenever the resolved execution host is `ci`).
-  4. If static review returns `changes_requested` or `verifier` records `fail`,
-     dispatch an admitted `builder` remediation round (`instrukt todo attempt
-     <slug> --role builder --procedure sdlc/procedure/lifecycle/work/build`,
-     its brief naming `review-findings` or `verification-findings`) to
-     adjudicate and remediate findings under
-     `sdlc/procedure/lifecycle/fix-review-findings`, then
-     re-run independent `build-reviewer` and a new `verifier` attempt (Step 4b)
-     on the resulting exact HEAD (or on the unchanged exact HEAD after an
-     evidence-only rejection pass). If `verifier` records `blocked`, resolve the
-     missing substrate or prerequisite via Step 4b before proceeding.
-  5. Process any `deferrals` artifact via `deferrer`
-     (`sdlc/procedure/lifecycle/work/deferrals`) and complete any Escape
-     Ratchet obligation for real-occurrence `bug` todos (Step 5).
-  6. Push the exact verified HEAD to `origin/<slug>/work` (if not already pushed
-     for CI verification), stamp `instrukt todo stamp <slug> --finalize-ready`
-     (directly as the claim-holding `todo-orchestrator`, or via `finalizer`
-     when rebase/merge sync is needed — note that any new merge commit requires
-     fresh exact-SHA independent static review and live verification
-     reclassification per Step 4b), then release your claim with
-     `instrukt todo update <slug> --unclaim` to hand off to `integrate`.
+     committed HEAD, and execute independent live verification per Step 4b
+     (`sdlc/policy/live-verification`, pushing `origin/<slug>/work` first when
+     `execution_host: ci`).
+  6. **Remediate or rethink upward.** If static review returns
+     `changes_requested` or `verifier` records `fail`, adjudicate and
+     remediate directly in `<slug>/work` under
+     `sdlc/procedure/lifecycle/fix-review-findings` (contesting unsupported
+     findings with evidence, fixing genuine defects, and **reconsidering the
+     design against a smaller working extension** whenever a finding repeats
+     on the same invariant or reveals disproportionate machinery — never
+     layering defensive state machines or pushing technical trade-offs onto the
+     human). Re-run independent `build-reviewer` and `verifier` (Step 4b) on
+     the resulting exact HEAD.
+  7. **Finalize and hand off to `integrate`.** Reconcile any upstream `main`
+     sync directly in `<slug>/work` (obtaining fresh exact-SHA review and
+     verification after any merge commit), push the exact verified HEAD to
+     `origin/<slug>/work`, stamp `instrukt todo stamp <slug> --finalize-ready`,
+     and release your claim with `instrukt todo update <slug> --unclaim`.
 
-- **Non-trivial change, planned bug, or high blast radius:**
-  1. Dispatch `planner` (`sdlc/procedure/lifecycle/prepare/plan-draft`) for
-     blast-radius discovery, substrate readiness check, and
-     `implementation-plan`, followed by independent `plan-reviewer`
-     (`sdlc/procedure/lifecycle/prepare/review-plan`).
-  2. Where the work makes a structural decision, introduces or modifies an
-     external protocol, API client, auth/OAuth flow, retry/backoff
-     integration, or general-purpose machinery an established library
-     provides, or spans multiple crates, the plan carries its architecture
-     and outward existing-solutions reasoning (`sdlc/policy/preparation-artifact-quality`,
-     `sdlc/policy/substrate-anchoring`) and `plan-reviewer` judges it even when
-     `architecture` is skipped on `change` todos. `architect` and
-     `architecture-reviewer` are dispatched only for a todo that carries an
-     approved `prd`. When `planner` finds a `change` or `bug` fails the
-     scope/size gate and needs a multi-child split the human has not released,
-     `planner` records its proposal, releases the attempt with
-     `instrukt todo stamp {slug} --role-complete`, and returns without drafting
-     `implementation-plan` or filing children
-     (`sdlc/procedure/lifecycle/prepare/plan-draft`). If `input` or `log` already
-     records a settled decision to keep the work as one todo — and a single
-     coherent plan with durable task boundaries satisfies
-     `sdlc/policy/definition-of-ready` — do not re-ask the human; send
-     `planner` back to draft that single plan against that recorded constraint
-     (if the decision was settled in the originating conversation but omitted
-     from `input`, record it in `input` or `log` under
-     `sdlc/policy/todo-creation-discipline` without re-asking the human).
-     Otherwise, present the proposed partition to the human without dispatching
-     `plan-reviewer`, and keep your claim or place `--hold` until human
-     release.
-  3. Proceed to `builder` → independent `build-reviewer` and live verification
-     (Step 4b, pushing `origin/<slug>/work` first when CI-hosted) →
-     `fix-review-findings` remediation on `changes_requested` or `FAIL`, and
-     Step 4b substrate/prerequisite resolution on `BLOCKED` → `deferrer` and
-     Escape Ratchet (for real-occurrence `bug` todos) → exact-SHA push +
-     `--finalize-ready` + `--unclaim` → `integrate`.
-
-- **Feature (`kind: feature`):**
-  1. Perform intake yourself, in this conversation with the human: read
-     `sdlc/procedure/lifecycle/prepare/intake` when you take this route and
-     author `prd` (and pending feature-spec material when applicable) in
-     `<slug>/work` while no workspace attempt is open. Then dispatch an
-     independent `prd-reviewer`
-     (`sdlc/procedure/lifecycle/prepare/review-prd`) and handle its findings
-     as the PRD's author.
-  2. Obtain the human's PRD approval. Present the reviewed PRD clearly, unclaim
+- **Feature intake (`kind: feature`, before step 1 above):**
+  1. Perform intake yourself in conversation with the human: read
+     `sdlc/procedure/lifecycle/prepare/intake`, author `prd` and applicable
+     pending feature-spec material in `<slug>/work` while no workspace attempt
+     is open, and dispatch an independent `prd-reviewer`
+     (`sdlc/procedure/lifecycle/prepare/review-prd`) before presenting the PRD
+     (except for the narrow literal human-correction exception in
+     `sdlc/policy/preparation-artifact-quality`). Handle any `prd-review-findings`
+     directly as PRD author.
+  2. Present the reviewed PRD clearly for human approval, release your claim
      (`instrukt todo update <slug> --unclaim`), and stop — the runner wakes you
-     automatically when the approval arrives.
-  3. Dispatch optional `architect` + `architecture-reviewer` (or skip when
-     unneeded), then `planner` + `plan-reviewer`.
-  4. Proceed to `builder` → independent `build-reviewer` and live verification
-     (Step 4b, pushing `origin/<slug>/work` first when CI-hosted) →
-     `fix-review-findings` remediation on `changes_requested` or `FAIL`, and
-     Step 4b substrate/prerequisite resolution on `BLOCKED` → `deferrer` →
-     exact-SHA push + `--finalize-ready` + `--unclaim` → `integrate`.
+     automatically once approval arrives. Then continue directly into the
+     repository-work flow above.
 
 - **Task (`kind: task`):** Use
   `sdlc/procedure/lifecycle/task/prepare-task` directly or delegate to
@@ -163,20 +240,11 @@ and route to `planner`, your own intake, or doc updates cleanly in the same
   `sdlc/procedure/lifecycle/task/run-task`
   and follow it in this conversation. Do not start preparation again.
 
-### Starting model and step-down
+### Model continuity
 
-You start on the model intake needs, because a feature's intake is yours and
-comes first. Orchestrating the rest needs less. Keep the starting model while
-a feature's PRD approval is still open: you author and revise the PRD then,
-and a change request leaves the model as it is. In every other state step
-down under `general/procedure/switching-own-model`, to the `default` entry's
-candidate, as the last act of the turn you are in: for a feature the turn
-that records the human's PRD approval, for the other kinds your first turn.
-
-When you must author or revise a PRD after stepping down, for instance after
-a kind correction to `feature`, return to your own role's candidate the same
-way and author from your next turn when the human is in the conversation to
-start it. With no one to start that turn, author on the model you have.
+Because this session serves as the todo's continuing engineering owner from
+discovery through remediation, retain your configured frontier model throughout
+repository delivery.
 
 ### Waiting & Re-Dispatch Discipline
 
@@ -306,16 +374,15 @@ When invoking a peer role or exchanging messages across sessions (for example
    an `input` version that has not yet cleared preparation entry — including
    initial entry, an unchanged `input` returning after an earlier unresolved
    entry stop (such as after an operator confirmation), or a materially revised
-   `input` — apply the preparation-entry audit in
-   `sdlc/policy/todo-creation-discipline` — including, for human-lineage work
-   across every kind (`feature`, `change`, `bug`, `task`), the one read-only
-   comparison against the authorizing human conversation via
-   `runtime.read_thread` and origin return via `runtime.message_peer`.
+   `input` — load `sdlc/policy/todo-creation-discipline` on demand and execute
+   its preparation-entry audit (verifying human-lineage `input` fidelity
+   against its originating conversation before deriving work).
 
    **Correct a feature/change mismatch.** You own the kind decision at that
    audit, during your own intake and when the planner returns new evidence. Apply
    `sdlc/policy/todo-creation-discipline` in either direction. For a settled
-   change, choose planning or the bounded fast track. A capability
+   change, proceed on the continuing-owner delivery route (or dispatch optional
+   specialist planning when warranted). A capability
    needing product decisions goes to feature intake.
    Once intake develops that intent, finish the feature route through PRD
    approval. Keep adjacent suggestions outside the requested outcome.
@@ -348,8 +415,8 @@ When invoking a peer role or exchanging messages across sessions (for example
    `git rev-parse --verify "<canonical-ref>^{commit}"`). On any fatal ref or
    history lookup error, never treat a fill or workflow as absent — resolve any
    stopped `planner` attempt FIRST on the clean, unheld todo, log the
-   diagnostic, and stop/unclaim without dispatching. Before dispatching
-   `planner` or fast-track `builder`, check `<canonical-ref>`:
+   diagnostic, and stop/unclaim without dispatching. Before entering build or
+   dispatching an optional preparation or build specialist, check `<canonical-ref>`:
    - **Published fill currency (for fills untouched by `{slug}`):** For
      `docs/project/spec/verification-substrate.md` and
      `docs/project/policy/reliability-checklist.md` (when not added, edited,
@@ -370,16 +437,15 @@ When invoking a peer role or exchanging messages across sessions (for example
      claim (`instrukt todo update {slug} --unclaim`) so a subsequent runner tick
      retries once publication catches up. Place `--hold` only when canonical
      publication remains obstructed across retries.
-   - **Retained-worktree fast-track synchronization (all execution hosts, `ci`
-     and `local`):** Before dispatching fast-track `builder` on a retained
+   - **Retained-worktree synchronization (all execution hosts, `ci`
+     and `local`):** Before building on a retained
      `<slug>/work`, check `git log -1 --format=%H "<canonical-ref>" -- verification/`
      (exit `0` required) and, when `<stack-commit>` is non-empty,
      `git merge-base --is-ancestor "<stack-commit>" HEAD`. On confirmed
-     non-ancestry (exit `1`), instruct `builder` in its brief to fetch and merge
-     accepted `<canonical-ref>` into `<slug>/work` first before committing its
-     bounded implementation and stamping `--build-complete` (on any exit status
-     other than `0` or `1`, log the lookup failure and stop without
-     dispatching).
+     non-ancestry (exit `1`), fetch and merge accepted `<canonical-ref>` into
+     `<slug>/work` first (or instruct an optional delegated `builder` to do so
+     in its brief) before committing implementation work (on any exit status
+     other than `0` or `1`, log the lookup failure and stop).
    - **Default-branch CI verification workflow (for application deliveries whose
      surfaces resolve to `execution_host: ci` under
      `sdlc/policy/live-verification`):**
@@ -392,56 +458,61 @@ When invoking a peer role or exchanging messages across sessions (for example
        application changes, its reviewed pending Layer 1 and Layer 2 fills
        written ahead and merged onto main while it is held) following the
        tracked written-ahead sequence (`sdlc/procedure/verification-bootstrap`).
-       Read `{slug}`'s current prerequisites from `instrukt todo show {slug}`,
-       append `<bootstrap-slug>` without dropping existing edges
-       (`instrukt todo update {slug} --after <existing-prereqs>,<bootstrap-slug>`,
-       or `--after <bootstrap-slug>` when none exist), and release the claim
-       (`instrukt todo update {slug} --unclaim`) **without** setting `--hold` so
+       Record `<bootstrap-slug>` as a prerequisite of `{slug}` through
+       `instrukt todo update`, preserving every still-live prerequisite and
+       omitting already-delivered ones (`sdlc/policy/todo-creation-discipline`;
+       check command help for exact flags per
+       `general/policy/command-contract-read`), and release the claim
+       (`instrukt todo update {slug} --unclaim`) **without** setting a hold so
        `{slug}` automatically becomes eligible once `<bootstrap-slug>` delivers
        onto canonical main (if woken earlier while `<bootstrap-slug>` is still
        undelivered on `<canonical-ref>`, simply unclaim and stop).
      - **Present on `<canonical-ref>` (and published fills current):** Proceed
-       directly to normal preparation (`plan-draft` → `plan-reviewer`) or
-       fast-track `builder`. Trusted default-branch CI verification executes
-       from the CI-host-verified `<default-branch>`, and readers resolve Layer 1
-       / Layer 2 fills per `sdlc/procedure/lifecycle/work/verify` (the candidate
-       `--target {slug}` view for `{slug}`-owned parent or sibling-companion
-       additions, edits, replacements, or retirements; publication-checked
-       reads from published canonical docs for untouched
-       fills) without ad hoc merges during preparation.
-3. **Select and route the next primitive.** Every admitted role that shares
-   `<slug>/work` (`architect`, `planner`, `diagnoser`,
-   `drift-analyzer`, `builder`, `build-reviewer`, `verifier`,
-   `prd-reviewer`, `architecture-reviewer`, `plan-reviewer`, `deferrer`,
-   `finalizer`) reserves each round with
+       directly on the continuing-owner delivery route (or optional specialist
+       preparation/build delegation when used). Trusted default-branch CI
+       verification executes from the CI-host-verified `<default-branch>`, and
+       readers resolve Layer 1 / Layer 2 fills per
+       `sdlc/procedure/lifecycle/work/verify` (the candidate `--target {slug}`
+       view for `{slug}`-owned parent or sibling-companion additions, edits,
+       replacements, or retirements; publication-checked reads from published
+       canonical docs for untouched fills) without ad hoc merges during
+       preparation.
+3. **Execute directly or route an admitted child session.** On the default
+   continuing-owner route, perform discovery, design, thin-slice proof,
+   implementation, testing, documentation updates, and remediation directly in
+   `<slug>/work` (ensuring no workspace attempt is open). Whenever dispatching
+   an independent session (`prd-reviewer` for `kind: feature`,
+   `build-reviewer`, `verifier`, or an optional specialist such as `diagnoser`,
+   `planner`, `plan-reviewer`, `builder`, `deferrer`, or `finalizer`) into
+   `<slug>/work`, reserve each round with
    `instrukt todo attempt {slug} --role <role> --procedure <id> --args {slug} --brief -`
-   and either continues a retained worker (`runtime.message_child`) or starts a
+   and either continue a retained worker (`runtime.message_child`) or start a
    fresh shared-isolation child in `<slug>/work` (`runtime.dispatch`) under
    `sdlc/procedure/orchestration`. Only one workspace attempt may be active
    at a time; completion stamps release it atomically. Live verification runs
    the same way: `verifier` is a shared child in `<slug>/work` that follows
    `build-reviewer` once its attempt is released (Step 4b), works at the
    candidate HEAD it is bound to, and leaves no worktree, branch or thread
-   placement of its own. A brief points the worker at its reviewed artifacts,
-   findings and current state; it carries no design, mechanism, storage or
-   scope of its own. A design the worker needs and the artifacts lack returns
-   to the phase that owns that artifact, never to a brief.
-4. **Verify review substance and contest invalid findings before acting on verdicts.**
-   Confirm the findings artifact exists, covers all applicable review lanes,
-   discloses each finding's `Method:` (finding format in
-   `sdlc/procedure/lifecycle/review`), and justifies clean approvals
-   specifically for the target. Maintain a bidirectional adversarial stance:
-   distrust unverified claims and audit every finding's `Method:` and premises
-   against its governing contract (`sdlc/concept/defect-evidence` for defect
-   claims) and the frozen intent rather than forwarding reviewer demands as
-   mandatory closures. Route review remediation through
-   `sdlc/procedure/lifecycle/fix-review-findings` (contest-first) so valid
-   findings are fixed, invalid or out-of-bounds findings are rejected on the
-   record by the producer, and repeated failures on the same mechanism or
-   invariant trigger re-derivation — cutting back to a simpler policy-compliant
-   boundary whenever it satisfies every approved criterion and eliminates the
-   failing interaction instead of layering defensive machinery
-   (prune-before-patch in `sdlc/procedure/lifecycle/review`).
+   placement of its own. Independent review briefs pass coordinates and
+   optional widening pointers only; delegated producer briefs point at
+   artifacts, findings, and current state rather than inventing ad-hoc specs in
+   a brief.
+4. **Verify review substance, contest invalid findings, and rethink upward.**
+   Confirm the findings artifact exists, addresses the whole change and its
+   changed surfaces with grounded evidence, discloses each finding's `Method:`
+   (`sdlc/procedure/lifecycle/review`), and gives target-specific `Why No Issues`
+   evidence on clean approvals. Maintain a bidirectional adversarial stance:
+   audit every finding's `Method:` and premises against its governing contract
+   (`sdlc/concept/defect-evidence` for defect claims) and the engineering
+   judgment hierarchy (`sdlc/policy/code-quality`) rather than forwarding
+   reviewer demands mechanically. Handle remediation under
+   `sdlc/procedure/lifecycle/fix-review-findings` (directly as the continuing
+   engineering owner, or through a delegated producer when one wrote the work)
+   so genuine defects are fixed, unsupported or out-of-bounds findings are
+   rejected on the record, and repeated failures on the same invariant or
+   disproportionate complexity trigger **design reconsideration** — comparing
+   against a smaller working extension (with an independent peer when
+   consequential) instead of layering defensive machinery.
    - **4b. Live verification disposition for the exact candidate HEAD.** Read
      `sdlc/policy/live-verification`
      and classify every clean candidate HEAD (including any replacement HEAD
@@ -487,13 +558,12 @@ When invoking a peer role or exchanging messages across sessions (for example
          any not already recorded as new observation entries (`sdlc/procedure/lifecycle/work/deferrals`) to
          `{slug}`'s `deferrals` artifact via
          `instrukt todo artifacts write {slug} deferrals '<content>'` —
-         preserving all existing `deferrals` entries — so `deferrer` triages
-         every build and live-verification observation together before
-         finalization.
-       - On `fail`, dispatch an admitted `builder` remediation round
-         (`instrukt todo attempt {slug} --role builder --procedure
-         sdlc/procedure/lifecycle/work/build`, then `bind`), its brief naming
-         `verification-findings` for
+         preserving all existing `deferrals` entries — and triage every build
+         and live-verification observation directly (or via an optional
+         dispatched `deferrer`) before finalization.
+       - On `fail`, remediate directly in `<slug>/work` as continuing
+         engineering owner (or dispatch an optional `builder` round naming
+         `verification-findings`) under
          `sdlc/procedure/lifecycle/fix-review-findings`, then re-run static
          `build-reviewer` and a new `verifier` attempt (Step 4b) on the
          resulting exact HEAD. Keep a verifier's `fail` in force for its
@@ -520,14 +590,11 @@ When invoking a peer role or exchanging messages across sessions (for example
            delivered `verification/` stack or seeder files on `<canonical-ref>`
            — including when resuming after a standalone prerequisite bootstrap
            or substrate-extension todo delivers onto `<canonical-ref>` —
-           process any unprocessed `deferrals` artifact first via `deferrer`
-           (`sdlc/procedure/lifecycle/work/deferrals`, satisfying `finalize`'s
-           deferral precondition), then synchronize through the post-review
-           synchronization owner, `finalizer` (`instrukt todo attempt` / `bind`
-           executing the merge-and-push synchronization path in
-           `sdlc/procedure/lifecycle/work/finalize`: merge accepted
-           `<canonical-ref>`, push `origin/<slug>/work`, and release via
-           `--role-complete` without stamping `--finalize-ready`), then
+           triage any unprocessed `deferrals` directly (or via optional
+           `deferrer`), merge accepted `<canonical-ref>` directly in
+           `<slug>/work` and push `origin/<slug>/work` (or delegate to optional
+           `finalizer` via `sdlc/procedure/lifecycle/work/finalize` releasing
+           with `--role-complete` without stamping `--finalize-ready`), then
            obtain fresh independent exact-SHA `build-reviewer` `APPROVE` and
            a new `verifier` attempt (Step 4b) against that exact merged HEAD
            before recording `--finalize-ready`.
@@ -538,40 +605,34 @@ When invoking a peer role or exchanging messages across sessions (for example
            `sdlc/policy/live-verification`): establish `<bootstrap-slug>` with
            its reviewed pending Layer 1 and Layer 2 fills written ahead and
            merged onto main while it is held, following the tracked
-           written-ahead sequence (`sdlc/procedure/verification-bootstrap`), append
-           `<bootstrap-slug>` to `{slug}`'s prerequisites without dropping
-           existing edges
-           (`instrukt todo update {slug} --after <existing-prereqs>,<bootstrap-slug>`,
-           or `--after <bootstrap-slug>` when none exist), and release the
-           claim (`instrukt todo update {slug} --unclaim`, without `--hold` so
+           written-ahead sequence (`sdlc/procedure/verification-bootstrap`),
+           record `<bootstrap-slug>` as a prerequisite of `{slug}` through
+           `instrukt todo update`, preserving every still-live prerequisite and
+           omitting already-delivered ones
+           (`sdlc/policy/todo-creation-discipline`; check command help for exact
+           flags per `general/policy/command-contract-read`), and release the
+           claim (`instrukt todo update {slug} --unclaim`, without a hold so
            delivery of `<bootstrap-slug>` automatically re-enables this todo);
            once `<bootstrap-slug>` delivers onto canonical main, synchronize the
-           retained `<slug>/work` through the deferrals-checked `finalizer`
-           synchronization -> fresh `build-reviewer` -> `verifier` path above so the
-           verified exact candidate SHA includes the delivered verification
-           stack and seeders.
+           retained `<slug>/work` directly (or via optional `finalizer`) with
+           accepted `<canonical-ref>`, then obtain fresh independent exact-SHA
+           `build-reviewer` and `verifier` proof (Step 4b) so the verified
+           candidate SHA includes the delivered verification stack and seeders.
          - If an **existing** substrate needs an in-scope update (on a repo
            whose default-branch verification workflow already exists, or on a
            `local` repo):
-           - For a code-only stack or seeder fix within the already-approved
-             plan and Layer 1 contract (no Layer 1 / Layer 2 documentation
-             delta), reserve and bind `builder` (`--role builder --procedure sdlc/procedure/lifecycle/work/build`)
-             to update the substrate (`sdlc/procedure/verification-bootstrap`
-             when applicable) in `<slug>/work`, commit, and release
-             via `--build-complete`, then run static `build-reviewer` and live
-             verification (Step 4b).
-           - For any Layer 1 / Layer 2 pending contract update or plan revision
-             within approved intent, route through the owning preparation path:
-             reserve and bind `planner` (`--role planner --procedure sdlc/procedure/lifecycle/prepare/plan-draft`)
-             to update pending fills and `implementation-plan`
-             (`--role-complete`), obtain independent `plan-reviewer` approval
-             (`sdlc/procedure/lifecycle/prepare/review-plan`), and only after
-             plan approval dispatch `builder` (`sdlc/procedure/lifecycle/work/build`, `--build-complete`)
-             for any implementation delta, followed by static `build-reviewer`
-             and live verification (Step 4b).
+           - For an in-scope stack, seeder, or Layer 1 / Layer 2 pending
+             contract update within approved intent, author the update directly
+             in `<slug>/work` as the continuing engineering owner (or dispatch
+             an optional specialist `builder`/`planner` when delegating),
+             commit, and obtain fresh static `build-reviewer` approval and live
+             verification (Step 4b) on the resulting exact HEAD.
            - Exceeding this todo's frozen scope, file a tracked prerequisite
-             substrate todo, preserve existing prerequisites with `--after`,
-             and unclaim (`--unclaim`, without `--hold`) as above.
+             substrate todo, record it as a prerequisite through
+             `instrukt todo update` preserving every still-live prerequisite and
+             omitting already-delivered ones
+             (`sdlc/policy/todo-creation-discipline`), and unclaim without a
+             hold as above.
          - If blocked by external host tooling, missing private raw-evidence
            storage for a public-repo workflow edit/bootstrap, or a brand-new
            external paid/legal third-party credential, place an explicit hold
@@ -625,14 +686,17 @@ When invoking a peer role or exchanging messages across sessions (for example
   the worktree to a clean head, and resolve the attempt with
   `instrukt todo attempt {slug} --role <role> --attempt <n> --failed ...` (or
   `--not-started` if it never started) before dispatching a replacement.
-- If `integrate` returns red CI or conflicts, re-enter `<slug>/work`, resolve
-  through a `builder` round (`--role builder --procedure
-  sdlc/procedure/lifecycle/work/build`, its brief naming the returned failure),
-  obtain a fresh independent exact-SHA review approval and live verification
-  disposition (Step 4b), push, and re-stamp `--finalize-ready`.
+- If `integrate` returns red CI or conflicts via `--kickback` (which
+  invalidates active-build standing and any prior work-gate release), re-enter
+  `<slug>/work`, confirm or re-establish build entry (`--build-started` after
+  any required preparation/irreversibility update) **before** making executable
+  edits, resolve the returned failure directly as the continuing engineering
+  owner (or via a delegated `builder` round when delegating), verify affected
+  checks locally, obtain a fresh independent exact-SHA review approval and live
+  verification disposition (Step 4b), push, and re-stamp `--finalize-ready`.
 
-- If pull-request co-review revises the build-review verdict to `changes_requested` after `--finalize-ready`, finalize readiness clears automatically (preserving `plan_review`) and the runner resumes this orchestrator with the converged `review-findings`. Route remediation through a `builder` round (`sdlc/procedure/lifecycle/fix-review-findings`), obtain fresh independent exact-SHA `build-reviewer` approval and live verification disposition (Step 4b), push, and re-stamp `--finalize-ready`.
-- If the independent reviewer relays an accepted owner product or intent decision from pull-request co-review, evaluate and record the intent direction in this orchestrator (revising the PRD yourself under `sdlc/procedure/lifecycle/prepare/intake`, updating other preparation artifacts, or routing to `planner` / `builder` as the scope change requires) — the reviewer never modifies todo intent directly.
+- If pull-request co-review revises the build-review verdict to `changes_requested` after `--finalize-ready`, finalize readiness clears automatically and the runner resumes this session with the converged `review-findings`. Remediate under `sdlc/procedure/lifecycle/fix-review-findings` (directly or via a delegated producer), obtain fresh independent exact-SHA `build-reviewer` approval and live verification disposition (Step 4b), push, and re-stamp `--finalize-ready`.
+- If the independent reviewer relays an accepted owner product or intent decision from pull-request co-review, evaluate and record the intent direction in this session (revising the PRD yourself under `sdlc/procedure/lifecycle/prepare/intake`, updating any affected design/pending docs, and adjusting implementation as the scope change requires) — the reviewer never modifies todo intent directly.
 
 ## See also
 

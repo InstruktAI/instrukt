@@ -61,17 +61,18 @@ process design.
 
 ### Existing review is the control surface
 
-Process changes use the existing review system; no separate approval lane or
-human sign-off is introduced. Plan review anticipates every applicable review
-lane, build and commit review independently execute them, authors never write
-their own verdicts, and ordinary verdict arithmetic blocks on every unresolved
-finding.
+Process changes use the existing independent review system; no separate
+approval lane or human sign-off is introduced. Build and commit review
+independently assess the change across its affected contracts and organizing
+review lenses (`sdlc/procedure/lifecycle/review`,
+`sdlc/policy/definition-of-done-lanes`), authors never write their own
+verdicts, and ordinary verdict arithmetic blocks on every unresolved finding.
 
-The reviewer reconstructs the before/after guarantee, verifies the pending
-process contract covers the implementation, and challenges violations through
-the existing scope, ownership, paradigm, principles, docs, and doc-hygiene
-lanes. Evidence supplied by the author directs attention and never substitutes
-for independent judgment.
+The reviewer reconstructs the before/after guarantee, verifies the current or
+pending process contract covers the implementation, and challenges violations
+through whole-change independent judgment and the relevant doc-hygiene,
+ownership, architectural-economy, and contract checks. Evidence supplied by the
+author directs attention and never substitutes for independent judgment.
 
 ### Relaxing a control requires a no-stake reviewer
 
@@ -85,9 +86,9 @@ ordinary independent review.
 
 This rule adds no review lane and changes no verdict arithmetic. The reviewer
 of the commit that carries the relaxation into its contract applies it, and
-that verdict is the only one on the relaxation's merits. Plan review checks only
-that the todo may carry the process change and that its contract holds that
-approval.
+that verdict is the only one on the relaxation's merits. Subsequent
+implementation review checks only that the todo may carry the process change
+and that its contract holds that approval.
 Maintenance framing, convenience, a spent review count, or perceived alignment
 with intent supplies no justification.
 
@@ -136,10 +137,10 @@ ordinary agent-owned process-change path with independent review.
 
 ### Process work travels through the normal lifecycle
 
-Agent-originated process work may be filed and prepared like other functional
-work. Preparation authors or updates its pending process contract before the
-implementation plan. The plan implements that reviewed contract; a builder does
-not invent process behavior in a worktree.
+Agent-originated process work may be filed and delivered like other functional
+work. Its current or pending process contract is authored before its
+implementation code; an implementation delivery does not invent undocumented
+process behavior in a worktree.
 
 A bug whose diagnosed cause is a process defect may correct that defect within
 the bug's authorized symptom and causal scope. Adjacent hardening remains scope
@@ -155,9 +156,9 @@ expansion and is rejected normally.
   one carried inside an unrelated delivery is reviewed against that delivery's
   own contract, so every review passes it and nobody compares it with the
   process the human expects.
-- Independent review, complete lane coverage, reviewer separation, citations,
-  and blocking verdict arithmetic already form the technical catch. Reusing
-  them is stronger and simpler than human approval or a parallel review system.
+- Independent whole-change review, reviewer separation, grounded citations, and
+  blocking verdict arithmetic already form the technical catch. Reusing them is
+  stronger and simpler than human approval or a parallel review system.
 - The no-stake rule addresses the real conflict: an agent must not lower the wall
   that blocks its own work. It does not make every process improvement suspect.
 - A judging contract edited by the session it judges stops being an independent
@@ -174,8 +175,8 @@ expansion and is rejected normally.
 
 ## Enforcement
 
-- A plan implementing process behavior not covered by its current or pending
-  process contract is a Requirement-Violation.
+- A delivery or plan implementing process behavior not covered by its current
+  or pending process contract is a Requirement-Violation.
 - A control relaxation without explicit approval from an independent no-stake
   reviewer is Critical.
 - An autonomous edit to a judging contract by a session with an artifact in that

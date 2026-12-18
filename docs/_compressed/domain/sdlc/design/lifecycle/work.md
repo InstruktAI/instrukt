@@ -1,29 +1,13 @@
 ---
-source_sha256: da8bcea649c74aedcc1462cbd5b5393a07af3fd9db9949b58af551ee36459739
-model: claude-fable-5-2
+source_sha256: 7bae07d49f001724dd19246420a1131fb66e76538e9b545d5b05ee04b4675387
+model: gemini-4-neon
 ---
-- work = realize prepare artifacts in iterative build-review-fix loops.
-- inputs = `prd`, optional `architecture`, in-scope feature-spec scenarios, `implementation-plan`, computed supporting context/evidence where automation can provide.
-- outputs = implemented change, review findings, approved change ready for integration.
-- MUST consume full prepare chain, not single artifact; review local correctness and upstream fidelity; fixes = new work requiring re-review.
-- automation = evidence/check support, NEVER replaces build/review/fix judgment; iterative by default, not one pass.
-- MUST `builder` consume prepare artifacts in build/remediation, NEVER rewrite them to pass finding; resolve in code | kick back wrong intent/plan to `todo-orchestrator`, which makes PRD edits itself and routes plan edits to `planner` on same `<slug>/work` worktree.
-## Build
-- `B` leads implementation, `A` supports preserving intended outcome/user value.
-- MUST constrain execution by `prd + optional architecture + feature-spec scenarios + implementation-plan`.
-- automation = structural context, impact clues, available mechanical checks, diffable evidence, test execution and other computable support.
-- AI performs most implementation; human enters nondelegable trade-offs, risk | domain meaning.
-- exit = coherent realized change against full chain, not local convenience.
-## Review
-- `A` leads, `B` supports technical rigor, edge handling, structural correctness.
-- MUST validate right thing built correctly against intent, acceptance, execution, quality together.
-- automation = diffs, failing/passing evidence, computed scope, factual inputs where available.
-- AI can perform most review; human enters acceptance, risk | product meaning requiring explicit judgment.
-- exit = explicit findings sufficient to approve | send back for targeted rework.
-## Fix and re-review
-- `B` leads fixes; `A` supports then leads re-review.
-- MUST resolve findings within same authority chain and revalidate actual resolved change every loop.
-- automation = rerun evidence, changed-scope evidence, mechanical support confirming fix.
-- AI performs most fixes; human enters deeper mismatch in intent, acceptance | allowable trade-offs.
-- exit = approval only, not builder's subjective completion.
-- failure modes = optimize only passing specs or task checkoff, local review missing intent drift, narrow patches causing misalignment/churn, one-pass approval instead of convergence.
+- work = realize authorized intent economically through continuing engineering ownership paired with independent exact-SHA review and live behavioral verification.
+- inputs = `input` (approved `prd` for features, settled `diagnosis` for bugs), project `homes`, domain specs, working sibling capabilities, in-scope feature-spec scenarios, concise build-entry note in `implementation-plan` (or optional specialist `architecture` and formal `implementation-plan`), supporting automation evidence.
+- outputs = implemented change + pending contract updates in `<slug>/work`, independent `build_review` and `--verification` findings, approved, verified exact candidate HEAD ready for integration.
+- MUST bind delivery to authorized intent (`input`, approved `prd`, `diagnosis`) and standing invariants; technical designs and optional plans = falsifiable hypotheses, not stone tablets.
+- PREFER one continuing engineering owner (`todo-orchestrator`) owning discovery, thin-slice proof, implementation, pending docs and remediation directly in `<slug>/work` while no child workspace attempt is open; delegated `builder` = optional when delegation earns its keep (and NEVER edits upstream prepare artifacts while delegated).
+- MUST run independent exact-SHA static review (`build-reviewer`) in a separate session distinct from every writer; MUST when live behavioral verification executes (Tier 1/2 under `sdlc/policy/live-verification`) run independent `verifier` in a separate session distinct from every writer (Tier 0 prose/deterministic changes admit `tier_0_skip` under `sdlc/policy/live-verification` without dispatching `verifier`).
+- MUST re-review fixes as new work; repeated failures on same invariant or disproportionate machinery trigger upward design reconsideration rather than symptom patching; automation supplies mechanical checks, engineering judgment governs architectural economy, review and fixes; AI performs most implementation, review, verification and fix work, while humans enter where trade-offs, risk, domain meaning, product acceptance, exposure, irreversibility or deeper intent/acceptance mismatch cannot be delegated.
+- loop = `build` (continuing owner or optional `builder`, peer challenge on consequential turns -> early thin-slice proof, single bounded-context ownership, ongoing architectural-cost interrogation and continuous deterministic checks) -> `review` (independent `build-reviewer` whole-change across five lenses, primary-source baseline first, consequence-based findings) -> `fix` (continuing owner or optional `builder`, fix locally or reopen design, re-review exact HEAD until approved).
+- failure modes = optimizing only for passing specs or task checkoff, local review missing intent drift, narrow patches causing misalignment/churn, one-pass approval instead of convergence.

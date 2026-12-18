@@ -1,25 +1,26 @@
 ---
 eval: true
-description: Shared review execution contract for lanes, evidence, citations, severity, verdict arithmetic, and reviewer separation.
+description: Shared whole-change review execution contract for consequence-based evidence, citations, severity, verdict arithmetic, and reviewer separation.
 ---
 
 # Review — Procedure
 
 ## Required reads
 
-- [sdlc/policy/definition-of-done-lanes](../../policy/definition-of-done-lanes.md)
 - [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
-- [sdlc/policy/no-semantic-validators](../../policy/no-semantic-validators.md)
-- [sdlc/principle/module-depth](../../principle/module-depth.md)
+- [sdlc/policy/code-quality](../../policy/code-quality.md)
 - [sdlc/policy/substrate-anchoring](../../policy/substrate-anchoring.md)
 - [general/principle/trust-and-guardrails](../../../general/principle/trust-and-guardrails.md)
 
 ## Goal
 
-Apply one review contract to every review target. The invoking procedure owns
-target resolution, the contextual contract available for scope review, and where
-the result is delivered. This procedure owns the review lanes, evidence standard,
-citation rules, severity schema, verdict arithmetic, and reviewer separation.
+Apply one independent whole-change review contract to every review target. The
+invoking procedure owns target resolution, the intent basis available for scope
+review, and where the result is delivered. This procedure owns the shared
+review execution flow, consequence-based evidence standard, citation rules,
+severity schema, verdict arithmetic, and reviewer separation;
+`sdlc/policy/definition-of-done-lanes` defines the five organizing review
+lenses and surface-triggered specialist checks.
 
 ## Preconditions
 
@@ -28,8 +29,8 @@ citation rules, severity schema, verdict arithmetic, and reviewer separation.
 - The target's complete changed-file surface is available.
 
 For commits, the author's decision that independent review is owed belongs to
-`general/policy/commits`. Lane applicability below governs an admitted review,
-not whether a commit needs one.
+`general/policy/commits`. This procedure governs an admitted review, not
+whether a commit needs one.
 
 ## Steps
 
@@ -62,7 +63,7 @@ Judge whether the reviewed artifact carries its authorized decisions correctly
 and preserves the affected requirements. Extend investigation to the dependencies
 needed to judge that target; review does not restart an unrelated census of
 unchanged material. Record reused evidence and gaps requiring fresh grounding.
-The invoking phase's independent derivation and every applicable lane's proof
+The invoking phase's independent derivation and surface-triggered proof
 obligations remain required (`sdlc/policy/definition-of-done-lanes`).
 
 Challenge an assessed decision when the target, its sources or its governing
@@ -84,126 +85,52 @@ its own is judged exactly as it is when the conversation is read. When
 evaluating human-involvement recording or attribution on an artifact or commit,
 read `general/policy/human-involvement-recording`.
 
-### 1. Execute every applicable review lane
+### 1. Judge the change whole through five organizing lenses
 
-**Build the lane set.** It has two sources, and every entry in it receives a
-disposition: applicable, or `N/A` with its reason. A lane applies when the target
-or its affected dependencies give it a concrete subject, within the catalog's
-own triggers; it is `N/A` when its trigger finds none. A subject need not look
-defective: finding defects is the lane's work.
+**Reconstruct from primary sources first.** Before reading the author's design
+rationale, plan, or self-assessment, establish from the authorized intent and
+the current repository how this system already reaches the nearest comparable
+outcome (including project architecture homes and domain specs). That prevents
+the author's framing from setting your baseline.
 
-Inspect the target, its intent and affected boundaries first, applying the
-invoking phase's grounding requirements. For each lane, record the concrete
-subject that warrants investigation, or the inspected evidence supporting
-`N/A`. Resolve uncertain applicability against the sources before omitting a
-lane. The catalog's mandatory lanes still govern. This orientation informs how
-you size the review and the whole-change questions you assess during
-reconciliation; a lane's review evidence comes from answering its question.
+**Ask the primary whole-change question:** *is this change a good, economical
+evolution of this system in service of the authorized outcome?* Evaluate the
+target as one coherent change across the five organizing lenses defined in
+`sdlc/policy/definition-of-done-lanes` — **Intent & Scope Fidelity**,
+**Architectural Economy & Home Reuse**, **Correctness & Reachable Defects**,
+**Security & Privacy Boundaries**, and **Real-Boundary Proof & Contracts**.
 
-- The general lanes of `sdlc/policy/definition-of-done-lanes`. The catalog owns
-  each lane's focus, severity guidance, trigger conditions, and the Definition
-  of Done gate or requirement contract it answers to. Scope and ownership
-  always apply. The invoking procedure determines whether the scope lane has a
-  requirements contract to trace. The doc-hygiene lane runs whenever a doc
-  snippet changes; read `sdlc/policy/process-change-authority` when a change
-  alters process, procedure, or directive-text contracts. The doc-first paradigm lane runs for an ad-hoc commit review
-  or a fast-track lifecycle review with no prepare artifacts (and verifies no
-  contract delta was missed when preparation authored pending docs).
-- The project's focus points: walk the project's fixed entry points to its
-  governing contracts (`sdlc/policy/preparation-artifact-quality`) and take every contract that bears on the target. Each is carried
-  into the general lane it sharpens, or runs as a lane of its own
-  when no general lane covers it. An entry point the project lacks is recorded
-  as a gap, never as nothing found.
+**Load specialist checks only when the changed surface triggers them.** Pull
+in the relevant sections of `sdlc/policy/definition-of-done-lanes`, project
+focus points (`homes`, affected domain/feature specs, language policies), and
+specialist policies (`sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry`,
+`sdlc/policy/security-awareness`, `sdlc/policy/process-change-authority`,
+`sdlc/principle/module-depth`) for the surfaces this diff actually touches.
+Report concrete findings and concise assessment substance for the surfaces
+actually touched; omit untriggered specialist checks.
 
-**Size the review to the change.** Read the whole target before deciding how
-its lanes are answered. Judge two things from what you read: what a wrong
-version of this change would cost, and whether you can answer every applicable
-lane's question with full attention in your own session. Where you can, answer
-the lanes yourself. Assign a lane to a separate investigator where its question
-needs attention you cannot give it beside the rest: the changed surface is
-larger than you can hold whole, or the lane's investigation runs deep enough to
-crowd out the others. The size and risk of the change decide this; the number
-of applicable lanes does not. Each lane retains its own applicability, complete
-mandate, evidence and conclusion whoever answers it
-(`sdlc/policy/definition-of-done-lanes`).
+**Size the review to the change.** Read the whole target before deciding
+whether to assign focused sub-investigations. Where you can hold the change
+whole with full attention, review it directly — whole-change reading catches
+cross-file interactions that fragmented checklists miss. Assign a fresh native
+subagent investigator only when a changed surface is genuinely larger than one
+session can hold whole or a specific risk (such as security exposure, migration
+correctness, or concurrency) needs dedicated depth.
 
-**Assign focused investigations where the change calls for them.** Give an
-assigned lane its own native subagent, so its question has that investigator's
-whole attention. Errors and logging are a natural shared assignment when both
-are assigned; retain the full logging mandate, including observability of
-ordinary operations. Other assigned lanes may share an investigator when the
-inspected target gives their questions one coherent, bounded investigation with
-substantially shared evidence and reasoning. Record that connection; touching
-the same files alone does not establish it. Grouping is an available judgment,
-not an additional optimization task.
+When assigning a fresh investigator, start it fresh (never a fork of your
+conversation), pass only the concrete question, exact target addresses,
+established primary sources, and finding rules of Step 4 — never a preferred
+verdict — and reconcile its returned evidence against the whole change yourself.
+Recording the review report and verdict always stays with you; note briefly in
+the report when a separate investigator contributed evidence.
 
-Choose the model and reasoning effort for each assignment from the supported
-dispatch controls under `general/principle/parallel-work`, within the configured
-and user-directed constraints. Ground the choice in the inspected work and the
-investigation's demands; deliberate inheritance is a valid choice. Where the
-harness fixes or hides settings, record that constraint and preserve the
-required quality. Dispatch independent assignments in parallel under the same
-principle, respecting the catalog's sequencing requirements.
-
-Each investigator starts fresh, with the brief as its only context from you: use
-the harness's fresh-subagent form, never a fork of your own conversation, so your
-reasoning and conclusions do not frame its investigation. Each brief carries
-every assigned lane's question and catalog-section address; the exact read
-addresses of the frozen target; the intent basis this review established, with
-its source addresses; the project focus points that bear on the assigned lanes, with
-theirs; the source facts you have already established, with their addresses and
-qualifications, and verbatim excerpts of the owner rules the lane needs; the
-finding rules of step 4; and the result it returns: findings in the step 4
-format, or clean-pass evidence, plus any gap it could not close. On a disputed
-point the brief gives the evidence and the question, never the finding to reach
-or avoid, and it states no preferred verdict. You hold the domain's rendering and cut
-each brief from it. The brief is the investigator's complete mandate: it reads
-only the sources its questions require, follows only the Required reads those
-sources need, and reports missing context as a gap. It investigates and returns
-evidence; recording the review artifact and verdict, sending messages and
-performing session acts stay with the invoking reviewer. Where the harness
-offers no native subagents, give each lane that needs separate attention its
-own pass.
-
-For the tests lane, independently re-prove every triggered `TQ-*` predicate.
-Record evidence for each triggered predicate or a reasoned `N/A`. Evidence
-supplied by the author directs attention but never substitutes for review proof.
-
-**Reconcile the lanes, then review the whole yourself.** An investigator's
-result is evidence you judge. A missing or unsupported result is investigated
-again, not assumed. Route a contradiction or a dependency between assigned
-lanes back to the investigators it concerns. A follow-up to an investigator
-asks a narrower question, or puts a competing reading or counter-evidence to it
-as something to test; where the evidence already settles a point, record your
-own judgment instead of asking for confirmation. Then review the whole target
-yourself, from the context you hold.
-The lanes answer the questions the catalog names; you judge what the target does
-as one change: how its parts interact, whether its design holds together across
-files, what behavior emerges from several changes together, and whether it
-serves the intent. Every changed file and every decision the target introduces
-appears in your review or in a lane's evidence. A gap whose question an
-assigned lane owns goes back to its investigator; anything else you establish
-is your own finding under step 4.
-
-Each executed lane produces a findings section, even when it has no findings.
-A lane you executed yourself states its question and the evidence that answers
-it, as briefly as that evidence allows. A missing section means the review is
-incomplete: execute the missing lane before producing a verdict. The report
-states every lane's disposition and applicability evidence, including changes
-to the initial lane set, and, for each executed lane, the question asked and
-whether you or an investigator answered it. A grouping retains separate lane
-sections. Applicability and assignment reasoning are distinct from evidence
-that the lane's obligation was satisfied.
-
-In the same report, for each investigator you assigned, identify the lanes it
-covered, what about the target called for separate attention, the requested
-model and effort (or inheritance or fixed-setting constraint), and the brief
-reason for that selection and any subsequent change. One reason may cover
-several assignments when it applies to all of them. Record actual execution
-settings separately when the runtime reports them, identifying that evidence;
-otherwise mark them unknown. An inherited display label alone does not verify
-execution. Unknown execution settings are a reporting limitation, not by
-themselves a defect in the reviewed target.
+**Report substance, not ceremony.** Every review report records:
+- What was reviewed (target identity, base..head or artifact digest, intent basis).
+- Concise whole-change assessment across the relevant lenses (tracing required
+  outcomes to delivering code/proof and naming any specialist checks triggered).
+- Findings under Step 4 (or `Why No Issues` under Step 2 on a clean pass).
+- Non-blocking `Investigation leads` if any.
+- The arithmetic verdict (`APPROVE` or `REQUEST CHANGES`).
 
 ### 2. Apply the quality gates
 
@@ -353,17 +280,24 @@ Every finding states its `Method:` by default without being asked, so the
 reviewer checks admissibility before filing and the receiving author and
 orchestrator can independently audit how the conclusion was reached.
 
-Use exactly three severity tiers:
+Use exactly three blocking severity tiers, grounded in evidenced material
+consequences under the engineering judgment hierarchy (`sdlc/policy/code-quality`):
 
-- **Requirement-Violation**: a stated success criterion is absent, narrowed,
-  partially delivered, or weakly verified.
-- **Critical**: a bug, fallback violation, security issue, significant
-  unrequested behavior, or weakened prepared assertion.
-- **Important**: scope gold-plating, missing non-requirement coverage, paradigm
-  or policy violation, or maintainability violation of a cited rule.
+- **Requirement-Violation**: a stated success criterion or authorized outcome
+  is absent, narrowed, partially delivered, or weakly verified.
+- **Critical**: a reachable bug, unjustified fallback violation, security or
+  privacy exposure, domain-ownership violation, undeclared parallel mechanism
+  or unwarranted durable store, significant unrequested behavior, or weakened
+  prepared assertion.
+- **Important**: scope gold-plating, disproportionate architectural cost,
+  missing proof of consequential behavior, or a paradigm, contract, or
+  maintainability violation with an evidenced maintenance consequence.
 
 There is no fourth tier. Do not invent non-blocking, accepted, deferred,
-suggestion, nit, or polish categories.
+suggestion, nit, or polish categories. Local craft preferences (Tier 4 of
+`sdlc/policy/code-quality` — naming taste, minor style variation, speculative
+abstraction or encapsulation preference) without a persuasive, evidenced
+maintenance consequence are dropped rather than raised as blocking findings.
 
 ### 5. Derive the verdict arithmetically
 
@@ -377,33 +311,54 @@ evidence establishes that the finding is invalid or resolved.
 
 Write the complete structured report to the review artifact named by the
 invoking procedure on every pass, including a clean pass, before stamping the
-verdict. The report is the durable audit record for that pass: it includes every
-executed lane, the arithmetic verdict, and the `Why No Issues` evidence when
-required. The verdict stamp binds the current review target digest and the
-current report digest; neither the transcript nor an earlier report substitutes
-for that artifact.
+verdict. The report is the durable audit record for that pass: it carries the
+whole-change summary (or delta verification on a follow-up pass), any findings,
+the arithmetic verdict, and the `Why No Issues` evidence on a clean pass. The
+verdict stamp binds the current review target digest and the current report
+digest; neither the transcript nor an earlier report substitutes for that
+artifact.
 
 ### 6. Bound the convergence
 
-Scope is frozen before review begins: the authorized intent, and the
-independently reviewed architecture or plan where one exists, form the fixed
-denominator every finding is judged against. When the target is an
-implementation, the plan's file placement, helper names, and decomposition are
-not part of that denominator (`sdlc/policy/preparation-artifact-quality`).
-Remediation closes valid findings
-within that scope; a valid omission finding may add material. Volume is
-evidence: net production lines, durable state, storage and dependencies
-beyond the plan's size budget (`sdlc/procedure/lifecycle/prepare/plan-draft`)
-are each answerable to a criterion that requires them, or they are removed. A
+Scope is frozen before review begins: the authorized intent (`input`, approved
+`prd`, or verified bug `diagnosis`) and standing principles and invariants form
+the fixed denominator every finding is judged against. Technical designs —
+including an optional reviewed `architecture` or `implementation-plan` — remain
+falsifiable engineering hypotheses (`sdlc/policy/preparation-artifact-quality`):
+when grounded implementation evidence disproves a design premise on a
+reversible todo (or without altering a signed-off irreversible todo's
+one-way-door crossing, mitigation factors, or rollback/recovery posture), the
+continuing owner may revise the design directly, updating any affected pending
+design snippets and recording the disproving evidence and decision in `log`
+(consulting an independent peer on consequential turns). Independent review
+judges the delivered change and revised design on their merits against
+authorized intent, architectural economy, and standing principles rather than
+treating a superseded draft as an unchallengeable denominator; file placement,
+helper names, and decomposition differences are never findings by themselves.
+When a design revision crosses a new one-way door — or on an irreversible todo
+alters the signed-off one-way-door crossing, mitigation factors, or
+rollback/recovery posture — human irreversibility sign-off coverage remains
+binding: the revision must classify irreversibility if needed, update
+`implementation-plan` (and `architecture` when present), and obtain fresh human
+irreversibility sign-off when `workflow.irreversible_sign_off` is enabled rather
+than resting on `log` alone; shipping a changed crossing, mitigation, or
+rollback posture under a superseded sign-off is a **Critical** finding.
+Remediation closes valid findings within that scope; a valid omission finding
+may add material. Architectural cost is continuously reviewable: new durable
+state, protocols, parallel mechanisms, storage, or dependencies introduced
+during implementation or remediation are each answerable to an authorized
+outcome and compared against a smaller working extension — or removed. A
 remediation changes the target, not its authority: it does not introduce new
 binding specification promises solely to defend an added mechanism against an
-earlier finding, every addition remains answerable to the same frozen
-denominator, and its volume stays proportionate to the finding it closes.
+earlier finding, and every addition stays proportionate to the finding it
+closes.
 
 The first review of a target is one complete discovery pass over the frozen
 digest. A remediation review closes existing findings and inspects the
-remediation delta. A new finding on a remediation review is admissible only
-when it is remediation-induced, or newly observable because the target changed.
+remediation delta and its interactions — do not reconstruct exhaustive
+clean-pass essays over untouched material; retain earlier evidence where still
+applicable. A new finding on a remediation review is admissible only when it is
+remediation-induced, or newly observable because the target changed.
 A finding that was observable in the discovery pass and is raised later is the
 reviewer's incompleteness: it pauses continuation for reassessment and is not
 appended to the producer's work. The finding and the current verdict are
@@ -490,8 +445,9 @@ When woken for pull-request co-review input, the wake carries coordinates only (
 
 ## Outputs
 
-- A complete, current review artifact covering every applicable lane, even when
-  the pass is clean.
+- A complete, current whole-change review artifact covering the relevant
+  organizing lenses and triggered surface checks (or delta closure on
+  follow-up), even when the pass is clean.
 - An arithmetic `APPROVE` or `REQUEST CHANGES` verdict bound to that artifact
   and the reviewed target.
 

@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'Architecture derivation phase. Ground the approved PRD in code reality, author structural design decisions directly into the affected domain-spec or architecture design snippets, and write a reviewer-approved architecture delivery-reasoning artifact for downstream plan derivation.'
+description: 'Optional specialist architecture procedure for substantial cross-cutting work. Ground the approved intent in code reality, author durable structural design snippets in `<slug>/work`, and record falsifiable delivery reasoning.'
 visibility: local
 role: architect
 parameters:
@@ -13,26 +13,26 @@ parameters:
 ## Required reads
 
 - general
-- [general/principle/agent-boundaries](../../../../general/principle/agent-boundaries.md)
-- [general/principle/intelligence-boundaries](../../../../general/principle/intelligence-boundaries.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [sdlc/policy/state-storage](../../../policy/state-storage.md)
-- [general/policy/command-contract-read](../../../../general/policy/command-contract-read.md)
 - [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
 
 ## Goal
 
-Reconcile the approved better target with implementation reality without
-letting the current implementation absorb or narrow that target. Current
-patterns are high-value defaults to assess; the approved outcome determines
-whether they are reused, adapted, replaced, or retired.
+Optional specialist procedure invoked when substantial cross-cutting or
+multi-owner work warrants a dedicated structural-design pass (on the standard
+route, the continuing engineering owner handles discovery and design directly
+in `<slug>/work` per `sdlc/procedure/lifecycle/overview`). Load
+`general/principle/agent-boundaries`, `general/principle/intelligence-boundaries`,
+and other specialist policies on demand for the surfaces touched.
 
-Your focus this turn is the architecture phase: ground the approved PRD in the
-codebase, identify which bounded contexts and which cross-cutting concerns the
-delivery touches, and author the architectural changes DIRECTLY into the
-appropriate doc snippets. The wider prepare lifecycle is still yours; this
-phase is one focused part of it.
+Reconcile the approved target with implementation reality without letting the
+current implementation absorb or narrow that target, while favoring the
+smallest working extension of existing system homes and paths. Author durable
+structural changes DIRECTLY into the affected doc snippets and record concise,
+falsifiable delivery reasoning — including the smallest executable experiment
+that could disprove the design — in the `architecture` artifact.
 
 ### Output targets (per `documentation-first-development`)
 
@@ -226,7 +226,8 @@ read it. Neither restates the other; live contracts are not decision journals:
 | **Platform defaults assessed** | Defaults and flavors reused where they fit; gaps, adaptations, and deliberate divergences with their evidenced trade-offs. A missing flavor is a design constraint to resolve, not automatic permission to hack or an automatic veto on the target. |
 
 | **Prior art & adopt-vs-build** | For every external system the design depends on, its primitives inventory from step 1a; and when the design introduces infrastructure or a security boundary of its own: the reference implementations, current vendor documentation, and at least one comparable production architecture surveyed, and the adopt-vs-build decision with its reason. Bespoke infrastructure or a custom security mechanism with no prior-art evidence is a blocking finding (`general/principle/grounding`). |
-| **Decomposition** | If the work is non-trivial, a decomposition into architectural units. Each unit is something a plan task can hang off. |
+| **Smallest working alternative & falsifying experiment** | The smallest working extension of an existing in-system path considered, why each added durable store, protocol, or lifecycle boundary cannot be absorbed by an existing owner, and the smallest executable thin-slice experiment that can prove the risky architectural assumption wrong before broad implementation. |
+| **Decomposition** | If the work is non-trivial, a decomposition into architectural units that can be proven incrementally. |
 | **Open architectural questions** | Resolve technical uncertainty through evidence and independent challenge; route only human-owned consequences to the human (`general/policy/human-contract`). An unresolved product-intent gap returns to intake. |
 
 **Irreversibility and mitigation analysis (repository todos).** Re-evaluate whether the concrete technical design crosses a one-way door whose harm reverting a commit cannot undo, or resolves one feared earlier (`general/principle/intelligence-boundaries`). Record or revise the irreversibility classification and technical basis through `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`). Whenever the todo is classified irreversible, document concrete mitigation mechanisms, blast-radius containment, and rollback/recovery design across affected surfaces and storage so planning and independent review can verify every crossing (`general/policy/leadership`).
@@ -267,12 +268,12 @@ one-off silently.
 
 ### 5. Complete and return to `todo-orchestrator`
 
-When the `architecture` artifact and pending structural doc updates are
-committed in `<slug>/work`, stamp `instrukt todo stamp {slug} --role-complete`
-and end your turn. `todo-orchestrator` reads the factual ledger
-(`instrukt todo show {slug} --json`) and dispatches an independent
-`architecture-reviewer`. On `approve`, `todo-orchestrator` advances to planning
-or build; on `needs_work`, it routes findings back here. Read
+When dispatched as a separate specialist role and the `architecture` artifact
+and pending structural doc updates are committed in `<slug>/work`, stamp
+`instrukt todo stamp {slug} --role-complete` and end your turn.
+`todo-orchestrator` reads the factual ledger (`instrukt todo show {slug} --json`)
+and dispatches an independent `architecture-reviewer` (or continues directly
+when no separate architecture review was scheduled). On `needs_work`, read
 `architecture-review-findings` and apply the finding-validation, disposition,
 and evidence-recording rules in `sdlc/procedure/lifecycle/fix-review-findings`
 to the design snippets and `architecture` artifact; after any snippet edits in

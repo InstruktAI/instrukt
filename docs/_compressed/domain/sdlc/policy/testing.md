@@ -1,5 +1,5 @@
 ---
-source_sha256: 12e7cbd4dcb1eb937ea8302442772bf43524a77dd42997379742ae4feb9e21b2
+source_sha256: 6a4238437c5c9d679ab7df039969eb7863f0314816ba6554aa7b0898ba3b3944
 model: gemini-4-neon
 ---
 - MUST default test authorship for every SDLC delivery adding/changing scenario-bound behavior; all mandates apply unless explicit project-scope opt-out (`general/policy/conflict-resolution`): frozen corpus (no new tests) | no corpus.
@@ -12,15 +12,14 @@ model: gemini-4-neon
 - MUST bind each complete acceptance situation at its smallest real caller surface with `<spec_id>` + stable `UC-<area><n>`; upstream `Given / When / Then` supplies outcomes, never invent assertions.
 - NEVER bind internal checks or wiring smoke; mandatory old-shape `TQ-11` fixture (`sdlc/policy/quality-predicate-registry`) loads via production migration without binding across languages where test authorship applies -- no scenario credit.
 - MUST all tests drive code against synthetic fixtures constructed/owned by test; NEVER assert repository-authored snippet prose/selection or `index.yaml` contents; authored `docs/`, instruction prose and repository selections verified by `instrukt docs validate` and independent review (`general/policy/documentation-discipline`, `sdlc/policy/no-semantic-validators`); machine-parsed executable assets (e.g. shipped workflow definitions) and spec-bound release snapshots governed by own contracts.
-- MUST separate scenario author and binder: agent-authored/audited, frozen at intake under authorized intent (`sdlc/procedure/feature-spec-authoring`), independent preparation review checks derivation from intent not implementation; later build binds, never same pass.
-- MAY bug lane without intake author at most one pending regression scenario in plan encoding exactly reported symptom (`sdlc/procedure/lifecycle/prepare/plan-draft`, bug-scope clamp); build binds; only reuse matching failing situation/outcomes; proof of internal cause cannot replace symptom; further scenarios invention.
-- MUST check smoke/migration obligations then route missing behavior coverage: existing scenario outcome -> its one test checks it | owned decision/interaction -> unbound if language and project permit and distinct protection warrants it | new user goal -> human-only new intent (`general/policy/human-contract`), neither builder nor reviewer admits alone.
-- NEVER wanting test or lacking guarantee justify scenario; adding/widening scenario in build = finding.
+- MUST derive scenarios from authorized intent with independent audit, NEVER reverse-engineered from code: feature (Category A) -> authored/frozen at intake (`sdlc/procedure/feature-spec-authoring`), independently audited in PRD review and approved by human ahead of build, then bound during build; continuing-owner `change`/`bug` (no separate planner) -> author pending scenario updates (for `bug`, at most one regression scenario encoding exact reported symptom; reuse existing only when matching failing situation/outcomes; internal-cause test cannot replace caller symptom) and reserve bindings via `instrukt specs reserve` in `<slug>/work` BEFORE binding tests; optional `plan-reviewer` (when `sdlc/procedure/lifecycle/prepare/plan-draft` runs) MAY audit scenario derivation and reservations ahead of implementation; independent `build-reviewer` MUST verify actual scenario bindings and real-boundary mutation killing on EVERY delivery (as well as strict derivation from authorized `input`/`diagnosis` on continuing-owner `change`/`bug` work). Any scenario beyond authorized intent (or beyond one bug regression scenario) = blocking finding.
+- MUST check smoke/migration obligations then route missing behavior coverage: existing scenario outcome -> its one test checks it | owned decision/interaction -> unbound if language and project permit and distinct protection warrants it | new user goal -> human-only new intent (`general/policy/human-contract`), neither owner nor reviewer admits alone.
+- NEVER wanting test or lacking guarantee justify unauthorized scenario; inventing/widening scenario beyond authorized intent = finding.
 - discretionary internal decision/interaction eligibility = language policy permission and compatible project ruling; required migration fixture independent of language eligibility.
 
 ## Levels
 - MUST choose owner and smallest real boundary exposing specific production mistake and observable result; value decision beside owner when units admitted; representative distinct risks.
-- MAY omit check for compiler, declaration, dependency guarantee, existing protection or no distinct credible failure worth maintaining; mandatory acceptance, migration, smoke and live verification still apply.
+- MUST skip proposed check when compiler, declaration, dependency guarantee or existing test already supplies same protection, or when there is no distinct credible failure worth maintaining; required scenario, migration, smoke and live-verification evidence still applies.
 - MUST functional enter real caller surface, exercise real in-process chain, fake only process/network boundary (`sdlc/concept/functional-test-boundary`); use full journey for failures independently correct parts can still produce; judge wider setup by failure escaping smaller proof.
 - MUST smoke small set of machine-checkable wiring facts (registered services, mounted routes, subscribed bus, one request end to end); startup without crash insufficient; existing journey observing same wiring failure supplies smoke proof.
 - MUST exercise owned interaction with real caller and collaborator; retain store, broker, time sampling or lifecycle when semantics matter; doubles outside claimed interaction only; retain broader proof until feasible narrower replacement catches failure.
@@ -33,7 +32,7 @@ model: gemini-4-neon
 - coverage = bound scenarios / total inventory, not source-to-test file mapping; bind `@critical` first, rest measured backlog.
 - MUST reject duplicates in review (same behavior/failure mode/branch regardless of scenario id); automated failure conditions owned by coverage tool spec; shared inputs across levels valid for distinct failures; moving/narrowing/removing requires retained protection for each regression or reason check has no independent value.
 - MUST exactly one test per scenario, one execution of situation checks all required outcomes, never siblings/fault matrix; second binding duplicate regardless of added behavior; nonexistent scenario binding orphan also fails check.
-- MUST have uncontested reservation for each planned binding before build; follow `sdlc/procedure/lifecycle/prepare/plan-draft` for reservation and conflicts.
+- MUST have uncontested reservation (`instrukt specs reserve`) in `<slug>/work` before binding tests -- authored directly by continuing engineering owner on standard route, or during planning when `sdlc/procedure/lifecycle/prepare/plan-draft` is dispatched.
 - MUST rederive bound test whenever scenario Gherkin changes before completion; process/reviewer guard drift, not automated fingerprint.
 
 ## Change process

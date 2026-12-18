@@ -81,7 +81,7 @@ A unit is read by agents of every model family, and by the people who open what 
 
 - **Plain ASCII.** No typographic quotes, dashes, arrows or other symbols outside ASCII.
 - **One flat list.** Each line `- ` and one line per rule; a heading only where the source has parts a reader must tell apart, such as a procedure's ordered steps, which stay numbered.
-- **Rule lines** open with one keyword: `MUST` (required), `NEVER` (forbidden), `MAY` (permitted, not required), `PREFER` (the default, which yields to a stated reason). The rule follows in telegraphic words.
+- **Rule lines** open with one keyword matching the source's actual modality: `MUST` (inviolable requirement), `NEVER` (inviolable prohibition), `MAY` (permitted, not required), `PREFER` (rebuttable default, `SHOULD`, or craft guidance that yields to a stated reason or higher-tier concern). Never upgrade a `SHOULD`, default, or preference into `MUST` or `NEVER`. State heuristics, open questions, and descriptive context in plain declarative form (or fact lines) rather than forcing a rule keyword onto them. The rule follows in telegraphic words.
 - **The reason** follows the rule after ` -- `, in one clause naming the invariant the rule protects or the failure it prevents.
 - **Fact lines** state a term the rules rest on: `<term> = <meaning>`.
 - **Connectives.** `->` reads "leads to" or "then"; `|` reads "or"; `vs` names two forces held in tension.
