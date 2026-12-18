@@ -1,5 +1,6 @@
 //! Signed, project- and company-scoped loopback intake. Acceptance ends at
 //! cluster append.
+mod _admission;
 mod _conversations;
 mod _github;
 mod _protocol;
