@@ -6,29 +6,34 @@
 # multi-target Rust build (build-release.yml) moves into InstruktAI/workflows
 # when a second Rust binary repository needs it.
 #
-# Refreshes the rolling edge release on an off-hour UTC nightly schedule from
-# the newest green canonical first-parent commit on main through the edge tag
-# inclusively (project/instrukt/policy/testing,
-# project/instrukt/spec/domain/distribution). prepare (--select) observes
+# Refreshes the rolling edge release, on an off-hour UTC nightly schedule or
+# when an operator dispatches it by hand on main, from the newest green
+# canonical first-parent commit on main through the edge tag inclusively
+# (project/instrukt/policy/testing,
+# project/instrukt/spec/domain/distribution). Both triggers select the same
+# way; a dispatch from any other ref skips prepare and every job after it, so
+# no branch's workflow or scripts publish edge. prepare (--select) observes
 # origin/main and refs/tags/edge once, skips with zero Actions reads when the
 # tip is already published, and otherwise selects one eligible green revision
 # via bounded BudgetTracker reads (scripts/ci-evidence.sh). When a revision is
 # selected (including docs-only or incomplete same-tag refreshes), macos runs
 # the full hosted workspace suite on that exact SHA, confirm re-checks ci.yml,
 # main ancestry, and edge-tag order using staged trusted scripts from the
-# scheduled revision, and build + publish refresh edge. Contributors wait only
-# on ci and contents: write stays on publish alone.
+# triggering main revision, and build + publish refresh edge. Contributors
+# wait only on ci and contents: write stays on publish alone.
 #
 # It depends on the workflow name ci (ci.yml): renaming it stops edge refreshes
 # without any error.
 #
 # Runs share one serial non-cancelling edge-release concurrency group so two
-# nightly refreshes never race on the rolling tag or release assets.
+# refreshes, nightly or dispatched, never race on the rolling tag or release
+# assets.
 name: edge-release
 
 on:
   schedule:
     - cron: '17 3 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -39,6 +44,8 @@ concurrency:
 
 jobs:
   prepare:
+    # A dispatch runs only from main; every later job needs prepare's success.
+    if: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     # actions: read lets prepare and confirm read ci runs; no other job holds it.
     permissions:
