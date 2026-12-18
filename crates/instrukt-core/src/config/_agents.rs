@@ -76,6 +76,9 @@ pub struct RoleCandidate {
 /// The role the runner gives a conversation session.
 pub const COMPANY_AGENT_ROLE: &str = "company-agent";
 
+/// The focused role the runner gives a nightly product feedback curation session.
+pub const FEEDBACK_CURATOR_ROLE: &str = "feedback-curator";
+
 /// The standing role that attends to a project's fleet of active todos.
 pub const SDLC_COORDINATOR_ROLE: &str = "sdlc-coordinator";
 
@@ -286,6 +289,11 @@ impl Agents {
                     grants.extend(bundle);
                 }
             }
+        }
+        // Focused unattended roles never carry an outbound feedback POST grant,
+        // even when an overlay inherits `default` or expands the `all` bundle.
+        if entry.class == crate::capabilities::RoleClass::Focused {
+            grants.retain(|grant| grant.action != crate::capabilities::Action::FeedbackSubmit);
         }
         Ok(Capabilities {
             role: role.into(),
@@ -916,5 +924,93 @@ mod tests {
         let reduced = super::overrides_only(edited).unwrap();
         let after = super::effective(reduced).unwrap();
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn custom_focused_role_cannot_submit() {
+        use crate::capabilities::{Action, RoleClass};
+        let edited = Agents::parse(
+            "schema_version: 5\nroles:\n  custom-focused:\n    class: focused\n    candidates: [{profile: codex, model: test}]\n",
+        )
+        .unwrap();
+        let caps = edited.capabilities("custom-focused").unwrap();
+        assert_eq!(caps.class, RoleClass::Focused);
+        assert!(!caps.visible(Action::FeedbackSubmit));
+        assert!(!caps.admits(Action::FeedbackSubmit, true));
+        assert_eq!(caps.scope(Action::FeedbackSubmit), None);
+    }
+
+    #[test]
+    fn direct_grant_focused_role_cannot_submit() {
+        use crate::capabilities::{Action, RoleClass};
+        let edited = Agents::parse(
+            "schema_version: 5\nroles:\n  direct-focused:\n    class: focused\n    can:\n      - all\n      - {action: feedback-submit, scope: any}\n    candidates: [{profile: codex, model: test}]\n",
+        )
+        .unwrap();
+        let caps = edited.capabilities("direct-focused").unwrap();
+        assert_eq!(caps.class, RoleClass::Focused);
+        assert!(!caps.visible(Action::FeedbackSubmit));
+        assert!(!caps.admits(Action::FeedbackSubmit, true));
+        assert_eq!(caps.scope(Action::FeedbackSubmit), None);
+    }
+
+    #[test]
+    fn builder_role_cannot_submit() {
+        use crate::capabilities::{Action, RoleClass};
+        let edited = Agents::parse("schema_version: 5\n").unwrap();
+        let caps = edited.capabilities("builder").unwrap();
+        assert_eq!(caps.class, RoleClass::Focused);
+        assert!(!caps.admits(Action::FeedbackSubmit, true));
+    }
+
+    #[test]
+    fn feedback_curator_role_cannot_submit() {
+        use crate::capabilities::{Action, RoleClass};
+        let edited = Agents::parse("schema_version: 5\n").unwrap();
+        let caps = edited.capabilities(super::FEEDBACK_CURATOR_ROLE).unwrap();
+        assert_eq!(caps.class, RoleClass::Focused);
+        assert!(!caps.admits(Action::FeedbackSubmit, true));
+    }
+
+    #[test]
+    fn standing_and_orchestrator_roles_can_submit() {
+        use crate::capabilities::Action;
+        let edited = Agents::parse("schema_version: 5\n").unwrap();
+
+        let default_role = edited.capabilities("default").unwrap();
+        assert!(default_role.visible(Action::FeedbackSubmit));
+        assert!(default_role.admits(Action::FeedbackSubmit, false));
+
+        let company = edited.capabilities("company-agent").unwrap();
+        assert!(company.admits(Action::FeedbackSubmit, false));
+
+        let orchestrator = edited.capabilities("todo-orchestrator").unwrap();
+        assert!(orchestrator.admits(Action::FeedbackSubmit, false));
+
+        let integrator = edited.capabilities("integrator").unwrap();
+        assert!(integrator.admits(Action::FeedbackSubmit, false));
+    }
+
+    #[test]
+    fn role_overlay_preserves_other_grants() {
+        use crate::capabilities::{Action, RoleClass, Scope};
+        let edited = Agents::parse(
+            "schema_version: 5\nroles:\n  custom-focused:\n    class: focused\n    candidates: [{profile: codex, model: test}]\n",
+        )
+        .unwrap();
+        let caps = edited.capabilities("custom-focused").unwrap();
+        assert_eq!(caps.class, RoleClass::Focused);
+        assert_eq!(caps.scope(Action::FeedbackSubmit), None);
+        assert_eq!(caps.scope(Action::DocsRead), Some(Scope::Any));
+        assert_eq!(caps.scope(Action::SafetyCheck), Some(Scope::Any));
+        assert!(caps.admits(Action::DocsRead, false));
+        assert!(caps.visible(Action::DocsRead));
+
+        let curator = edited.capabilities(super::FEEDBACK_CURATOR_ROLE).unwrap();
+        assert_eq!(curator.class, RoleClass::Focused);
+        assert_eq!(curator.scope(Action::DocsRead), Some(Scope::Any));
+        assert_eq!(curator.scope(Action::OperatorAlert), Some(Scope::Own));
+        assert!(!curator.admits(Action::WorkspaceWrite, true));
+        assert!(!curator.admits(Action::DocsWrite, true));
     }
 }

@@ -64,6 +64,9 @@ pub struct Admitted {
     llm_transcription_withheld: bool,
     /// Global `llm.transcription` admission resolved once for this generation.
     llm_transcription: LlmAdmission,
+    /// Whether global `feedback` findings withheld feedback admission without
+    /// refusing independent routes or other capabilities.
+    feedback_withheld: bool,
     /// Whether `TodosNeedScreening` withheld todos admission.
     todos_withheld: bool,
     /// Whether event responses are active on this machine (`runner.runtime`
@@ -228,6 +231,7 @@ impl Admitted {
         let mut backup_withheld = false;
         let mut llm_screening_withheld = false;
         let mut llm_transcription_withheld = false;
+        let mut feedback_withheld = false;
         let mut todos_withheld = false;
         let mut machine_events_withheld = false;
         if let Some(value) = &global_layer {
@@ -240,6 +244,7 @@ impl Admitted {
                     backup: withhold_backup,
                     llm_screening: withhold_llm_screening,
                     llm_transcription: withhold_llm_transcription,
+                    feedback: withhold_feedback,
                     todos: withhold_todos,
                     events: withhold_events,
                 } => {
@@ -249,6 +254,7 @@ impl Admitted {
                     backup_withheld = withhold_backup;
                     llm_screening_withheld = withhold_llm_screening;
                     llm_transcription_withheld = withhold_llm_transcription;
+                    feedback_withheld = withhold_feedback;
                     todos_withheld = withhold_todos;
                     machine_events_withheld = withhold_events;
                     findings.extend(found);
@@ -390,6 +396,7 @@ impl Admitted {
                 llm_screening_withheld,
                 llm_transcription_withheld,
                 llm_transcription,
+                feedback_withheld,
                 todos_withheld,
                 events_active,
                 events_withheld,
@@ -433,6 +440,12 @@ impl Admitted {
     /// this generation.
     pub fn llm_transcription(&self) -> &LlmAdmission {
         &self.llm_transcription
+    }
+
+    /// Whether global `feedback` findings withheld feedback admission in this
+    /// generation while leaving independent routes and capabilities admitted.
+    pub fn feedback_withheld(&self) -> bool {
+        self.feedback_withheld
     }
 
     /// Whether `TodosNeedScreening` withheld todos admission in this generation
@@ -576,6 +589,7 @@ enum MachineLayer {
         backup: bool,
         llm_screening: bool,
         llm_transcription: bool,
+        feedback: bool,
         todos: bool,
         events: bool,
     },
@@ -598,6 +612,7 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
         super::withholds_thread_retention(f)
             || super::withholds_backup(f)
             || super::withholds_llm(f)
+            || super::withholds_feedback(f)
             || super::withholds_todos(f)
             || withholds_events(f)
     }) {
@@ -605,6 +620,7 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
         let backup = found.iter().any(super::withholds_backup);
         let llm_screening = found.iter().any(super::withholds_llm_screening);
         let llm_transcription = found.iter().any(super::withholds_llm_transcription);
+        let feedback = found.iter().any(super::withholds_feedback);
         let todos = found.iter().any(super::withholds_todos);
         let events = found.iter().any(withholds_events);
         MachineLayer::Withheld {
@@ -613,6 +629,7 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
             backup,
             llm_screening,
             llm_transcription,
+            feedback,
             todos,
             events,
         }
@@ -1032,6 +1049,7 @@ mod tests {
                 backup: false,
                 llm_screening: false,
                 llm_transcription: false,
+                feedback: false,
                 todos: false,
                 events: false,
             }
@@ -1049,6 +1067,7 @@ mod tests {
                 backup: true,
                 llm_screening: false,
                 llm_transcription: false,
+                feedback: false,
                 todos: false,
                 events: false,
             }
@@ -1061,6 +1080,7 @@ mod tests {
                 backup: true,
                 llm_screening: false,
                 llm_transcription: false,
+                feedback: false,
                 todos: false,
                 events: false,
             }
@@ -1078,6 +1098,7 @@ mod tests {
                 backup: false,
                 llm_screening: true,
                 llm_transcription: false,
+                feedback: false,
                 todos: false,
                 events: false,
             }
@@ -1091,6 +1112,7 @@ mod tests {
                 backup: false,
                 llm_screening: false,
                 llm_transcription: true,
+                feedback: false,
                 todos: false,
                 events: false,
             }
@@ -1104,6 +1126,7 @@ mod tests {
                 backup: false,
                 llm_screening: true,
                 llm_transcription: true,
+                feedback: false,
                 todos: false,
                 events: false,
             }
@@ -1124,6 +1147,7 @@ mod tests {
                 backup: false,
                 llm_screening: false,
                 llm_transcription: false,
+                feedback: false,
                 todos: true,
                 events: false,
             }
@@ -1144,6 +1168,7 @@ mod tests {
                 backup: false,
                 llm_screening: false,
                 llm_transcription: false,
+                feedback: false,
                 todos: false,
                 events: true,
             }
@@ -1262,6 +1287,7 @@ mod tests {
             llm_screening_withheld: false,
             llm_transcription_withheld: false,
             llm_transcription: LlmAdmission::Unconfigured,
+            feedback_withheld: false,
             todos_withheld: false,
             events_active,
             events_withheld: false,

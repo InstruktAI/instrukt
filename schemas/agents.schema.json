@@ -169,7 +169,8 @@
             "company-reply",
             "attention-raise",
             "operator-alert",
-            "safety-check"
+            "safety-check",
+            "feedback-submit"
           ]
         },
         "scope": {

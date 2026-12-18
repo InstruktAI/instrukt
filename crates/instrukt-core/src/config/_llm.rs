@@ -251,6 +251,20 @@ fn to_document_findings(document: &std::path::Path, key_findings: Vec<KeyFinding
         .collect()
 }
 
+pub(super) fn admit_screening_from_layer(
+    home: &Home,
+    document: &std::path::Path,
+    global: &Value,
+) -> Result<LlmAdmission<LlmEndpoints>, ConfigError> {
+    admit_ordered_purpose_from_layer(
+        home,
+        document,
+        global,
+        LLM_SCREENING_KEY,
+        DEFAULT_LLM_TIMEOUT_SECS,
+    )
+}
+
 fn admit_ordered_purpose_from_layer(
     home: &Home,
     document: &std::path::Path,

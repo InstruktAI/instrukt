@@ -41,7 +41,7 @@ actions! {
     Publication => "publication", CodeCheck => "code-check", EvalRead => "eval-read", EventsRead => "events-read",
     InstallationRead => "installation-read", InstallationWrite => "installation-write", RunnerExecute => "runner-execute",
     McpAccess => "mcp-access", CompanyReply => "company-reply", AttentionRaise => "attention-raise",
-    OperatorAlert => "operator-alert", SafetyCheck => "safety-check",
+    OperatorAlert => "operator-alert", SafetyCheck => "safety-check", FeedbackSubmit => "feedback-submit",
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -298,7 +298,10 @@ impl TargetAddress<'_> {
         matches!(self, Self::CompanyInit | Self::Backup)
             || matches!(
                 action,
-                Action::ConfigRead | Action::SafetyCheck | Action::InstallationRead
+                Action::ConfigRead
+                    | Action::SafetyCheck
+                    | Action::InstallationRead
+                    | Action::FeedbackSubmit
             )
     }
 }

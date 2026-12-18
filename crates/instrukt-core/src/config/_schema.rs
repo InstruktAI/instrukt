@@ -205,6 +205,8 @@ enum Shape {
     Backup,
     /// Purpose-scoped capability-free LLM endpoints (`llm`).
     Llm,
+    /// Machine-global product feedback opt-ins (`feedback`).
+    Feedback,
     /// Machine release channel (`channel`: `stable` | `edge`).
     ReleaseChannel,
     /// Anomaly and standing-wait notification route (`runner.notify`).
@@ -333,6 +335,10 @@ fn schema() -> Node {
         ),
         (super::_backup::BACKUP_KEY, Leaf(GlobalOnly, Shape::Backup)),
         (super::_llm::LLM_KEY, Leaf(GlobalOnly, Shape::Llm)),
+        (
+            super::_feedback::FEEDBACK_KEY,
+            Leaf(GlobalOnly, Shape::Feedback),
+        ),
         (
             "blueprint",
             map(vec![("engine", Leaf(ShippedAdapterInProject, Shape::Str))]),
@@ -668,6 +674,7 @@ fn check_shape(
         Shape::DiskHeadroomFloor => super::_disk_headroom::check(value, path, out),
         Shape::Backup => super::_backup::check(value, path, out),
         Shape::Llm => super::_llm::check(value, path, out),
+        Shape::Feedback => super::_feedback::check(value, path, out),
         Shape::ReleaseChannel => super::_channel::check(value, path, out),
         Shape::RunnerNotify => super::_notify::check(value, path, out),
         Shape::WatchList => match value.as_sequence() {

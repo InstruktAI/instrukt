@@ -136,17 +136,27 @@ fn findings_in_scope(
         let llm = value
             .get(super::_llm::LLM_KEY)
             .filter(|v| !v.is_null() && super::_llm::needs_secret_snapshot(v));
-        let mut machine_secrets = None;
-        if backup.is_some() || llm.is_some() {
-            let loaded = super::_secrets::SecretSnapshot::read(home, &super::SecretSource::Machine);
+        let fb_secrets = value
+            .get(super::_feedback::FEEDBACK_KEY)
+            .is_some_and(super::_feedback::needs_secret_snapshot);
+        let machine_secrets = (backup.is_some() || llm.is_some() || fb_secrets)
+            .then(|| super::_secrets::SecretSnapshot::read(home, &super::SecretSource::Machine));
+        if let Some(secrets) = machine_secrets.as_ref() {
             if let Some(backup) = backup {
-                super::_backup::check_secrets(backup, &loaded, &mut found);
+                super::_backup::check_secrets(backup, secrets, &mut found);
             }
             if let Some(llm) = llm {
-                super::_llm::check_secrets(llm, &loaded, &mut found);
+                super::_llm::check_secrets(llm, secrets, &mut found);
             }
-            machine_secrets = Some(loaded);
         }
+        super::_feedback::check_global_prerequisites(
+            home,
+            path,
+            value,
+            this.as_ref(),
+            machine_secrets.as_ref(),
+            &mut found,
+        )?;
         if !given.admit_routes_separately {
             found.extend(
                 super::_conversation_routes::admit_local_bindings(

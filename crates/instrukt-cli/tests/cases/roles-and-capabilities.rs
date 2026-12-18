@@ -833,7 +833,10 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     // company agent holds what that file gives it, and no `bug-report`.
     let file = env.instrukt_home().join("agents.yaml");
     let edited = instrukt_core::config::SHIPPED_AGENTS
-        .replace("can: [read, tools, report]", "can: [read, tools]")
+        .replace(
+            "can: [read, tools, report, {action: feedback-submit, scope: any}]",
+            "can: [read, tools, {action: feedback-submit, scope: any}]",
+        )
         .replace("  report:\n    - {action: bug-report, scope: any}\n", "")
         .replace("    - {action: bug-report, scope: own}\n", "")
         .replace("    - {action: bug-report, scope: any}\n", "");
@@ -847,7 +850,7 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
     Usual capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any,
     todo-read:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any,
     code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own,
-    company-reply:own, safety-check:any
+    company-reply:own, safety-check:any, feedback-submit:any
     "
     );
 }
