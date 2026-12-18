@@ -2,7 +2,6 @@
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use instrukt_core::{fsx, git};
@@ -27,15 +26,9 @@ fn run_isolated_output_blocks_enclosing_repository_and_global_config() -> TestRe
     )?;
 
     // Confirm plain git in the nested directory WOULD pick up the enclosing repo's URL rewrite.
-    let unisolated = Command::new("git")
-        .args(["config", "--list"])
-        .current_dir(&nested)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()?;
-    assert!(unisolated.status.success());
+    let unisolated = git::run(&nested, ["config", "--list"])?;
     assert!(
-        String::from_utf8_lossy(&unisolated.stdout).contains("evil.example"),
+        unisolated.contains("evil.example"),
         "expected enclosing repo config to be visible without ceiling"
     );
 

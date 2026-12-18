@@ -283,9 +283,9 @@ fn rejects_ci_release_intent_combined_with_local_sha_without_steering_to_local_d
     )?;
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        !stderr.contains("INSTRUKT_RELEASE_BUILD=local"),
-        "refusal must not steer repository work toward runner-reserved local release intent: {stderr}"
+    insta::assert_snapshot!(
+        stderr.trim(),
+        @r#"Error: "INSTRUKT_RELEASE_BUILD=1 cannot be combined with INSTRUKT_LOCAL_SHA; local checkouts use development identity""#
     );
     Ok(())
 }
