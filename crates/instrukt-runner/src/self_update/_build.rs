@@ -29,10 +29,11 @@ use super::_checkout::PrivateCanonicalRepo;
 use super::_host::{
     DISK_POLL_INTERVAL, DiskHeadroomError, HostToolchain, SAFETY_MARGIN_BYTES, available_bytes_for,
     check_volume_headroom, count_lockfile_packages, estimate_fetch_bytes, estimate_release_bytes,
-    estimate_test_bytes, retry_required_after_exhaustion, verify_pinned_toolchain,
+    estimate_test_bytes, read_toolchain_pin, retry_required_after_exhaustion,
+    verify_pinned_toolchain,
 };
 use super::_install::InstallDestination;
-use super::_state::{LocalFailureCause, Sha1Commit};
+use super::_state::{LocalFailureCause, PreflightCheck, Sha1Commit};
 use crate::backup::HEADROOM_FLOOR_BYTES;
 
 /// Monotonic wall-clock ceiling spanning local acquisition, verification,
@@ -216,6 +217,15 @@ pub(crate) enum LocalBuildOutcome {
     TemporaryUnavailable(String),
 }
 
+fn volume_headroom_unreadable(reason: String) -> LocalBuildOutcome {
+    LocalBuildOutcome::Failed {
+        cause: LocalFailureCause::Preflight {
+            check: PreflightCheck::VolumeHeadroom,
+        },
+        reason,
+    }
+}
+
 /// Parameters for one host verification + release compilation pass.
 pub(crate) struct LocalBuildRequest<'a> {
     pub commit: &'a Sha1Commit,
@@ -278,7 +288,7 @@ pub(crate) fn build_and_verify_local(
 
     if let Err(reason) = populate_tools_bin(&tools_bin, req.toolchain) {
         return LocalBuildOutcome::Failed {
-            cause: LocalFailureCause::Preflight,
+            cause: LocalFailureCause::Build,
             reason,
         };
     }
@@ -307,10 +317,13 @@ pub(crate) fn build_and_verify_local(
         match verify_pinned_toolchain(req.toolchain, req.env, &src_test, &cargo_home, &build_tmp) {
             Ok(triple) => triple,
             Err(reason) => {
-                return LocalBuildOutcome::Failed {
-                    cause: LocalFailureCause::Preflight,
-                    reason,
+                let cause = match read_toolchain_pin(&src_test) {
+                    Some((file, content)) => LocalFailureCause::Preflight {
+                        check: PreflightCheck::PinnedToolchain { file, content },
+                    },
+                    None => LocalFailureCause::Build,
                 };
+                return LocalBuildOutcome::Failed { cause, reason };
             }
         };
 
@@ -318,7 +331,7 @@ pub(crate) fn build_and_verify_local(
         Ok(count) => count,
         Err(reason) => {
             return LocalBuildOutcome::Failed {
-                cause: LocalFailureCause::Preflight,
+                cause: LocalFailureCause::Build,
                 reason,
             };
         }
@@ -337,10 +350,7 @@ pub(crate) fn build_and_verify_local(
                 };
             }
             Err(DiskHeadroomError::Unreadable(reason)) => {
-                return LocalBuildOutcome::Failed {
-                    cause: LocalFailureCause::Preflight,
-                    reason,
-                };
+                return volume_headroom_unreadable(reason);
             }
         };
     if let Some(meter) = req.meter {
@@ -376,10 +386,7 @@ pub(crate) fn build_and_verify_local(
             };
         }
         Err(MonitoredError::DiskUnreadable(reason)) => {
-            return LocalBuildOutcome::Failed {
-                cause: LocalFailureCause::Preflight,
-                reason,
-            };
+            return volume_headroom_unreadable(reason);
         }
         Err(MonitoredError::TimedOut) => {
             return LocalBuildOutcome::TemporaryUnavailable(
@@ -394,7 +401,7 @@ pub(crate) fn build_and_verify_local(
         }
     }
 
-    // 3. Offline workspace version discovery on pinned source.
+    // 4. Offline workspace version discovery on pinned source.
     let workspace_version =
         match discover_workspace_version(req.toolchain, &src_test, &clean_test_env, req.limit) {
             Ok(ver) => ver,
@@ -422,7 +429,7 @@ pub(crate) fn build_and_verify_local(
         }
     }
 
-    // 4. Offline host workspace test suite via `scripts/with-runtime-homes.py`.
+    // 5. Offline host workspace test suite via `scripts/with-runtime-homes.py`.
     let launcher_script = src_test.join("scripts/with-runtime-homes.py");
     if !launcher_script.is_file() {
         return LocalBuildOutcome::Failed {
@@ -442,10 +449,7 @@ pub(crate) fn build_and_verify_local(
                 };
             }
             Err(DiskHeadroomError::Unreadable(reason)) => {
-                return LocalBuildOutcome::Failed {
-                    cause: LocalFailureCause::Preflight,
-                    reason,
-                };
+                return volume_headroom_unreadable(reason);
             }
         };
     let mut test_cmd = clean_test_env.test_command(&req.toolchain.python3, &src_test);
@@ -477,10 +481,7 @@ pub(crate) fn build_and_verify_local(
             };
         }
         Err(MonitoredError::DiskUnreadable(reason)) => {
-            return LocalBuildOutcome::Failed {
-                cause: LocalFailureCause::Preflight,
-                reason,
-            };
+            return volume_headroom_unreadable(reason);
         }
         Err(MonitoredError::TimedOut) => {
             return LocalBuildOutcome::Failed {
@@ -496,7 +497,7 @@ pub(crate) fn build_and_verify_local(
         }
     }
 
-    // 5. Reclaim test artifacts before assembling the release binary.
+    // 6. Reclaim test artifacts before assembling the release binary.
     for path in [&target_test, &src_test] {
         if let Err(err) = fsx::remove_dir_all(path) {
             return LocalBuildOutcome::Failed {
@@ -508,7 +509,7 @@ pub(crate) fn build_and_verify_local(
         }
     }
 
-    // 6. Fresh clean detached source materialization #2 for release build.
+    // 7. Fresh clean detached source materialization #2 for release build.
     if let Err(reason) = repo.materialize_detached_checkout(req.commit, &src_build, req.limit) {
         return LocalBuildOutcome::Failed {
             cause: LocalFailureCause::Build,
@@ -516,7 +517,7 @@ pub(crate) fn build_and_verify_local(
         };
     }
 
-    // 7. Offline release build under explicit destination-dependent authority.
+    // 8. Offline release build under explicit destination-dependent authority.
     let build_starting_free =
         match check_volume_headroom(&staging_root, estimate_release_bytes(pkg_count)) {
             Ok(avail) => avail,
@@ -529,10 +530,7 @@ pub(crate) fn build_and_verify_local(
                 };
             }
             Err(DiskHeadroomError::Unreadable(reason)) => {
-                return LocalBuildOutcome::Failed {
-                    cause: LocalFailureCause::Preflight,
-                    reason,
-                };
+                return volume_headroom_unreadable(reason);
             }
         };
     let clean_build_env = CleanEnv {
@@ -588,10 +586,7 @@ pub(crate) fn build_and_verify_local(
             };
         }
         Err(MonitoredError::DiskUnreadable(reason)) => {
-            return LocalBuildOutcome::Failed {
-                cause: LocalFailureCause::Preflight,
-                reason,
-            };
+            return volume_headroom_unreadable(reason);
         }
         Err(MonitoredError::TimedOut) => {
             return LocalBuildOutcome::Failed {
@@ -637,10 +632,7 @@ pub(crate) fn build_and_verify_local(
             };
         }
         Err(DiskHeadroomError::Unreadable(reason)) => {
-            return LocalBuildOutcome::Failed {
-                cause: LocalFailureCause::Preflight,
-                reason,
-            };
+            return volume_headroom_unreadable(reason);
         }
     }
 

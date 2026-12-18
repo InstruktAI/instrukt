@@ -23,6 +23,10 @@ pub const MAX_APPLIED_EDGE_IDENTITIES: usize = 16;
 /// Maximum length of redacted `last_error` persisted in `state/self-update.json`.
 const MAX_ERROR_LEN: usize = 512;
 
+/// Maximum persisted size of a captured canonical `rust-toolchain(.toml)` pin
+/// file used for cheap local preflight rechecks without re-fetching source.
+pub const MAX_TOOLCHAIN_PIN_BYTES: usize = 4096;
+
 /// Outcome of the most recent self-update attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -124,18 +128,93 @@ impl From<Sha1Commit> for String {
     }
 }
 
+/// File name of a captured canonical Rust toolchain override file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolchainPinFile {
+    RustToolchainToml,
+    RustToolchain,
+}
+
+impl ToolchainPinFile {
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::RustToolchainToml => "rust-toolchain.toml",
+            Self::RustToolchain => "rust-toolchain",
+        }
+    }
+}
+
+/// Bounded UTF-8 content of a captured canonical `rust-toolchain(.toml)` file,
+/// validated once at construction and deserialization.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ToolchainPinContent(String);
+
+impl ToolchainPinContent {
+    pub fn parse(value: String) -> Result<Self, String> {
+        if value.trim().is_empty() {
+            return Err("toolchain pin content must not be empty".into());
+        }
+        if value.len() > MAX_TOOLCHAIN_PIN_BYTES {
+            return Err(format!(
+                "toolchain pin content exceeds {MAX_TOOLCHAIN_PIN_BYTES} bytes"
+            ));
+        }
+        Ok(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ToolchainPinContent {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(value)
+    }
+}
+
+impl From<ToolchainPinContent> for String {
+    fn from(value: ToolchainPinContent) -> Self {
+        value.0
+    }
+}
+
+/// Cheap local condition that must clear before retrying the same canonical
+/// commit after a preflight refusal, avoiding any canonical source or
+/// dependency fetch while blocked (`project/instrukt/spec/domain/runner`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "check", rename_all = "snake_case")]
+pub enum PreflightCheck {
+    /// Pinned Rust toolchain override file captured from the canonical commit.
+    PinnedToolchain {
+        file: ToolchainPinFile,
+        content: ToolchainPinContent,
+    },
+    /// Staging and destination volume free-space statistics must be readable.
+    #[default]
+    VolumeHeadroom,
+}
+
 /// Typed cause of a failed or blocked local canonical `main` build attempt.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LocalFailureCause {
-    /// Missing host verification prerequisite, missing pinned toolchain, or
-    /// unreadable headroom/lockfile/source state; rechecked cheaply on later
-    /// due passes without fetching source or dependencies.
-    Preflight,
+    /// Host preflight refusal (`PinnedToolchain` or `VolumeHeadroom`);
+    /// rechecked cheaply via local checks on later due passes with zero
+    /// canonical source or dependency fetches while blocked.
+    Preflight {
+        #[serde(default)]
+        check: PreflightCheck,
+    },
     /// Insufficient disk headroom; retrying the same tip requires at least
     /// `required_free_bytes` available on the affected volume.
     Disk { required_free_bytes: NonZeroU64 },
-    /// Host release compilation failed on this exact canonical commit.
+    /// Host release compilation or source-tree validation failed on this exact
+    /// canonical commit.
     Build,
     /// Host workspace test suite failed on this exact canonical commit.
     Test,
@@ -152,8 +231,8 @@ pub struct FailedLocalBuild {
 impl FailedLocalBuild {
     /// Whether this failed revision suppresses rebuilding `tip` without a
     /// changed canonical commit (for `Build`/`Test`) or without meeting the
-    /// recorded headroom threshold (for `Disk`). `Preflight` is rechecked
-    /// cheaply on every due pass.
+    /// recorded headroom threshold (for `Disk`). `Preflight` is evaluated
+    /// through its local [`PreflightCheck`] before any source fetch.
     pub fn blocks_same_tip(&self, tip: &Sha1Commit, available_bytes: Option<u64>) -> bool {
         if self.commit != *tip {
             return false;
@@ -163,7 +242,7 @@ impl FailedLocalBuild {
             LocalFailureCause::Disk {
                 required_free_bytes,
             } => available_bytes.is_none_or(|avail| avail < required_free_bytes.get()),
-            LocalFailureCause::Preflight => false,
+            LocalFailureCause::Preflight { .. } => false,
         }
     }
 }

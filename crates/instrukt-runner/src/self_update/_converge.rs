@@ -22,7 +22,8 @@ use super::_local_pass::{EdgePassContext, log_local_git_error};
 use super::_poll;
 use super::_state::{
     ConvergenceStage, FailedLocalBuild, InstallFailureSource, LocalFailureCause,
-    PendingConvergence, SelfUpdateState, Sha1Commit, UpdateOutcome, read_state, redact_error,
+    PendingConvergence, PreflightCheck, SelfUpdateState, Sha1Commit, UpdateOutcome, read_state,
+    redact_error,
 };
 use super::{
     EdgeObservation, InstallTarget, ObservedEdgeRelease, PassContext, PassMode,
@@ -368,7 +369,12 @@ pub(super) fn revalidate_and_install_local(
                 },
                 "insufficient free disk space on destination volume before local swap".to_owned(),
             ),
-            DiskHeadroomError::Unreadable(detail) => (LocalFailureCause::Preflight, detail),
+            DiskHeadroomError::Unreadable(detail) => (
+                LocalFailureCause::Preflight {
+                    check: PreflightCheck::VolumeHeadroom,
+                },
+                detail,
+            ),
         };
         state.failed_local_build = Some(FailedLocalBuild {
             commit: rv.commit.clone(),

@@ -24,13 +24,13 @@ use super::_converge::{
 };
 use super::_host::{
     DiskHeadroomError, HostToolchain, HostToolsOutcome, SOURCE_FETCH_ESTIMATE_BYTES,
-    available_bytes_for, check_volume_headroom, probe_host_tools,
+    available_bytes_for, check_volume_headroom, probe_host_tools, verify_pinned_toolchain_pin,
 };
 use super::_install::{InstallDestination, TargetSnapshot};
 use super::_poll;
 use super::_state::{
-    FailedLocalBuild, InstallFailureSource, LocalFailureCause, SelfUpdateState, Sha1Commit,
-    redact_error,
+    FailedLocalBuild, InstallFailureSource, LocalFailureCause, PreflightCheck, SelfUpdateState,
+    Sha1Commit, redact_error,
 };
 use super::{
     EdgeObservation, ObservedEdgeRelease, PassContext, PassOptions, PollAction,
@@ -135,6 +135,7 @@ pub(super) fn execute_combined_edge_pass(
     let limit = Limit::start(LOCAL_BUILD_LIMIT);
     let mut observed_tip: Option<Sha1Commit> = None;
     let mut tip_suppressed = false;
+    let mut preflight_recovered = false;
     let mut active_matches_tip = false;
 
     if let Some(ref tc) = toolchain {
@@ -153,31 +154,55 @@ pub(super) fn execute_combined_edge_pass(
                 {
                     state.failed_local_build = None;
                 }
-                let avail_disk = match resolve_staging_parent(home, env, destination, admitted) {
-                    Ok(parent) => match available_bytes_for(&parent) {
-                        Ok(bytes) => Some(bytes),
-                        Err(err) => {
-                            tracing::warn!(
-                                event = "self_update_local_disk_probe_failed",
-                                stage = "tip_suppression",
-                                reason = %redact_error(&err),
-                            );
-                            None
-                        }
-                    },
+                let staging_parent_res = resolve_staging_parent(home, env, destination, admitted);
+                let avail_disk_res = match &staging_parent_res {
+                    Ok(parent) => available_bytes_for(parent),
+                    Err(err) => Err(err.clone()),
+                };
+                let avail_disk = match &avail_disk_res {
+                    Ok(bytes) => Some(*bytes),
                     Err(err) => {
                         tracing::warn!(
-                            event = "self_update_local_staging_parent_unusable",
+                            event = "self_update_local_disk_probe_failed",
                             stage = "tip_suppression",
-                            reason = %redact_error(&err),
+                            reason = %redact_error(err),
                         );
                         None
                     }
                 };
-                tip_suppressed = state
+                if let Some(LocalFailureCause::Preflight { check }) = state
                     .failed_local_build
                     .as_ref()
-                    .is_some_and(|failed| failed.blocks_same_tip(&tip, avail_disk));
+                    .filter(|failed| failed.commit == tip)
+                    .map(|failed| &failed.cause)
+                {
+                    let recheck_result: Result<(), String> = match check {
+                        PreflightCheck::PinnedToolchain { file, content } => {
+                            verify_pinned_toolchain_pin(tc, env, *file, content.as_str())
+                                .map(|_| ())
+                        }
+                        PreflightCheck::VolumeHeadroom => avail_disk_res
+                            .as_ref()
+                            .map(|_| ())
+                            .map_err(Clone::clone)
+                            .and_then(|()| available_bytes_for(destination.path()).map(|_| ())),
+                    };
+                    match recheck_result {
+                        Ok(()) => {
+                            state.failed_local_build = None;
+                            preflight_recovered = true;
+                        }
+                        Err(reason) => {
+                            tip_suppressed = true;
+                            local_blocked_reason = Some(redact_error(&reason));
+                        }
+                    }
+                } else {
+                    tip_suppressed = state
+                        .failed_local_build
+                        .as_ref()
+                        .is_some_and(|failed| failed.blocks_same_tip(&tip, avail_disk));
+                }
                 active_matches_tip = match &active_id {
                     BuildIdentityVersion::LocalEdge { sha40, .. } => sha40 == &tip,
                     BuildIdentityVersion::PublishedEdge { sha12, .. } => {
@@ -203,11 +228,6 @@ pub(super) fn execute_combined_edge_pass(
         && observed_tip.is_some()
         && !tip_suppressed
         && !active_matches_tip
-        && local_blocked_reason.is_none();
-    let preflight_recovered = state
-        .failed_local_build
-        .as_ref()
-        .is_some_and(|failed| failed.cause == LocalFailureCause::Preflight)
         && local_blocked_reason.is_none();
     let allow_etag = !tip_needs_evaluation && !preflight_recovered;
 
@@ -279,9 +299,27 @@ pub(super) fn execute_combined_edge_pass(
                 });
                 "insufficient free disk space before local canonical source fetch".to_owned()
             }
-            DiskHeadroomError::Unreadable(detail) => redact_error(&detail),
+            DiskHeadroomError::Unreadable(detail) => {
+                state.failed_local_build = Some(FailedLocalBuild {
+                    commit: tip.clone(),
+                    cause: LocalFailureCause::Preflight {
+                        check: PreflightCheck::VolumeHeadroom,
+                    },
+                });
+                redact_error(&detail)
+            }
         };
         return settle_without_local_fetch(epx, state, &api_base, obs, Some(&reason));
+    }
+    if let Err(detail) = available_bytes_for(destination.path()) {
+        state.failed_local_build = Some(FailedLocalBuild {
+            commit: tip.clone(),
+            cause: LocalFailureCause::Preflight {
+                check: PreflightCheck::VolumeHeadroom,
+            },
+        });
+        let redacted = redact_error(&detail);
+        return settle_without_local_fetch(epx, state, &api_base, obs, Some(&redacted));
     }
 
     let staging = match LocalStagingGuard::new(home, env, destination, admitted) {

@@ -44,8 +44,9 @@ pub(crate) use _route::{execute_deferred_pass, maintenance_pass, tick_route_pass
 pub use _standing::{Standing, events_status_json};
 pub use _state::{
     ConvergenceStage, FailedLocalBuild, HeldRelease, InstallFailureSource, LocalFailureCause,
-    MAX_APPLIED_EDGE_IDENTITIES, PendingConvergence, STATE_SCHEMA_VERSION, SelfUpdateState,
-    Sha1Commit, UpdateOutcome, read_state, write_state,
+    MAX_APPLIED_EDGE_IDENTITIES, PendingConvergence, PreflightCheck, STATE_SCHEMA_VERSION,
+    SelfUpdateState, Sha1Commit, ToolchainPinContent, ToolchainPinFile, UpdateOutcome, read_state,
+    write_state,
 };
 
 /// Verified release target selected by channel admission for installation.

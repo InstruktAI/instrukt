@@ -15,6 +15,8 @@ use instrukt_core::home::Home;
 use crate::backup::{HEADROOM_FLOOR_BYTES, available_bytes, existing_ancestor};
 use crate::installation::find_nats_server;
 
+use super::_state::{ToolchainPinContent, ToolchainPinFile};
+
 /// Safety margin kept above [`HEADROOM_FLOOR_BYTES`] during local verification
 /// and build phases, exceeding three waves of four observed large compilation
 /// outputs.
@@ -372,6 +374,57 @@ fn filter_trusted_path_dirs(raw_path: &str, excluded_roots: &[PathBuf]) -> Vec<P
         }
     }
     dirs
+}
+
+/// Captures a bounded `rust-toolchain.toml` or `rust-toolchain` override file
+/// from a clean materialized source tree so subsequent due passes can recheck
+/// pinned toolchain availability locally without re-fetching canonical source.
+pub(crate) fn read_toolchain_pin(
+    src_dir: &Path,
+) -> Option<(ToolchainPinFile, ToolchainPinContent)> {
+    for file in [
+        ToolchainPinFile::RustToolchainToml,
+        ToolchainPinFile::RustToolchain,
+    ] {
+        let path = src_dir.join(file.file_name());
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return None;
+        };
+        return ToolchainPinContent::parse(raw).ok().map(|c| (file, c));
+    }
+    None
+}
+
+/// Rechecks a captured canonical toolchain pin locally in a fresh owner-only
+/// temporary directory with `RUSTUP_AUTO_INSTALL=0` and zero network or Git I/O.
+pub(crate) fn verify_pinned_toolchain_pin(
+    tc: &HostToolchain,
+    env: &Env,
+    file: ToolchainPinFile,
+    content: &str,
+) -> Result<String, String> {
+    let probe_dir = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-pin-probe-"))
+        .map_err(|err| format!("failed to prepare local toolchain pin probe directory: {err}"))?;
+    fsx::set_permissions(probe_dir.path(), std::fs::Permissions::from_mode(0o700)).map_err(
+        |err| format!("failed to restrict local toolchain pin probe permissions: {err}"),
+    )?;
+    let cargo_home = probe_dir.path().join("cargo-home");
+    let tmp_dir = probe_dir.path().join("tmp");
+    for dir in [&cargo_home, &tmp_dir] {
+        fsx::create_dir_all(dir)
+            .map_err(|err| format!("failed to prepare local toolchain pin probe subdir: {err}"))?;
+        fsx::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|err| format!("failed to restrict local toolchain pin probe subdir: {err}"))?;
+    }
+    fsx::write(probe_dir.path().join(file.file_name()), content.as_bytes())
+        .map_err(|err| format!("failed to write captured toolchain pin file: {err}"))?;
+    verify_pinned_toolchain(tc, env, probe_dir.path(), &cargo_home, &tmp_dir)
 }
 
 /// Verifies that the Rust toolchain selected by `materialized_src` (including
