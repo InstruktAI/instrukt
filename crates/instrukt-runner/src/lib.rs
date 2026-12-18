@@ -43,6 +43,7 @@ pub mod dispatch;
 pub mod event_log;
 pub mod events;
 pub mod executions;
+pub mod feedback;
 pub mod fleet_attention;
 pub mod github_mention;
 pub mod history;

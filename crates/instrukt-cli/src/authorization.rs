@@ -155,6 +155,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
             "list" | "list-tools" | "call" | "clients" | "discover" | "check-ingress" | "sign-out",
         ] => McpAccess,
         ["is-safe"] => SafetyCheck,
+        ["feedback"] => FeedbackSubmit,
         ["ticks", "status"] | ["backup", "list"] | ["fleet", "members" | "check-removal"] => {
             InstallationRead
         }

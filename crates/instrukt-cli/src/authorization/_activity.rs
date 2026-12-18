@@ -151,6 +151,7 @@ pub(super) fn governed_action_for_path(
         ["backup", "run"] => BackupRun,
         ["backup", "restore"] => BackupRestore,
         ["install"] => Install,
+        ["feedback"] => Feedback,
         _ => return None,
     })
 }

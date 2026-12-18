@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+expression: "String::from_utf8_lossy(&sub.get_output().stdout)"
+---
+Submit one generalized, plain-text product feedback observation to the machine's configured
+collector (off by default)
+
+Usage: instrukt feedback --text <TEXT>
+
+Options:
+      --text <TEXT>  Generalized plain-text observation to submit (non-blank)
+  -h, --help         Print help
+  -V, --version      Print version

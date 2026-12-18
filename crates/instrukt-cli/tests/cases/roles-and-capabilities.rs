@@ -1278,3 +1278,169 @@ fn workspace_record_admits_company_sessions_and_requires_workspace_write_for_foc
         Some(instrukt_todos::activity::OutcomeCode::RoleScopeRefused)
     );
 }
+
+fn setup_feedback_role_env() -> (TestEnv, common::Repo) {
+    let env = TestEnv::new();
+    let repo = documented::project(&env, "demo", &[]);
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    documented::sync(&env, &repo);
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    {
+        let mut db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
+            tx.execute(
+                "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role) VALUES ('acme','slack','C1','conv-fb','t3:company-fb','company-agent')",
+                [],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('stand-fb','sdlc/procedure/handler','project:demo',1,'stand-fb',?1,?2,'{}','t3:standing-fb')",
+                instrukt_core::state_db::rusqlite::params![repo.path().to_string_lossy(), r#"{"role":"integrator"}"#],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO procedure_responsibilities(responsibility,procedure,exact_home,generation,semantic_key,checkout,declaration,request,session) VALUES ('build-fb','sdlc/procedure/handler','project:demo',1,'build-fb',?1,?2,'{}','t3:builder-fb')",
+                instrukt_core::state_db::rusqlite::params![repo.path().to_string_lossy(), r#"{"role":"builder"}"#],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+    (env, repo)
+}
+
+#[test]
+fn default_can_find_feedback() {
+    let (env, repo) = setup_feedback_role_env();
+    let sub = env.run(repo.path(), ["feedback", "--help"]).success();
+    insta::assert_snapshot!(
+        "feedback_help",
+        String::from_utf8_lossy(&sub.get_output().stdout)
+    );
+}
+
+#[test]
+fn standing_can_submit_feedback() {
+    let (env, repo) = setup_feedback_role_env();
+    let standing_help = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "standing-fb")
+        .args(["feedback", "--help"])
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&standing_help.get_output().stdout),
+        @"
+    Submit one generalized, plain-text product feedback observation to the machine's configured
+    collector (off by default)
+
+    Usage: instrukt feedback --text <TEXT>
+
+    Options:
+          --text <TEXT>  Generalized plain-text observation to submit (non-blank)
+      -h, --help         Print help
+      -V, --version      Print version
+
+    Action: feedback-submit · scope: any. Object claims, phase and writer constraints apply.
+    "
+    );
+
+    // Admitted past role checks; reaches disabled-by-default door rather than RoleScopeRefused.
+    env.instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "standing-fb")
+        .args(["feedback", "--text", "standing gap note"])
+        .assert()
+        .failure();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    let snap = instrukt_todos::activity::ActivityStore::read_all(&home).unwrap();
+    let row = snap
+        .governed_actions
+        .iter()
+        .find(|row| row.action == instrukt_todos::activity::GovernedAction::Feedback)
+        .expect("feedback attempt recorded in activity.db");
+    assert_eq!(row.outcome, instrukt_todos::activity::ActionOutcome::Failed);
+    assert_ne!(
+        row.code,
+        Some(instrukt_todos::activity::OutcomeCode::RoleScopeRefused)
+    );
+}
+
+#[test]
+fn company_agent_can_submit_feedback() {
+    let (env, repo) = setup_feedback_role_env();
+    env.instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "company-fb")
+        .args(["feedback", "--text", "company assistant note"])
+        .assert()
+        .failure();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    let snap = instrukt_todos::activity::ActivityStore::read_all(&home).unwrap();
+    let row = snap
+        .governed_actions
+        .iter()
+        .find(|row| row.action == instrukt_todos::activity::GovernedAction::Feedback)
+        .expect("feedback attempt recorded in activity.db");
+    assert_eq!(row.outcome, instrukt_todos::activity::ActionOutcome::Failed);
+    assert_ne!(
+        row.code,
+        Some(instrukt_todos::activity::OutcomeCode::RoleScopeRefused)
+    );
+}
+
+#[test]
+fn builder_cannot_submit_feedback() {
+    let (env, repo) = setup_feedback_role_env();
+    // Hidden in role-aware help for focused builder: requesting `feedback --help` emits refusal.
+    let help = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "builder-fb")
+        .args(["feedback", "--help"])
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&help.get_output().stdout),
+        @"role `builder` (focused) cannot perform feedback-submit on feedback with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact"
+    );
+
+    // Refused at admission before any sender config/network step, even when destination is configured.
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nfeedback:\n  destination: upstream\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    env.instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "builder-fb")
+        .args(["feedback", "--text", "untrusted repo observation"])
+        .assert()
+        .failure();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    let snap = instrukt_todos::activity::ActivityStore::read_all(&home).unwrap();
+    let row = snap
+        .governed_actions
+        .iter()
+        .find(|row| row.action == instrukt_todos::activity::GovernedAction::Feedback)
+        .expect("refused feedback attempt recorded in activity.db");
+    assert_eq!(row.subject, None);
+    assert_eq!(
+        row.code,
+        Some(instrukt_todos::activity::OutcomeCode::RoleScopeRefused)
+    );
+}
