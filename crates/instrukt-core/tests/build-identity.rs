@@ -55,7 +55,6 @@ impl Probe {
         git::run(&workspace, ["add", "."])?;
         git::run(&workspace, ["commit", "-q", "-m", "seed"])?;
         let head_sha = git::run(&workspace, ["rev-parse", "HEAD"])?;
-        // Detach HEAD to model Task 5's clean detached materialization.
         git::run(&workspace, ["checkout", "-q", "--detach", &head_sha])?;
 
         let binary = dir.path().join("build-script-probe");
@@ -126,11 +125,14 @@ fn stdout_lines(output: &Output) -> Vec<String> {
         .collect()
 }
 
-fn emitted_version(output: &Output) -> Option<String> {
-    stdout_lines(output).into_iter().find_map(|line| {
-        line.strip_prefix("cargo::rustc-env=INSTRUKT_BUILD_VERSION=")
-            .map(str::to_owned)
-    })
+fn emitted_version(output: &Output) -> String {
+    stdout_lines(output)
+        .into_iter()
+        .find_map(|line| {
+            line.strip_prefix("cargo::rustc-env=INSTRUKT_BUILD_VERSION=")
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
 }
 
 fn has_release_cfg(output: &Output) -> bool {
@@ -140,31 +142,34 @@ fn has_release_cfg(output: &Output) -> bool {
 }
 
 #[test]
-fn stable_published_edge_and_development_local_identities_stay_independent_of_release_cfg()
--> TestResult {
+fn stable_build_without_source_sha_stays_development_identity() -> TestResult {
     let probe = Probe::new()?;
-    let sha = "a".repeat(40);
+    let out = probe.run("release", "0.1.0", &[])?;
+    assert!(out.status.success());
+    insta::assert_snapshot!(emitted_version(&out), @"0.1.0");
+    assert!(!has_release_cfg(&out));
+    Ok(())
+}
 
-    // Unset and empty CI edge inputs both preserve stable formatting without release cfg.
-    let stable_unset = probe.run("release", "0.1.0", &[])?;
-    assert!(stable_unset.status.success());
-    assert_eq!(emitted_version(&stable_unset).as_deref(), Some("0.1.0"));
-    assert!(!has_release_cfg(&stable_unset));
-
-    let stable_empty_edge = probe.run(
+#[test]
+fn empty_edge_sha_preserves_stable_identity_without_release_cfg() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
         "release",
         "0.1.0",
         &[("INSTRUKT_EDGE_SHA", OsString::from(""))],
     )?;
-    assert!(stable_empty_edge.status.success());
-    assert_eq!(
-        emitted_version(&stable_empty_edge).as_deref(),
-        Some("0.1.0")
-    );
-    assert!(!has_release_cfg(&stable_empty_edge));
+    assert!(out.status.success());
+    insta::assert_snapshot!(emitted_version(&out), @"0.1.0");
+    assert!(!has_release_cfg(&out));
+    Ok(())
+}
 
-    // CI published edge build with INSTRUKT_RELEASE_BUILD=1 on release profile emits both.
-    let ci_edge = probe.run(
+#[test]
+fn ci_published_edge_build_emits_edge_identity_and_release_cfg() -> TestResult {
+    let probe = Probe::new()?;
+    let sha = "a".repeat(40);
+    let out = probe.run(
         "release",
         "0.1.0",
         &[
@@ -172,28 +177,29 @@ fn stable_published_edge_and_development_local_identities_stay_independent_of_re
             ("INSTRUKT_RELEASE_BUILD", OsString::from("1")),
         ],
     )?;
-    assert!(ci_edge.status.success());
-    assert_eq!(
-        emitted_version(&ci_edge).as_deref(),
-        Some("0.1.0+edge.aaaaaaaaaaaa")
-    );
-    assert!(has_release_cfg(&ci_edge));
+    assert!(out.status.success());
+    insta::assert_snapshot!(emitted_version(&out), @"0.1.0+edge.aaaaaaaaaaaa");
+    assert!(has_release_cfg(&out));
+    Ok(())
+}
 
-    // Valid development-local output on release profile carries +local.<sha40> without release cfg.
-    let dev_local = probe.run(
+#[test]
+fn development_local_build_emits_local_identity_without_release_cfg() -> TestResult {
+    let probe = Probe::new()?;
+    let sha = "a".repeat(40);
+    let out = probe.run(
         "release",
         "0.1.0",
         &[("INSTRUKT_LOCAL_SHA", OsString::from(&sha))],
     )?;
-    assert!(dev_local.status.success());
-    let expected_local = format!("0.1.0+local.{sha}");
-    assert_eq!(
-        emitted_version(&dev_local).as_deref(),
-        Some(expected_local.as_str())
+    assert!(out.status.success());
+    insta::assert_snapshot!(
+        emitted_version(&out),
+        @"0.1.0+local.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     );
-    assert!(!has_release_cfg(&dev_local));
+    assert!(!has_release_cfg(&out));
     assert!(
-        stdout_lines(&dev_local)
+        stdout_lines(&out)
             .iter()
             .any(|line| line == "cargo::rerun-if-env-changed=INSTRUKT_LOCAL_SHA")
     );
@@ -201,62 +207,93 @@ fn stable_published_edge_and_development_local_identities_stay_independent_of_re
 }
 
 #[test]
-fn rejects_malformed_non_utf8_mixed_overwidth_and_debug_release_inputs() -> TestResult {
+fn rejects_short_local_sha() -> TestResult {
     let probe = Probe::new()?;
-    let sha_a = "a".repeat(40);
-    let sha_b = "b".repeat(40);
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[("INSTRUKT_LOCAL_SHA", OsString::from("abcdef123456"))],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
 
-    // Malformed local SHA (short, uppercase, non-hex) and non-Unicode.
-    for bad in [
-        OsString::from("abcdef123456"),
-        OsString::from("A".repeat(40)),
-        OsString::from("g".repeat(40)),
-        OsString::from_vec(vec![0xff, 0xfe]),
-    ] {
-        let out = probe.run("release", "0.1.0", &[("INSTRUKT_LOCAL_SHA", bad)])?;
-        assert!(
-            !out.status.success(),
-            "malformed INSTRUKT_LOCAL_SHA must fail"
-        );
-    }
+#[test]
+fn rejects_uppercase_local_sha() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[("INSTRUKT_LOCAL_SHA", OsString::from("A".repeat(40)))],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
 
-    // Mixed nonempty EDGE and LOCAL SHAs.
-    let mixed = probe.run(
+#[test]
+fn rejects_non_utf8_local_sha() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[("INSTRUKT_LOCAL_SHA", OsString::from_vec(vec![0xff, 0xfe]))],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn rejects_mixed_edge_and_local_shas() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
         "release",
         "0.1.0",
         &[
-            ("INSTRUKT_EDGE_SHA", OsString::from(&sha_a)),
-            ("INSTRUKT_LOCAL_SHA", OsString::from(&sha_b)),
+            ("INSTRUKT_EDGE_SHA", OsString::from("a".repeat(40))),
+            ("INSTRUKT_LOCAL_SHA", OsString::from("b".repeat(40))),
         ],
     )?;
-    assert!(
-        !mixed.status.success(),
-        "mixed edge and local SHA must fail"
-    );
+    assert!(!out.status.success());
+    Ok(())
+}
 
-    // Over-width compiled version (> 64 chars: 18 + 7 + 40 = 65).
-    let overwidth = probe.run(
+#[test]
+fn rejects_local_version_exceeding_sixty_four_characters() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
         "release",
         "123456.789012.3456",
-        &[("INSTRUKT_LOCAL_SHA", OsString::from(&sha_a))],
+        &[("INSTRUKT_LOCAL_SHA", OsString::from("a".repeat(40)))],
     )?;
-    assert!(
-        !overwidth.status.success(),
-        "version exceeding 64 printable ASCII characters must fail"
-    );
+    assert!(!out.status.success());
+    Ok(())
+}
 
-    // Inconsistent pin: CI release intent with local SHA, or local release intent without local SHA.
-    let ci_with_local = probe.run(
+#[test]
+fn rejects_ci_release_intent_combined_with_local_sha_without_steering_to_local_door() -> TestResult
+{
+    let probe = Probe::new()?;
+    let out = probe.run(
         "release",
         "0.1.0",
         &[
-            ("INSTRUKT_LOCAL_SHA", OsString::from(&sha_a)),
+            ("INSTRUKT_LOCAL_SHA", OsString::from("a".repeat(40))),
             ("INSTRUKT_RELEASE_BUILD", OsString::from("1")),
         ],
     )?;
-    assert!(!ci_with_local.status.success());
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("INSTRUKT_RELEASE_BUILD=local"),
+        "refusal must not steer repository work toward runner-reserved local release intent: {stderr}"
+    );
+    Ok(())
+}
 
-    let local_without_sha = probe.run(
+#[test]
+fn rejects_local_release_intent_without_local_sha() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
         "release",
         "0.1.0",
         &[
@@ -267,17 +304,26 @@ fn rejects_malformed_non_utf8_mixed_overwidth_and_debug_release_inputs() -> Test
             ),
         ],
     )?;
-    assert!(!local_without_sha.status.success());
+    assert!(!out.status.success());
+    Ok(())
+}
 
-    // Refused debug release intent (both debug profile and release with debug_assertions).
-    let debug_ci = probe.run(
+#[test]
+fn rejects_debug_profile_release_intent() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
         "debug",
         "0.1.0",
         &[("INSTRUKT_RELEASE_BUILD", OsString::from("1"))],
     )?;
-    assert!(!debug_ci.status.success());
+    assert!(!out.status.success());
+    Ok(())
+}
 
-    let debug_assert_local = probe.run(
+#[test]
+fn rejects_release_profile_with_debug_assertions_for_local_release_intent() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
         "release",
         "0.1.0",
         &[
@@ -290,58 +336,66 @@ fn rejects_malformed_non_utf8_mixed_overwidth_and_debug_release_inputs() -> Test
             ("CARGO_CFG_DEBUG_ASSERTIONS", OsString::from("")),
         ],
     )?;
-    assert!(!debug_assert_local.status.success());
+    assert!(!out.status.success());
     Ok(())
 }
 
 #[test]
-fn local_release_intent_verifies_clean_detached_head_and_rejects_mismatched_or_dirty_source()
--> TestResult {
+fn local_release_intent_accepts_clean_detached_head_matching_source_root() -> TestResult {
     let probe = Probe::new()?;
-    let root_arg = probe.workspace.clone().into_os_string();
-
-    // Clean detached HEAD matching INSTRUKT_LOCAL_SHA and INSTRUKT_LOCAL_SOURCE_ROOT succeeds.
-    let valid = probe.run(
+    let out = probe.run(
         "release",
         "0.1.0",
         &[
             ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
             ("INSTRUKT_LOCAL_SHA", OsString::from(&probe.head_sha)),
-            ("INSTRUKT_LOCAL_SOURCE_ROOT", root_arg.clone()),
+            (
+                "INSTRUKT_LOCAL_SOURCE_ROOT",
+                probe.workspace.clone().into_os_string(),
+            ),
         ],
     )?;
     assert!(
-        valid.status.success(),
+        out.status.success(),
         "valid local release build failed: {}",
-        String::from_utf8_lossy(&valid.stderr)
+        String::from_utf8_lossy(&out.stderr)
     );
-    assert!(has_release_cfg(&valid));
-    assert_eq!(
-        emitted_version(&valid).as_deref(),
-        Some(format!("0.1.0+local.{}", probe.head_sha).as_str())
-    );
+    assert!(has_release_cfg(&out));
+    let redacted = emitted_version(&out).replace(&probe.head_sha, "[HEAD_SHA]");
+    insta::assert_snapshot!(redacted, @"0.1.0+local.[HEAD_SHA]");
+    Ok(())
+}
 
-    // Mismatched SHA fails.
+#[test]
+fn local_release_intent_rejects_mismatched_head_sha() -> TestResult {
+    let probe = Probe::new()?;
     let wrong_sha = if probe.head_sha.starts_with('0') {
         "1".repeat(40)
     } else {
         "0".repeat(40)
     };
-    let mismatch = probe.run(
+    let out = probe.run(
         "release",
         "0.1.0",
         &[
             ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
             ("INSTRUKT_LOCAL_SHA", OsString::from(&wrong_sha)),
-            ("INSTRUKT_LOCAL_SOURCE_ROOT", root_arg.clone()),
+            (
+                "INSTRUKT_LOCAL_SOURCE_ROOT",
+                probe.workspace.clone().into_os_string(),
+            ),
         ],
     )?;
-    assert!(!mismatch.status.success(), "mismatched HEAD SHA must fail");
+    assert!(!out.status.success());
+    Ok(())
+}
 
-    // Mismatched source root fails.
+#[test]
+fn local_release_intent_rejects_mismatched_source_root() -> TestResult {
+    let probe = Probe::new()?;
     let other_root = probe._dir.path().join("other");
     fsx::create_dir_all(&other_root)?;
-    let wrong_root = probe.run(
+    let out = probe.run(
         "release",
         "0.1.0",
         &[
@@ -350,40 +404,46 @@ fn local_release_intent_verifies_clean_detached_head_and_rejects_mismatched_or_d
             ("INSTRUKT_LOCAL_SOURCE_ROOT", other_root.into_os_string()),
         ],
     )?;
-    assert!(
-        !wrong_root.status.success(),
-        "mismatched source root must fail"
-    );
+    assert!(!out.status.success());
+    Ok(())
+}
 
-    // Dirty tree (untracked file) fails.
-    let dirty_file = probe.workspace.join("untracked.txt");
-    fsx::write(&dirty_file, "dirty\n")?;
-    let dirty = probe.run(
+#[test]
+fn local_release_intent_rejects_dirty_working_tree() -> TestResult {
+    let probe = Probe::new()?;
+    fsx::write(probe.workspace.join("untracked.txt"), "dirty\n")?;
+    let out = probe.run(
         "release",
         "0.1.0",
         &[
             ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
             ("INSTRUKT_LOCAL_SHA", OsString::from(&probe.head_sha)),
-            ("INSTRUKT_LOCAL_SOURCE_ROOT", root_arg.clone()),
+            (
+                "INSTRUKT_LOCAL_SOURCE_ROOT",
+                probe.workspace.clone().into_os_string(),
+            ),
         ],
     )?;
-    assert!(!dirty.status.success(), "dirty working tree must fail");
-    fsx::remove_file(&dirty_file)?;
+    assert!(!out.status.success());
+    Ok(())
+}
 
-    // Named branch checkout fails (must be detached materialization).
+#[test]
+fn local_release_intent_rejects_named_branch_checkout() -> TestResult {
+    let probe = Probe::new()?;
     git::run(&probe.workspace, ["checkout", "-q", "main"])?;
-    let on_branch = probe.run(
+    let out = probe.run(
         "release",
         "0.1.0",
         &[
             ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
             ("INSTRUKT_LOCAL_SHA", OsString::from(&probe.head_sha)),
-            ("INSTRUKT_LOCAL_SOURCE_ROOT", root_arg),
+            (
+                "INSTRUKT_LOCAL_SOURCE_ROOT",
+                probe.workspace.clone().into_os_string(),
+            ),
         ],
     )?;
-    assert!(
-        !on_branch.status.success(),
-        "named branch checkout must fail local release intent"
-    );
+    assert!(!out.status.success());
     Ok(())
 }

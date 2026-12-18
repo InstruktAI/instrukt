@@ -201,7 +201,7 @@ fn release_identity(
         "1" => {
             if matches!(source, SourceIdentity::Local(_)) {
                 return Err(format!(
-                    "{RELEASE_BUILD}=1 cannot be combined with INSTRUKT_LOCAL_SHA; local release builds require {RELEASE_BUILD}=local"
+                    "{RELEASE_BUILD}=1 cannot be combined with INSTRUKT_LOCAL_SHA; local checkouts use development identity"
                 )
                 .into());
             }
@@ -228,9 +228,10 @@ fn release_identity(
             verify_local_release_source(root, expected_sha, Path::new(source_root))?;
         }
         other => {
-            return Err(
-                format!("{RELEASE_BUILD} must be empty, `1`, or `local` (got `{other}`)").into(),
-            );
+            return Err(format!(
+                "invalid {RELEASE_BUILD} value `{other}`; leave it unset for development builds"
+            )
+            .into());
         }
     }
 
@@ -337,6 +338,9 @@ fn verify_local_release_source(
     Ok(())
 }
 
+// Invokes external `git` because Cargo build scripts avoid native Git library
+// build-dependencies while still needing exact Git worktree, detached-HEAD,
+// and status semantics for the local release-authority gate.
 fn run_clean_git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
     let mut cmd = Command::new("git");
     for key in GIT_REPO_ENV {
