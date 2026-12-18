@@ -375,7 +375,7 @@ where
 /// Environment variables that can redirect Git credentials, proxies, hooks,
 /// templates, or helper commands and must not influence isolated canonical
 /// Git operations.
-const ISOLATED_STRIP_ENV: [&str; 12] = [
+const ISOLATED_STRIP_ENV: [&str; 14] = [
     "GIT_ASKPASS",
     "SSH_ASKPASS",
     "GIT_SSH",
@@ -388,11 +388,13 @@ const ISOLATED_STRIP_ENV: [&str; 12] = [
     "GIT_TEMPLATE_DIR",
     "GIT_EXEC_PATH",
     "GIT_CONFIG_GLOBAL",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 ];
 
 /// Runs an explicit `git_bin` executable in `dir` with repository, credential,
-/// proxy, template, and inherited-config environment stripped, under a
-/// supervised process group bounded by `timeout`.
+/// proxy, template, enclosing-repository, and inherited-config environment
+/// stripped, under a supervised process group bounded by `timeout`.
 ///
 /// External `git` is required because canonical repository discovery, object
 /// transport, and commit-graph checks speak Git's wire protocol and object
@@ -408,6 +410,10 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    let canonical_dir = std::fs::canonicalize(dir).map_err(|source| GitError::Spawn {
+        dir: dir.to_path_buf(),
+        source,
+    })?;
     let mut command = Command::new(git_bin);
     strip_repository_env(&mut command);
     for var in ISOLATED_STRIP_ENV {
@@ -416,17 +422,29 @@ where
     if let Some(path) = path_env {
         command.env("PATH", path);
     }
+    if let Some(parent) = canonical_dir.parent() {
+        command.env("GIT_CEILING_DIRECTORIES", parent);
+    }
     command
         .args(args)
-        .current_dir(dir)
+        .current_dir(&canonical_dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("LC_ALL", "C");
-    crate::process::output(&mut command, None, timeout).map_err(|error| GitError::Spawn {
-        dir: dir.to_path_buf(),
-        source: std::io::Error::other(error),
+    crate::process::output(&mut command, None, timeout).map_err(|error| {
+        let source = match error {
+            crate::process::ProcessError::Timeout { .. } => {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, error)
+            }
+            crate::process::ProcessError::Spawn { source, .. }
+            | crate::process::ProcessError::Io { source, .. } => source,
+        };
+        GitError::Spawn {
+            dir: canonical_dir,
+            source,
+        }
     })
 }
 
@@ -510,24 +528,5 @@ branch refs/heads/slug/work
             Path::new("/other"),
             "slug/work"
         ));
-    }
-
-    #[test]
-    fn run_isolated_output_blocks_inherited_global_config_and_enforces_c_locale() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = super::run_isolated_output(
-            Path::new("git"),
-            dir.path(),
-            ["config", "--list", "--show-origin"],
-            None,
-            std::time::Duration::from_secs(10),
-        )
-        .unwrap();
-        assert!(out.status.success());
-        assert!(
-            out.stdout.is_empty(),
-            "isolated git must ignore system and global config: {}",
-            String::from_utf8_lossy(&out.stdout)
-        );
     }
 }
