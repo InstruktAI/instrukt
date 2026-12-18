@@ -1,5 +1,5 @@
 ---
-source_sha256: db1b368ab0a9f965461680dd26e7567e88bf8d920d6ffb0e781ae41391d05f21
+source_sha256: 4c33d2e30e4f9c8b4337a6c40ad9fa94fe3451f049853fa3a39785b23e25057f
 model: gemini-4-neon
 ---
 - scope = optional specialist procedure for substantial cross-cutting or multi-owner work (by default continuing engineering owner handles discovery/design directly in `<slug>/work`, `sdlc/procedure/lifecycle/overview`); load `general/principle/agent-boundaries`, `general/principle/intelligence-boundaries` and specialist policies on demand.
@@ -20,5 +20,5 @@ model: gemini-4-neon
 - MUST derive blast radius under `sdlc/procedure/blast-radius-discovery`, distinguishing confirmed vs inferred.
 - MUST author structural snippets first through pending carriers naming slug, then write `instrukt todo artifacts write {slug} architecture <content>`; NEVER maintain manual snippet table/head SHA or restate design body in artifact, or implement/write tests here.
 ### 5. Complete and return (when dispatched as separate specialist role)
-- MUST once artifact and pending structural docs are committed in `<slug>/work` stamp `instrukt todo stamp {slug} --role-complete` and end turn; `todo-orchestrator` decides whether to dispatch `architecture-reviewer` or continue directly; on `needs_work` remediate per `sdlc/procedure/lifecycle/fix-review-findings` and rewrite `architecture` after snippet edits before `--role-complete`.
+- MUST once artifact and pending structural docs are committed in `<slug>/work` stamp `instrukt todo stamp {slug} --role-complete` and end turn; `todo-owner` decides whether to dispatch `architecture-reviewer` or continue directly; on `needs_work` remediate per `sdlc/procedure/lifecycle/fix-review-findings` and rewrite `architecture` after snippet edits before `--role-complete`.
 - status-quo absorption = defect; unresolved ownership blocks design; ambiguous PRD -> resolve from sources or return product-intent gap to intake; missing flavor -> design fork (platform gap | reasoned adaptation | established alternative), never silent hack.

@@ -89,9 +89,9 @@ that the reviewer actually examined the change.
    At handoff, stamp `--finalize-ready` and release the claim with
    `instrukt todo update {slug} --unclaim`.
 
-A todo shares its unified `todo-orchestrator`'s single `<slug>/work` worktree
+A todo shares its unified `todo-owner`'s single `<slug>/work` worktree
 and branch. Repository todo children (preparation writers, builders,
-reviewers, deferrer, finalizer) all inherit it with shared isolation
+reviewers, verifiers) all inherit it with shared isolation
 (`task-preparer` on `kind: task` runs as a worktree-less child attempt).
 Retain an interrupted reservation and recover its existing native task before
 retrying. Completion stamps release workspace attempts atomically before the
@@ -112,8 +112,7 @@ workflow policy; the record supplies facts rather than a stored phase machine.
   orchestrator with native result delivery back to this orchestrator (not bound
   to a former claim holder), and the round is one of
   (`general/principle/session-lifecycle`):
-  - A follow-up round of a producer (`architect`, `planner`,
-    `builder`, `deferrer`, `finalizer`).
+  - A follow-up round of a producer (`architect`, `planner`, `builder`).
   - A finding-closure re-check of a reviewer (`prd-reviewer`,
     `architecture-reviewer`, `plan-reviewer`, `build-reviewer`) where **all**
     target changes address only that reviewer's findings (no unrelated changes,
@@ -124,8 +123,8 @@ workflow policy; the record supplies facts rather than a stored phase machine.
   Every other admitted new round starts fresh — delegate through the configured
   delegation instruction and immediately record `instrukt todo bind` with the
   new native child id and any recorded placement. This is the default for
-  attempt 1, roles outside the continuation lists above (such as `diagnoser` or
-  `drift-analyzer`), a confirmed unusable or former-orchestrator `prior_session`
+  attempt 1, roles outside the continuation lists above (such as `diagnoser`),
+  a confirmed unusable or former-orchestrator `prior_session`
   (chosen before binding), a changed selection, any reviewer target change that
   includes unrelated edits or a substantive scope or design rewrite, and a
   deadlocked review loop.

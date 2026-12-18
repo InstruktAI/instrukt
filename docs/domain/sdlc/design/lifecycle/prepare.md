@@ -1,5 +1,5 @@
 ---
-description: 'Prepare phase design: todo-orchestrator performs feature intake with independent PRD review and human approval, and owns continuing technical discovery directly (with optional specialist architect/planner passes when scale or contention warrants them).'
+description: 'Prepare phase design: todo-owner performs feature intake with independent PRD review and human approval, and owns continuing technical discovery directly (with optional specialist architect/planner passes when scale or contention warrants them).'
 ---
 
 # Prepare — Design
@@ -13,7 +13,7 @@ description: 'Prepare phase design: todo-orchestrator performs feature intake wi
 Define how preparation turns a problem impulse into grounded intent and
 falsifiable technical direction for continuing engineering ownership.
 
-One continuing `todo-orchestrator` drives the todo in prose from the factual
+One continuing `todo-owner` drives the todo in prose from the factual
 ledger. For `feature` work it performs intake itself in the human's
 conversation, routes the PRD through independent `prd-reviewer`, and obtains
 human PRD approval. Once intent is settled, the continuing engineering owner
@@ -41,7 +41,7 @@ warrants separate artifacts.
 
 ## Invariants
 
-- One continuing `todo-orchestrator` drives the lifecycle in prose from the
+- One continuing `todo-owner` drives the lifecycle in prose from the
   factual ledger (`instrukt todo show <slug> --json`), retaining its configured
   frontier model through repository delivery (`sdlc/procedure/lifecycle/overview`).
 - Feature intake (`sdlc/procedure/lifecycle/prepare/intake`) is the
@@ -69,19 +69,19 @@ warrants separate artifacts.
 
 ### Composable preparation primitives
 
-`todo-orchestrator` routes preparation in prose from the factual ledger rather
+`todo-owner` routes preparation in prose from the factual ledger rather
 than a fixed state machine:
 
 | Primitive | Procedure | Role | Default / Gate |
 | --- | --- | --- | --- |
-| Intake (`feature`) | `sdlc/procedure/lifecycle/prepare/intake` | `todo-orchestrator` + `prd-reviewer` | Required for `feature`; `prd_approved` (human gate) |
-| Discovery & design | `sdlc/procedure/lifecycle/overview`, `sdlc/procedure/lifecycle/work/build` | `todo-orchestrator` (continuing owner) | Default for all repo work; adversarial peer challenge on consequential turns; `--build-started` activates native irreversibility sign-off wait when enabled |
+| Intake (`feature`) | `sdlc/procedure/lifecycle/prepare/intake` | `todo-owner` + `prd-reviewer` | Required for `feature`; `prd_approved` (human gate) |
+| Discovery & design | `sdlc/procedure/lifecycle/overview`, `sdlc/procedure/lifecycle/work/build` | `todo-owner` (continuing owner) | Default for all repo work; adversarial peer challenge on consequential turns; `--build-started` activates native irreversibility sign-off wait when enabled |
 | Architecture (optional) | `sdlc/procedure/lifecycle/prepare/architecture` | `architect` (+ optional `architecture-reviewer`) | Optional specialist for substantial cross-cutting structural work |
 | Plan (optional) | `sdlc/procedure/lifecycle/prepare/plan-draft` | `planner` (+ optional `plan-reviewer`) | Optional specialist when coordination or multi-session resumption warrants a formal plan |
 
 ### Intake
 
-`todo-orchestrator` interviews the Product Owner — the human — and fills the PRD template
+`todo-owner` interviews the Product Owner — the human — and fills the PRD template
 via elicitation. PRD success criteria are outcome-shaped, in PO language. For
 Category A work it also authors the feature spec snippet's Gherkin acceptance
 scenarios in `<slug>/work`. It writes the PRD, dispatches independent
@@ -91,7 +91,7 @@ the sole authority on PRD correctness because only the human owns intent.
 ### Optional specialist passes (architecture, plan)
 
 When scale, cross-cutting structural change, or multi-session coordination
-warrants a dedicated specialist pass, `todo-orchestrator` dispatches
+warrants a dedicated specialist pass, `todo-owner` dispatches
 `architect` or `planner` in `<slug>/work` and optionally its independent
 reviewer (`architecture-reviewer` / `plan-reviewer`). Otherwise, the continuing
 owner classifies irreversibility, crosses `--build-started` directly without a

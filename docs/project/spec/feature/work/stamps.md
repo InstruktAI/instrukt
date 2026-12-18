@@ -188,7 +188,7 @@ verdict):
   equals the latest `build_review` verdict on `<sha>`.
 - **Return from integration:** a `changes_requested` revision clears any
   earlier recorded finalize readiness for the todo without invalidating
-  `plan_review`, so work returns to `todo-orchestrator` and the revised review
+  `plan_review`, so work returns to `todo-owner` and the revised review
   reflects over the earlier approval on the todo's pull request
   (`project/instrukt/spec/feature/workflow/delivery-cycle`).
 - **Reviewer role attribution for reflection:** when a standing

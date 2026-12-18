@@ -1,10 +1,10 @@
 ---
-source_sha256: d13ad8c44534c0b718ab79812784797bd8fcdb0dfb26d1d0eb0c967d6b1df9a1
+source_sha256: debf3d3657b254eef9a26fbe39621841c83b8440205f9fa6b01dc60dbec64f7f
 model: gpt-6.2-astra
 ---
 - preconditions = active undelivered slug; factual ledger identifies pending artifacts and evidence classes. Preparation hold and work-entry return use identical per-class judgment and per-artifact stamp. Individual command help = `instrukt <command> -h`.
 ### 1. Identify pending artifacts and classes
-- MUST read `instrukt todo show {slug} --json` and dispatching `todo-orchestrator` brief; enumerate every pending class per artifact -- collapsed status shows only most blocking.
+- MUST read `instrukt todo show {slug} --json` and dispatching `todo-owner` brief; enumerate every pending class per artifact -- collapsed status shows only most blocking.
 - code = `codebase_sha_at_write` vs current `origin/main` HEAD within `referenced_paths`.
 - upstream-artifact = persisted `upstream_digests` (spec name `upstream_artifact_digests`) vs each named upstream artifact's current digest.
 - owned-snippet = `owned_snippet_digests` vs current digest of each snippet owned by todo via write-time `delivered_by` membership.
@@ -24,5 +24,5 @@ model: gpt-6.2-astra
 - evidence anchor = record-writing boundary captures assessed artifact, current code, upstream artifacts, snippets, dependency evidence and unavailable provenance/unresolved references at stamp; analyzer supplies judgment and reason, never invented provenance flags.
 - cosmetic stamp = settles unchanged anchored evidence including unresolved condition; movement on any anchored dimension -> lazy expiry at future derivation and redispatch. Substantive -> owning layer (intake, architecture, diagnosis, plan) re-derives; fresh artifact write clears stamps.
 ### 4. Go idle
-- MUST end worker turn once each pending artifact carries `--drift-reviewed <artifact> cosmetic|substantive <reason>`; ended turn alone completes nothing. Dispatching `todo-orchestrator` reads updated `instrukt todo show {slug} --json` and routes next primitive in prose.
+- MUST end worker turn once each pending artifact carries `--drift-reviewed <artifact> cosmetic|substantive <reason>`; ended turn alone completes nothing. Dispatching `todo-owner` reads updated `instrukt todo show {slug} --json` and routes next primitive in prose.
 - NEVER rewrite prepare artifacts, approve gates, start build, prompt re-derivation or prescribe next step -- analyzer only classifies.

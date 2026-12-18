@@ -27,10 +27,10 @@ use crate::fixtures::runtime::{FakeRuntime, global_layer, global_layer_without_n
 pub const REPOSITORY: &str = "acme/demo";
 
 const WORKFLOW: &str = "\
-orchestrator: todo-orchestrator
+orchestrator: todo-owner
 requires: []
 roles:
-  - todo-orchestrator
+  - todo-owner
   - planner
   - task-preparer
   - integrator
@@ -147,7 +147,7 @@ impl Tracked {
         );
         repo.write("docs/domain/acme/workflow/workflow.yaml", WORKFLOW);
         for (name, role, parameters) in [
-            ("overview", "todo-orchestrator", true),
+            ("overview", "todo-owner", true),
             ("plan", "planner", true),
             ("prepare-task", "task-preparer", true),
             ("build", "builder", true),
@@ -217,7 +217,7 @@ impl Tracked {
             &crate::fixtures::runtime::NativePlacement {
                 cwd: &folder,
                 slug,
-                role: "todo-orchestrator",
+                role: "todo-owner",
                 session: caller,
             },
         );

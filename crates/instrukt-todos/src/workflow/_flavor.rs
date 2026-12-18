@@ -290,13 +290,8 @@ mod tests {
     #[test]
     fn loads_shipped_sdlc_workflow_manifest() {
         let flavor = Flavor::load(&sdlc_dir()).unwrap();
-        assert_eq!(flavor.orchestrator().as_str(), "todo-orchestrator");
-        assert!(
-            flavor
-                .roles()
-                .iter()
-                .any(|r| r.as_str() == "todo-orchestrator")
-        );
+        assert_eq!(flavor.orchestrator().as_str(), "todo-owner");
+        assert!(flavor.roles().iter().any(|r| r.as_str() == "todo-owner"));
         assert!(flavor.roles().iter().any(|r| r.as_str() == "builder"));
         assert!(
             flavor

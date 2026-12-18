@@ -1,5 +1,5 @@
 ---
-source_sha256: 5d3f62f7ca4b1873db76c48ce62d631031ca47fc5bf3bcdc45aea037bd149a35
+source_sha256: dd7008d0e2d2487adc6515a3e41c36fdef816ef644605acfe346e396a36cd5d9
 model: gemini-4-neon
 ---
 - goal = autonomous repeatable isolated live verification substrate + initial Layer 1/2 fills, no manual first-run prototyping.
@@ -37,11 +37,11 @@ model: gemini-4-neon
 - 3.2 MUST in one-off worktree (`general/policy/commits`) author pending fills (`delivered_by: [<slug>]` for new, omit from `docs/project/index.yaml` while pending per `general/spec/snippet-authoring-schema`, `general/procedure/doc-snippet-authoring`; pending markers/sibling companions for delivered fill edits); verify `instrukt docs validate`, `instrukt docs render --check`, commit `instrukt repo commit --todo <slug> --review`.
 - 3.3 MUST obtain independent commit-review `APPROVE` (`sdlc/procedure/lifecycle/work/review-commits`) exact commit SHA, resolve required changes; submit reviewed head to integrator `instrukt repo submit` (`general/policy/commits`).
 - 3.4 MUST after integrator merge main release `instrukt todo update <slug> --release`; runner removes one-off worktree/branches (`general/policy/shared-machine-resources`); orchestrator creates `<slug>/work` from main on start.
-- MUST active continuing engineering owner (or optional `planner` -> `plan-reviewer` + admitted `builder`) execute Steps 2-3 against reviewed fills; probe irreducible Layer 1/2 contract delta (uncovered blind spot, execution host/isolation change) -> continuing owner updates pending fills directly in `<slug>/work` (delegated `builder` stops/escalates to `todo-orchestrator` so owning route updates/re-reviews pending fills).
+- MUST active continuing engineering owner (or optional `planner` -> `plan-reviewer` + admitted `builder`) execute Steps 2-3 against reviewed fills; probe irreducible Layer 1/2 contract delta (uncovered blind spot, execution host/isolation change) -> continuing owner updates pending fills directly in `<slug>/work` (delegated `builder` stops/escalates to `todo-owner` so owning route updates/re-reviews pending fills).
 - MUST at delivery (`sdlc/procedure/lifecycle/integrate`) `integrate` runs `instrukt docs fold <slug>`, add newly delivered IDs under `listed` in `docs/project/index.yaml`, `instrukt docs render`, verify `instrukt docs validate` and `instrukt docs render --check` in exact folded candidate verified on `origin/integrate`.
 ## 5. Credential gaps
 - MUST only irreducible brand-new paid/legal third-party account required by declared surface, absent pool and unemulatable -> record declared blind spot in `verification-substrate.md` (tracked todo written-ahead/preparation), report single credential-pool request once while completing rest.
 - outputs = Layer 1 `docs/project/spec/verification-substrate.md`, Layer 2 `docs/project/policy/reliability-checklist.md` live/listed in `docs/project/index.yaml`, rendered `AGENTS.md` for direct route | independently reviewed pending carriers written ahead merged main or written in `<slug>/work`, folded/listed/rendered at delivery (`sdlc/procedure/lifecycle/integrate`); warranted `verification/` stack (`Dockerfile.verify`, `docker-compose.verify.yml`, `seed/`) + CI wiring verified live clean.
-- MUST continuing owner commit verified stack/CI files (+ pending Layer 1/2 updates) in `<slug>/work`; optional delegated `builder` commits stack/CI files (escalating Layer 1/2 delta to `todo-orchestrator`) and releases attempt via `instrukt todo stamp {slug} --build-complete`.
+- MUST continuing owner commit verified stack/CI files (+ pending Layer 1/2 updates) in `<slug>/work`; optional delegated `builder` commits stack/CI files (escalating Layer 1/2 delta to `todo-owner`) and releases attempt via `instrukt todo stamp {slug} --build-complete`.
 ## Recovery
 - MUST local failure due to resource limits/nested container isolation (Docker-in-Docker)/missing host tooling -> repository CI pushed branch/`pull_request` run if configured | record exact host prerequisite in `verification-substrate.md` (via preparation for tracked todo) and report plainly.

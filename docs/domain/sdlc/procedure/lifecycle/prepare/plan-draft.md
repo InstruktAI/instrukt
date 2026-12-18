@@ -132,14 +132,14 @@ dispatch-reason header or token selects behavior.
   every task against the code, input and domain specs, and record divergences
   under `sdlc/policy/preparation-artifact-quality`. Reflect doc snippets (step 4b), add
   their references and blast-radius-informed verification, and refine the
-  seed in step 3. It never skips grounding; once refined, `todo-orchestrator`
+  seed in step 3. It never skips grounding; once refined, `todo-owner`
   decides whether to dispatch an optional `plan-reviewer` or proceed directly
   to build entry.
 - **Substantive re-derivation** — the current record invalidates the plan's
   grounding. Read the existing plan and examined evidence, re-derive affected
   tasks and preserve unaffected tasks. Distinguish changed code from changed
   upstream artifacts. Skip atomicity and continue at step 4c.
-- **Kickback** — read `todo-orchestrator`'s recorded reason in `input`
+- **Kickback** — read `todo-owner`'s recorded reason in `input`
   first. It names why the build could not execute the plan and how far back
   re-derivation reaches: a localized replan or the feature-spec scenarios it
   binds. Re-ground against that reason as well as code. A materially revised
@@ -221,7 +221,7 @@ product outcome beyond the authorized horizon returns to the feature intent
 path. If delivering the requested `change` itself requires an unresolved
 product decision, identify the choice and its consequence, release the
 clean attempt with `instrukt todo stamp` and return
-that evidence to the `todo-orchestrator` for a kind decision under
+that evidence to the `todo-owner` for a kind decision under
 `sdlc/procedure/lifecycle/overview` before drafting the plan. Technical
 design questions remain with planning. For a bug, betterment may make
 the root-cause removal coherent and durable. It adds no adjacent hardening
@@ -431,7 +431,7 @@ worktree predating a recently landed bootstrap or substrate extension:
   uncommitted scratch edits while preserving legitimate committed preparation
   work), record the missing default-branch workflow in `log`, and release the
   attempt with `--role-complete`. Return without an `implementation-plan`.
-  `todo-orchestrator` orders `{slug}` after the standalone prerequisite
+  `todo-owner` orders `{slug}` after the standalone prerequisite
   bootstrap todo (`--after` +
   `--unclaim`, `sdlc/procedure/lifecycle/overview`).
 - **Existing substrate extension and retained-worktree synchronization:** When
@@ -590,7 +590,7 @@ regression test/scenario enters the bug plan under the single-regression
 exception above, while `trigger-added` (Layer 2) or `substrate-upgraded`
 (Layer 1/stack) work for a fix that restores documented behavior is routed to a
 tracked follow-up todo cited in `escape-assessment` (preserving
-`doc_impact_none`); `todo-orchestrator` persists `escape-assessment` before
+`doc_impact_none`); `todo-owner` persists `escape-assessment` before
 finalization.
 
 An ambiguous or stale symptom is resolved by the `diagnosis`; only an ambiguity
@@ -700,7 +700,7 @@ split preserving the same authorized outcome, a `feature` with an approved
 If a `change` or `bug` (no approved `prd`) requires a **product/scope split**
 that alters or stages delivered product scope and the human has not released
 that split, file no children; return the proposed partition, dependency order,
-and scope/size rationale to `todo-orchestrator` for human release per step 2.
+and scope/size rationale to `todo-owner` for human release per step 2.
 (Purely technical seam splits preserving the same authorized outcome are
 agent-owned under `general/principle/stewardship` and need no human release.)
 
@@ -717,26 +717,26 @@ agent-owned under `general/principle/stewardship` and need no human release.)
 - Do not change todo status beyond the child dependency links needed for a split.
 - If blocked by uncertainty, record the blocker and continue with what is known.
 
-### 7. Final step — complete and return to `todo-orchestrator`
+### 7. Final step — complete and return to `todo-owner`
 
 When dispatched as a separate specialist role:
 
 - **Atomic plan written:** stamp role completion
   (`instrukt todo stamp {slug} --role-complete`) and inspect
-  `instrukt todo show {slug}`. The dispatching `todo-orchestrator` decides
+  `instrukt todo show {slug}`. The dispatching `todo-owner` decides
   whether to dispatch an optional `plan-reviewer` or proceed directly to
   thin-slice proof and implementation.
 - **Authorized child grouping executed under step 2 (technical seam split,
   `feature` with approved `prd`, or human-released product split):** stamp
   `instrukt todo stamp {slug} --role-complete` from the clean workspace.
-  Report the child slugs and dependency order to `todo-orchestrator`. The
+  Report the child slugs and dependency order to `todo-owner`. The
   structural holder has no plan review.
 - **Unreleased product/scope split proposal awaiting human release (`change` or
   `bug` without approved `prd` where splitting alters product scope):** record
   the proposed partition, dependency order, and scope/size rationale in `log`
   (`instrukt todo artifacts write {slug} log <content>`). Release the clean
   workspace attempt with `instrukt todo stamp {slug} --role-complete` and
-  return without filing children. `todo-orchestrator` presents the partition
+  return without filing children. `todo-owner` presents the partition
   for human release and keeps its claim or places `--hold` while waiting
   (`sdlc/procedure/lifecycle/overview`).
 
@@ -750,7 +750,7 @@ When dispatched as a separate specialist role:
    input only.
 3. Unreleased product/scope split case (`change` or `bug` where splitting alters
    delivered product scope without human release):
-   proposed partition and dependency order returned through `todo-orchestrator`
+   proposed partition and dependency order returned through `todo-owner`
    for human release, with no children filed.
 
 ## Recovery

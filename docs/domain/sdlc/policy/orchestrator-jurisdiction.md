@@ -13,7 +13,7 @@ visibility: local
   procedure calls.
 - **Repository writes follow the entry procedure — and nothing beyond it.**
   An entry procedure may assign its orchestrator direct repository writes (such
-  as `sdlc/procedure/lifecycle/overview` assigning `todo-orchestrator`
+  as `sdlc/procedure/lifecycle/overview` assigning `todo-owner`
   continuing engineering ownership — discovery, design, early executable proof,
   implementation, testing, and remediation — directly inside `<slug>/work` while
   no child workspace attempt is open, or `sdlc/procedure/lifecycle/integrate`
@@ -35,7 +35,7 @@ visibility: local
   the attempt is cleanly released.
 - **Human-directed ad-hoc process changes follow process-change authority.**
   When the human explicitly directs an ad-hoc process change in any
-  orchestrator session covered by this policy (`todo-orchestrator`,
+  orchestrator session covered by this policy (`todo-owner`,
   `integrator`, `sdlc-coordinator`), that orchestrator is authorized to author
   it outside its active slug or integration workspace under
   `sdlc/policy/process-change-authority`, leaving the active delivery or
@@ -55,7 +55,7 @@ separation-of-duties boundaries.
 
 ## Scope
 
-- Every session holding an orchestrator role (`todo-orchestrator`, `integrator`,
+- Every session holding an orchestrator role (`todo-owner`, `integrator`,
   `sdlc-coordinator`), in every project.
 
 ## Enforcement

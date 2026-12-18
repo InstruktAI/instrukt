@@ -694,8 +694,8 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
     claim: held since <time> by session t3:<orch-session>
     hold: none
     sessions:
-      todo-orchestrator/1: t3:<orch-session>
-        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+      todo-owner/1: t3:<orch-session>
+        key: instrukt:todo:demo/<id 1>:todo-owner:1
         branch: gh-ap5/work; base: <commit 1>
         worktree: [TMP]/t3-state/worktrees/<orch-session>
     artifacts:
@@ -892,8 +892,8 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
     claim: held since <time> by session t3:<orch-session>
     hold: none
     sessions:
-      todo-orchestrator/1: t3:<orch-session>
-        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+      todo-owner/1: t3:<orch-session>
+        key: instrukt:todo:demo/<id 1>:todo-owner:1
         branch: gh-irr-mention/work; base: <commit 1>
         worktree: [TMP]/t3-state/worktrees/<orch-session>
     artifacts:

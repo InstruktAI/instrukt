@@ -5,7 +5,7 @@
 //! Code owns facts, the three integrity invariants (no interference,
 //! independent exact-SHA review gate at integrate, human-owned approval
 //! gates), and runner dispatch. All activity routing lives in prose
-//! procedures for the unified `todo-orchestrator`.
+//! procedures for the unified `todo-owner`.
 
 mod _coverage;
 mod _finding;

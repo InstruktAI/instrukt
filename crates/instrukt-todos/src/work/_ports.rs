@@ -339,7 +339,8 @@ pub(super) fn admitted(
 
 pub(super) fn matches_driver_role(bound: &RoleName, requested: &RoleName) -> bool {
     bound == requested
-        || (requested.as_str() == "todo-orchestrator" && bound.as_str() == "work-orchestrator")
+        || (requested.as_str() == instrukt_core::config::TODO_OWNER_ROLE
+            && matches!(bound.as_str(), "todo-orchestrator" | "work-orchestrator"))
 }
 
 fn replacement_todo(s: &Session<'_>, key: &str) -> Result<TodoSlug, WorkError> {
@@ -560,7 +561,7 @@ impl SessionBindings for Work {
         )
         .map_err(|e| WorkError::refused(e.to_string()))?;
         if record.bindings.iter().any(|b| {
-            b.role == *role
+            matches_driver_role(&b.role, role)
                 && b.attempt.released_at.is_none()
                 && b.attempt
                     .runtime
@@ -570,11 +571,8 @@ impl SessionBindings for Work {
             return Err(WorkError::refused("retained dispatch belongs to another runtime; reconcile that assignment before retrying").into());
         }
         let is_legacy_driver_pending = |b: &Binding| -> bool {
-            role.as_str() == "todo-orchestrator"
-                && matches!(
-                    b.role.as_str(),
-                    "prepare-orchestrator" | "work-orchestrator"
-                )
+            role.as_str() == instrukt_core::config::TODO_OWNER_ROLE
+                && instrukt_core::config::RETIRED_ORCHESTRATOR_ROLES.contains(&b.role.as_str())
                 && b.attempt.assignment == AssignmentKind::Driver
         };
         if let Some(pending) = record.bindings.iter().find(|b| {
@@ -596,7 +594,7 @@ impl SessionBindings for Work {
             .bindings
             .iter()
             .rev()
-            .find(|b| &b.role == role && b.attempt.released_at.is_none())
+            .find(|b| matches_driver_role(&b.role, role) && b.attempt.released_at.is_none())
             && let Some(session) = &active.session
         {
             return Ok(DispatchReservation::Existing(SessionBinding {
@@ -652,14 +650,17 @@ impl SessionBindings for Work {
         s.commit("dispatch reserved", |s| {
             let record = &mut s.items[index].record;
             // Retire any legacy prepare-orchestrator driver binding (and any
-            // unbound legacy work-orchestrator reservation) when the unified
-            // todo-orchestrator takes over on `<slug>/work`.
-            if role.as_str() == "todo-orchestrator" {
+            // unbound legacy todo-orchestrator / work-orchestrator reservation)
+            // when `todo-owner` takes over on `<slug>/work`.
+            if role.as_str() == instrukt_core::config::TODO_OWNER_ROLE {
                 for b in &mut record.bindings {
                     if b.attempt.assignment == AssignmentKind::Driver
                         && b.attempt.released_at.is_none()
                         && (b.role.as_str() == "prepare-orchestrator"
-                            || (b.role.as_str() == "work-orchestrator" && b.session.is_none()))
+                            || (matches!(
+                                b.role.as_str(),
+                                "todo-orchestrator" | "work-orchestrator"
+                            ) && b.session.is_none()))
                     {
                         b.attempt.released_at = Some(now);
                     }

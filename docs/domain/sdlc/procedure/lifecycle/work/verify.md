@@ -26,8 +26,8 @@ exact HEAD.
 
 ## Preconditions
 
-- The slug and clean candidate HEAD SHA were supplied by `todo-orchestrator`.
-- **Placement:** `todo-orchestrator` reserved and bound this `verifier`
+- The slug and clean candidate HEAD SHA were supplied by `todo-owner`.
+- **Placement:** `todo-owner` reserved and bound this `verifier`
   attempt in `<slug>/work` after `build-reviewer` released, and you work there
   as a shared child at the candidate HEAD the attempt captured. Your session is
   distinct from the orchestrator and from every writer of the change, which is
@@ -183,8 +183,8 @@ required by Layer 1 from `<canonical-ref>`: run
 before interpreting empty stdout as absent), and when `<stack-commit>` is
 non-empty check `git merge-base --is-ancestor "<stack-commit>" HEAD` (exit `0` =
 present; exit `1` = confirmed stale retained candidate -> return
-`Verdict: BLOCKED` citing `<stack-commit>` so `todo-orchestrator` synchronizes
-`<slug>/work` (directly or through optional `finalizer` Steps 1–4) followed by fresh independent
+`Verdict: BLOCKED` citing `<stack-commit>` so `todo-owner` synchronizes
+`<slug>/work` (`sdlc/procedure/lifecycle/work/finalize`) followed by fresh independent
 `build-reviewer` approval before re-running `verifier`; any other non-zero exit
 status = fatal lookup failure -> return `Verdict: BLOCKED` with its diagnostic).
 
@@ -192,7 +192,7 @@ Select execution by archetype and Layer 1 `execution_host`:
 
 - **CI-hosted container, browser, or mobile-simulator stack (default for Web,
   API, Mobile, and ERP archetypes):**
-  - Confirm `todo-orchestrator` has already pushed the exact candidate HEAD SHA
+  - Confirm `todo-owner` has already pushed the exact candidate HEAD SHA
     to `origin/<slug>/work`. If the candidate SHA is absent from the remote,
     return `Verdict: BLOCKED` naming the missing push.
   - **Pre-dispatch CI host and repository authority:** Resolve the project's
@@ -304,7 +304,7 @@ Select execution by archetype and Layer 1 `execution_host`:
       (`sdlc/policy/live-verification`: a standalone CI workflow bootstrap or
       path migration carries no application change). If a candidate mixes application changes with a missing
       default-branch workflow, return `Verdict: BLOCKED` naming the missing
-      default-branch workflow so `todo-orchestrator` routes standalone
+      default-branch workflow so `todo-owner` routes standalone
       prerequisite bootstrap first.
     - For a standalone first-time CI bootstrap candidate, its Layer 3 goal in
       Step 2 is the bootstrap contract itself (content-hashed image build/pull,
@@ -416,7 +416,7 @@ intent, and any firing Layer 2 triggers:
      change surface) — return `Verdict: FAIL` with actionable findings matching
      the `sdlc/procedure/lifecycle/fix-review-findings` contract below.
    - **Pre-existing unrelated observations** — record separately with sanitized
-     reproduction steps for `todo-orchestrator` (or optional `deferrer`) / `bug` intake, keeping this todo's
+     reproduction steps for `todo-owner` / `bug` intake, keeping this todo's
      scope bounded.
 
 ### 6. Tear down, record findings and the disposition
@@ -443,9 +443,9 @@ intent, and any firing Layer 2 triggers:
    and releases your attempt; an attempt records one disposition. A refusal
    names what it lacks — a clean tree, the captured HEAD, a findings report —
    so restore that and record again, or report the refusal to
-   `todo-orchestrator`.
+   `todo-owner`.
 5. Report the candidate SHA, the recorded disposition and any pre-existing
-   observations to `todo-orchestrator`.
+   observations to `todo-owner`.
 
 ## Outputs
 
@@ -488,7 +488,7 @@ Blocking Defects:
      Closure: <required behavioral outcome within frozen scope>
 
 Pre-existing Observations:
-- None (or sanitized reproduction steps for continuing-owner / optional deferrer / bug intake)
+- None (or sanitized reproduction steps for `todo-owner` / bug intake)
 
 Verdict: PASS | FAIL | BLOCKED | TIER_0_SKIP
 ```
@@ -514,7 +514,7 @@ Verdict: PASS | FAIL | BLOCKED | TIER_0_SKIP
 - If recording the disposition is refused, the refusal names what it lacks:
   restore a clean tree at the captured HEAD or the missing findings report and
   record again; when that is not yours to restore, report the refusal to
-  `todo-orchestrator`, which resolves the attempt.
+  `todo-owner`, which resolves the attempt.
 
 ## See Also
 

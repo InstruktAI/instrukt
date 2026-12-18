@@ -31,7 +31,7 @@ verdict applies.
 
 ## Preconditions
 
-- The todo is `kind=task` and `todo-orchestrator` routed it here for `task-plan`
+- The todo is `kind=task` and `todo-owner` routed it here for `task-plan`
   drafting (or a refinement pass on an existing `task-plan`), with an `input`
   artifact present.
 - Tasks have no git worktree: when dispatched as `task-preparer`, the session
@@ -53,7 +53,7 @@ Use `instrukt <command> -h` for individual commands.
 
 0. **Audit the handoff.** Read `instrukt todo show {slug}`, the `input`, and
    `log` when present. If prerequisites are undelivered or a hold is active,
-   preserve state and stop without drafting. When `todo-orchestrator` has not
+   preserve state and stop without drafting. When `todo-owner` has not
    already cleared the preparation-entry audit on the current `input` version
    (including initial entry, an unchanged `input` returning after an earlier
    unresolved entry stop, or a materially revised `input`), apply
@@ -103,7 +103,7 @@ Use `instrukt <command> -h` for individual commands.
 6. **Request the human's authorization.** Inspect `instrukt todo show {slug}`.
    When running as a dispatched `task-preparer` child, stamp
    `instrukt todo stamp {slug} --role-complete` and report the drafted `task-plan`
-   to `todo-orchestrator`; when running directly as `todo-orchestrator`, present
+   to `todo-owner`; when running directly as `todo-owner`, present
    the `task-plan`, ask in your thread, and unclaim
    (`instrukt todo update {slug} --unclaim`) while the approval is pending.
    A human authorizes every task plan. There is no separate reviewer verdict.

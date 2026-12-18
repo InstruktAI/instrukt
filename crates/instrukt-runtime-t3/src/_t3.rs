@@ -1061,7 +1061,7 @@ mod tests {
             selection: None,
             selection_evidence: None,
             checkout: std::path::PathBuf::from("/checkout"),
-            key: "instrukt:todo:demo/parser:todo-orchestrator:1".into(),
+            key: "instrukt:todo:demo/parser:todo-owner:1".into(),
             title: "parser".into(),
             brief: "Assignment.".into(),
             worktree: Some(WorktreeRequest {

@@ -1,8 +1,8 @@
 ---
-source_sha256: 826ea917a17d971cc144c8b87c9f3bc9e82e5798d74e5a321a2b071402734cc9
+source_sha256: 9dec2756560c58939ddbedf1a9845b4f5c045de13a3ee24dbd5db2dea5b988a0
 model: gpt-6.3-astra
 ---
-- entry = `kind == bug`, non-obvious cause routed by `todo-orchestrator`, symptom and discovery context in `instrukt todo artifacts read {slug} input`; absent current settled stamp = mid-exchange.
+- entry = `kind == bug`, non-obvious cause routed by `todo-owner`, symptom and discovery context in `instrukt todo artifacts read {slug} input`; absent current settled stamp = mid-exchange.
 - `diagnosis` = symptom, reproduction, avenues walked, re-verifiable observations and mechanism tracing wrong behavior to specific code originating bad value/state; investigation and conclusion have one author.
 - MUST establish verified cause before planning/writing fix; driver owns triage, dispatch, interrogation and stamps only; peer owns investigation and all revisions; `sdlc/procedure/lifecycle/prepare/diagnose-peer` alone owns artifact schema.
 - NEVER investigate in parallel, settle own frame, open worktree, write production code, commit or prescribe fix/verification approach; planner derives remedy, builder implements during `sdlc/procedure/lifecycle/work/build`.

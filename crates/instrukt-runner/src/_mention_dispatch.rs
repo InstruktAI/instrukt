@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use instrukt_core::config::{Admitted, Configuration, TODO_ORCHESTRATOR_ROLE};
+use instrukt_core::config::{Admitted, Configuration, TODO_OWNER_ROLE};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{RoleName, SessionRef, TodoSlug};
 use instrukt_core::index::GlobalIndex;
@@ -54,7 +54,7 @@ pub(crate) fn build_mention_standing(
             return map;
         }
     };
-    let orchestrator_role = RoleName::parse(TODO_ORCHESTRATOR_ROLE).ok();
+    let orchestrator_role = RoleName::parse(TODO_OWNER_ROLE).ok();
     for todo in active {
         let standing = match workflow.mention_standing(project, &todo.slug) {
             Ok(Some(standing)) => standing,
@@ -151,7 +151,7 @@ pub(crate) fn hand_over_mentions(
             return Vec::new();
         }
     };
-    let Ok(orchestrator_role) = RoleName::parse(TODO_ORCHESTRATOR_ROLE) else {
+    let Ok(orchestrator_role) = RoleName::parse(TODO_OWNER_ROLE) else {
         return Vec::new();
     };
     let index = match GlobalIndex::load_readable(cx.home) {
@@ -337,7 +337,7 @@ fn resolve_target_session(
     }
 }
 
-/// Wakes or rolls over the `todo-orchestrator` for an unclaimed active todo
+/// Wakes or rolls over the `todo-owner` for an unclaimed active todo
 /// waiting on human approval (`UC-RD7`, `F-4`), delegating workspace/worktree
 /// placement to `work.bindings.reserve_dispatch` so `kind: task` stays
 /// worktree-less in the project checkout.

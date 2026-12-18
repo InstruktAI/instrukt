@@ -38,7 +38,7 @@ All Tier 1 and Tier 2 candidate verifications in the `instrukt` repository.
 ## Enforcement
 
 `verifier` evaluates this checklist against the candidate diff during
-`sdlc/procedure/lifecycle/work/verify`. `todo-orchestrator` and `build-reviewer`
+`sdlc/procedure/lifecycle/work/verify`. `todo-owner` and `build-reviewer`
 verify that every entry cites an inspectable real occurrence and obeys
 `sdlc/policy/live-verification`.
 

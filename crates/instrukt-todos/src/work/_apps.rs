@@ -164,7 +164,7 @@ impl GitHubAccess {
         Ok(bots)
     }
     pub fn author_app_slug(&self, role: Option<&str>) -> Result<String, AppError> {
-        let effective = role.unwrap_or(instrukt_core::config::TODO_ORCHESTRATOR_ROLE);
+        let effective = role.unwrap_or(instrukt_core::config::TODO_OWNER_ROLE);
         Ok(self.load_identity()?.selected(Some(effective)).slug.clone())
     }
     pub fn configured_app_logins(&self) -> Result<Vec<String>, AppError> {
@@ -188,7 +188,7 @@ impl GitHubAccess {
     ) -> Result<super::_github::GitHub, AppError> {
         self.role_client(
             repository,
-            role.unwrap_or(instrukt_core::config::TODO_ORCHESTRATOR_ROLE),
+            role.unwrap_or(instrukt_core::config::TODO_OWNER_ROLE),
             Operation::Author,
             clock,
         )
@@ -1203,7 +1203,8 @@ mod tests {
 
     #[test]
     fn a_retired_orchestrator_binding_selects_the_unified_orchestrator_app() {
-        let identity = settings(&[("todo-orchestrator", "author")]);
+        let identity = settings(&[("todo-owner", "author")]);
+        assert_eq!(identity.selected(Some("todo-orchestrator")).app_id, 2);
         assert_eq!(identity.selected(Some("prepare-orchestrator")).app_id, 2);
         assert_eq!(identity.selected(Some("work-orchestrator")).app_id, 2);
     }
@@ -1211,6 +1212,7 @@ mod tests {
     #[test]
     fn an_unmapped_unified_orchestrator_leaves_retired_bindings_on_the_project_app() {
         let identity = settings(&[]);
+        assert_eq!(identity.selected(Some("todo-orchestrator")).app_id, 1);
         assert_eq!(identity.selected(Some("prepare-orchestrator")).app_id, 1);
         assert_eq!(identity.selected(Some("work-orchestrator")).app_id, 1);
         assert_eq!(identity.selected(None).app_id, 1);

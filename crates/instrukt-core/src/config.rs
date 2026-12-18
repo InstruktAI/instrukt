@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 pub use _agents::{
     AgentSelection, Agents, COMPANY_AGENT_ROLE, Effort, FEEDBACK_CURATOR_ROLE, HarnessKind,
     Profile, RETIRED_ORCHESTRATOR_ROLES, RoleCandidate, RoleSelection, SHIPPED_AGENTS,
-    TODO_ORCHESTRATOR_ROLE, current_role,
+    TODO_OWNER_ROLE, current_role,
 };
 pub use _agents_file::{agents_revision, agents_value, patch_agents};
 

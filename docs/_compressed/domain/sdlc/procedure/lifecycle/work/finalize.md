@@ -1,9 +1,8 @@
 ---
-source_sha256: 58a12a94283916abd29116f522946c22020c01f75ea3a73b0588e1beb76904ee
+source_sha256: f3839d3954ebb62c3cd2cf1bfe9e67e7dd4d751c9317e95a7a9da1a613cd76b7
 model: gpt-6.2-sol
 ---
-- goal = prepare candidate in bound finalizer worktree, report role completion to `todo-orchestrator`, record readiness after atomic completion and current independent approval; blockers report affected evidence and preserved location.
-- MAY claim-holding `todo-orchestrator` stamp `--finalize-ready` directly without `finalizer` if no separate merge/sync needed.
+- goal = prepare candidate in `<slug>/work`, synchronize accepted upstream main when needed, push `origin/<slug>/work`, record `--finalize-ready` after current independent approval and live verification.
 ## Preconditions
 - MUST have `instrukt todo artifacts read {slug} review-findings` with APPROVE; admission bound build-review stamp current for target/report.
 - MUST independently review and live-verification reclassify changes during finalization (incl. merging accepted upstream main into retained worktree predating delivered verification stack) after completion/release.
@@ -17,7 +16,7 @@ model: gpt-6.2-sol
 4. MUST record `instrukt todo stamp {slug} --role-complete` at exact head -> atomic attempt release; report completion and changed todo content/review evidence to parent; changed candidate independently reviewed and live-verification reclassified at current shared head after release (Step 4b of `sdlc/procedure/lifecycle/overview`).
 5. MUST after parent confirms current independent approval, current exact-SHA handoff-admitting verification disposition (`pass` | `tier_0_skip` | `hotfix_deferred` under `sdlc/policy/live-verification` Exceptions), no outstanding workspace role -> recheck matching identities, record `instrukt todo stamp {slug} --finalize-ready` against retained binding; record-only write commits readiness and `workflow.finalized` together for exact project/todo/SHA; further workspace changes require new attempt.
 - MUST report candidate SHA, synchronization/publication outcomes, completion stamp, readiness evidence to orchestrator; mismatch/blocker retains cause and preserved shared-work location.
-- outputs = latest upstream main merged and pushed to captured `origin/<slug>/work` branch; readiness bound to matching clean worktree/local branch/remote head; completion/readiness reported to `todo-orchestrator`, exact candidate handoff to standing integrator.
+- outputs = latest upstream main merged and pushed to captured `origin/<slug>/work` branch; readiness bound to matching clean worktree/local branch/remote head; completion/readiness reported to `todo-owner`, exact candidate handoff to standing integrator.
 ## Recovery
 - MUST resolve sync within outstanding attempt; report blocker to parent with reason, native status, shared head/workspace evidence; dirty/conflicted work remains outstanding for in-place recovery.
 - MAY failed release under todo-attempt contract with native stop evidence and clean tree; successor continues same worktree/current head; failure establishes neither completion nor readiness.

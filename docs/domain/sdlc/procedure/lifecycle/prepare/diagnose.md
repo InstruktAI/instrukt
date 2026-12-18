@@ -2,7 +2,6 @@
 eval: true
 description: Prepare-driver procedure for bug diagnosis. Triage before dispatch, challenge the peer-authored mechanism, and stamp only a settled or explicitly unresolved outcome.
 visibility: local
-role: diagnosis-driver
 ---
 
 # Bug Diagnose — Procedure
@@ -45,7 +44,7 @@ and an objective of alleviation never reliably reaches cause.
 
 ## Preconditions
 
-- `kind == bug`, and `todo-orchestrator` routed this bug to diagnosis because
+- `kind == bug`, and `todo-owner` routed this bug to diagnosis because
   its root cause is non-obvious.
 - `instrukt todo artifacts read {slug} input` exists with the reported symptom and discovery
   context.

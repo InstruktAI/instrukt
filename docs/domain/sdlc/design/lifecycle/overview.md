@@ -65,7 +65,7 @@ The lifecycle is designed for autonomy without losing rigor.
 
 For `kind: feature`, Prepare turns a product impulse into an independently
 reviewed, human-approved `prd` and pending feature-spec scenarios authored by
-the continuing owner (`todo-orchestrator`) directly with the human. For
+the continuing owner (`todo-owner`) directly with the human. For
 `change` and `bug` work, Prepare settles root cause (`diagnosis` for non-obvious
 bugs) and moves straight into continuing-owner discovery, design, and build.
 
@@ -136,11 +136,11 @@ The lifecycle separates **continuing engineering ownership** from
 
 | Lifecycle boundary          | Owner                                                | Independent check                                        |
 | --------------------------- | ---------------------------------------------------- | -------------------------------------------------------- |
-| Feature `prd` & scenarios   | `todo-orchestrator` (with human)                     | `prd-reviewer` -> human `prd_approved`                   |
-| Discovery, design & build   | `todo-orchestrator` (or optional specialists)        | adversarial peer (`sdlc/policy/peer-invocation`, on consequential architectural work) |
+| Feature `prd` & scenarios   | `todo-owner` (with human)                     | `prd-reviewer` -> human `prd_approved`                   |
+| Discovery, design & build   | `todo-owner` (or optional specialists)        | adversarial peer (`sdlc/policy/peer-invocation`, on consequential architectural work) |
 | Candidate static review     | —                                                    | independent `build-reviewer` (whole-change, exact HEAD)  |
 | Live behavioral proof       | —                                                    | independent `verifier` (black-box, exact HEAD)           |
-| Remediation & simplification| `todo-orchestrator` (or delegated producer)          | fresh exact-SHA `build-reviewer` + `verifier`            |
+| Remediation & simplification| `todo-owner` (or delegated producer)          | fresh exact-SHA `build-reviewer` + `verifier`            |
 | Promotion to `main`         | standing `integrator`                                | required CI checks + shared-invariant behavioral check   |
 
 Integration guards both intended system behavior and mechanical/cutover safety

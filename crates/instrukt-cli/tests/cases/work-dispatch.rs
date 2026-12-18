@@ -354,7 +354,7 @@ fn runner_start_accepts_the_resolved_native_selection_and_placement() {
     [
       "claudeAgent",
       "claude-sonnet-5-5",
-      "todo-orchestrator · tidy-imports",
+      "todo-owner · tidy-imports",
       "tidy-imports/work"
     ]
     "#);
@@ -370,7 +370,7 @@ fn the_procedure_role_selects_its_configured_candidate() {
     let p = Tracked::without_nats(true);
     selection_config(
         &p,
-        "default: {candidates: [{profile: claude, model: claude-haiku-5-5, effort: high}]}\nroles: {todo-orchestrator: {class: agent, can: [read, worker, record, orchestrate], candidates: [{profile: antigravity, model: gemini-4-neon, effort: high}]}}\n",
+        "default: {candidates: [{profile: claude, model: claude-haiku-5-5, effort: high}]}\nroles: {todo-owner: {class: agent, can: [read, worker, record, orchestrate], candidates: [{profile: antigravity, model: gemini-4-neon, effort: high}]}}\n",
     );
     create_change(&p);
     p.tick();

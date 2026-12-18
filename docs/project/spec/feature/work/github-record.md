@@ -145,7 +145,7 @@ rules:
 - **Conforming CommonMark/GFM mention matching**: parses the HTML-stripped body
   with the same conforming CommonMark/GFM parser and matches `@<author_slug>`
   (case-insensitive, with the author App's slug read from configuration via
-  `roles.todo-orchestrator.github_app` -> `github.apps.<profile>.slug`, never
+  `roles.todo-owner.github_app` -> `github.apps.<profile>.slug`, never
   hardcoded) only inside visible non-escaped text spans outside fenced and
   4-space indented code blocks, inline code spans, raw HTML, link URLs, and
   blockquotes (including nested and lazy blockquote continuations), at

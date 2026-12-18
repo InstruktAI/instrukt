@@ -24,7 +24,7 @@ another session, prescribe a fix, stamp the diagnosis, or drive preparation.
 
 ## Preconditions
 
-- The dispatching `todo-orchestrator` (or `diagnosis-driver`) dispatched this
+- The dispatching `todo-owner` dispatched this
   session for a todo whose kind is `bug` needing root-cause diagnosis.
 - `instrukt todo artifacts read {slug} input` contains the reported symptom and discovery
   context.
@@ -118,7 +118,7 @@ another session, prescribe a fix, stamp the diagnosis, or drive preparation.
 
 ## Discipline
 
-You are the dispatched diagnosis peer, not the dispatching `todo-orchestrator`.
+You are the dispatched diagnosis peer, not the dispatching `todo-owner`.
 Do not triage, dispatch another worker, interrogate your own artifact, stamp
 the diagnosis, or drive todo orchestration. Investigate independently, write
 `diagnosis`, prescribe no fix, and wait for the driver to challenge or accept

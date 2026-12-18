@@ -2,10 +2,6 @@
 eval: true
 description: 'Finalize the bound candidate, report role completion, and record readiness after atomic completion and current review.'
 visibility: local
-role: finalizer
-parameters:
-  - name: slug
-    required: true
 ---
 
 # Finalize — Procedure
@@ -14,12 +10,9 @@ parameters:
 
 ## Goal
 
-Prepare the candidate in your bound finalizer worktree, report role completion
-to `todo-orchestrator`, and record finalize readiness after atomic completion
-and current independent approval. Report blockers to `todo-orchestrator` with
-the affected evidence and preserved work location. (When no separate merge/sync
-is needed, the claim-holding `todo-orchestrator` may stamp `--finalize-ready`
-directly without dispatching a `finalizer`.)
+Prepare the candidate in `<slug>/work`, synchronize with accepted upstream
+main when needed, push `origin/<slug>/work`, and record finalize readiness
+after current independent approval and live verification.
 
 ## Preconditions
 
@@ -76,7 +69,7 @@ and preserved shared-work location.
 
 - Branch merged with latest upstream main and pushed to the captured `origin/<slug>/work` branch.
 - Readiness bound to the matching clean worktree, local branch and remote head.
-- Completion evidence and readiness reported to `todo-orchestrator`; readiness
+- Completion evidence and readiness reported to `todo-owner`; readiness
   records the exact candidate handoff to the standing integrator.
 
 ## Recovery

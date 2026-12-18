@@ -2,10 +2,10 @@
 source: crates/instrukt-cli/tests/cases/session-continuity.rs
 expression: first_turn
 ---
-Role: todo-orchestrator · class: agent. Scope comes from assignment
-instrukt:todo:demo/<id 1>:todo-orchestrator:1. Object claims, phase and
-writer constraints apply.
-Usual capabilities: role: todo-orchestrator; class: agent; grants: docs-read:any, docs-write:own,
+Role: todo-owner · class: agent. Scope comes from assignment
+instrukt:todo:demo/<id 1>:todo-owner:1. Object claims, phase and writer
+constraints apply.
+Usual capabilities: role: todo-owner; class: agent; grants: docs-read:any, docs-write:own,
 workspace-read:any, workspace-write:own, todo-read:any, todo-write:own, bug-report:own,
 artifact-read:any, artifact-write:own, stamp:own, todo-orchestration:own, assignment-write:own,
 session-observe:own, standing-bind:own, agents-read:any, config-read:any, repository-read:any,

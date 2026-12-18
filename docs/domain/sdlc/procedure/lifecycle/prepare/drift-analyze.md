@@ -2,10 +2,6 @@
 eval: true
 description: 'Drift analysis phase. Classify each pending prepare-artifact drift across every applicable drift class as cosmetic or substantive and stamp the verdict so the lifecycle can continue or re-derive the affected layer.'
 visibility: local
-role: drift-analyzer
-parameters:
-  - name: slug
-    required: true
 ---
 
 # Drift Analyze — Procedure
@@ -33,7 +29,7 @@ Use `instrukt <command> -h` for individual commands.
 ### 1. Identify pending artifacts and pending classes
 
 Read the factual ledger (`instrukt todo show {slug} --json`) and the
-dispatching `todo-orchestrator`'s brief to enumerate which artifacts have
+dispatching `todo-owner`'s brief to enumerate which artifacts have
 pending drift and, for each, which classes changed. The collapsed per-artifact
 status is the most-blocking class status; the analyzer must consider every
 pending class, not only the one that drove the collapse.
@@ -145,7 +141,7 @@ clears the drift stamps.
 
 After every pending artifact has a stamp, end the worker turn. The turn
 ends at the stamp — do not prescribe the next step. The dispatching
-`todo-orchestrator` reads the updated factual ledger (`instrukt todo show {slug} --json`)
+`todo-owner` reads the updated factual ledger (`instrukt todo show {slug} --json`)
 and routes the next primitive in prose.
 
 ## Outputs
@@ -159,7 +155,7 @@ and routes the next primitive in prose.
 Classify drift only. Do not rewrite prepare artifacts, do not approve
 gates, do not start build work. The record must carry the assessed artifact
 and its drift stamp; an ended worker turn alone completes nothing. The
-dispatching `todo-orchestrator` reads the updated factual ledger to choose
+dispatching `todo-owner` reads the updated factual ledger to choose
 the next step.
 Substantive drift is re-derived by the owning layer (intake, architecture,
 diagnosis, plan), never on this worker's prompting.

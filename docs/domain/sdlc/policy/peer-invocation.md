@@ -9,7 +9,7 @@ visibility: local
 ## Rules
 
 - **The continuing owner invokes an independent peer when design judgment
-  matters.** The todo's continuing engineering owner (`todo-orchestrator`)
+  matters.** The todo's continuing engineering owner (`todo-owner`)
   consults one independent adversarial peer whenever a consequential
   architectural choice is uncertain after grounding, before committing large
   implementation effort to an unproved design, or when implementation evidence
@@ -43,7 +43,7 @@ visibility: local
 
 ## Scope
 
-- The todo's continuing engineering owner (`todo-orchestrator`), through its
+- The todo's continuing engineering owner (`todo-owner`), through its
   brief.
 
 ## Enforcement

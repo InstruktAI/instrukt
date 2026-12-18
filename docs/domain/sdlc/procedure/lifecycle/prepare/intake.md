@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'Feature-lane intake, performed by the todo-orchestrator in its conversation with the human. Confirm observable behavior, shape the product target with its owner, and author the PRD and behavioral feature-spec contract before downstream derivation.'
+description: 'Feature-lane intake, performed by the todo-owner in its conversation with the human. Confirm observable behavior, shape the product target with its owner, and author the PRD and behavioral feature-spec contract before downstream derivation.'
 visibility: local
 ---
 
@@ -18,7 +18,7 @@ visibility: local
 
 ## Goal
 
-You are the todo's `todo-orchestrator`, and intake is your own work: you
+You are the todo's `todo-owner`, and intake is your own work: you
 author the PRD and the pending feature-spec material yourself, in the
 conversation the human reaches you in, so nothing the Product Owner says
 passes through a second session on its way into the PRD. An independent

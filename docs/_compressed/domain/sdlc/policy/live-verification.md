@@ -1,5 +1,5 @@
 ---
-source_sha256: 1011f55076da529e43095f03ef521e7e28969a3bf47ae3a5bdd5cfbab08dba40
+source_sha256: 5f40a41be69c4628c0d9e82e2c0b6e8347aaa85a04832fa2546efa6f2a3803aa
 model: gemini-4-neon
 ---
 ## Three orthogonal layers
@@ -67,9 +67,9 @@ model: gemini-4-neon
 ## Enforcement
 - neutral stamp = requires current `verification-findings`; `hotfix_deferred` also open tracked `--follow-up` todo.
 - `--finalize-ready` = requires exact commit current handoff-admitting disposition (`pass`, `tier_0_skip`, `hotfix_deferred`) matching findings digest; `pass` from independent session distinct from claim holder, drivers, commit writers (`sdlc/procedure/lifecycle/overview`).
-- MUST `todo-orchestrator` classify heads, route `verifier` as shared child of `<slug>/work`, ensure real-occurrence bug escape assessment.
-- stamp owners = only `verifier`: `pass`, `fail`, `blocked`; `verifier` | `todo-orchestrator`: `tier_0_skip`; `todo-orchestrator`: `hotfix_deferred`.
-- new HEAD from upstream sync (continuing owner or optional `finalizer`, `sdlc/procedure/lifecycle/work/finalize`) = no disposition until recorded.
+- MUST `todo-owner` classify heads, route `verifier` as shared child of `<slug>/work`, ensure real-occurrence bug escape assessment.
+- stamp owners = only `verifier`: `pass`, `fail`, `blocked`; `verifier` | `todo-owner`: `tier_0_skip`; `todo-owner`: `hotfix_deferred`.
+- new HEAD from upstream sync (`sdlc/procedure/lifecycle/work/finalize`) = no disposition until recorded.
 - MUST continuing engineering owner (or optional `planner`, `sdlc/procedure/lifecycle/prepare/plan-draft`) check Layer 1 readiness before broad build; independent `build-reviewer` (and optional `plan-reviewer`) apply policy to Layers 1/2 snippet changes and stack definitions.
 ## Exception
 - MAY emergency production hotfix defer only additional Tier 1/2 live `verifier` pass, plus post-hotfix `escape-assessment` for real-occurrence bug; preserve every existing `sdlc/policy/definition-of-done` control incl static review, CI, applicable browser smoke; exact commit disposition `--verification hotfix_deferred --follow-up <slug>` names explicit tracked follow-up delivering both, beside `verification-findings` with `Verdict: HOTFIX_DEFERRED`.

@@ -1,8 +1,8 @@
 ---
-source_sha256: 6ab67136546e701d1bed031fad85abdf7a9efecd7085aafa36893a8a74885f15
+source_sha256: 39a6a1d1bb953cb1a9e8259addc84e163c7bd43983aff656b05b9de39a3e4d36
 model: gemini-4-neon
 ---
-- entry = `todo-orchestrator` | `diagnosis-driver` dispatched recorded `diagnoser` for `bug` needing root cause; `instrukt todo artifacts read {slug} input` holds symptom and discovery context. Dispatcher retains execution claim; peer independently owns investigation and every `diagnosis` revision.
+- entry = `todo-owner` dispatched recorded `diagnoser` for `bug` needing root cause; `instrukt todo artifacts read {slug} input` holds symptom and discovery context. Dispatcher retains execution claim; peer independently owns investigation and every `diagnosis` revision.
 ### 1. Locate organic evidence
 - MUST read `instrukt todo show {slug}` and `input`; locate organic trigger and evidence surface via creation record. `human_involved` = participation only; agent-added causes, remedies, numeric bounds and adjacent scope remain hypotheses.
 ### 2. Isolate mechanism and bound provenance

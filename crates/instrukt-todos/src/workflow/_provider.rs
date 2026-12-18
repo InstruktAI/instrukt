@@ -1103,7 +1103,7 @@ pub(crate) fn current_finalize_ready(evidence: &TodoEvidence) -> Option<&CommitS
 
 /// Whether a finalize handoff is already pending for the current published
 /// head (so the runner should wait for `integrate` rather than re-dispatching
-/// `todo-orchestrator`).
+/// `todo-owner`).
 pub(crate) fn finalize_handoff_pending(evidence: &TodoEvidence, observed: &Observations) -> bool {
     let Some(finalized) = current_finalize_ready(evidence) else {
         return false;
@@ -2005,7 +2005,7 @@ mod tests {
             actor: Actor::Session(session("lead")),
             model: None,
             eval_fingerprint: None,
-            role: Some(RoleName::parse("todo-orchestrator").unwrap()),
+            role: Some(RoleName::parse("todo-owner").unwrap()),
             human_involved: None,
             sequence: seq,
             model_provenance: Default::default(),
@@ -2073,7 +2073,7 @@ mod tests {
             actor: Actor::Session(session("lead")),
             model: None,
             eval_fingerprint: None,
-            role: Some(RoleName::parse("todo-orchestrator").unwrap()),
+            role: Some(RoleName::parse("todo-owner").unwrap()),
             human_involved: None,
             sequence: seq,
             model_provenance: Default::default(),

@@ -910,7 +910,7 @@ pub enum WorkflowInterfaceError {
 pub enum Lane {
     /// Legacy preparation lane (deserialization compatibility only).
     Prepare,
-    /// Unified todo orchestrator lane (`todo-orchestrator`).
+    /// Unified todo driver lane (`todo-owner`).
     Work,
     /// An authorized task ready to wake its preparing session when due
     /// (`task-timing`, "Task and schedule").

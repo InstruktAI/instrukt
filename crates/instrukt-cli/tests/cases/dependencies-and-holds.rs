@@ -577,7 +577,7 @@ fn only_the_recorded_orchestrator_resumes_without_placement_evidence() {
             "thread",
             "start",
             "--title",
-            "todo-orchestrator · parser",
+            "todo-owner · parser",
             "--",
             p.repo.path().to_str().unwrap(),
             "Developer picks the parser up.",

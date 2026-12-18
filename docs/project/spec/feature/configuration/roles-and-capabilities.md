@@ -53,6 +53,12 @@ If the source explicitly names both `roles.coordinator` and
 leaves the source intact until one is removed. A role supplied by the
 shipped defaults does not count as a second source entry.
 
+Only `todo-owner` identifies the continuing todo driver role. Existing
+`agents.yaml` overrides targeting the retired `roles.todo-orchestrator` key
+(including during schema 4 conversion) normalize onto `roles.todo-owner`; a
+file explicitly naming both `roles.todo-orchestrator` and `roles.todo-owner`
+is refused, naming both keys.
+
 The standing breaking-release maintenance role is `installation-inspector`
 (`project/instrukt/spec/feature/runner/self-update`). Its shipped class and
 capability grants live in the shipped agents file and may be overridden in
@@ -221,7 +227,7 @@ among them — can screen untrusted text before reading it
 orchestration family as `todo-orchestration` (`Action::TodoOrchestration`),
 addressing the caller's own bound todo (the `orchestrate` bundle carries it;
 focused workers without `orchestrate` are refused it, and work's command
-boundary further restricts posting to an active bound `todo-orchestrator`
+boundary further restricts posting to an active bound `todo-owner`
 answering a comment on that todo's reflected issue or pull request as the
 author App). `instrukt todo stamp <slug> --prd-approved|--task-approved|--request-changes <gate> --github-comment <comment-key>`
 uses the existing `stamp` action (`Action::Stamp`), subject to work's

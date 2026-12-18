@@ -1,5 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/session-continuity.rs
-expression: "support::redact(&title)"
+expression: "support::redact(&fake.title(\"s1\"))"
 ---
-todo-orchestrator · parser
+todo-owner · parser

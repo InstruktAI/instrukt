@@ -250,8 +250,8 @@ flowchart LR
 
 | Responsibility | Roles | Feature | Change / Bug |
 |---|---|---|---|
-| PRD, approved by a person | todo-orchestrator, prd-reviewer | yes | |
-| Discovery, thin-slice proof, build & remediation | todo-orchestrator (optional specialist architect / planner / builder) | yes | yes |
+| PRD, approved by a person | todo-owner, prd-reviewer | yes | |
+| Discovery, thin-slice proof, build & remediation | todo-owner (optional specialist architect / planner / builder) | yes | yes |
 | Independent whole-change review | build-reviewer | yes | yes |
 | Independent live verification | verifier | yes | yes |
 | Integrate | integrator | yes | yes |

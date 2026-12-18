@@ -939,7 +939,7 @@ fn legacy_prepare_driver_retires_and_retained_work_driver_is_adopted_on_dispatch
     assert_eq!(
         project.rt.started_count(),
         1,
-        "todo-orchestrator should dispatch despite legacy unbound prepare-orchestrator binding"
+        "todo-owner should dispatch despite legacy unbound prepare-orchestrator binding"
     );
     {
         let db = Connection::open(&db_path).unwrap();

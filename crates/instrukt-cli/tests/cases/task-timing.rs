@@ -670,7 +670,7 @@ fn an_approved_unscheduled_task_wakes_its_settled_preparer_once() {
         "task",
         "--approved",
     ]);
-    // Preparation pickup binds the todo-orchestrator driver before a plan exists;
+    // Preparation pickup binds the todo-owner driver before a plan exists;
     // unclaiming releases that Driver binding so the authorized Task occurrence
     // later continues the same session in place.
     project.tick_at("2030-01-06T08:00:00Z");
