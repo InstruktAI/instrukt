@@ -48,7 +48,7 @@ pub(crate) enum GitRemoteError {
 /// Whether this home currently has a registered, adopted `InstruktAI/instrukt`
 /// checkout qualifying it for local `edge` builds.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CheckoutEligibility {
+pub(crate) enum CheckoutEligibility {
     /// At least one registered project resolves to `InstruktAI/instrukt` and
     /// its repository hooks are all current and executable.
     Eligible,
@@ -69,7 +69,7 @@ pub(crate) fn may_have_adopted_checkout(admitted: &Admitted) -> bool {
 /// Evaluates actual adopted-checkout eligibility across `admitted.projects()`
 /// (including registered projects outside `considered`) without running any
 /// remote Git fetch or trusting project slug alone.
-pub fn check_adopted_checkout(
+pub(crate) fn check_adopted_checkout(
     home: &Home,
     admitted: &Admitted,
     api_url: &str,

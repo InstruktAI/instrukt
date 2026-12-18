@@ -33,7 +33,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Verified host executables and native target triple discovered strictly from
 /// absolute trusted `PATH` directories outside any adopted checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HostToolchain {
+pub(crate) struct HostToolchain {
     pub git: PathBuf,
     pub python3: PathBuf,
     pub cargo: PathBuf,
@@ -48,7 +48,7 @@ pub struct HostToolchain {
 /// Outcome of probing host build and verification prerequisites without
 /// writing to live installation paths or triggering network downloads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostToolsOutcome {
+pub(crate) enum HostToolsOutcome {
     /// Complete host toolchain and verification prerequisites verified cleanly.
     Ready(Box<HostToolchain>),
     /// No usable Rust toolchain is installed on this computer: remain on
@@ -180,7 +180,7 @@ pub(crate) fn check_volume_headroom_with_floor(
 /// directories outside any adopted checkout, verifying that `cargo` and `rustc`
 /// execute cleanly under a private `CARGO_HOME` and resolving the native host
 /// triple.
-pub fn probe_host_tools(home: &Home, env: &Env, admitted: &Admitted) -> HostToolsOutcome {
+pub(crate) fn probe_host_tools(home: &Home, env: &Env, admitted: &Admitted) -> HostToolsOutcome {
     let excluded_roots: Vec<PathBuf> = admitted
         .projects()
         .iter()

@@ -303,7 +303,7 @@ const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(60);
 ///
 /// Only exit status 1 with empty stderr is treated as negative ancestry;
 /// missing objects return `Ok(Ancestry::Unresolved)` and Git failures return `Err`.
-pub fn compare_local_commits(
+pub(crate) fn compare_local_commits(
     repo_dir: &Path,
     git_bin: &Path,
     path_env: &str,
@@ -330,7 +330,7 @@ pub fn compare_local_commits(
 /// Resolves a 12-char commit prefix to a unique full 40-char commit SHA inside
 /// `repo_dir`. Returns `Ok(None)` when absent; returns `Err` on ambiguity or
 /// Git error.
-pub fn resolve_unique_short_commit(
+pub(crate) fn resolve_unique_short_commit(
     repo_dir: &Path,
     git_bin: &Path,
     path_env: &str,
@@ -375,7 +375,7 @@ pub fn resolve_unique_short_commit(
 
 /// Peels a fetched tag `refs/tags/<tag_name>` to its 40-char commit SHA.
 /// Returns `Ok(None)` if the tag ref is absent.
-pub fn peel_tag_commit(
+pub(crate) fn peel_tag_commit(
     repo_dir: &Path,
     git_bin: &Path,
     path_env: &str,
