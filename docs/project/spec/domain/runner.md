@@ -1611,7 +1611,10 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     startup, never for Git acquisition, tests, compilation or convergence
     in that process. The process survives the wake job's exit on launchd,
     systemd and cron. It has no schedule and runs no other wake work.
-    `instrukt run` keeps its existing deferred pass.
+    `instrukt run` keeps its existing deferred pass. A running maintenance
+    worker yields to a live `instrukt run` or service at entry and right
+    before binary replacement, discarding any staged candidate so the live
+    process remains sole owner of its replacement.
   - The executing pass takes `state/self-update.lock` without waiting,
     checks current admission and due time again, then owns both sources
     through assessment or service handoff. A busy pass skips only update
