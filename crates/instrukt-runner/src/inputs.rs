@@ -48,6 +48,10 @@ impl InputOutcome {
             _ => Self::Pending,
         }
     }
+
+    fn is_settled(self) -> bool {
+        matches!(self, Self::Entered | Self::Failed | Self::SetAside)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1179,6 +1183,85 @@ pub(crate) fn record_initial_in(
     )?;
     tx.execute("UPDATE runtime_inputs SET state='accepted',waiting=1,group_id=input_id,selected_content=content,accepted_at=?4,evidence_source=?5,evidence_at=?4 WHERE runtime=?1 AND session=?2 AND input_id=?3 AND state='pending'",params![target.runtime.as_str(),target.id.as_str(),id,now.to_string(),format!("{} adapter acceptance",target.runtime)]).map_err(state::sql(&state::db_path(tx)))?;
     Ok(())
+}
+
+/// Latest `arrived_at` timestamp among `runtime_inputs` for `target`, if any.
+pub(crate) fn latest_arrived_at_on(
+    conn: &instrukt_core::state_db::rusqlite::Connection,
+    path: &std::path::Path,
+    target: &SessionRef,
+) -> Result<Option<Timestamp>, StateError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT MAX(arrived_at) FROM runtime_inputs WHERE runtime=?1 AND session=?2",
+            params![target.runtime.as_str(), target.id.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(state::sql(path))?;
+    raw.map(|text| {
+        text.parse::<Timestamp>()
+            .map_err(|e| state::invalid(path, e))
+    })
+    .transpose()
+}
+
+/// Verifies under start+input exclusion that `target` holds no unresolved
+/// inputs and, if `accepted`, deletes only its settled initial assignment
+/// receipt (`assignment:<key>`, removing both `content` and `selected_content`).
+/// For an unaccepted start, expects zero receipts in `runtime_inputs`.
+/// Returns `Ok(true)` if the binding may be retired, `Ok(false)` to preserve.
+pub(crate) fn retire_feedback_receipt_in(
+    tx: &Transaction<'_>,
+    target: &SessionRef,
+    key: &str,
+    accepted: bool,
+) -> Result<bool, StateError> {
+    let path = state::db_path(tx);
+    let expected_id = format!("assignment:{key}");
+    let mut stmt = tx
+        .prepare(
+            "SELECT input_id, state, waiting, watch_run
+             FROM runtime_inputs
+             WHERE runtime=?1 AND session=?2",
+        )
+        .map_err(state::sql(&path))?;
+    let rows = stmt
+        .query_map(params![target.runtime.as_str(), target.id.as_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })
+        .map_err(state::sql(&path))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(state::sql(&path))?;
+    drop(stmt);
+
+    if !accepted {
+        return Ok(rows.is_empty());
+    }
+    let mut has_receipt = false;
+    for (input_id, input_state, waiting, watch_run) in &rows {
+        let settled =
+            InputOutcome::from_state(input_state).is_settled() && *waiting == 0 && *watch_run == 0;
+        if !settled || input_id != &expected_id {
+            return Ok(false);
+        }
+        has_receipt = true;
+    }
+    if has_receipt {
+        tx.execute(
+            "DELETE FROM runtime_inputs
+             WHERE runtime=?1 AND session=?2 AND input_id=?3
+               AND state IN ('entered', 'failed', 'set_aside')
+               AND waiting=0 AND watch_run=0",
+            params![target.runtime.as_str(), target.id.as_str(), expected_id],
+        )
+        .map_err(state::sql(&path))?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

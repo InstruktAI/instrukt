@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+expression: normalized
+---
+instrukt: the state database at <instrukt-home>/state/instrukt.db holds a value this build cannot read: t3:company-fb has conflicting feedback and work/standing assignments; recover its binding

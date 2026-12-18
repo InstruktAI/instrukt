@@ -25,6 +25,7 @@ mod _edit;
 mod _effective;
 mod _error;
 mod _features;
+mod _feedback;
 mod _generation;
 mod _github_org;
 mod _identity;
@@ -54,8 +55,8 @@ mod _webhooks;
 use std::path::{Path, PathBuf};
 
 pub use _agents::{
-    AgentSelection, Agents, COMPANY_AGENT_ROLE, Effort, HarnessKind, Profile,
-    RETIRED_ORCHESTRATOR_ROLES, RoleCandidate, RoleSelection, SHIPPED_AGENTS,
+    AgentSelection, Agents, COMPANY_AGENT_ROLE, Effort, FEEDBACK_CURATOR_ROLE, HarnessKind,
+    Profile, RETIRED_ORCHESTRATOR_ROLES, RoleCandidate, RoleSelection, SHIPPED_AGENTS,
     TODO_ORCHESTRATOR_ROLE, current_role,
 };
 pub use _agents_file::{agents_revision, agents_value, patch_agents};
@@ -94,6 +95,12 @@ pub use _disk_headroom::{
 pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
 pub use _error::{ConfigError, Finding, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};
+pub use _feedback::{
+    FEEDBACK_KEY, FEEDBACK_OFF, FEEDBACK_UPSTREAM, FeedbackAdmission, FeedbackCurationConfig,
+    FeedbackReceiverConfig, FeedbackSenderConfig, UPSTREAM_FEEDBACK_URL,
+    inspect_global_feedback_curation, inspect_global_feedback_receiver,
+    inspect_global_feedback_sender, withholds_feedback,
+};
 pub use _generation::{
     CreationFlag, Generation, GenerationFacts, GenerationRefusal, GenerationRequest, admit_home,
     company_overview_source, company_repository, decide as decide_generation, skeleton_layer,

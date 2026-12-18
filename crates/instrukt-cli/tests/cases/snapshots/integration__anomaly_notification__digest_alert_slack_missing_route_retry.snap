@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/anomaly-notification.rs
+expression: text
+---
+Instrukt operator attention needed (feedback-curator · platform)
+Nightly product feedback digest is ready in this thread.
+Ref: t3:curator-missing-route
+Link: https://example.test/threads/curator-missing-route

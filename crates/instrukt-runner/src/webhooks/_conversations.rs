@@ -6,7 +6,6 @@
 //! NATS relay, drained shutdown, and post-reply outside-call meter handover.
 
 use std::io::Read as _;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -19,7 +18,9 @@ use instrukt_core::home::Home;
 use instrukt_outside::CallMeter;
 use jiff::Timestamp;
 use tiny_http::{Method, Request, Response};
-use tokio::sync::{Notify, Semaphore, watch};
+use tokio::sync::watch;
+
+use super::_admission::{AdmissionRefusal, BoundedAdmission};
 
 use crate::interfaces::{
     ConversationIngressRequest, ConversationIntake, ConversationIntakeError,
@@ -150,11 +151,7 @@ pub(super) struct ConversationIngressSupervisor {
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     intake: Arc<dyn ConversationIntake>,
     meter: CallMeter,
-    permits: Arc<Semaphore>,
-    in_flight: Arc<AtomicUsize>,
-    drained: Arc<Notify>,
-    shutdown_tx: watch::Sender<bool>,
-    shutdown_rx: watch::Receiver<bool>,
+    admission: BoundedAdmission,
     endpoints_cache: Arc<Mutex<Option<CachedEndpoints>>>,
     deadline: Duration,
 }
@@ -167,18 +164,17 @@ impl ConversationIngressSupervisor {
         intake: Arc<dyn ConversationIntake>,
         meter: CallMeter,
     ) -> Self {
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
         Self {
             home,
             computer,
             clock,
             intake,
             meter,
-            permits: Arc::new(Semaphore::new(MAX_CONCURRENT_CONVERSATION_REQUESTS)),
-            in_flight: Arc::new(AtomicUsize::new(0)),
-            drained: Arc::new(Notify::new()),
-            shutdown_tx,
-            shutdown_rx,
+            admission: BoundedAdmission::new(
+                "conversation",
+                MAX_CONCURRENT_CONVERSATION_REQUESTS,
+                CONVERSATION_INGRESS_DEADLINE,
+            ),
             endpoints_cache: Arc::new(Mutex::new(None)),
             deadline: CONVERSATION_INGRESS_DEADLINE,
         }
@@ -188,26 +184,21 @@ impl ConversationIngressSupervisor {
     /// serial loop into a bounded task. Returns immediately to keep probes,
     /// sign-in returns, and generic webhooks responsive.
     pub(super) fn dispatch(&self, request: Request) {
-        if *self.shutdown_rx.borrow() {
-            IngressResponse::ShuttingDown.respond(request);
-            return;
-        }
-        let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
-            tracing::warn!(
-                event = "conversation_intake_overloaded",
-                "rejected conversation webhook due to concurrency limit"
-            );
-            IngressResponse::Overloaded.respond(request);
-            return;
-        };
-        let rt = match instrukt_outside::runtime::runtime() {
-            Ok(rt) => rt,
-            Err(error) => {
-                drop(permit);
+        let ticket = match self.admission.admit() {
+            Ok(ticket) => ticket,
+            Err(AdmissionRefusal::ShuttingDown) => {
+                IngressResponse::ShuttingDown.respond(request);
+                return;
+            }
+            Err(AdmissionRefusal::Overloaded) => {
                 tracing::warn!(
-                    event = "conversation_intake_runtime_unavailable",
-                    %error,
+                    event = "conversation_intake_overloaded",
+                    "rejected conversation webhook due to concurrency limit"
                 );
+                IngressResponse::Overloaded.respond(request);
+                return;
+            }
+            Err(AdmissionRefusal::RuntimeUnavailable) => {
                 IngressResponse::RuntimeUnavailable.respond(request);
                 return;
             }
@@ -220,68 +211,18 @@ impl ConversationIngressSupervisor {
             intake: Arc::clone(&self.intake),
             meter: self.meter.clone(),
             endpoints_cache: Arc::clone(&self.endpoints_cache),
-            shutdown: self.shutdown_rx.clone(),
+            shutdown: ticket.shutdown_receiver(),
             budget: self.deadline,
         };
-        let in_flight = Arc::clone(&self.in_flight);
-        let drained = Arc::clone(&self.drained);
-
-        in_flight.fetch_add(1, Ordering::AcqRel);
-        rt.spawn(async move {
-            let _permit = permit;
-            let _guard = InFlightGuard { in_flight, drained };
+        ticket.spawn(async move {
             handle_request(request, job).await;
         });
     }
 
-    /// Signal cancellation and drain in-flight conversation requests up to
-    /// `self.deadline`.
+    /// Signal cancellation and drain in-flight conversation requests up to the
+    /// configured [`BoundedAdmission`] drain budget.
     pub(super) fn shutdown_and_drain(&self) {
-        self.shutdown_tx.send_replace(true);
-        if self.in_flight.load(Ordering::Acquire) == 0 {
-            return;
-        }
-        let Ok(rt) = instrukt_outside::runtime::runtime() else {
-            tracing::warn!(
-                event = "conversation_intake_drain_skipped",
-                remaining = self.in_flight.load(Ordering::Acquire),
-                "async runtime unavailable while draining in-flight conversation requests"
-            );
-            return;
-        };
-        let in_flight = Arc::clone(&self.in_flight);
-        let drained = Arc::clone(&self.drained);
-        let grace = self.deadline;
-        rt.block_on(async move {
-            let wait_in_flight = Arc::clone(&in_flight);
-            if tokio::time::timeout(grace, async move {
-                while wait_in_flight.load(Ordering::Acquire) > 0 {
-                    drained.notified().await;
-                }
-            })
-            .await
-            .is_err()
-            {
-                tracing::warn!(
-                    event = "conversation_intake_drain_timed_out",
-                    remaining = in_flight.load(Ordering::Acquire),
-                    "in-flight conversation requests did not finish before shutdown drain deadline"
-                );
-            }
-        });
-    }
-}
-
-struct InFlightGuard {
-    in_flight: Arc<AtomicUsize>,
-    drained: Arc<Notify>,
-}
-
-impl Drop for InFlightGuard {
-    fn drop(&mut self) {
-        if self.in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.drained.notify_waiters();
-        }
+        self.admission.shutdown_and_drain();
     }
 }
 

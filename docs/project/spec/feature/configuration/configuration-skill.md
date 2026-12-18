@@ -45,6 +45,19 @@ instrukt distributes agreed facts, including any operator-managed dotfiles.
 | Reacting homes | The homes external procedures run in exist on the reacting computer: the project checkouts and company homes the facts' origins name, with their published procedures and a chosen runtime. They need not exist on the ingress when it is not the reacting computer (`project/instrukt/spec/feature/runner/single-ingress-webhook-termination`). |
 | `ingress.port` | The receiver and its local edge agree on this port; other computers need not share it. |
 
+For product feedback the option to omit the reacting computer applies
+only to installations without collection. For a collector, agree on
+distinct ingress and reacting identities and a TLS-first cluster with
+storage off ingress. Keep public listeners off the reacting computer.
+Check the receiver edge limits, broker permissions, authorized screening
+providers, private runtime links and explicit administrator route before
+enabling collection. Prepare the reader before enabling intake. Verify
+each side with `instrukt install --check`. Sending is an independent
+machine opt-in. Keep destinations and credential references in the
+global layer alone
+(`project/instrukt/spec/feature/configuration/layered-configuration`,
+`system/policy/information-boundaries`).
+
 These are the cross-computer and edge-local agreements in
 `project/instrukt/spec/feature/configuration/layered-configuration` and
 `project/instrukt/spec/feature/runner/module-installation`. The local NATS server,

@@ -151,6 +151,7 @@ pub(super) fn governed_action_for_path(
         ["backup", "run"] => BackupRun,
         ["backup", "restore"] => BackupRestore,
         ["install"] => Install,
+        ["feedback"] => Feedback,
         _ => return None,
     })
 }
@@ -263,7 +264,13 @@ fn extract_subject(
             .or_else(|| raw_first(leaf, "pull"))
             .or_else(|| raw_first(leaf, "head")),
         EventsBind => raw_first(leaf, "procedure"),
-        EventsAlert => raw_first(leaf, "episode"),
+        EventsAlert => {
+            if leaf.try_get_one::<bool>("feedback_digest").ok().flatten() == Some(&true) {
+                Some(instrukt_runner::standing::FEEDBACK_DIGEST_EPISODE.to_owned())
+            } else {
+                raw_first(leaf, "episode")
+            }
+        }
         EventsSchema => raw_first(leaf, "event_type").or_else(|| raw_first(leaf, "name")),
         SpecsTrace => raw_first(leaf, "id").or_else(|| raw_first(leaf, "spec")),
         SpecsReserve => raw_first(leaf, "slug"),

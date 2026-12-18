@@ -269,6 +269,21 @@ Adding a company extends this boundary
 
 ## Canonical fields
 
+### Product feedback admission
+
+Configuration supplies runner with three independent machine decisions.
+A sender has one destination. Receiver authority belongs to the ingress
+computer. Curation authority belongs to a distinct reacting computer.
+Each enabled part receives only its own resolved inputs. Invalid admission
+withholds the affected part, including after a previously valid generation,
+so loss of a credential cannot turn private intake into public intake
+(`sdlc/policy/security-awareness`).
+
+The layer contract is
+`project/instrukt/spec/feature/configuration/layered-configuration`.
+The submission action and curator's grants belong to
+`project/instrukt/spec/feature/configuration/roles-and-capabilities`.
+
 ### Model endpoint admission
 
 Before admitting any model purpose, configuration checks the global

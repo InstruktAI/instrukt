@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/anomaly-notification.rs
+expression: "String::from_utf8_lossy(&refused.get_output().stderr)"
+---
+instrukt: cannot record feedback digest alert without a valid http(s) thread deep link from the runtime; restore the runtime link and retry `instrukt events alert --feedback-digest`

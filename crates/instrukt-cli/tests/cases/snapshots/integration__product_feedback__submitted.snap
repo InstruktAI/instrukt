@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/product-feedback.rs
+expression: "String::from_utf8_lossy(&run.get_output().stdout)"
+---
+feedback submitted

@@ -461,6 +461,7 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::DiskHeadroomFloor => super::super::_disk_headroom::json_schema(),
         Shape::Backup => super::super::_backup::json_schema(),
         Shape::Llm => super::super::_llm::json_schema(),
+        Shape::Feedback => super::super::_feedback::json_schema(),
         Shape::ReleaseChannel => super::super::_channel::json_schema(),
         Shape::RunnerNotify => super::super::_notify::json_schema(),
     }

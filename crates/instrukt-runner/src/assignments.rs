@@ -95,19 +95,97 @@ pub struct RecordedStart {
     pub worktree: Option<String>,
 }
 
+fn feedback_assignment(
+    home: &Home,
+    db: &StateRead,
+    caller: &SessionRef,
+) -> Result<Option<Assignment>, StateDbError> {
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT semantic_key, kind, project, checkout
+             FROM runtime_bindings
+             WHERE runtime=?1 AND session=?2
+               AND (kind='feedback' OR semantic_key LIKE 'instrukt:feedback:%')",
+        )
+        .map_err(StateDbError::sqlite(db.path()))?;
+    let rows = stmt
+        .query_map(
+            instrukt_core::state_db::rusqlite::params![caller.runtime.as_str(), caller.to_string()],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .map_err(StateDbError::sqlite(db.path()))?;
+    let platform_dir = home.platform_dir();
+    let mut found = None;
+    for row in rows {
+        let (key, kind, project, checkout) = row.map_err(StateDbError::sqlite(db.path()))?;
+        if kind != crate::keyed::FEEDBACK_KIND || !crate::keyed::is_valid_feedback_key(&key) {
+            return Err(StateDbError::invalid(
+                db.path(),
+                format!("feedback start `{key}` has incomplete or invalid identity evidence"),
+            ));
+        }
+        if project.is_some() {
+            return Err(StateDbError::invalid(
+                db.path(),
+                format!("feedback start `{key}` unexpectedly records project scope"),
+            ));
+        }
+        if std::path::Path::new(&checkout) != platform_dir.as_path() {
+            return Err(StateDbError::invalid(
+                db.path(),
+                format!(
+                    "feedback start `{key}` checkout `{checkout}` does not match the platform home"
+                ),
+            ));
+        }
+        let assignment = Assignment {
+            worker: false,
+            role: RoleName::parse(instrukt_core::config::FEEDBACK_CURATOR_ROLE)
+                .map_err(|e| StateDbError::invalid(db.path(), e.to_string()))?,
+            project: None,
+            procedure: Some(
+                SnippetId::parse(crate::keyed::FEEDBACK_CURATION_PROCEDURE)
+                    .map_err(|e| StateDbError::invalid(db.path(), e.to_string()))?,
+            ),
+            todo: None,
+            workspace: Some(checkout.into()),
+            key,
+            platform: true,
+            company: None,
+            dispatcher: None,
+        };
+        if found.as_ref().is_some_and(|a| a != &assignment) {
+            return Err(StateDbError::invalid(
+                db.path(),
+                "conflicting feedback assignments; recover the feedback start",
+            ));
+        }
+        found = Some(assignment);
+    }
+    Ok(found)
+}
+
 /// Every start this runner recorded for the caller's native session, and
-/// whether one of them is a work or standing start that must yield an
+/// whether one of them is a work, standing or feedback start that must yield an
 /// assignment. Which start carries the assignment is the owning lookup's
 /// decision. Both facts come from one read: the starts handed to the
 /// [`WorkLookup`] are exactly those the lost-assignment check counts. The
-/// standing and company lookups read their own state separately.
+/// standing, company and feedback lookups read their own state separately.
 fn recorded_starts(
     db: &StateRead,
     caller: &SessionRef,
 ) -> Result<(Vec<RecordedStart>, bool), StateDbError> {
     let mut stmt = db
         .conn()
-        .prepare("SELECT semantic_key,replaced_session,worktree,kind IN ('todo','work','task','standing') FROM runtime_bindings WHERE runtime=?1 AND session=?2")
+        .prepare("SELECT semantic_key,replaced_session,worktree,kind IN ('todo','work','task','standing','feedback') FROM runtime_bindings WHERE runtime=?1 AND session=?2")
         .map_err(StateDbError::sqlite(db.path()))?;
     let rows = stmt
         .query_map(
@@ -161,6 +239,7 @@ pub fn resolve(
         Some(standing) => Some(standing),
         None => company(home, &db, caller)?,
     };
+    let feedback = feedback_assignment(home, &db, caller)?;
     if work.is_some() && standing.is_some() {
         return Err(StateDbError::invalid(
             &home.state_db_file(),
@@ -169,7 +248,15 @@ pub fn resolve(
             ),
         ));
     }
-    let assignment = work.or(standing);
+    if feedback.is_some() && (work.is_some() || standing.is_some()) {
+        return Err(StateDbError::invalid(
+            &home.state_db_file(),
+            format!(
+                "{caller} has conflicting feedback and work/standing assignments; recover its binding"
+            ),
+        ));
+    }
+    let assignment = work.or(standing).or(feedback);
     if assignment.is_none() && known {
         return Err(StateDbError::invalid(
             &home.state_db_file(),

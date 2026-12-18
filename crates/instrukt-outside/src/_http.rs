@@ -158,6 +158,18 @@ pub fn build_single_send_client(config: &ClientConfig) -> Result<reqwest::Client
         .build()
 }
 
+/// Builds a direct single-send `reqwest::Client` with `reqwest::retry::never()`
+/// and `.no_proxy()`, bypassing ambient proxy environment variables so
+/// callers connect directly to the configured endpoint.
+pub fn build_direct_single_send_client(
+    config: &ClientConfig,
+) -> Result<reqwest::Client, reqwest::Error> {
+    client_builder(config)
+        .retry(reqwest::retry::never())
+        .no_proxy()
+        .build()
+}
+
 /// Returns a process-wide cached `reqwest::Client` with workspace defaults and
 /// redirects disabled so middleware-layer redirect and auth-header policies
 /// remain authoritative.

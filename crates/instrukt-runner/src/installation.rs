@@ -887,6 +887,21 @@ fn graphify(request: &Request<'_>, projects: &[String], report: &mut Report) {
     );
 }
 
+/// Reads the recorded machine identity without minting one on a read-only path.
+fn require_recorded_machine_id(home: &Home) -> anyhow::Result<instrukt_core::machine::MachineId> {
+    instrukt_core::machine::existing_machine_id(home)
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "invalid or unreadable machine identity; restore the recorded machine-id before receiver placement or withdrawal"
+            )
+        })?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "machine identity missing/unreadable; restore the recorded machine-id before receiver placement or withdrawal"
+            )
+        })
+}
+
 fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyhow::Result<()> {
     let global = Configuration::load_global(request.home)?;
     let mut projects = Vec::new();
@@ -896,13 +911,7 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
         let config = &record.config;
         // Ingress is a machine setting: a company document carries none.
         let ingress = global.ingress()?;
-        // Check placement without minting an identity on a read-only path.
-        let machine=std::fs::read_to_string(request.home.machine_id_file()).map_err(|_|anyhow::anyhow!("machine identity missing/unreadable; restore the recorded machine-id before receiver placement or withdrawal"))?;
-        anyhow::ensure!(
-            instrukt_core::machine::MachineId::parse(machine.trim()).is_some(),
-            "invalid machine identity; restore the recorded machine-id before receiver placement"
-        );
-        if machine.trim() != ingress.computer.as_str() {
+        if require_recorded_machine_id(request.home)? != ingress.computer {
             continue;
         }
         for (domain, source) in config.webhooks()? {
@@ -923,18 +932,22 @@ fn receiver(request: &Request<'_>, demand: &Demand, report: &mut Report) -> anyh
         && global.events_active(request.home)?
         && global.ingress_url()?.is_some()
         && let Ok(ingress) = global.ingress()
+        && require_recorded_machine_id(request.home)? == ingress.computer
     {
-        let machine = std::fs::read_to_string(request.home.machine_id_file()).map_err(|_| {
-            anyhow::anyhow!("machine identity missing/unreadable; restore the recorded machine-id before receiver placement or withdrawal")
-        })?;
-        anyhow::ensure!(
-            instrukt_core::machine::MachineId::parse(machine.trim()).is_some(),
-            "invalid machine identity; restore the recorded machine-id before receiver placement"
-        );
-        if machine.trim() == ingress.computer.as_str() {
-            ingress_port = Some(ingress.port);
-            health_probe = Some(_launch::ReceiverProbe::SignInReturn);
-            projects.push("ingress:url".into());
+        ingress_port = Some(ingress.port);
+        health_probe = Some(_launch::ReceiverProbe::SignInReturn);
+        projects.push("ingress:url".into());
+    }
+    if let instrukt_core::config::FeedbackAdmission::Admitted(cfg) =
+        instrukt_core::config::inspect_global_feedback_receiver(request.home)?
+    {
+        let ingress = global.ingress()?;
+        if require_recorded_machine_id(request.home)? == ingress.computer {
+            if ingress_port.is_none() {
+                ingress_port = Some(cfg.port());
+                health_probe = Some(_launch::ReceiverProbe::Feedback);
+            }
+            projects.push("feedback:receiver".into());
         }
     }
     if let Some(port) = ingress_port {

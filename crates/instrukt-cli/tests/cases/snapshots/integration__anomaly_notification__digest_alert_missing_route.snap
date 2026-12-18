@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/anomaly-notification.rs
+expression: "String::from_utf8_lossy(&refused.get_output().stderr)"
+---
+instrukt: cannot record feedback digest alert without an explicit `runner.notify` command or connector route; configure `runner.notify` and retry `instrukt events alert --feedback-digest`

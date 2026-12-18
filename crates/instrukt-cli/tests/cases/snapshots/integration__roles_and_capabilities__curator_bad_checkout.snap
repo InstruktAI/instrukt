@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+expression: normalized
+---
+instrukt: the state database at <instrukt-home>/state/instrukt.db holds a value this build cannot read: feedback start `instrukt:feedback:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc` checkout `<repo-checkout>` does not match the platform home

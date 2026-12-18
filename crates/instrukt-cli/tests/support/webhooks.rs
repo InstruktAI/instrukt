@@ -125,6 +125,10 @@ impl Receiver {
         Self::spawn_env(&computer.env, port)
     }
 
+    pub fn spawn_for_env(env: &crate::common::TestEnv, port: u16) -> Result<Self, String> {
+        Self::spawn_env(env, port)
+    }
+
     fn spawn_env(env: &crate::common::TestEnv, port: u16) -> Result<Self, String> {
         let log = env.log_dir().join("webhooks.log");
         let offset = match std::fs::metadata(&log) {

@@ -59,11 +59,22 @@ enum EventsCommand {
     /// active event transport and a runner processing the configured route.
     Alert {
         /// Stable deduplication key for this attention episode (1-128 printable non-whitespace ASCII characters).
-        #[arg(long)]
-        episode: String,
+        #[arg(
+            long,
+            required_unless_present = "feedback_digest",
+            conflicts_with = "feedback_digest"
+        )]
+        episode: Option<String>,
         /// Concise one-line summary for the operator (1-240 characters, no control characters).
-        #[arg(long)]
-        summary: String,
+        #[arg(
+            long,
+            required_unless_present = "feedback_digest",
+            conflicts_with = "feedback_digest"
+        )]
+        summary: Option<String>,
+        /// Record the fixed nightly product feedback digest readiness alert for the bound feedback curator session.
+        #[arg(long, conflicts_with_all = ["episode", "summary"])]
+        feedback_digest: bool,
     },
 }
 
@@ -228,19 +239,27 @@ pub fn run(args: EventsArgs, ctx: &mut Ctx, caller: SignalCaller<'_>) -> anyhow:
             )?;
             ctx.out.line(&format!("raised {identity}"))?;
         }
-        EventsCommand::Alert { episode, summary } => {
+        EventsCommand::Alert {
+            episode,
+            summary,
+            feedback_digest,
+        } => {
             let env = crate::wiring::environment(ctx)?;
             let runtimes = crate::runtimes::registry();
             let now = ctx.clock.now();
+            let kind = if feedback_digest {
+                instrukt_runner::standing::AlertKind::FeedbackDigest
+            } else {
+                instrukt_runner::standing::AlertKind::Explicit {
+                    episode: episode.as_deref().unwrap_or_default(),
+                    summary: summary.as_deref().unwrap_or_default(),
+                }
+            };
             let (event_id, outcome) = instrukt_runner::standing::alert(
                 &ctx.home,
                 &env,
                 &runtimes,
-                instrukt_runner::standing::AlertRequest {
-                    caller,
-                    episode: &episode,
-                    summary: &summary,
-                },
+                instrukt_runner::standing::AlertRequest { caller, kind },
                 now,
             )?;
             match outcome {

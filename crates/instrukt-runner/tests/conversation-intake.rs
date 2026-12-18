@@ -551,6 +551,35 @@ fn local_http_intake_keeps_signin_responsive_while_verifier_blocks()
 }
 
 #[test]
+fn local_http_intake_drains_inflight_request_on_shutdown() -> Result<(), Box<dyn std::error::Error>>
+{
+    let gate = BarrierGate::new();
+    let mut harness = LocalIngressHarness::start(Some(Arc::clone(&gate)))?;
+    let rt = instrukt_outside::runtime::runtime()?;
+    let slow_http = harness.http.clone();
+    let slow_url = format!(
+        "{}/hooks/inbound/conversations/route-alpha",
+        harness.base_url
+    );
+    let slow_task = rt.spawn(async move {
+        slow_http
+            .post(&slow_url)
+            .header("Authorization", "Bearer valid-token")
+            .header("Content-Type", "application/json")
+            .body(r#"{"id":"drain-1","type":"message","slow":true}"#)
+            .send()
+            .await
+    });
+
+    rt.block_on(gate.started.notified());
+    harness.stop()?;
+
+    let slow_resp = rt.block_on(slow_task)??;
+    assert_eq!(slow_resp.status().as_u16(), 503);
+    Ok(())
+}
+
+#[test]
 fn local_http_intake_acknowledges_ignored_activity_without_publishing()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut harness = LocalIngressHarness::start(None)?;

@@ -120,6 +120,8 @@ mod procedure_event_delivery;
 mod procedure_standing_agent;
 #[path = "cases/procedure-subscription-routing.rs"]
 mod procedure_subscription_routing;
+#[path = "cases/product-feedback.rs"]
+mod product_feedback;
 #[path = "cases/progressive-retrieval.rs"]
 mod progressive_retrieval;
 #[path = "cases/project-initialization.rs"]

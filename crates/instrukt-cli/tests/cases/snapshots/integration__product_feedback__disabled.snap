@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/product-feedback.rs
+expression: "String::from_utf8_lossy(&disabled.get_output().stderr)"
+---
+instrukt: product feedback submission is off by default; opt in globally with `instrukt config patch --global --revision <rev> --yaml 'feedback: {destination: upstream}'` (or set a custom HTTPS URL), or contribute directly at https://github.com/InstruktAI/instrukt/issues

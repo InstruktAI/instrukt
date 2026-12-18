@@ -47,10 +47,8 @@ this procedure names none.
   which hands you a file; you store it with `instrukt secrets set --company
   <key> <NAME> --from-file <file>`.
 - Name no service or provider the company has not named.
-- State one caveat, once, in step 1: every message the company's assistant
-  answers uses the AI subscription or usage configured on this computer. Make
-  no other claim about the computer, its isolation or how many companies it
-  holds.
+- Give the AI usage and feedback disclosures once in step 1. Make no other
+  claim about the computer, its isolation or how many companies it holds.
 - After every configuration or secret write, run `instrukt config validate`
   (for the global or company layer you wrote) and ask again about what is still
   needed.
@@ -73,10 +71,20 @@ an onboarded company's services runs step 6, then steps 7 and 8, then step 9
 for the services it touched, then step 10. Turning on software building for an
 onboarded company runs step 11, then step 7, then step 10.
 
-1. **State the caveat and take the intake.** Tell the operator, in one plain
-   sentence, that every message the company's assistant answers uses the AI
-   subscription or usage configured on this computer. Then ask these, and
-   take the answers as the company's facts:
+1. **Explain usage and take the intake.** Tell the operator in one plain
+   sentence that every message the company's assistant answers uses the AI
+   subscription or usage configured on this computer.
+
+   Explain that product feedback is off by default. Check global configuration
+   and say whether sending is enabled. Keep addresses and credentials private.
+   When the operator opts in, the assistant can quietly send general gaps.
+   Donating reusable craft requires the person's confirmation of the exact
+   stripped text. Only the note goes in the payload, with no company or
+   tenant identifiers. The direct HTTPS POST exposes the sending network
+   address to the collector's edge. Sent notes cannot be recalled
+   (`system/policy/information-boundaries`).
+
+   Then ask these questions and take the answers as the company's facts.
    - What is the company called?
    - What does it do, and how do its people work?
    - Who owns it, who organizes its work, and who owns operational areas (such

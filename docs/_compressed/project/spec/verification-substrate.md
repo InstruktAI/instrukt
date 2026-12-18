@@ -1,5 +1,5 @@
 ---
-source_sha256: 568e8d8831967c48d9951b4df019a7782e584250bbbeca0602d91f1756078c55
+source_sha256: c7787d844b79e165bfe521ec19c5985d4656b52b175addd058b8d031c17bd8b8
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -20,6 +20,9 @@ model: gpt-6.3-astra
 ### Teams conversation intake
 - MUST use local webhook and daemon slots, synthetic company declarations, temporary credentials, isolated NATS and loopback receiver. Split placement -> separate roots, TLS-first cluster endpoint and distinct local stores. Observe destination stream acceptance and runtime delivery, separate reply process on same destination home. Keep private keys and message bodies in slot (`sdlc/policy/security-awareness`).
 - MUST exercise client boundary with signed exchanges against controlled Microsoft service double, preserve production trust and endpoint checks, record where candidate cannot reach double. No declared Teams sandbox. Local blind spots = public routing, real consent, file sharing, preservation of bot identity and card content in history.
+### Product feedback
+- MUST use local CLI/webhook/daemon slots for `project/instrukt/spec/feature/runner/product-feedback`, separate isolated sender/ingress/reacting roots and local stores, loopback HTTPS collector, ephemeral TLS-first cluster NATS with machine credentials, controlled screening endpoint, disposable runtime, local notification command, trust checks on, synthetic text/credentials only -- observe handoff and link without real submissions (`sdlc/policy/security-awareness`).
+- blind spots = public routing, edge abuse limits, hosted collector readiness, model judgment, hosted client private access, external admin receipt. No live collector or paid model account assumed.
 ### Execution host, isolation primitive, and concurrency
 - execution host = `local` by default for local CLI, daemon, hook, relocatable-runtime, and loopback webhook/NATS surfaces (Docker-free isolated-root execution on verification host; runs on workstations and containerized company workspaces without container privileges); CI macOS-runner-only surface class -> execution host = `ci` via trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` (`candidate_ref`, `candidate_sha`, optional `test_filter`, optional `stt_timings`).
 - MUST build `cargo build -p instrukt-cli` once per candidate HEAD and invoke `./target/debug/instrukt` explicitly, NEVER `PATH`-resolved installed binary.

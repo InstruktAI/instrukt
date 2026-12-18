@@ -238,6 +238,25 @@ The signal and its target follow
 `project/instrukt/spec/feature/runner/anomaly-notification` and
 `project/instrukt/spec/feature/runner/fleet-attention`.
 
+### Product feedback permissions
+
+`feedback-submit` is the machine-wide action for `instrukt feedback`.
+The shipped default, company assistant, standing and platform agent surfaces
+include it. Focused coding assignments have no submission grant, including
+through a shared worker bundle. Effective focused grants must exclude this
+action even after bundle expansion. This keeps repository workers from
+posting outside their assignment (`sdlc/policy/security-awareness`).
+Standing and agent grants retain their awareness semantics
+(`project/instrukt/policy/standing-agent-freedom`).
+
+The curation procedure declares `feedback-curator`. Its shipped focused
+role reads the procedure and requests operator attention for its own
+digest through `operator-alert` at own scope. Only the reference-only
+form in `project/instrukt/spec/feature/runner/anomaly-notification`
+is in scope for this focused assignment. The assignment comes from
+the platform start in `project/instrukt/spec/feature/runner/session-continuity`.
+Model choice follows `project/instrukt/spec/feature/configuration/agent-selection`.
+
 ### Caller and object resolution
 
 The selected runtime adapter recognizes the native caller and maps its

@@ -184,6 +184,7 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
         standings: _workflow::standings(ctx, evidence)?,
         company: Some(company(&ctx.meter)),
         evaluation: Some(_work::evaluation(ctx)?),
+        screening: Some(_runner::text_screening()),
     })
 }
 

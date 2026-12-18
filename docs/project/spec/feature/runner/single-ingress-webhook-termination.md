@@ -52,6 +52,24 @@ machine configuration change requiring restart is applied through receiver
 lifecycle; invalid configuration leaves its last valid running configuration.
 Source declarations themselves refresh per request.
 
+### Product feedback route
+
+The exact path `/hooks/inbound/feedback` belongs to the loopback receiver
+alongside the sign-in return. Its own admission supplies receiver demand
+even without a webhook source or public sign-in address
+(`project/instrukt/spec/feature/runner/module-installation`). The edge
+preserves the POST body and authorization header, limits rate, size and
+duration and excludes both credentials and content from access logs
+(`sdlc/policy/security-awareness`).
+
+This route accepts observations under
+`project/instrukt/spec/feature/runner/product-feedback`. Its cluster
+destination is independent of signed source claims and external-fact
+subscription matching. The reacting computer consumes through an outbound
+connection alone. Before a placement change, stop submissions and finish
+the active curation pass so the next reader takes over the same consumer
+position (`project/instrukt/spec/domain/runner`).
+
 ### Publication and source-scoped repeat claims
 
 Every verified, well-formed domain-source delivery is published to the cluster

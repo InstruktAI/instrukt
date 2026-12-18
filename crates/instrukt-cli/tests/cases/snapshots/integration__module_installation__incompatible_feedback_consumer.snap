@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/module-installation.rs
+expression: incompat
+---
+nats: existing feedback stream/consumer is incompatible (consumer feedback-curator max_deliver is 3, expected unlimited (-1)); resolve manually without resetting cursor

@@ -293,6 +293,11 @@ This context emits no events.
 - **Configured model endpoints — Anti-corruption layer**. Screening
   translates each chat-completions response into an attempt outcome.
 
+- **screening → runner — Customer / Supplier.** The CLI wires the in-memory
+  screening operation into runner's nightly intake port. The caller supplies
+  the outside gate, meter, wait bound and cancellation
+  (`project/instrukt/spec/domain/runner`).
+
 ## Known caveats
 
 - The capability-free guarantee holds for a plain model with no built-in search

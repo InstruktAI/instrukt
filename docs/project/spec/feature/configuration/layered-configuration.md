@@ -101,6 +101,41 @@ non-runner machine. Installation and withdrawal are owned by
 `project/instrukt/spec/feature/runner/module-installation`; these schema rules
 install nothing.
 
+### Product feedback
+
+The global `feedback` mapping keeps the following choices independent.
+Omitting the mapping enables nothing. Project layers and company homes
+cannot supply it. Only the machine owner chooses the recipient of an
+observation (`system/policy/information-boundaries`).
+
+- `feedback.destination` selects the sender destination described in
+  `project/instrukt/spec/feature/runner/product-feedback`. A custom address
+  is an absolute HTTPS URL with a host and optional port, path and query.
+  User information and fragments are invalid. Treat the address as a
+  literal, independent of the current checkout and caller.
+- `feedback.secret` and `feedback.receiver.secret` are separate optional
+  machine secret references under
+  `project/instrukt/spec/feature/configuration/owned-files`. An enabled
+  part requires its declared secret to resolve to a nonempty bearer token.
+  A missing or malformed value is a finding at the reference. Only removal
+  of the receiver reference selects unauthenticated intake.
+- `feedback.receiver.enabled` enables intake only on the designated ingress.
+  `feedback.curation.enabled` enables the nightly pass only on the explicitly
+  named reacting computer. Both switches default to disabled. Either opt-in
+  requires distinct ingress and reactions identities and a configured
+  TLS-first cluster endpoint. The general reactions default remains available
+  to other uses. The operator keeps the cluster store off ingress and the
+  reacting computer free of public listeners.
+- Curation additionally requires admitted screening, a selected runtime and
+  an explicit operator notification route. The operator supplies a runtime
+  with usable thread links and a route to the platform administrator
+  (`project/instrukt/spec/feature/runner/anomaly-notification`).
+
+Validation and edits check the effective combination. A sender alone
+requires none of the collector's infrastructure. An invalid collector
+setting cannot redirect a sender or withdraw an unrelated inbound route
+(`sdlc/principle/design-fundamentals`).
+
 ### Automatic review enablement
 
 `review.automatic` is a boolean allowed in the project layer only and defaults

@@ -12,9 +12,17 @@ use std::time::Duration;
 
 use crate::runtime::{Presence, RuntimeAdapter, RuntimeAssignment, RuntimeStart, Thread};
 
+mod _feedback;
 mod _findings;
 use crate::sessions::SessionsError;
 use crate::state::{self, RunnerState, StateError};
+pub use _feedback::{
+    FEEDBACK_CURATION_PROCEDURE, FEEDBACK_KEY_PREFIX, feedback_key, is_valid_feedback_key,
+    start_feedback,
+};
+pub(crate) use _feedback::{
+    FEEDBACK_KIND, FeedbackRetirementSeek, maintain_obsolete_feedback_starts,
+};
 pub(crate) use _findings::note;
 
 /// The ASCII bytes `encode` escapes: all but letters, digits and `-_.~`.
@@ -103,12 +111,26 @@ impl RuntimeInvocation {
     }
 }
 
+/// Non-blocking OS lock acquisition for one `(runtime, key)` pair without
+/// mutating `runtime_key_locks.acquired_at`.
+pub(super) fn try_acquire_key_os_lock(
+    home: &Home,
+    runtime: &str,
+    key: &str,
+) -> Result<Option<LockGuard>, StateError> {
+    use sha2::{Digest, Sha256};
+    let name = Sha256::digest(format!("{runtime}:{key}").as_bytes());
+    let path = home.state_dir().join(format!("runtime-key-{name:x}.lock"));
+    LockGuard::try_acquire(&path).map_err(StateError::from)
+}
+
 /// Exclusive ownership of one key, including across processes.
 pub struct KeyGuard {
     state: RunnerState,
     runtime: String,
     key: String,
     owner: String,
+    feedback_owner: Option<_feedback::FeedbackStartOwner>,
     _lock: LockGuard,
 }
 impl KeyGuard {
@@ -119,20 +141,33 @@ impl KeyGuard {
         project: Option<&str>,
         now: Timestamp,
     ) -> Result<Self, SessionsError> {
-        use sha2::{Digest, Sha256};
+        Self::claim_inner(invocation, adapter, key, project, now, None)
+    }
+
+    pub(super) fn claim_feedback(
+        invocation: &RuntimeInvocation,
+        adapter: &dyn RuntimeAdapter,
+        feedback_owner: _feedback::FeedbackStartOwner,
+        now: Timestamp,
+    ) -> Result<Self, SessionsError> {
+        let key = feedback_owner.key().to_owned();
+        Self::claim_inner(invocation, adapter, &key, None, now, Some(feedback_owner))
+    }
+
+    fn claim_inner(
+        invocation: &RuntimeInvocation,
+        adapter: &dyn RuntimeAdapter,
+        key: &str,
+        project: Option<&str>,
+        now: Timestamp,
+        feedback_owner: Option<_feedback::FeedbackStartOwner>,
+    ) -> Result<Self, SessionsError> {
         let runtime = adapter.runtime_name().to_owned();
-        let name = Sha256::digest(format!("{runtime}:{key}").as_bytes());
-        let path = invocation
-            .home()
-            .state_dir()
-            .join(format!("runtime-key-{name:x}.lock"));
-        let lock = LockGuard::try_acquire(&path)
-            .map_err(StateError::from)?
-            .ok_or_else(|| {
-                SessionsError::Refused(format!(
-                    "runtime key `{key}` is already owned by an active dispatch"
-                ))
-            })?;
+        let lock = try_acquire_key_os_lock(invocation.home(), &runtime, key)?.ok_or_else(|| {
+            SessionsError::Refused(format!(
+                "runtime key `{key}` is already owned by an active dispatch"
+            ))
+        })?;
         let state = RunnerState::new(invocation.home());
         state.write::<_,StateError>(|tx| {
             tx.execute("INSERT INTO runtime_key_locks(runtime,semantic_key,project,owner,acquired_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(runtime,semantic_key) DO UPDATE SET owner=excluded.owner,acquired_at=excluded.acquired_at",params![runtime,key,project,invocation.owner,now.to_string()]).map_err(state::sql(&state::db_path(tx)))?; Ok(())
@@ -142,6 +177,7 @@ impl KeyGuard {
             runtime,
             key: key.into(),
             owner: invocation.owner.clone(),
+            feedback_owner,
             _lock: lock,
         })
     }
@@ -211,7 +247,7 @@ fn kind(key: &str) -> &str {
         .unwrap_or("run")
 }
 
-fn native_identity(
+pub(super) fn native_identity(
     home: &Home,
     adapter: &dyn RuntimeAdapter,
     request: &RuntimeStart,
@@ -259,6 +295,20 @@ fn persist_in(
     generation: u64,
     replaced: Option<&SessionRef>,
 ) -> Result<(), SessionsError> {
+    let row_kind = kind(&request.key);
+    if row_kind == _feedback::FEEDBACK_KIND {
+        let owner = guard.feedback_owner.as_ref().ok_or_else(|| {
+            SessionsError::Refused(
+                "feedback curation bindings require runner feedback start ownership".into(),
+            )
+        })?;
+        owner.verify_binding(request, project)?;
+    } else if guard.feedback_owner.is_some() {
+        return Err(SessionsError::Refused(format!(
+            "`{}` is not a feedback curation start",
+            request.key
+        )));
+    }
     let native = request
         .native_launch
         .as_ref()
@@ -279,7 +329,7 @@ fn persist_in(
                 '$.selection',json_extract(excluded.request,'$.selection'),
                 '$.selection_evidence',json_extract(excluded.request,'$.selection_evidence')) END,
             project_id=excluded.project_id,start_key=excluded.start_key",
-        params![guard.runtime,request.key,kind(&request.key),project,format!("{}:{}",guard.runtime,native.thread_id),request.title,(!native.project_id.is_empty()).then_some(&native.project_id),request.checkout.to_string_lossy(),native.existing_worktree.as_ref().map(|p|p.to_string_lossy()),request.worktree.as_ref().map(|w|&w.branch),request.worktree.as_ref().map(|w|&w.base),encoded,generation,native.command_id,replaced.map(ToString::to_string)]).map_err(state::sql(&state::db_path(tx)))?;
+        params![guard.runtime,request.key,row_kind,project,format!("{}:{}",guard.runtime,native.thread_id),request.title,(!native.project_id.is_empty()).then_some(&native.project_id),request.checkout.to_string_lossy(),native.existing_worktree.as_ref().map(|p|p.to_string_lossy()),request.worktree.as_ref().map(|w|&w.branch),request.worktree.as_ref().map(|w|&w.base),encoded,generation,native.command_id,replaced.map(ToString::to_string)]).map_err(state::sql(&state::db_path(tx)))?;
     Ok(())
 }
 
@@ -290,14 +340,40 @@ pub(crate) fn remember_manual(
     thread: &Thread,
     project: Option<&str>,
 ) -> Result<(), StateError> {
+    remember_binding_in(tx, runtime, input, thread, project, None)
+}
+
+fn remember_binding_in(
+    tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
+    runtime: &str,
+    input: &RuntimeStart,
+    thread: &Thread,
+    project: Option<&str>,
+    feedback_owner: Option<&_feedback::FeedbackStartOwner>,
+) -> Result<(), StateError> {
     let path = state::db_path(tx);
+    let row_kind = kind(&input.key);
+    if row_kind == _feedback::FEEDBACK_KIND {
+        let owner = feedback_owner.ok_or_else(|| {
+            state::invalid(
+                &path,
+                "feedback curation bindings require runner feedback start ownership",
+            )
+        })?;
+        owner.verify_state_binding(&path, input, project)?;
+    } else if feedback_owner.is_some() {
+        return Err(state::invalid(
+            &path,
+            format!("`{}` is not a feedback curation start", input.key),
+        ));
+    }
     let generation = tx
         .query_row(OWNER_GENERATION, params![runtime, input.key], |row| {
             row.get::<_, u64>(0)
         })
         .map_err(state::sql(&path))?;
     let request = serde_json::to_string(input).map_err(|e| state::invalid(&path, e))?;
-    tx.execute("INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,project_id,checkout,worktree,branch,base_head,accepted,request,display_title,generation) VALUES(?1,?2,?3,?4,?2,?5,?6,?7,?8,?9,?10,1,?11,?12,?13) ON CONFLICT(runtime,semantic_key) DO UPDATE SET project_id=coalesce(excluded.project_id,runtime_bindings.project_id),accepted=1,worktree=excluded.worktree",params![runtime,input.key,kind(&input.key),project,thread.session.to_string(),thread.project_id,input.checkout.to_string_lossy(),thread.worktree.as_ref().map(|p|p.to_string_lossy()),thread.branch,input.worktree.as_ref().map(|w|&w.base),request,thread.title,generation]).map_err(state::sql(&path))?;
+    tx.execute("INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,project_id,checkout,worktree,branch,base_head,accepted,request,display_title,generation) VALUES(?1,?2,?3,?4,?2,?5,?6,?7,?8,?9,?10,1,?11,?12,?13) ON CONFLICT(runtime,semantic_key) DO UPDATE SET project_id=coalesce(excluded.project_id,runtime_bindings.project_id),accepted=1,worktree=excluded.worktree",params![runtime,input.key,row_kind,project,thread.session.to_string(),thread.project_id,input.checkout.to_string_lossy(),thread.worktree.as_ref().map(|p|p.to_string_lossy()),thread.branch,input.worktree.as_ref().map(|w|&w.base),request,thread.title,generation]).map_err(state::sql(&path))?;
     Ok(())
 }
 
@@ -328,6 +404,7 @@ pub fn start(
     adapter: &dyn RuntimeAdapter,
     assignment: &RuntimeAssignment<'_>,
 ) -> Result<Launch, SessionsError> {
+    _feedback::reject_feedback_key(&assignment.request.key)?;
     let guard = KeyGuard::claim(
         assignment.invocation,
         adapter,
@@ -350,15 +427,25 @@ pub(crate) fn start_owned(
     assignment: &RuntimeAssignment<'_>,
     guard: &KeyGuard,
 ) -> Result<Launch, SessionsError> {
+    _feedback::reject_feedback_key(&assignment.request.key)?;
     start_with_work(adapter, assignment, guard, assignment.bindings)
 }
-fn start_with_work(
+pub(super) fn start_with_work(
     adapter: &dyn RuntimeAdapter,
     assignment: &RuntimeAssignment<'_>,
     guard: &KeyGuard,
     work: Option<&dyn crate::interfaces::SessionBindings>,
 ) -> Result<Launch, SessionsError> {
     let recorded = record(&guard.state, &guard.runtime, &assignment.request.key)?;
+    if let Some(owner) = guard.feedback_owner.as_ref() {
+        if let Some(captured) = recorded.request.as_ref() {
+            owner.verify_binding(captured, recorded.project.as_deref())?;
+        } else if recorded.project.is_some() {
+            return Err(SessionsError::Refused(
+                "feedback curation binding unexpectedly carries project scope".into(),
+            ));
+        }
+    }
     if recorded.accepted {
         let session = recorded
             .bound
@@ -543,12 +630,13 @@ fn accept_thread(
     work: Option<&dyn crate::interfaces::SessionBindings>,
 ) -> Result<(), SessionsError> {
     let mut accept = |tx: &instrukt_core::state_db::rusqlite::Transaction<'_>| {
-        remember_manual(
+        remember_binding_in(
             tx,
             adapter.runtime_name(),
             input,
             thread,
             assignment.project,
+            guard.feedback_owner.as_ref(),
         )?;
         crate::inputs::record_initial_in(
             tx,
@@ -653,6 +741,7 @@ pub(crate) fn recover_binding(
     thread: &Thread,
     known_request: bool,
 ) -> Result<(), SessionsError> {
+    _feedback::reject_feedback_key(&assignment.request.key)?;
     let recorded = record(&guard.state, &guard.runtime, &assignment.request.key)?;
     if recorded
         .bound
@@ -698,6 +787,7 @@ pub fn succeed(
 ) -> Result<Launch, SessionsError> {
     let invocation = assignment.invocation;
     let key = &assignment.request.key;
+    _feedback::reject_feedback_key(key)?;
     if key.starts_with(TASK_KEY_PREFIX) {
         return Err(SessionsError::Refused(
             "task executions stay with their preparing session and cannot be succeeded".into(),
@@ -775,6 +865,7 @@ pub fn rollover_present_idle(
 ) -> Result<Launch, SessionsError> {
     let invocation = assignment.invocation;
     let key = &assignment.request.key;
+    _feedback::reject_feedback_key(key)?;
     let now = assignment.now;
     let guard = KeyGuard::claim(invocation, adapter, key, assignment.project, now)?;
     let result = rollover_present_idle_claimed(invocation, adapter, assignment, &guard);
@@ -1060,7 +1151,14 @@ fn succeed_claimed(
     request = adapter.resolve_launch(&request, None)?;
     guard.state.write::<_,SessionsError>(|tx| {
         retire_in(tx,&guard.runtime,key)?;
-        persist_in(tx,guard,&request,recorded.project.as_deref(),generation,Some(original))?;
+        persist_in(
+            tx,
+            guard,
+            &request,
+            recorded.project.as_deref(),
+            generation,
+            Some(original),
+        )?;
         let failure = if misplaced {
             "misplaced target; outstanding owner work retained for successor"
         } else {

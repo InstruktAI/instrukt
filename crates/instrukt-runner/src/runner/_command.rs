@@ -75,7 +75,8 @@ impl Invocation<'_> {
         if let Command::Run { service } = command {
             super::run(&cx, clock, Duration::from_secs(60), service)?;
         } else {
-            if super::tick(&cx, &clock)? == TickOutcome::Busy {
+            let phase = super::tick_phase(&cx, &clock)?;
+            if phase.outcome == TickOutcome::Busy {
                 return Ok(TickOutcome::Busy);
             }
             if crate::history::enabled(self.home).map_err(RunnerError::from)? {
@@ -89,6 +90,41 @@ impl Invocation<'_> {
                 .is_some()
             {
                 launch(Maintenance::Retention)?;
+            }
+            if phase.feedback_due {
+                let clock: std::sync::Arc<dyn Fn() -> Timestamp + Send + Sync> =
+                    std::sync::Arc::new(clock);
+                if let Err(error) = crate::feedback::run_curation_pass(
+                    self.home,
+                    &env,
+                    &wiring,
+                    std::sync::Arc::clone(&clock),
+                    self.meter,
+                    &|| false,
+                ) {
+                    tracing::warn!(event = "feedback_curation_failed", %error);
+                }
+                if !self.meter.is_empty() {
+                    let flush_now = clock();
+                    crate::outside_calls::record_handover(self.home, self.meter.drain(), flush_now);
+                    match instrukt_core::config::Configuration::load_global(self.home) {
+                        Ok(global) => {
+                            crate::outside_calls::notify_nearing_allowances(
+                                self.home,
+                                &global,
+                                &env,
+                                wiring.company.as_deref(),
+                                flush_now,
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                event = "feedback_curation_allowance_notify_skipped",
+                                %error,
+                            );
+                        }
+                    }
+                }
             }
         }
         Ok(TickOutcome::Done)

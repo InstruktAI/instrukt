@@ -28,6 +28,14 @@ authorization and derived workflow state.
 
 ## Ubiquitous language
 
+**Feedback observation**
+: One untrusted plain-text submission. Repeated wording can come from
+  independent observations.
+
+**Curation batch**
+: The bounded set of feedback deliveries taken together at a nightly wake.
+  Only its screened safe members can enter a curation assignment.
+
 **Runner invocation**
 : One execution that performs the available work of enabled modules.
 
@@ -909,6 +917,47 @@ reach a successor only through a send, which carries that turn's files
 (`project/instrukt/spec/domain/company`,
 `project/instrukt/spec/feature/company/message-attachments`).
 
+
+#### Product feedback intake and handoff
+
+Runner owns the submission protocol, cluster intake and batch disposition
+for `project/instrukt/spec/feature/runner/product-feedback`. The external
+representation is a UTF-8 JSON object with exactly one string field,
+`text`. Preserve the original value. Reject duplicate or extra fields,
+blank text, and excess encoded body or decoded text before publication.
+The sender uses the same bounds. When authenticated, the credential travels
+only as an Authorization bearer token. No redirects, retries or response
+body forwarding occur. A successful HTTP status closes the sender's wait.
+An interrupted exchange can leave acceptance unknown
+(`sdlc/policy/state-storage`).
+
+One disjoint cluster subject carries observations to a work-queue stream.
+The broker's stream incarnation and sequence identify each observation.
+Capacity refuses a new append without evicting older work. Acknowledgement
+removes a delivery and the age bound retires even unsettled deliveries.
+Only a positive acknowledgement of storage in the intended stream permits
+acceptance. The receiver never substitutes its local endpoint
+(`project/instrukt/principle/one-home-per-concern`).
+
+The single durable pull reader takes a bounded snapshot of available work
+without waiting for arrivals. The capacity fits one curation opening.
+Revalidate the envelope at consumption. Every observation needs a conclusive
+decision from `project/instrukt/spec/domain/screening`. An unsafe decision
+excludes both the observation and the screening reason. A missing decision
+or interrupted pass leaves the batch unsettled
+(`system/policy/information-boundaries`).
+
+An empty safe set settles a fully judged batch immediately. Otherwise the
+handoff is the accepted, placement-verified opening of the exact safe set
+under `project/instrukt/spec/feature/runner/session-continuity`. The start
+key identifies the ordered safe set within its stream incarnation. A retry
+of that set reuses the binding. A changed set gets its own start and can
+repeat an observation after partial acknowledgement. The broker alone
+tracks unsettled observations (`sdlc/policy/state-storage`).
+
+Only after handoff may the reader acknowledge each member of the judged
+batch, including exclusions. Digest completion and operator alert delivery
+are independent of settlement.
 
 #### Conversation intake through ingress
 
@@ -2203,6 +2252,8 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 
 ## Use cases
 
+- **Product feedback** — `project/instrukt/spec/feature/runner/product-feedback` — submit an observation, accept it at ingress and hand screened observations to a curation thread.
+
 - **History** — [project/instrukt/spec/feature/runner/history](../feature/runner/history.md) — local extraction via runtime's non-live `ColdTextSource` and merged search across computers.
 - **Work dispatch** — `project/instrukt/spec/feature/runner/work-dispatch`
   — choose automatic or deliberate pickup of eligible work.
@@ -2444,6 +2495,11 @@ release assets and `SHA256SUMS`; and runner supplies publication's
 `instrukt status` with the local-only, lock-free `SelfUpdateStanding` query
 behind a core-declared, CLI-wired interface
 (`project/instrukt/spec/domain/context-map`).
+
+**Screening → runner** (customer/supplier). Runner requests an in-memory
+verdict per observation through the CLI-wired port to
+`project/instrukt/spec/domain/screening`. Configuration supplies the
+admitted feedback inputs (`project/instrukt/spec/domain/configuration`).
 
 ## Known caveats
 

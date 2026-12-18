@@ -1322,6 +1322,35 @@ pub struct RunnerWiring {
     /// Work's answers to other computers' evaluation requests, apart from
     /// `work` because answering does not depend on todos pickup.
     pub evaluation: Option<Arc<dyn EvaluationAnswers>>,
+    /// Stateless untrusted-text screening port supplied by the CLI composition root.
+    pub screening: Option<Arc<dyn TextScreening>>,
+}
+
+/// Outcome returned across the runner/screening port.
+///
+/// An `Unsafe` outcome intentionally omits the model's free-form reason so
+/// untrusted screening text never crosses into logs, launches or alerts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreeningOutcome {
+    Safe,
+    Unsafe,
+    Unsettled(String),
+}
+
+/// Inputs for one stateless untrusted-text screening call.
+pub struct ScreeningRequest<'a> {
+    pub home: &'a instrukt_core::home::Home,
+    pub text: &'a str,
+    pub gate: &'a instrukt_outside::Gate,
+    pub meter: &'a instrukt_outside::CallMeter,
+    pub caller: &'a str,
+    pub stop: &'a (dyn Fn() -> bool + Sync),
+    pub timeout: std::time::Duration,
+}
+
+/// Stateless untrusted-text screening port consumed by nightly feedback curation.
+pub trait TextScreening: Send + Sync {
+    fn screen(&self, request: ScreeningRequest<'_>) -> ScreeningOutcome;
 }
 
 /// Why a company port could not do what was asked, as the company words it.
@@ -1621,6 +1650,7 @@ impl std::fmt::Debug for RunnerWiring {
             .field("workflow", &self.workflow.is_some())
             .field("company", &self.company.is_some())
             .field("evaluation", &self.evaluation.is_some())
+            .field("screening", &self.screening.is_some())
             .finish()
     }
 }

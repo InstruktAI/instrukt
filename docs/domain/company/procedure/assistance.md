@@ -54,7 +54,8 @@ or, following `company/procedure/onboarding/service-connection` during an admin
 direct message, validated company configuration updates — in
 a separate worktree of the company repository (retaining the authoring worktree
 until the change is integrated or closed, never committing directly on `main`
-or staging raw material), and `instrukt bugs report` with the reads its
+or staging raw material), `instrukt feedback` under `general/procedure/feedback`,
+and `instrukt bugs report` with the reads its
 questions name, to report a defect of instrukt itself
 (`general/procedure/bug-reporting`).
 

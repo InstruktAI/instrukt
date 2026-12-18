@@ -28,6 +28,7 @@ pub(super) fn stored_reference(path: &str) -> bool {
         "mcp_clients",
         "backup",
         "llm",
+        "feedback",
     ]
     .iter()
     .any(|root| {

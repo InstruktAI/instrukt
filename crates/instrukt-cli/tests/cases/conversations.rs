@@ -1199,7 +1199,7 @@ fn archived_and_deleted_conversations_keep_saved_work() {
         instrukt conversation assignment
         Procedure: assistance/procedure/company-assistance
         Role: company-agent
-        Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any
+        Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any, feedback-submit:any
         Company: acme
         Connector: slack
         Conversation: D30
@@ -3236,7 +3236,7 @@ fn company_scoped_connector_shares_one_standing_session_across_conversations() {
         instrukt conversation assignment
         Procedure: assistance/procedure/company-assistance
         Role: company-agent
-        Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any
+        Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any, feedback-submit:any
         Company: acme
         Connector: desk
         Session scope: company (shared across admitted conversations on this connector)
@@ -3531,7 +3531,7 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
         instrukt conversation assignment
         Procedure: assistance/procedure/company-assistance
         Role: company-agent
-        Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any
+        Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any, feedback-submit:any
         Company: acme
         Connector: quiet
         Session scope: company (shared across admitted conversations on this connector)
@@ -3867,7 +3867,7 @@ fn explicit_reply_mode_suppresses_turn_output_and_delivers_company_reply_as_writ
         instrukt conversation assignment
         Procedure: assistance/procedure/company-assistance
         Role: company-agent
-        Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any
+        Resolved role capabilities: role: company-agent; class: standing; grants: docs-read:any, workspace-read:any, todo-read:any, bug-report:any, artifact-read:any, agents-read:any, config-read:any, repository-read:any, code-check:any, eval-read:any, events-read:any, installation-read:any, mcp-access:own, company-reply:own, safety-check:any, feedback-submit:any
         Company: acme
         Connector: slack
         Conversation: C1/[THREAD]

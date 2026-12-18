@@ -110,6 +110,7 @@ pub enum GovernedAction {
     BackupRun,
     BackupRestore,
     Install,
+    Feedback,
 }
 
 impl GovernedAction {
@@ -210,6 +211,7 @@ impl GovernedAction {
             Self::BackupRun => "backup.run",
             Self::BackupRestore => "backup.restore",
             Self::Install => "install",
+            Self::Feedback => "feedback",
         }
     }
 }
@@ -320,6 +322,7 @@ impl FromStr for GovernedAction {
             "backup.run" => Self::BackupRun,
             "backup.restore" => Self::BackupRestore,
             "install" => Self::Install,
+            "feedback" => Self::Feedback,
             _ => return Err(()),
         })
     }

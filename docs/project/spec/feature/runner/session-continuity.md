@@ -92,6 +92,38 @@ instrukt-owned waiting slot. Recovery here concerns only instrukt-started
 orchestrators and task runs. A completed preparation attempt can supply
 the address for a run without reopening or watching the child attempt.
 
+### Curation assignment
+
+Each screened feedback batch starts a separate unattended procedure at
+the platform execution root. Its semantic key has a distinct feedback
+kind and names the exact batch defined by `project/instrukt/spec/domain/runner`.
+The runner resolves that kind to the fixed curation procedure, role,
+platform home and own session from the captured native binding, including
+during startup. Conflicting or incomplete known assignment evidence fails
+closed (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+
+The captured opening separates trusted procedure instructions from the
+screened observations encoded as data. Observation text cannot supply
+frame boundaries, launch arguments, titles, identities or grants
+(`system/policy/information-boundaries`). The start uses ordinary keyed
+acceptance and creates no standing responsibility.
+
+The reacting home keeps one current binding per runtime and exact safe
+set, with one bounded opening per generation and one initial input
+receipt on acceptance. Growth follows nonempty nightly starts. Retries
+reuse the current generation. A successor preserves the retired generation under
+`project/instrukt/spec/feature/work/state-database`.
+
+The platform root lies outside the registered-project inventory of
+`project/instrukt/spec/feature/runner/thread-retention`. The runtime owns
+the conversation. Runner maintenance retires the current local binding,
+its captured opening and its initial input together only after the broker
+replay window has passed, the owning runtime confirms the native session
+absent and no launch or input remains unresolved. A proven unstarted
+request can retire on the same terms. Archive, inactivity and observation
+failure preserve the assignment because losing it could turn a returning
+curator into an unassigned caller (`sdlc/policy/state-storage`).
+
 ### Start keys, locks, and human-facing titles
 
 Every instrukt-owned start has a stable semantic object key independent of its

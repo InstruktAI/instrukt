@@ -26,8 +26,8 @@ use std::process::ExitCode;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{
-    agents, backup, blueprint, bugs, company, config, docs, eval, events, fleet, history, is_safe,
-    mcp, repository, review, runner, secrets, specs, sync, todo, webhooks, workspace,
+    agents, backup, blueprint, bugs, company, config, docs, eval, events, feedback, fleet, history,
+    is_safe, mcp, repository, review, runner, secrets, specs, sync, todo, webhooks, workspace,
 };
 use crate::context::Ctx;
 use instrukt_core::home::Opening;
@@ -109,6 +109,8 @@ enum Command {
     Backup(backup::BackupArgs),
     /// Check whether untrusted text is safe (free of prompt injection) before reading it.
     IsSafe(is_safe::IsSafeArgs),
+    /// Submit one generalized, plain-text product feedback observation to the machine's configured collector (off by default).
+    Feedback(feedback::FeedbackArgs),
 }
 
 fn main() -> ExitCode {
@@ -316,7 +318,7 @@ fn run() -> ExitCode {
             Err(error) => return report(&error),
         }
     }
-    let governed = authorization::governed_classification(&matches);
+    let mut governed = authorization::governed_classification(&matches);
     // As for `instrukt status`: an inspection whose caller cannot be
     // determined still runs, and a refused permission still refuses it.
     let (caller_session, caller_recorded) = match authorization::caller_identity(&ctx) {
@@ -342,6 +344,11 @@ fn run() -> ExitCode {
             return report(&error);
         }
     };
+    if let Some(cmd) = governed.as_mut()
+        && authorization::discard_curator_alert_subject(&matches, caller_recorded.as_ref())
+    {
+        cmd.subject = None;
+    }
     let admission = match &workspace_scope {
         Some(scope) => authorization::check_workspace_with_caller(
             &ctx,
@@ -454,6 +461,7 @@ fn run() -> ExitCode {
         Command::Install(args) => runner::run_install(args, &mut ctx),
         Command::Backup(args) => backup::run(args, &mut ctx),
         Command::IsSafe(args) => is_safe::run(args, &mut ctx),
+        Command::Feedback(args) => feedback::run(args, &mut ctx),
     };
     let result = outcome.and_then(|code| ctx.out.flush().map(|()| code));
     if !ctx.meter.is_empty()
@@ -654,12 +662,13 @@ fn init_tracing(command: &Command) -> anyhow::Result<()> {
         Command::Install(_) => "install",
         Command::Backup(_) => "backup",
         Command::IsSafe(_) => "is-safe",
+        Command::Feedback(_) => "feedback",
     };
     diagnostics::init(
         source,
         matches!(
             command,
-            Command::Mcp(_) | Command::Backup(_) | Command::IsSafe(_)
+            Command::Mcp(_) | Command::Backup(_) | Command::IsSafe(_) | Command::Feedback(_)
         ),
     )
 }

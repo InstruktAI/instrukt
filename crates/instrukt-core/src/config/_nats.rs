@@ -236,6 +236,19 @@ impl Configuration {
             seed,
         })
     }
+
+    /// Resolves `nats.seed` from machine `secrets.env` without requiring a local
+    /// NATS server declaration (used by cluster-only TLS clients such as product
+    /// feedback ingress and curation).
+    pub fn nats_seed(&self) -> Result<String, ConfigError> {
+        let declared = self
+            .nats_declaration()?
+            .ok_or_else(|| invalid("", "not written yet; run `instrukt install`"))?;
+        let seed_ref = declared
+            .seed
+            .ok_or_else(|| invalid("seed", "not written yet; run `instrukt install`"))?;
+        self.secret(&seed_ref)
+    }
 }
 
 fn invalid(field: &str, message: &str) -> ConfigError {

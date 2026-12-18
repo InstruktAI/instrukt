@@ -1,5 +1,5 @@
 ---
-source_sha256: e15fd3c8062f45f711801e0d5e44d12de88372d0357aa6d8a05d53136f5c0f0c
+source_sha256: f44bbbb54a66285b1e6382f4a4034cbff666bca284c78ff95a14dc8e245cf30c
 model: gpt-6.3-astra
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.
@@ -9,7 +9,7 @@ model: gpt-6.3-astra
 - MUST work with human per `general/policy/onboarding`: run and verify everything, lead human-only steps one action at a time.
 - NEVER pass secrets (token/key/password) through conversation; human uses runtime private secret entry -> file; store with `instrukt secrets set --company <key> <NAME> --from-file <file>`.
 - NEVER name service/provider company has not named.
-- MUST state only caveat once in step 1; no other claim about computer, isolation or company count.
+- MUST state AI usage and feedback disclosures once in step 1; no other claim about computer, isolation or company count.
 - MUST after every configuration or secret write run `instrukt config validate` for written global | company layer and ask again what is still needed.
 - preconditions = platform onboarding stands: `instrukt status --json` reports `machine.configured: true`, no `machine.findings`, selected `runtime`, `modules.features.standing_agents.available: true`; `instrukt agents list` reports configured profiles; work on target home computer; operator or their named company knower answers intake and is available for their steps.
 
@@ -19,7 +19,7 @@ model: gpt-6.3-astra
 - connecting/repairing onboarded company's services = step 6 -> 7 -> 8 -> 9 for touched services -> 10.
 - enabling software building for onboarded company = step 11 -> 7 -> 10.
 
-1. MUST tell operator once in one plain sentence every message company assistant answers uses AI subscription or usage configured on this computer; then ask and take answers as company facts: company name; what it does/how people work; owners, work organizers, operational area owners (business operations, HR, accounts, platform administration) with each canonical email; messaging app and workspace; services used; company's public line (what information can be shared with outsiders such as on a website or help desk vs what stays internal); whether company already has existing material (handbooks, policies, process notes, exports) to take into knowledge; GitHub account caretaker and username.
+1. MUST tell operator once in one plain sentence every message company assistant answers uses AI subscription or usage configured on this computer; explain product feedback off by default, check global configuration and state whether sending enabled, keep addresses and credentials private, operator opt-in allows quiet general gaps, craft donations require person confirming exact stripped text, payload only note without company/tenant identifiers, direct HTTPS POST exposes sending network address to collector edge, sent notes cannot be recalled (`system/policy/information-boundaries`); then ask and take answers as company facts: company name; what it does/how people work; owners, work organizers, operational area owners (business operations, HR, accounts, platform administration) with each canonical email; messaging app and workspace; services used; company's public line (what information can be shared with outsiders such as on a website or help desk vs what stays internal); whether company already has existing material (handbooks, policies, process notes, exports) to take into knowledge; GitHub account caretaker and username.
 - MUST choose key from company name (short lowercase letters, digits, dashes naming company on computer), state to operator so correctable; repository = `company-<key>`, not key; key/name -> step 2, work/leadership -> 3, messaging -> 5, services -> 6.
 2. MUST run `instrukt init --company <key> --name "<name>" --admin <github-username>` with `--human-involved` per `general/policy/human-involvement-recording`.
 - absent repository -> instrukt creates private `company-<key>` in declared company-home GitHub organisation with common skeleton, makes named GitHub admin repository admin, checks out as home/adopted project; existing repository -> checkout only, no GitHub change, name/username unused.

@@ -75,6 +75,22 @@ where the candidate binary cannot reach the double. There is no declared
 Teams sandbox. Local evidence cannot establish public routing, real consent,
 file sharing or preservation of bot identity and card content in history.
 
+### Product feedback
+
+The local CLI, webhook and daemon surfaces cover
+`project/instrukt/spec/feature/runner/product-feedback`. Use separate
+isolated sender, ingress and reacting roots, a loopback HTTPS collector,
+ephemeral TLS-first cluster NATS with machine credentials and separate
+local stores. A controlled screening endpoint, disposable runtime and
+local notification command expose the handoff and link without sending
+real observations. Keep trust checks enabled and use synthetic text
+and credentials only (`sdlc/policy/security-awareness`).
+
+The slot cannot establish public routing, edge abuse limits, hosted
+collector readiness, model judgment, private access in a hosted client
+or receipt by an external administrator. No live collector or paid model
+account is assumed.
+
 ### Execution host, isolation primitive, and concurrency
 
 - **Execution host:** `local` by default for local CLI, daemon, hook,
