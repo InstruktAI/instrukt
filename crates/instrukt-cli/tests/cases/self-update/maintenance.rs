@@ -1,48 +1,41 @@
-//! Maintenance worker lifetime, CLI re-entry isolation, hidden-flag
-//! exclusivity, `run` takeover before swap, and Linux `systemd-run` transient
-//! submission integration checks (`project/instrukt/spec/domain/runner`).
+//! Maintenance worker lifetime, CLI re-entry isolation, `run` takeover
+//! before swap, and Linux `systemd-run` transient submission integration checks
+//! (`project/instrukt/spec/domain/runner`).
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use instrukt_core::config::ReleaseChannel;
+use instrukt_core::fsx::LockGuard;
 #[cfg(target_os = "linux")]
 use instrukt_core::interfaces::{UpdateAssessment, UpdateFailureStage, UpdateStandingStatus};
 
-#[cfg(target_os = "linux")]
-use super::status_json;
 use super::{
-    checkout, configure_machine, publish_edge_release, run_version, stub_binary,
+    checkout, configure_machine, publish_edge_release, run_version, status_json, stub_binary,
     wait_for_self_update_idle,
 };
 use crate::common::{self, TestEnv};
 
 #[test]
-fn hidden_self_update_flag_is_exclusive_while_preserving_prior_switch_combinations() -> Result<()> {
+fn self_update_maintenance_runs_without_acquiring_runner_lock() -> Result<()> {
     let mut env = TestEnv::new();
     let fake = crate::common::github::start();
     let _target = configure_machine(&mut env, &fake, ReleaseChannel::Stable, None)?;
 
-    // `--self-update` conflicts with both older hidden switches.
-    env.run(env.home(), ["tick", "--self-update", "--activity-capture"])
-        .code(2);
-    env.run(
-        env.home(),
-        ["tick", "--self-update", "--retention-maintenance"],
-    )
-    .code(2);
+    // Hold `state/runner.lock` exclusively (as a live `tick` or `run` would):
+    // a regular `tick` skips as busy, whereas `tick --self-update` must still
+    // complete its self-update poll and record `last_checked_at`.
+    let state_dir = env.instrukt_home().join("state");
+    std::fs::create_dir_all(&state_dir)?;
+    let _runner_lock = LockGuard::try_acquire(&state_dir.join("runner.lock"))?
+        .context("acquire exclusive state/runner.lock")?;
 
-    // Combining only the older hidden switches remains accepted with capture precedence.
-    env.run(
-        env.home(),
-        ["tick", "--activity-capture", "--retention-maintenance"],
-    )
-    .success();
-
-    // Direct `--self-update` re-entry runs cleanly without acquiring runner.lock.
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick", "--self-update"]).success();
+
+    let st = status_json(&env)?;
+    assert_eq!(st["self_update"]["last_checked_at"], "2030-01-01T12:00:00Z");
     Ok(())
 }
 
@@ -52,11 +45,8 @@ fn maintenance_worker_yields_when_live_run_takes_over_before_swap() -> Result<()
     let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
     let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
-    let real_git = common::tool_executable("git");
 
-    let sha_a = checkout::run_git(&real_git, &fixture.author_work, &["rev-parse", "HEAD"])?
-        .trim()
-        .to_owned();
+    let sha_a = fixture.author.head();
     let sha_a12 = &sha_a[..12];
     let baseline_identity = format!("0.1.0+edge.{sha_a12}");
     let baseline_stub = stub_binary(&baseline_identity, &env.path("baseline-takeover.log"));
@@ -122,41 +112,15 @@ fn maintenance_worker_yields_when_live_run_takes_over_before_swap() -> Result<()
         original_bytes,
         "maintenance worker must yield to live `instrukt run` before binary swap"
     );
-    assert_eq!(
-        run_version(&target_bin)?,
-        format!("instrukt {baseline_identity}")
+    insta::assert_snapshot!(
+        run_version(&target_bin)?.replace(sha_a12, "<sha_a12>"),
+        @"instrukt 0.1.0+edge.<sha_a12>"
     );
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn linux_systemd_transient_submission_refusal_fallback_and_uncertain_handling() -> Result<()> {
-    // 1. Definite launch refusal falls back to published edge update cleanly.
-    let mut env = TestEnv::new();
-    let fake = crate::common::github::start();
-    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
-    let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
-    let real_git = common::tool_executable("git");
-    let sha_a = checkout::run_git(&real_git, &fixture.author_work, &["rev-parse", "HEAD"])?
-        .trim()
-        .to_owned();
-    let sha_a12 = &sha_a[..12];
-    let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &env.path("base.log"));
-    std::fs::write(&target_bin, &baseline_stub)?;
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-    let sha_b = fixture.commit_package("0.1.0", "canonical", None, "commit B")?;
-    let sha_b12 = &sha_b[..12];
-    let published_b = format!("0.1.0+edge.{sha_b12}");
-    publish_edge_release(
-        &fake,
-        "0.1.0",
-        sha_b12,
-        &stub_binary(&published_b, &env.path("pub-b.log")),
-        "2030-01-01T11:30:00Z",
-    )?;
-
-    // Place fake `systemctl` + failing `systemd-run` first on PATH with INVOCATION_ID.
+fn install_refusing_systemd_run(env: &mut TestEnv) -> Result<()> {
     let mgr_bin = env.path("mgr-bin");
     std::fs::create_dir_all(&mgr_bin)?;
     std::fs::write(mgr_bin.join("systemctl"), "#!/bin/sh\nexit 0\n")?;
@@ -175,10 +139,40 @@ fn linux_systemd_transient_submission_refusal_fallback_and_uncertain_handling() 
     let prev_path = env.injected("PATH").unwrap_or("").to_owned();
     env.set_env("PATH", &format!("{}:{prev_path}", mgr_bin.display()));
     env.set_env("INVOCATION_ID", "test-invocation-1");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_systemd_refusal_falls_back_to_published_edge_release() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
+    let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
+    let sha_a = fixture.author.head();
+    let sha_a12 = &sha_a[..12];
+    let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &env.path("base.log"));
+    std::fs::write(&target_bin, &baseline_stub)?;
+    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
+    let sha_b = fixture.commit_package("0.1.0", "canonical", None, "commit B")?;
+    let sha_b12 = &sha_b[..12];
+    let published_b = format!("0.1.0+edge.{sha_b12}");
+    publish_edge_release(
+        &fake,
+        "0.1.0",
+        sha_b12,
+        &stub_binary(&published_b, &env.path("pub-b.log")),
+        "2030-01-01T11:30:00Z",
+    )?;
+
+    install_refusing_systemd_run(&mut env)?;
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
 
     env.run(env.home(), ["tick"]).success();
-    assert_eq!(run_version(&target_bin)?, format!("instrukt {published_b}"));
+    insta::assert_snapshot!(
+        run_version(&target_bin)?.replace(sha_b12, "<sha_b12>"),
+        @"instrukt 0.1.0+edge.<sha_b12>"
+    );
     let st = status_json(&env)?;
     assert_eq!(
         st["self_update"]["standing"],
@@ -188,17 +182,40 @@ fn linux_systemd_transient_submission_refusal_fallback_and_uncertain_handling() 
         st["self_update"]["assessment"],
         UpdateAssessment::Healthy.as_str()
     );
+    Ok(())
+}
 
-    // 2. Definite refusal with no published change preserves Install preflight obstruction.
-    env.set_env("INSTRUKT_NOW", "2030-01-01T12:10:00Z");
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_systemd_refusal_with_no_published_change_records_install_failure() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
+    let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
+    let sha_a = fixture.author.head();
+    let sha_a12 = &sha_a[..12];
+    let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &env.path("base.log"));
+    std::fs::write(&target_bin, &baseline_stub)?;
+    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
+    publish_edge_release(
+        &fake,
+        "0.1.0",
+        sha_a12,
+        &baseline_stub,
+        "2030-01-01T11:00:00Z",
+    )?;
+
+    install_refusing_systemd_run(&mut env)?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+
     env.run(env.home(), ["tick"]).success();
-    let st2 = status_json(&env)?;
+    let st = status_json(&env)?;
     assert_eq!(
-        st2["self_update"]["standing"],
+        st["self_update"]["standing"],
         UpdateStandingStatus::Failed.as_str()
     );
     assert_eq!(
-        st2["self_update"]["failure_stage"],
+        st["self_update"]["failure_stage"],
         UpdateFailureStage::Install.as_str()
     );
     Ok(())

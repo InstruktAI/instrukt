@@ -846,12 +846,9 @@ fn canonical_main_installs_and_assesses_without_changing_checkout() -> Result<()
     let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
     let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
-    let real_git = common::tool_executable("git");
 
     // Baseline commit A is published on edge and installed at target_bin.
-    let sha_a = checkout::run_git(&real_git, &fixture.author_work, &["rev-parse", "HEAD"])?
-        .trim()
-        .to_owned();
+    let sha_a = fixture.author.head();
     let sha_a12 = &sha_a[..12];
     let baseline_identity = format!("0.1.0+edge.{sha_a12}");
     let baseline_log = env.path("baseline-calls.log");
@@ -877,35 +874,15 @@ fn canonical_main_installs_and_assesses_without_changing_checkout() -> Result<()
     )?;
 
     // Dirty the adopted checkout on a feature branch with broken marker and staged + unstaged edits.
-    checkout::run_git(
-        &real_git,
-        &fixture.adopted_checkout,
-        &["checkout", "-q", "-b", "feature/dirty-work"],
-    )?;
-    std::fs::write(
-        fixture.adopted_checkout.join("marker.txt"),
-        "developer-dirty\n",
-    )?;
-    std::fs::write(
-        fixture.adopted_checkout.join("staged.txt"),
-        "staged-content\n",
-    )?;
-    checkout::run_git(&real_git, &fixture.adopted_checkout, &["add", "staged.txt"])?;
-    std::fs::write(
-        fixture.adopted_checkout.join("untracked.txt"),
-        "untracked-content\n",
-    )?;
-    let branch_before = checkout::run_git(
-        &real_git,
-        &fixture.adopted_checkout,
-        &["rev-parse", "--abbrev-ref", "HEAD"],
-    )?;
-    let status_before = checkout::run_git(
-        &real_git,
-        &fixture.adopted_checkout,
-        &["status", "--porcelain=v1"],
-    )?;
-    let marker_before = std::fs::read_to_string(fixture.adopted_checkout.join("marker.txt"))?;
+    let adopted = fixture.adopted()?;
+    adopted.git(["checkout", "-q", "-b", "feature/dirty-work"]);
+    std::fs::write(adopted.path().join("marker.txt"), "developer-dirty\n")?;
+    std::fs::write(adopted.path().join("staged.txt"), "staged-content\n")?;
+    adopted.git(["add", "staged.txt"]);
+    std::fs::write(adopted.path().join("untracked.txt"), "untracked-content\n")?;
+    let branch_before = adopted.git(["rev-parse", "--abbrev-ref", "HEAD"]);
+    let status_before = adopted.git(["status", "--porcelain=v1"]);
+    let marker_before = std::fs::read_to_string(adopted.path().join("marker.txt"))?;
 
     // First due tick hands off the update pass to the finite worker and exits
     // while the worker is still blocked at the test barrier.
@@ -948,38 +925,28 @@ fn canonical_main_installs_and_assesses_without_changing_checkout() -> Result<()
     wait_for_self_update_idle(&env, Duration::from_secs(15));
 
     // Verify installed executable reports exact canonical local identity and convergence ran on pinned content.
-    assert_eq!(
-        run_version(&target_bin)?,
-        format!("instrukt {expected_identity}")
+    insta::assert_snapshot!(
+        run_version(&target_bin)?.replace(&sha_b, "<sha_b>"),
+        @"instrukt 0.1.0+local.<sha_b>"
     );
     let install_log =
         std::fs::read_to_string(env.instrukt_home().join("state/local-install-calls.log"))?;
-    assert_eq!(
-        install_log.trim(),
-        format!(
-            "install:{expected_identity}:canonical\ninstall-check:{expected_identity}:canonical"
-        )
+    insta::assert_snapshot!(
+        install_log.trim().replace(&sha_b, "<sha_b>"),
+        @"
+    install:0.1.0+local.<sha_b>:canonical
+    install-check:0.1.0+local.<sha_b>:canonical
+    "
     );
 
     // Adopted checkout's branch, index, and working files are untouched.
     assert_eq!(
-        checkout::run_git(
-            &real_git,
-            &fixture.adopted_checkout,
-            &["rev-parse", "--abbrev-ref", "HEAD"],
-        )?,
+        adopted.git(["rev-parse", "--abbrev-ref", "HEAD"]),
         branch_before
     );
+    assert_eq!(adopted.git(["status", "--porcelain=v1"]), status_before);
     assert_eq!(
-        checkout::run_git(
-            &real_git,
-            &fixture.adopted_checkout,
-            &["status", "--porcelain=v1"],
-        )?,
-        status_before
-    );
-    assert_eq!(
-        std::fs::read_to_string(fixture.adopted_checkout.join("marker.txt"))?,
+        std::fs::read_to_string(adopted.path().join("marker.txt"))?,
         marker_before
     );
     Ok(())
@@ -1102,9 +1069,9 @@ fn local_build_survives_older_edge_then_rejoins_at_equality() -> Result<()> {
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:10:00Z");
     env.run(env.home(), ["tick"]).success();
 
-    assert_eq!(
-        run_version(&target_bin)?,
-        format!("instrukt {rejoin_identity}")
+    insta::assert_snapshot!(
+        run_version(&target_bin)?.replace(sha_b12, "<sha_b12>"),
+        @"instrukt 0.1.0+edge.<sha_b12>"
     );
     insta::assert_snapshot!(
         std::fs::read_to_string(&rejoin_log)?.trim(),
@@ -1137,12 +1104,9 @@ fn failed_host_test_preserves_binary_then_accepts_published_fallback() -> Result
     let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
     let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
-    let real_git = common::tool_executable("git");
 
     // Commit A is active and published on edge.
-    let sha_a = checkout::run_git(&real_git, &fixture.author_work, &["rev-parse", "HEAD"])?
-        .trim()
-        .to_owned();
+    let sha_a = fixture.author.head();
     let sha_a12 = &sha_a[..12];
     let baseline_identity = format!("0.1.0+edge.{sha_a12}");
     let baseline_log = env.path("baseline-su7.log");
@@ -1179,9 +1143,9 @@ fn failed_host_test_preserves_binary_then_accepts_published_fallback() -> Result
     );
     wait_for_self_update_idle(&env, Duration::from_secs(15));
     assert_eq!(std::fs::read(&target_bin)?, original_bytes);
-    assert_eq!(
-        run_version(&target_bin)?,
-        format!("instrukt {baseline_identity}")
+    insta::assert_snapshot!(
+        run_version(&target_bin)?.replace(sha_a12, "<sha_a12>"),
+        @"instrukt 0.1.0+edge.<sha_a12>"
     );
 
     // Second due wake on unchanged edge A (304) and same failed tip X preserves obstruction
@@ -1247,9 +1211,9 @@ fn failed_host_test_preserves_binary_then_accepts_published_fallback() -> Result
         },
     );
     wait_for_self_update_idle(&env, Duration::from_secs(15));
-    assert_eq!(
-        run_version(&target_bin)?,
-        format!("instrukt {fallback_identity}")
+    insta::assert_snapshot!(
+        run_version(&target_bin)?.replace(sha_b12, "<sha_b12>"),
+        @"instrukt 0.1.0+edge.<sha_b12>"
     );
 
     // A further due wake with tip still at X must keep X suppressed without rebuilding.

@@ -21,8 +21,8 @@ pub const CANONICAL_REMOTE_URL: &str = "https://github.com/InstruktAI/instrukt.g
 /// Synthetic canonical remote repository + adopted local checkout fixture.
 pub struct CheckoutFixture {
     pub bare_remote: PathBuf,
-    pub author_work: PathBuf,
-    pub adopted_checkout: PathBuf,
+    pub author: common::Repo,
+    pub adopted: Option<common::Repo>,
     pub git_log: PathBuf,
 }
 
@@ -41,47 +41,39 @@ impl CheckoutFixture {
     pub fn setup(env: &mut TestEnv, adopt: bool) -> Result<Self> {
         let fixture_bin = env.path("fixture-bin");
         std::fs::create_dir_all(&fixture_bin)?;
-        let bare_remote = env.path("canonical-remote.git");
-        let author_work = env.path("remote-author");
-        let adopted_checkout = env.path("adopted-checkout");
         let git_log = env.path("git-remote.log");
 
-        // Create bare canonical remote.
-        let real_git = common::tool_executable("git");
-        run_git(
-            &real_git,
-            &env.path(""),
-            &[
-                "init",
-                "--quiet",
-                "--bare",
-                "--initial-branch=main",
-                bare_remote.to_str().context("bare path utf-8")?,
-            ],
-        )?;
+        // Create bare canonical remote and author clone via TestEnv's isolated git helpers.
+        let bare_remote = env.bare_remote("canonical-remote");
+        let author = env.clone_repo(&bare_remote, "remote-author");
 
-        // Author working clone used by the test to push canonical `main` commits.
-        run_git(
-            &real_git,
-            &env.path(""),
-            &[
-                "clone",
-                "--quiet",
-                bare_remote.to_str().context("bare path utf-8")?,
-                author_work.to_str().context("author path utf-8")?,
-            ],
-        )?;
-        configure_git_identity(&real_git, &author_work)?;
+        let mut fixture = Self {
+            bare_remote,
+            author,
+            adopted: None,
+            git_log,
+        };
+
+        // Seed commit A (baseline canonical main commit).
+        fixture.commit_package("0.1.0", "canonical", None, "seed canonical baseline")?;
+
+        if adopt {
+            let adopted = env.clone_repo(&fixture.bare_remote, "adopted-checkout");
+            env.run(adopted.path(), ["init"]).success();
+            env.run(adopted.path(), ["sync"]).success();
+            fixture.adopted = Some(adopted);
+        }
 
         // Install real Rust toolchain executables resolved outside the developer tree.
         provision_host_tools(&fixture_bin)?;
 
         // Install fixture `git` wrapper redirecting only the exact canonical URL.
+        let real_git = common::tool_executable("git");
         install_git_wrapper(
             &fixture_bin,
             &real_git,
-            bare_remote.to_str().context("bare path utf-8")?,
-            &git_log,
+            fixture.bare_remote.to_str().context("bare path utf-8")?,
+            &fixture.git_log,
             None,
         )?;
 
@@ -92,20 +84,13 @@ impl CheckoutFixture {
             .to_owned();
         env.set_env("PATH", &format!("{}:{current_path}", fixture_bin.display()));
 
-        let fixture = Self {
-            bare_remote,
-            author_work,
-            adopted_checkout,
-            git_log,
-        };
-
-        // Seed commit A (baseline canonical main commit).
-        fixture.commit_package("0.1.0", "canonical", None, "seed canonical baseline")?;
-
-        if adopt {
-            fixture.adopt_checkout(env)?;
-        }
         Ok(fixture)
+    }
+
+    pub fn adopted(&self) -> Result<&common::Repo> {
+        self.adopted
+            .as_ref()
+            .context("CheckoutFixture created without adopted checkout")
     }
 
     /// Commits a locked, dependency-free synthetic `instrukt` workspace onto
@@ -118,7 +103,7 @@ impl CheckoutFixture {
         barrier_paths: Option<(&Path, &Path)>,
         message: &str,
     ) -> Result<String> {
-        let root = &self.author_work;
+        let root = self.author.path();
         std::fs::create_dir_all(root.join("src"))?;
         std::fs::create_dir_all(root.join("scripts"))?;
 
@@ -263,38 +248,10 @@ mod tests {
         std::fs::set_permissions(&launcher_path, std::fs::Permissions::from_mode(0o755))?;
 
         std::fs::write(root.join("commit-note.txt"), format!("{message}\n"))?;
-        let real_git = common::tool_executable("git");
-        run_git(&real_git, root, &["add", "-A"])?;
-        run_git(&real_git, root, &["commit", "--quiet", "-m", message])?;
-        run_git(
-            &real_git,
-            root,
-            &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
-        )?;
-        let sha = run_git(&real_git, root, &["rev-parse", "HEAD"])?;
-        Ok(sha.trim().to_owned())
-    }
-
-    /// Clones the bare remote into `adopted_checkout` and adopts it with
-    /// `instrukt init`.
-    pub fn adopt_checkout(&self, env: &TestEnv) -> Result<()> {
-        let real_git = common::tool_executable("git");
-        run_git(
-            &real_git,
-            &env.path(""),
-            &[
-                "clone",
-                "--quiet",
-                self.bare_remote.to_str().context("bare path utf-8")?,
-                self.adopted_checkout
-                    .to_str()
-                    .context("adopted checkout path utf-8")?,
-            ],
-        )?;
-        configure_git_identity(&real_git, &self.adopted_checkout)?;
-        env.run(&self.adopted_checkout, ["init"]).success();
-        env.run(&self.adopted_checkout, ["sync"]).success();
-        Ok(())
+        let sha = self.author.commit(message);
+        self.author
+            .git(["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
+        Ok(sha)
     }
 
     /// Reads the logged remote `git` invocations (`<subcommand> <remote>`).
@@ -448,32 +405,4 @@ fn symlink_replace(source: &Path, link: &Path) -> Result<()> {
     let _ = std::fs::remove_file(link);
     std::os::unix::fs::symlink(source, link)?;
     Ok(())
-}
-
-fn configure_git_identity(real_git: &Path, dir: &Path) -> Result<()> {
-    run_git(real_git, dir, &["config", "user.name", "Test Developer"])?;
-    run_git(
-        real_git,
-        dir,
-        &["config", "user.email", "developer@example.test"],
-    )?;
-    run_git(real_git, dir, &["config", "commit.gpgsign", "false"])?;
-    Ok(())
-}
-
-pub fn run_git(real_git: &Path, dir: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new(real_git)
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .with_context(|| format!("failed to run git {args:?}"))?;
-    anyhow::ensure!(
-        output.status.success(),
-        "git {args:?} failed in {}: {}",
-        dir.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ok(String::from_utf8(output.stdout)?)
 }

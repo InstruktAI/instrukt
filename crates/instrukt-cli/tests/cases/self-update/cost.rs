@@ -164,11 +164,8 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
     let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
     let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
-    let real_git = common::tool_executable("git");
 
-    let sha_a = checkout::run_git(&real_git, &fixture.author_work, &["rev-parse", "HEAD"])?
-        .trim()
-        .to_owned();
+    let sha_a = fixture.author.head();
     let sha_a12 = &sha_a[..12];
     let baseline = format!("0.1.0+edge.{sha_a12}");
     let baseline_stub = stub_binary(&baseline, &env.path("cost-base.log"));
@@ -215,22 +212,9 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
 
     // 2. Register a second unrelated project and run an idle wake at 12:06:00Z.
     //    Project count must NOT multiply git tip queries or trigger fetches/cargo.
-    let extra_repo = env.path("extra-project");
-    std::fs::create_dir_all(&extra_repo)?;
-    checkout::run_git(&real_git, &extra_repo, &["init", "-q", "-b", "main"])?;
-    checkout::run_git(&real_git, &extra_repo, &["config", "user.name", "Test"])?;
-    checkout::run_git(
-        &real_git,
-        &extra_repo,
-        &["config", "user.email", "test@example.invalid"],
-    )?;
-    checkout::run_git(
-        &real_git,
-        &extra_repo,
-        &["config", "commit.gpgsign", "false"],
-    )?;
+    let extra_repo = env.git_repo("extra-project");
     std::fs::write(
-        extra_repo.join("instrukt.yaml"),
+        extra_repo.path().join("instrukt.yaml"),
         [
             format!("schema_version: {PROJECT_SCHEMA_VERSION}"),
             "project: other-project".to_owned(),
@@ -242,14 +226,9 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
         ]
         .join("\n"),
     )?;
-    checkout::run_git(&real_git, &extra_repo, &["add", "-A"])?;
-    checkout::run_git(
-        &real_git,
-        &extra_repo,
-        &["commit", "-q", "-m", "seed other"],
-    )?;
-    env.run(&extra_repo, ["init"]).success();
-    env.run(&extra_repo, ["sync"]).success();
+    extra_repo.commit("seed other");
+    env.run(extra_repo.path(), ["init"]).success();
+    env.run(extra_repo.path(), ["sync"]).success();
 
     // Provide remote ancestry proof for the post-local-swap unconditional release poll
     // (local.B vs older edge.A -> settles ETag on A with no downgrade).
