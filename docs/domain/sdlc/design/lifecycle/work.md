@@ -22,8 +22,8 @@ live behavioral verification.
 - `input` (and approved `prd` for features, or settled `diagnosis` for bugs)
 - project `homes`, domain specs, and working sibling capabilities
 - in-scope feature-spec scenarios
-- concise build-entry note in `implementation-plan` (or optional specialist
-  `architecture` and formal `implementation-plan` when specialist passes ran)
+- optional `log` design notes (or optional specialist `architecture` and formal
+  `implementation-plan` when specialist passes ran)
 - computed supporting context and evidence where automation can provide it
 
 **Outputs**

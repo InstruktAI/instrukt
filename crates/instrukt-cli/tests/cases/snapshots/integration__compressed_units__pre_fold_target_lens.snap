@@ -28,6 +28,19 @@ TARGET_BUDGET
       "over_budget": false
     }
   ],
+  "reading_paths": [
+    {
+      "kind": "domain",
+      "id": "acme",
+      "role": null,
+      "bytes": 45,
+      "words": 7,
+      "compressed_bytes": 45,
+      "prose_bytes": 0,
+      "compressed_snippets": 1,
+      "prose_snippets": 0
+    }
+  ],
   "findings": []
 }
 
@@ -68,6 +81,19 @@ CURRENT_BUDGET
       "bytes": 29131,
       "cap": 24000,
       "over_budget": true
+    }
+  ],
+  "reading_paths": [
+    {
+      "kind": "domain",
+      "id": "acme",
+      "role": null,
+      "bytes": 143,
+      "words": 23,
+      "compressed_bytes": 0,
+      "prose_bytes": 143,
+      "compressed_snippets": 0,
+      "prose_snippets": 1
     }
   ],
   "findings": []
@@ -112,6 +138,19 @@ OTHER_BUDGET
       "over_budget": true
     }
   ],
+  "reading_paths": [
+    {
+      "kind": "domain",
+      "id": "acme",
+      "role": null,
+      "bytes": 143,
+      "words": 23,
+      "compressed_bytes": 0,
+      "prose_bytes": 143,
+      "compressed_snippets": 0,
+      "prose_snippets": 1
+    }
+  ],
   "findings": []
 }
 
@@ -146,6 +185,19 @@ OVER_TARGET_BUDGET
       "bytes": 25723,
       "cap": 24000,
       "over_budget": true
+    }
+  ],
+  "reading_paths": [
+    {
+      "kind": "domain",
+      "id": "acme",
+      "role": null,
+      "bytes": 49,
+      "words": 7,
+      "compressed_bytes": 49,
+      "prose_bytes": 0,
+      "compressed_snippets": 1,
+      "prose_snippets": 0
     }
   ],
   "findings": []

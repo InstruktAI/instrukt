@@ -73,8 +73,7 @@ Produces:
 
 - `prd` + pending feature-spec scenarios (for `kind: feature`)
 - `diagnosis` (for non-obvious `kind: bug`)
-- a concise build-entry note in `implementation-plan` for every repository todo
-  before `--build-started` (or optional specialist `architecture` and formal
+- optional `log` design notes (or optional specialist `architecture` and formal
   multi-task `implementation-plan` when scale, cross-cutting risk, or
   multi-session coordination warrants them)
 
@@ -95,12 +94,10 @@ engineering owner.
 
 Flow:
 
-- orient in repository reality & record the build-entry note in
-  `implementation-plan` (plus optional `log` design note, or optional
-  specialist `architecture` / formal `implementation-plan`, before
-  irreversibility sign-off; irreversible todos run `plan-reviewer` before human
-  sign-off)
-- classify irreversibility & cross `--build-started` build entry
+- orient in repository reality & record any design note in `log` (or invoke
+  optional specialist `architecture` / formal `implementation-plan`)
+- classify irreversibility & cross `--build-started` build entry (activating
+  native irreversibility sign-off waiting when enabled and owed)
 - prove the riskiest seam in an early thin compiling slice, then implement,
   test, and author pending docs with continuous deterministic checks
 - independent exact-SHA static review (`build-reviewer`) + live verification

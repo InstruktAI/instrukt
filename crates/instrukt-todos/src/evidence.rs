@@ -574,10 +574,11 @@ pub enum StampFact {
         #[serde(default)]
         grounding: Grounding,
     },
-    /// `--build-started`: the original base and approved plan digest.
+    /// `--build-started`: the original base and optional plan digest.
     BuildStarted {
         base: CommitSha,
-        plan: ContentDigest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan: Option<ContentDigest>,
     },
     /// `--build-complete`: the stamped work-branch head.
     BuildComplete { head: CommitSha },
@@ -650,8 +651,8 @@ pub enum StampFact {
     /// "Stamp forms").
     Irreversibility { irreversible: bool, reason: String },
     /// Internal stamp recorded idempotently when `--build-started` refuses a
-    /// plan-less fast-tracked todo for missing irreversibility sign-off,
-    /// marking it as waiting for human sign-off on `target` (`stamps`,
+    /// continuing-owner todo for missing irreversibility sign-off, marking it
+    /// as waiting for human sign-off on `target` (`stamps`,
     /// "Automatic build-entry gate stamps").
     IrreversibilityWait { target: ContentDigest },
 }
@@ -700,12 +701,13 @@ pub fn latest_irreversibility(stamps: &[StampRecord]) -> Option<(&StampRecord, b
 
 /// Whether a current `IrreversibilityWait` stamp binds the todo's current
 /// preparation digest and strictly follows its latest preparation artifact
-/// version.
+/// version and any plan invalidation (`Kickback` or substantive `DriftReviewed`).
 pub fn current_irreversibility_wait(stamps: &[StampRecord], artifacts: &[ArtifactHistory]) -> bool {
     let Some(prep_digest) = preparation_digest(artifacts) else {
         return false;
     };
     let latest_prep_seq = latest_preparation_artifact_seq(artifacts);
+    let latest_invalidation = latest_plan_invalidation_seq(stamps).unwrap_or(0);
     stamps
         .iter()
         .rev()
@@ -713,7 +715,9 @@ pub fn current_irreversibility_wait(stamps: &[StampRecord], artifacts: &[Artifac
             StampFact::IrreversibilityWait { target } => Some((stamp.sequence, target)),
             _ => None,
         })
-        .is_some_and(|(seq, target)| *target == prep_digest && seq > latest_prep_seq)
+        .is_some_and(|(seq, target)| {
+            *target == prep_digest && seq > latest_prep_seq && seq > latest_invalidation
+        })
 }
 
 /// Latest stamp sequence invalidating `plan_review` (and any standing build
@@ -956,11 +960,51 @@ mod tests {
         let stamps = vec![test_stamp(
             StampFact::BuildStarted {
                 base: CommitSha::parse(&"a".repeat(40)).unwrap(),
-                plan: ContentDigest::of("plan v1"),
+                plan: Some(ContentDigest::of("plan v1")),
             },
             3,
         )];
         assert!(in_active_build(&stamps, &artifacts));
+    }
+
+    #[test]
+    fn in_active_build_is_true_after_plan_free_build_started() {
+        let artifacts = vec![test_artifact(artifact_names::INPUT, "intent", 1)];
+        let stamps = vec![test_stamp(
+            StampFact::BuildStarted {
+                base: CommitSha::parse(&"a".repeat(40)).unwrap(),
+                plan: None,
+            },
+            2,
+        )];
+        assert!(in_active_build(&stamps, &artifacts));
+    }
+
+    #[test]
+    fn build_started_deserializes_with_and_without_plan_digest() {
+        let base = "a".repeat(40);
+        let with_plan: StampFact = serde_json::from_value(serde_json::json!({
+            "fact": "build_started",
+            "base": base,
+            "plan": "sha256:abc",
+        }))
+        .unwrap();
+        assert!(matches!(
+            with_plan,
+            StampFact::BuildStarted { plan: Some(_), .. }
+        ));
+
+        let without_plan: StampFact = serde_json::from_value(serde_json::json!({
+            "fact": "build_started",
+            "base": "b".repeat(40),
+        }))
+        .unwrap();
+        assert!(matches!(
+            without_plan,
+            StampFact::BuildStarted { plan: None, .. }
+        ));
+        let serialized = serde_json::to_value(&without_plan).unwrap();
+        assert!(serialized.get("plan").is_none());
     }
 
     #[test]
@@ -973,7 +1017,7 @@ mod tests {
             test_stamp(
                 StampFact::BuildStarted {
                     base: CommitSha::parse(&"a".repeat(40)).unwrap(),
-                    plan: ContentDigest::of("plan v1"),
+                    plan: Some(ContentDigest::of("plan v1")),
                 },
                 3,
             ),

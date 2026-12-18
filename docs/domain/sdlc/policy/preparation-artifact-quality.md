@@ -317,11 +317,13 @@ before full code reality is met, not stone tablets.
   mitigation factors, or rollback/recovery posture — because `log` and pending
   snippets are excluded from the irreversibility sign-off preparation digest,
   the continuing owner MUST classify irreversibility if not yet classified and
-  update `implementation-plan` (and `architecture` when present) with the
-  revised crossing, mitigation, and rollback/recovery posture so any prior
-  sign-off invalidates; when `workflow.irreversible_sign_off` is enabled, run
-  `plan-reviewer`, obtain fresh human irreversibility sign-off, and re-cross
-  `--build-started` before continuing executable work or handing off. A
+  update the affected preparation artifact (`implementation-plan` or
+  `architecture` when present, or `prd`/`input` otherwise) with the revised
+  crossing, mitigation, and rollback/recovery posture so any prior sign-off
+  invalidates; when `workflow.irreversible_sign_off` is enabled, attempt
+  `--build-started` to activate native sign-off waiting, obtain fresh human
+  irreversibility sign-off, and re-cross `--build-started` before continuing
+  executable work or handing off. A
   delegated builder pauses and surfaces any design contradiction to
   `todo-orchestrator` for design reconsideration rather than silently inventing
   parallel mechanisms or patching around it.
@@ -667,15 +669,6 @@ does not admit a use case. Preparation creates no executable tests. Quality rule
 Formal `implementation-plan` artifacts (authored when an optional planning pass
 is dispatched to guide a separate builder or coordinate multi-session work) must
 provide enough detail to execute without guessing:
-
-*(Continuing-owner build-entry note: on the default continuing-owner route
-without a separate specialist planning pass, a concise build-entry note in
-`implementation-plan` carrying target scope, brief approach, concrete
-one-way-door mitigation and rollback/recovery posture when irreversible, a
-verified root-cause statement when an obvious `bug` skipped a separate
-`diagnosis` artifact, and one ` ```referenced-paths ` block of expected touched
-files for code-drift detection satisfies build entry without requiring the
-formal multi-task plan structure below.)*
 
 - **Every task begins with references to the upstream items it delivers** —
   by artifact path and section header, e.g.

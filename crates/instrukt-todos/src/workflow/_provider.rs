@@ -905,7 +905,10 @@ pub fn dispatch_phase(evidence: &TodoEvidence) -> AutostartPhase {
         return AutostartPhase::Work;
     }
     let ledger = Ledger::new(evidence);
-    if plan_approved(&ledger) && prd_approval_satisfied(evidence) {
+    if (plan_approved(&ledger)
+        || crate::evidence::current_irreversibility_wait(&evidence.stamps, &evidence.artifacts))
+        && prd_approval_satisfied(evidence)
+    {
         AutostartPhase::Work
     } else {
         AutostartPhase::Prep
@@ -2156,7 +2159,7 @@ mod tests {
         evidence.stamps.push(phase_stamp(
             StampFact::BuildStarted {
                 base: sha('a'),
-                plan: digest("plan-v1"),
+                plan: Some(digest("plan-v1")),
             },
             11,
         ));
@@ -2524,6 +2527,7 @@ mod tests {
             11,
         ));
         assert!(waiting_for_irreversibility_sign_off(&bug, true));
+        assert_eq!(dispatch_phase(&bug), AutostartPhase::Work);
 
         // Revising input clears the stale wait marker so prep can continue.
         bug.artifacts[0].versions.push(ArtifactVersion {
@@ -2535,6 +2539,56 @@ mod tests {
             grounding: crate::evidence::Grounding::default(),
         });
         assert!(!waiting_for_irreversibility_sign_off(&bug, true));
+        assert_eq!(dispatch_phase(&bug), AutostartPhase::Prep);
+    }
+
+    #[test]
+    fn continuing_owner_irreversibility_wait_drives_work_phase_and_invalidates_on_kickback() {
+        let mut change = todo(TodoKind::Change)
+            .artifact(artifact_names::INPUT, "change v1")
+            .build();
+        change
+            .stamps
+            .push(irr_stamp(true, "drops legacy table", 10));
+        let prep_v1 = crate::evidence::preparation_digest(&change.artifacts).unwrap();
+        change.stamps.push(phase_stamp(
+            StampFact::IrreversibilityWait {
+                target: prep_v1.clone(),
+            },
+            11,
+        ));
+        assert!(waiting_for_irreversibility_sign_off(&change, true));
+        assert_eq!(dispatch_phase(&change), AutostartPhase::Work);
+
+        // Human sign-off clears the wait while keeping work phase ready for pickup.
+        change.stamps.push(phase_stamp(
+            StampFact::Approval {
+                gate: ApprovalGate::Irreversibility,
+                by: ApprovedBy::Human,
+                target: prep_v1,
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                source_action: None,
+            },
+            12,
+        ));
+        assert!(!waiting_for_irreversibility_sign_off(&change, true));
+        assert_eq!(dispatch_phase(&change), AutostartPhase::Work);
+
+        // Kickback invalidates the wait marker and returns dispatch phase to Prep.
+        change.stamps.push(phase_stamp(
+            StampFact::Kickback {
+                reason: "rethink".into(),
+                input: digest("change v1"),
+                invalidated_plan: None,
+                invalidated_reviews: crate::evidence::plan_review_only(),
+            },
+            13,
+        ));
+        assert_eq!(dispatch_phase(&change), AutostartPhase::Prep);
     }
 
     #[test]
@@ -2547,7 +2601,7 @@ mod tests {
         ev.stamps.push(phase_stamp(
             StampFact::BuildStarted {
                 base: sha('a'),
-                plan: digest("plan v1"),
+                plan: Some(digest("plan v1")),
             },
             10,
         ));

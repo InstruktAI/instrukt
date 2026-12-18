@@ -1,9 +1,9 @@
 ---
-source_sha256: 7bae07d49f001724dd19246420a1131fb66e76538e9b545d5b05ee04b4675387
+source_sha256: f45e0b055ed67ac6afa848dca1f7422b17ab30c33dc28f1c52a16c438587c62a
 model: gemini-4-neon
 ---
 - work = realize authorized intent economically through continuing engineering ownership paired with independent exact-SHA review and live behavioral verification.
-- inputs = `input` (approved `prd` for features, settled `diagnosis` for bugs), project `homes`, domain specs, working sibling capabilities, in-scope feature-spec scenarios, concise build-entry note in `implementation-plan` (or optional specialist `architecture` and formal `implementation-plan`), supporting automation evidence.
+- inputs = `input` (approved `prd` for features, settled `diagnosis` for bugs), project `homes`, domain specs, working sibling capabilities, in-scope feature-spec scenarios, optional `log` design notes (or optional specialist `architecture` and formal `implementation-plan`), supporting automation evidence.
 - outputs = implemented change + pending contract updates in `<slug>/work`, independent `build_review` and `--verification` findings, approved, verified exact candidate HEAD ready for integration.
 - MUST bind delivery to authorized intent (`input`, approved `prd`, `diagnosis`) and standing invariants; technical designs and optional plans = falsifiable hypotheses, not stone tablets.
 - PREFER one continuing engineering owner (`todo-orchestrator`) owning discovery, thin-slice proof, implementation, pending docs and remediation directly in `<slug>/work` while no child workspace attempt is open; delegated `builder` = optional when delegation earns its keep (and NEVER edits upstream prepare artifacts while delegated).

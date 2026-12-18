@@ -26,7 +26,7 @@ status of the human approval gates.
   (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`). The
   todo enters `waiting_for_human_approval` for this gate once it reaches a
   blocked boundary: planned work with an approved `implementation-plan` and
-  satisfied PRD approval, a plan-less fast-tracked `change` or `bug` with a
+  satisfied PRD approval, a continuing-owner repository todo with a
   current internal `irreversibility_wait` stamp recorded on its build-entry
   attempt (`project/instrukt/spec/feature/work/stamps`), or a todo already in
   active build. Unstarted and mid-preparation todos — including `change` or

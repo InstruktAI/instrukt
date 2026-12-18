@@ -1822,9 +1822,10 @@ fn fact(fact: &StampFact) -> String {
                 DriftClass::Substantive => "substantive",
             }
         ),
-        StampFact::BuildStarted { base, plan } => {
-            format!("build started — base {base}, plan {plan}")
-        }
+        StampFact::BuildStarted { base, plan } => match plan {
+            Some(plan) => format!("build started — base {base}, plan {plan}"),
+            None => format!("build started — base {base}"),
+        },
         StampFact::PreparationHeadReviewed {
             verdict,
             head,

@@ -1404,3 +1404,241 @@ fn mid_flight_sign_off_toggle_reflects_without_board_or_while_held_and_goes_quie
     );
     Ok(())
 }
+
+#[test]
+fn continuing_owner_plan_free_build_entry_and_native_sign_off_dispatch_without_plan_review()
+-> Result<()> {
+    let tracked = Tracked::without_nats(true);
+    let cfg = tracked.repo.read("instrukt.yaml");
+    tracked.repo.write(
+        "instrukt.yaml",
+        &cfg.replace(
+            "runner: {autostart: {enabled: true}}",
+            "runner: {autostart: {enabled: true, prep: {enabled: false}, work: {enabled: true}}}",
+        )
+        .replace(
+            "workflow: {domain: acme}",
+            "workflow: {domain: acme, irreversible_sign_off: true}",
+        ),
+    );
+    tracked
+        .repo
+        .commit("config: prep off, work on, irreversible sign-off on");
+
+    // 1. Reversible plan-free change crosses --build-started directly without implementation-plan.
+    tracked.todo([
+        "create",
+        "plan-free-rev",
+        "Small reversible runtime alignment.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    tracked.todo([
+        "stamp",
+        "plan-free-rev",
+        "--irreversible",
+        "false",
+        "--reason",
+        "reversible change",
+    ]);
+    let build_out = crate::common::stdout(
+        &tracked
+            .env
+            .instrukt(tracked.repo.path())
+            .args(["todo", "stamp", "plan-free-rev", "--build-started"])
+            .assert()
+            .success(),
+    );
+    assert!(
+        build_out.contains("build started — base ") && !build_out.contains(", plan "),
+        "plan-free build-started output should omit plan digest: {build_out}"
+    );
+    let show_rev = crate::common::stdout(
+        &tracked
+            .env
+            .instrukt(tracked.repo.path())
+            .args(["todo", "show", "plan-free-rev"])
+            .assert()
+            .success(),
+    );
+    assert!(
+        show_rev.contains("build started — base ") && !show_rev.contains(", plan "),
+        "todo show should render plan-free build-started cleanly: {show_rev}"
+    );
+
+    // Hold plan-free-rev after verifying plan-free --build-started so runner pickup counts below
+    // isolate the irreversible todos.
+    tracked.todo([
+        "update",
+        "plan-free-rev",
+        "--hold",
+        "--reason",
+        "verified",
+        "--needs-human",
+        "false",
+    ]);
+
+    // 2. Task todos refuse --build-started.
+    tracked.todo([
+        "create",
+        "task-no-build",
+        "Recurring task.",
+        "--kind",
+        "task",
+        "--approved",
+    ]);
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", "task-no-build", "--build-started"])
+        .assert()
+        .failure();
+
+    // 3. Plan-free irreversible change AND unreviewed-plan irreversible change both activate
+    //    native IrreversibilityWait on --build-started without plan-reviewer, reflect
+    //    needs-sign-off on GitHub, dispatch into work (prep: false, work: true) after sign-off,
+    //    and succeed on --build-started after sign-off.
+    tracked.todo([
+        "create",
+        "irr-plan-free",
+        "Drop legacy column without formal plan.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    tracked.todo([
+        "stamp",
+        "irr-plan-free",
+        "--irreversible",
+        "true",
+        "--reason",
+        "drops legacy column",
+    ]);
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", "irr-plan-free", "--build-started"])
+        .assert()
+        .failure();
+
+    tracked.todo([
+        "create",
+        "irr-unreviewed-plan",
+        "Drop legacy index with optional unreviewed plan note.",
+        "--kind",
+        "change",
+        "--approved",
+    ]);
+    tracked.todo([
+        "artifacts",
+        "write",
+        "irr-unreviewed-plan",
+        "implementation-plan",
+        "Optional design note without plan-reviewer.",
+    ]);
+    tracked.todo([
+        "stamp",
+        "irr-unreviewed-plan",
+        "--irreversible",
+        "true",
+        "--reason",
+        "drops legacy index",
+    ]);
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", "irr-unreviewed-plan", "--build-started"])
+        .assert()
+        .failure();
+
+    // Both sit in waiting_for_human_approval without dispatching while awaiting sign-off.
+    tracked.tick();
+    assert_eq!(tracked.rt.started_count(), 0);
+
+    // Local human sign-off on irr-unreviewed-plan clears wait -> runner dispatches in work phase
+    // even with prep.enabled: false, and --build-started succeeds.
+    tracked.todo([
+        "stamp",
+        "irr-unreviewed-plan",
+        "--irreversible-sign-off",
+        "--by",
+        "human",
+        "--session",
+        "thread-host:thread-99",
+    ]);
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", "irr-unreviewed-plan", "--build-started"])
+        .assert()
+        .success();
+
+    // GitHub owner removes needs-sign-off on irr-plan-free -> runner picks it up in work phase
+    // (prep: false, work: true) without plan_review, and --build-started succeeds after sign-off.
+    let issue_num = tracked
+        .github
+        .issues(REPOSITORY)
+        .unwrap()
+        .into_iter()
+        .find(|issue| issue["title"].as_str() == Some("irr-plan-free"))
+        .and_then(|issue| issue["number"].as_u64())
+        .context("expected issue for irr-plan-free")?;
+    let labels = issue_labels(&tracked, issue_num)?;
+    assert!(
+        labels.contains(&"needs-sign-off".to_owned()),
+        "expected needs-sign-off on plan-free irreversible change: {labels:?}"
+    );
+    tracked
+        .github
+        .set_collaborator_permission(REPOSITORY, "alice", "admin")
+        .unwrap();
+    tracked
+        .github
+        .edit_issue(REPOSITORY, issue_num, |issue| {
+            issue.labels.retain(|l| l != "needs-sign-off");
+        })
+        .unwrap();
+    tracked
+        .github
+        .seed_event(
+            REPOSITORY,
+            issue_num,
+            serde_json::json!({
+                "event": "unlabeled",
+                "label": {"name": "needs-sign-off"},
+                "actor": {"login": "alice", "id": 100, "node_id": "U_100", "type": "User"},
+                "created_at": "2026-11-06T12:00:00Z"
+            }),
+        )
+        .unwrap();
+
+    tracked.tick_sweep();
+    assert_eq!(
+        tracked.rt.started_count(),
+        2,
+        "both locally and GitHub signed-off continuing-owner changes must dispatch in work phase even with prep autostart disabled"
+    );
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", "irr-plan-free", "--build-started"])
+        .assert()
+        .success();
+
+    // Revising preparation after sign-off invalidates sign-off and re-blocks --build-started.
+    tracked.todo([
+        "artifacts",
+        "write",
+        "irr-plan-free",
+        "input",
+        "Revised crossing altering rollback posture.",
+    ]);
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", "irr-plan-free", "--build-started"])
+        .assert()
+        .failure();
+    Ok(())
+}

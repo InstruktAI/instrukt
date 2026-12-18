@@ -69,41 +69,24 @@ rejection pass.)
 2. **Design, cross build entry, and prove risky seams early.**
    - **Continuing engineering owner (`todo-orchestrator`) only:**
      - For substantial, cross-cutting, or external-boundary work, write a
-       concise design note (in `log`, or inside the build-entry
-       `implementation-plan` note below *before* irreversibility sign-off so
-       later preparation writes never invalidate sign-off): the nearest
-       existing end-to-end operation, the precise missing capability, any new
-       durable state or contracts, and the smallest executable experiment
-       capable of falsifying the approach.
-     - **Build-entry note (all repository todos, routine and substantial):**
-       when no qualifying `implementation-plan` already exists (reuse an
-       existing qualifying plan rather than rewriting it, because rewriting
-       creates a new version and invalidates prior irreversibility sign-off),
-       the continuing owner writes a concise build-entry note (target scope,
-       brief approach, concrete one-way-door mitigation and rollback/recovery
-       posture when irreversible, verified root-cause statement when an obvious
-       `bug` skipped a separate `diagnosis` artifact, and one
-       ` ```referenced-paths ` block of expected touched files for code-drift
-       detection) into `implementation-plan` *before* irreversibility
-       classification and `--build-started` (under the continuing-owner
-       build-entry note contract in `sdlc/policy/preparation-artifact-quality`).
+       concise design note in `log`: the nearest existing end-to-end operation,
+       the precise missing capability, any new durable state or contracts, and
+       the smallest executable experiment capable of falsifying the approach.
+     - No placeholder `implementation-plan` artifact is required for build entry
+       on the default continuing-owner route.
    - **Before writing executable code** (including any thin-slice proof):
      - The continuing engineering owner classifies any one-way-door
-       irreversibility honestly first. Whenever the todo is classified
-       irreversible (including when first classified irreversible here) and
-       `workflow.irreversible_sign_off` is enabled with no current human
-       sign-off, ensure `implementation-plan` carries concrete mitigation and
-       rollback/recovery posture, author any required pending contract/scenario
-       updates and reserve bindings (`instrukt specs reserve`) in `<slug>/work`,
-       and follow `sdlc/procedure/lifecycle/overview` (run `plan-reviewer` to
-       record `plan_review: approve` before unclaiming rather than placing a
-       manual hold) so native GitHub and local sign-off wakeups remain intact.
-     - Once any required approval and sign-off are current, record
+       irreversibility honestly first and records
        `instrukt todo stamp {slug} --build-started` from `<slug>/work`
        (enforcing PRD approval, holds, irreversibility sign-off,
        `runner.autostart.work` holds, and recording the `<slug>/work` branch for
-       PR reflection). Never write or rewrite `architecture` or
-       `implementation-plan` after human irreversibility sign-off without
+       PR reflection). When the todo is classified irreversible with
+       `workflow.irreversible_sign_off` enabled and no current human sign-off,
+       attempting `--build-started` records native `irreversibility_wait` and
+       refuses so native GitHub and local sign-off wakeups activate cleanly
+       without needing `plan-reviewer` or a manual hold
+       (`sdlc/procedure/lifecycle/overview`). Never write or rewrite a
+       preparation artifact after human irreversibility sign-off without
        re-obtaining sign-off.
      - An optional delegated `builder` never writes or rewrites
        `implementation-plan` or other upstream preparation artifacts; it
