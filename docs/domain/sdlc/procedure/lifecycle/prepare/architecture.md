@@ -266,12 +266,12 @@ the mismatch and resolve it through a grounded adaptation, a separately-owned
 platform gap, or an explicit architectural alternative; never improvise a
 one-off silently.
 
-### 5. Complete and return to `todo-orchestrator`
+### 5. Complete and return to `todo-owner`
 
 When dispatched as a separate specialist role and the `architecture` artifact
 and pending structural doc updates are committed in `<slug>/work`, stamp
 `instrukt todo stamp {slug} --role-complete` and end your turn.
-`todo-orchestrator` reads the factual ledger (`instrukt todo show {slug} --json`)
+`todo-owner` reads the factual ledger (`instrukt todo show {slug} --json`)
 and dispatches an independent `architecture-reviewer` (or continues directly
 when no separate architecture review was scheduled). On `needs_work`, read
 `architecture-review-findings` and apply the finding-validation, disposition,

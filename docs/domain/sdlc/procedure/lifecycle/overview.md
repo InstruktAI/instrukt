@@ -3,7 +3,7 @@ eval: true
 activation_trigger: Use when asked to orchestrate a todo, drive instrukt todo work for a slug, or learn how the prose-routed lifecycle works.
 description: 'Unified prose-routed todo orchestrator playbook. Inspect factual ledger, route composable primitives by scope and blast radius, enforce three hard integrity invariants, and hand verified candidates to integrate.'
 visibility: local
-role: todo-orchestrator
+role: todo-owner
 parameters:
   - name: slug
     required: true
@@ -22,7 +22,7 @@ parameters:
 ## Goal
 
 Drive a todo end-to-end as its **continuing engineering owner** in one
-`todo-orchestrator` session using one `<slug>/work` worktree and a facts-only
+`todo-owner` session using one `<slug>/work` worktree and a facts-only
 ledger (`instrukt todo show <slug>` / `instrukt todo work <slug>`). Give
 frontier intelligence repository truth, end-to-end engineering ownership from
 discovery through remediation, early independent challenge and executable
@@ -55,14 +55,14 @@ be left to judgment (`sdlc/policy/code-quality`).
 
 ### Continuing Engineering Ownership (Default Route)
 
-One continuing engineering owner (`todo-orchestrator`, operating under
+One continuing engineering owner (`todo-owner`, operating under
 `sdlc/policy/orchestrator-jurisdiction`) owns discovery, technical design,
 early executable proof, implementation, testing, pending documentation updates,
-and remediation directly in `<slug>/work` while no child workspace attempt is
-open. Separate `architect`, `planner`, `plan-reviewer`, `builder`, `deferrer`,
-and `finalizer` dispatches are **optional specialist procedures**, invoked only
-when scale, specialization, or genuine architectural contention earns the
-handoff.
+drift adjudication, deferral triage, finalization, and remediation directly in
+`<slug>/work` while no child workspace attempt is open. Separate `architect`,
+`planner`, `plan-reviewer`, and `builder` dispatches are **optional specialist
+procedures**, invoked only when scale, specialization, or genuine architectural
+contention earns the handoff.
 
 Keep the **hard-boundary and consequential-evidence stamps** in normal flow:
 build entry (`--build-started`, which enforces PRD approval, irreversibility
@@ -71,13 +71,13 @@ for PR reflection and owner-approval gates), independent `build_review`
 verdicts, independent `--verification` dispositions, human approval and
 irreversibility gates, `--drift-reviewed` (whenever the factual ledger reports
 pending drift on a retained preparation artifact), `--deferrals-processed`
-(whenever a `deferrals` artifact exists on the todo, recorded directly by the
-continuing owner or optional `deferrer` after triaging entries so the ledger's
-open-deferrals check clears), `--finalize-ready`, `--kickback`, and scheduled
-task occurrences. Optional-specialist completion and skip stamps
-(`architecture_review`, `plan_review`, `architecture_skipped`, `intent-checked`,
-`build-complete`) are used only when an optional specialist pass runs (or when
-`--build-complete` clears a stale finalize-ready state on a same-head revision).
+(whenever a `deferrals` artifact exists on the todo, recorded by `todo-owner`
+after triaging entries so the ledger's open-deferrals check clears),
+`--finalize-ready`, `--kickback`, and scheduled task occurrences.
+Optional-specialist completion and skip stamps (`architecture_review`,
+`plan_review`, `architecture_skipped`, `intent-checked`, `build-complete`) are
+used only when an optional specialist pass runs (or when `--build-complete`
+clears a stale finalize-ready state on a same-head revision).
 
 - **Repository work (`bug`, `change`, or `feature` after human PRD approval):**
   1. **Orient in repository reality first.** Ground five things before designing
@@ -100,8 +100,8 @@ task occurrences. Optional-specialist completion and skip stamps
      or an optional independent `diagnoser`). If the factual ledger reports
      pending drift on a retained preparation artifact (`prd`, `architecture`, or
      `implementation-plan`), adjudicate and record `--drift-reviewed` yourself
-     (or via optional `drift-analyzer`) before building so substantive PRD drift
-     re-engages human approval.
+     (`sdlc/procedure/lifecycle/prepare/drift-analyze`) before building so
+     substantive PRD drift re-engages human approval.
   2. **Design and challenge before crossing build entry.**
      - For substantial, cross-cutting, or external-boundary work:
        - Write a concise, falsifiable design note in `log`: the nearest
@@ -173,8 +173,8 @@ task occurrences. Optional-specialist completion and skip stamps
      ownership without reconstructing this conversation. When any out-of-scope
      entries are recorded in `deferrals`, load
      `sdlc/policy/todo-creation-discipline` on demand, triage every entry
-     directly, and record `instrukt todo stamp {slug} --deferrals-processed`
-     (or dispatch optional `deferrer`) before finalization.
+     directly (`sdlc/procedure/lifecycle/work/deferrals`), and record
+     `instrukt todo stamp {slug} --deferrals-processed` before finalization.
   5. **Independent review & live verification on the exact clean HEAD.**
      Dispatch an independent `build-reviewer`
      (`sdlc/procedure/lifecycle/work/review-build`) against the exact clean
@@ -321,7 +321,7 @@ label), the runner wakes this thread to start build.
 - `instrukt todo show <slug> [--json]` displays the factual ledger: artifacts,
   digests, stamps, claims, bindings, git state, open findings, and gate status.
 - The selected flavor supplies `workflow/workflow.yaml` declaring
-  `orchestrator: todo-orchestrator`, `requires`, and `roles`.
+  `orchestrator: todo-owner`, `requires`, and `roles`.
 
 ## Steps
 
@@ -465,7 +465,8 @@ When invoking a peer role or exchanging messages across sessions (for example
    `<slug>/work` (ensuring no workspace attempt is open). Whenever dispatching
    an independent session (`prd-reviewer` for `kind: feature`,
    `build-reviewer`, `verifier`, or an optional specialist such as `diagnoser`,
-   `planner`, `plan-reviewer`, `builder`, `deferrer`, or `finalizer`) into
+   `architect`, `architecture-reviewer`, `planner`, `plan-reviewer`, or
+   `builder`) into
    `<slug>/work`, reserve each round with
    `instrukt todo attempt {slug} --role <role> --procedure <id> --args {slug} --brief -`
    and either continue a retained worker (`runtime.message_child`) or start a
@@ -498,7 +499,7 @@ When invoking a peer role or exchanging messages across sessions (for example
    - **4b. Live verification disposition for the exact candidate HEAD.** Read
      `sdlc/policy/live-verification`
      and classify every clean candidate HEAD (including any replacement HEAD
-     produced by `builder` or `finalizer`). Its disposition is a stamp bound to
+     produced by upstream synchronization or a `builder`). Its disposition is a stamp bound to
      that exact HEAD and the current `verification-findings` report, and
      `--finalize-ready` is refused until the HEAD carries a current `pass`,
      `tier_0_skip` or `hotfix_deferred`; the ledger's handoff gate line names
@@ -541,8 +542,7 @@ When invoking a peer role or exchanging messages across sessions (for example
          `{slug}`'s `deferrals` artifact via
          `instrukt todo artifacts write {slug} deferrals '<content>'` —
          preserving all existing `deferrals` entries — and triage every build
-         and live-verification observation directly (or via an optional
-         dispatched `deferrer`) before finalization.
+         and live-verification observation directly before finalization.
        - On `fail`, remediate directly in `<slug>/work` as continuing
          engineering owner (or dispatch an optional `builder` round naming
          `verification-findings`) under
@@ -572,11 +572,9 @@ When invoking a peer role or exchanging messages across sessions (for example
            delivered `verification/` stack or seeder files on `<canonical-ref>`
            — including when resuming after a standalone prerequisite bootstrap
            or substrate-extension todo delivers onto `<canonical-ref>` —
-           triage any unprocessed `deferrals` directly (or via optional
-           `deferrer`), merge accepted `<canonical-ref>` directly in
-           `<slug>/work` and push `origin/<slug>/work` (or delegate to optional
-           `finalizer` via `sdlc/procedure/lifecycle/work/finalize` releasing
-           with `--role-complete` without stamping `--finalize-ready`), then
+           triage any unprocessed `deferrals` directly, merge accepted
+           `<canonical-ref>` directly in `<slug>/work` and push
+           `origin/<slug>/work` (`sdlc/procedure/lifecycle/work/finalize`), then
            obtain fresh independent exact-SHA `build-reviewer` `APPROVE` and
            a new `verifier` attempt (Step 4b) against that exact merged HEAD
            before recording `--finalize-ready`.
@@ -596,8 +594,8 @@ When invoking a peer role or exchanging messages across sessions (for example
            claim (`instrukt todo update {slug} --unclaim`, without a hold so
            delivery of `<bootstrap-slug>` automatically re-enables this todo);
            once `<bootstrap-slug>` delivers onto canonical main, synchronize the
-           retained `<slug>/work` directly (or via optional `finalizer`) with
-           accepted `<canonical-ref>`, then obtain fresh independent exact-SHA
+           retained `<slug>/work` directly with accepted `<canonical-ref>`, then
+           obtain fresh independent exact-SHA
            `build-reviewer` and `verifier` proof (Step 4b) so the verified
            candidate SHA includes the delivered verification stack and seeders.
          - If an **existing** substrate needs an in-scope update (on a repo

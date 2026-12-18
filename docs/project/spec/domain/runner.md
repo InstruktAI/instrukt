@@ -294,7 +294,7 @@ authorization and derived workflow state.
   Agents use configured native operations in their own conversation and
   record native child attempts through work. The adapter starts only without
   an agent or for an explicit native-capability gap. Native delegation returns
-  shared workspace evidence. The unified `todo-orchestrator` and its native shared children
+  shared workspace evidence. The unified `todo-owner` and its native shared children
   use one `<slug>/work` worktree and branch, with one workspace role admitted at a time
   and atomic completion/release through the work and workflow contracts. Events include
   `runner.upstream_changed`,

@@ -1,5 +1,5 @@
 ---
-source_sha256: 06a9aca61ddd1fb5565d741c2676e5c0967950f564e00e3371c840b479626014
+source_sha256: 77a2324fad0e15f7329975bf1384c2706e05f95cfffc1f92406a9bfc6a48fb4c
 model: claude-fable-5-2
 ---
 - MUST todo author pending docs and implementation in single `<slug>/work` worktree; `--target <slug>` reads pending contract before delivery; integrator folds pending markers into current contract on `main`, clears `binding_reservations` once attached tests present, preserves unrelated current/pending contracts.
@@ -31,7 +31,7 @@ model: claude-fable-5-2
 - MUST intake author feature snippets directly; architecture author domain/design snippets directly + delivery-reasoning artifact; NEVER design-bearing artifact later migrated.
 - MUST intake author business value/prose and Gherkin only for goals admitted by `sdlc/procedure/feature-spec-authoring`; behavioral contract may change without new goal/use case; no separate `test-specs` phase.
 - workflow artifacts (PRD, plan, findings, drift analysis, deferrals) = scaffolding in `workflow.artifacts`.
-- MUST `todo-orchestrator` route prepare primitives in prose inside `<slug>/work`; outputs pending docs | scaffolding in `workflow.artifacts`; empty primitive skip or clean no doc change (architecture on Gherkin-only enrichment).
+- MUST `todo-owner` route prepare primitives in prose inside `<slug>/work`; outputs pending docs | scaffolding in `workflow.artifacts`; empty primitive skip or clean no doc change (architecture on Gherkin-only enrichment).
 ## 5. Multi-pillar grouping
 - MUST intake proactively group cross-context acceptance scenarios:
 ### 1.

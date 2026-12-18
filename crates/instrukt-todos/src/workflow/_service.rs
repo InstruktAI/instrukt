@@ -344,7 +344,7 @@ impl WorkflowAssignments for Workflow {
             }
         })?;
         // Finalized handoff already pending for `integrate`: do not re-dispatch
-        // `todo-orchestrator` while unclaimed and awaiting integration.
+        // `todo-owner` while unclaimed and awaiting integration.
         if evidence.claim.is_none() && finalize_handoff_pending(&evidence, &observed) {
             return Ok(None);
         }
@@ -805,7 +805,7 @@ mod tests {
         std::fs::create_dir_all(home_dir.join(".instrukt/docs/sdlc/workflow")).unwrap();
         std::fs::write(
             home_dir.join(".instrukt/docs/sdlc/workflow/workflow.yaml"),
-            "orchestrator: todo-orchestrator\nrequires: []\nroles: [todo-orchestrator]\n",
+            "orchestrator: todo-owner\nrequires: []\nroles: [todo-owner]\n",
         )
         .unwrap();
         std::fs::write(
@@ -859,7 +859,7 @@ mod tests {
         let wf = Workflow::new(home.clone(), Arc::new(MemStore(map)), Env::default());
         assert!(wf.assignment(&project, &waiting.slug).unwrap().is_none());
 
-        // Once human approves PRD, runner dispatches todo-orchestrator again.
+        // Once human approves PRD, runner dispatches todo-owner again.
         waiting.stamps.push(stamp(
             StampFact::Approval {
                 gate: ApprovalGate::Prd,
@@ -893,7 +893,7 @@ mod tests {
         let wf = Workflow::new(home.clone(), Arc::new(MemStore(map)), Env::default());
         assert!(wf.assignment(&project, &waiting.slug).unwrap().is_none());
 
-        // 3. Kickback at same head resets handoff -> runner wakes todo-orchestrator again!
+        // 3. Kickback at same head resets handoff -> runner wakes todo-owner again!
         waiting.stamps.push(stamp(
             StampFact::Kickback {
                 reason: "CI red".into(),

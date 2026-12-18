@@ -1,26 +1,20 @@
-orchestrator: todo-orchestrator
+orchestrator: todo-owner
 requires:
   - worktree_create
   - shared_delegation
 roles:
-  - todo-orchestrator
+  - todo-owner
   - prd-reviewer
   - architect
   - architecture-reviewer
   - planner
   - plan-reviewer
   - diagnoser
-  - diagnosis-driver
-  - drift-analyzer
   - task-preparer
-  - task-runner
   - builder
   - build-reviewer
   - verifier
-  - deferrer
-  - finalizer
   - integrator
-  - coordinator
   - commit-reviewer
   - bug-hunter
   - project-analyst

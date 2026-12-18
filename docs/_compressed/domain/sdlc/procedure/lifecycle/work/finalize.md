@@ -1,25 +1,22 @@
 ---
-source_sha256: 58a12a94283916abd29116f522946c22020c01f75ea3a73b0588e1beb76904ee
+source_sha256: 6e002dcee6a2feecdddb82fbe15728d36d5985522a515e629a076bcb98c6c316
 model: gpt-6.2-sol
 ---
-- goal = prepare candidate in bound finalizer worktree, report role completion to `todo-orchestrator`, record readiness after atomic completion and current independent approval; blockers report affected evidence and preserved location.
-- MAY claim-holding `todo-orchestrator` stamp `--finalize-ready` directly without `finalizer` if no separate merge/sync needed.
+- goal = prepare candidate in `<slug>/work`, synchronize accepted upstream main when needed, push `origin/<slug>/work`, record `--finalize-ready` after current independent approval and live verification.
 ## Preconditions
-- MUST have `instrukt todo artifacts read {slug} review-findings` with APPROVE; admission bound build-review stamp current for target/report.
-- MUST independently review and live-verification reclassify changes during finalization (incl. merging accepted upstream main into retained worktree predating delivered verification stack) after completion/release.
+- MUST have `instrukt todo artifacts read {slug} review-findings` with APPROVE; build-review stamp current for target/report; no child workspace attempt open.
+- MUST independently review and live-verification reclassify any new commit from finalization (incl. merging accepted upstream main into retained worktree predating delivered verification stack) before `--finalize-ready`.
 - MUST before Step 5 `--finalize-ready` have exact candidate HEAD current handoff-admitting verification disposition: `pass` | `tier_0_skip` | `hotfix_deferred` with tracked follow-up todo under `sdlc/policy/live-verification` Exceptions, bound to current `verification-findings` as ledger handoff gate in `instrukt todo show {slug}` reports.
 - MUST real-occurrence `bug` (`sdlc/concept/defect-evidence`) have `instrukt todo artifacts read {slug} escape-assessment` recorded; exception emergency hotfix `hotfix_deferred` whose tracked follow-up delivers post-hotfix `escape-assessment`.
 - MUST complete build/review sections if `quality-checklist` present; resolve deferrals and record processing.
 ## Steps
-1. MUST read current approval/processed deferrals; work in bound shared todo worktree on todo branch.
-2. MUST fetch/merge accepted upstream main, resolve conflicts preserving accepted upstream behavior and approved intent; run only checks warranted by affected use cases per testing policy; commit resolutions.
+1. MUST read current approval/processed deferrals; work directly in `<slug>/work` on todo branch while no workspace attempt is open.
+2. MUST fetch/merge accepted upstream main when needed, resolve conflicts preserving accepted upstream behavior and approved intent; run only checks warranted by affected use cases per testing policy; commit resolutions.
 3. MUST publish `git push origin HEAD`; verify clean worktree head, local todo branch, published remote todo head match.
-4. MUST record `instrukt todo stamp {slug} --role-complete` at exact head -> atomic attempt release; report completion and changed todo content/review evidence to parent; changed candidate independently reviewed and live-verification reclassified at current shared head after release (Step 4b of `sdlc/procedure/lifecycle/overview`).
-5. MUST after parent confirms current independent approval, current exact-SHA handoff-admitting verification disposition (`pass` | `tier_0_skip` | `hotfix_deferred` under `sdlc/policy/live-verification` Exceptions), no outstanding workspace role -> recheck matching identities, record `instrukt todo stamp {slug} --finalize-ready` against retained binding; record-only write commits readiness and `workflow.finalized` together for exact project/todo/SHA; further workspace changes require new attempt.
-- MUST report candidate SHA, synchronization/publication outcomes, completion stamp, readiness evidence to orchestrator; mismatch/blocker retains cause and preserved shared-work location.
-- outputs = latest upstream main merged and pushed to captured `origin/<slug>/work` branch; readiness bound to matching clean worktree/local branch/remote head; completion/readiness reported to `todo-orchestrator`, exact candidate handoff to standing integrator.
+4. MUST if Step 2 produced a new commit obtain fresh independent exact-SHA `build-reviewer` `APPROVE` and live-verification disposition (Step 4b of `sdlc/procedure/lifecycle/overview`) at that HEAD before proceeding.
+5. MUST confirm matching clean worktree/local branch/remote head identities, current independent `build_review` `APPROVE`, current exact-SHA handoff-admitting verification disposition (`pass` | `tier_0_skip` | `hotfix_deferred` under `sdlc/policy/live-verification` Exceptions), no open workspace attempt or unprocessed deferrals -> record `instrukt todo stamp {slug} --finalize-ready` (commits readiness and `workflow.finalized` together for exact project/todo/SHA), release claim via `instrukt todo update {slug} --unclaim`, finish thread cleanly per `sdlc/procedure/lifecycle/overview`.
+- outputs = latest upstream main merged when needed and pushed to captured `origin/<slug>/work` branch; readiness bound to matching clean worktree/local branch/remote head handing exact candidate to standing integrator.
 ## Recovery
-- MUST resolve sync within outstanding attempt; report blocker to parent with reason, native status, shared head/workspace evidence; dirty/conflicted work remains outstanding for in-place recovery.
-- MAY failed release under todo-attempt contract with native stop evidence and clean tree; successor continues same worktree/current head; failure establishes neither completion nor readiness.
-- MUST return changed intent/reviewed-contract defect via orchestrator kickback; publication/record-write failures remain explicit obligations.
-- MUST readiness-only retry use retained successful binding after current review/release; further workspace changes require new assignment.
+- MUST resolve sync conflicts or publication failures directly in `<slug>/work` before re-running review/verification and stamping readiness; dirty/conflicted work establishes neither completion nor readiness.
+- MUST return changed intent/reviewed-contract defect to owning preparation/remediation step under `sdlc/procedure/lifecycle/overview`; publication/record-write failures remain explicit obligations.
+- MUST readiness-only retry re-check matching candidate identities and stamp `--finalize-ready` once current independent review, verification, and approvals stand at HEAD.

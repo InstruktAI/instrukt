@@ -37,7 +37,7 @@ live behavioral verification.
 - Authorized intent (`input`, approved `prd`, `diagnosis`) and standing
   invariants bind delivery; technical designs and optional plans are
   falsifiable hypotheses, not stone tablets.
-- One continuing engineering owner (`todo-orchestrator`) normally owns
+- One continuing engineering owner (`todo-owner`) normally owns
   discovery, thin-slice proof, implementation, pending docs, and remediation
   directly in `<slug>/work` while no child workspace attempt is open; a
   delegated `builder` worker is optional when delegation earns its keep (and
@@ -65,7 +65,7 @@ Goal:
 
 Lead/support:
 
-- Continuing engineering owner (`todo-orchestrator`, or optional delegated `builder`) leads
+- Continuing engineering owner (`todo-owner`, or optional delegated `builder`) leads
 - Independent adversarial peer supports on consequential architectural turns
 
 How rigor is preserved:
@@ -135,7 +135,7 @@ Goal:
 
 Owner / independence:
 
-- continuing engineering owner (`todo-orchestrator`, or optional delegated
+- continuing engineering owner (`todo-owner`, or optional delegated
   producer when one wrote the change) leads remediation and design
   reconsideration
 - independent `build-reviewer` (and `verifier` where warranted) re-verify the
@@ -167,7 +167,7 @@ Exit condition:
 
 | Step | Main question | Owner | Rigor mechanism |
 | --- | --- | --- | --- |
-| `build` | Can we prove risky seams early and realize authorized intent economically? | Continuing engineering owner (`todo-orchestrator`, or optional `builder`) | Bound to authorized intent, `homes`, single-context ownership, thin-slice proof, and ongoing architectural-cost interrogation |
+| `build` | Can we prove risky seams early and realize authorized intent economically? | Continuing engineering owner (`todo-owner`, or optional `builder`) | Bound to authorized intent, `homes`, single-context ownership, thin-slice proof, and ongoing architectural-cost interrogation |
 | `review` | Is this change a good, economical evolution serving the authorized outcome? | Independent `build-reviewer` | Whole-change evaluation across five lenses, primary-source baseline first, consequence-based blocking findings |
 | `fix` | Should we fix locally or reconsider the design? | Continuing engineering owner (or optional `builder`) | Re-reviewed on exact HEAD; repeated invariant failure or disproportionate machinery reopens the design |
 

@@ -263,13 +263,13 @@ builders, reviewers and the evaluator add no suite execution of their own.
   recorded.
 - **Red:** read the failure. Return it to the responsible todo as findings and
   record `instrukt todo stamp <slug> --kickback --reason "<failure summary>"`
-  (which resets the finalized handoff so the runner wakes `todo-orchestrator`
-  even when no new commit was pushed yet; `todo-orchestrator` inspects the
+  (which resets the finalized handoff so the runner wakes `todo-owner`
+  even when no new commit was pushed yet; `todo-owner` inspects the
   recorded reason and remediates directly in `<slug>/work` as continuing
   engineering owner — or dispatches a specialist round when used — rather than
   re-planning unless the contract itself is defective), make a trivial fix
   within integration scope, or isolate the culprit among a batch. A change to
-  intent or the prepared contract returns through `todo-orchestrator`; a
+  intent or the prepared contract returns through `todo-owner`; a
   trivial integration correction is no substitute for it. Any changed candidate
   is pushed to `integrate` and verified again.
 

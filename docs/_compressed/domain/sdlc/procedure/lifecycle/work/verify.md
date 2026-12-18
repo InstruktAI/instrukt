@@ -1,8 +1,8 @@
 ---
-source_sha256: 73866b8b9c5917d22510099e5b41ecaf83c4eb6386948ca60c01755e95981bf0
+source_sha256: 2f9943328618cac51af6c268a8475526c6fef041e71156eef66df863870c5a92
 model: gemini-4-neon
 ---
-- MUST independently verify committed candidate HEAD on real user/runtime surface; builder claims insufficient. `todo-orchestrator` supplies slug and clean SHA, reserves/binds `verifier` shared child in `<slug>/work` after `build-reviewer` releases. Work at captured HEAD; session distinct from orchestrator and every writer for admitted `pass`, `fail` or `blocked` (`general/principle/verification-independence`).
+- MUST independently verify committed candidate HEAD on real user/runtime surface; builder claims insufficient. `todo-owner` supplies slug and clean SHA, reserves/binds `verifier` shared child in `<slug>/work` after `build-reviewer` releases. Work at captured HEAD; session distinct from orchestrator and every writer for admitted `pass`, `fail` or `blocked` (`general/principle/verification-independence`).
 - MUST keep tree clean; ignored build outputs permitted, slots/raw evidence/all other run files outside worktree. Approved `input` plus feature `prd` or bug settled `diagnosis` readable by name.
 - MUST end every exit via Step 6 -- attempt holds worktree until disposition. On `Verdict: BLOCKED` | `Verdict: FAIL` stop run, tear down what started, sanitize/write `verification-findings` with honest coverage, record `--verification blocked` | `--verification fail`, report.
 
@@ -35,7 +35,7 @@ model: gemini-4-neon
 - MUST for `Tier 1` / `Tier 2` compose Layer 3 plan for Step 6: exact SHA, tier, cheapest honest oracles, real surfaces, host (`ci` | `local`) from Layer 1/matrix; approved user goals and targeted perturbations (cancel/abort mid-flow, reload/restart, duplicate submit, invalid boundary input, persisted-state check); every semantic Layer 2 diff match; single slot/CI job Tier 1, parallel slots/CI matrix jobs within Layer 1 cap Tier 2.
 
 ### 3. Setup isolated slots
-- MUST on both hosts check required delivered `verification/` stack/seeders with `git log -1 --format=%H "<canonical-ref>" -- verification/`; exit `0` required before empty means absent. Nonempty `<stack-commit>` -> `git merge-base --is-ancestor "<stack-commit>" HEAD`; 0 present, 1 stale -> BLOCKED cite commit, `todo-orchestrator` synchronizes `<slug>/work` (directly or via optional `finalizer` Steps 1-4) then fresh independent `build-reviewer` approval before rerunning `verifier`; other nonzero -> BLOCKED with diagnostic.
+- MUST on both hosts check required delivered `verification/` stack/seeders with `git log -1 --format=%H "<canonical-ref>" -- verification/`; exit `0` required before empty means absent. Nonempty `<stack-commit>` -> `git merge-base --is-ancestor "<stack-commit>" HEAD`; 0 present, 1 stale -> BLOCKED cite commit, `todo-owner` synchronizes `<slug>/work` (`sdlc/procedure/lifecycle/work/finalize`) then fresh independent `build-reviewer` approval before rerunning `verifier`; other nonzero -> BLOCKED with diagnostic.
 - MUST select by archetype and Layer 1 `execution_host`; CI container/browser/mobile-simulator default for Web, API, Mobile, ERP. Confirm orchestrator pushed exact HEAD to `origin/<slug>/work`; absent -> BLOCKED name missing push.
 - MUST before dispatch resolve `<owner>/<repo>` via `instrukt config get github.repository` else tracked remote (`git config branch.<default-branch>.remote`, `git remote get-url <remote>`). Explicitly query `repos/<owner>/<repo>`, never implicit default; GitHub: `gh api "repos/<owner>/<repo>" --jq '[.full_name, .default_branch] | @tsv'` and `gh api "repos/<owner>/<repo>/git/ref/heads/<default-branch>" --jq '.object.sha'`. Require matching `.full_name` and `.default_branch`, capture `<default-branch-sha>`; unresolved identity, failed query or disagreement -> BLOCKED citing mismatch.
 - MUST established path: trigger `workflow_dispatch` with `--repo "<owner>/<repo>"` on host-verified `<default-branch>`, pass pushed `candidate_ref` / `candidate_sha` plus read-only sanitized mission/perturbations, firing triggers and, for public in-job Checker, sanitized approved criteria/diff summary. Oversize inputs -> authorized private-storage reference; fresh runner independent of local todo DB/pending `--target` reads.
@@ -62,14 +62,14 @@ model: gemini-4-neon
 - MUST establish those three facts from workflow definition at executed revision incl every called workflow, record them in `verification-findings`; no admitted channel -> BLOCKED; local probe credits only local behavior, never substitutes for CI evidence.
 - MUST 1. confirm real surface at exact candidate SHA (established non-workflow CI: trusted default-branch workflow), no JS-eval bypass/internal endpoint shortcut/mock downgrade; rerun compromised flow honestly before verdict.
 - MUST 2. prove every approved intent goal, perturbation and firing trigger from raw observables including persisted DB/file/ledger state where applicable; standalone smoke -> bootstrap/migration baseline contract plus static workflow review and explicit new-path dispatch boundary; dispatch-input bootstrap -> Run 2 goals plus explicit note of default-branch dispatch path unexercised until merge and static dispatch-interface review.
-- MUST 3. classify candidate-caused/exposed change-surface defects as blocking, `Verdict: FAIL` with actionable records compatible with `sdlc/procedure/lifecycle/fix-review-findings`; separate pre-existing unrelated observations with sanitized repro for `todo-orchestrator` (or optional `deferrer`) / `bug` intake.
+- MUST 3. classify candidate-caused/exposed change-surface defects as blocking, `Verdict: FAIL` with actionable records compatible with `sdlc/procedure/lifecycle/fix-review-findings`; separate pre-existing unrelated observations with sanitized repro for `todo-owner` / `bug` intake.
 
 ### 6. Tear down, record findings and disposition
 - MUST 1. local: end every spawned process group (declared container teardown) and managed temp holder per Layer 1; confirm slot/raw evidence removed, the processes the run started have ended and empty `git status --porcelain` in `<slug>/work`.
 - MUST 2. enforce `sdlc/policy/live-verification` and `sdlc/policy/security-awareness` publication boundary; strip local absolute paths, raw boot/environment dumps, unredacted payloads/headers and sandbox credentials from all written artifacts and public CI uploads; findings identify authorized home of retained CI evidence.
 - MUST 3. write sanitized publishable Tier 1/2 `verification-plan` and all-tier `verification-findings` via `instrukt todo artifacts write {slug} verification-plan '<content>'` and `instrukt todo artifacts write {slug} verification-findings '<content>'`. Findings bind exact SHA in text, list missing fills, fired triggers, evidence references/summaries, Driver honesty, blocking defects on FAIL and pre-existing observations.
 - MUST 4. from clean `<slug>/work` at captured HEAD match report's `Verdict:` via `instrukt todo stamp {slug} --verification pass|fail|blocked|tier_0_skip`; one disposition binds HEAD and just-written findings version and releases attempt. On refusal restore named missing condition (clean tree, captured HEAD, report) and retry; if outside ownership report refusal to orchestrator to resolve attempt.
-- MUST 5. report candidate SHA, recorded disposition and pre-existing observations to `todo-orchestrator`.
+- MUST 5. report candidate SHA, recorded disposition and pre-existing observations to `todo-owner`.
 - report format =
 ```text
 VERIFICATION COMPLETE: {slug}
@@ -99,7 +99,7 @@ Blocking Defects:
      Closure: <required behavioral outcome within frozen scope>
 
 Pre-existing Observations:
-- None (or sanitized reproduction steps for continuing-owner / optional deferrer / bug intake)
+- None (or sanitized reproduction steps for `todo-owner` / bug intake)
 
 Verdict: PASS | FAIL | BLOCKED | TIER_0_SKIP
 ```

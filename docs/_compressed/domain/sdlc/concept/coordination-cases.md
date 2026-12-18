@@ -1,5 +1,5 @@
 ---
-source_sha256: f914a82b14890505ca6b56545e1f7db8e8167ba0e3b5b092c47929714e61b9e1
+source_sha256: 6b89f92b59e133514115bfd925a0820493987f5333642eeab995776bc33411ec
 model: gemini-4-neon
 ---
 - catalog = recognition semantics/runtime branches for `sdlc/procedure/lifecycle/coordinate` (posture/mechanism); outsider reads role session states, judgment owner, smallest coordinator act, stop, settlement; read applicable case on fleet-attention event or message, not checklist; most sessions need nothing.
@@ -32,7 +32,7 @@ model: gemini-4-neon
 
 ### NC-02-a Todo for in-context work
 - evidence = creation record, current input, orchestrator transcript/derived artifacts, in-context boundary `sdlc/policy/todo-creation-discipline`.
-- judgment/execution = live claimant (owning `todo-orchestrator` per todo/session record) audit/repair/retire; state = todo lifecycle.
+- judgment/execution = live claimant (owning `todo-owner` per todo/session record) audit/repair/retire; state = todo lifecycle.
 - MUST only on positive evidence of derivation without check or material contradiction of stated basis vs creation/policy addresses flag claimant with complete first message per reconciliation clause of `sdlc/policy/todo-creation-discipline`; never audit, decide validity, choose exit yourself; stop/settle per clause, observed deadlock per `sdlc/procedure/lifecycle/coordinate`.
 
 ### NC-02-b Doc-only work in lifecycle
@@ -58,7 +58,7 @@ model: gemini-4-neon
 
 ### NC-04 Prepare ordered process-authority beacon
 - evidence = Prepare refusal, process delta/rationale, human decision record or absence, delivery state (`sdlc/procedure/lifecycle/overview`).
-- judgment = Human only closed-list consequence (`general/policy/human-contract`, `sdlc/policy/process-change-authority`); execution = `todo-orchestrator` present question/execute decision; state = todo record progression.
+- judgment = Human only closed-list consequence (`general/policy/human-contract`, `sdlc/policy/process-change-authority`); execution = `todo-owner` present question/execute decision; state = todo record progression.
 - MUST leave correctly delivered beacon; newly live human need reaching nobody -> once return origin evidence + smallest live question (`general/principle/origin-routing`); delivery ends intervention not need; settle recorded decision and Prepare resumes/revises/retires.
 
 ## Responsibility 2 -- Continuity of attention
@@ -72,15 +72,15 @@ model: gemini-4-neon
 - MUST establish cross-project vs orphan, cross-project out of scope, orphan report once with evidence/coverage via `general/procedure/bug-reporting`, no origin notice; stop classification/report; settle association resolves/ repaired/disappears with valid terminal session.
 
 ### NC-07 Idle orchestrator on unfinished work
-- evidence = live `todo-orchestrator`, nonterminal slug, ledger, artifacts/child state, handoff/recovery contracts `sdlc/procedure/lifecycle/overview`; judgment/execution = orchestrator next act/recovery; state = todo record.
+- evidence = live `todo-owner`, nonterminal slug, ledger, artifacts/child state, handoff/recovery contracts `sdlc/procedure/lifecycle/overview`; judgment/execution = orchestrator next act/recovery; state = todo record.
 - idle = unfinished work not itself failure; MUST point only positive evidence due act skipped and not deliberate wait; one pointer; settle work-produced re-entry | valid deliberate waiting/rejection | terminal handoff.
 
 ### NC-08 Dropped child recovery
-- evidence = child error/finding, child/orchestrator transcripts, worktree/ledger, orchestration recovery contract; execution = existing child recovers own brief; `todo-orchestrator` escalates human-owned/architectural/beyond-brief blocker; state = todo record.
+- evidence = child error/finding, child/orchestrator transcripts, worktree/ledger, orchestration recovery contract; execution = existing child recovers own brief; `todo-owner` escalates human-owned/architectural/beyond-brief blocker; state = todo record.
 - MUST point orchestrator to child evidence only positive evidence due escalation skipped; stop one pointer; settle child resumes | grounded deliberate wait | escalation lands; orchestrator watches child.
 
 ### NC-09 Review threshold crossed
-- evidence = configured threshold, counter, findings/verdict, `todo-orchestrator` recorded continuation ground/stop cause, convergence contract.
+- evidence = configured threshold, counter, findings/verdict, `todo-owner` recorded continuation ground/stop cause, convergence contract.
 - judgment/execution = orchestrator continuation/next contribution routing per `sdlc/procedure/lifecycle/review`; reviewer/producer retain verdict/finding disposition/remediation; state = todo record.
 - MUST if beyond threshold without grounded next-pass purpose point convergence contract and current findings artifact addresses, not findings content or human escalation merely rounds ended; no loop judgment; stop pointer; settle recorded continuation ground | stop cause/routing | grounded independent human decision.
 
@@ -122,7 +122,7 @@ model: gemini-4-neon
 - stop leave/one pointer/report; watch only in-session handoff until work evidence uptake or grounded state explains wait.
 
 ### NC-17 Referenced-path drift
-- evidence = grounding stamps, path refs/current fingerprints, ledger drift (`sdlc/procedure/lifecycle/overview`); judgment/execution = continuing engineering owner (`todo-orchestrator`) or optional dispatched `drift-analyzer` judges and stamps `--drift-reviewed` from ledger; state = todo record invalidation/drift stamps.
+- evidence = grounding stamps, path refs/current fingerprints, ledger drift (`sdlc/procedure/lifecycle/overview`); judgment/execution = continuing engineering owner (`todo-owner`) judges and stamps `--drift-reviewed` from ledger; state = todo record invalidation/drift stamps.
 - NEVER classify/dispatch analyzer independently; point live orchestrator only ledger pending/substantive drift; no owner/recovery -> preserve mechanism finding; stop pointer/unresolved finding; settle digest/path-bound `drift-reviewed` verdict + re-entry/continuation.
 
 ### NC-18 Dependency ordering
@@ -136,7 +136,7 @@ model: gemini-4-neon
 - MUST present both addresses as potential collision not duplicate verdict; stop pointer; settle recorded disposition + roles act | grounded both intentional.
 
 ### NC-20-a Deferral overlap before creation
-- evidence = deferral entry, open todos, suggested outcome/dependency rationale (`sdlc/procedure/lifecycle/work/deferrals`, creation discipline); judgment/execution = continuing engineering owner (`todo-orchestrator`) or optional dispatched `deferrer` mandatory minimal overlap/create/no-op (and records `--deferrals-processed` once disposed); state = creation mechanism.
+- evidence = deferral entry, open todos, suggested outcome/dependency rationale (`sdlc/procedure/lifecycle/work/deferrals`, creation discipline); judgment/execution = continuing engineering owner (`todo-owner`) mandatory minimal overlap/create/no-op (and records `--deferrals-processed` once disposed); state = creation mechanism.
 - MUST only live owner + positive skipped check point deferral/existing todo addresses; stop one pointer; settle recorded decision/create/link/no-op.
 
 ### NC-20-b Deferral overlap after creation
@@ -161,11 +161,11 @@ model: gemini-4-neon
 ## Responsibility 5 -- Human interface and irreducible decisions
 
 ### NC-27 PRD approval gate
-- evidence = reviewed PRD, gate ledger/approval absence/delivery record/`todo-orchestrator` (`sdlc/procedure/lifecycle/overview`); judgment = Human approval; execution = orchestrator; state = todo record enforces human approval.
+- evidence = reviewed PRD, gate ledger/approval absence/delivery record/`todo-owner` (`sdlc/procedure/lifecycle/overview`); judgment = Human approval; execution = orchestrator; state = todo record enforces human approval.
 - MUST no coordinator intervention/approval/refinement; no attention event, waits with orchestrator; nothing for coordinator to settle; gate settles durable human decision and resulting orchestrator state/artifact.
 
 ### NC-28 Kickback
-- evidence = builder unbuildable reason or red CI, orchestrator read, reviewed plan/ledger/delivery (`sdlc/procedure/lifecycle/overview`); judgment/execution = `todo-orchestrator` | `integrator` red CI executes `--kickback --reason ...`; state = todo record.
+- evidence = builder unbuildable reason or red CI, orchestrator read, reviewed plan/ledger/delivery (`sdlc/procedure/lifecycle/overview`); judgment/execution = `todo-owner` | `integrator` red CI executes `--kickback --reason ...`; state = todo record.
 - NEVER coordinator stamp/recommend from plausibility/bypass orchestrator; settle recorded stamp + subsequent orchestration resulting state.
 
 ### NC-29 Contract answers escalation

@@ -1269,13 +1269,16 @@ impl Work {
             s.commit("todo workspace placement", |s| {
                 let record = &mut s.items[index].record;
                 // Retire any unreleased legacy prepare-orchestrator driver binding
-                // (and any unbound legacy work-orchestrator reservation) now that
-                // the unified todo-orchestrator owns `<slug>/work`.
+                // (and any unbound legacy todo-orchestrator / work-orchestrator
+                // reservation) now that `todo-owner` owns `<slug>/work`.
                 for b in &mut record.bindings {
                     if b.attempt.assignment == AssignmentKind::Driver
                         && b.attempt.released_at.is_none()
                         && (b.role.as_str() == "prepare-orchestrator"
-                            || (b.role.as_str() == "work-orchestrator" && b.session.is_none()))
+                            || (matches!(
+                                b.role.as_str(),
+                                "todo-orchestrator" | "work-orchestrator"
+                            ) && b.session.is_none()))
                     {
                         b.attempt.released_at = Some(now);
                     }
@@ -1534,10 +1537,10 @@ mod tests {
     }
 
     fn orchestrator_role() -> RoleName {
-        RoleName::parse("todo-orchestrator").unwrap()
+        RoleName::parse("todo-owner").unwrap()
     }
 
-    /// A todo-orchestrator driver attempt bound to `bound` in `tree` on
+    /// A todo-owner driver attempt bound to `bound` in `tree` on
     /// branch `work`, recorded under the T3 runtime.
     fn driver_binding(bound: &str, tree: &Path, released: bool) -> Binding {
         Binding {
@@ -1548,7 +1551,7 @@ mod tests {
                 runtime: Some(t3_runtime()),
                 assignment: AssignmentKind::Driver,
                 number: 1,
-                semantic_key: "demo/bug-fix:todo-orchestrator:1".into(),
+                semantic_key: "demo/bug-fix:todo-owner:1".into(),
                 branch: Some("work".into()),
                 released_at: released.then(|| jiff::Timestamp::from_second(4).unwrap()),
                 ..Default::default()
@@ -1680,7 +1683,7 @@ mod tests {
         assert_eq!(entry.number, 1);
         assert_eq!(
             entry.key,
-            keyed::todo_key("demo", record.id.as_str(), "todo-orchestrator", 1)
+            keyed::todo_key("demo", record.id.as_str(), "todo-owner", 1)
         );
     }
 
@@ -1720,7 +1723,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(entry.admission, Admission::Bound { reopen: false });
-        assert_eq!(entry.key, "demo/bug-fix:todo-orchestrator:1");
+        assert_eq!(entry.key, "demo/bug-fix:todo-owner:1");
     }
 
     #[test]
@@ -1742,7 +1745,7 @@ mod tests {
         .unwrap();
         assert_eq!(entry.admission, Admission::Bound { reopen: true });
         assert_eq!(entry.number, 1);
-        assert_eq!(entry.key, "demo/bug-fix:todo-orchestrator:1");
+        assert_eq!(entry.key, "demo/bug-fix:todo-owner:1");
     }
 
     #[test]
@@ -1809,11 +1812,11 @@ mod tests {
     }
 
     /// Native placement evidence for `caller` in `tree` at its head, for
-    /// the record's first new todo-orchestrator attempt.
+    /// the record's first new todo-owner attempt.
     fn placement_evidence(record: &TodoRecord, caller: &str, tree: &Path) -> DriverPlacement {
-        let key = keyed::todo_key("demo", record.id.as_str(), "todo-orchestrator", 1);
+        let key = keyed::todo_key("demo", record.id.as_str(), "todo-owner", 1);
         DriverPlacement {
-            title: "todo-orchestrator · bug-fix".into(),
+            title: "todo-owner · bug-fix".into(),
             session: session(caller),
             key,
             worktree: tree.to_path_buf(),
@@ -1849,7 +1852,7 @@ mod tests {
         let role = orchestrator_role();
         let caller = session("driver-1");
         let mut proof = placement_evidence(&record, "driver-1", repo.path());
-        proof.key = "demo/bug-fix:todo-orchestrator:9".into();
+        proof.key = "demo/bug-fix:todo-owner:9".into();
         assert!(matches!(
             decide(
                 &record,
@@ -1872,7 +1875,7 @@ mod tests {
         let role = orchestrator_role();
         let caller = session("driver-1");
         let mut proof = placement_evidence(&record, "driver-1", repo.path());
-        proof.key = "demo/bug-fix:todo-orchestrator:1".into();
+        proof.key = "demo/bug-fix:todo-owner:1".into();
         assert!(matches!(
             decide(
                 &record,

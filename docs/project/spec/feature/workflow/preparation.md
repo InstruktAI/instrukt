@@ -48,7 +48,7 @@ artifact and findings digests, and is refused during a GitHub-mention turn
 (`project/instrukt/spec/feature/work/approvals`). It retains the original
 approver and approval source; an irreversibility sign-off is never carried.
 GitHub comment gate approvals and change requests are recorded by
-`todo-orchestrator` through `instrukt todo stamp --github-comment` under
+`todo-owner` through `instrukt todo stamp --github-comment` under
 `work`'s owner-only admission rules; a project owner's one-click
 `needs-sign-off` label removal on a waiting todo's issue is admitted directly
 by `work`'s reflection pass (`project/instrukt/spec/feature/work/github-record`).

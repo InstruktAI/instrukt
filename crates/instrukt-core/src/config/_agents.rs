@@ -82,21 +82,45 @@ pub const FEEDBACK_CURATOR_ROLE: &str = "feedback-curator";
 /// The standing role that attends to a project's fleet of active todos.
 pub const SDLC_COORDINATOR_ROLE: &str = "sdlc-coordinator";
 
-/// The role that drives a todo through preparation and work.
-pub const TODO_ORCHESTRATOR_ROLE: &str = "todo-orchestrator";
+/// The role that drives a todo end-to-end as its continuing engineering owner.
+pub const TODO_OWNER_ROLE: &str = "todo-owner";
 
-/// The split orchestrator roles [`TODO_ORCHESTRATOR_ROLE`] stands for.
-pub const RETIRED_ORCHESTRATOR_ROLES: [&str; 2] = ["work-orchestrator", "prepare-orchestrator"];
+/// The retired unified driver role superseded by [`TODO_OWNER_ROLE`].
+pub(super) const LEGACY_TODO_ORCHESTRATOR_ROLE: &str = "todo-orchestrator";
+
+/// The retired driver roles [`TODO_OWNER_ROLE`] stands for.
+pub const RETIRED_ORCHESTRATOR_ROLES: [&str; 3] = [
+    LEGACY_TODO_ORCHESTRATOR_ROLE,
+    "work-orchestrator",
+    "prepare-orchestrator",
+];
 
 /// The role whose `agents.yaml` entry governs work recorded under `role`: a
-/// retired split orchestrator's is [`TODO_ORCHESTRATOR_ROLE`]'s; any other
-/// role is its own.
+/// retired todo driver's is [`TODO_OWNER_ROLE`]'s; any other role is its own.
 pub fn current_role(role: &str) -> &str {
     if RETIRED_ORCHESTRATOR_ROLES.contains(&role) {
-        TODO_ORCHESTRATOR_ROLE
+        TODO_OWNER_ROLE
     } else {
         role
     }
+}
+
+/// Normalizes a retired `roles.todo-orchestrator` override onto `roles.todo-owner`
+/// at the `agents.yaml` ingestion boundary; refuses files explicitly naming both.
+pub(super) fn canonicalize_retired_driver_role(file: &mut Value) -> Result<(), ConfigError> {
+    let Some(roles) = file.get_mut("roles").and_then(Value::as_mapping_mut) else {
+        return Ok(());
+    };
+    if roles.contains_key(LEGACY_TODO_ORCHESTRATOR_ROLE) && roles.contains_key(TODO_OWNER_ROLE) {
+        return Err(ConfigError::AgentsRoleConflict {
+            retired: LEGACY_TODO_ORCHESTRATOR_ROLE,
+            current: TODO_OWNER_ROLE,
+        });
+    }
+    if let Some(entry) = roles.remove(LEGACY_TODO_ORCHESTRATOR_ROLE) {
+        roles.insert(TODO_OWNER_ROLE.into(), entry);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,7 +167,8 @@ fn without_empty_keyed_maps(file: &mut Value) {
 /// one and a field it leaves out is inherited, and any other value (a list
 /// included) replaces whole. One of [`KEYED_MAPS`] that the file gives no
 /// entries names nothing, so a bare `roles:` keeps every shipped role.
-fn effective(file: Value) -> Result<Value, ConfigError> {
+fn effective(mut file: Value) -> Result<Value, ConfigError> {
+    canonicalize_retired_driver_role(&mut file)?;
     Ok(overlay(shipped()?, file, &["class", "can", "candidates"]))
 }
 
@@ -181,6 +206,7 @@ pub(super) fn overlay(mut merged: Value, mut file: Value, inherit: &[&str]) -> V
 /// `file` reduced to the entries that differ from the shipped defaults,
 /// keeping `schema_version` first: the inverse of [`effective`].
 pub(super) fn overrides_only(mut file: Value) -> Result<Value, ConfigError> {
+    canonicalize_retired_driver_role(&mut file)?;
     let mut base = shipped()?;
     without_empty_keyed_maps(&mut file);
     let version = file
@@ -274,7 +300,7 @@ impl Agents {
         role: &str,
     ) -> Result<crate::capabilities::Capabilities, ConfigError> {
         use crate::capabilities::{Allowance, Capabilities};
-        let entry = self.roles.get(role).unwrap_or(&self.default);
+        let entry = self.roles.get(current_role(role)).unwrap_or(&self.default);
         let mut grants = std::collections::BTreeSet::new();
         for allowance in &entry.can {
             match allowance {
@@ -984,7 +1010,7 @@ mod tests {
         let company = edited.capabilities("company-agent").unwrap();
         assert!(company.admits(Action::FeedbackSubmit, false));
 
-        let orchestrator = edited.capabilities("todo-orchestrator").unwrap();
+        let orchestrator = edited.capabilities("todo-owner").unwrap();
         assert!(orchestrator.admits(Action::FeedbackSubmit, false));
 
         let integrator = edited.capabilities("integrator").unwrap();
@@ -1012,5 +1038,72 @@ mod tests {
         assert_eq!(curator.scope(Action::OperatorAlert), Some(Scope::Own));
         assert!(!curator.admits(Action::WorkspaceWrite, true));
         assert!(!curator.admits(Action::DocsWrite, true));
+    }
+
+    #[test]
+    fn shipped_todo_owner_uses_high_effort_and_prunes_retired_conveyor_roles() {
+        let shipped = Agents::parse("schema_version: 5\n").unwrap();
+        for retired in [
+            "todo-orchestrator",
+            "diagnosis-driver",
+            "drift-analyzer",
+            "deferrer",
+            "finalizer",
+        ] {
+            assert!(
+                !shipped.roles.contains_key(retired),
+                "shipped roles must omit retired `{retired}`"
+            );
+        }
+        let owner = shipped.select(Some(super::TODO_OWNER_ROLE), None).unwrap();
+        assert_eq!(owner.len(), 3);
+        assert!(owner.iter().all(|c| c.effort == Some(super::Effort::High)));
+        assert_eq!(
+            shipped.select(Some("todo-orchestrator"), None).unwrap(),
+            owner
+        );
+        let architect = shipped.select(Some("architect"), None).unwrap();
+        assert!(architect.iter().all(|c| c.model != "claude-fable-5-2"));
+        assert!(architect.iter().any(|c| c.model == "claude-opus-5-5"));
+    }
+
+    #[test]
+    fn retired_todo_orchestrator_override_normalizes_onto_todo_owner() {
+        let yaml = "schema_version: 5\nroles:\n  todo-orchestrator:\n    candidates:\n      - {profile: claude, model: claude-custom, effort: high}\n";
+        let loaded = Agents::parse(yaml).unwrap();
+        assert!(!loaded.roles.contains_key("todo-orchestrator"));
+        let owner = loaded.select(Some("todo-owner"), None).unwrap();
+        assert_eq!(owner.len(), 1);
+        assert_eq!(owner[0].model, "claude-custom");
+        assert_eq!(
+            loaded.roles["todo-owner"].github_app.as_deref(),
+            Some("author")
+        );
+        assert_eq!(
+            loaded.select(Some("todo-orchestrator"), None).unwrap(),
+            owner
+        );
+        let reduced = super::overrides_only(serde_yaml_ng::from_str(yaml).unwrap()).unwrap();
+        assert!(reduced["roles"].get("todo-orchestrator").is_none());
+        assert_eq!(
+            reduced["roles"]["todo-owner"]["candidates"][0]["model"].as_str(),
+            Some("claude-custom")
+        );
+    }
+
+    #[test]
+    fn explicit_todo_orchestrator_and_todo_owner_override_conflicts() {
+        let yaml = "schema_version: 5\nroles:\n  todo-orchestrator: {}\n  todo-owner: {}\n";
+        let err = Agents::parse(yaml).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ConfigError::AgentsRoleConflict {
+                    retired: "todo-orchestrator",
+                    current: "todo-owner",
+                }
+            ),
+            "{err:?}"
+        );
     }
 }

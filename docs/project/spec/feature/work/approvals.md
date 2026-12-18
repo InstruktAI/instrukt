@@ -104,7 +104,7 @@ Code enforces two turn-origin boundaries at `instrukt todo stamp`:
 
 - **Blocking `Human statement in a session` and `--carry-from` on GitHub-mention
   turns:** when the caller runs in a session (or a child binding of a todo whose
-  bound `todo-orchestrator`) currently executing a `github_mention` delivery
+  bound `todo-owner`) currently executing a `github_mention` delivery
   turn observed via `runner`'s active-turn provenance query (`read_state_within`
   + `active_turn.input_id` against `runtime_inputs`, failing closed if
   provenance is unobservable while any `github_mention` entry for that session

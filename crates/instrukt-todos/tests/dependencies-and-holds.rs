@@ -488,7 +488,7 @@ impl Fixture {
         session_id: &str,
         worktree: &Path,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let orch_role = RoleName::parse("todo-orchestrator")?;
+        let orch_role = RoleName::parse("todo-owner")?;
         work.record_claim(&self.project, slug, &Claimant::Runner)?;
         let key = match work.reserve_dispatch(&self.project, slug, &orch_role, &Lane::Work)? {
             DispatchReservation::Start { key, .. } => key,

@@ -23,7 +23,7 @@ routing in clear prose (`sdlc/procedure/lifecycle/overview`).
 
 | Key | Contract |
 | --- | --- |
-| `orchestrator` | Single unified orchestrator role name in `workflow/workflow.yaml` (e.g. `todo-orchestrator`), listed in `roles` and declared by one procedure. |
+| `orchestrator` | Single unified orchestrator role name in `workflow/workflow.yaml` (e.g. `todo-owner`), listed in `roles` and declared by one procedure. |
 | `requires` | Typed list of runtime capabilities (`worktree_create`, `worktree_attach`, `shared_delegation`, `link`, `notify`, `agent_selection`). |
 | `roles` | Non-empty list of unique role names declared by the domain's non-subscribed procedures. |
 
@@ -33,7 +33,7 @@ routing in clear prose (`sdlc/procedure/lifecycle/overview`).
 - **Hard integrity invariant:** a code-enforced check where restoring state cannot repair the harm (interference lock, independent exact-SHA handoff gate, human-owned PRD, task-plan, and opt-in irreversibility sign-off approval gates).
 - **Irreversibility classification:** an agent's attributed, retained per-todo judgment that a repository todo crosses a one-way door whose harm reverting the commit cannot undo; code reads the latest recorded classification and never infers or grades it (`general/principle/intelligence-boundaries`).
 - **Irreversibility sign-off:** an opt-in human approval gate for repository todos classified irreversible while the project's effective `workflow.irreversible_sign_off` setting is on, bound to the todo's current preparation digest and never carried (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`).
-- **Unified orchestrator:** the single `todo-orchestrator` role routing composable primitives in prose inside one `<slug>/work` worktree (or with no worktree for tasks).
+- **Unified orchestrator:** the single `todo-owner` role routing composable primitives in prose inside one `<slug>/work` worktree (or with no worktree for tasks).
 - **Integration candidate:** an exact published commit SHA on `<slug>/work` carrying an independent reviewer's `build_review` `approve` stamp bound to that exact SHA and current `review-findings` report, and a current verification disposition for that SHA that admits handoff, handed to `integrate` via `--finalize-ready`.
 
 - **Review coverage:** whether every commit the active candidate adds to the canonical branch, whichever parent brought it in, is part of an independently approved head, a merge or documentation fold reproduced mechanically, a reproduced revert of a failing delivery, a reproduced rendering of the repository's agent material, or exempted by its author. The active candidate is the integration branch's head while the canonical branch does not contain it (`project/instrukt/spec/feature/workflow/integration-gate`).

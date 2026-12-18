@@ -2,10 +2,6 @@
 eval: true
 description: 'Judge out-of-scope entries recorded during build or live verification: decide each item, file only the observations that meet the filing standard, and mark deferrals as processed.'
 visibility: local
-role: deferrer
-parameters:
-  - name: slug
-    required: true
 ---
 
 # Deferrals — Procedure
@@ -67,9 +63,9 @@ parameters:
 4. Confirm the shared todo worktree is clean at its captured todo head, then stamp
    processing complete:
    - `instrukt todo stamp {slug} --deferrals-processed`
-5. The processing stamp binds the current deferrals artifact and releases this deferrer attempt in
+5. The processing stamp binds the current deferrals artifact in
    the same record transaction, without advancing a branch. Confirm the
-   dispositions, stamp and release in the record and report a summary. Record
+   dispositions and stamp in the record. Record
    writes are reflected to GitHub; they require no repository commit.
 
 ## Outputs

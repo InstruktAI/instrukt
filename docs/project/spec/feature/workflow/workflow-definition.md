@@ -33,7 +33,7 @@ capability, and runtime. `config validate` reports the same mismatch for an
 already enabled workflow.
 
 The shipped `sdlc` flavor declares `requires: [worktree_create, shared_delegation]`:
-worktree creation places the unified `todo-orchestrator` on `<slug>/work`, and
+worktree creation places the unified `todo-owner` on `<slug>/work`, and
 shared delegation keeps all workers in that single recorded workspace.
 
 ### Facts-only ledger

@@ -210,7 +210,7 @@ approved intent and must not re-litigate it.
 If a concrete discrepancy in `input` or an unresolved human-owned choice
 surfaces, record a publishable summary in findings (keeping conversation
 content in the runtime per `sdlc/policy/todo-creation-discipline`) so
-`todo-orchestrator` pauses only the affected work and returns it to the
+`todo-owner` pauses only the affected work and returns it to the
 originating conversation (`general/policy/human-contract`).
 Additional corroborative conversation gaps follow the shared review contract.
 
@@ -454,7 +454,7 @@ files, tests, config, or generated files. The only writes a plan reviewer owns a
 artifact for every pass, the `plan_review` verdict stamp, and an attributed irreversibility classification stamp through `instrukt todo stamp` when warranted by the review.
 
 When the plan has a localized defect, record it as a finding and stamp
-`needs_work`. The plan drafter owns the corrective edit, and `todo-orchestrator`
+`needs_work`. The plan drafter owns the corrective edit, and `todo-owner`
 routes the findings and follow-up re-review from the factual ledger.
 
 ### 8a. Forbidden reviewer moves
@@ -516,7 +516,7 @@ Verdict rules:
 - `needs_work` when any finding in those three tiers remains unresolved.
 - **Round threshold.** Plan-review counts are observed from the record
   and refuse none. The count summons no one; continuation stays with
-  `todo-orchestrator` under `sdlc/procedure/lifecycle/review`. The threshold
+  `todo-owner` under `sdlc/procedure/lifecycle/review`. The threshold
   never changes verdict arithmetic: the reviewer writes the complete report and
   stamps `approve` only at zero unresolved findings, or `needs_work` otherwise.
 
@@ -546,8 +546,8 @@ Review artifact: plan-review-findings
 
 ## Recovery
 
-- If any finding remains unresolved, mark `needs_work`. `todo-orchestrator`
-  routes the findings; whether another pass follows is `todo-orchestrator`'s
+- If any finding remains unresolved, mark `needs_work`. `todo-owner`
+  routes the findings; whether another pass follows is `todo-owner`'s
   continuation judgment under the shared review procedure.
 - If upstream artifacts themselves are the problem (plan is correct but PRD,
   architecture, or in-scope feature specs are wrong), flag as blocker — the affected

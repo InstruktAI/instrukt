@@ -6,7 +6,7 @@ use crate::fixtures::runtime;
 use crate::fixtures::work as support;
 use crate::fixtures::workflow;
 use flavor::{Tracked, change};
-use instrukt_core::config::TODO_ORCHESTRATOR_ROLE;
+use instrukt_core::config::TODO_OWNER_ROLE;
 use instrukt_runner::keyed::todo_key;
 use runtime::FakeT3;
 /// The state database of `project`'s instrukt home, opened directly.
@@ -101,7 +101,7 @@ fn runner_pickup_attaches_one_claim_and_role_attempt_to_the_managed_worktree() {
             "SELECT t.claim_session,b.session,b.worktree,b.branch,r.accepted,r.worktree,r.branch
          FROM todos t JOIN session_bindings b ON b.todo_id=t.id
          JOIN runtime_bindings r ON r.semantic_key=b.semantic_key
-         WHERE t.slug='parser' AND b.released_at IS NULL AND b.role='todo-orchestrator'",
+         WHERE t.slug='parser' AND b.released_at IS NULL AND b.role='todo-owner'",
             [],
             |row| {
                 Ok((
@@ -163,7 +163,7 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
         PRAGMA user_version=56;").unwrap();
     drop(db);
     p.env.upgrade().success();
-    std::fs::write(p.env.instrukt_home().join("agents.yaml"),"schema_version: 5\nroles: {todo-orchestrator: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}").unwrap();
+    std::fs::write(p.env.instrukt_home().join("agents.yaml"),"schema_version: 5\nroles: {todo-owner: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}").unwrap();
     let db = state_db(&p);
     let call = |cwd: &std::path::Path, args: &[&str]| {
         p.env
@@ -229,7 +229,7 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
             .unwrap_or_else(|_| instrukt_core::config::SHIPPED_AGENTS.to_owned()),
     )
     .unwrap();
-    agents["roles"]["todo-orchestrator"]["class"] = "focused".into();
+    agents["roles"]["todo-owner"]["class"] = "focused".into();
     std::fs::write(&file, serde_yaml_ng::to_string(&agents).unwrap()).unwrap();
     let recorded: String = db
         .query_row(
@@ -519,13 +519,10 @@ fn a_later_todo_reusing_a_slug_dispatches_under_its_own_identity() {
     assert_ne!(later_session, earlier_session);
     assert_eq!(fake.title("s2"), earlier_title);
     let later_key = fake.key("s2");
-    assert_eq!(
-        later_key,
-        todo_key("demo", &later_id, TODO_ORCHESTRATOR_ROLE, 1)
-    );
+    assert_eq!(later_key, todo_key("demo", &later_id, TODO_OWNER_ROLE, 1));
     assert_eq!(
         earlier_key,
-        todo_key("demo", &earlier_id, TODO_ORCHESTRATOR_ROLE, 1)
+        todo_key("demo", &earlier_id, TODO_OWNER_ROLE, 1)
     );
     assert_ne!(later_key, earlier_key);
     let later_binding = (later_key.clone(), format!("t3:{later_session}"));
@@ -702,7 +699,7 @@ fn a_released_orchestrator_stays_settled_after_another_session_takes_its_todo_up
             "thread",
             "start",
             "--title",
-            "todo-orchestrator · parser",
+            "todo-owner · parser",
             "--",
             p.repo.path().to_str().unwrap(),
             "Developer picks the parser up.",
@@ -721,7 +718,7 @@ fn a_released_orchestrator_stays_settled_after_another_session_takes_its_todo_up
         &runtime::NativePlacement {
             cwd: &worktree,
             slug: "parser",
-            role: "todo-orchestrator",
+            role: "todo-owner",
             session: &second,
         },
     );
@@ -1163,7 +1160,7 @@ fn a_kickback_round_trip_resumes_the_retained_work_driver_without_resetting_its_
         .args(["todo", "update", slug, "--unclaim"])
         .assert()
         .success();
-    // Single unified todo-orchestrator resumes the retained driver s1 in place without spawning a second prepare thread.
+    // Single unified todo-owner resumes the retained driver s1 in place without spawning a second prepare thread.
     p.tick();
     assert_eq!(fake.threads().len(), 1, "{}", p.todo(["show", slug]));
     assert_eq!(fake.message_count("s1"), 2);
@@ -1216,7 +1213,7 @@ fn deliberate_preparation() -> (Tracked, FakeT3, String, std::path::PathBuf, Str
             "start",
             "--title",
             &format!(
-                "todo-orchestrator · native-parser · {}",
+                "todo-owner · native-parser · {}",
                 placement["key"].as_str().unwrap()
             ),
             "--worktree",
@@ -1238,7 +1235,7 @@ fn deliberate_preparation() -> (Tracked, FakeT3, String, std::path::PathBuf, Str
         &runtime::NativePlacement {
             cwd: &tree,
             slug: "native-parser",
-            role: "todo-orchestrator",
+            role: "todo-owner",
             session: &id,
         },
     );
@@ -1337,7 +1334,7 @@ fn a_pickup_whose_launch_answers_before_its_worktree_is_prepared_is_accepted_in_
         .as_array()
         .unwrap()
         .iter()
-        .find(|attempt| attempt["role"] == "todo-orchestrator")
+        .find(|attempt| attempt["role"] == "todo-owner")
         .unwrap();
     assert_eq!(orchestrator["session"], native.as_str());
     let workspace = &shown["ledger"]["workspace"];
@@ -1531,7 +1528,7 @@ fn an_unaccepted_pickup_idle_in_another_runtime_project_rolls_over_to_the_checko
         .as_array()
         .unwrap()
         .iter()
-        .find(|attempt| attempt["role"] == "todo-orchestrator")
+        .find(|attempt| attempt["role"] == "todo-owner")
         .unwrap();
     assert_eq!(orchestrator["session"], format!("t3:{successor}"));
     // The misplaced thread is left as it is and receives nothing more, and

@@ -342,8 +342,8 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     claim: held since <time> by session t3:lead
     hold: none
     sessions:
-      todo-orchestrator/1: t3:lead
-        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+      todo-owner/1: t3:lead
+        key: instrukt:todo:demo/<id 1>:todo-owner:1
         branch: drop-legacy/work; base: <commit 1>
         worktree: [TMP]/native-drop-legacy
       builder/1: t3:b1
@@ -453,8 +453,8 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     claim: held since <time> by session t3:lead
     hold: none
     sessions:
-      todo-orchestrator/1: t3:lead
-        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+      todo-owner/1: t3:lead
+        key: instrukt:todo:demo/<id 1>:todo-owner:1
         branch: drop-legacy/work; base: <commit 1>
         worktree: [TMP]/native-drop-legacy
       builder/1: t3:b1
@@ -490,8 +490,8 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
       #7 <time> build started — base <commit 1>, plan <digest 2> — by session t3:b1 as builder, model codex gpt-test, eval <digest 8>
       #8 <time> build complete — head <commit 2> — by session t3:b1 as builder, model codex gpt-test, eval <digest 8>
       #10 <time> build_review verdict approve — commit <commit 2>, report <digest 6> — by session t3:r1 as build-reviewer, model codex gpt-test, eval <digest 8>
-      #12 <time> verification tier_0_skip — commit <commit 2>, report <digest 7> — by session t3:lead as todo-orchestrator, model unknown, eval <digest 8>
-      #13 <time> finalize ready — commit <commit 2> — by session t3:lead as todo-orchestrator, model unknown, eval <digest 8>
+      #12 <time> verification tier_0_skip — commit <commit 2>, report <digest 7> — by session t3:lead as todo-owner, model unknown, eval <digest 8>
+      #13 <time> finalize ready — commit <commit 2> — by session t3:lead as todo-owner, model unknown, eval <digest 8>
       #17 <time> plan_review verdict approve — target <digest 2>, report <digest 5> — by session t3:plan-reviewer-2, model unknown, eval <digest 8>
     workspace:
       branch: drop-legacy/work

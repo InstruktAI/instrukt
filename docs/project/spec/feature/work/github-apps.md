@@ -28,9 +28,9 @@ the GitHub boundary verifies the configured actor against GitHub.
 
 
 The actual recorded session role selects `roles.<role>.github_app` in
-`~/.instrukt/agents.yaml`. Work recorded under a retired split orchestrator role
-(`prepare-orchestrator`, `work-orchestrator`) selects the current mapping of
-`todo-orchestrator`, which stands for both split roles.
+`~/.instrukt/agents.yaml`. Work recorded under a retired todo driver role
+(`todo-orchestrator`, `prepare-orchestrator`, `work-orchestrator`) selects the
+current mapping of `todo-owner`, which stands for those retired driver roles.
 An omitted mapping uses `github.project_app`, including an unknown role resolved
 through `default`. The GitHub actor is independent of model selection and command arguments. Background issue,
 artifact, bug and board maintenance uses the project identity. Role-driven pull
@@ -43,7 +43,7 @@ login/account association or runtime permission mode.
 | Profile reference | Shipped identity | Responsibility |
 | --- | --- | --- |
 | `project` | `instruktai[bot]` | Issues, their artifacts, bugs, the board, code's fixed mention replies and safety-screening escalation notices; roles without a specific mapping. |
-| `author` | `instruktai-author[bot]` | Authoring roles, their pull requests, bot-authored commits, and `todo-orchestrator` replies to admitted GitHub mentions on issues, pull-request conversations and pull-request review threads (`issues: write`, `contents: write`, `pull_requests: write`). |
+| `author` | `instruktai-author[bot]` | Authoring roles, their pull requests, bot-authored commits, and `todo-owner` replies to admitted GitHub mentions on issues, pull-request conversations and pull-request review threads (`issues: write`, `contents: write`, `pull_requests: write`). |
 | `reviewer` | `instruktai-reviewer[bot]` | Reviewer roles, their native GitHub reviews, pull-request co-review replies (`pull_requests: write`, `issues: write`), and `instrukt/review` commit statuses when automatic review is enabled (`statuses: write`). |
 
 The shipped role compositions live in the shipped `agents.yaml` defaults under

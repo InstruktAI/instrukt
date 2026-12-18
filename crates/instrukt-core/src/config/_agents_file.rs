@@ -5,7 +5,7 @@
 //! overrides of the shipped defaults
 //! (`project/instrukt/spec/feature/configuration/configuration-editing`,
 //! Agents file).
-use super::_agents::{Agents, VERSION, overrides_only};
+use super::_agents::{Agents, VERSION, canonicalize_retired_driver_role, overrides_only};
 use super::_merge::merge_patch;
 use super::{_agents::invalid, _agents_v4, ConfigError, Revision};
 use crate::{fsx::LockGuard, home::Home};
@@ -154,6 +154,7 @@ fn stored_overrides(
             Value::Mapping(doc)
         }
     };
+    canonicalize_retired_driver_role(&mut overrides)?;
     merge_patch(&mut overrides, patch);
     let text = super::render_yaml(&overrides).map_err(|source| ConfigError::Render {
         path: path.to_path_buf(),
@@ -481,7 +482,7 @@ mod tests {
     /// The shipped defaults in the shape an earlier release wrote: the split
     /// orchestrator role the current shape retires.
     fn older_shape(text: &str) -> String {
-        text.replacen("  todo-orchestrator:", "  work-orchestrator:", 1)
+        text.replacen("  todo-owner:", "  todo-orchestrator:", 1)
     }
 
     #[test]

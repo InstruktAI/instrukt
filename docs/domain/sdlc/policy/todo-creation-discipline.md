@@ -80,7 +80,7 @@ Apply these configured action values to the identified assignment and session.
   state.** Once an orchestrator hands a todo off to `integrate`
   (`--finalize-ready` and `--unclaim`), or once a todo reaches a terminal state
   (`delivered` or `withdrawn`), finish its recorded orchestrator thread(s)
-  (`todo-orchestrator`, plus any legacy phase-orchestrator bindings) through
+  (`todo-owner`, plus any legacy phase-orchestrator bindings) through
   the configured `runtime.finish_thread` action so they stay quiet, readable,
   and wakeable in place (if kicked back or resumed) rather than archived.
   Complete all record writes and handoffs first when self-finishing, converge
@@ -118,7 +118,7 @@ once, deduplicated, while preserving the existing restoration obligation.
   optional formal plan is drafted).** Who writes them is
   `general/policy/documentation-discipline` (Functionality is doc-driven): the
   creating session when it holds context a handoff would lose, otherwise the
-  claimant (`todo-orchestrator`, acting directly as the continuing engineering
+  claimant (`todo-owner`, acting directly as the continuing engineering
   owner — or through optional specialist workers it dispatches — in the todo's
   worktree). A creating session
   writes them as pending carriers naming the todo, in a one-off worktree under
@@ -283,15 +283,15 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
 
 - **A worker's observation is decided by the session that governs it.** A
   worker is a session executing one job for a governing session it reports back to: a
-  builder, reviewer, verifier, diagnosis peer, or finalizer. What it notices
+  builder, reviewer, verifier, or diagnosis peer. What it notices
   outside that job reaches the governing session as an observation — what it
   saw, where, and how it came to see it — through the channel its own
   procedure names, or else in its final report. The governing session decides
   each observation under this standard. A build's entries and a verifier's
   pre-existing observations are decided by the continuing engineering owner
-  (`todo-orchestrator`) directly — or by an optional dispatched deferrer
-  (`sdlc/procedure/lifecycle/work/deferrals`): deciding them, and creating or
-  filing what this policy admits, happens before finalization.
+  (`todo-owner`) directly (`sdlc/procedure/lifecycle/work/deferrals`): deciding
+  them, and creating or filing what this policy admits, happens before
+  finalization.
 
 - **A defect contradicts a current contract.** A defect is observed behavior
   that a current contract states otherwise: a snippet without pending
@@ -462,7 +462,7 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   authorizing-conversation rule; revising a derived requirement, architecture,
   or plan leaves the earlier comparison intact.
 
-- **Confirm the route at entry.** The `todo-orchestrator` checks the
+- **Confirm the route at entry.** The `todo-owner` checks the
   starting kind against the outcome above using the evidence already in the
   entry audit, before dispatching even a fast-track build. Observable
   behavior determines documentation obligations. Complexity and blast radius

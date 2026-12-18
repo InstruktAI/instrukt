@@ -291,3 +291,42 @@ fn explicit_coordinator_keys_in_a_v4_source_conflict_before_reduction() -> Resul
     assert_eq!(fs::read(home.agents_file())?, old.as_bytes());
     Ok(())
 }
+
+#[test]
+fn v4_todo_orchestrator_override_converts_onto_todo_owner_and_conflicts_if_both_named() -> Result<()>
+{
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    fsx::create_dir_all(home.root())?;
+
+    // Explicit pair in v4 source conflicts before conversion.
+    let pair = "schema_version: 4\nroles: {todo-orchestrator: {}, todo-owner: {}}\n";
+    fsx::write(home.agents_file(), pair)?;
+    let error = machine_migration(&home)
+        .err()
+        .ok_or("explicit v4 todo-orchestrator/todo-owner pair was accepted")?;
+    assert!(
+        matches!(
+            error,
+            ConfigError::AgentsRoleConflict {
+                retired: "todo-orchestrator",
+                current: "todo-owner",
+            }
+        ),
+        "{error:?}"
+    );
+
+    // Custom v4 todo-orchestrator override converts onto todo-owner.
+    let old =
+        "schema_version: 4\nroles:\n  todo-orchestrator:\n    order: [codex]\n    tier: premium\n";
+    fsx::write(home.agents_file(), old)?;
+    let steps = machine_migration(&home)?;
+    assert!(!steps.is_empty());
+    steps.apply(&home, |_| {})?;
+    let loaded = Agents::load(&home)?;
+    assert!(!loaded.roles.contains_key("todo-orchestrator"));
+    let owner = loaded.select(Some("todo-owner"), None)?;
+    assert!(!owner.is_empty());
+    assert_eq!(owner[0].profile.as_str(), "codex");
+    Ok(())
+}

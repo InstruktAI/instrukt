@@ -324,7 +324,7 @@ before full code reality is met, not stone tablets.
   human irreversibility sign-off, and re-cross `--build-started` before
   continuing executable work or handing off. A
   delegated builder pauses and surfaces any design contradiction to
-  `todo-orchestrator` for design reconsideration rather than silently inventing
+  `todo-owner` for design reconsideration rather than silently inventing
   parallel mechanisms or patching around it.
 - **Evaluate complexity by architectural consequences, not line budgets.**
   Mapping lines of code to a success criterion does not establish that the
@@ -780,7 +780,7 @@ docs/project/spec/feature/workflow/todo-rename#scenario-rename-conflict`. The ta
   `implementation-plan`, and readiness reports.
 - Applies to all agents creating or reviewing these artifacts: intake,
   architecture, plan, reviewers, and gate assessors.
-- Applies to builders, build reviewers, and `todo-orchestrator` sessions where an
+- Applies to builders, build reviewers, and `todo-owner` sessions where an
   implementation meets the plan that anticipated it.
 
 ## Enforcement

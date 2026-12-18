@@ -242,8 +242,7 @@ impl TodoRecord {
     /// bound orchestrator driver in record order even after release. A
     /// non-driver claim never identifies an orchestrator on its own.
     pub fn orchestrator_session(&self) -> Option<&SessionRef> {
-        let orchestrator_role =
-            RoleName::parse(instrukt_core::config::TODO_ORCHESTRATOR_ROLE).ok()?;
+        let orchestrator_role = RoleName::parse(instrukt_core::config::TODO_OWNER_ROLE).ok()?;
         let is_driver = |binding: &&Binding| {
             super::_ports::matches_driver_role(&binding.role, &orchestrator_role)
                 && binding.attempt.assignment == instrukt_runner::interfaces::AssignmentKind::Driver
@@ -656,8 +655,8 @@ mod tests {
         use instrukt_runner::interfaces::AssignmentKind::Driver;
         let mut record = reflected(2, None, None);
         record.bindings = vec![
-            binding("todo-orchestrator", Driver, Some("s1"), false, false),
-            binding("todo-orchestrator", Driver, Some("s2"), true, false),
+            binding("todo-owner", Driver, Some("s1"), false, false),
+            binding("todo-owner", Driver, Some("s2"), true, false),
         ];
         record.claim.as_mut().unwrap().session = Some(session("s1"));
         assert_eq!(record.orchestrator_session(), Some(&session("s1")));
@@ -671,23 +670,25 @@ mod tests {
         record.bindings = vec![
             binding("work-orchestrator", Driver, Some("s1"), true, false),
             binding("todo-orchestrator", Driver, Some("s2"), true, false),
+            binding("todo-owner", Driver, Some("s3"), true, false),
         ];
-        assert_eq!(record.orchestrator_session(), Some(&session("s2")));
+        assert_eq!(record.orchestrator_session(), Some(&session("s3")));
     }
 
     #[test]
     fn orchestrator_session_skips_later_workers_unbound_reservations_and_failed_starts() {
         use instrukt_runner::interfaces::AssignmentKind::{Child, Driver, Workspace};
         let mut record = reflected(2, None, None);
-        // Unassigned runner claim stays on record; latest bound driver (including legacy work-orchestrator) wins.
+        // Unassigned runner claim stays on record; latest bound driver (including legacy todo-orchestrator/work-orchestrator) wins.
         record.bindings = vec![
             binding("work-orchestrator", Driver, Some("s1"), true, false),
+            binding("todo-orchestrator", Driver, Some("s1b"), true, false),
             binding("builder", Workspace, Some("w1"), false, false),
             binding("build-reviewer", Child, Some("r1"), false, false),
-            binding("todo-orchestrator", Driver, None, false, false),
-            binding("todo-orchestrator", Driver, Some("s2"), false, true),
+            binding("todo-owner", Driver, None, false, false),
+            binding("todo-owner", Driver, Some("s2"), false, true),
         ];
-        assert_eq!(record.orchestrator_session(), Some(&session("s1")));
+        assert_eq!(record.orchestrator_session(), Some(&session("s1b")));
     }
 
     #[test]
@@ -707,13 +708,7 @@ mod tests {
     fn orchestrator_session_returns_none_for_non_driver_claimant() {
         use instrukt_runner::interfaces::AssignmentKind::Driver;
         let mut record = reflected(2, None, None);
-        record.bindings = vec![binding(
-            "todo-orchestrator",
-            Driver,
-            Some("s1"),
-            true,
-            false,
-        )];
+        record.bindings = vec![binding("todo-owner", Driver, Some("s1"), true, false)];
         record.claim = Some(Claim {
             machine: MachineId::parse(&"cd".repeat(16)).unwrap(),
             session: Some(session("bare")),

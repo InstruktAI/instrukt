@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use serde_yaml_ng::Value;
 
-use super::_agents::{self, ModelEntry, SDLC_COORDINATOR_ROLE, invalid, resolve_entry};
+use super::_agents::{
+    self, LEGACY_TODO_ORCHESTRATOR_ROLE, ModelEntry, SDLC_COORDINATOR_ROLE, TODO_OWNER_ROLE,
+    invalid, resolve_entry,
+};
 use super::{Agents, ConfigError, Profile};
 use crate::ids::ProfileName;
 
@@ -98,18 +101,26 @@ fn candidates(
 pub(super) fn convert(mut file: Value) -> Result<Value, ConfigError> {
     // Only explicit source keys conflict. Overlay can supply the standing
     // role alongside a custom coordinator, and both may need stored choices.
-    if file
+    if let Some(roles) = file.get("roles").and_then(Value::as_mapping) {
+        if roles.contains_key(LEGACY_COORDINATOR_ROLE) && roles.contains_key(SDLC_COORDINATOR_ROLE)
+        {
+            return Err(ConfigError::AgentsRoleConflict {
+                retired: LEGACY_COORDINATOR_ROLE,
+                current: SDLC_COORDINATOR_ROLE,
+            });
+        }
+        if roles.contains_key(LEGACY_TODO_ORCHESTRATOR_ROLE) && roles.contains_key(TODO_OWNER_ROLE)
+        {
+            return Err(ConfigError::AgentsRoleConflict {
+                retired: LEGACY_TODO_ORCHESTRATOR_ROLE,
+                current: TODO_OWNER_ROLE,
+            });
+        }
+    }
+    let had_explicit_owner = file
         .get("roles")
         .and_then(Value::as_mapping)
-        .is_some_and(|roles| {
-            roles.contains_key(LEGACY_COORDINATOR_ROLE) && roles.contains_key(SDLC_COORDINATOR_ROLE)
-        })
-    {
-        return Err(ConfigError::AgentsRoleConflict {
-            retired: LEGACY_COORDINATOR_ROLE,
-            current: SDLC_COORDINATOR_ROLE,
-        });
-    }
+        .is_some_and(|roles| roles.contains_key(TODO_OWNER_ROLE));
     let base: Value = serde_yaml_ng::from_str(BASE).map_err(|e| invalid(e.to_string()))?;
     let merged = _agents::overlay(base.clone(), file.clone(), &["class", "can"]);
     let mut profiles = BTreeMap::new();
@@ -176,6 +187,11 @@ pub(super) fn convert(mut file: Value) -> Result<Value, ConfigError> {
     if let Some(roles) = file.get_mut("roles").and_then(Value::as_mapping_mut) {
         for entry in roles.values_mut() {
             remove_axes(entry);
+        }
+        if had_explicit_owner {
+            roles.remove(LEGACY_TODO_ORCHESTRATOR_ROLE);
+        } else if let Some(entry) = roles.remove(LEGACY_TODO_ORCHESTRATOR_ROLE) {
+            roles.insert(TODO_OWNER_ROLE.into(), entry);
         }
     }
     remove_axes(&mut file["default"]);

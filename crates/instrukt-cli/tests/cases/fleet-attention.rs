@@ -97,7 +97,7 @@ fn take_up(project: &Tracked, fake: &FakeT3, todo: &str, from: &str) {
             "thread",
             "start",
             "--title",
-            &format!("todo-orchestrator · {todo}"),
+            &format!("todo-owner · {todo}"),
             "--",
             project.repo.path().to_str().unwrap(),
             "Developer takes the work up.",
@@ -114,7 +114,7 @@ fn take_up(project: &Tracked, fake: &FakeT3, todo: &str, from: &str) {
         &runtime::NativePlacement {
             cwd: &worktree,
             slug: todo,
-            role: "todo-orchestrator",
+            role: "todo-owner",
             session: &second,
         },
     );

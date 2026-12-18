@@ -64,7 +64,7 @@ mod tests {
         assert_eq!(declared.roles, flavor.roles());
         assert_eq!(
             declared.orchestrators,
-            vec![("workflow".to_owned(), role("todo-orchestrator"))]
+            vec![("workflow".to_owned(), role("todo-owner"))]
         );
     }
 

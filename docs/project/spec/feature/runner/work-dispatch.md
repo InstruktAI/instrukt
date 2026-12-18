@@ -191,7 +191,7 @@ usual rules. Task timing still decides which occurrences are due
 (`project/instrukt/spec/feature/runner/task-timing`).
 
 In automatic mode the runner dispatches eligible work: for an orchestrator lane it
-starts the procedure that declares the flavor's `orchestrator` role (`todo-orchestrator`,
+starts the procedure that declares the flavor's `orchestrator` role (`todo-owner`,
 `project/instrukt/spec/feature/workflow/workflow-definition`), and that
 session holds the claim and routes primitives in prose from the factual ledger.
 In manual mode a todo awaits deliberate dispatch. Unclaimed active todos waiting
@@ -264,7 +264,7 @@ Recorded native placement is verified before binding. `kind: task` creates no
 git worktree.
 
 The orchestrator delegates workers through `runtime.dispatch` with shared
-isolation. Repository workers inherit `todo-orchestrator`'s `<slug>/work`
+isolation. Repository workers inherit `todo-owner`'s `<slug>/work`
 worktree (`task-preparer` runs as a worktree-less child attempt on `kind: task`).
 Reserve before native dispatch and bind the native id and matching placement
 before work. One outstanding workspace/child attempt is the interference lock.
