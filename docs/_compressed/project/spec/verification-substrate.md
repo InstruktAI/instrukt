@@ -1,5 +1,5 @@
 ---
-source_sha256: c7787d844b79e165bfe521ec19c5985d4656b52b175addd058b8d031c17bd8b8
+source_sha256: 08c03b844fb9e07a6e223d9343020d6770760949e8d7c9d54e65863fa06752b9
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -8,6 +8,11 @@ model: gpt-6.3-astra
 - daemon concurrency, SQLite locking, git hooks, release install, relocatable runtime publication -> built candidate binary (`./target/debug/instrukt`), real temp git repo hooks, live `instrukt tick` / `instrukt run`, isolated relocatable runtime roots -> Tier 1/2 (isolated-root live smoke executing exact built candidate binary, inspecting filesystem/hook/lock/rendered output effects).
 - inbound webhooks and company Slack connector -> local loopback webhook receiver + ephemeral local NATS server as event transport -> Tier 1/2 (isolated-root smoke with candidate binary + ephemeral local NATS server + signed webhook payloads, or org sandbox Slack credential pool for live Slack delivery).
 - CI macOS-runner-only behavior (defects or checks reproducing only on GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) -> GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at pushed candidate commit -> Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep): trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs.
+### Local self-update
+- MUST use isolated runner slot, explicit private install dir, adopted temp checkout and separate bare Git repo; route canonical remote at Git process boundary, release and ancestry answers over loopback; small locked workspace with real host tests and development executable keeps run finite; supply native toolchain, linker, Python and test server (`project/instrukt/spec/domain/runner`); keep disk floor (`general/policy/shared-machine-resources`).
+- MUST keep slot alive past launching tick, hold host work at controlled barrier for second wake to advance during update, observe terminal worker effect and reap slot processes before teardown; systemd user timer -> isolate `systemd-run` with scheduler commands; recording substitute shows requested handoff, only disposable native manager establishes survival after wake job exits.
+- loopback Git HTTP and sparse registry fixtures expose requests inside tool operations for comparison with `instrukt status` caller totals (`project/instrukt/design/architecture/outside-gate`); NEVER include traffic or credentials in evidence.
+- shows replacement, assessment and standing across wakes; blind spots = live release authority, production service restart, hosted schedule delivery, peak full-product compilation cost.
 ### GitHub issue types and relationships
 - isolated tick + loopback GitHub API, one local work record across invocations -> types, labels, descriptions, parent membership, blockers. Request count distinguishes idle pass from sweep or write. Synthetic repositories cover missing targets and refused or silently ignored changes.
 - hosted organization settings, permission enforcement and GitHub presentation require disposable repository under sandbox installation.

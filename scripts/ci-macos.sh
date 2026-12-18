@@ -1,16 +1,15 @@
 #!/bin/sh
-# CI's macOS check (project/instrukt/policy/testing), run inside the edge
-# refresh on a green head of main, by hand, on candidate verification
-# dispatches, and on every tagged release (.github/workflows/macos.yml):
-# clippy, the nextest suite, and applicable doctests for the selected packages
-# (or the full workspace by default). Formatting, document, configuration,
-# coverage, Python and shell checks are OS-independent and run on Linux alone.
+# CI's macOS check (project/instrukt/policy/testing), run inside the nightly
+# edge refresh on the selected green main revision, by hand, on candidate
+# verification dispatches, and on every tagged release
+# (.github/workflows/macos.yml): clippy, the nextest suite, and workspace
+# doctests. Formatting, document, configuration, coverage, Python and shell
+# checks are OS-independent and run on Linux alone.
 #   scripts/ci-macos.sh [--verify-candidate]
 #
-# Modes: default runs the workspace suite (or selected edge packages, or
-# filtered nextest subset); --verify-candidate validates candidate inputs,
-# HEAD, and optional origin ref, emits CANDIDATE VERIFICATION IDENTITY, and
-# exits 0.
+# Modes: default runs the full workspace suite (or a filtered nextest subset);
+# --verify-candidate validates candidate inputs, HEAD, and optional origin ref,
+# emits CANDIDATE VERIFICATION IDENTITY, and exits 0.
 #
 # Optional dispatch/call inputs (empty/false preserves default behavior):
 #   CI_MACOS_STT_TIMINGS         "true" to capture speech-to-text stand-in
@@ -20,9 +19,6 @@
 #   CI_MACOS_CANDIDATE_REF       optional candidate ref verified against origin
 #   CI_MACOS_CANDIDATE_SHA       exact 40-char lowercase hex candidate SHA
 #   CI_MACOS_EDGE_VERIFIED_SHA   exact 40-char edge SHA verified against HEAD
-#   CI_RUST_MODE, CI_RUST_PACKAGES, CI_RUST_LIB_MODE, CI_RUST_LIB_PACKAGES
-#                                optional edge package selection (ignored for
-#                                candidate verification and test_filter runs)
 #   CI_MACOS_WORKFLOW_REPOSITORY, CI_MACOS_WORKFLOW_REF,
 #   CI_MACOS_WORKFLOW_REF_NAME, CI_MACOS_WORKFLOW_SHA, CI_MACOS_RUN_ID,
 #   CI_MACOS_RUN_ATTEMPT         workflow identity metadata for readout
@@ -221,19 +217,6 @@ if [ -n "$test_filter" ]; then
         publish_stt_timings
     fi
     exit "$status"
-fi
-
-script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-if [ -z "$candidate_sha" ] && [ "${CI_RUST_MODE:-}" = selected ] && [ -x "$script_dir/ci-packages.sh" ]; then
-    "$script_dir/ci-packages.sh" clippy
-    status=0
-    "$script_dir/ci-packages.sh" nextest-run || status=$?
-    if [ "$stt_timings" = true ]; then
-        publish_stt_timings
-    fi
-    [ "$status" -eq 0 ] || exit "$status"
-    "$script_dir/ci-packages.sh" doctest
-    exit 0
 fi
 
 cargo clippy --workspace --all-targets --locked -- -D warnings

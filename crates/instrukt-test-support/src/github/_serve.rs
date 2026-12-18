@@ -162,7 +162,11 @@ pub(super) fn serve(
     let public_release = method == "GET"
         && (path.starts_with("/downloads/")
             || (path.starts_with("/repos/")
-                && (path.ends_with("/releases") || path.contains("/releases/tags/"))));
+                && (path.ends_with("/releases")
+                    || path.contains("/releases/tags/")
+                    || path.contains("/git/ref/")
+                    || path.contains("/git/tags/")
+                    || path.contains("/compare/"))));
     let mut dispatch = || {
         let previous_token = std::mem::replace(
             &mut guard.active_token,

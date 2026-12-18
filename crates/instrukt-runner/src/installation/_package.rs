@@ -44,14 +44,37 @@ fn at_least_pin(executable: &Path, pin: &str) -> bool {
     )
 }
 
+/// Read-only discovery of a sufficient `nats-server` executable: prefers a
+/// `PATH` binary at or above the pinned version, else the home-managed pinned
+/// binary under `state/nats/bin/<pin>/nats-server` only when it reports at
+/// least the pinned version. Never writes or downloads anything.
+pub(crate) fn find_nats_server(
+    home: &instrukt_core::home::Home,
+    path_env: &str,
+) -> anyhow::Result<Option<PathBuf>> {
+    let pin = nats_server_pin()?;
+    if let Some(found) = on_path("nats-server", path_env)
+        && at_least_pin(&found, pin)
+    {
+        return Ok(Some(found));
+    }
+    let installed = home
+        .state_dir()
+        .join("nats/bin")
+        .join(pin)
+        .join("nats-server");
+    if installed.is_file() && at_least_pin(&installed, pin) {
+        return Ok(Some(installed));
+    }
+    Ok(None)
+}
+
 /// The `nats-server` the local server runs: one on `PATH` at or above the
 /// pin, else the pinned release under `state/nats/bin/<pin>/`, downloaded
 /// and checked against its pinned sha256 when absent.
 pub(super) fn nats_server(request: &Request<'_>) -> anyhow::Result<PathBuf> {
     let pin = nats_server_pin()?;
-    if let Some(found) = on_path("nats-server", request.wake.path_env)
-        && at_least_pin(&found, pin)
-    {
+    if let Some(found) = find_nats_server(request.home, request.wake.path_env)? {
         return Ok(found);
     }
     let dir = request.home.state_dir().join("nats/bin").join(pin);

@@ -93,6 +93,19 @@ pub struct HooksStatus {
     pub hooks: Vec<HookStatus>,
 }
 
+impl HooksStatus {
+    /// Whether every hook in use has a current, executable instrukt section.
+    /// Empty, absent, outdated, damaged, or non-executable sections fail this
+    /// check.
+    pub fn all_current_and_executable(&self) -> bool {
+        !self.hooks.is_empty()
+            && self
+                .hooks
+                .iter()
+                .all(|hook| hook.section == SectionStatus::Current && !hook.not_executable)
+    }
+}
+
 /// Writes instrukt's section into each hook file it uses in the repository
 /// containing `cwd`, and removes the pre-push section while `modules.todos`
 /// (which enables blueprint) is off. Every edit is decided before any file is
@@ -419,5 +432,65 @@ impl HookFile {
             .unwrap_or_else(|| std::fs::Permissions::from_mode(NEW_HOOK_MODE));
         fsx::atomic_write_with_permissions(&self.target, text.as_bytes(), permissions)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status_with(hooks: Vec<HookStatus>) -> HooksStatus {
+        HooksStatus {
+            dir: HooksDir {
+                path: PathBuf::from("/unused/hooks"),
+                from_hooks_path: false,
+            },
+            repository: PathBuf::from("/unused/.git"),
+            blueprint_unknown: None,
+            hooks,
+        }
+    }
+
+    fn hook(section: SectionStatus, not_executable: bool) -> HookStatus {
+        HookStatus {
+            hook: Hook::PostCommit,
+            file: PathBuf::from("/unused/hooks/post-commit"),
+            section,
+            not_executable,
+            last_run: None,
+        }
+    }
+
+    #[test]
+    fn all_current_and_executable_requires_nonempty_current_executable_sections() {
+        assert!(!status_with(vec![]).all_current_and_executable());
+        assert!(
+            status_with(vec![hook(SectionStatus::Current, false)]).all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![hook(SectionStatus::Current, true)]).all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![hook(SectionStatus::Absent, false)]).all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![hook(SectionStatus::Outdated, false)]).all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![hook(
+                SectionStatus::Damaged {
+                    reason: "missing end marker".into()
+                },
+                false
+            )])
+            .all_current_and_executable()
+        );
+        assert!(
+            !status_with(vec![
+                hook(SectionStatus::Current, false),
+                hook(SectionStatus::Absent, false),
+            ])
+            .all_current_and_executable()
+        );
     }
 }

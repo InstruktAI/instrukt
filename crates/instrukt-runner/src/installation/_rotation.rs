@@ -19,7 +19,7 @@ use jiff::tz::TimeZone;
 
 use super::_upgrade::WriterLayout;
 use super::{Report, Request};
-use crate::self_update::{SelfUpdateState, UpdateOutcome, read_state};
+use crate::self_update::{RecordedFailureStage, SelfUpdateState, UpdateOutcome, read_state};
 
 /// Highest allocator attempt suffix accepted by both writer and retirement.
 pub(super) const MAX_BACKUP_ATTEMPTS: u32 = 1000;
@@ -351,7 +351,7 @@ fn direct_install_allowed(state: &SelfUpdateState) -> bool {
             .is_none_or(|a| a == UpdateAssessment::Healthy)
         && !(state.last_outcome == Some(UpdateOutcome::Failed)
             && matches!(
-                state.failure_stage,
+                state.failure_stage.map(RecordedFailureStage::stage),
                 Some(UpdateFailureStage::Converge | UpdateFailureStage::Assessment)
             ))
 }

@@ -1,59 +1,54 @@
 ---
-description: Release binaries come from CI release automation; local work runs builds of the checkout against isolated homes; a machine's installed binary changes through the installer followed by `instrukt install`.
+description: Which builds may replace the installed binary and how repository work stays isolated from the live home.
 ---
 
 # Deployment Authority — Policy
 
 ## Rules
 
-- Release binaries come from CI release automation, the one place that
-  compiles with release build identity (`INSTRUKT_RELEASE_BUILD=1` on the
-  release profile). Every other build, local `cargo build --release`
-  included, is a development build.
-- Local runs and verification use development builds through
-  `scripts/dev-instrukt` or an isolated `INSTRUKT_HOME`; a development build
-  keeps itself off the live home and the installed binary
-  (`project/instrukt/spec/feature/configuration/owned-files`: a development
-  build refuses the live home and cannot write into it).
-- A machine's installed binary changes by running the installer, then
-  `instrukt install`, the boundary that backs the home up, migrates it and
-  restarts the runner service onto it
-  (`project/instrukt/spec/feature/runner/module-installation`). Work in this
-  repository leaves the installed binary, the live home and the host services
-  to that path, and reports a broken host to the human operator, whose
-  direction for that incident is the recovery.
+- Only CI release automation and the installed runner's automatic local
+  build path may request live release identity. Both use the release profile
+  without debug assertions. For the local path, the runner on `edge` must
+  verify the reviewed canonical `main` revision with the host's tests and
+  build from that same clean revision
+  (`project/instrukt/spec/feature/runner/self-update`). A version string
+  grants no authority.
+- Use development builds for repository work, including local release-profile
+  builds. Run and verify them through `scripts/dev-instrukt` or an isolated
+  `INSTRUKT_HOME`. Keep development builds and isolated homes off the live
+  home and installed binary (`project/instrukt/spec/feature/configuration/owned-files`).
+- Change an installation through the verified release installer or automatic
+  self-update. Both go through `instrukt install` for pre-migration backup,
+  migration and service convergence including runner restart
+  (`project/instrukt/spec/feature/runner/module-installation`). Repository
+  work leaves the live installation and services to those paths. Report a
+  broken host to the human operator.
 
 ## Rationale
 
-A build that reaches the live home outside that path skips review, CI
-verification and the pre-migration backup. One unreviewed local build run
-against a live home can move `~/.instrukt/state/instrukt.db` or owned
-configuration to an unreleased schema, leaving the installed binary unable to
-read the machine's own work record and its services unable to run. Keeping
-release identity in CI, migration at `instrukt install`, and development builds
-on isolated homes keeps live operational state with the releases that can read
-it.
+An unreviewed binary can migrate the work record or configuration beyond
+what the installed services can read. Verifying the source before installation
+and backing up the home before migration protect different parts of recovery.
 
 ## Scope
 
-Every agent session, developer workflow and script operating in this
-repository or on a machine running `instrukt`.
+Every agent session, developer workflow and script in this repository or
+on a machine running `instrukt`.
 
 ## Enforcement
 
-- The binary enforces the development side: a development build refuses to
-  target the live home and cannot write into the live home or the installed
-  binary (`project/instrukt/spec/feature/configuration/owned-files`), and the
-  build script fails a release identity requested on a non-release profile.
-- Review holds agent instructions, procedures and tooling to these Rules.
+The build script fails a release-identity request outside the release profile
+without debug assertions, and fails malformed or mismatched commit inputs.
+Self-update checks the source and destination before replacement. Development
+binaries refuse live homes and writes to the live installation. Review covers
+instructions, procedures and tooling.
 
 ## Exceptions
 
-- Recovery the human operator directs on a broken host, for that incident.
+Recovery directed by the human operator on a broken host, for that incident.
 
 ## See Also
 
 - [general/policy/commits](../../domain/general/policy/commits.md)
-- [project/instrukt/spec/feature/runner/module-installation](../spec/feature/runner/module-installation.md)
-- [project/instrukt/spec/feature/configuration/owned-files](../spec/feature/configuration/owned-files.md)
+- [project/instrukt/spec/feature/distribution/release-installer](../spec/feature/distribution/release-installer.md)
 - [project/instrukt/spec/feature/work/state-database](../spec/feature/work/state-database.md)

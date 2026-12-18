@@ -28,6 +28,34 @@ concurrency cap, and declared blind spots (`sdlc/policy/live-verification`).
 | Inbound webhooks and company Slack connector | Local loopback webhook receiver and an ephemeral local NATS server as event transport | Tier 1/2 — isolated-root smoke with candidate binary + an ephemeral local NATS server and signed webhook payloads (or org sandbox Slack credential pool when exercising live Slack delivery) |
 | CI macOS-runner-only behavior (defects or checks that reproduce only on the GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) | GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at the pushed candidate commit | Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep) — trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs |
 
+### Local self-update
+
+Use the isolated runner slot with an explicit private install directory,
+an adopted temporary checkout and a separate bare Git repository. Route
+the canonical remote at the Git process boundary and serve release and
+ancestry responses over loopback. A small locked workspace with real host
+tests and a development executable keeps the run finite. Supply the native
+toolchain, linker, Python and test server required by
+`project/instrukt/spec/domain/runner`. Keep the machine's disk floor intact
+(`general/policy/shared-machine-resources`).
+
+Keep the slot alive beyond the launching tick. Hold host work at a
+controlled barrier so a second wake can advance while the first update
+is running. Observe the worker's terminal effect and reap the slot's
+processes before teardown. For a systemd user timer, isolate `systemd-run`
+alongside the other scheduler commands. A recording substitute can show
+the requested handoff. Only a disposable native manager can establish
+survival after the wake job exits.
+
+Loopback Git HTTP and sparse registry fixtures expose request counts
+inside tool operations for comparison with the caller totals in
+`instrukt status` (`project/instrukt/design/architecture/outside-gate`).
+Keep traffic and credentials out of the evidence.
+
+This surface shows replacement, assessment and standing across wakes.
+It cannot establish live release authority, a production service restart,
+hosted schedule delivery or the peak cost of compiling the full product.
+
 ### GitHub issue types and relationships
 
 The isolated tick and loopback GitHub API expose issue types, labels,
@@ -37,7 +65,6 @@ pass from a sweep or a write. Synthetic repositories can exercise missing
 targets and refused or silently ignored changes. Hosted organization
 settings, permission enforcement and GitHub's presentation require a
 disposable repository under the sandbox installation.
-
 ### Conversation links in GitHub reflection
 
 In an isolated local slot, run the candidate tick with a disposable runtime

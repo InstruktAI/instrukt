@@ -40,13 +40,23 @@ pub struct TickArgs {
     retention_maintenance: bool,
     #[arg(long, hide = true)]
     activity_capture: bool,
+    #[arg(
+        long,
+        hide = true,
+        conflicts_with_all = ["activity_capture", "retention_maintenance"]
+    )]
+    self_update: bool,
 }
 
 /// One wake-up, as the OS scheduler invokes it every minute. Exits at once
 /// while `instrukt run` holds the runner lock.
 pub fn run_tick(args: TickArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-    // The hidden switches may be combined. Capture takes precedence.
-    let command = if args.activity_capture {
+    // `--self-update` is exclusive with the other hidden switches; when
+    // activity capture and retention maintenance are combined, capture takes
+    // precedence.
+    let command = if args.self_update {
+        Command::MaintainSelfUpdate
+    } else if args.activity_capture {
         Command::CaptureActivity
     } else if args.retention_maintenance {
         Command::MaintainRetention

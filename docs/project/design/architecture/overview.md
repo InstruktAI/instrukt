@@ -184,14 +184,15 @@ interface (`SelfUpdateStanding`) consumed by publication's `instrukt status`
 structured `(path, reason)` unreadable-state errors so publication never reads
 runner's private update bookkeeping file; `instrukt-runner` implements it and
 `instrukt-cli` wires it, preserving one-way `instrukt-runner` → `instrukt-core`.
-Core's build script (`crates/instrukt-core/build.rs`) compiles both release
-build identity (`BUILD: BuildIdentity` from `INSTRUKT_RELEASE_BUILD=1`) and the
-canonical compiled release identity (`BUILD_VERSION` from `CARGO_PKG_VERSION`
-and optional validated 40-hex `INSTRUKT_EDGE_SHA` as `<version>+edge.<sha12>`),
-giving `instrukt --version`, `instrukt status`, runner self-update, and fleet
-membership advertisement one shared source of truth
-(`sdlc/principle/design-fundamentals`, DRY;
-`project/instrukt/spec/domain/distribution`).
+
+Core compiles the live-home build identity and the version reported by
+the binary. Distribution supplies the published identity
+(`project/instrukt/spec/domain/distribution`). Runner supplies the local
+edge identity (`project/instrukt/spec/domain/runner`). Both require the release
+profile without debug assertions under `project/instrukt/policy/deployment-authority`,
+and a malformed or mismatched source commit or an invalid release-profile
+request fails the build. An identity string by itself grants no live-home access.
+The CLI, status, self-update and fleet advertisement all read the same compiled version.
 
 Core's `git` infrastructure layer (`instrukt-core::git`) also exposes shared
 mechanical worktree-and-branch release primitives — porcelain worktree listing
@@ -354,7 +355,7 @@ machine-local platform execution root under `INSTRUKT_HOME`, kept outside
 
 | Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
 | --- | --- | --- | --- |
-| `state/self-update.json` | External bookkeeping (GitHub Releases ETag, `(channel, api_url)` ETag scope, `next_poll_at`, bounded recent `applied_edge_identities`, `last_applied_asset_updated_at`, `held_release`, `held_event_emitted_for`, `notified_failure_episode`) and authoritative local operational state for the latest self-update, convergence, and health-assessment pass (`runner` context) | Resets conditional-request ETag and poll cooldown (one unconditional poll on next wake), hides prior standing until the next wake, and may repeat at most one `instrukt.installation.release_held` emission (deduplicated by deterministic occurrence ID) or one failure anomaly notification; no binary, work record, or config is lost | Bounded single-record JSON file (retaining `MAX_APPLIED_EDGE_IDENTITIES` recent edge identities per `crates/instrukt-runner/src/self_update/_state.rs`), written whole and atomically (`0600`) with leaf-inclusive symlink refusal. Write-isolation unit: `state/self-update.lock` (readers such as `instrukt status` and `instrukt events status` read lock-free via atomic rename). Scope: per-home; overwritten in place, never grows, excluded from backup archives |
+| `state/self-update.json` | External bookkeeping (GitHub Releases ETag, `(channel, api_url)` ETag scope, `next_poll_at`, bounded recent `applied_edge_identities`, `last_applied_asset_updated_at`, `held_release`, `held_event_emitted_for`, `notified_failure_episode`, optional `failed_local_build` bookmark holding canonical `commit`, failure `cause`, and conditional disk `required_free_bytes` threshold) and authoritative local operational state for the latest self-update, convergence, and health-assessment pass (`runner` context) | Resets conditional-request ETag and poll cooldown (one unconditional poll on next wake), hides prior standing until the next wake, permits at most one cold local rebuild attempt of an unchanged failing canonical tip, and may repeat at most one `instrukt.installation.release_held` emission (deduplicated by deterministic occurrence ID) or one failure anomaly notification; no binary, work record, or config is lost | Bounded single-record JSON file (retaining `MAX_APPLIED_EDGE_IDENTITIES` recent edge identities per `crates/instrukt-runner/src/self_update/_state.rs`), written whole and atomically (`0600`) with leaf-inclusive symlink refusal. Write-isolation unit: `state/self-update.lock` (readers such as `instrukt status` and `instrukt events status` read lock-free via atomic rename). Scope: per-home; overwritten in place, never grows, excluded from backup archives |
 | `state/self-update.lock` | Advisory lock file serializing self-update poll, install, convergence, and assessment passes and writes to `state/self-update.json` (`runner` context) | Taken again by the next self-update pass | Non-blocking exclusive advisory lock; never shared with `state/writer.lock`, `state/runner.lock`, or `state/backup.lock`; registered in live-home `instrukt backup restore`'s fixed lock set. Scope: per-home, excluded from backup archives |
 | `state/.self-update-staging-*` | Transient private staging directory holding downloaded `SHA256SUMS`, `.tar.gz` archive, and unpacked binary during verification (`runner` context) | Nothing; removed unconditionally on attempt exit | Private `0700` temp directory under `state/`, cleaned on drop, excluded from backup archives. Scope: per-home |
 | `platform/` | Authoritative machine-local execution root for platform-home standing agents (`SubscriptionHome::Platform`, `runner` context) | Re-created empty on next platform standing activation or `instrukt install`; runtime project re-converges on install or launch | Plain `0700` directory confined under `INSTRUKT_HOME` (symlink-refused), outside backup archives, independent of any local `instrukt` git checkout (`project/instrukt/spec/feature/runner/procedure-standing-agent`). Scope: per-home |
@@ -420,10 +421,11 @@ contract without executing its operation: what the command, each flag and
 each setting it touches is for, and when to choose it. `instrukt -h` lists the
 commands. Docs name `-h`.
 
-`instrukt --version` prints `instrukt <version>`; a binary built for the `edge`
-release prints its edge build identity instead
-(`project/instrukt/spec/domain/distribution`). The build receives that commit
-from the release workflow, and a malformed commit fails the build.
+`instrukt --version` prints `instrukt` followed by the compiled version,
+including the source-specific commit identity on published and local
+edge builds (`project/instrukt/spec/domain/distribution`,
+`project/instrukt/spec/domain/runner`). A malformed or mismatched source
+commit fails the build.
 
 A command that fails ends with one readable line on stderr, `instrukt: `
 and then what failed, where, and what to run when there is a door; it is
@@ -538,15 +540,17 @@ flowchart LR
   E --> F["cockpit: instrukt status, then the interview"]
 ```
 
-The release installer is the one way the binary is installed or updated, from
-either channel, from any agent or none: it writes only `instrukt` into the
-install directory and touches no profile, home or agent setting, and an `edge`
-install's next steps name no SemVer skill release
+The release installer serves people and the cockpit
 (`project/instrukt/spec/feature/distribution/release-installer`). The skill
-carries no binary and upgrades none on its own; a `stable` skill and binary of
-the same release share one version. Everything set up afterwards goes through
-the CLI into the configuration layers, never into the skill
-(`project/instrukt/spec/domain/distribution`).
+carries no binary and upgrades none on its own. A `stable` skill and binary
+of the same release share one version. Setup goes through the CLI into the
+configuration layers.
+
+For automatic updates, runner takes distribution's verified release assets
+or prepares a local candidate under
+`project/instrukt/spec/feature/runner/self-update`. Both sources join at
+runner's atomic binary replacement and the same `instrukt install` boundary
+(`project/instrukt/spec/feature/runner/module-installation`).
 
 The CLI wires one set of migration participants for installation and live
 restore. Runner inspects the home at the point of use, after the swap for a

@@ -353,6 +353,13 @@ Machine channel-gated self-update adds these crossings; their contracts are
 `project/instrukt/spec/feature/runner/computer-fleet-compatibility`, and
 `project/instrukt/spec/feature/publication/instrukt-status`.
 
+For local edge builds, runner consumes configuration's admitted project
+inventory (`project/instrukt/spec/domain/configuration`), repository's
+adoption and hook status (`project/instrukt/spec/domain/repository`)
+and the canonical repository's Git history. Runner supplies the local
+build identity to the CLI through core
+(`project/instrukt/design/architecture/overview`).
+
 | Supplier → customer | Relationship | Contract crossing the boundary |
 | --- | --- | --- |
 | configuration → runner | Customer / Supplier | Admitted global-only `channel` (`edge` \| `stable`, defaulting to `stable`), global `github.api_url`, and the shipped `installation-inspector` standing role (`project/instrukt/spec/domain/configuration`) |

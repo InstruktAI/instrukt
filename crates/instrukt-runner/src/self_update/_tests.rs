@@ -281,8 +281,7 @@ fn convergence_failure_preserves_new_binary_backup_and_surfaces_unhealthy_standi
     let env = Env::from_pairs(std::iter::empty::<(&str, &str)>());
     let t0: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
 
-    // Drive the real updater pass through verified replacement into the
-    // non-service convergence-failure branch.
+    // Drive verified replacement into the non-service convergence-failure branch.
     let cx = PassContext {
         home: &home,
         config: &config,
@@ -291,7 +290,25 @@ fn convergence_failure_preserves_new_binary_backup_and_surfaces_unhealthy_standi
         meter: None,
         now: t0,
     };
-    assert!(!execute_pass_on_target(&cx, None, false, &target_bin));
+    let mut state = SelfUpdateState::default();
+    let PollAction::Install(target) = poll_channel(&cx, &mut state, "0.1.0", None) else {
+        panic!("expected PollAction::Install for v0.1.1");
+    };
+    let destination = _install::InstallDestination::Isolated {
+        path: target_bin.clone(),
+    };
+    assert!(!_converge::apply_published_target(
+        &cx,
+        &mut state,
+        &destination,
+        *target,
+        PassMode::Inline {
+            from_service: false,
+            admitted: None,
+        },
+        None,
+        true,
+    ));
     server.join().unwrap();
 
     // New binary stayed installed (no automatic rollback), only `install` ran,
@@ -341,16 +358,16 @@ fn convergence_failure_preserves_new_binary_backup_and_surfaces_unhealthy_standi
 #[test]
 fn poll_failure_clears_on_answered_poll_while_preserving_notified_episode() {
     let active = instrukt_core::BUILD_VERSION;
-    let make_failed = |stage: UpdateFailureStage| SelfUpdateState {
+    let make_failed = |stage: RecordedFailureStage| SelfUpdateState {
         last_outcome: Some(UpdateOutcome::Failed),
         failure_stage: Some(stage),
         last_error: Some("earlier error".into()),
-        notified_failure_episode: Some(format!("{}:{active}", stage.as_str())),
+        notified_failure_episode: Some(format!("{}:{active}", stage.stage().as_str())),
         ..SelfUpdateState::default()
     };
 
-    let mut poll_up = make_failed(UpdateFailureStage::Poll);
-    settle_failure_after_poll(&mut poll_up, &PollAction::UpToDate);
+    let mut poll_up = make_failed(RecordedFailureStage::Poll);
+    settle_failure_after_poll(&mut poll_up, &PollAction::UpToDate, false);
     assert_eq!(poll_up.last_outcome, Some(UpdateOutcome::Ok));
     assert_eq!(poll_up.failure_stage, None);
     assert_eq!(poll_up.last_error, None);
@@ -372,8 +389,8 @@ fn poll_failure_clears_on_answered_poll_while_preserving_notified_episode() {
         response_etag: None,
         assets: Vec::new(),
     }));
-    let mut poll_offer = make_failed(UpdateFailureStage::Poll);
-    settle_failure_after_poll(&mut poll_offer, &dummy_install);
+    let mut poll_offer = make_failed(RecordedFailureStage::Poll);
+    settle_failure_after_poll(&mut poll_offer, &dummy_install, false);
     assert_eq!(poll_offer.last_outcome, Some(UpdateOutcome::Ok));
     assert_eq!(poll_offer.failure_stage, None);
     assert_eq!(
@@ -385,21 +402,33 @@ fn poll_failure_clears_on_answered_poll_while_preserving_notified_episode() {
 #[test]
 fn install_failure_clears_only_on_up_to_date_and_converge_or_assessment_never_clear_on_poll() {
     let active = instrukt_core::BUILD_VERSION;
-    let make_failed = |stage: UpdateFailureStage| SelfUpdateState {
+    let make_failed = |stage: RecordedFailureStage| SelfUpdateState {
         last_outcome: Some(UpdateOutcome::Failed),
         failure_stage: Some(stage),
         last_error: Some("earlier error".into()),
-        notified_failure_episode: Some(format!("{}:{active}", stage.as_str())),
+        notified_failure_episode: Some(format!("{}:{active}", stage.stage().as_str())),
         ..SelfUpdateState::default()
     };
 
-    let mut install_up = make_failed(UpdateFailureStage::Install);
-    settle_failure_after_poll(&mut install_up, &PollAction::UpToDate);
+    let mut install_up = make_failed(RecordedFailureStage::Install(
+        InstallFailureSource::Published,
+    ));
+    settle_failure_after_poll(&mut install_up, &PollAction::UpToDate, false);
     assert_eq!(install_up.last_outcome, Some(UpdateOutcome::Ok));
     assert_eq!(install_up.failure_stage, None);
     assert_eq!(
         install_up.notified_failure_episode.as_deref(),
         Some(format!("install:{active}").as_str())
+    );
+
+    // When a local obstruction still holds, an unchanged published UpToDate
+    // must NOT clear the recorded Install failure.
+    let mut local_blocked = make_failed(RecordedFailureStage::Install(InstallFailureSource::Local));
+    settle_failure_after_poll(&mut local_blocked, &PollAction::UpToDate, true);
+    assert_eq!(local_blocked.last_outcome, Some(UpdateOutcome::Failed));
+    assert_eq!(
+        local_blocked.failure_stage,
+        Some(RecordedFailureStage::Install(InstallFailureSource::Local))
     );
 
     let dummy_install = PollAction::Install(Box::new(InstallTarget {
@@ -415,32 +444,37 @@ fn install_failure_clears_only_on_up_to_date_and_converge_or_assessment_never_cl
         response_etag: None,
         assets: Vec::new(),
     }));
-    let mut install_offer = make_failed(UpdateFailureStage::Install);
-    settle_failure_after_poll(&mut install_offer, &dummy_install);
+    let mut install_offer = make_failed(RecordedFailureStage::Install(
+        InstallFailureSource::Published,
+    ));
+    settle_failure_after_poll(&mut install_offer, &dummy_install, false);
     assert_eq!(install_offer.last_outcome, Some(UpdateOutcome::Failed));
     assert_eq!(
         install_offer.failure_stage,
-        Some(UpdateFailureStage::Install)
+        Some(RecordedFailureStage::Install(
+            InstallFailureSource::Published
+        ))
     );
 
-    let mut converge = make_failed(UpdateFailureStage::Converge);
-    settle_failure_after_poll(&mut converge, &PollAction::UpToDate);
+    let mut converge = make_failed(RecordedFailureStage::Converge);
+    settle_failure_after_poll(&mut converge, &PollAction::UpToDate, false);
     assert_eq!(converge.last_outcome, Some(UpdateOutcome::Failed));
-    assert_eq!(converge.failure_stage, Some(UpdateFailureStage::Converge));
+    assert_eq!(converge.failure_stage, Some(RecordedFailureStage::Converge));
 
-    let mut assessment = make_failed(UpdateFailureStage::Assessment);
-    settle_failure_after_poll(&mut assessment, &PollAction::UpToDate);
+    let mut assessment = make_failed(RecordedFailureStage::Assessment);
+    settle_failure_after_poll(&mut assessment, &PollAction::UpToDate, false);
     assert_eq!(assessment.last_outcome, Some(UpdateOutcome::Failed));
     assert_eq!(
         assessment.failure_stage,
-        Some(UpdateFailureStage::Assessment)
+        Some(RecordedFailureStage::Assessment)
     );
 
-    let mut poll_unavail = make_failed(UpdateFailureStage::Poll);
+    let mut poll_unavail = make_failed(RecordedFailureStage::Poll);
     settle_failure_after_poll(
         &mut poll_unavail,
         &PollAction::TemporaryUnavailable("503".into()),
+        false,
     );
     assert_eq!(poll_unavail.last_outcome, Some(UpdateOutcome::Failed));
-    assert_eq!(poll_unavail.failure_stage, Some(UpdateFailureStage::Poll));
+    assert_eq!(poll_unavail.failure_stage, Some(RecordedFailureStage::Poll));
 }
