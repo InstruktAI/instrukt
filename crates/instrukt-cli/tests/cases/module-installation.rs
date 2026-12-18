@@ -5562,3 +5562,378 @@ fn upgrade_preserves_older_backups_when_self_update_bookkeeping_is_unreadable() 
         "schema_version: 4\nroles: {planner: {tier: light}}\n"
     );
 }
+
+#[test]
+fn feedback_only_install_is_idempotent() {
+    use crate::common::nats::{NatsServer, TlsTestPki, client_with_seed};
+    use instrukt_runner::feedback::{FEEDBACK_CONSUMER, FEEDBACK_STREAM};
+
+    let key = nkeys::KeyPair::new_user();
+    let seed = key.seed().unwrap();
+    let cluster = NatsServer::with_authorized_keys(&[&key.public_key()]);
+    let pki = TlsTestPki::new();
+    let proxy = pki.trusted_proxy(cluster.port(), "localhost");
+
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    env.set_env("SSL_CERT_FILE", &pki.ca_cert_path().display().to_string());
+    env.set_env("INSTRUKT_DEVELOPMENT", "1");
+
+    let machine = "0123456789abcdef";
+    let reactions = "1111111111111111";
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("state/machine-id"),
+        format!("{machine}\n"),
+    )
+    .unwrap();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed).unwrap();
+
+    // Reserve a port and run a real feedback-only receiver with zero adopted projects,
+    // zero company homes, and no ingress.url.
+    let base_yaml = format!(
+        "schema_version: {}\nmodules: {{history: false}}\n{}\n  cluster: {{url: 'tls://localhost:{}'}}\nfeedback:\n  receiver:\n    enabled: true\n",
+        instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+        env.nats_declaration().trim_end(),
+        proxy.port
+    );
+    // Keep the cluster-authorized seed in secrets.env.
+    instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed).unwrap();
+    let global = env.instrukt_home().join("instrukt.yaml");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::fs::write(
+        &global,
+        format!("{base_yaml}ingress: {{computer: '{machine}', reactions: '{reactions}', port: {port}}}\n"),
+    )
+    .unwrap();
+    drop(listener);
+    let receiver = crate::fixtures::webhooks::Receiver::spawn_for_env(&env, port).unwrap();
+    env.set_env("SERVICE_PID", &receiver.pid().to_string());
+
+    // First install converges INSTRUKT_FEEDBACK + feedback-curator and installs the receiver unit.
+    env.run(env.home(), ["install"]).success();
+    let client = client_with_seed(&cluster.url, &seed);
+    assert!(client.stream_info(FEEDBACK_STREAM).unwrap().is_some());
+    assert!(
+        client
+            .consumer_info(FEEDBACK_STREAM, FEEDBACK_CONSUMER)
+            .unwrap()
+            .is_some()
+    );
+
+    // Repeating install and --check is idempotent and healthy.
+    env.run(env.home(), ["install"]).success();
+    env.run(env.home(), ["install", "--check"]).success();
+
+    // Receiver health probe (`PUT /hooks/inbound/feedback` -> 405) created zero messages.
+    assert_eq!(
+        client
+            .stream_info(FEEDBACK_STREAM)
+            .unwrap()
+            .unwrap()
+            .state
+            .messages,
+        0
+    );
+}
+
+#[test]
+fn inspection_leaves_reader_unchanged() {
+    use crate::common::nats::{NatsServer, TlsTestPki, client_with_seed};
+    use instrukt_runner::feedback::{FEEDBACK_CONSUMER, FEEDBACK_STREAM};
+
+    let key = nkeys::KeyPair::new_user();
+    let seed = key.seed().unwrap();
+    let cluster = NatsServer::with_authorized_keys(&[&key.public_key()]);
+    let pki = TlsTestPki::new();
+    let proxy = pki.trusted_proxy(cluster.port(), "localhost");
+
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    env.set_env("SSL_CERT_FILE", &pki.ca_cert_path().display().to_string());
+    let machine = "0123456789abcdef";
+    let reactions = "1111111111111111";
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("state/machine-id"),
+        format!("{machine}\n"),
+    )
+    .unwrap();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\ningress: {{computer: '{machine}', reactions: '{reactions}', port: 19991}}\nnats:\n  cluster: {{url: 'tls://localhost:{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\nfeedback:\n  receiver:\n    enabled: true\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            proxy.port
+        ),
+    )
+    .unwrap();
+
+    // `install --check` reports missing stream/reader without creating either.
+    env.run(env.home(), ["install", "--check"]).failure();
+    let client = client_with_seed(&cluster.url, &seed);
+    assert!(client.stream_info(FEEDBACK_STREAM).unwrap().is_none());
+    assert!(
+        client
+            .consumer_info(FEEDBACK_STREAM, FEEDBACK_CONSUMER)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn incompatible_reader_keeps_its_position() {
+    use crate::common::nats::{NatsServer, TlsTestPki, client_with_seed};
+    use async_nats::jetstream::{consumer, stream};
+    use instrukt_runner::feedback::{
+        FEEDBACK_CONSUMER, FEEDBACK_STREAM, FEEDBACK_SUBJECT, desired_stream_config,
+    };
+
+    let key = nkeys::KeyPair::new_user();
+    let seed = key.seed().unwrap();
+    let cluster = NatsServer::with_authorized_keys(&[&key.public_key()]);
+    let pki = TlsTestPki::new();
+    let proxy = pki.trusted_proxy(cluster.port(), "localhost");
+    let client = client_with_seed(&cluster.url, &seed);
+
+    // Pre-create compatible stream, then an incompatible durable consumer (finite max_deliver=3)
+    // and advance its ack position to sequence 1.
+    client.create_stream(desired_stream_config()).unwrap();
+    client
+        .ensure_consumer(
+            FEEDBACK_STREAM,
+            consumer::pull::Config {
+                durable_name: Some(FEEDBACK_CONSUMER.into()),
+                filter_subject: FEEDBACK_SUBJECT.into(),
+                deliver_policy: consumer::DeliverPolicy::All,
+                ack_policy: consumer::AckPolicy::Explicit,
+                ack_wait: std::time::Duration::from_secs(3600),
+                max_ack_pending: 16,
+                max_deliver: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    client
+        .publish(
+            FEEDBACK_SUBJECT,
+            instrukt_runner::transport::nats::message_id("seed-1"),
+            br#"{"text":"already processed"}"#.to_vec(),
+        )
+        .unwrap();
+    let msgs = client
+        .fetch(FEEDBACK_STREAM, FEEDBACK_CONSUMER, 1, None)
+        .unwrap();
+    assert_eq!(msgs.len(), 1);
+    instrukt_runner::transport::nats::acknowledge(&msgs[0], async_nats::jetstream::AckKind::Ack)
+        .unwrap();
+    let before = client
+        .consumer_info(FEEDBACK_STREAM, FEEDBACK_CONSUMER)
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.ack_floor.stream_sequence, 1);
+
+    // Configure machine with feedback.receiver and run `instrukt install`: must fail
+    // reporting incompatibility WITHOUT overwriting the consumer or resetting its position.
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    env.set_env("SSL_CERT_FILE", &pki.ca_cert_path().display().to_string());
+    let machine = "0123456789abcdef";
+    let reactions = "1111111111111111";
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("state/machine-id"),
+        format!("{machine}\n"),
+    )
+    .unwrap();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\ningress: {{computer: '{machine}', reactions: '{reactions}', port: 19992}}\nnats:\n  cluster: {{url: 'tls://localhost:{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\nfeedback:\n  receiver:\n    enabled: true\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            proxy.port
+        ),
+    )
+    .unwrap();
+
+    let failed = env.run(env.home(), ["install", "--json"]).failure();
+    let report: serde_json::Value = serde_json::from_slice(&failed.get_output().stdout).unwrap();
+    let findings = report["findings"]
+        .as_array()
+        .expect("install --json findings array");
+    let incompat = findings
+        .get(1)
+        .and_then(serde_json::Value::as_str)
+        .expect("expected feedback cluster finding at index 1");
+    insta::assert_snapshot!("incompatible_feedback_consumer", incompat);
+
+    let after = client
+        .consumer_info(FEEDBACK_STREAM, FEEDBACK_CONSUMER)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.config.max_deliver, 3);
+    assert_eq!(after.ack_floor.stream_sequence, 1);
+    let _ = stream::RetentionPolicy::WorkQueue;
+}
+
+#[test]
+fn install_converges_local_nats_and_seed_when_feedback_cluster_fails() {
+    use crate::common::nats::{NatsServer, TlsTestPki};
+    use async_nats::jetstream::consumer::pull;
+    use instrukt_runner::feedback::{
+        FEEDBACK_STREAM, desired_consumer_config, desired_stream_config,
+    };
+
+    // Seedless fresh home with feedback.receiver enabled pointing at a cluster
+    // whose pre-existing feedback consumer is incompatible: local NATS
+    // convergence must still run first and mint INSTRUKT_NATS_SEED before
+    // cluster convergence reports the deterministic incompatibility finding.
+    let cluster = NatsServer::new();
+    let admin = crate::common::nats::client(&cluster.url);
+    admin.ensure_stream(desired_stream_config()).unwrap();
+    let bad = pull::Config {
+        max_deliver: 3,
+        ..desired_consumer_config()
+    };
+    admin.ensure_consumer(FEEDBACK_STREAM, bad).unwrap();
+    let pki = TlsTestPki::new();
+    let proxy = pki.trusted_proxy(cluster.port(), "localhost");
+
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    env.set_env("SSL_CERT_FILE", &pki.ca_cert_path().display().to_string());
+    let machine = "0123456789abcdef";
+    let reactions = "1111111111111111";
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("state/machine-id"),
+        format!("{machine}\n"),
+    )
+    .unwrap();
+    let local_nats = NatsServer::new();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nmodules: {{history: false}}\ningress: {{computer: '{machine}', reactions: '{reactions}', port: 19995}}\nnats:\n  local: {{url: '{}', owned: false}}\n  cluster: {{url: 'tls://localhost:{}'}}\nfeedback:\n  receiver:\n    enabled: true\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+            local_nats.url,
+            proxy.port
+        ),
+    )
+    .unwrap();
+
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    assert!(
+        !home.secrets_file().exists(),
+        "precondition: fresh home starts with no secrets.env / INSTRUKT_NATS_SEED"
+    );
+
+    let failed = env.run(env.home(), ["install", "--json"]).failure();
+    let report: serde_json::Value = serde_json::from_slice(&failed.get_output().stdout).unwrap();
+    let resources = report["resources"]
+        .as_array()
+        .expect("install --json resources array");
+    assert!(
+        resources.iter().any(|r| r["name"].as_str() == Some("nats")
+            && r["disposition"].as_str() == Some("externally_supplied")),
+        "expected local NATS convergence resource even when cluster fails: {report}"
+    );
+    let findings = report["findings"]
+        .as_array()
+        .expect("install --json findings array");
+    let nats_finding = findings
+        .first()
+        .and_then(serde_json::Value::as_str)
+        .expect("expected NATS incompatibility finding");
+    insta::assert_snapshot!(
+        nats_finding,
+        @"nats: existing feedback stream/consumer is incompatible (consumer feedback-curator max_deliver is 3, expected unlimited (-1)); resolve manually without resetting cursor"
+    );
+    let global = instrukt_core::config::Configuration::load_global(&home).unwrap();
+    assert!(
+        global.nats_seed().is_ok(),
+        "local NATS convergence must have generated INSTRUKT_NATS_SEED even though feedback cluster convergence failed"
+    );
+}
+
+#[test]
+fn removing_feedback_preserves_other_receiver_demand() {
+    use crate::common::nats::{NatsServer, TlsTestPki};
+
+    let key = nkeys::KeyPair::new_user();
+    let seed = key.seed().unwrap();
+    let cluster = NatsServer::with_authorized_keys(&[&key.public_key()]);
+    let pki = TlsTestPki::new();
+    let proxy = pki.trusted_proxy(cluster.port(), "localhost");
+
+    let mut env = TestEnv::new();
+    manager(&mut env);
+    env.set_env("SSL_CERT_FILE", &pki.ca_cert_path().display().to_string());
+    env.set_env("INSTRUKT_DEVELOPMENT", "1");
+
+    let machine = "0123456789abcdef";
+    let reactions = "1111111111111111";
+    std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("state/machine-id"),
+        format!("{machine}\n"),
+    )
+    .unwrap();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed).unwrap();
+
+    // Start receiver serving BOTH sign-in (ingress.url) AND feedback.receiver.
+    let base_nats = format!(
+        "schema_version: {}\nmodules: {{history: false}}\n{}\n  cluster: {{url: 'tls://localhost:{}'}}\n",
+        instrukt_core::config::GLOBAL_SCHEMA_VERSION,
+        env.nats_declaration().trim_end(),
+        proxy.port
+    );
+    // Keep same seed in secrets.env as authorized on cluster.
+    instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed).unwrap();
+    let global = env.instrukt_home().join("instrukt.yaml");
+    std::fs::write(
+        &global,
+        format!("{base_nats}feedback:\n  receiver:\n    enabled: true\n"),
+    )
+    .unwrap();
+
+    let receiver =
+        crate::fixtures::webhooks::Receiver::start_sign_in_only_ingress(&env, machine, reactions);
+    env.set_env("SERVICE_PID", &receiver.pid().to_string());
+    env.run(env.home(), ["install"]).success();
+
+    let unit = if cfg!(target_os = "macos") {
+        env.home()
+            .join("Library/LaunchAgents")
+            .join(env.service_name(&format!("ai.instrukt.webhooks-{}.plist", receiver.port())))
+    } else {
+        env.home()
+            .join(".config/systemd/user")
+            .join(env.service_name(&format!("instrukt-webhooks-{}.socket", receiver.port())))
+    };
+    assert!(unit.is_file());
+
+    // Disable feedback.receiver while keeping ingress.url: receiver unit stays installed.
+    std::fs::write(
+        &global,
+        format!(
+            "{base_nats}ingress: {{computer: '{machine}', reactions: '{reactions}', port: {}, url: 'http://127.0.0.1:{}'}}\nfeedback:\n  receiver:\n    enabled: false\n",
+            receiver.port(),
+            receiver.port()
+        ),
+    )
+    .unwrap();
+    env.run(env.home(), ["install"]).success();
+    assert!(
+        unit.is_file(),
+        "removing feedback must keep receiver unit demanded by ingress.url"
+    );
+    env.run(env.home(), ["install", "--check"]).success();
+}

@@ -30,7 +30,7 @@ const SEED_SECRET: &str = "INSTRUKT_NATS_SEED";
 /// and readers on both endpoints, before producers. Without that demand an
 /// unfiltered run with the whole demand read withdraws it.
 pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Report) {
-    let result = (|| -> anyhow::Result<()> {
+    let local_result = (|| -> anyhow::Result<()> {
         let global = Configuration::load_global(request.home)?;
         if !demand.messaging(request, &global)? {
             return match should_withdraw(request.scope, demand.complete) {
@@ -58,9 +58,99 @@ pub(super) fn converge(request: &Request<'_>, demand: &Demand, report: &mut Repo
             }
         }
     })();
-    if let Err(error) = result {
+    if let Err(error) = local_result {
         report.finding(ResourceKind::Nats, error);
     }
+    if matches!(request.scope, InstallScope::All | InstallScope::Events)
+        && let Err(error) = converge_feedback(request, report)
+    {
+        report.finding(ResourceKind::Nats, error);
+    }
+}
+
+/// Converges or inspects the dedicated cluster feedback stream and durable
+/// consumer (`INSTRUKT_FEEDBACK` / `feedback-curator`) on the strict TLS-first
+/// cluster endpoint whenever global `feedback.receiver` or `feedback.curation`
+/// is enabled, without ever mutating on `--check` or resetting an existing
+/// incompatible durable reader.
+fn converge_feedback(request: &Request<'_>, report: &mut Report) -> anyhow::Result<()> {
+    use config::{
+        FeedbackAdmission, inspect_global_feedback_curation, inspect_global_feedback_receiver,
+    };
+    let receiver = inspect_global_feedback_receiver(request.home)?;
+    let curation = inspect_global_feedback_curation(request.home)?;
+    let mut cluster = None;
+    for findings in [
+        match &receiver {
+            FeedbackAdmission::Withheld(f) => Some(f),
+            _ => None,
+        },
+        match &curation {
+            FeedbackAdmission::Withheld(f) => Some(f),
+            _ => None,
+        },
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for finding in findings {
+            report.finding(
+                ResourceKind::Nats,
+                anyhow::anyhow!("{}: {}", finding.key, finding.message),
+            );
+        }
+    }
+    if let FeedbackAdmission::Admitted(cfg) = receiver {
+        cluster = Some(cfg.cluster().clone());
+    }
+    if let FeedbackAdmission::Admitted(cfg) = curation {
+        cluster = Some(cfg.cluster().clone());
+    }
+    let Some(cluster) = cluster else {
+        return Ok(());
+    };
+    let client = crate::feedback::connect_feedback_cluster_sync(
+        request.home,
+        &cluster,
+        crate::feedback::FEEDBACK_CLUSTER_TIMEOUT,
+    )?;
+    if request.check {
+        match crate::feedback::inspect_feedback_stream(&client)? {
+            crate::feedback::FeedbackStreamInspection::Ready => {}
+            crate::feedback::FeedbackStreamInspection::MissingStream => {
+                report.finding(
+                    ResourceKind::Nats,
+                    anyhow::anyhow!(
+                        "feedback stream `{}` and reader `{}` are missing; run `instrukt install`",
+                        crate::feedback::FEEDBACK_STREAM,
+                        crate::feedback::FEEDBACK_CONSUMER
+                    ),
+                );
+            }
+            crate::feedback::FeedbackStreamInspection::MissingConsumer => {
+                report.finding(
+                    ResourceKind::Nats,
+                    anyhow::anyhow!(
+                        "feedback reader `{}` on `{}` is missing; run `instrukt install`",
+                        crate::feedback::FEEDBACK_CONSUMER,
+                        crate::feedback::FEEDBACK_STREAM
+                    ),
+                );
+            }
+            crate::feedback::FeedbackStreamInspection::Incompatible(reasons) => {
+                report.finding(
+                    ResourceKind::Nats,
+                    anyhow::anyhow!(
+                        "feedback stream/reader is incompatible ({})",
+                        reasons.join("; ")
+                    ),
+                );
+            }
+        }
+    } else {
+        crate::feedback::converge_feedback_stream(&client)?;
+    }
+    Ok(())
 }
 
 /// Only unfiltered installs (`InstallScope::All`) withdraw local NATS:

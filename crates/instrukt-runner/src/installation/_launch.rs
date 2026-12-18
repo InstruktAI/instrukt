@@ -234,6 +234,10 @@ pub(super) enum ReceiverProbe {
     /// `405` refusal ([`crate::webhooks::SIGN_IN_METHOD_NOT_ALLOWED_BODY`]) and
     /// privacy headers (`no-store`, `no-referrer`).
     SignInReturn,
+    /// The reserved product feedback intake route on a feedback-only ingress:
+    /// `PUT` must receive the feedback handler's own `405` refusal
+    /// ([`crate::feedback::FEEDBACK_METHOD_NOT_ALLOWED_BODY`]).
+    Feedback,
 }
 
 impl ReceiverProbe {
@@ -244,6 +248,7 @@ impl ReceiverProbe {
                 "{}00000000000000000000000000000000",
                 crate::webhooks::SIGN_IN_RETURN_PREFIX
             )),
+            Self::Feedback => std::borrow::Cow::Borrowed(crate::feedback::FEEDBACK_HTTP_PATH),
         }
     }
 }
@@ -264,7 +269,7 @@ pub(super) fn receiver_health(port: u16, probe: &ReceiverProbe) -> anyhow::Resul
         // issuing a sign-in.
         let request = match probe {
             ReceiverProbe::SignedWebhook { .. } => client.post(&url),
-            ReceiverProbe::SignInReturn => client.put(&url),
+            ReceiverProbe::SignInReturn | ReceiverProbe::Feedback => client.put(&url),
         };
         let response = request.send().await.map_err(|error| {
             if error.is_connect() {
@@ -320,6 +325,14 @@ fn validate_receiver_health_response(
             anyhow::ensure!(
                 matched,
                 "receiver health did not receive the sign-in handler's 405 refusal; inspect placement, ingress.url and the owned service before rerunning instrukt install"
+            );
+        }
+        ReceiverProbe::Feedback => {
+            let matched = status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+                && body == crate::feedback::FEEDBACK_METHOD_NOT_ALLOWED_BODY.as_bytes();
+            anyhow::ensure!(
+                matched,
+                "receiver health did not receive the feedback handler's 405 refusal; inspect placement, feedback.receiver and the owned service before rerunning instrukt install"
             );
         }
     }

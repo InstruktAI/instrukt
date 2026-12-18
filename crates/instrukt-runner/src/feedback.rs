@@ -1,5 +1,16 @@
-//! Product feedback wire envelope and direct one-way HTTPS submission
+//! Product feedback wire envelope, cluster stream convergence, and direct
+//! one-way HTTPS submission
 //! (`project/instrukt/spec/feature/runner/product-feedback`).
+
+mod _stream;
+
+pub use _stream::{
+    FEEDBACK_ACK_WAIT, FEEDBACK_CLUSTER_TIMEOUT, FEEDBACK_CONSUMER, FEEDBACK_MAX_AGE,
+    FEEDBACK_MAX_MESSAGES, FEEDBACK_MAX_MSG_SIZE, FEEDBACK_STREAM, FEEDBACK_SUBJECT,
+    FeedbackStreamInspection, connect_feedback_cluster_sync, converge_feedback_stream,
+    desired_consumer_config, desired_stream_config, inspect_feedback_stream,
+    publish_feedback_within,
+};
 
 use std::time::Duration;
 

@@ -2,6 +2,7 @@
 //! cluster append.
 mod _admission;
 mod _conversations;
+mod _feedback;
 mod _github;
 mod _protocol;
 
@@ -79,7 +80,11 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
     let has_conversation_routes = global
         .conversation_routes()
         .is_ok_and(|routes| !routes.is_empty());
-    if !has_conversation_routes && !global.events_active(&inspection)? {
+    let has_feedback_receiver = matches!(
+        instrukt_core::config::inspect_global_feedback_receiver(&inspection),
+        Ok(instrukt_core::config::FeedbackAdmission::Admitted(_))
+    );
+    if !has_conversation_routes && !has_feedback_receiver && !global.events_active(&inspection)? {
         return Err(WebhookError::NoSources);
     }
     let mut demand = false;
@@ -107,7 +112,7 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
             }
         }
     }
-    if ingress.url.is_some() || has_conversation_routes {
+    if ingress.url.is_some() || has_conversation_routes || has_feedback_receiver {
         demand = true;
     }
     for (name, config) in company_homes(&inspection)? {
@@ -169,13 +174,18 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
         conversation_intake,
         meter,
     );
-    struct DrainGuard<'a>(&'a _conversations::ConversationIngressSupervisor);
+    let feedback_supervisor = _feedback::FeedbackIngressSupervisor::new(home.clone());
+    struct DrainGuard<'a>(
+        &'a _conversations::ConversationIngressSupervisor,
+        &'a _feedback::FeedbackIngressSupervisor,
+    );
     impl Drop for DrainGuard<'_> {
         fn drop(&mut self) {
             self.0.shutdown_and_drain();
+            self.1.shutdown_and_drain();
         }
     }
-    let _drain_guard = DrainGuard(&conversation_supervisor);
+    let _drain_guard = DrainGuard(&conversation_supervisor, &feedback_supervisor);
 
     tracing::info!(
         event = "webhooks_listening",
@@ -203,6 +213,10 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
             .starts_with(_conversations::CONVERSATION_INGRESS_PREFIX)
         {
             conversation_supervisor.dispatch(request);
+            continue;
+        }
+        if _feedback::FeedbackIngressSupervisor::matches_path(request.url()) {
+            feedback_supervisor.dispatch(request);
             continue;
         }
         let reply = if request.method() == &Method::Get

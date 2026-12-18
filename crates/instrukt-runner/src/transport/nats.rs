@@ -327,6 +327,46 @@ impl NatsClient {
         })
     }
 
+    /// Creates a missing stream `config` without modifying an existing one.
+    pub fn create_stream(&self, config: stream::Config) -> Result<stream::Info, NatsError> {
+        wait("create stream", async {
+            let mut created = self
+                .jetstream
+                .create_stream(config)
+                .await
+                .map_err(|error| NatsError::answered("create stream", error))?;
+            created
+                .info()
+                .await
+                .cloned()
+                .map_err(|error| NatsError::of("create stream", &error))
+        })
+    }
+
+    /// Connects directly to a validated TLS-first cluster NATS endpoint within
+    /// `timeout`. Refuses plaintext `nats://` endpoints and never falls back to
+    /// a local server.
+    pub async fn connect_cluster_tls_within(
+        cluster: &instrukt_core::config::NatsClusterEndpoint,
+        seed: &str,
+        timeout: Duration,
+    ) -> Result<Self, NatsError> {
+        if cluster.transport() != NatsTransport::TlsFirst {
+            return Err(NatsError::Failed {
+                what: "cluster tls",
+                detail: "strict cluster NATS transport requires TLS-first (`tls://`) nats.cluster.url; plaintext `nats://` is refused".into(),
+            });
+        }
+        Self::connect_with_timeout(
+            cluster.url(),
+            seed,
+            EventScope::Cluster,
+            NatsTransport::TlsFirst,
+            timeout,
+        )
+        .await
+    }
+
     /// Stream `name`'s information, `None` when it does not exist.
     pub fn stream_info(&self, name: &str) -> Result<Option<stream::Info>, NatsError> {
         wait("stream info", async {
@@ -730,38 +770,25 @@ impl NatsEndpoints {
         Ok(slot.get_or_insert(client).clone())
     }
 
-    /// Connect or reuse the remote cluster NATS endpoint for cross-computer
-    /// conversation relay within `timeout`. Strictly refuses missing cluster
-    /// configuration and plaintext `nats://` endpoints (never falls back to
-    /// local NATS).
+    /// Connect or reuse the remote cluster NATS endpoint over strict TLS-first
+    /// within `timeout`. Strictly refuses missing cluster configuration and
+    /// plaintext `nats://` endpoints (never falls back to local NATS).
     pub async fn cluster_tls_endpoint_within(
         &self,
         timeout: Duration,
     ) -> Result<NatsClient, NatsError> {
         let cluster = self.settings.cluster.as_ref().ok_or_else(|| NatsError::Failed {
-            what: "cluster relay",
-            detail: "remote conversation relay requires a configured TLS-first nats.cluster.url; local fallback is refused".into(),
+            what: "cluster tls",
+            detail: "strict cluster NATS transport requires a configured TLS-first nats.cluster.url; local fallback is refused".into(),
         })?;
-        if cluster.transport() != NatsTransport::TlsFirst {
-            return Err(NatsError::Failed {
-                what: "cluster relay",
-                detail: "remote conversation relay requires TLS-first (`tls://`) nats.cluster.url; plaintext `nats://` is refused".into(),
-            });
-        }
-        {
+        if cluster.transport() == NatsTransport::TlsFirst {
             let slot = self.cluster.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(client) = slot.as_ref() {
                 return Ok(client.clone());
             }
         }
-        let client = NatsClient::connect_with_timeout(
-            cluster.url(),
-            &self.settings.seed,
-            EventScope::Cluster,
-            NatsTransport::TlsFirst,
-            timeout,
-        )
-        .await?;
+        let client =
+            NatsClient::connect_cluster_tls_within(cluster, &self.settings.seed, timeout).await?;
         let mut slot = self.cluster.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(slot.get_or_insert(client).clone())
     }

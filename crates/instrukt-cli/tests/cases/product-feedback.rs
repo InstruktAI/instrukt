@@ -3,7 +3,7 @@
 //! (`project/instrukt/spec/feature/runner/product-feedback`).
 
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
@@ -673,4 +673,645 @@ fn lost_response_is_not_replayed() -> anyhow::Result<()> {
         "dropped response must never be replayed"
     );
     Ok(())
+}
+
+// =========================================================================
+// Task 5: Ingress collector convergence & `/hooks/inbound/feedback` (UC-PF2)
+// =========================================================================
+
+struct FeedbackIngressFixture {
+    env: TestEnv,
+    cluster: crate::common::nats::NatsServer,
+    _pki: TlsTestPki,
+    cluster_proxy: crate::common::nats::LoopbackProxy,
+    receiver: crate::fixtures::webhooks::Receiver,
+    seed: String,
+    ingress_id: &'static str,
+    reactions_id: &'static str,
+}
+
+impl FeedbackIngressFixture {
+    fn start(secret: Option<&str>, with_sign_in_url: bool) -> anyhow::Result<Self> {
+        use crate::common::nats::NatsServer;
+        let key = nkeys::KeyPair::new_user();
+        let seed = key.seed()?;
+        let pubkey = key.public_key();
+        let cluster = NatsServer::with_authorized_keys(&[&pubkey]);
+        let pki = TlsTestPki::new();
+        let cluster_proxy = pki.trusted_proxy(cluster.port(), "localhost");
+
+        let mut env = TestEnv::new();
+        env.set_env("SSL_CERT_FILE", &pki.ca_cert_path().display().to_string());
+        let ingress_id = "1111111111111111";
+        let reactions_id = "2222222222222222";
+        let state_dir = env.instrukt_home().join("state");
+        std::fs::create_dir_all(&state_dir)?;
+        std::fs::write(state_dir.join("machine-id"), format!("{ingress_id}\n"))?;
+        let home = Home::at_user_home(env.home().to_path_buf());
+        instrukt_core::config::set_secret(&home, "INSTRUKT_NATS_SEED", &seed)?;
+        if let Some(tok) = secret {
+            instrukt_core::config::set_secret(&home, "FEEDBACK_INGRESS_SECRET", tok)?;
+        }
+
+        // Converge INSTRUKT_FEEDBACK + feedback-curator on the cluster NATS server.
+        let nats_client = crate::common::nats::client_with_seed(&cluster.url, &seed);
+        instrukt_runner::feedback::converge_feedback_stream(&nats_client)?;
+
+        let secret_line = if secret.is_some() {
+            "    secret: '${FEEDBACK_INGRESS_SECRET}'\n"
+        } else {
+            ""
+        };
+        let base_yaml = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nnats:\n  cluster: {{url: 'tls://localhost:{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\nfeedback:\n  receiver:\n    enabled: true\n{secret_line}",
+            cluster_proxy.port
+        );
+        std::fs::write(env.instrukt_home().join("instrukt.yaml"), &base_yaml)?;
+
+        // Reserve a free loopback port and spawn `instrukt webhooks serve`.
+        let receiver = if with_sign_in_url {
+            crate::fixtures::webhooks::Receiver::start_sign_in_only_ingress(
+                &env,
+                ingress_id,
+                reactions_id,
+            )
+        } else {
+            spawn_feedback_only_receiver(&env, &base_yaml, ingress_id, reactions_id)?
+        };
+
+        Ok(Self {
+            env,
+            cluster,
+            _pki: pki,
+            cluster_proxy,
+            receiver,
+            seed,
+            ingress_id,
+            reactions_id,
+        })
+    }
+
+    fn write_global(
+        &self,
+        extra_feedback_yaml: &str,
+        with_sign_in_url: bool,
+    ) -> anyhow::Result<()> {
+        let port = self.receiver.port();
+        let url_part = if with_sign_in_url {
+            format!(", url: 'http://127.0.0.1:{port}'")
+        } else {
+            String::new()
+        };
+        let yaml = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\ningress: {{computer: '{}', reactions: '{}', port: {port}{url_part}}}\nnats:\n  cluster: {{url: 'tls://localhost:{}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\n{extra_feedback_yaml}",
+            self.ingress_id, self.reactions_id, self.cluster_proxy.port
+        );
+        std::fs::write(self.env.instrukt_home().join("instrukt.yaml"), yaml)?;
+        Ok(())
+    }
+
+    fn cluster_client(&self) -> instrukt_runner::transport::NatsClient {
+        crate::common::nats::client_with_seed(&self.cluster.url, &self.seed)
+    }
+}
+
+fn spawn_feedback_only_receiver(
+    env: &TestEnv,
+    base_yaml: &str,
+    ingress_id: &str,
+    reactions_id: &str,
+) -> anyhow::Result<crate::fixtures::webhooks::Receiver> {
+    let global = env.instrukt_home().join("instrukt.yaml");
+    for _ in 0..10 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let yaml = format!(
+            "{base_yaml}ingress: {{computer: '{ingress_id}', reactions: '{reactions_id}', port: {port}}}\n"
+        );
+        std::fs::write(&global, yaml)?;
+        drop(listener);
+        match crate::fixtures::webhooks::Receiver::spawn_for_env(env, port) {
+            Ok(receiver) => return Ok(receiver),
+            Err(detail) if detail.contains("Address already in use") => continue,
+            Err(detail) => anyhow::bail!("feedback receiver did not start: {detail}"),
+        }
+    }
+    anyhow::bail!("could not reserve a loopback port after ten bind collisions")
+}
+
+fn raw_http_exchange(port: u16, raw_request: &[u8]) -> anyhow::Result<(u16, String)> {
+    use std::io::{Read as _, Write as _};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    stream.write_all(raw_request)?;
+    stream.flush()?;
+    let mut response = String::new();
+    let _ = stream.read_to_string(&mut response);
+    let status = response
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| anyhow::anyhow!("missing HTTP status in response: {response:?}"))?;
+    let body = response
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_owned())
+        .unwrap_or_default();
+    Ok((status, body))
+}
+
+fn snapshot_state_entries(
+    home: &std::path::Path,
+) -> anyhow::Result<Vec<(std::path::PathBuf, u64)>> {
+    let state_dir = home.join("state");
+    let mut entries = Vec::new();
+    if !state_dir.exists() {
+        return Ok(entries);
+    }
+    for entry in walkdir::WalkDir::new(&state_dir) {
+        let entry = entry?;
+        if entry.file_type().is_file() {
+            let rel = entry.path().strip_prefix(&state_dir)?.to_path_buf();
+            entries.push((rel, entry.metadata()?.len()));
+        }
+    }
+    entries.sort();
+    Ok(entries)
+}
+
+// spec: project/instrukt/spec/feature/runner/product-feedback UC-PF2
+#[test]
+fn accepts_only_valid_feedback_on_ingress() -> anyhow::Result<()> {
+    let secret = "ingress_bearer_token_valid_123";
+    let fx = FeedbackIngressFixture::start(Some(secret), true)?;
+    let screening = ScreeningStub::start()?;
+    let state_before = snapshot_state_entries(&fx.env.instrukt_home())?;
+
+    // Wire a reachable screening stub to verify ingress never invokes a model.
+    fx.write_global(
+        &format!(
+            "llm:\n  screening:\n    - url: {}\n      model: qwen2.5-7b-instruct\nfeedback:\n  receiver:\n    enabled: true\n    secret: '${{FEEDBACK_INGRESS_SECRET}}'\n",
+            screening.base_url()
+        ),
+        true,
+    )?;
+
+    // 1. Wrong method -> 405 with distinctive feedback body.
+    let (status, body) = fx
+        .receiver
+        .request("PUT", "/hooks/inbound/feedback", b"", &[]);
+    assert_eq!(status, 405);
+    assert_eq!(
+        body,
+        instrukt_runner::feedback::FEEDBACK_METHOD_NOT_ALLOWED_BODY
+    );
+
+    // 2. Non-exact path -> 404.
+    let (status, _) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback/",
+        br#"{"text":"trail"}"#,
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &format!("Bearer {secret}")),
+        ],
+    );
+    assert_eq!(status, 404);
+
+    // 3. Bad bearer secret -> 401.
+    let (status, _) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback",
+        br#"{"text":"wrong auth"}"#,
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", "Bearer wrong_token"),
+        ],
+    );
+    assert_eq!(status, 401);
+
+    // 4. Oversize body (> MAX_FEEDBACK_WIRE_BYTES) -> 413.
+    let big = format!(
+        "{{\"text\":\"{}\"}}",
+        "x".repeat(instrukt_runner::feedback::MAX_FEEDBACK_WIRE_BYTES + 128)
+    );
+    let (status, _) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback",
+        big.as_bytes(),
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &format!("Bearer {secret}")),
+        ],
+    );
+    assert_eq!(status, 413);
+
+    // 5. Invalid payload -> 400 (detailed envelope rules are bound in owner unit tests).
+    let (status, _) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback",
+        br#"{"text":"   "}"#,
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &format!("Bearer {secret}")),
+        ],
+    );
+    assert_eq!(status, 400);
+
+    // 6. Valid POST with extra client identity headers -> 202, and cluster stream
+    //    holds ONLY canonical `{"text":"..."}` with zero client headers forwarded,
+    //    zero local persistence, zero model calls, and zero domain-event writes.
+    let (status, _) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback?tag=ignored_for_payload",
+        br#"  { "text" : "Concise generalized platform gap." }  "#,
+        &[
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Authorization", &format!("Bearer {secret}")),
+            ("X-Forwarded-For", "203.0.113.10"),
+            ("X-Tenant-Id", "acme"),
+        ],
+    );
+    assert_eq!(status, 202);
+
+    let cluster = fx.cluster_client();
+    let info = cluster
+        .stream_info(instrukt_runner::feedback::FEEDBACK_STREAM)?
+        .ok_or_else(|| anyhow::anyhow!("INSTRUKT_FEEDBACK stream missing"))?;
+    assert_eq!(info.state.messages, 1);
+
+    assert!(
+        cluster.stream_info("INSTRUKT_EVENTS")?.is_none(),
+        "feedback intake must never write to INSTRUKT_EVENTS"
+    );
+    assert!(
+        screening.requests().is_empty(),
+        "feedback ingress must never invoke a model"
+    );
+    assert_eq!(
+        snapshot_state_entries(&fx.env.instrukt_home())?,
+        state_before,
+        "feedback ingress must persist nothing locally"
+    );
+
+    let msg = cluster
+        .message(instrukt_runner::feedback::FEEDBACK_STREAM, 1)?
+        .ok_or_else(|| anyhow::anyhow!("message 1 missing"))?;
+    assert_eq!(
+        msg.subject.as_str(),
+        instrukt_runner::feedback::FEEDBACK_SUBJECT
+    );
+    assert_eq!(
+        msg.payload.as_ref(),
+        br#"{"text":"Concise generalized platform gap."}"#
+    );
+    for (k, vals) in msg.headers.iter() {
+        let name = k.to_string().to_ascii_lowercase();
+        assert!(
+            name.starts_with("nats-"),
+            "unexpected non-NATS header forwarded into stream: {name}={vals:?}"
+        );
+    }
+
+    // 7. Disabling feedback.receiver takes effect immediately -> 404 without publishing.
+    fx.write_global("feedback:\n  receiver:\n    enabled: false\n", true)?;
+    let (status, _) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback",
+        br#"{"text":"after opt-out"}"#,
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &format!("Bearer {secret}")),
+        ],
+    );
+    assert_eq!(status, 404);
+    let after_opt_out = cluster
+        .stream_info(instrukt_runner::feedback::FEEDBACK_STREAM)?
+        .ok_or_else(|| anyhow::anyhow!("INSTRUKT_FEEDBACK stream missing"))?;
+    assert_eq!(
+        after_opt_out.state.messages, 1,
+        "disabled receiver must reject without publishing"
+    );
+    Ok(())
+}
+
+#[test]
+fn chunked_body_stops_at_wire_limit() -> anyhow::Result<()> {
+    let fx = FeedbackIngressFixture::start(None, false)?;
+    let port = fx.receiver.port();
+    // Send > 8 KiB via Transfer-Encoding: chunked (no Content-Length header).
+    let chunk_data = "z".repeat(4500);
+    let raw = format!(
+        "POST /hooks/inbound/feedback HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{chunk_data}\r\n{:x}\r\n{chunk_data}\r\n0\r\n\r\n",
+        chunk_data.len(),
+        chunk_data.len()
+    );
+    let (status, _) = raw_http_exchange(port, raw.as_bytes())?;
+    assert_eq!(status, 413);
+    Ok(())
+}
+
+#[test]
+fn rotation_invalidates_old_bearer() -> anyhow::Result<()> {
+    let old = "bearer_v1_old";
+    let new = "bearer_v2_rotated";
+    let fx = FeedbackIngressFixture::start(Some(old), false)?;
+
+    let (status, _) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback",
+        br#"{"text":"before rotation"}"#,
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &format!("Bearer {old}")),
+        ],
+    );
+    assert_eq!(status, 202);
+
+    // Rotate secret on disk without restarting webhooks serve.
+    let home = Home::at_user_home(fx.env.home().to_path_buf());
+    instrukt_core::config::set_secret(&home, "FEEDBACK_INGRESS_SECRET", new)?;
+
+    let (status_old, _) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback",
+        br#"{"text":"with old secret"}"#,
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &format!("Bearer {old}")),
+        ],
+    );
+    assert_eq!(status_old, 401);
+
+    let (status_new, _) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback",
+        br#"{"text":"with new secret"}"#,
+        &[
+            ("Content-Type", "application/json"),
+            ("Authorization", &format!("Bearer {new}")),
+        ],
+    );
+    assert_eq!(status_new, 202);
+    Ok(())
+}
+
+#[test]
+fn missing_secret_keeps_signin_available() -> anyhow::Result<()> {
+    let fx = FeedbackIngressFixture::start(Some("initial_secret"), true)?;
+    // Point feedback.receiver.secret to an unresolved secret reference.
+    fx.write_global(
+        "feedback:\n  receiver:\n    enabled: true\n    secret: '${MISSING_FEEDBACK_BEARER}'\n",
+        true,
+    )?;
+
+    // Feedback route fails closed with 503 and no leaked details.
+    let (fb_status, fb_body) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback",
+        br#"{"text":"should fail closed"}"#,
+        &[("Content-Type", "application/json")],
+    );
+    assert_eq!(fb_status, 503);
+    assert!(!fb_body.contains("MISSING_FEEDBACK_BEARER"));
+
+    // Independent sign-in route stays fully operational (200).
+    let (si_status, _) = fx.receiver.request(
+        "GET",
+        "/hooks/inbound/sign-in/0123456789abcdef0123456789abcdef",
+        b"",
+        &[],
+    );
+    assert_eq!(si_status, 200);
+    Ok(())
+}
+
+#[test]
+fn signin_progresses_during_feedback_wait() -> anyhow::Result<()> {
+    // Point feedback cluster at a silent TCP listener that signals once it has
+    // accepted the feedback receiver's TLS connect and holds it open until
+    // sign-in has returned 200 (zero guessed sleeps or timing margins).
+    let stall_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let stall_port = stall_listener.local_addr()?.port();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let stall_thread = std::thread::spawn(move || {
+        if let Ok((stream, _)) = stall_listener.accept() {
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(15));
+            drop(stream);
+        }
+    });
+
+    let fx = FeedbackIngressFixture::start(None, true)?;
+    let port = fx.receiver.port();
+    let yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\ningress: {{computer: '{}', reactions: '{}', port: {port}, url: 'http://127.0.0.1:{port}'}}\nnats:\n  cluster: {{url: 'tls://127.0.0.1:{stall_port}'}}\n  seed: '${{INSTRUKT_NATS_SEED}}'\nfeedback:\n  receiver:\n    enabled: true\n",
+        fx.ingress_id, fx.reactions_id
+    );
+    std::fs::write(fx.env.instrukt_home().join("instrukt.yaml"), yaml)?;
+
+    let fb_handle = std::thread::spawn(move || {
+        let body = r#"{"text":"stalled"}"#;
+        let req = format!(
+            "POST /hooks/inbound/feedback HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        raw_http_exchange(port, req.as_bytes())
+    });
+
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|error| {
+            anyhow::anyhow!("feedback request never reached stalled cluster: {error}")
+        })?;
+
+    // Sign-in completes while the feedback TLS handshake is still held open.
+    let (si_status, _) = fx.receiver.request(
+        "GET",
+        "/hooks/inbound/sign-in/0123456789abcdef0123456789abcdef",
+        b"",
+        &[],
+    );
+    assert_eq!(si_status, 200);
+
+    let _ = release_tx.send(());
+    let _ = stall_thread.join();
+    let (fb_status, _) = fb_handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("feedback request thread panicked"))??;
+    assert_eq!(fb_status, 503);
+    Ok(())
+}
+
+#[test]
+fn full_stream_preserves_previous_notes() -> anyhow::Result<()> {
+    let fx = FeedbackIngressFixture::start(None, false)?;
+    for i in 1..=16 {
+        let body = format!("{{\"text\":\"observation #{i}\"}}");
+        let (status, _) = fx.receiver.request(
+            "POST",
+            "/hooks/inbound/feedback",
+            body.as_bytes(),
+            &[("Content-Type", "application/json")],
+        );
+        assert_eq!(status, 202, "submission #{i} should be accepted");
+    }
+
+    // 17th submission hits DiscardNew max_messages=16 -> 503, leaving earlier 16 intact.
+    let (status_17, _) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback",
+        br#"{"text":"observation #17 overflow"}"#,
+        &[("Content-Type", "application/json")],
+    );
+    assert_eq!(status_17, 503);
+
+    let cluster = fx.cluster_client();
+    let info = cluster
+        .stream_info(instrukt_runner::feedback::FEEDBACK_STREAM)?
+        .ok_or_else(|| anyhow::anyhow!("stream missing"))?;
+    assert_eq!(info.state.messages, 16);
+    assert_eq!(info.state.first_sequence, 1);
+    let first = cluster
+        .message(instrukt_runner::feedback::FEEDBACK_STREAM, 1)?
+        .ok_or_else(|| anyhow::anyhow!("first message missing"))?;
+    assert_eq!(first.payload.as_ref(), br#"{"text":"observation #1"}"#);
+    Ok(())
+}
+
+#[test]
+fn cluster_outage_never_uses_local_store() -> anyhow::Result<()> {
+    let mut fx = FeedbackIngressFixture::start(None, false)?;
+    // Stop the cluster NATS server completely and snapshot the entire home tree.
+    fx.cluster.stop();
+    let home_root = fx.env.instrukt_home();
+    let snapshot_non_log_files = || -> anyhow::Result<Vec<(std::path::PathBuf, u64)>> {
+        let mut files = Vec::new();
+        for entry in walkdir::WalkDir::new(&home_root) {
+            let entry = entry?;
+            if entry.file_type().is_file() {
+                let rel = entry.path().strip_prefix(&home_root)?.to_path_buf();
+                if rel.starts_with("logs") {
+                    continue;
+                }
+                files.push((rel, entry.metadata()?.len()));
+            }
+        }
+        files.sort();
+        Ok(files)
+    };
+    let before = snapshot_non_log_files()?;
+
+    let (status, _) = fx.receiver.request(
+        "POST",
+        "/hooks/inbound/feedback",
+        br#"{"text":"during cluster outage"}"#,
+        &[("Content-Type", "application/json")],
+    );
+    assert_eq!(status, 503);
+
+    // Zero local DB, queue, spool, or state files created or modified on outage.
+    assert_eq!(
+        snapshot_non_log_files()?,
+        before,
+        "ingress must never buffer or persist any local file during cluster outage"
+    );
+    Ok(())
+}
+
+#[derive(Clone)]
+struct ScreeningReply {
+    status: u16,
+    body: Vec<u8>,
+}
+
+impl ScreeningReply {
+    fn outage() -> Self {
+        Self {
+            status: 503,
+            body: b"upstream unavailable".to_vec(),
+        }
+    }
+}
+
+struct ScreeningStub {
+    port: u16,
+    seen: Arc<Mutex<Vec<String>>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ScreeningStub {
+    fn start() -> anyhow::Result<Self> {
+        let server = Arc::new(
+            tiny_http::Server::http("127.0.0.1:0")
+                .map_err(|error| anyhow::anyhow!("bind screening stub: {error}"))?,
+        );
+        let port = server
+            .server_addr()
+            .to_ip()
+            .ok_or_else(|| anyhow::anyhow!("screening stub missing IP"))?
+            .port();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let seen_bg = Arc::clone(&seen);
+        let stop_bg = Arc::clone(&stop);
+        let server_bg = Arc::clone(&server);
+
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(std::sync::atomic::Ordering::SeqCst) {
+                match server_bg.recv_timeout(Duration::from_millis(25)) {
+                    Ok(Some(mut req)) => {
+                        let mut raw = String::new();
+                        let _ = req.as_reader().read_to_string(&mut raw);
+                        seen_bg
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(raw);
+                        let reply = ScreeningReply::outage();
+                        let mut resp = tiny_http::Response::from_data(reply.body)
+                            .with_status_code(reply.status);
+                        if let Ok(header) =
+                            tiny_http::Header::from_bytes("Content-Type", "application/json")
+                        {
+                            resp = resp.with_header(header);
+                        }
+                        let _ = req.respond(resp);
+                    }
+                    Ok(None) => continue,
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Ok(Self {
+            port,
+            seen,
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Drop for ScreeningStub {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
