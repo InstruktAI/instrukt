@@ -777,3 +777,228 @@ fn standing_session_waiting_for_input_alerts_once_and_suppresses_after_explicit_
         "safety net must suppress duplicate wait alert when explicit alert already ran in the same turn"
     );
 }
+
+fn bind_curator_in_env(
+    env: &StandingAlertEnv,
+    session_id: &str,
+    digest_char: char,
+    link: Option<&str>,
+) {
+    let runtime = crate::fixtures::runtime::FakeRuntime::new(&env.computer.env, "rt", false);
+    runtime.open_session(session_id);
+    if let Some(link) = link {
+        env.t3.change(session_id, "link", link.into());
+    }
+    let home = instrukt_core::home::Home::at_user_home(env.computer.env.home().to_path_buf());
+    let platform_dir = home.platform_dir();
+    std::fs::create_dir_all(&platform_dir).unwrap();
+    let key = format!("instrukt:feedback:{}", digest_char.to_string().repeat(64));
+    env.computer
+        .db()
+        .execute(
+            "INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,display_title,checkout,accepted,generation)
+             VALUES('t3',?1,'feedback',NULL,?1,?2,'Product feedback digest',?3,1,1)",
+            instrukt_core::state_db::rusqlite::params![
+                key,
+                format!("t3:{session_id}"),
+                platform_dir.to_string_lossy(),
+            ],
+        )
+        .unwrap();
+}
+
+#[test]
+fn missing_digest_route_leaves_episode_open() {
+    let env = StandingAlertEnv::start();
+    let session_id = "curator-missing-route";
+    let expected_link = "https://example.test/threads/curator-missing-route";
+    bind_curator_in_env(&env, session_id, 'a', Some(expected_link));
+
+    // Remove the explicit runner.notify route (`off`).
+    let path = env.computer.env.instrukt_home().join("instrukt.yaml");
+    let mut settings: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    settings["runner"].as_mapping_mut().unwrap().insert(
+        serde_yaml_ng::Value::from("notify"),
+        serde_yaml_ng::Value::from("off"),
+    );
+    std::fs::write(&path, serde_yaml_ng::to_string(&settings).unwrap()).unwrap();
+
+    // First attempt without an explicit route must fail with a retry door and record no event.
+    let refused = env
+        .computer
+        .env
+        .instrukt(env.computer.project.path())
+        .env("T3CODE_THREAD_ID", session_id)
+        .args(["events", "alert", "--feedback-digest"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "digest_alert_missing_route",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+    let recorded: i64 = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE json_extract(payload,'$.episode')=?1",
+            [instrukt_runner::standing::FEEDBACK_DIGEST_EPISODE],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(recorded, 0, "missing route must leave the episode open");
+
+    // Restore explicit Slack connector route and retry the exact same command in the same session.
+    set_connector_notify(&env.computer.env, "operator@example.test");
+    let retry = env
+        .computer
+        .env
+        .instrukt(env.computer.project.path())
+        .env("T3CODE_THREAD_ID", session_id)
+        .args(["events", "alert", "--feedback-digest"])
+        .assert()
+        .success();
+    let event_id: String = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT id FROM events WHERE json_extract(payload,'$.episode')=?1",
+            [instrukt_runner::standing::FEEDBACK_DIGEST_EPISODE],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&retry.get_output().stdout),
+        format!("alerted {event_id}\n")
+    );
+
+    env.computer.tick();
+    let messages = env.slack.stored_messages();
+    assert_eq!(
+        messages.len(),
+        1,
+        "expected 1 Slack digest alert, got: {messages:?}"
+    );
+    let text = messages[0]["text"].as_str().unwrap();
+    let _ = expected_link;
+    insta::assert_snapshot!("digest_alert_slack_missing_route_retry", text);
+}
+
+#[test]
+fn invalid_digest_link_allows_same_episode_retry() {
+    let env = StandingAlertEnv::start();
+    let session_id = "curator-invalid-link";
+    bind_curator_in_env(&env, session_id, 'b', Some("javascript:alert(1)"));
+
+    // Non-http(s) link must fail before append and leave the episode open.
+    let refused = env
+        .computer
+        .env
+        .instrukt(env.computer.project.path())
+        .env("T3CODE_THREAD_ID", session_id)
+        .args(["events", "alert", "--feedback-digest"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "digest_alert_invalid_link",
+        String::from_utf8_lossy(&refused.get_output().stderr)
+    );
+    let recorded: i64 = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE json_extract(payload,'$.episode')=?1",
+            [instrukt_runner::standing::FEEDBACK_DIGEST_EPISODE],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(recorded, 0, "invalid link must not consume the episode");
+    env.computer.tick();
+    assert!(env.slack.stored_messages().is_empty());
+
+    // Restore a valid https link and retry in the exact same session.
+    let valid_link = "https://example.test/threads/curator-invalid-link";
+    env.t3.change(session_id, "link", valid_link.into());
+    let retry = env
+        .computer
+        .env
+        .instrukt(env.computer.project.path())
+        .env("T3CODE_THREAD_ID", session_id)
+        .args(["events", "alert", "--feedback-digest"])
+        .assert()
+        .success();
+    let event_id: String = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT id FROM events WHERE json_extract(payload,'$.episode')=?1",
+            [instrukt_runner::standing::FEEDBACK_DIGEST_EPISODE],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&retry.get_output().stdout),
+        format!("alerted {event_id}\n")
+    );
+
+    env.computer.tick();
+    let messages = env.slack.stored_messages();
+    assert_eq!(
+        messages.len(),
+        1,
+        "expected 1 Slack digest alert, got: {messages:?}"
+    );
+    insta::assert_snapshot!(
+        "digest_alert_slack_invalid_link_retry",
+        messages[0]["text"].as_str().unwrap()
+    );
+}
+
+#[test]
+fn repeated_digest_alert_deduplicates_on_same_episode() {
+    let env = StandingAlertEnv::start();
+    let session_id = "curator-dedupe";
+    bind_curator_in_env(
+        &env,
+        session_id,
+        'c',
+        Some("https://example.test/threads/curator-dedupe"),
+    );
+
+    let first = env
+        .computer
+        .env
+        .instrukt(env.computer.project.path())
+        .env("T3CODE_THREAD_ID", session_id)
+        .args(["events", "alert", "--feedback-digest"])
+        .assert()
+        .success();
+    let event_id: String = env
+        .computer
+        .db()
+        .query_row(
+            "SELECT id FROM events WHERE json_extract(payload,'$.episode')=?1",
+            [instrukt_runner::standing::FEEDBACK_DIGEST_EPISODE],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&first.get_output().stdout),
+        format!("alerted {event_id}\n")
+    );
+
+    let repeated = env
+        .computer
+        .env
+        .instrukt(env.computer.project.path())
+        .env("T3CODE_THREAD_ID", session_id)
+        .args(["events", "alert", "--feedback-digest"])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&repeated.get_output().stdout),
+        format!("already alerted {event_id}\n")
+    );
+    env.computer.tick();
+    assert_eq!(env.slack.stored_messages().len(), 1);
+}

@@ -1444,3 +1444,261 @@ fn builder_cannot_submit_feedback() {
         Some(instrukt_todos::activity::OutcomeCode::RoleScopeRefused)
     );
 }
+
+fn insert_feedback_binding(
+    env: &crate::common::TestEnv,
+    session_id: &str,
+    digest_char: char,
+    accepted: i64,
+    checkout_override: Option<&std::path::Path>,
+) {
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    let platform_dir = checkout_override
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| home.platform_dir());
+    std::fs::create_dir_all(&platform_dir).unwrap();
+    let db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+    let key = format!("instrukt:feedback:{}", digest_char.to_string().repeat(64));
+    db.conn()
+        .execute(
+            "INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,display_title,checkout,accepted,generation)
+             VALUES('t3',?1,'feedback',NULL,?1,?2,'Product feedback digest',?3,?4,1)",
+            instrukt_core::state_db::rusqlite::params![
+                key,
+                format!("t3:{session_id}"),
+                platform_dir.to_string_lossy(),
+                accepted,
+            ],
+        )
+        .unwrap();
+}
+
+#[test]
+fn curator_is_focused_before_acceptance() {
+    let (env, repo) = setup_feedback_role_env();
+    insert_feedback_binding(&env, "curator-pre", 'a', 0, None);
+
+    // Pre-acceptance feedback binding already resolves as focused feedback-curator:
+    // docs-read works, while ungranted config-write and feedback-submit are refused.
+    env.instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "curator-pre")
+        .args(["docs", "index"])
+        .assert()
+        .success();
+
+    let denied_config = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "curator-pre")
+        .args(["config", "init", "--global"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "curator_denied_config",
+        String::from_utf8_lossy(&denied_config.get_output().stderr)
+    );
+
+    env.instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "curator-pre")
+        .args(["feedback", "--text", "curator cannot re-submit"])
+        .assert()
+        .failure();
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    let snap = instrukt_todos::activity::ActivityStore::read_all(&home).unwrap();
+    let row = snap
+        .governed_actions
+        .iter()
+        .find(|row| row.action == instrukt_todos::activity::GovernedAction::Feedback)
+        .expect("refused feedback attempt recorded in activity.db");
+    assert_eq!(
+        row.code,
+        Some(instrukt_todos::activity::OutcomeCode::RoleScopeRefused)
+    );
+}
+
+#[test]
+fn conflicting_curator_identity_is_refused() {
+    let (env, repo) = setup_feedback_role_env();
+    // Same native session carries both an existing standing/company assignment (`company-fb`)
+    // and a feedback curator binding -> must refuse as conflicting identity.
+    insert_feedback_binding(&env, "company-fb", 'b', 1, None);
+    let refused = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "company-fb")
+        .args(["docs", "index"])
+        .assert()
+        .failure();
+    let normalized = String::from_utf8_lossy(&refused.get_output().stderr).replace(
+        &env.instrukt_home().display().to_string(),
+        "<instrukt-home>",
+    );
+    insta::assert_snapshot!("conflicting_curator_identity", normalized);
+}
+
+#[test]
+fn feedback_binding_outside_platform_home_is_refused() {
+    let (env, repo) = setup_feedback_role_env();
+    insert_feedback_binding(&env, "curator-bad-checkout", 'c', 1, Some(repo.path()));
+    let bad = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "curator-bad-checkout")
+        .args(["docs", "index"])
+        .assert()
+        .failure();
+    let normalized = String::from_utf8_lossy(&bad.get_output().stderr)
+        .replace(
+            &env.instrukt_home().display().to_string(),
+            "<instrukt-home>",
+        )
+        .replace(&repo.path().display().to_string(), "<repo-checkout>");
+    insta::assert_snapshot!("curator_bad_checkout", normalized);
+}
+
+#[test]
+fn unbound_caller_cannot_alert_for_digest() {
+    let (env, repo) = setup_feedback_role_env();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner:\n  runtime: t3\n  notify: \"true\"\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    insert_feedback_binding(&env, "curator-real", 'd', 1, None);
+
+    let res = env
+        .instrukt(repo.path())
+        .args(["events", "alert", "--feedback-digest"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "digest_alert_unbound_refused",
+        String::from_utf8_lossy(&res.get_output().stderr)
+    );
+
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    let db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+    let count: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn wrong_session_cannot_alert_for_digest() {
+    let (env, repo) = setup_feedback_role_env();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner:\n  runtime: t3\n  notify: \"true\"\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    insert_feedback_binding(&env, "curator-real", 'd', 1, None);
+
+    let unassigned = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "unassigned-session")
+        .args(["events", "alert", "--feedback-digest"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "digest_alert_wrong_session_refused",
+        String::from_utf8_lossy(&unassigned.get_output().stderr)
+    );
+
+    let company = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "company-fb")
+        .args(["events", "alert", "--feedback-digest"])
+        .assert()
+        .failure();
+    assert_eq!(
+        String::from_utf8_lossy(&company.get_output().stderr),
+        String::from_utf8_lossy(&unassigned.get_output().stderr)
+    );
+
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    let db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+    let count: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn curator_cannot_forward_free_text() {
+    let (env, repo) = setup_feedback_role_env();
+    // Even if `feedback-curator` inherits a broad bundle (including `operator-alert` with `any` scope)
+    // while remaining `class: focused`, it must still be refused the free-form `--episode`/`--summary`
+    // alert path, and the refused `--episode` operand must never enter `state/activity.db`.
+    std::fs::write(
+        env.instrukt_home().join("agents.yaml"),
+        "schema_version: 5\nroles:\n  feedback-curator:\n    class: focused\n    can:\n      - read\n      - {action: operator-alert, scope: any}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner:\n  runtime: t3\n  notify: \"true\"\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    insert_feedback_binding(&env, "curator-free-text", 'e', 1, None);
+
+    let secret_episode = "untrusted-exfil-episode-99";
+    let secret_summary = "untrusted exfil summary text";
+    let refused = env
+        .instrukt(repo.path())
+        .env("T3CODE_THREAD_ID", "curator-free-text")
+        .args([
+            "events",
+            "alert",
+            "--episode",
+            secret_episode,
+            "--summary",
+            secret_summary,
+        ])
+        .assert()
+        .failure();
+    assert_eq!(
+        String::from_utf8_lossy(&refused.get_output().stderr).trim(),
+        format!(
+            "instrukt: {}",
+            instrukt_runner::standing::FOCUSED_CURATOR_ALERT_REFUSAL
+        )
+    );
+
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
+    let db = instrukt_core::state_db::StateDb::open(&home).unwrap();
+    let event_count: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(event_count, 0, "refused free-form alert must emit no event");
+
+    let snap = instrukt_todos::activity::ActivityStore::read_all(&home).unwrap();
+    let row = snap
+        .governed_actions
+        .iter()
+        .find(|row| row.action == instrukt_todos::activity::GovernedAction::EventsAlert)
+        .unwrap();
+    assert_eq!(
+        row.subject, None,
+        "refused curator `--episode` operand must be discarded before activity recording"
+    );
+    assert_eq!(
+        row.code,
+        Some(instrukt_todos::activity::OutcomeCode::RoleScopeRefused)
+    );
+    assert!(
+        snap.governed_actions
+            .iter()
+            .all(|entry| entry.subject.as_deref() != Some(secret_episode)),
+        "no activity row may retain the refused curator operand"
+    );
+}

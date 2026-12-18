@@ -8,7 +8,10 @@ use crate::sessions::{SessionState, SessionsError};
 use crate::state::{self, RunnerState, StateError};
 pub(crate) use _platform::{ensure_platform_dir, prepare_platform_dir};
 pub(crate) use _wait::observe_waiting;
-pub use _wait::{AlertRequest, alert};
+pub use _wait::{
+    AlertKind, AlertRequest, FEEDBACK_DIGEST_EPISODE, FEEDBACK_DIGEST_SUMMARY,
+    FOCUSED_CURATOR_ALERT_REFUSAL, alert, is_focused_feedback_curator,
+};
 use instrukt_core::config::Configuration;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 use instrukt_core::index::{GlobalIndex, IndexEntry, IndexScope};

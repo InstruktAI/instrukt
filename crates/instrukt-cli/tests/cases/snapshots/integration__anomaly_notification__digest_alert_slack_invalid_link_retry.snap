@@ -1,0 +1,8 @@
+---
+source: crates/instrukt-cli/tests/cases/anomaly-notification.rs
+expression: "messages[0][\"text\"].as_str().unwrap()"
+---
+Instrukt operator attention needed (feedback-curator · platform)
+Nightly product feedback digest is ready in this thread.
+Ref: t3:curator-invalid-link
+Link: https://example.test/threads/curator-invalid-link

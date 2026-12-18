@@ -407,7 +407,34 @@ pub fn check_with_caller(
             Some(name) => format!("{} ({name})", path.join(" ")),
             None => path.join(" "),
         },
-    })
+    })?;
+    if is_refused_curator_free_form_alert(&path, leaf, recorded) {
+        return Err(PermissionRefused::new(
+            OutcomeCode::RoleScopeRefused,
+            standing::FOCUSED_CURATOR_ALERT_REFUSAL,
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn is_refused_curator_free_form_alert(
+    path: &[&str],
+    leaf: &ArgMatches,
+    recorded: Option<&Recorded>,
+) -> bool {
+    path == ["events", "alert"]
+        && !leaf.get_flag("feedback_digest")
+        && recorded.is_some_and(|(assignment, caps)| {
+            standing::is_focused_feedback_curator(assignment, caps)
+        })
+}
+
+/// Whether `matches` carries a free-form `--episode` operand from a focused
+/// feedback curator that must be discarded before activity recording.
+pub fn discard_curator_alert_subject(matches: &ArgMatches, recorded: Option<&Recorded>) -> bool {
+    let (path, leaf) = command_path(matches);
+    is_refused_curator_free_form_alert(&path, leaf, recorded)
 }
 
 /// Workspace admission consumes the exact address execution will use.
@@ -584,5 +611,46 @@ mod tests {
             .unwrap();
         assert!(!read_only(&matches));
         assert_eq!(opening(&matches).unwrap(), Opening::Write);
+
+        let digest_matches = crate::Cli::command()
+            .try_get_matches_from(["instrukt", "events", "alert", "--feedback-digest"])
+            .unwrap();
+        assert!(!read_only(&digest_matches));
+        assert_eq!(opening(&digest_matches).unwrap(), Opening::Write);
+        assert_eq!(
+            governed_classification(&digest_matches)
+                .and_then(|cmd| cmd.subject)
+                .as_deref(),
+            Some(instrukt_runner::standing::FEEDBACK_DIGEST_EPISODE)
+        );
+        assert!(
+            crate::Cli::command()
+                .try_get_matches_from([
+                    "instrukt",
+                    "events",
+                    "alert",
+                    "--feedback-digest",
+                    "--episode",
+                    "other",
+                ])
+                .is_err()
+        );
+        assert!(
+            crate::Cli::command()
+                .try_get_matches_from([
+                    "instrukt",
+                    "events",
+                    "alert",
+                    "--feedback-digest",
+                    "--summary",
+                    "other",
+                ])
+                .is_err()
+        );
+        assert!(
+            crate::Cli::command()
+                .try_get_matches_from(["instrukt", "events", "alert"])
+                .is_err()
+        );
     }
 }

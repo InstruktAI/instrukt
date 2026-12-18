@@ -22,11 +22,46 @@ const MAX_EPISODE_CHARS: usize = 128;
 /// that did not emit an explicit alert during its current turn.
 const WAITING_SUMMARY: &str = "Standing session is waiting for operator input.";
 
+/// Fixed episode token for the bound feedback curator's digest readiness alert.
+pub const FEEDBACK_DIGEST_EPISODE: &str = "feedback-digest";
+
+/// Fixed operator summary for the bound feedback curator's digest readiness alert.
+pub const FEEDBACK_DIGEST_SUMMARY: &str =
+    "Nightly product feedback digest is ready in this thread.";
+
+/// Refusal message when a focused feedback curator attempts a free-form alert.
+pub const FOCUSED_CURATOR_ALERT_REFUSAL: &str =
+    "focused feedback curator sessions must use `instrukt events alert --feedback-digest`";
+
+/// Whether an assignment represents a runner-owned feedback curator binding.
+fn is_feedback_binding(assignment: &Assignment) -> bool {
+    crate::keyed::is_valid_feedback_key(&assignment.key)
+}
+
+/// Whether a bound session is a focused feedback curator subject to the
+/// free-form alert restriction.
+///
+/// Both CLI admission (`authorization`) and execution (`alert`) consult this
+/// predicate so the restriction and its refusal text stay in one place.
+pub fn is_focused_feedback_curator(
+    assignment: &Assignment,
+    caps: &instrukt_core::capabilities::Capabilities,
+) -> bool {
+    is_feedback_binding(assignment) && caps.class == instrukt_core::capabilities::RoleClass::Focused
+}
+
+/// Explicit alert form chosen on the CLI.
+pub enum AlertKind<'a> {
+    /// Ordinary caller-supplied episode and summary.
+    Explicit { episode: &'a str, summary: &'a str },
+    /// Fixed-content readiness signal restricted to the bound feedback curator.
+    FeedbackDigest,
+}
+
 /// The admitted caller and raw arguments for an explicit operator alert.
 pub struct AlertRequest<'a> {
     pub caller: crate::events::SignalCaller<'a>,
-    pub episode: &'a str,
-    pub summary: &'a str,
+    pub kind: AlertKind<'a>,
 }
 
 fn validate_episode(raw: &str) -> Result<String, &'static str> {
@@ -85,6 +120,7 @@ fn explicit_envelope(
         .transpose()?;
     let result = if let (Some(session), Some(a), Some(home)) = (session, assignment, home.as_ref())
         && a.todo.is_none()
+        && !is_feedback_binding(a)
         && let Some(procedure) = &a.procedure
     {
         OperatorAttentionNeeded {
@@ -138,14 +174,65 @@ pub fn alert(
     request: AlertRequest<'_>,
     now: Timestamp,
 ) -> Result<(String, AppendOutcome), SessionsError> {
-    let episode =
-        validate_episode(request.episode).map_err(|why| SessionsError::Refused(why.into()))?;
-    let summary =
-        validate_summary(request.summary).map_err(|why| SessionsError::Refused(why.into()))?;
     let session = request.caller.session;
-    let (deep_link, run_id) = session
-        .map(|session| enrich(session, runtimes, env))
-        .unwrap_or_default();
+    let recorded = request.caller.recorded;
+    let (episode, summary, deep_link, run_id) = match request.kind {
+        AlertKind::FeedbackDigest => {
+            let Some(session) = session else {
+                return Err(SessionsError::Refused(
+                    "`events alert --feedback-digest` requires a bound feedback curator session"
+                        .into(),
+                ));
+            };
+            if !recorded.is_some_and(|(a, _)| is_feedback_binding(a)) {
+                return Err(SessionsError::Refused(
+                    "`events alert --feedback-digest` may only be called from the bound feedback curator session"
+                        .into(),
+                ));
+            }
+            let config = Configuration::load_global(home)?;
+            match config.runner_notify()? {
+                instrukt_core::config::Notify::Command(_)
+                | instrukt_core::config::Notify::Connector(_) => {}
+                instrukt_core::config::Notify::Off
+                | instrukt_core::config::Notify::RuntimeDefault => {
+                    return Err(SessionsError::Refused(
+                        "cannot record feedback digest alert without an explicit `runner.notify` command or connector route; configure `runner.notify` and retry `instrukt events alert --feedback-digest`"
+                            .into(),
+                    ));
+                }
+            }
+            let (raw_link, run_id) = enrich(session, runtimes, env);
+            let Some(valid_link) = raw_link
+                .as_deref()
+                .and_then(crate::anomaly::validated_http_link)
+            else {
+                return Err(SessionsError::Refused(
+                    "cannot record feedback digest alert without a valid http(s) thread deep link from the runtime; restore the runtime link and retry `instrukt events alert --feedback-digest`"
+                        .into(),
+                ));
+            };
+            (
+                FEEDBACK_DIGEST_EPISODE.to_owned(),
+                FEEDBACK_DIGEST_SUMMARY.to_owned(),
+                Some(valid_link),
+                run_id,
+            )
+        }
+        AlertKind::Explicit { episode, summary } => {
+            if recorded.is_some_and(|(a, caps)| is_focused_feedback_curator(a, caps)) {
+                return Err(SessionsError::Refused(FOCUSED_CURATOR_ALERT_REFUSAL.into()));
+            }
+            let episode =
+                validate_episode(episode).map_err(|why| SessionsError::Refused(why.into()))?;
+            let summary =
+                validate_summary(summary).map_err(|why| SessionsError::Refused(why.into()))?;
+            let (deep_link, run_id) = session
+                .map(|session| enrich(session, runtimes, env))
+                .unwrap_or_default();
+            (episode, summary, deep_link, run_id)
+        }
+    };
     let context = EmissionContext {
         source: instrukt_core::machine::machine_id(home)
             .map_err(|error| SessionsError::Refused(error.to_string()))?
@@ -157,7 +244,7 @@ pub fn alert(
     let envelope = explicit_envelope(
         &context,
         session,
-        request.caller.recorded.map(|(a, _)| a),
+        recorded.map(|(a, _)| a),
         episode,
         summary,
         run_id,
@@ -582,6 +669,17 @@ mod tests {
         assert_ne!(event.id, emit(Some("t3:s2"), None)?.id);
         Ok(())
     }
+    #[test]
+    fn feedback_curator_alert_uses_requested_occurrence_not_standing_wait() -> anyhow::Result<()> {
+        let mut a = assigned(None)?;
+        a.role = RoleName::parse(instrukt_core::config::FEEDBACK_CURATOR_ROLE)?;
+        a.procedure = Some(SnippetId::parse(crate::keyed::FEEDBACK_CURATION_PROCEDURE)?);
+        a.platform = true;
+        a.key = crate::keyed::feedback_key(&"b".repeat(64))?;
+        assert_eq!(requested(&a)?, BindingHome::Platform);
+        Ok(())
+    }
+
     #[test]
     fn command_line_requests_belong_to_the_emitting_computer() -> anyhow::Result<()> {
         let event = emit(None, None)?;

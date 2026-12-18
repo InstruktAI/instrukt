@@ -102,7 +102,7 @@ fn sanitize_summary(raw: &str) -> Option<String> {
 }
 
 /// Validate a deep link as an `http://` or `https://` URL with a host.
-fn validated_http_link(raw: &str) -> Option<String> {
+pub(crate) fn validated_http_link(raw: &str) -> Option<String> {
     let parsed = url::Url::parse(raw.trim()).ok()?;
     if matches!(parsed.scheme(), "http" | "https") && parsed.has_host() {
         Some(parsed.into())

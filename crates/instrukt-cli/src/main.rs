@@ -318,7 +318,7 @@ fn run() -> ExitCode {
             Err(error) => return report(&error),
         }
     }
-    let governed = authorization::governed_classification(&matches);
+    let mut governed = authorization::governed_classification(&matches);
     // As for `instrukt status`: an inspection whose caller cannot be
     // determined still runs, and a refused permission still refuses it.
     let (caller_session, caller_recorded) = match authorization::caller_identity(&ctx) {
@@ -344,6 +344,11 @@ fn run() -> ExitCode {
             return report(&error);
         }
     };
+    if let Some(cmd) = governed.as_mut()
+        && authorization::discard_curator_alert_subject(&matches, caller_recorded.as_ref())
+    {
+        cmd.subject = None;
+    }
     let admission = match &workspace_scope {
         Some(scope) => authorization::check_workspace_with_caller(
             &ctx,
