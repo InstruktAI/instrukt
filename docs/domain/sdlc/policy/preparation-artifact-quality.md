@@ -295,24 +295,36 @@ same unchecked path.
 ### Technical designs are falsifiable hypotheses; authorized intent is binding
 
 Authorized intent — the human's recorded outcomes, constraints, exclusions,
-and approved product decisions (`input`, `prd`, and `log`), together with
-standing invariants (`sdlc/policy/code-quality`) and bounded-context ownership —
-binds delivery. Technical designs and implementation plans (file placement,
-helper names, decomposition, intermediate mechanisms, and estimates) are
-**falsifiable engineering hypotheses** written before full code reality is met,
-not stone tablets.
+and approved product decisions (`input`, approved `prd`, and verified bug
+`diagnosis`), together with standing invariants (`sdlc/policy/code-quality`)
+and bounded-context ownership — binds delivery. Technical designs and
+implementation plans (file placement, helper names, decomposition, intermediate
+mechanisms, and estimates) are **falsifiable engineering hypotheses** written
+before full code reality is met, not stone tablets.
 
 - **Reconsider the design when implementation disproves it.** When coding
   reveals that a planned mechanism adds disproportionate state, duplicates an
   existing operation, or collides with an external contract, reconsider the
   approach immediately rather than building defensive machinery around a flawed
-  premise. A continuing engineering owner revises the design directly (with an
-  independent peer challenge on consequential turns,
-  `sdlc/policy/peer-invocation`), updates any affected pending design snippets
-  in `<slug>/work`, and records the disproving evidence and updated technical
-  decision in `log`; a delegated builder pauses and surfaces the
-  contradiction to `todo-orchestrator` for design reconsideration rather than
-  silently inventing parallel mechanisms or patching around it.
+  premise. On a reversible todo — or when a revision on an irreversible todo
+  preserves the signed-off one-way-door crossing, mitigation factors, and
+  rollback/recovery posture unchanged — a continuing engineering owner revises
+  the design directly (with an independent peer challenge on consequential
+  turns, `sdlc/policy/peer-invocation`), updates any affected pending design
+  snippets in `<slug>/work`, and records the disproving evidence and updated
+  technical decision in `log`. Whenever a revision crosses a new one-way door —
+  or on an irreversible todo alters the signed-off one-way-door crossing,
+  mitigation factors, or rollback/recovery posture — because `log` and pending
+  snippets are excluded from the irreversibility sign-off preparation digest,
+  the continuing owner MUST classify irreversibility if not yet classified and
+  update `implementation-plan` (and `architecture` when present) with the
+  revised crossing, mitigation, and rollback/recovery posture so any prior
+  sign-off invalidates; when `workflow.irreversible_sign_off` is enabled, run
+  `plan-reviewer`, obtain fresh human irreversibility sign-off, and re-cross
+  `--build-started` before continuing executable work or handing off. A
+  delegated builder pauses and surfaces any design contradiction to
+  `todo-orchestrator` for design reconsideration rather than silently inventing
+  parallel mechanisms or patching around it.
 - **Evaluate complexity by architectural consequences, not line budgets.**
   Mapping lines of code to a success criterion does not establish that the
   criterion requires that much machinery. Interrogate the actual engineering

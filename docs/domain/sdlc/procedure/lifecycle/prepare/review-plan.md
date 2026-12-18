@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'Optional specialist plan review. Independently challenge an implementation-plan against approved intent, project homes, smallest working existing-path extension, and triggered specialist gates.'
+description: 'Plan and build-entry note review. Independently challenge an implementation-plan against approved intent, project homes, smallest working existing-path extension, and triggered specialist gates.'
 visibility: local
 role: plan-reviewer
 parameters:
@@ -18,8 +18,9 @@ parameters:
 
 ## Goal
 
-Optional specialist review invoked when a separate planning pass is dispatched
-(or used as an independent challenge reference). Validate `implementation-plan`
+Independent plan and build-entry note review, invoked when a separate planning
+pass is dispatched, before human irreversibility sign-off on a continuing-owner
+build-entry note, or as an independent challenge reference. Validate `implementation-plan`
 against approved intent, optional architecture, project homes, and triggered
 quality obligations under `sdlc/procedure/lifecycle/review` (loading
 `sdlc/policy/testing` and specialist sections of
@@ -383,19 +384,21 @@ clean-pass substance for touched surfaces; omit untriggered checks.
 
 Apply these key gates whenever triggered by the plan:
 
-- **Architectural subtraction & reuse** (`code` duplication, `paradigm` reuse,
-  project homes): compare the plan against the smallest *working* extension you
-  constructed in Step 1 *before* reading the plan. Reject comparisons against
-  obviously inadequate strawmen. Every new durable store, cursor, protocol,
-  lifecycle, recovery mechanism, or dependency beyond that working extension
-  must prove why an existing owner or home cannot absorb it; an unjustified
-  parallel mechanism or disproportionate machinery is an Important finding (or
-  Critical when duplicating an existing domain owner). Also check
-  `referenced-paths` so no task re-derives or duplicates an existing cited
-  symbol, and verify the plan includes an early executable thin-slice check for
-  its hardest architectural assumption when the work is substantial.
-- **Domain ownership** (`ownership`): map every changed rule to its domain spec
-  and layer, name each cross-context contract, and reject any task that
+- **Architectural subtraction & reuse** (Lens 2 — Architectural Economy & Home
+  Reuse, `sdlc/policy/definition-of-done-lanes`, plus project `homes`): compare
+  the plan against the smallest *working* extension you constructed in Step 1
+  *before* reading the plan. Reject comparisons against obviously inadequate
+  strawmen. Every new durable store, cursor, protocol, lifecycle, recovery
+  mechanism, or dependency beyond that working extension must prove why an
+  existing owner or home cannot absorb it; an unjustified parallel mechanism or
+  disproportionate machinery is an Important finding (or Critical when
+  duplicating an existing domain owner). Also check `referenced-paths` so no
+  task re-derives or duplicates an existing cited symbol, and verify the plan
+  includes an early executable thin-slice check for its hardest architectural
+  assumption when the work is substantial.
+- **Domain ownership** (Lens 2 — Domain ownership review,
+  `sdlc/policy/definition-of-done-lanes`): map every changed rule to its domain
+  spec and layer, name each cross-context contract, and reject any task that
   implements another context's rule locally. Pattern consistency in adjacent
   code cannot satisfy this gate.
 - **Tests & scenario reservations:** Apply the project ruling and

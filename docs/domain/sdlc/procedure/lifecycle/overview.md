@@ -146,33 +146,50 @@ task occurrences. Optional-specialist completion and skip stamps
      continuing-owner route or an optional delegated `builder` route, classify
      one-way-door irreversibility honestly via `instrukt todo stamp` when
      applicable and record `instrukt todo stamp {slug} --build-started` from
-     `<slug>/work`. Never write or rewrite optional `architecture` or
+     `<slug>/work`. When first classifying a todo irreversible here (with
+     `workflow.irreversible_sign_off` enabled and no current human sign-off yet),
+     ensure `implementation-plan` carries the crossing, concrete mitigation, and
+     rollback/recovery posture, author any required pending contract/scenario
+     updates and reserve bindings (`instrukt specs reserve`), and run
+     `plan-reviewer` (`plan_review: approve`) before unclaiming for sign-off so
+     native `waiting_for_irreversibility_sign_off` activates cleanly across both
+     local and GitHub channels. Never write or rewrite `architecture` or
      `implementation-plan` after human irreversibility sign-off without
-     re-obtaining sign-off (those artifacts are part of the sign-off's
-     preparation digest). If `--build-started` refuses for missing human PRD
-     approval, `workflow.irreversible_sign_off`, or a `runner.autostart.work`
-     hold, honor the gate (present required human context, release claim or
-     stop per Waiting and re-dispatch below) before writing code.
+     re-obtaining sign-off (and whenever a mid-build design revision crosses a
+     new one-way door or alters a signed-off one-way-door crossing, mitigation,
+     or rollback/recovery posture, classify irreversibility if needed, update
+     `implementation-plan` — and `architecture` when present — and when
+     `workflow.irreversible_sign_off` is on run `plan-reviewer`, obtain fresh
+     human sign-off, and re-cross `--build-started` before continuing,
+     `sdlc/policy/preparation-artifact-quality`). If `--build-started` refuses
+     for missing human PRD approval, `workflow.irreversible_sign_off`, or a
+     `runner.autostart.work` hold, honor the gate (present required human
+     context, release claim or stop per Waiting and re-dispatch below) before
+     writing code.
   4. **Prove the hardest seam early, implement, author pending docs, and run
      deterministic checks.** Execute directly under
      `sdlc/procedure/lifecycle/work/build` (loading `sdlc/policy/testing`,
      language policies, or `sdlc/procedure/blast-radius-discovery` on demand for
-     the surfaces touched). On planless `change`/`bug` work, author any pending
-     scenario updates (pending markers establish ownership) and reserve scenario
-     bindings via `instrukt specs reserve` (checking cross-todo claims) **before**
-     binding tests. For substantial or risky work, build and run a **thin
-     executable slice** through the hardest seam first (exercising real
-     compilation without test-only deps, affected external/adapter contracts,
-     and prior-schema migrations where touched) and reconsider/simplify the
-     design immediately if reality exposes disproportionate state, duplication,
-     or contract friction. Keep pending spec/doc updates in `<slug>/work`
-     alongside the code (`general/procedure/doc-snippet-authoring`), run
-     relevant deterministic build, lint, migration, and contract checks
-     continuously as each increment lands, and preserve recovery continuity in
-     `log` — current technical decisions, their reasons, consequential rejected
-     approaches, executable evidence, and open uncertainties — so a successor
-     can resume intelligent ownership without reconstructing this conversation.
-     When any out-of-scope entries are recorded in `deferrals`, load
+     the surfaces touched). On continuing-owner `change` or `bug` work (without
+     a separate specialist `planner` pass), author any pending scenario updates
+     (pending markers establish ownership) and reserve scenario bindings via
+     `instrukt specs reserve` (checking cross-todo claims) **before** binding
+     tests. For substantial or risky work, build and run a **thin executable
+     slice** through the hardest seam first (exercising real compilation without
+     test-only deps, affected external/adapter contracts, and prior-schema
+     migrations where touched) and reconsider/simplify the design immediately if
+     reality exposes disproportionate state, duplication, or contract friction
+     (re-obtaining human irreversibility sign-off via updated
+     `implementation-plan` whenever a revision alters a signed-off one-way-door
+     crossing, mitigation, or rollback posture). Keep pending spec/doc updates
+     in `<slug>/work` alongside the code
+     (`general/procedure/doc-snippet-authoring`), run relevant deterministic
+     build, lint, migration, and contract checks continuously as each increment
+     lands, and preserve recovery continuity in `log` — current technical
+     decisions, their reasons, consequential rejected approaches, executable
+     evidence, and open uncertainties — so a successor can resume intelligent
+     ownership without reconstructing this conversation. When any out-of-scope
+     entries are recorded in `deferrals`, load
      `sdlc/policy/todo-creation-discipline` on demand, triage every entry
      directly, and record `instrukt todo stamp {slug} --deferrals-processed`
      (or dispatch optional `deferrer`) before finalization.

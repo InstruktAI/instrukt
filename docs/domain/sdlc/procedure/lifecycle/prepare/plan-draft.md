@@ -278,14 +278,10 @@ Apply the release boundary before filing any child (`general/policy/human-contra
   the proposed product partition through the orchestrator for human release
   (`general/policy/human-contract`).
 - **When grouping children (technical seam split, approved `feature` `prd`, or
-  human-released product split):** follow the grouped-child partitioning rules
-  in `sdlc/policy/todo-creation-discipline` (reading the parent's full
-  authorized scope and any approved architecture context first, creating
-  foundational children first with creation-time prerequisite ordering,
-  preserving only live prerequisites on later updates, partitioning only
-  existing scope with verbatim constraints and origin pointer, and reconciling
-  published or local parent pending carriers with first-revision holds where
-  applicable):
+  human-released product split):** load `sdlc/policy/todo-creation-discipline`
+  on demand and apply its grouped-child partitioning rules (partitioning only
+  existing parent scope with creation-time prerequisite ordering and parent
+  pending-carrier reconciliation):
   - act on a child only once its filing outcome reports it created
   - stop treating the parent as directly prepare/work-ready; it is now a
     stateless structural holder
@@ -694,12 +690,9 @@ If the todo is grouped under step 2's release boundary (a purely technical seam
 split preserving the same authorized outcome, a `feature` with an approved
 `prd`, or a product/scope split the human has released):
 
-- Partition grouped children under `sdlc/policy/todo-creation-discipline` (one
-  child per independently deliverable slice or foundational seam, with
-  foundational children created first, creation-time prerequisite ordering,
-  live-only prerequisite preservation on later updates, and parent pending
-  contracts reconciled via first-revision holds and written-ahead publication
-  when published on `main` or carried in child `input` only when local).
+- Partition grouped children under `sdlc/policy/todo-creation-discipline`
+  (loaded on demand in Step 2), one child per independently deliverable slice
+  or foundational seam.
 - Treat the parent as a stateless holder once children group-reference it. Its retained input artifact is frozen source material; do not plan follow-up writes against the holder.
 - Each child's `input` copies the human's constraints and originating-conversation pointer verbatim (`general/policy/human-contract`) alongside the relevant subset of the parent's intent artifact and reviewer-approved architecture-snippet context.
 - Treat only the children as prepare/work targets. The parent is a holder and must not be prepared or worked as an implementation item.

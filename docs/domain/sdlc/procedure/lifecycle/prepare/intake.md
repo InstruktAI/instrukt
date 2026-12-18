@@ -103,18 +103,17 @@ Decision rule:
 
 - **Single-pillar feature** → regular todo flow. Author the feature spec under
   the touched context's directory; one todo carries the work.
-- **Multi-pillar feature, slices INDEPENDENT** → apply the grouped-child
-  partitioning rules in `sdlc/policy/todo-creation-discipline` (creating
-  foundational children first with creation-time prerequisite ordering,
-  partitioning only the parent's existing scope with verbatim constraints and
-  origin pointer, and reconciling published or local parent pending carriers
-  with first-revision holds where applicable). Create a container todo first,
-  then one child per pillar through `instrukt todo create` (check command help
-  for exact flags per `general/policy/command-contract-read`). A child that
-  needs scope not present in the parent is a NEW todo, not a grouped child.
-  Each child owns its own feature spec(s) 1:1; there is no shared feature spec
-  across children. Each child has its own PRD workflow.artifact scoped to its
-  slice. Children deliver independently.
+- **Multi-pillar feature, slices INDEPENDENT** → load
+  `sdlc/policy/todo-creation-discipline` on demand and apply its grouped-child
+  partitioning rules (creating foundational children first with creation-time
+  prerequisite ordering and reconciling parent pending carriers before
+  proceeding). Create a container todo first, then one child per pillar through
+  `instrukt todo create` (check command help for exact flags per
+  `general/policy/command-contract-read`). A child that needs scope not present
+  in the parent is a NEW todo, not a grouped child. Each child owns its own
+  feature spec(s) 1:1; there is no shared feature spec across children. Each
+  child has its own PRD workflow.artifact scoped to its slice. Children deliver
+  independently.
 - **Multi-pillar feature, slices MUST land together** (e.g., a new event
   taxonomy where every consumer needs the coordinated update on the same
   day) → keep a single todo with multiple per-context commits. Independence
@@ -398,7 +397,7 @@ Calibration applies: for a novice PO, frame in goals and outcomes; for an expert
 As the conversation progresses, assess the size and nature of the work and decide how to route it:
 
 - **Small or standard work** — once the PRD is reviewed and approved, continue directly into continuing-owner discovery, design, early thin-slice proof, and build under `sdlc/procedure/lifecycle/overview`; call optional specialist preparation (`architect`/`planner`) only when cross-cutting redesign, major new persistence/protocol contracts, or multi-session coordination genuinely warrants it.
-- **Large / epic work** — ground the decomposition decision in actual source files and working sibling capabilities under the scope-and-increments gate of `sdlc/policy/definition-of-ready` and orient the PO in plain register before acting (`general/policy/leadership`). Keep one cohesive delivery with internal compiling increments and early seam proof in `<slug>/work` when pieces share a coordinated cutover or internal increments offer equivalent proof with less overhead. Only when that gate grounds an inter-todo split (independently valuable shippable slices, or separating a foundational seam onto `main` first to prevent a speculative monolith), partition into grouped children under `sdlc/policy/todo-creation-discipline` (creating foundational children first with creation-time prerequisite ordering, preserving only live prerequisites on later updates, copying constraints and origin pointer verbatim, and reconciling published or local parent pending carriers with first-revision holds where applicable).
+- **Large / epic work** — ground the decomposition decision in actual source files and working sibling capabilities under the scope-and-increments gate of `sdlc/policy/definition-of-ready` and orient the PO in plain register before acting (`general/policy/leadership`). Keep one cohesive delivery with internal compiling increments and early seam proof in `<slug>/work` when pieces share a coordinated cutover or internal increments offer equivalent proof with less overhead. Only when that gate grounds an inter-todo split (independently valuable shippable slices, or separating a foundational seam onto `main` first to prevent a speculative monolith), load `sdlc/policy/todo-creation-discipline` on demand and partition into grouped children under its grouped-child partitioning rules.
 
 **Irreversibility classification (repository todos only).** Evaluate in prose whether this specific todo crosses a one-way door whose harm reverting a commit cannot undo — such as lossy or destructive data/schema changes, breaking published or external contracts, moving a security or trust boundary, or unrecallable external side effects (`general/principle/intelligence-boundaries`). Never classify `kind: task` todos and never rely on pre-declared project area lists or code heuristics. When the todo crosses a one-way door, record the irreversible classification and reason with `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`) and state the crossing, mitigation factors, and rollback/recovery posture in `prd` under **Risks, deferrals, and open decisions** so human accountability and independent review see it upfront (`general/policy/leadership`).
 

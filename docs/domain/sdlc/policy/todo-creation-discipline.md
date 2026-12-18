@@ -170,8 +170,8 @@ once, deduplicated, while preserving the existing restoration obligation.
      (`general/policy/human-contract`).
   2. Create foundational or prerequisite children first and declare every
      dependent child's prerequisite ordering at creation time (grouping adds no
-     dependency edge on its own); preserve every still-live prerequisite and
-     omit already-delivered ones on any later prerequisite update.
+     dependency edge on its own); later prerequisite updates follow the rule
+     above.
   3. Reconcile parent pending documentation cleanly before proceeding. Because
      grouping rewrites pending carriers only in the caller's working tree and
      each child's worktree starts from canonical `main`: (a) whenever parent

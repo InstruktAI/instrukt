@@ -1,5 +1,5 @@
 ---
-source_sha256: f20d4fc7e64da7e6bd72fa0050b624ffdf4bfbfddc6f3660622337cdfd7ffe18
+source_sha256: 05b43ab795b3af6a0e2e35720beced8c5a38cc3afd987a0caf8f16535e3995e1
 model: gemini-4-neon
 ---
 - primary review question = is this change a good, economical evolution of this system in service of the authorized outcome?
@@ -9,7 +9,7 @@ model: gemini-4-neon
 
 ## Five organizing lenses
 
-1. **Intent & Scope Fidelity** -> Scope verification, Bug-fix review (`kind == "bug"`), Doc-first paradigm check (ad-hoc commits or plan-less work).
+1. **Intent & Scope Fidelity** -> Scope verification, Bug-fix review (`kind == "bug"`), Doc-first paradigm check (ad-hoc commits or continuing-owner work without separate pending-doc preparation).
 2. **Architectural Economy & Home Reuse** -> Architectural economy & paradigm fit, Domain ownership review, Principle violation hunt (`sdlc/procedure/lifecycle/work/principle-violation-hunt`).
 3. **Correctness & Reachable Defects** -> Code quality review, Error handling review (`sdlc/procedure/lifecycle/work/silent-failure-audit`), Type design review, Intelligence-boundaries, Comment accuracy review, Logging review.
 4. **Security & Privacy Boundaries** -> Security review.

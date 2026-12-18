@@ -1,5 +1,5 @@
 ---
-source_sha256: e653cae7f643aded97d8a67828233eb37b8e2837ea98958bb4b5f36ddaa7eeee
+source_sha256: d3493290c4d59ced64362058dcd21f5f4d746fc6b5d35d4f56649c6cd0fb4e8b
 model: gemini-4-neon
 ---
 ## Referencing upstream intent
@@ -70,8 +70,8 @@ model: gemini-4-neon
 
 ## Technical designs are falsifiable hypotheses
 
-- authorized intent (`input`, `prd`, `log`), standing invariants (`sdlc/policy/code-quality`) and bounded-context ownership bind delivery; technical designs and implementation plans (file placement, helper names, decomposition, intermediate mechanisms, estimates) = falsifiable engineering hypotheses, not stone tablets.
-- MUST reconsider design immediately when implementation reveals disproportionate state, duplicated existing operation or external contract collision rather than building defensive machinery: continuing owner revises design directly (independent peer challenge on consequential turns, `sdlc/policy/peer-invocation`), updates affected pending design snippets in `<slug>/work`, and records disproving evidence and updated technical decision in `log`; delegated builder pauses and surfaces contradiction to `todo-orchestrator` for design reconsideration rather than silently inventing parallel mechanisms or patching around it.
+- authorized intent (`input`, approved `prd`, verified bug `diagnosis`), standing invariants (`sdlc/policy/code-quality`) and bounded-context ownership bind delivery; technical designs and implementation plans (file placement, helper names, decomposition, intermediate mechanisms, estimates) = falsifiable engineering hypotheses, not stone tablets.
+- MUST reconsider design immediately when implementation reveals disproportionate state, duplicated existing operation or external contract collision rather than building defensive machinery: on a reversible todo -- or when a revision on an irreversible todo preserves signed-off one-way-door crossing, mitigation factors and rollback/recovery posture unchanged -- continuing owner revises design directly (independent peer challenge on consequential turns, `sdlc/policy/peer-invocation`), updates affected pending design snippets in `<slug>/work`, and records disproving evidence and updated technical decision in `log`; whenever a revision crosses a new one-way door or on an irreversible todo alters signed-off one-way-door crossing, mitigation factors or rollback/recovery posture (because `log` and pending snippets are excluded from irreversibility sign-off preparation digest), continuing owner MUST classify irreversibility if not yet classified and update `implementation-plan` (and `architecture` when present) with revised crossing, mitigation and rollback/recovery posture so any prior sign-off invalidates, and when `workflow.irreversible_sign_off` is enabled run `plan-reviewer`, obtain fresh human irreversibility sign-off and re-cross `--build-started` before continuing executable work or handing off; delegated builder pauses and surfaces any design contradiction to `todo-orchestrator` for design reconsideration rather than silently inventing parallel mechanisms or patching around it.
 - MUST evaluate complexity by architectural consequences throughout design, implementation and review, NOT line budgets (mapping lines to a criterion proves nothing): (1) new durable state/schemas/retention lifecycles, (2) new protocol/synchronization/recovery behavior future engineers must understand, (3) callers knowing more (`sdlc/principle/module-depth`), (4) existing operations/homes duplicated or left redundant (`sdlc/policy/substrate-anchoring`), (5) whether outcome survives cleanly if mechanism disappeared; material implementation growth departure -> reassess whole approach against smallest working extension of existing end-to-end flow before expanding.
 - MUST independent review judge actual diff; placement/helper-name/decomposition difference from draft plan is never a finding by itself; finding cites invariant, outcome or architectural-economy breach with material consequence (`sdlc/procedure/lifecycle/review`).
 
@@ -141,6 +141,6 @@ model: gemini-4-neon
 
 ## Scope, enforcement and exception
 
-- scope = all preparation artifacts (`prd`, `architecture`, `implementation-plan`, readiness reports), creators/reviewers, continuing owners, builders and build reviewers.
+- scope = all preparation artifacts (`prd`, `architecture`, `implementation-plan`, readiness reports), agents creating or reviewing them (intake, architecture, plan, reviewers, gate assessors), and builders, build reviewers and `todo-orchestrator` sessions where implementation meets plan.
 - MUST creator self-check before delivery; reviewers validate policy and flag violations as findings; DOR gate verifies cross-artifact coherence assuming individual quality.
 - MAY emergency hotfix skip formal preparation with explicit follow-up.

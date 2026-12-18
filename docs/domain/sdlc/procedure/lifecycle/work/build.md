@@ -69,11 +69,12 @@ rejection pass.)
 2. **Design, cross build entry, and prove risky seams early.**
    - **Continuing engineering owner (`todo-orchestrator`) only:**
      - For substantial, cross-cutting, or external-boundary work, write a
-       concise design note (in `log`, or in an optional `implementation-plan`
-       *before* irreversibility sign-off so later preparation writes never
-       invalidate sign-off): the nearest existing end-to-end operation, the
-       precise missing capability, any new durable state or contracts, and the
-       smallest executable experiment capable of falsifying the approach.
+       concise design note (in `log`, or inside the build-entry
+       `implementation-plan` note below *before* irreversibility sign-off so
+       later preparation writes never invalidate sign-off): the nearest
+       existing end-to-end operation, the precise missing capability, any new
+       durable state or contracts, and the smallest executable experiment
+       capable of falsifying the approach.
      - **Build-entry note (all repository todos, routine and substantial):**
        when no qualifying `implementation-plan` already exists (reuse an
        existing qualifying plan rather than rewriting it, because rewriting
@@ -86,19 +87,22 @@ rejection pass.)
        detection) into `implementation-plan` *before* irreversibility
        classification and `--build-started` (under the continuing-owner
        build-entry note contract in `sdlc/policy/preparation-artifact-quality`).
-       For irreversible todos awaiting human sign-off, author any required
-       pending contract/scenario updates and reserve bindings
-       (`instrukt specs reserve`) in `<slug>/work` first, then follow
-       `sdlc/procedure/lifecycle/overview` (Continuing Engineering Ownership:
-       run `plan-reviewer` before unclaiming rather than placing a manual hold)
-       so native GitHub and local sign-off wakeups remain intact.
    - **Before writing executable code** (including any thin-slice proof):
      - The continuing engineering owner classifies any one-way-door
-       irreversibility honestly and records
+       irreversibility honestly first. Whenever the todo is classified
+       irreversible (including when first classified irreversible here) and
+       `workflow.irreversible_sign_off` is enabled with no current human
+       sign-off, ensure `implementation-plan` carries concrete mitigation and
+       rollback/recovery posture, author any required pending contract/scenario
+       updates and reserve bindings (`instrukt specs reserve`) in `<slug>/work`,
+       and follow `sdlc/procedure/lifecycle/overview` (run `plan-reviewer` to
+       record `plan_review: approve` before unclaiming rather than placing a
+       manual hold) so native GitHub and local sign-off wakeups remain intact.
+     - Once any required approval and sign-off are current, record
        `instrukt todo stamp {slug} --build-started` from `<slug>/work`
        (enforcing PRD approval, holds, irreversibility sign-off,
        `runner.autostart.work` holds, and recording the `<slug>/work` branch for
-       PR reflection). Never write or rewrite optional `architecture` or
+       PR reflection). Never write or rewrite `architecture` or
        `implementation-plan` after human irreversibility sign-off without
        re-obtaining sign-off.
      - An optional delegated `builder` never writes or rewrites
@@ -107,12 +111,13 @@ rejection pass.)
        standing (`--build-started`, no active hold or missing sign-off) holds
        and reports back to `todo-orchestrator` if missing.
    - Before writing scenario-bound tests (including on a thin slice that binds
-     a scenario), apply `sdlc/policy/testing`: on planless `change`/`bug` work,
-     author any pending scenario update (at most one regression scenario
-     encoding the exact reported symptom for a bug — pending markers establish
-     ownership) and run `instrukt specs reserve` in `<slug>/work` to detect
-     cross-todo collisions ahead of binding tests so independent
-     `build-reviewer` audits scenario-to-intent derivation independently.
+     a scenario), apply `sdlc/policy/testing`: on continuing-owner `change` or
+     `bug` work (without a separate specialist planner pass), author any
+     pending scenario update (at most one regression scenario encoding the
+     exact reported symptom for a bug — pending markers establish ownership)
+     and run `instrukt specs reserve` in `<slug>/work` to detect cross-todo
+     collisions ahead of binding tests so independent `build-reviewer` audits
+     scenario-to-intent derivation independently.
    - For substantial, cross-cutting, or external-boundary work:
      - Implement a thin executable path through the hardest seam first, run the
        authoritative check against it (for example, normal binary build without
@@ -121,12 +126,21 @@ rejection pass.)
      - Reconsider and simplify the design immediately whenever implementation
        evidence contradicts the initial premise or adds disproportionate state,
        protocols, or caller knowledge (`sdlc/policy/code-quality`,
-       `sdlc/policy/preparation-artifact-quality`). A continuing engineering
+       `sdlc/policy/preparation-artifact-quality`). On a reversible todo — or
+       an irreversible todo whose signed-off one-way-door crossing, mitigation,
+       and rollback/recovery posture remain unchanged — a continuing engineering
        owner revises the approach directly (consulting an independent peer under
        `sdlc/policy/peer-invocation` on consequential turns), updates any
        affected pending design snippets in `<slug>/work`, and records the
-       disproving evidence and decision in `log`; a delegated `builder` pauses
-       and surfaces the design contradiction to `todo-orchestrator`.
+       disproving evidence and decision in `log`. Whenever a revision crosses a
+       new one-way door — or on an irreversible todo alters the signed-off
+       one-way-door crossing, mitigation, or rollback/recovery posture —
+       classify irreversibility if needed and update `implementation-plan` (and
+       `architecture` when present); when `workflow.irreversible_sign_off` is
+       enabled, run `plan-reviewer`, obtain fresh human irreversibility
+       sign-off, and re-cross `--build-started` before continuing executable
+       edits. A delegated `builder` pauses and
+       surfaces any design contradiction to `todo-orchestrator`.
 3. **Implement cleanly inside `<slug>/work`.**
    - Resolve the active worktree root with `git rev-parse --show-toplevel` and
      target every edit strictly inside that root (`sdlc/policy/version-control-safety`).

@@ -46,8 +46,8 @@ live behavioral verification.
   separate session distinct from every writer; when live behavioral verification
   executes (Tier 1 or Tier 2 under `sdlc/policy/live-verification`),
   independent `verifier` likewise runs in a separate session distinct from
-  every writer (Tier 0 prose or deterministic changes record `tier_0_skip`
-  without dispatching `verifier`).
+  every writer (Tier 0 prose or deterministic changes admit `tier_0_skip` under
+  `sdlc/policy/live-verification` without dispatching `verifier`).
 - Fixes are treated as new work that must be re-reviewed, and repeated
   failures on the same invariant or disproportionate machinery trigger upward
   design reconsideration rather than symptom patching.

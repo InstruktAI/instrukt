@@ -1,6 +1,6 @@
 ---
 eval: true
-description: Shared whole-change review execution contract for lenses, consequence-based evidence, citations, severity, verdict arithmetic, and reviewer separation.
+description: Shared whole-change review execution contract for consequence-based evidence, citations, severity, verdict arithmetic, and reviewer separation.
 ---
 
 # Review — Procedure
@@ -325,7 +325,9 @@ Scope is frozen before review begins: the authorized intent (`input`, approved
 the fixed denominator every finding is judged against. Technical designs —
 including an optional reviewed `architecture` or `implementation-plan` — remain
 falsifiable engineering hypotheses (`sdlc/policy/preparation-artifact-quality`):
-when grounded implementation evidence disproves a design premise, the
+when grounded implementation evidence disproves a design premise on a
+reversible todo (or without altering a signed-off irreversible todo's
+one-way-door crossing, mitigation factors, or rollback/recovery posture), the
 continuing owner may revise the design directly, updating any affected pending
 design snippets and recording the disproving evidence and decision in `log`
 (consulting an independent peer on consequential turns). Independent review
@@ -333,6 +335,14 @@ judges the delivered change and revised design on their merits against
 authorized intent, architectural economy, and standing principles rather than
 treating a superseded draft as an unchallengeable denominator; file placement,
 helper names, and decomposition differences are never findings by themselves.
+When a design revision crosses a new one-way door — or on an irreversible todo
+alters the signed-off one-way-door crossing, mitigation factors, or
+rollback/recovery posture — human irreversibility sign-off coverage remains
+binding: the revision must classify irreversibility if needed, update
+`implementation-plan` (and `architecture` when present), and obtain fresh human
+irreversibility sign-off when `workflow.irreversible_sign_off` is enabled rather
+than resting on `log` alone; shipping a changed crossing, mitigation, or
+rollback posture under a superseded sign-off is a **Critical** finding.
 Remediation closes valid findings within that scope; a valid omission finding
 may add material. Architectural cost is continuously reviewable: new durable
 state, protocols, parallel mechanisms, storage, or dependencies introduced
