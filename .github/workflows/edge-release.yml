@@ -86,16 +86,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - name: Stage trusted confirmation scripts
-        run: |
-          mkdir -p "$RUNNER_TEMP/edge-scripts"
-          cp -p \
-            scripts/prepare-edge-release.sh \
-            scripts/edge-release-state.sh \
-            scripts/release-targets.sh \
-            scripts/workspace-version.sh \
-            scripts/ci-evidence.sh \
-            scripts/ci-evidence.py \
-            "$RUNNER_TEMP/edge-scripts/"
+        run: scripts/prepare-edge-release.sh --stage-scripts "$RUNNER_TEMP/edge-scripts"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.prepare.outputs.head_sha }}

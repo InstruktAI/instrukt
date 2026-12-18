@@ -81,20 +81,7 @@ page=1
 while :; do
     release_list_pages=$((release_list_pages + 1))
     gh api "repos/$repository/releases?per_page=100&page=$page" > "$tmp/page.json" || fail 'cannot list releases'
-    page_info=$(python3 - "$tmp/page.json" "$tmp/matches" <<'PY'
-import json, sys
-
-with open(sys.argv[1], "r", encoding="utf-8") as fh:
-    data = json.load(fh)
-if not isinstance(data, list):
-    sys.exit(2)
-with open(sys.argv[2], "a", encoding="utf-8") as out:
-    for item in data:
-        if isinstance(item, dict) and item.get("tag_name") == "edge":
-            out.write("draft\n" if item.get("draft") else "published\n")
-print(len(data))
-PY
-    ) || fail 'cannot parse releases page'
+    page_info=$("$script_dir/ci-evidence.sh" --parse-edge-releases "$tmp/page.json" "$tmp/matches") || fail 'cannot parse releases page'
     [ "$page_info" -eq 100 ] || break
     page=$((page + 1))
 done

@@ -45,26 +45,6 @@ on:
         required: false
         type: string
         default: ""
-      rust_mode:
-        description: Rust package scope (workspace or selected); empty runs the workspace.
-        required: false
-        type: string
-        default: ""
-      rust_packages:
-        description: Space-separated selected Cargo package names when rust_mode is selected.
-        required: false
-        type: string
-        default: ""
-      rust_lib_mode:
-        description: Doctest scope (workspace, selected, or none); empty runs the workspace.
-        required: false
-        type: string
-        default: ""
-      rust_lib_packages:
-        description: Space-separated selected library package names when rust_lib_mode is selected.
-        required: false
-        type: string
-        default: ""
       edge_verified_sha:
         description: Exact 40-character commit SHA verified by an edge refresh; empty outside edge.
         required: false
@@ -142,10 +122,6 @@ jobs:
           CI_MACOS_TEST_FILTER: ${{ inputs.test_filter }}
           CI_MACOS_STT_TIMINGS_OUT: ${{ runner.temp }}/stt-timings-readout.txt
           CI_MACOS_EDGE_VERIFIED_SHA: ${{ inputs.edge_verified_sha }}
-          CI_RUST_MODE: ${{ inputs.rust_mode }}
-          CI_RUST_PACKAGES: ${{ inputs.rust_packages }}
-          CI_RUST_LIB_MODE: ${{ inputs.rust_lib_mode }}
-          CI_RUST_LIB_PACKAGES: ${{ inputs.rust_lib_packages }}
         run: scripts/ci-macos.sh
       - name: Retain speech-to-text stand-in timings
         if: ${{ always() && inputs.stt_timings }}

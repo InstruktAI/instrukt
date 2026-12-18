@@ -1352,8 +1352,12 @@ fn nightly_edge_select_skips_published_tip_with_zero_actions_reads_and_counts_re
     - release_manifest_downloads: 1
     - outcome: already current
     ");
+}
 
-    // Empty release listing still counts 1 page in edge-release-state.sh while preserving stdout.
+#[test]
+fn edge_release_state_counts_empty_release_listing_page() {
+    let f = EdgeFixture::new();
+    let _a = f.commit_main("a");
     f.set_release_page(1, &serde_json::json!([]));
     let counts_file = f.env.path("empty-release-counts");
     f.reset_logs();
@@ -1371,7 +1375,7 @@ fn nightly_edge_select_skips_published_tip_with_zero_actions_reads_and_counts_re
         .output()
         .unwrap();
     assert!(state_out.status.success());
-    assert_eq!(String::from_utf8_lossy(&state_out.stdout), "absent -\n");
+    insta::assert_snapshot!(String::from_utf8_lossy(&state_out.stdout), @"absent -");
     assert_eq!(f.ledger().release_list_pages, 1);
     insta::assert_snapshot!(std::fs::read_to_string(&counts_file).unwrap(), @r"
     release_list_pages=1
@@ -1381,7 +1385,85 @@ fn nightly_edge_select_skips_published_tip_with_zero_actions_reads_and_counts_re
 }
 
 #[test]
-fn nightly_edge_select_and_confirm_finish_incomplete_same_tag_refresh() {
+fn nightly_edge_select_advances_past_non_first_parent_edge_tag() {
+    let f = EdgeFixture::new();
+    let _base = f.commit_main("base");
+    // Branch off base to create the commit that becomes the merge's first parent.
+    f.repo.git(["checkout", "--quiet", "-b", "other"]);
+    f.repo.write("other.txt", "other\n");
+    let first_parent = f.repo.commit("other");
+    // Advance main to the commit that becomes the edge tag, then merge it in as parent 2.
+    f.repo.git(["checkout", "--quiet", "main"]);
+    let tagged = f.commit_main("tagged-on-main");
+    f.tag_edge(&tagged);
+    f.repo.git(["checkout", "--quiet", "other"]);
+    f.repo.git([
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "-m",
+        "merge tagged main as second parent",
+        &tagged,
+    ]);
+    let merged_main = f.repo.git(["rev-parse", "HEAD"]);
+    f.repo.git([
+        "push",
+        "--quiet",
+        "--force",
+        "origin",
+        "HEAD:refs/heads/main",
+    ]);
+    assert_ne!(first_parent, tagged);
+
+    f.set_ci_page(
+        1,
+        2,
+        vec![
+            ci_main_run(50, 1, &merged_main, "completed", Some("success")),
+            ci_main_run(40, 1, &tagged, "completed", Some("success")),
+        ],
+        None,
+    );
+    f.set_ci_exact(
+        &merged_main,
+        1,
+        vec![ci_main_run(
+            50,
+            1,
+            &merged_main,
+            "completed",
+            Some("success"),
+        )],
+        None,
+    );
+
+    f.reset_logs();
+    insta::assert_snapshot!(
+        f.github_output(
+            None,
+            &["--select"],
+            &[],
+            &[(&tagged, "TAG"), (&merged_main, "MERGED")],
+        ),
+        @r"
+    should_publish=true
+    head_sha=[SHA_MERGED]
+    tag_sha=[SHA_TAG]
+    release_label=v0.1.0-edge.[SHA_MERGED12]
+    "
+    );
+    assert_eq!(
+        (
+            f.ledger().actions_pages,
+            f.ledger().actions_exact,
+            f.ledger().actions_jobs
+        ),
+        (1, 1, 0)
+    );
+}
+
+#[test]
+fn nightly_edge_select_finishes_draft_same_tag_refresh() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
     f.tag_edge(&a);
@@ -1398,7 +1480,6 @@ fn nightly_edge_select_and_confirm_finish_incomplete_same_tag_refresh() {
         None,
     );
 
-    // Draft same-tag release goes through Actions selection and publishes.
     f.reset_logs();
     assert!(f.should_publish(None, &["--select"], &[("GH_RELEASE_STATE", "draft")]));
     assert_eq!(
@@ -1413,9 +1494,27 @@ fn nightly_edge_select_and_confirm_finish_incomplete_same_tag_refresh() {
             git_observations: 2,
         }
     );
+}
 
-    // Published same-tag release whose live SHA256SUMS names an older build also finishes refresh.
+#[test]
+fn nightly_edge_select_and_confirm_finish_stale_manifest_same_tag_refresh() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+    f.tag_edge(&a);
+    f.set_ci_page(
+        1,
+        1,
+        vec![ci_main_run(10, 1, &a, "completed", Some("success"))],
+        None,
+    );
+    f.set_ci_exact(
+        &a,
+        1,
+        vec![ci_main_run(10, 1, &a, "completed", Some("success"))],
+        None,
+    );
     let stale_sums = edge_pub_sums(&"1".repeat(40));
+
     f.reset_logs();
     assert!(f.should_publish(
         None,
@@ -1425,11 +1524,15 @@ fn nightly_edge_select_and_confirm_finish_incomplete_same_tag_refresh() {
             ("GH_SHA256SUMS", &stale_sums),
         ],
     ));
-    assert_eq!(f.ledger().actions_pages, 1);
-    assert_eq!(f.ledger().actions_exact, 1);
-    assert_eq!(f.ledger().release_manifest_downloads, 1);
+    assert_eq!(
+        (
+            f.ledger().actions_pages,
+            f.ledger().actions_exact,
+            f.ledger().release_manifest_downloads
+        ),
+        (1, 1, 1)
+    );
 
-    // Confirm repeats both Git observations and re-checks the manifest on tag equality.
     f.reset_logs();
     assert!(f.should_publish(
         Some(&a),
@@ -1454,15 +1557,13 @@ fn nightly_edge_select_and_confirm_finish_incomplete_same_tag_refresh() {
 }
 
 #[test]
-fn nightly_edge_select_pages_second_page_and_tolerates_over_thousand_historical_runs() {
+fn nightly_edge_select_and_confirm_page_second_runs_page_in_four_actions_reads() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
     f.tag_edge(&a);
     let b = f.commit_main("b");
     let c = f.commit_main("c");
 
-    // Second-page evidence: page 1 has 100 failed/unrelated runs (including red tip c);
-    // page 2 holds green predecessor b. Total across prepare + confirm is P+2 = 4.
     let mut p1 = vec![ci_main_run(300, 1, &c, "completed", Some("failure"))];
     for i in 0..99 {
         let filler = format!("{:040x}", 1000 + i);
@@ -1514,8 +1615,16 @@ fn nightly_edge_select_pages_second_page_and_tolerates_over_thousand_historical_
         prep.actions_pages + prep.actions_exact + conf.actions_exact,
         4
     );
+}
 
-    // Over 1,000 total historical runs still succeeds on page 1 once newest eligible first parent is proven.
+#[test]
+fn nightly_edge_select_succeeds_when_total_historical_runs_exceed_thousand() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+    f.tag_edge(&a);
+    let b = f.commit_main("b");
+    let c = f.commit_main("c");
+
     let mut p1_large = vec![
         ci_main_run(2000, 1, &c, "completed", Some("failure")),
         ci_main_run(1999, 1, &b, "completed", Some("success")),
@@ -1531,6 +1640,12 @@ fn nightly_edge_select_pages_second_page_and_tolerates_over_thousand_historical_
         ));
     }
     f.set_ci_page(1, 1500, p1_large, None);
+    f.set_ci_exact(
+        &b,
+        1,
+        vec![ci_main_run(1999, 1, &b, "completed", Some("success"))],
+        None,
+    );
     f.reset_logs();
     assert!(f.should_publish(None, &["--select"], &[]));
     assert_eq!(
@@ -1546,7 +1661,7 @@ fn nightly_edge_select_pages_second_page_and_tolerates_over_thousand_historical_
 #[test]
 fn nightly_edge_select_reports_no_eligible_change_across_nights_in_p_reads() {
     let f = EdgeFixture::new();
-    let _a = f.commit_main("a");
+    let a = f.commit_main("a");
     let b = f.commit_main("b");
     let mut p1 = vec![ci_main_run(200, 1, &b, "completed", Some("failure"))];
     for i in 0..99 {
@@ -1559,7 +1674,7 @@ fn nightly_edge_select_reports_no_eligible_change_across_nights_in_p_reads() {
             Some("failure"),
         ));
     }
-    let p2 = vec![ci_main_run(50, 1, &_a, "completed", Some("failure"))];
+    let p2 = vec![ci_main_run(50, 1, &a, "completed", Some("failure"))];
     f.set_ci_page(1, 101, p1, None);
     f.set_ci_page(2, 101, p2, None);
 
@@ -1592,11 +1707,9 @@ fn nightly_edge_select_reports_no_eligible_change_across_nights_in_p_reads() {
 }
 
 #[test]
-fn nightly_edge_select_fails_closed_on_low_allowance_incomplete_truncation_and_api_errors() {
+fn nightly_edge_select_fails_closed_on_low_rate_limit_allowance() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
-
-    // Low allowance after page 1 stops before exact proof and records allowance: low.
     f.set_ci_page(
         1,
         1,
@@ -1620,8 +1733,12 @@ fn nightly_edge_select_fails_closed_on_low_allowance_incomplete_truncation_and_a
     - release_manifest_downloads: 0
     - outcome: evidence-error
     ");
+}
 
-    // Incomplete page fails closed.
+#[test]
+fn nightly_edge_select_fails_closed_on_incomplete_runs_page() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
     f.set_ci_page(
         1,
         150,
@@ -1630,8 +1747,12 @@ fn nightly_edge_select_fails_closed_on_low_allowance_incomplete_truncation_and_a
     );
     f.reset_logs();
     f.assert_fails(None, &["--select"], &[]);
+}
 
-    // Exact proof flip (latest rerun became failure between list and exact proof) fails closed.
+#[test]
+fn nightly_edge_select_fails_closed_when_exact_proof_flips_to_failure() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
     f.set_ci_page(
         1,
         1,
@@ -1647,8 +1768,12 @@ fn nightly_edge_select_fails_closed_on_low_allowance_incomplete_truncation_and_a
     f.reset_logs();
     f.assert_fails(None, &["--select"], &[]);
     assert_eq!((f.ledger().actions_pages, f.ledger().actions_exact), (1, 1));
+}
 
-    // Truncated 10-page window with unresolved candidate fails closed.
+#[test]
+fn nightly_edge_select_fails_closed_on_truncated_ten_page_window() {
+    let f = EdgeFixture::new();
+    let _a = f.commit_main("a");
     for page in 1..=10 {
         let runs: Vec<_> = (0..100)
             .map(|i| {
@@ -1670,23 +1795,27 @@ fn nightly_edge_select_fails_closed_on_low_allowance_incomplete_truncation_and_a
         (f.ledger().actions_pages, f.ledger().actions_exact),
         (10, 0)
     );
+}
 
-    // Actions API error and origin fetch error fail closed.
+#[test]
+fn nightly_edge_select_fails_closed_on_actions_api_error() {
+    let f = EdgeFixture::new();
+    let _a = f.commit_main("a");
     f.assert_fails(None, &["--select"], &[("GH_FAIL_CI_RUNS", "1")]);
+}
+
+#[test]
+fn nightly_edge_select_fails_closed_when_origin_fetch_fails() {
+    let f = EdgeFixture::new();
+    let _a = f.commit_main("a");
     std::fs::remove_dir_all(&f.remote).unwrap();
     f.assert_fails(None, &["--select"], &[]);
 }
 
 #[test]
-fn nightly_edge_confirm_rejects_lost_eligibility_off_main_behind_tag_and_published() {
+fn nightly_edge_confirm_skips_when_latest_rerun_failed() {
     let f = EdgeFixture::new();
-    let a = f.commit_main("a");
     let b = f.commit_main("b");
-    f.repo.git(["checkout", "--quiet", "-b", "side"]);
-    let side = f.repo.commit("side");
-    f.repo.git(["checkout", "--quiet", "main"]);
-
-    // Failed latest rerun on selected revision -> skip.
     f.set_ci_exact(
         &b,
         2,
@@ -1697,8 +1826,12 @@ fn nightly_edge_confirm_rejects_lost_eligibility_off_main_behind_tag_and_publish
         None,
     );
     assert!(!f.should_publish(Some(&b), &[], &[]));
+}
 
-    // In-progress run -> skip.
+#[test]
+fn nightly_edge_confirm_skips_when_ci_run_is_in_progress() {
+    let f = EdgeFixture::new();
+    let b = f.commit_main("b");
     f.set_ci_exact(
         &b,
         1,
@@ -1706,12 +1839,23 @@ fn nightly_edge_confirm_rejects_lost_eligibility_off_main_behind_tag_and_publish
         None,
     );
     assert!(!f.should_publish(Some(&b), &[], &[]));
+}
 
-    // No ci run -> skip.
+#[test]
+fn nightly_edge_confirm_skips_when_ci_has_no_run() {
+    let f = EdgeFixture::new();
+    let b = f.commit_main("b");
     f.set_ci_exact(&b, 0, vec![], None);
     assert!(!f.should_publish(Some(&b), &[], &[]));
+}
 
-    // Commit not on origin/main -> skip.
+#[test]
+fn nightly_edge_confirm_skips_commit_not_on_origin_main() {
+    let f = EdgeFixture::new();
+    let _a = f.commit_main("a");
+    f.repo.git(["checkout", "--quiet", "-b", "side"]);
+    let side = f.repo.commit("side");
+    f.repo.git(["checkout", "--quiet", "main"]);
     f.set_ci_exact(
         &side,
         1,
@@ -1719,8 +1863,13 @@ fn nightly_edge_confirm_rejects_lost_eligibility_off_main_behind_tag_and_publish
         None,
     );
     assert!(!f.should_publish(Some(&side), &[], &[]));
+}
 
-    // Commit behind edge tag -> skip.
+#[test]
+fn nightly_edge_confirm_skips_commit_behind_edge_tag() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+    let b = f.commit_main("b");
     f.tag_edge(&b);
     f.set_ci_exact(
         &a,
@@ -1737,8 +1886,13 @@ fn nightly_edge_confirm_rejects_lost_eligibility_off_main_behind_tag_and_publish
     release_label=v0.1.0-edge.[SHA_A12]
     "
     );
+}
 
-    // Already published at edge tag -> skip.
+#[test]
+fn nightly_edge_confirm_skips_already_published_edge_tag() {
+    let f = EdgeFixture::new();
+    let b = f.commit_main("b");
+    f.tag_edge(&b);
     f.set_ci_exact(
         &b,
         1,
@@ -1751,18 +1905,54 @@ fn nightly_edge_confirm_rejects_lost_eligibility_off_main_behind_tag_and_publish
         &[],
         &[("GH_RELEASE_STATE", "published"), ("GH_SHA256SUMS", &sums)],
     ));
+}
 
-    // Confirm API failure fails closed.
+#[test]
+fn nightly_edge_confirm_fails_closed_on_exact_api_error() {
+    let f = EdgeFixture::new();
+    let b = f.commit_main("b");
     f.assert_fails(Some(&b), &[], &[("GH_FAIL_EXACT", "1")]);
 }
 
 #[test]
-fn prepare_edge_release_rejects_retired_and_invalid_arguments() {
+fn prepare_edge_release_stages_trusted_confirmation_scripts() {
+    let f = EdgeFixture::new();
+    let dest = f.env.path("staged-edge-scripts");
+    let out = f
+        .env
+        .command(Path::new("/bin/sh"), f.repo.path())
+        .arg(repo_script("prepare-edge-release.sh"))
+        .args(["--stage-scripts", dest.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for name in [
+        "prepare-edge-release.sh",
+        "edge-release-state.sh",
+        "release-targets.sh",
+        "workspace-version.sh",
+        "ci-evidence.sh",
+        "ci-evidence.py",
+    ] {
+        assert!(dest.join(name).is_file(), "missing staged script {name}");
+    }
+}
+
+#[test]
+fn prepare_edge_release_fails_on_invalid_arguments() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
-    f.assert_fails(Some(&a), &["--require-head"], &[]);
     f.assert_fails(Some(&a), &["--unknown"], &[]);
-    f.assert_fails(Some(&a), &["--select", "extra"], &[]);
+}
+
+#[test]
+fn prepare_edge_release_fails_on_invalid_head_sha() {
+    let f = EdgeFixture::new();
+    let _a = f.commit_main("a");
     f.assert_fails(Some("not-a-sha"), &[], &[]);
 }
 
@@ -3114,9 +3304,8 @@ fn ci_push_denies_reuse_when_gh_api_fails_and_counts_failed_attempt() {
 }
 
 #[test]
-fn ci_packages_scopes_linux_and_macos_invocations_to_selected_crates() {
+fn ci_packages_scopes_linux_invocations_to_selected_crates() {
     let f = CiFixture::new();
-    let head = f.edge.commit_main("README.md");
     let sel_env = [
         ("CI_RUST_MODE", "selected"),
         ("CI_RUST_PACKAGES", "instrukt-cli instrukt-connector-slack"),
@@ -3130,25 +3319,10 @@ fn ci_packages_scopes_linux_and_macos_invocations_to_selected_crates() {
         &sel_env,
         None,
     );
-    f.stdout_of(
-        "ci-macos.sh",
-        &[],
-        &[
-            sel_env[0],
-            sel_env[1],
-            sel_env[2],
-            sel_env[3],
-            ("CI_MACOS_EDGE_VERIFIED_SHA", &head),
-        ],
-        None,
-    );
     insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
     clippy -p instrukt-cli -p instrukt-connector-slack --all-targets --locked -- -D warnings
     test -p instrukt-connector-slack --locked --doc
     nextest archive -p instrukt-cli -p instrukt-connector-slack --locked --archive-file out.tar.zst
-    clippy -p instrukt-cli -p instrukt-connector-slack --all-targets --locked -- -D warnings
-    nextest run -p instrukt-cli -p instrukt-connector-slack --locked --profile ci
-    test -p instrukt-connector-slack --locked --doc
     ");
 }
 

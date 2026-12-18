@@ -52,11 +52,21 @@ def git_rev_parse(spec: str) -> str | None:
 
 
 def git_first_parent_chain(main_sha: str, stop_inclusive: str | None) -> list[str] | None:
-    res = subprocess.run(
-        ["git", "rev-list", "--first-parent", main_sha],
-        capture_output=True,
-        text=True,
-    )
+    if stop_inclusive is None:
+        cmd = ["git", "rev-list", "--first-parent", main_sha]
+    else:
+        if not git_is_ancestor(stop_inclusive, main_sha):
+            return None
+        if stop_inclusive == main_sha:
+            return [main_sha]
+        cmd = [
+            "git",
+            "rev-list",
+            "--first-parent",
+            "--ancestry-path",
+            f"{stop_inclusive}..{main_sha}",
+        ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         return None
     chain: list[str] = []
@@ -67,11 +77,9 @@ def git_first_parent_chain(main_sha: str, stop_inclusive: str | None) -> list[st
         if not is_sha(sha):
             return None
         chain.append(sha)
-        if stop_inclusive is not None and sha == stop_inclusive:
-            return chain
     if stop_inclusive is not None:
-        return None
-    return chain
+        chain.append(stop_inclusive)
+    return chain if chain else None
 
 
 def parse_gh_response(raw: str) -> tuple[dict[str, str], object | None]:
@@ -506,6 +514,22 @@ def edge_confirm(sha: str) -> int:
     return finish(ok, reason)
 
 
+def parse_edge_releases(page_json_path: str, matches_out_path: str) -> int:
+    try:
+        with open(page_json_path, encoding="utf-8") as handle:
+            data: object = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return 2
+    if not isinstance(data, list):
+        return 2
+    with open(matches_out_path, "a", encoding="utf-8") as out:
+        for item in data:
+            if isinstance(item, dict) and item.get("tag_name") == "edge":
+                out.write("draft\n" if item.get("draft") else "published\n")
+    print(len(data))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if argv == ["--pr-eligible"]:
         return pr_eligible()
@@ -516,9 +540,12 @@ def main(argv: list[str]) -> int:
         return edge_select(argv[1], tag)
     if len(argv) == 2 and argv[0] == "--edge-confirm":
         return edge_confirm(argv[1])
+    if len(argv) == 3 and argv[0] == "--parse-edge-releases":
+        return parse_edge_releases(argv[1], argv[2])
     sys.stderr.write(
         "usage: scripts/ci-evidence.py "
-        "[--pr-eligible | --push-proof | --edge-select MAIN [TAG] | --edge-confirm SHA]\n"
+        "[--pr-eligible | --push-proof | --edge-select MAIN [TAG] | "
+        "--edge-confirm SHA | --parse-edge-releases PAGE_JSON MATCHES_OUT]\n"
     )
     return 2
 

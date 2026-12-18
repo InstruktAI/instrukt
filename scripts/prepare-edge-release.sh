@@ -29,11 +29,28 @@ is_sha() { [ "${#1}" -eq 40 ] && case $1 in *[!0-9a-f]*) false ;; esac; }
 
 mode=confirm
 case ${1:-} in
-    '') ;;
-    --select) mode=select ;;
+    '') [ "$#" -eq 0 ] || fail 'unexpected extra arguments' ;;
+    --select)
+        [ "$#" -eq 1 ] || fail 'unexpected extra arguments'
+        mode=select
+        ;;
+    --stage-scripts)
+        [ "$#" -eq 2 ] && [ -n "$2" ] || fail 'usage: scripts/prepare-edge-release.sh --stage-scripts <dir>'
+        dest=$2
+        script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+        mkdir -p "$dest"
+        cp -p \
+            "$script_dir/prepare-edge-release.sh" \
+            "$script_dir/edge-release-state.sh" \
+            "$script_dir/release-targets.sh" \
+            "$script_dir/workspace-version.sh" \
+            "$script_dir/ci-evidence.sh" \
+            "$script_dir/ci-evidence.py" \
+            "$dest/"
+        exit 0
+        ;;
     *) fail "unknown argument: $1" ;;
 esac
-[ "$#" -le 1 ] || fail 'unexpected extra arguments'
 
 output=${GITHUB_OUTPUT:?GITHUB_OUTPUT is required}
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
@@ -56,31 +73,26 @@ release_asset_reads=0
 release_manifest_downloads=0
 release_state=
 
+accumulate_release_counts() {
+    [ -f "$1" ] || return 0
+    while IFS='=' read -r k v; do
+        case $k in
+            release_list_pages) release_list_pages=$((release_list_pages + v)) ;;
+            release_asset_reads) release_asset_reads=$((release_asset_reads + v)) ;;
+            release_manifest_downloads) release_manifest_downloads=$((release_manifest_downloads + v)) ;;
+        esac
+    done < "$1"
+}
+
 read_release_state() {
     counts_file="$tmp/release-counts"
     rm -f "$counts_file"
-    release_state=$(EDGE_RELEASE_COUNTS_OUT="$counts_file" "$script_dir/edge-release-state.sh") || {
-        if [ -f "$counts_file" ]; then
-            while IFS='=' read -r k v; do
-                case $k in
-                    release_list_pages) release_list_pages=$((release_list_pages + v)) ;;
-                    release_asset_reads) release_asset_reads=$((release_asset_reads + v)) ;;
-                    release_manifest_downloads) release_manifest_downloads=$((release_manifest_downloads + v)) ;;
-                esac
-            done < "$counts_file"
-        fi
+    if ! release_state=$(EDGE_RELEASE_COUNTS_OUT="$counts_file" "$script_dir/edge-release-state.sh"); then
+        accumulate_release_counts "$counts_file"
         write_observation_summary "$1" 'release-state-error'
         fail 'cannot read the edge release'
-    }
-    if [ -f "$counts_file" ]; then
-        while IFS='=' read -r k v; do
-            case $k in
-                release_list_pages) release_list_pages=$((release_list_pages + v)) ;;
-                release_asset_reads) release_asset_reads=$((release_asset_reads + v)) ;;
-                release_manifest_downloads) release_manifest_downloads=$((release_manifest_downloads + v)) ;;
-            esac
-        done < "$counts_file"
     fi
+    accumulate_release_counts "$counts_file"
 }
 
 write_observation_summary() {
