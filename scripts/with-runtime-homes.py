@@ -54,7 +54,7 @@ def isolated_environment(root: Path) -> dict[str, str]:
     environment.update({key: str(root / name) for key, name in ROOTS.items()})
     commands = root / "scheduler-commands"
     commands.mkdir()
-    for name in ("launchctl", "systemctl", "loginctl", "crontab"):
+    for name in ("launchctl", "systemctl", "systemd-run", "loginctl", "crontab"):
         command = commands / name
         command.write_text(f"#!/bin/sh\necho 'check attempted scheduler command: {name}' >&2\nexit 1\n")
         command.chmod(0o755)

@@ -351,7 +351,7 @@ fn direct_install_allowed(state: &SelfUpdateState) -> bool {
             .is_none_or(|a| a == UpdateAssessment::Healthy)
         && !(state.last_outcome == Some(UpdateOutcome::Failed)
             && matches!(
-                state.failure_stage,
+                state.failure_stage.map(|recorded| recorded.stage()),
                 Some(UpdateFailureStage::Converge | UpdateFailureStage::Assessment)
             ))
 }

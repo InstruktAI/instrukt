@@ -325,7 +325,7 @@ pub fn inspect(request: &Request<'_>) -> Report {
     let repository=root.as_ref().map(|root| {
         let hooks=match repository::hooks_status(&home,root) {Ok(hooks)=>Some(hooks),Err(reason)=>{repository_errors.push(error(root,reason));None}};
         let hooks_json=hooks.as_ref().map(|hooks|hooks.hooks.iter().map(|hook|json!({"hook":hook.hook.name(),"path":hook.file,"current":hook.section==repository::SectionStatus::Current,"executable":!hook.not_executable})).collect::<Vec<_>>()).unwrap_or_default();
-        let installed=hooks.as_ref().is_some_and(|h|!h.hooks.is_empty()&&h.hooks.iter().all(|h|h.section==repository::SectionStatus::Current&&!h.not_executable));
+        let installed=hooks.as_ref().is_some_and(repository::HooksStatus::all_current_and_executable);
         let adoption=if hooks.is_none(){"unknown"}else if project.is_some()&&installed {"adopted"} else if project_layer.as_ref().is_some_and(|v|v.present)||installed {"partly_adopted"} else {"not_adopted"};
         let code=match Configuration::load(&home,Some(root)).and_then(|c|{let api=c.github_api_url()?.to_owned();crate::github::code_host(&c,&api,root).map_err(|e|config::ConfigError::InvalidValue {key:"github".into(),message:e.to_string()})}) {
             Ok(crate::github::CodeHost::GitHub {repository})=>json!({"repository":repository,"on_github":true}),Ok(crate::github::CodeHost::Elsewhere {reason})=>json!({"repository":null,"on_github":false,"reason":reason}),Err(reason)=>{repository_errors.push(error(root,reason));Value::Null}

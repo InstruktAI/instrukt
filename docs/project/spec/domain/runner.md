@@ -28,6 +28,12 @@ authorization and derived workflow state.
 
 ## Ubiquitous language
 
+**Local edge build**
+: A host's own tested binary of an observed canonical `InstruktAI/instrukt`
+  `main` commit. Its identity is `<version>+local.<sha40>` with the workspace
+  version and the full lowercase hexadecimal commit ID. A published edge
+  build uses `project/instrukt/spec/domain/distribution`'s identity.
+
 **Runner invocation**
 : One execution that performs the available work of enabled modules.
 
@@ -1617,14 +1623,29 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     for once-per-episode outage reporting
     (`project/instrukt/design/architecture/outside-gate`).
 - **Admission, monotonicity, and idempotency:**
-  - On `edge`: a build `<version>+edge.<sha12>` parsed from `SHA256SUMS` for
-    this computer's supported Rust target triple is admitted only when its
-    SemVer core is `>=` the active binary's SemVer core, its build identity
-    differs from `BUILD_VERSION`, it is absent from the bounded
-    `applied_edge_identities` history, and (when sharing the active SemVer
-    core) its `SHA256SUMS` asset `updated_at` is not older than
-    `last_applied_asset_updated_at`. Matching or older/replayed signals are
-    absorbed idempotently with zero reinstall.
+  - Between published builds on `edge`, keep the SemVer core floor, distinct
+    identity, bounded replay history and same-core manifest timestamp floor.
+    Only a published install advances the published history and timestamp.
+  - For any comparison involving a local build, order the full commits by
+    ancestry on canonical `main`. Resolve a published build from the exact
+    target entry in `SHA256SUMS`. Its short ID must resolve unambiguously
+    in canonical history. A tag alone cannot identify what is published
+    during a refresh. An active stable build on a machine switched to `edge`
+    is anchored by its release tag. Keep the SemVer core floor throughout.
+  - A publication at the active local commit or a descendant takes priority,
+    even if `main` has advanced again. An ancestor leaves the local binary
+    in place. This comparison still works through the canonical repository's
+    remote commit comparison when the checkout or toolchain has gone.
+    An unresolved identity, incomplete history or incomparable revisions
+    authorize no replacement that depends on that proof. Retry incomplete
+    evidence at the next due pass. Asset time, version and SHA text order
+    cannot establish descent.
+  - After allowing for rejoining, a local candidate must strictly descend
+    from both the active and current published builds. An unchanged release
+    response does not imply an unchanged `main`. Reuse a conditional result
+    only for a settled comparison that still applies. Never acknowledge a
+    deferred publication as installed. A local failure leaves an eligible
+    publication first in line on the next due pass.
   - On `stable`: by true SemVer ordering against the active binary's SemVer
     core, the runner selects the highest strictly newer compatible release
     within the active compatibility series (patch within `0.x.*` while
@@ -1636,6 +1657,120 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     channel switch while active SemVer equals or exceeds the latest `stable`
     release) produce no reinstall and no downgrade
     (`sdlc/policy/backward-compatibility-hygiene`).
+- **Preparing a local candidate** (`project/instrukt/policy/deployment-authority`,
+  `general/policy/shared-machine-resources`):
+  - A local install requires `edge`, an adopted checkout of this repository
+    and a working host Rust toolchain. Only the installed runner operating
+    on the live home can prepare a live install.
+    Registration and adoption establish eligibility. The runner obtains
+    the commit from canonical remote `refs/heads/main` independently of the
+    checkout's branch, index, working files, tracking refs and Git settings.
+    Checkout maintenance stays separate.
+  - With an isolated home and an explicit isolated install directory
+    admitted by the deployment guard, the same pass can build, test and
+    replace a development binary there. It compares against the installed
+    target's reported identity when present. The running binary still
+    reports its own compiled version. A development build or isolated home
+    can neither request live build authority nor replace a live target.
+  - The shared minute wake-up remains available throughout a local build
+    (`project/instrukt/spec/feature/runner/task-timing`). After dispatch and
+    runner lock release, a tick that may build hands the whole due update
+    pass to one finite maintenance process. The tick waits only for bounded
+    startup, never for Git acquisition, tests, compilation or convergence
+    in that process. The process survives the wake job's exit on launchd,
+    systemd and cron. It has no schedule and runs no other wake work.
+    `instrukt run` keeps its existing deferred pass. A running maintenance
+    worker yields to a live `instrukt run` or service at entry and right
+    before binary replacement, discarding any staged candidate so the live
+    process remains sole owner of its replacement.
+  - The executing pass takes `state/self-update.lock` without waiting,
+    checks current admission and due time again, then owns both sources
+    through assessment or service handoff. A busy pass skips only update
+    work. Later wakes still dispatch and no revision is queued. A failed
+    start leaves published updates eligible and surfaces the obstruction
+    without running a local build inline. Launch success is no evidence
+    of installation. The existing update standing reports the result.
+  - The next pass samples the newest tip. New descendants do not invalidate
+    work in progress. A candidate that leaves canonical history, loses
+    eligibility or ceases to be newer before replacement is discarded.
+  - Source, dependencies, tests and build outputs use a private temporary
+    directory outside the live home, install directory and developer
+    checkout. Runner owns this scratch for one attempt. Loss costs a fresh
+    build. Reserve room above the machine floor and monitor it throughout.
+    Refuse or stop work on insufficient or unknown headroom. Reap children
+    and remove scratch on exit. After interruption reclaim only abandoned
+    runner staging under the self-update lock.
+  - Before checkout preparation, resolve Git, Python 3 and the host Rust
+    toolchain in the runner's execution environment. Supply the test suite
+    with a usable `nats-server` through installation's executable selection
+    (`project/instrukt/spec/feature/runner/module-installation`), including
+    its home pin when absent from the service path. Tests receive only the
+    executable and run their own servers. Verification never installs
+    machine tools or changes a live service.
+  - A missing Rust toolchain leaves the host on published updates. If
+    another required tool is unavailable, report the unmet prerequisite
+    as a local preflight refusal, keep the active binary and continue
+    published admission. Recheck availability on subsequent due passes.
+  - Run the host workspace tests and doctests with development identity
+    and isolated application roots. Build the installable binary only from
+    the same clean committed sources with locked dependencies. Keep live
+    credentials, hooks, user build overrides and checkout outputs out of
+    the build. Verify the resulting regular executable against the expected
+    local identity before the shared atomic replacement and convergence.
+  - A disk skip, failed build or failed test is an `install` obstruction
+    with a bounded, redacted reason identifying the failed step. An
+    unchanged publication alone cannot clear an outstanding local failure.
+    A healthy replacement or a pass establishing that no update is owed
+    ends the obstruction. Temporary outside unavailability follows the
+    outside gate.
+  - Runner records one failed local revision and obstruction kind with
+    the existing per-home install result in `state/self-update.json`.
+    This is external bookkeeping under `sdlc/policy/state-storage`. Losing
+    it permits one cold attempt. An unchanged failed build or test waits
+    for a different canonical tip. A preflight refusal is reconsidered
+    through cheap local checks, with no source or dependency fetch while
+    blocked. A disk stop during a build requires additional headroom
+    beyond that attempt's starting budget before trying the same tip.
+  - A due pass still checks for a changed tip and a published release
+    across restarts. Neither an unchanged validator nor a failed local
+    revision suppresses an eligible publication. A different tip supersedes
+    the bookmark. Retire it when the tip is covered or local updates cease
+    to apply. An intervening publication behind the failed tip does not
+    make the same cold build due again.
+- **Edge update call costs** (`sdlc/policy/outside-call-cost`,
+  `project/instrukt/design/architecture/outside-gate`). Count per home.
+  Charge unauthenticated reads even on a 304. Busy and not-due passes
+  add zero calls. A worker replaces the tick as caller for its pass.
+  For an unchanged channel and API URL, let *n* be
+  `ceil(1 hour / MIN_POLL_CADENCE)`.
+  - **Release poll.** Each due poll costs one metadata request and one
+    manifest download on a full release answer. A settled 304 costs one
+    request total. At most *n* regular polls run per hour. A selected
+    publication adds one target archive. A long build rechecks at most
+    once if due, using the same budget. Neither projects nor commits
+    multiply these reads.
+  - **Remote ancestry.** Zero on an unchanged settled response. Each
+    publication needing remote proof costs one edge tag read, one main
+    ref read and at most two comparisons. Equality skips the corresponding
+    comparison. Cost grows with publications needing proof, independent
+    of the distance between commits. Incomplete evidence can incur this
+    cost again on a later due poll.
+  - **Canonical Git.** At most one tip query per eligible due pass, zero
+    extra when shared. At idle this is at most *n* queries per hour. One
+    admitted attempt adds one main fetch, at most one stable tag fetch,
+    one final tip query and at most one delta fetch if main advanced.
+    Charge each discovery and protocol request. Over Git HTTP v2 a tip
+    query normally costs two requests and a fetch adds one request per
+    negotiation round to those two. Transfer grows with history and
+    missing objects. Superseded intermediate tips add no attempts.
+  - **Host dependencies.** Zero while idle or skipping a failed tip.
+    One cold acquisition per attempted revision shares its private Cargo
+    home across tests and build. For the sparse registry budget one
+    configuration read per index opened, one read per requested crate
+    index entry and one download per missing package version. Count
+    repeats and failed sends as well. Cost grows with the locked
+    dependencies fetched for the host, independent of adopted projects.
+    A second build phase uses the acquired dependencies offline.
 - **Native verified atomic binary installation:** Rather than downloading or
   executing an unverified remote shell script, the runner executes the
   verification contract of
@@ -1791,7 +1926,7 @@ fixed lock set):
 
 | State | Nature and loss cost | Writer and write isolation | Lifecycle |
 | --- | --- | --- | --- |
-| `state/self-update.json` | External bookkeeping (GitHub Releases ETag, `(channel, api_url)` ETag scope, `next_poll_at`, bounded recent `applied_edge_identities`, `last_applied_asset_updated_at`, `held_release`, `held_event_emitted_for`, `notified_held_release`, `notified_failure_episode`) and authoritative local operational state for the latest self-update/convergence/assessment pass (`pending_convergence` with `target_release`, `installed_at`, `stage`). Loss resets ETag/cooldown (one unconditional poll), hides standing until next wake, and may repeat at most one deduplicated `instrukt.installation.release_held` emission or anomaly notification; no binary, work record, or config is lost. | Single writer (`runner` self-update) serialized by non-blocking `state/self-update.lock`; readers (`instrukt status`, `instrukt events status`) read lock-free via atomic rename; never acquires `state/writer.lock` or `state/runner.lock`. | Per-home (`INSTRUKT_HOME`), bounded single-record atomic `0600` JSON (retaining `MAX_APPLIED_EDGE_IDENTITIES` recent edge identities per `crates/instrukt-runner/src/self_update/_state.rs`) with symlink refusal; overwritten in place, never grows, excluded from home backups. |
+| `state/self-update.json` | External bookkeeping (GitHub Releases ETag, `(channel, api_url)` ETag scope, `next_poll_at`, bounded recent `applied_edge_identities`, `last_applied_asset_updated_at`, `held_release`, `held_event_emitted_for`, `notified_held_release`, `notified_failure_episode`, optional failed-local-revision bookmark) and authoritative local operational state for the latest self-update/convergence/assessment pass (`pending_convergence` with `target_release`, `installed_at`, `stage`). Loss resets ETag/cooldown (one unconditional poll), drops the failed-local-revision bookmark (permits one cold attempt), hides standing until next wake, and may repeat at most one deduplicated `instrukt.installation.release_held` emission or anomaly notification; no binary, work record, or config is lost. | Single writer (`runner` self-update) serialized by non-blocking `state/self-update.lock`; readers (`instrukt status`, `instrukt events status`) read lock-free via atomic rename; never acquires `state/writer.lock` or `state/runner.lock`. | Per-home (`INSTRUKT_HOME`), bounded single-record atomic `0600` JSON (retaining `MAX_APPLIED_EDGE_IDENTITIES` recent edge identities per `crates/instrukt-runner/src/self_update/_state.rs`) with symlink refusal; overwritten in place, never grows, excluded from home backups. |
 | `state/self-update.lock` | Transient advisory lock file; re-created on next self-update pass. | Exclusive non-blocking lock held by runner self-update; also acquired non-blocking in live-home `instrukt backup restore`'s fixed lock set. | Per-home, excluded from home backups. |
 | `state/.self-update-staging-*` | Transient private download and archive-verification staging; nothing lost. | Created and removed by runner self-update under `state/self-update.lock`. | Per-home `0700` temp directory, removed unconditionally on attempt exit, excluded from home backups. |
 | `platform/` | Authoritative machine-local execution root for `SubscriptionHome::Platform` standing agents; re-created empty on next activation or `instrukt install`. | Created `0700` symlink-confined under `INSTRUKT_HOME` by `instrukt install` and `standing::checkout`. | Per-home, outside home backups, independent of any local `instrukt` git checkout. |

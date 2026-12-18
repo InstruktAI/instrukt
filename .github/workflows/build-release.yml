@@ -73,9 +73,10 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           # crates/instrukt-core/build.rs compiles it into instrukt --version.
           INSTRUKT_EDGE_SHA: ${{ inputs.edge_sha }}
-          # Marks a CI release build, the only build that may use a live
-          # instrukt home; macOS and Linux x86-64 compile here while Linux ARM64
-          # compiles in the Debian 12 baseline step below.
+          # Marks a CI release build (one of the two lawful live-home release
+          # sources under project/instrukt/policy/deployment-authority); macOS
+          # and Linux x86-64 compile here while Linux ARM64 compiles in the
+          # Debian 12 baseline step below.
           INSTRUKT_RELEASE_BUILD: "1"
         run: cargo build --release --locked --bin instrukt --target ${{ matrix.target }}
       - name: build (Debian 12 baseline)

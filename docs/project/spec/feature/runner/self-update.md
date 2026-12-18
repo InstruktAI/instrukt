@@ -11,8 +11,11 @@ Self-update closes the automatic release loop on every installed computer
 independently detects, applies, converges, assesses, or hands off `instrukt`
 releases according to its configured global channel (`edge` or `stable`,
 defaulting to `stable`; no third `nightly` channel) without requiring inbound
-webhook ingress, an `events` listener, or a local `instrukt` development git
-checkout.
+webhook ingress or an `events` listener. Published releases are the baseline
+for every computer and the sole path for hosts without a local `instrukt`
+checkout or Rust toolchain; on `edge` machines with an adopted local checkout
+and toolchain, canonical `main` commits ahead of published `edge` are built,
+tested on that host, and installed locally without waiting for a hosted release.
 
 Compatible updates apply automatically and atomically through the verified
 binary release contract, converge services through the upgrade boundary, and
@@ -30,21 +33,39 @@ standing `installation-inspector` agent on that machine.
   (`project/instrukt/spec/feature/configuration/layered-configuration`),
   requiring no inbound webhook ingress, no `events` listener, and no local
   `instrukt` git checkout (`project/instrukt/design/architecture/homes`).
-- Updating the installed binary is decoupled from any local development git
-  checkout: updates always move through verified atomic binary installation for
-  the computer's supported release target
+- Published releases remain the baseline and fallback: hosts without a local
+  `instrukt` git checkout or Rust toolchain, and all hosts on the `stable`
+  channel, update exclusively through verified atomic binary installation
   (`project/instrukt/spec/feature/distribution/release-installer`) without
-  requiring a Rust toolchain on the host and without touching any local working
-  tree.
+  touching any local working tree.
+- On an `edge` host with an adopted local `instrukt` git checkout and a Rust
+  toolchain, when canonical `main` advances ahead of both the active binary
+  and the latest published `edge` release, the runner builds and tests that
+  exact canonical `main` commit locally on that host (never a pull request,
+  feature branch, or uncommitted tree) and installs it through the same
+  `instrukt install` convergence and post-install assessment boundary.
 - Self-update honors the deployment authority boundary
-  (`project/instrukt/policy/deployment-authority`): development builds and
-  isolated homes never overwrite the live machine installation or live home.
+  (`project/instrukt/policy/deployment-authority`): ad-hoc development builds and
+  isolated homes never overwrite the live machine installation or live home;
+  only CI releases and runner-built canonical `main` installs converged through
+  `instrukt install` are admitted.
 
 ### Channel-gated admission and breaking-release hold
 
 - **`edge` channel:** every newer green `main` rolling `edge` build whose
   verified build identity differs from the active release is admitted and
   applied automatically without operator action.
+- **`edge` local checkout ordering and fallback:** a locally built binary from
+  canonical `main` carries a build identity that distinguishes it from published
+  `edge` builds and orders it against them along canonical `main` history. A
+  machine running a local build ahead of the latest published `edge` build is
+  never downgraded to that older published build; once a published `edge` build
+  reaches or supersedes the active local build's `main` commit, the machine
+  adopts the published `edge` build normally. When a local checkout build or its
+  host test check fails, the previously active binary remains intact and
+  running, the failure is surfaced in local update standing, and newer
+  published `edge` releases (not older than the active binary) remain eligible
+  as fallback.
 - **`stable` channel (default):** every published SemVer release strictly newer
   than the active release within the active release's compatibility series —
   patch releases within `0.x.*` while the active release is below `1.0`, and
@@ -83,16 +104,14 @@ standing `installation-inspector` agent on that machine.
   pre-migrate backup and the `instrukt install` repair boundary intact, without
   automatic binary or home-migration rollback.
 
-- A recorded failed stage stands only while that stage remains obstructed: a
-  `poll` failure ends at the next answered poll; an `install` failure ends at an
-  up-to-date poll or a later install assessed healthy; a `converge` or
-  `assessment` failure ends only at a healthy local assessment re-run against
-  the active release at each due pass while it stands, never at an up-to-date
-  poll (`project/instrukt/spec/domain/runner`, Self-update). Local update
-  standing and `instrukt events status` reflect this lifecycle, and persistent
-  failed standing also wakes this computer's standing `installation-inspector`
-  through `project/instrukt/spec/feature/runner/maintenance-attention` alongside
-  `project/instrukt/spec/feature/runner/anomaly-notification`.
+- A recorded failure remains visible until its stage recovers. An answered
+  poll clears a poll failure. An install failure clears when a pass finds
+  no update due from either applicable source or a replacement assesses
+  healthy. An unchanged release alone cannot clear a local build failure.
+  Convergence and assessment failures require a healthy local reassessment,
+  attempted each due pass. Local standing and `instrukt events status`
+  reflect recovery. Persistent failure also reaches the standing installation
+  inspector through `project/instrukt/spec/feature/runner/maintenance-attention`.
 
 ### Local update standing query (`runner → publication`)
 
@@ -157,6 +176,37 @@ Scenario Outline: A stable computer detects a release crossing its compatibility
     | active | candidate |
     | 0.4.2  | 0.5.0     |
     | 1.3.0  | 2.0.0     |
+```
+
+### UC-SU5: Build, test, and install canonical main from a local checkout on edge
+
+```gherkin
+Given an operator's computer on the edge channel holds an adopted local instrukt checkout and a Rust toolchain
+And canonical main has a commit newer than both the active binary and the latest published edge release
+When periodic self-update observes the newer canonical main commit
+Then the computer builds and runs its platform tests on that exact canonical main commit locally without modifying any working tree or branch
+And installs it atomically and converges services and home state through the upgrade boundary
+And post-install health assessment completes automatically and records the active local build and healthy standing
+```
+
+### UC-SU6: Preserve a newer local build against older published edge and rejoin edge when it catches up
+
+```gherkin
+Given an operator's computer on the edge channel runs a local build from a canonical main commit ahead of the latest published edge release
+When periodic release polling observes that older published edge release
+Then no downgrade occurs and the active local build remains running
+When a later published edge release reaches or supersedes the active local build's canonical main commit
+Then the computer installs that published edge release and converges through the upgrade boundary
+```
+
+### UC-SU7: Fall back to published edge when a local checkout build or test check fails
+
+```gherkin
+Given an operator's computer on the edge channel detects a newer canonical main commit whose local build or host test check fails
+When self-update attempts the local checkout build
+Then the previously active binary remains intact and running
+And the local build failure is surfaced visibly in local update standing
+And newer published edge releases remain eligible as fallback
 ```
 
 ## Known caveats

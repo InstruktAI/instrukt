@@ -16,11 +16,11 @@ Compressed sections (headed by document name) hold rules, not prose: `MUST` requ
 
 ## project/instrukt/policy/deployment-authority
 
-- release binaries = exclusively CI release automation, compiles with `INSTRUKT_RELEASE_BUILD=1` on release profile; every other build incl. local `cargo build --release` = development.
-- MUST use development builds for local runs/verification through `scripts/dev-instrukt` | isolated `INSTRUKT_HOME`; keep off live home/installed binary (`project/instrukt/spec/feature/configuration/owned-files`).
-- MUST change installed binary via installer then `instrukt install`, boundary backing up home, migrating and restarting runner service onto it (`project/instrukt/spec/feature/runner/module-installation`); repo work leaves installed binary, live home and host services to that path; report broken host to human operator whose incident direction is recovery -- protects reviewed CI release and pre-migration backup, prevents unreleased schema of `~/.instrukt/state/instrukt.db` or owned config disabling installed binary/services.
+- live release identity requests = only CI release automation | installed runner's automatic local build path, release profile without debug assertions; local -> runner on `edge` MUST verify reviewed canonical `main` revision with host tests and build same clean revision (`project/instrukt/spec/feature/runner/self-update`); version string grants no authority.
+- MUST use development builds for repo work incl. local release-profile builds; run and verify via `scripts/dev-instrukt` | isolated `INSTRUKT_HOME`; keep development builds and isolated homes off live home and installed binary (`project/instrukt/spec/feature/configuration/owned-files`).
+- MUST change installation via verified release installer | automatic self-update, both through `instrukt install` for pre-migration backup, migration and service convergence incl. runner restart (`project/instrukt/spec/feature/runner/module-installation`); repo work leaves live installation and services to those paths; report broken host to human operator -- source verification and backup protect recovery from migrations beyond what installed services can read.
 - scope = every agent session, developer workflow and script in this repo or on machine running `instrukt`.
-- enforcement = dev binary refuses live home and cannot write live home or installed binary; build script fails release identity on non-release profile; review holds agent instructions, procedures and tooling to rules.
+- enforcement = build script fails release-identity request outside release profile without debug assertions and fails malformed/mismatched commit inputs; self-update checks source and destination before replacement; development binaries refuse live homes and writes to live installation; review covers instructions, procedures and tooling.
 - exception = recovery human operator directs on broken host, for that incident.
 
 ## project/instrukt/policy/standing-agent-freedom

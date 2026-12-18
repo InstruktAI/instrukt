@@ -1,5 +1,5 @@
 ---
-source_sha256: 568e8d8831967c48d9951b4df019a7782e584250bbbeca0602d91f1756078c55
+source_sha256: ea8d28626ebf0f0f4bfb9256e6cd60b20a600b51aeba68d7b7bb52dcd79918c1
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -11,6 +11,11 @@ model: gpt-6.3-astra
 ### GitHub issue types and relationships
 - isolated tick + loopback GitHub API, one local work record across invocations -> types, labels, descriptions, parent membership, blockers. Request count distinguishes idle pass from sweep or write. Synthetic repositories cover missing targets and refused or silently ignored changes.
 - hosted organization settings, permission enforcement and GitHub presentation require disposable repository under sandbox installation.
+### Local self-update
+- MUST use isolated runner slot, explicit private install dir, adopted temp checkout and separate bare Git repo; route canonical remote at Git process boundary, release and ancestry answers over loopback; small locked workspace with real host tests and development executable keeps run finite; supply native toolchain, linker, Python and test server (`project/instrukt/spec/domain/runner`); keep disk floor (`general/policy/shared-machine-resources`).
+- MUST keep slot alive past launching tick, hold host work at controlled barrier for second wake to advance during update, observe terminal worker effect and reap slot processes before teardown; systemd user timer -> isolate `systemd-run` with scheduler commands; recording substitute shows requested handoff, only disposable native manager establishes survival after wake job exits.
+- loopback Git HTTP and sparse registry fixtures expose requests inside tool operations for comparison with `instrukt status` caller totals (`project/instrukt/design/architecture/outside-gate`); NEVER include traffic or credentials in evidence.
+- shows replacement, assessment and standing across wakes; blind spots = live release authority, production service restart, hosted schedule delivery, peak full-product compilation cost.
 ### Conversation links in GitHub reflection
 - MUST use isolated local slot, candidate tick, disposable runtime, loopback GitHub API and synthetic identities; observe issue description and comments across claim changes -- proves outbound content.
 - blind spots = GitHub rendering and hosted client experience with/without access; those checks need disposable conversation and separate access contexts.

@@ -5,12 +5,12 @@
 # suite and the doctests. The way back is ci.yml's.
 #
 # CI's macOS check (project/instrukt/policy/testing). No pull request and no
-# push to main runs it: edge-release.yml calls it on an eligible head of main
-# with selected Rust packages (or full workspace on fallback), release.yml
-# calls it for the full workspace on a tagged revision, and workflow_dispatch
-# runs it by hand (with optional stt_timings, test_filter, candidate_ref, and
+# push to main runs it: edge-release.yml calls it nightly for the full
+# workspace on the selected eligible main revision, release.yml calls it for
+# the full workspace on a tagged revision, and workflow_dispatch runs it by
+# hand (with optional stt_timings, test_filter, candidate_ref, and
 # candidate_sha inputs for diagnostic, filtered, or candidate-verification
-# runs; default dispatch and un-narrowed workflow_call run the full suite).
+# runs; default dispatch and workflow_call run the full suite).
 name: macos
 
 on:
@@ -36,32 +36,12 @@ on:
         required: false
         type: string
         default: ""
-  # edge-release.yml passes ref, optional selected packages, and
-  # edge_verified_sha for a green main head; release.yml omits them.
+  # edge-release.yml passes ref and edge_verified_sha for the selected nightly
+  # green main revision (full workspace); release.yml omits them.
   workflow_call:
     inputs:
       ref:
         description: The revision to check; empty checks github.sha.
-        required: false
-        type: string
-        default: ""
-      rust_mode:
-        description: Rust package scope (workspace or selected); empty runs the workspace.
-        required: false
-        type: string
-        default: ""
-      rust_packages:
-        description: Space-separated selected Cargo package names when rust_mode is selected.
-        required: false
-        type: string
-        default: ""
-      rust_lib_mode:
-        description: Doctest scope (workspace, selected, or none); empty runs the workspace.
-        required: false
-        type: string
-        default: ""
-      rust_lib_packages:
-        description: Space-separated selected library package names when rust_lib_mode is selected.
         required: false
         type: string
         default: ""
@@ -142,10 +122,6 @@ jobs:
           CI_MACOS_TEST_FILTER: ${{ inputs.test_filter }}
           CI_MACOS_STT_TIMINGS_OUT: ${{ runner.temp }}/stt-timings-readout.txt
           CI_MACOS_EDGE_VERIFIED_SHA: ${{ inputs.edge_verified_sha }}
-          CI_RUST_MODE: ${{ inputs.rust_mode }}
-          CI_RUST_PACKAGES: ${{ inputs.rust_packages }}
-          CI_RUST_LIB_MODE: ${{ inputs.rust_lib_mode }}
-          CI_RUST_LIB_PACKAGES: ${{ inputs.rust_lib_packages }}
         run: scripts/ci-macos.sh
       - name: Retain speech-to-text stand-in timings
         if: ${{ always() && inputs.stt_timings }}

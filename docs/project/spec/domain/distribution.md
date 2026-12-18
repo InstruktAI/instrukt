@@ -17,10 +17,10 @@ command installs.
 ## Ubiquitous language
 
 **Channel**
-: One of two binary distribution streams: `stable` (the default; immutable
-  SemVer releases at tag `v<version>`) or `edge` (the rolling CI-built prerelease
-  at tag `edge`, refreshed on green `main` commits). There is no third `nightly`
-  channel.
+: One of two published streams. `stable` is the default and carries immutable
+  SemVer releases. The rolling prerelease at tag `edge` refreshes nightly.
+  A host build under `project/instrukt/spec/domain/runner` adds no channel
+  or published asset.
 
 **Green `main` commit**
 : A commit whose latest Linux verification and all applicable macOS checks
@@ -94,13 +94,11 @@ command installs.
   - the skill name `instrukt` at `skills/instrukt/SKILL.md`; the skill install
     command.
 - **Allowed dependencies:** the binary's `instrukt --version` output, which the
-  installer compares with the identity the release names; publication's
-  `instrukt status` report and the CLI's `-h`, which the cockpit names;
-  configuration's, repository's and runner's commands, which the cockpit runs;
-  the `ci` workflow, whose completed push run on a `main` commit starts an
-  `edge` refresh from it, and the `macos` workflow, which a release calls on its
-  tagged revision and an `edge` refresh calls on its commit; GitHub Releases; GitHub Actions' workflow runs; the Agent
-  Skills format and the `skills` command.
+  installer compares with the identity the release names, publication's
+  `instrukt status` report and the CLI's `-h`, the configuration, repository
+  and runner commands the cockpit runs, GitHub Actions scheduling and
+  workflow results (`ci` and `macos`), GitHub Releases, the Agent Skills
+  format and the `skills` command.
 - **Implementation roots:** `.github/workflows/build-release.yml`,
   `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
   `scripts/release-linux-arm64-baseline.env`,
@@ -137,26 +135,39 @@ command installs.
     cockpit skill's `metadata.version` at the tagged commit. It becomes visible,
     and GitHub's latest release, only with all its assets, and is never changed
     once published.
-  - The `edge` release is a prerelease and never GitHub's latest release.
-    Only a successful `ci` push run for this repository's `main` starts a
-    refresh. Eligible refreshes run serially in arrival order. Other
-    completions stay outside that queue. At entry the commit must still be
-    the head of `main` and its latest push verification must have passed.
-  - A refresh checks the inputs selected by `project/instrukt/policy/testing`.
-    A test-only change can require macOS without producing a build. When
-    neither checks nor a build are due, the refresh leaves the published
-    release and its tag in place.
-  - A build is due when inputs to the shipped binary changed since the
-    published build. The generated edge identity alone never calls for a
-    build. The published checksums identify the baseline, so a tag moved
-    during an unfinished refresh cannot hide outstanding work. First
-    publication, an incomplete refresh or uncertain input selection requires
-    full verification and a complete build.
-  - Before building, the refresh requires successful completion of all
-    selected macOS checks and confirms the latest Linux result and tag
-    order again. A verified commit can still build after a newer push
-    while it remains on `main` and ahead of the published build. A failed
-    check stops the refresh before building.
+  - The `edge` prerelease never becomes GitHub's latest release. A nightly
+    refresh selects at most one candidate. Starting at the observed canonical
+    `main` tip, it takes the newest first-parent commit whose latest `ci`
+    push run for this repository's `main` completed successfully. A newer
+    failed, unfinished or unchecked tip cannot hide an eligible predecessor.
+    Missing evidence never counts as success. An unreadable selection fails
+    closed. There is no work behind the tag or for an already current build.
+  - Refreshes run serially. Every selected revision requires the full hosted
+    macOS suite under `project/instrukt/policy/testing` and a complete build,
+    including revisions that change only tests or documentation. The current
+    build is the one named by `SHA256SUMS`. An unfinished refresh at the tag
+    still requires verification.
+  - After the suite passes, the refresh confirms the latest Linux result,
+    `main` ancestry and tag order before starting the shared build. Checks,
+    workspace version, archives and publication refer to the selected commit
+    even if `main` advances. A failed check ends the refresh without trying
+    another revision that night.
+  - **Nightly selection cost** (`sdlc/policy/outside-call-cost`). Between
+    scheduled runs, pushes add zero selection calls. Each preparation
+    observes main and the edge tag once. If main is already published,
+    verifying the tag against the manifest costs one release listing read
+    per page of 100 releases, one asset listing and one manifest download,
+    with zero Actions reads or builds. A matching tag alone cannot skip
+    recovery.
+  - Otherwise charge one Actions request per page of up to 100 main push
+    runs inspected, one exact latest-run check for the selected SHA and
+    one more after macOS succeeds. No job-list reads. A one-page successful
+    selection costs three Actions requests. An unchanged ineligible range
+    still costs its pages each night. Confirmation repeats the two Git
+    observations and checks the manifest again on tag equality. Reads
+    grow with pages inspected, never once per commit, target or host.
+    At most one suite and one three-target build run per nightly selection.
+    Incomplete or over-budget evidence stops selection.
   - The `edge` tag only moves forward along `main`: a revision behind the tagged
     commit publishes nothing, and the tagged commit itself only completes a
     refresh that stopped before `SHA256SUMS` named it. The tag moves by a
@@ -169,9 +180,9 @@ command installs.
     other than it and the build the replaced `SHA256SUMS` named are removed. A
     refresh that finds `SHA256SUMS` already naming its build changes nothing.
 - **Identifier:** the release tag.
-- **Lifecycle:** a `stable` release is built and published on the push of its
-  tag and superseded by the next one. The first green `main` build creates
-  `edge`. Each subsequent eligible build refreshes it in place.
+- **Lifecycle:** a version tag publishes one `stable` release. The first
+  complete nightly build creates `edge` and subsequent eligible builds
+  refresh it in place.
 
 The release binary carries publication's company-base source as compiled
 build data (`project/instrukt/spec/domain/publication`), together with
@@ -183,7 +194,10 @@ publication, asset download or additional installation step. Distribution
 packages that binary through the ordinary release and checksum path.
 Each source owner retains its inventory and consumer interface.
 
-#### Installed binary
+#### Installed binary from a release
+
+This aggregate describes the release installer's writes. Automatic
+replacement belongs to `project/instrukt/spec/domain/runner`.
 
 - **Root entity:** `instrukt` in the install directory.
 - **Contains:** the binary of one build for the computer's target.
@@ -236,10 +250,9 @@ This context emits no events.
 - **GitHub Releases → distribution — Conformist:** both channels' releases and
   the installer use GitHub's release asset URLs, prerelease status and latest
   release as they are.
-- **GitHub Actions → distribution — Conformist:** the `edge` refresh starts from
-  GitHub's completed-run event of the `ci` workflow and reads that run's
-  conclusion on a commit as GitHub reports it; it takes the macOS suite's
-  conclusion from its own call of the `macos` workflow.
+- **GitHub Actions → distribution — Conformist:** the schedule starts the
+  refresh. Actions supplies the `ci` push results and the result of the
+  refresh's call to `macos`.
 
 ## Known caveats
 

@@ -21,13 +21,14 @@ use anyhow::Context as _;
 use instrukt_runner::{
     install::{Scheduler, WakeUp},
     installation::{self, InstallScope},
-    runner::{self, Maintenance},
+    runner::{self, LaunchOutcome, Maintenance, WorkerIdentity},
 };
 use std::{
     os::unix::process::CommandExt as _,
     path::PathBuf,
     process::{Command, Stdio},
     sync::Arc,
+    time::Duration,
 };
 
 use instrukt_core::interfaces::CoreWiring;
@@ -372,31 +373,118 @@ fn executable() -> anyhow::Result<PathBuf> {
 
 /// Finite owner work follows the established hook-worker process pattern;
 /// the foreground caller and unrelated commands wait on no maintenance lock.
-fn start_maintenance(ctx: &Ctx, maintenance: Maintenance) -> anyhow::Result<()> {
+fn start_maintenance(ctx: &Ctx, maintenance: Maintenance) -> anyhow::Result<LaunchOutcome> {
+    if let Maintenance::SelfUpdate { budget } = maintenance {
+        return Ok(start_self_update_maintenance(ctx, budget));
+    }
     let (arguments, owner) = match maintenance {
         Maintenance::History => (["history", "maintain"], "history"),
         Maintenance::Activity => (["tick", "--activity-capture"], "activity-capture"),
         Maintenance::Retention => (["tick", "--retention-maintenance"], "thread-retention"),
+        Maintenance::SelfUpdate { .. } => unreachable!(),
     };
     let executable = std::env::current_exe()?;
     let mut command = Command::new(&executable);
     instrukt_core::git::strip_repository_env(&mut command)
         .args(arguments)
         .env("INSTRUKT_HOME", ctx.home.root())
-        .current_dir(&ctx.cwd)
+        .current_dir(&ctx.cwd);
+    spawn_detached_maintenance_process(owner, &mut command, true)
+}
+
+fn spawn_detached_maintenance_process(
+    owner: &'static str,
+    command: &mut Command,
+    propagate_reaper_error: bool,
+) -> anyhow::Result<LaunchOutcome> {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
     let mut child = command.spawn()?;
-    std::thread::Builder::new()
+    let pid = child.id();
+    let reaper = std::thread::Builder::new()
         .name(format!("{owner}-maintenance-reaper"))
         .spawn(move || match child.wait() {
             Ok(status) if status.success() => {}
-            Ok(status) => tracing::warn!(event="maintenance_process_failed",owner,%status),
-            Err(error) => tracing::warn!(event="maintenance_process_unobserved",owner,%error),
-        })?;
-    Ok(())
+            Ok(status) => tracing::warn!(event = "maintenance_process_failed", owner, %status),
+            Err(error) => tracing::warn!(event = "maintenance_process_unobserved", owner, %error),
+        });
+    if let Err(error) = reaper {
+        if propagate_reaper_error {
+            return Err(error.into());
+        }
+        // A post-spawn reaper failure cannot justify launching a second worker.
+        tracing::warn!(event = "maintenance_reaper_unstarted", owner, pid, %error);
+    }
+    Ok(LaunchOutcome::Started(WorkerIdentity::Process(pid)))
+}
+
+fn start_self_update_maintenance(ctx: &Ctx, budget: Duration) -> LaunchOutcome {
+    if budget.is_zero() {
+        return LaunchOutcome::Refused("no startup budget remaining in minute wake".into());
+    }
+    let executable = match executable() {
+        Ok(exe) => exe,
+        Err(error) => {
+            return LaunchOutcome::Refused(format!("cannot locate instrukt executable: {error}"));
+        }
+    };
+    let path_env = match std::env::var("PATH") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            return LaunchOutcome::Refused("PATH is not set in the runner environment".into());
+        }
+    };
+    let process_env = instrukt_core::config::Env::from_process();
+    let maint_env = match instrukt_runner::install::maintenance_environment(
+        &ctx.home,
+        &process_env,
+        &executable,
+        &path_env,
+    ) {
+        Ok(env) => env,
+        Err(error) => {
+            return LaunchOutcome::Refused(format!(
+                "cannot prepare maintenance environment: {error}"
+            ));
+        }
+    };
+    let scheduler = Scheduler::detect(Some(&path_env));
+    let invocation_id = process_env.get("INVOCATION_ID");
+    let work_dir = if ctx.home.root().is_dir() {
+        ctx.home.root()
+    } else {
+        ctx.cwd.as_path()
+    };
+    let managed_systemd = scheduler == Scheduler::SystemdUser
+        && invocation_id.is_some_and(|value| !value.trim().is_empty());
+    if managed_systemd {
+        instrukt_runner::install::launch_systemd_transient(
+            &instrukt_runner::install::SystemdTransientLaunch {
+                home: &ctx.home,
+                executable: &executable,
+                work_dir,
+                path_env: &path_env,
+                maint_env: &maint_env,
+                budget,
+            },
+        )
+    } else {
+        let mut command = Command::new(&executable);
+        command
+            .env_clear()
+            .envs(&maint_env.set)
+            .args(["tick", "--self-update"])
+            .current_dir(work_dir);
+        match spawn_detached_maintenance_process("self-update", &mut command, false) {
+            Ok(outcome) => outcome,
+            Err(error) => LaunchOutcome::Refused(format!(
+                "cannot spawn self-update maintenance worker: {error}"
+            )),
+        }
+    }
 }
 
 pub fn active_speaker(

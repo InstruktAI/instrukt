@@ -24,7 +24,8 @@ pub enum ReleaseChannel {
     /// auto-updates, breaking releases held for `installation-inspector`).
     #[default]
     Stable,
-    /// Rolling green `main` builds (`<version>+edge.<sha12>`).
+    /// Rolling green `main` builds (published `<version>+edge.<sha12>` or
+    /// host-verified `<version>+local.<sha40>`).
     Edge,
 }
 

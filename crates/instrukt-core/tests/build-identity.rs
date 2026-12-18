@@ -1,0 +1,449 @@
+//! Isolated build-script probes verifying `crates/instrukt-core/build.rs`
+//! source identity formatting and release-authority checks against real Cargo
+//! inputs without modifying any live installation.
+
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use instrukt_core::{fsx, git};
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+struct Probe {
+    _dir: tempfile::TempDir,
+    binary: PathBuf,
+    workspace: PathBuf,
+    manifest_dir: PathBuf,
+    head_sha: String,
+}
+
+impl Probe {
+    fn new() -> TestResult<Self> {
+        let dir = fsx::temp_dir(tempfile::Builder::new().prefix("build-identity-probe-"))?;
+        let workspace = dir.path().join("repo");
+        let manifest_dir = workspace.join("crates/instrukt-core");
+        fsx::create_dir_all(&manifest_dir)?;
+
+        // Minimal release-authored files required by build.rs after identity checks.
+        write_file(
+            &workspace,
+            "docs/domain/company-base/index.yaml",
+            "domain: company-base\n",
+        )?;
+        write_file(
+            &workspace,
+            "docs/domain/company-base/_publication/company.yaml",
+            "schema_version: 1\n",
+        )?;
+        write_file(
+            &workspace,
+            "docs/_assets/company-home/company.md",
+            "# Company\n",
+        )?;
+        write_file(
+            &workspace,
+            "docs/_assets/publication/knowledge-reading.md",
+            "# Reading\n",
+        )?;
+
+        git::run(&workspace, ["init", "-q", "--initial-branch=main"])?;
+        git::run(&workspace, ["config", "user.name", "Test Developer"])?;
+        git::run(&workspace, ["config", "user.email", "dev@example.test"])?;
+        git::run(&workspace, ["config", "commit.gpgsign", "false"])?;
+        git::run(&workspace, ["add", "."])?;
+        git::run(&workspace, ["commit", "-q", "-m", "seed"])?;
+        let head_sha = git::run(&workspace, ["rev-parse", "HEAD"])?;
+        git::run(&workspace, ["checkout", "-q", "--detach", &head_sha])?;
+
+        let binary = dir.path().join("build-script-probe");
+        let core_manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let build_rs = core_manifest.join("build.rs");
+        let compiled = Command::new("rustc")
+            .args(["--edition", "2024"])
+            .arg(&build_rs)
+            .arg("-o")
+            .arg(&binary)
+            .env("CARGO_MANIFEST_DIR", &manifest_dir)
+            .env("CARGO_PKG_VERSION", "0.1.0")
+            .output()?;
+        assert!(
+            compiled.status.success(),
+            "compiling build.rs failed: {}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+
+        Ok(Self {
+            _dir: dir,
+            binary,
+            workspace,
+            manifest_dir,
+            head_sha,
+        })
+    }
+
+    fn run(
+        &self,
+        profile: &str,
+        version: &str,
+        extra_env: &[(&str, OsString)],
+    ) -> TestResult<Output> {
+        let mut cmd = Command::new(&self.binary);
+        for key in [
+            "INSTRUKT_EDGE_SHA",
+            "INSTRUKT_LOCAL_SHA",
+            "INSTRUKT_RELEASE_BUILD",
+            "INSTRUKT_LOCAL_SOURCE_ROOT",
+            "CARGO_CFG_DEBUG_ASSERTIONS",
+        ] {
+            cmd.env_remove(key);
+        }
+        cmd.env("CARGO_MANIFEST_DIR", &self.manifest_dir)
+            .env("CARGO_PKG_VERSION", version)
+            .env("PROFILE", profile);
+        for (key, value) in extra_env {
+            cmd.env(key, value);
+        }
+        Ok(cmd.output()?)
+    }
+}
+
+fn write_file(root: &Path, rel: &str, body: &str) -> TestResult {
+    let path = root.join(rel);
+    if let Some(parent) = path.parent() {
+        fsx::create_dir_all(parent)?;
+    }
+    fsx::write(&path, body)?;
+    Ok(())
+}
+
+fn stdout_lines(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn emitted_version(output: &Output) -> String {
+    stdout_lines(output)
+        .into_iter()
+        .find_map(|line| {
+            line.strip_prefix("cargo::rustc-env=INSTRUKT_BUILD_VERSION=")
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+fn has_release_cfg(output: &Output) -> bool {
+    stdout_lines(output)
+        .iter()
+        .any(|line| line == "cargo::rustc-cfg=instrukt_release_build")
+}
+
+#[test]
+fn stable_build_without_source_sha_stays_development_identity() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run("release", "0.1.0", &[])?;
+    assert!(out.status.success());
+    insta::assert_snapshot!(emitted_version(&out), @"0.1.0");
+    assert!(!has_release_cfg(&out));
+    Ok(())
+}
+
+#[test]
+fn empty_edge_sha_preserves_stable_identity_without_release_cfg() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[("INSTRUKT_EDGE_SHA", OsString::from(""))],
+    )?;
+    assert!(out.status.success());
+    insta::assert_snapshot!(emitted_version(&out), @"0.1.0");
+    assert!(!has_release_cfg(&out));
+    Ok(())
+}
+
+#[test]
+fn ci_published_edge_build_emits_edge_identity_and_release_cfg() -> TestResult {
+    let probe = Probe::new()?;
+    let sha = "a".repeat(40);
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_EDGE_SHA", OsString::from(&sha)),
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("1")),
+        ],
+    )?;
+    assert!(out.status.success());
+    insta::assert_snapshot!(emitted_version(&out), @"0.1.0+edge.aaaaaaaaaaaa");
+    assert!(has_release_cfg(&out));
+    Ok(())
+}
+
+#[test]
+fn development_local_build_emits_local_identity_without_release_cfg() -> TestResult {
+    let probe = Probe::new()?;
+    let sha = "a".repeat(40);
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[("INSTRUKT_LOCAL_SHA", OsString::from(&sha))],
+    )?;
+    assert!(out.status.success());
+    insta::assert_snapshot!(
+        emitted_version(&out),
+        @"0.1.0+local.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    assert!(!has_release_cfg(&out));
+    assert!(
+        stdout_lines(&out)
+            .iter()
+            .any(|line| line == "cargo::rerun-if-env-changed=INSTRUKT_LOCAL_SHA")
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_short_local_sha() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[("INSTRUKT_LOCAL_SHA", OsString::from("abcdef123456"))],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn rejects_uppercase_local_sha() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[("INSTRUKT_LOCAL_SHA", OsString::from("A".repeat(40)))],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn rejects_non_utf8_local_sha() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[("INSTRUKT_LOCAL_SHA", OsString::from_vec(vec![0xff, 0xfe]))],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn rejects_mixed_edge_and_local_shas() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_EDGE_SHA", OsString::from("a".repeat(40))),
+            ("INSTRUKT_LOCAL_SHA", OsString::from("b".repeat(40))),
+        ],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn rejects_local_version_exceeding_sixty_four_characters() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "123456.789012.3456",
+        &[("INSTRUKT_LOCAL_SHA", OsString::from("a".repeat(40)))],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn rejects_ci_release_intent_combined_with_local_sha_without_steering_to_local_door() -> TestResult
+{
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_LOCAL_SHA", OsString::from("a".repeat(40))),
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("1")),
+        ],
+    )?;
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    insta::assert_snapshot!(
+        stderr.trim(),
+        @r#"Error: "INSTRUKT_RELEASE_BUILD=1 cannot be combined with INSTRUKT_LOCAL_SHA; local checkouts use development identity""#
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_local_release_intent_without_local_sha() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
+            (
+                "INSTRUKT_LOCAL_SOURCE_ROOT",
+                probe.workspace.clone().into_os_string(),
+            ),
+        ],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn rejects_debug_profile_release_intent() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "debug",
+        "0.1.0",
+        &[("INSTRUKT_RELEASE_BUILD", OsString::from("1"))],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn rejects_release_profile_with_debug_assertions_for_local_release_intent() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
+            ("INSTRUKT_LOCAL_SHA", OsString::from(&probe.head_sha)),
+            (
+                "INSTRUKT_LOCAL_SOURCE_ROOT",
+                probe.workspace.clone().into_os_string(),
+            ),
+            ("CARGO_CFG_DEBUG_ASSERTIONS", OsString::from("")),
+        ],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn local_release_intent_accepts_clean_detached_head_matching_source_root() -> TestResult {
+    let probe = Probe::new()?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
+            ("INSTRUKT_LOCAL_SHA", OsString::from(&probe.head_sha)),
+            (
+                "INSTRUKT_LOCAL_SOURCE_ROOT",
+                probe.workspace.clone().into_os_string(),
+            ),
+        ],
+    )?;
+    assert!(
+        out.status.success(),
+        "valid local release build failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(has_release_cfg(&out));
+    let redacted = emitted_version(&out).replace(&probe.head_sha, "[HEAD_SHA]");
+    insta::assert_snapshot!(redacted, @"0.1.0+local.[HEAD_SHA]");
+    Ok(())
+}
+
+#[test]
+fn local_release_intent_rejects_mismatched_head_sha() -> TestResult {
+    let probe = Probe::new()?;
+    let wrong_sha = if probe.head_sha.starts_with('0') {
+        "1".repeat(40)
+    } else {
+        "0".repeat(40)
+    };
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
+            ("INSTRUKT_LOCAL_SHA", OsString::from(&wrong_sha)),
+            (
+                "INSTRUKT_LOCAL_SOURCE_ROOT",
+                probe.workspace.clone().into_os_string(),
+            ),
+        ],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn local_release_intent_rejects_mismatched_source_root() -> TestResult {
+    let probe = Probe::new()?;
+    let other_root = probe._dir.path().join("other");
+    fsx::create_dir_all(&other_root)?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
+            ("INSTRUKT_LOCAL_SHA", OsString::from(&probe.head_sha)),
+            ("INSTRUKT_LOCAL_SOURCE_ROOT", other_root.into_os_string()),
+        ],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn local_release_intent_rejects_dirty_working_tree() -> TestResult {
+    let probe = Probe::new()?;
+    fsx::write(probe.workspace.join("untracked.txt"), "dirty\n")?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
+            ("INSTRUKT_LOCAL_SHA", OsString::from(&probe.head_sha)),
+            (
+                "INSTRUKT_LOCAL_SOURCE_ROOT",
+                probe.workspace.clone().into_os_string(),
+            ),
+        ],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn local_release_intent_rejects_named_branch_checkout() -> TestResult {
+    let probe = Probe::new()?;
+    git::run(&probe.workspace, ["checkout", "-q", "main"])?;
+    let out = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("local")),
+            ("INSTRUKT_LOCAL_SHA", OsString::from(&probe.head_sha)),
+            (
+                "INSTRUKT_LOCAL_SOURCE_ROOT",
+                probe.workspace.clone().into_os_string(),
+            ),
+        ],
+    )?;
+    assert!(!out.status.success());
+    Ok(())
+}

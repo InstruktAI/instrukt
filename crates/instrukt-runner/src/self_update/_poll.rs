@@ -152,7 +152,8 @@ pub(crate) fn poll_is_due(
     state.next_poll_at.is_none_or(|due| now >= due)
 }
 
-/// Polls GitHub Releases directly for `channel` at `api_url`.
+/// Polls GitHub Releases directly for `channel` at `api_url`, honoring any
+/// scoped ETag persisted in `state`.
 pub(crate) fn poll_releases(
     channel: ReleaseChannel,
     api_url: &str,
@@ -160,6 +161,20 @@ pub(crate) fn poll_releases(
     now: Timestamp,
     gate: Option<&Gate>,
     meter: Option<&CallMeter>,
+) -> PollResult {
+    poll_releases_with_etag_mode(channel, api_url, state, now, gate, meter, true)
+}
+
+/// Polls GitHub Releases for `channel` at `api_url`, optionally withholding
+/// `If-None-Match` once when fresh local evidence needs the current manifest.
+pub(crate) fn poll_releases_with_etag_mode(
+    channel: ReleaseChannel,
+    api_url: &str,
+    state: &SelfUpdateState,
+    now: Timestamp,
+    gate: Option<&Gate>,
+    meter: Option<&CallMeter>,
+    allow_etag: bool,
 ) -> PollResult {
     if !poll_is_due(state, channel, api_url, now) {
         return PollResult::NotDue;
@@ -171,7 +186,8 @@ pub(crate) fn poll_releases(
             next_poll_at: now + MIN_POLL_CADENCE,
         };
     }
-    let etag = (state.etag_channel == Some(channel)
+    let etag = (allow_etag
+        && state.etag_channel == Some(channel)
         && state.etag_api_url.as_deref() == Some(api_base))
     .then(|| state.etag.clone())
     .flatten();
@@ -237,7 +253,7 @@ fn named_timestamp(named: Named) -> Timestamp {
     }
 }
 
-fn build_releases_client() -> Result<reqwest::Client, String> {
+pub(crate) fn build_releases_client() -> Result<reqwest::Client, String> {
     build_client(&ClientConfig {
         connect_timeout: Duration::from_secs(10),
         request_timeout: POLL_TIMEOUT,
