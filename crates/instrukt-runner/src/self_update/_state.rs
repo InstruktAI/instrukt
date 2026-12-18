@@ -186,7 +186,7 @@ impl From<ToolchainPinContent> for String {
 /// Cheap local condition that must clear before retrying the same canonical
 /// commit after a preflight refusal, avoiding any canonical source or
 /// dependency fetch while blocked (`project/instrukt/spec/domain/runner`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "check", rename_all = "snake_case")]
 pub enum PreflightCheck {
     /// Pinned Rust toolchain override file captured from the canonical commit.
@@ -195,7 +195,6 @@ pub enum PreflightCheck {
         content: ToolchainPinContent,
     },
     /// Staging and destination volume free-space statistics must be readable.
-    #[default]
     VolumeHeadroom,
 }
 
@@ -206,10 +205,7 @@ pub enum LocalFailureCause {
     /// Host preflight refusal (`PinnedToolchain` or `VolumeHeadroom`);
     /// rechecked cheaply via local checks on later due passes with zero
     /// canonical source or dependency fetches while blocked.
-    Preflight {
-        #[serde(default)]
-        check: PreflightCheck,
-    },
+    Preflight { check: PreflightCheck },
     /// Insufficient disk headroom; retrying the same tip requires at least
     /// `required_free_bytes` available on the affected volume.
     Disk { required_free_bytes: NonZeroU64 },
@@ -514,6 +510,19 @@ mod tests {
         std::fs::create_dir_all(home.state_dir()).unwrap();
         let raw = format!(
             r#"{{"schema_version":1,"failed_local_build":{{"commit":"{}","cause":{{"kind":"disk","required_free_bytes":0}}}}}}"#,
+            "a".repeat(40)
+        );
+        std::fs::write(home.self_update_state_file(), raw).unwrap();
+        assert!(read_state(&home).is_err());
+    }
+
+    #[test]
+    fn read_state_refuses_preflight_cause_without_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let raw = format!(
+            r#"{{"schema_version":1,"failed_local_build":{{"commit":"{}","cause":{{"kind":"preflight"}}}}}}"#,
             "a".repeat(40)
         );
         std::fs::write(home.self_update_state_file(), raw).unwrap();
