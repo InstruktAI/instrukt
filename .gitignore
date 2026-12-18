@@ -5,9 +5,6 @@ AGENTS.override.md
 *.snap.new
 .instrukt/
 /.instrukt-home/
-/workspace/
-/scratchpad/
-/trees/
 .DS_Store
 .env
 *.rs.bk
