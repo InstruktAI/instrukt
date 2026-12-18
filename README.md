@@ -239,27 +239,22 @@ A todo is one piece of work. It has a kind: `feature`, `change`, `bug` or `task`
 ```mermaid
 flowchart LR
   I["Request"] --> P["PRD<br/>a person approves"]
-  P --> A["Architecture<br/>when needed"]
-  A --> PL["Plan"]
-  PL --> B["Build"]
-  B --> R["Independent<br/>review"]
-  R --> V["Verification"]
+  P --> E["Continuing Owner<br/>discover, thin-slice, build"]
+  I -. "change or bug" .-> E
+  E --> R["Independent<br/>whole-change review"]
+  R --> V["Independent<br/>live verification"]
   V --> M["Integrate<br/>CI green, then main"]
-  I -. "change or planned bug" .-> PL
-  I -. "small fix" .-> B
-  R -. "findings" .-> B
-  V -. "fails" .-> B
+  R -. "findings or rethink" .-> E
+  V -. "fails" .-> E
 ```
 
-| Station | Roles | Feature | Larger change | Small fix |
-|---|---|---|---|---|
-| PRD, approved by a person | todo-orchestrator, prd-reviewer | yes | | |
-| Architecture | architect, architecture-reviewer | when needed | | |
-| Plan | planner, plan-reviewer | yes | yes | |
-| Build | builder | yes | yes | yes |
-| Review | build-reviewer | yes | yes | yes |
-| Verification | verifier | yes | yes | yes |
-| Integrate | integrator | yes | yes | yes |
+| Responsibility | Roles | Feature | Change / Bug |
+|---|---|---|---|
+| PRD, approved by a person | todo-orchestrator, prd-reviewer | yes | |
+| Discovery, thin-slice proof, build & remediation | todo-orchestrator (optional specialist architect / planner / builder) | yes | yes |
+| Independent whole-change review | build-reviewer | yes | yes |
+| Independent live verification | verifier | yes | yes |
+| Integrate | integrator | yes | yes |
 
 A `task` changes no code. It performs a prepared action, once or on a schedule: an agent writes the plan, a person approves it, and the runner wakes that preparing conversation in place when the task is due.
 
@@ -267,9 +262,9 @@ A `task` changes no code. It performs a prepared action, once or on a schedule: 
 
 1. **You say what you want.** In any session, tell your agent what to build. It files the todo, for example `instrukt todo create rate-limit-api "…" --kind feature --approved`. The record is local and shown on GitHub as an issue.
 2. **Work starts when you choose.** `instrukt todo work <slug>` starts it. With `runner.autostart` the runner picks work up itself, and preparation and building can be switched separately.
-3. **An orchestrator routes the work.** It runs in its own worktree on the branch `<slug>/work`, reads the published `sdlc` procedures and starts a worker session for each role. The route is chosen from the documents and can change: a small fix that turns out to be large goes back to planning.
-4. **An independent reviewer judges the exact commit.** Authoring and review act under separate GitHub App identities, so GitHub's rule against approving your own pull request does not block the reviewer.
-5. **The integrator moves `main`.** It merges the reviewed work onto current `main` as a candidate, pushes that candidate, waits for CI and moves `main` to it only when the checks pass. If `main` turns red anyway, it reverts the cause first and repairs it as separate work.
+3. **One continuing engineering owner drives the work.** It runs in its own worktree on the branch `<slug>/work`, orients in repository reality (`homes`, sibling flows, active overlapping todos), proves risky seams early with a thin executable slice (consulting an adversarial peer on consequential design choices), and implements, tests, and remediates directly — calling specialist preparation or build roles only when scale or contention warrants them.
+4. **An independent reviewer and verifier judge the exact commit.** Separate sessions distinct from the writer perform whole-change static review and live behavioral verification against the exact candidate SHA. Authoring and review act under separate GitHub App identities, so GitHub's rule against approving your own pull request does not block the reviewer.
+5. **The integrator moves `main`.** It merges the reviewed work onto current `main` as a candidate, examines shared-invariant composition semantics across parallel deliveries, pushes that candidate, waits for CI and moves `main` to it only when the checks pass. If `main` turns red anyway, it reverts the cause first and repairs it as separate work.
 
 The lifecycle is in [`docs/domain/sdlc/procedure/lifecycle/`](docs/domain/sdlc/procedure/lifecycle/overview.md). To change the process, you edit those documents.
 

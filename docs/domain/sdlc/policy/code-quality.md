@@ -8,41 +8,61 @@ visibility: internal
 
 ## Rules
 
+### Engineering judgment hierarchy
+
+When valid engineering concerns pull against each other, weigh them in this
+order — higher tiers outrank lower ones:
+
+1. **Authorized outcomes and genuine invariants.** Human-authorized intent,
+   trust and security boundaries, data integrity, public-surface privacy,
+   bounded-context ownership, external compatibility, and required lifecycle
+   guarantees.
+2. **Architectural economy.** Extend the existing operation and its owner;
+   minimize new durable state, coordination protocols, cross-context contracts,
+   and failure modes. Prefer the smallest complete change justified by the
+   outcome.
+3. **Proportionate operational cost and resilience.** Optimize against measured
+   workload, credible failure modes, and actual harm (`sdlc/concept/defect-evidence`).
+   Never add a persistent cache, parallel state machine, or cross-context
+   contract merely to save a rare external request or close a speculative tail
+   race; a proven quota-exhaustion path or loss of an authorized decision sits
+   in tier 1.
+4. **Local craft preferences.** Style, decomposition preferences, and optional
+   polish apply where they improve the system without adding complexity or
+   blocking delivery for aesthetic reasons.
+
+### Core standards
+
 - Honor repository configuration and established conventions.
-- Read `sdlc/policy/code-quality-practices` before designing, writing or
-  reviewing code, including ad hoc changes.
-- Read `sdlc/policy/testing` before deciding coverage or planning, changing
-  or reviewing tests. Apply the project's testing ruling and use synthetic
-  fixtures to check observable behavior at the smallest real boundary that
-  exposes the failure.
-- Read the core and testing policies of each language whose code the task
-  touches before writing it (`sdlc/policy/<language>/core` and
-  `sdlc/policy/<language>/testing`, where the language has them). Read
-  `sdlc/principle/design-fundamentals` before an architectural or structural
-  decision, and `sdlc/policy/ci-pipeline-conventions` before adding or
-  changing a pipeline.
-- Shape delivery approaches through the preparation design focuses in
-  `sdlc/policy/preparation-artifact-quality` before selecting their mechanisms.
+- Consult specialist policies on demand when the changed surface triggers them:
+  `sdlc/policy/code-quality-practices` for implementation craft,
+  `sdlc/policy/testing` when planning, changing, or reviewing tests (using
+  synthetic fixtures at the smallest real boundary exposing the failure under
+  the project's testing ruling), language policies (`sdlc/policy/<language>/core`
+  and `sdlc/policy/<language>/testing`) for each language touched,
+  `sdlc/principle/design-fundamentals` and `sdlc/principle/module-depth` on
+  structural decisions, and `sdlc/policy/ci-pipeline-conventions` when adding
+  or changing a pipeline.
 - Encode invariants explicitly and validate at boundaries.
 - Preserve contract fidelity across all call chains.
-- Keep responsibilities narrow and interfaces explicit.
 - Place every domain rule in its single bounded-context owner and access it only
   through that owner's published contract.
 - Fail fast on contract violations with clear diagnostics.
-- Keep state ownership explicit and observable.
-- Prefer simple, readable implementations over cleverness.
-- Require tests or explicit justification for untested changes.
-- Avoid hidden side effects; document mutation and I/O explicitly.
-- Use types to express intent; narrow types at boundaries.
+- Keep state ownership explicit and observable; avoid hidden side effects.
+- Prefer simple, readable implementations over cleverness, and use types to
+  express intent and narrow boundaries.
+- Test behavioral changes or explicitly justify untested changes.
 
 ## Rationale
 
-- Clear contracts reduce regressions and ease refactors.
-- A language's own policy and the named design principles hold the rules a
-  change is judged by; reading them first keeps the work from being planned
-  against a remembered version of them.
+- Unranked rules push agents toward defensive over-engineering whenever a minor
+  operational or craft rule collides with architectural simplicity; an explicit
+  precedence lets judgment protect real invariants without building fortresses.
+- Loading specialist policies on demand for the surfaces actually touched gives
+  accurate grounding without crowding out codebase context.
+- Clear contracts and single-owner boundaries prevent brownfield erosion across
+  parallel deliveries.
 - Explicit invariants make failures diagnosable and safe to recover.
-- Consistent patterns allow cross-team tooling and automation.
 
 ## Scope
 
@@ -51,10 +71,10 @@ visibility: internal
 ## Enforcement
 
 - Automated checks (lint, typecheck, tests) must pass before merge.
-- Code review must verify contract clarity, error handling, and test coverage.
-- Code review must reject behavior implemented in the wrong bounded context,
-  duplicated owner policy in a consumer, and direct access around an owner's
-  contract.
+- Independent review verifies authorized outcomes, architectural economy,
+  contract clarity, error handling, and real-boundary test evidence, rejecting
+  wrong-context behavior, duplicated owner policy, unjustified new mechanisms,
+  and direct access around an owner's contract.
 
 ## Exceptions
 

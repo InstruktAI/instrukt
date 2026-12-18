@@ -114,11 +114,13 @@ once, deduplicated, while preserving the existing restoration obligation.
 
 ### Decide before creating
 
-- **Pending contracts are written before the plan.** Who writes them is
+- **Pending contracts are written ahead of implementation (and before any
+  optional formal plan is drafted).** Who writes them is
   `general/policy/documentation-discipline` (Functionality is doc-driven): the
   creating session when it holds context a handoff would lose, otherwise the
-  claimant at preparation entry, through the workers it dispatches in the
-  todo's worktree. A creating session
+  claimant (`todo-orchestrator`, acting directly as the continuing engineering
+  owner — or through optional specialist workers it dispatches — in the todo's
+  worktree). A creating session
   writes them as pending carriers naming the todo, in a one-off worktree under
   `general/policy/commits`, commits with `instrukt repo commit --todo <slug>
   --review` (they owe that independent review),
@@ -255,10 +257,10 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   saw, where, and how it came to see it — through the channel its own
   procedure names, or else in its final report. The governing session decides
   each observation under this standard. A build's entries and a verifier's
-  pre-existing observations are decided by the deferral worker
-  `todo-orchestrator` dispatches: deciding them, and creating or filing what
-  this policy admits, is that worker's job
-  (`sdlc/procedure/lifecycle/work/deferrals`).
+  pre-existing observations are decided by the continuing engineering owner
+  (`todo-orchestrator`) directly — or by an optional dispatched deferrer
+  (`sdlc/procedure/lifecycle/work/deferrals`): deciding them, and creating or
+  filing what this policy admits, happens before finalization.
 
 - **A defect contradicts a current contract.** A defect is observed behavior
   that a current contract states otherwise: a snippet without pending

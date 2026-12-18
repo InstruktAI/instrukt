@@ -7,19 +7,25 @@ visibility: local
 
 ## Rules
 
-- **An orchestrator writes the process state of its slug.** It reads the
-  factual ledger, dispatches and assesses worker sessions under its prose
-  playbook, and maintains the todo's artifacts, stamps, log and lifecycle state.
-- **Repository work reaches the worktree through the worker session the
-  orchestrator dispatches.** A dispatched worker produces its role's code,
-  tests, configuration and scripts; when that work needs a change, the
-  orchestrator returns it to that worker with the evidence and governing
-  addresses (`sdlc/procedure/orchestration`).
-- **An entry procedure may assign its orchestrator further writes.** What it
-  names — authoring the orchestrator performs itself, or a change it
-  executes on `main` — is inside the orchestrator's jurisdiction under that
-  procedure's own review routing, and nothing beyond what it names is, except
-  the ad-hoc process path below.
+- **An orchestrator owns its slug's continuity and process state.** It reads the
+  factual ledger, maintains the todo's artifacts, stamps, log, and lifecycle
+  state, and coordinates any specialist or independent sessions its entry
+  procedure calls.
+- **Direct engineering ownership follows the entry procedure.** Where an entry
+  procedure (such as `sdlc/procedure/lifecycle/overview`) assigns the continuing
+  `todo-orchestrator` session direct engineering ownership in `<slug>/work`,
+  that session owns discovery, design, early executable proof, implementation,
+  testing, and remediation directly inside `<slug>/work` while no child
+  workspace attempt is open. Independent final review (`build-reviewer`),
+  independent behavioral verification (`verifier`), and promotion to `main`
+  (`integrator`) remain strictly separate sessions (`general/principle/verification-independence`).
+- **Delegated worker work stays with the worker while its attempt is open.**
+  When the orchestrator delegates a specialist or worker round (`builder`,
+  `planner`, `architect`, or others) into `<slug>/work`, it never edits the
+  worktree during that open attempt; changes to that worker's output either
+  return to the worker with evidence and governing addresses
+  (`sdlc/procedure/orchestration`) or resume directly with the continuing
+  owner once the attempt is cleanly released.
 - **Human-directed ad-hoc process changes follow process-change authority.**
   When the human explicitly directs an ad-hoc process change in any
   orchestrator session covered by this policy (`todo-orchestrator`,
@@ -32,12 +38,13 @@ visibility: local
 
 ## Rationale
 
-Every change keeps the session whose brief and review cover it. An orchestrator
-that writes a worker's output places that change outside the review its role
-routes it through, and leaves the worker reasoning over state it did not
-produce. Where one session drives a whole lifecycle by design, its entry
-procedure carries that authoring together with its independent review, so the
-same chain of custody holds.
+Separating design, implementation, and remediation across isolated sessions
+hides real implementation cost from the session holding design authority and
+turns brownfield discovery into lossy handoffs. Giving one continuing
+engineering owner direct custody of `<slug>/work` preserves full technical
+context from discovery through remediation, while keeping independent exact-SHA
+review, independent verification, and integrator-only `main` intact as hard
+separation-of-duties boundaries.
 
 ## Scope
 
@@ -46,10 +53,12 @@ same chain of custody holds.
 
 ## Enforcement
 
-- Build and commit reviewers read the todo log and the commits made under the
-  claim; a change produced outside the dispatched worker session, outside what
-  the entry procedure assigns, and outside a human-directed ad-hoc process
-  change under `sdlc/policy/process-change-authority` is a scope finding.
+- Independent review verifies that commits under the claim remain inside the
+  authorized scope and that no writer or orchestrator approves its own build
+  review or behavioral verification (`sdlc/procedure/lifecycle/overview`).
+- Editing `<slug>/work` while a child workspace attempt is active, or mixing
+  an ad-hoc process change into an active delivery worktree, is a scope
+  finding.
 
 ## Exceptions
 

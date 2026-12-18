@@ -1,6 +1,6 @@
 ---
-source_sha256: dd83a1aff99f08d77157dcaa0cff93076cea41ebb7f4e86cf8289b97018a0f12
-model: gpt-6.3-astra
+source_sha256: 12cf2a8f93a46577eb97f09beca2a227ac424742d7a12c14c3fb99e43bed2af8
+model: gemini-4-neon
 ---
 - MUST verify ALL gates before calling ANY work complete; done = production-ready, not merely code written.
 
@@ -37,7 +37,7 @@ model: gpt-6.3-astra
 - MUST log key boundaries and error paths with appropriate levels and context.
 
 ## After build
-- MUST match plan, complete task checkboxes, commit code; no TODOs/FIXMEs without tickets.
+- MUST deliver all authorized outcomes (treating any optional plan's task decomposition and placement as a revisable technical hypothesis under `sdlc/policy/preparation-artifact-quality`), complete pending contract updates and scenario bindings in `<slug>/work`, commit code; no TODOs/FIXMEs without tickets.
 
 ## After review
 - MUST address all static findings, verdict APPROVE, no critical issues; browser frontend/web UI without downstream live verification (ad-hoc or `HOTFIX_DEFERRED`) independently verified via CI/review smoke or verification gap recorded as finding.

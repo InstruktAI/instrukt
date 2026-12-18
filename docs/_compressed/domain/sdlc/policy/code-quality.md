@@ -1,22 +1,23 @@
 ---
-source_sha256: 82259ae397fbfac907710cc944e5fd40834998ee04c198d9c4f5f404979eeee6
-model: gpt-6.3-astra
+source_sha256: 5926b714dc2aadd267d9735e8bd3b5c1a133469785ffff206058983658268498
+model: gemini-4-neon
 ---
-- MUST honor repo config and conventions.
-- MUST read `sdlc/policy/code-quality-practices` before designing, writing or reviewing code incl. ad hoc changes.
-- MUST read `sdlc/policy/testing` before deciding coverage or planning, changing or reviewing tests; apply project testing ruling and check observable behavior with synthetic fixtures at smallest real boundary exposing failure.
-- MUST read core and testing policies of each language whose code the task touches before writing it (`sdlc/policy/<language>/core`, `sdlc/policy/<language>/testing`, where language has them); read `sdlc/principle/design-fundamentals` before architectural or structural decision, `sdlc/policy/ci-pipeline-conventions` before adding or changing a pipeline -- rules a change is judged by, not a remembered version.
-- MUST shape delivery through preparation design focuses in `sdlc/policy/preparation-artifact-quality` before selecting mechanisms.
-- MUST encode invariants explicitly, validate at boundaries, preserve contract fidelity across all call chains.
-- MUST keep responsibilities narrow, interfaces explicit.
-- MUST put each domain rule in single bounded-context owner and access only via published contract.
-- MUST fail fast on contract violations with clear diagnostics.
-- MUST keep state ownership explicit and observable.
-- PREFER simple readable implementations over cleverness.
-- MUST test changes or explicitly justify untested changes.
-- MUST avoid hidden side effects, document mutation and I/O explicitly.
-- MUST express intent in types, narrow types at boundaries.
-- scope = all production code, scripts, automation impacting users or data.
-- MUST pass automated lint, typecheck, tests before merge.
-- MUST review contract clarity, error handling and test coverage; reject wrong-context behavior, duplicated owner policy in consumer, direct access around owner contract.
+## Engineering judgment hierarchy
+
+- MUST weigh competing engineering concerns in strict tier order (higher outranks lower) -- prevents defensive over-engineering against simplicity:
+  1. Authorized outcomes & genuine invariants = human intent, trust/security boundaries, data integrity, public-surface privacy, bounded-context ownership, external compatibility, required lifecycle guarantees.
+  2. Architectural economy = extend existing operation/owner, minimize new durable state/protocols/cross-context contracts/failure modes; PREFER smallest complete change justified by outcome.
+  3. Proportionate operational cost & resilience = optimize against measured workload, credible failures and actual harm (`sdlc/concept/defect-evidence`); NEVER add persistent cache, parallel state machine or cross-context contract merely to save a rare external call or speculative tail race (proven quota exhaustion | loss of authorized decision = tier 1).
+  4. Local craft preferences = style, decomposition preferences and optional polish where they improve code without adding complexity or blocking delivery for aesthetics.
+
+## Core standards
+
+- MUST honor repo config and established conventions; consult specialist policies on demand when changed surface triggers them: `sdlc/policy/code-quality-practices`, `sdlc/policy/testing` (synthetic fixtures at smallest real boundary under project ruling), `sdlc/policy/<language>/core`, `sdlc/policy/<language>/testing`, `sdlc/principle/design-fundamentals`, `sdlc/principle/module-depth`, `sdlc/policy/ci-pipeline-conventions`.
+- MUST encode invariants explicitly, validate at boundaries, preserve contract fidelity across call chains, fail fast with clear diagnostics.
+- MUST place every domain rule in its single bounded-context owner and access only via its published contract.
+- MUST keep state ownership explicit and observable without hidden side effects.
+- PREFER simple readable implementations over cleverness; MUST use types to express intent and narrow boundaries.
+- MUST test behavioral changes or explicitly justify untested changes; automated lint, typecheck and tests pass before merge.
+- scope = all production code, scripts and automation impacting users or data.
+- MUST independent review verify authorized outcomes, architectural economy, contract clarity, error handling and real-boundary test evidence, rejecting wrong-context behavior, duplicated owner policy, unjustified new mechanisms and direct contract bypasses.
 - MAY bypass normal breadth for emergency fixes with explicit incident notes and follow-up tasks.

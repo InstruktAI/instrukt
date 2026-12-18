@@ -1,14 +1,10 @@
 ---
-source_sha256: 7e0c22cdc6c44bbba754d6dc73574316979fbcde5029e4d9ad299b2a319ced71
+source_sha256: a4117391ccdb4d1d8c5b105fa6eced681a598b44f99d22a7a0bc20193134ef8e
 model: gemini-4-neon
 ---
-- registry = phase-neutral, one stable ID and meaning per predicate; phases consume, NEVER copy or reinterpret text.
-- MUST planner name satisfaction of every triggered ID; mark untriggered `N/A` with reason in plan lane coverage.
-- MUST plan reviewer independently verdict every ID; planner evidence = input, never proof; reject missing or implausible evidence plans for triggered IDs.
-- MUST builder self-verify every ID before completion, record concrete evidence by ID under `Build Gates (Builder)` in `quality-checklist`.
-- MUST build reviewer independently re-prove every predicate, record by ID in tests lane of `review-findings`; builder evidence = input, never proof.
-- MUST commit reviewer independently apply every diff-triggered ID; no planner/builder evidence to trust.
-- MUST evidence or reasoned `N/A` for every ID; silence is not coverage.
+- registry = phase-neutral named failure-mode IDs (`TQ-01`..`TQ-14`), one stable meaning each; NEVER copy or reinterpret text.
+- MUST engineering owners and optional planners select test evidence by actual failure modes of changed behavior and honor every applicable predicate; independent reviewers apply every diff-triggered predicate and cite `TQ-*` IDs on concrete defects or non-obvious boundary proofs (author evidence directs attention only, never proof).
+- NEVER emit universal 14-row `TQ-01`..`TQ-14` `N/A` matrices across plans, `quality-checklist` or review reports -- silence on untriggered predicates is normal.
 ## Test-quality predicates
 - `TQ-01` = any added/changed test: reject acceptance missing valid `<spec_id>` + `UC-<id>` or internal borrowing ID; unbound requires wiring smoke, language/project-admitted decision or interaction, `TQ-11` migration fixture or explicit project exception; reject test targeting contract-defining declaration that is its own spec; bug regression binds approved regression scenario, not unbound exception. Evidence: binding ID | named sanctioned exception + why; native binding lint then review.
 - `TQ-02` = any functional test: reject internal-symbol entry instead of real caller surface, fake in-process collaborator bypassing real chain, test-only production hook staging behavior. Evidence: named real entry and every faked process/network boundary; review judgment.
@@ -25,7 +21,6 @@ model: gemini-4-neon
 - `TQ-13` = scenario inventory/bound test change: reject duplicate, orphaned, stale, removed, weakened binding or one test bundling siblings/fault matrix. Evidence: binding-coverage output + scenario-to-test delta; native binding lint then review.
 - `TQ-14` = test/fixture/check touching filesystem locations, env vars or disposable VCS subprocesses: reject overriding broad ambient vars (`HOME`, XDG bases, `TMPDIR`) to isolate; hook-invoked test-runner or disposable-repo check boundary leaving Git repo-local vars (`GIT_DIR`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, etc.) unstripped (without disturbing checks inspecting host commit index); or test/test fixture spawning ad-hoc raw VCS subprocess bypassing isolated VCS helper/shared test-repo fixture (`sdlc/policy/testing`, narrow-location and VCS-hook isolation). Evidence: narrow location var | isolated VCS helper/fixture | dynamic hook-boundary scrub of Git's current repo-local variable set proving host repos and live homes cannot be mutated; isolated check launcher/shared fixture then review.
 - MUST place enforcement at strongest expressible layer: type -> native lint -> justified custom lint -> agent judgment; NEVER scanners grading semantic real-boundary honesty, mutation killing or dependency retesting.
-- scope = every plan, build, build review, commit review adding/changing/removing/relying on tests; only `TQ-*` defined now, registry admits future families.
-- MUST block build completion without evidence or reasoned `N/A` per ID; unresolved triggered build/commit violations block approval under existing verdict arithmetic.
+- scope = every design, implementation, build review and commit review adding/changing/removing/relying on tests; unresolved triggered violations with material consequence block approval under ordinary verdict arithmetic.
 - MAY custom automated check only where Enforcement column permits and types/native tooling cannot express invariant.
 - exceptions = only owning predicate's stated exceptions; smoke exempt scenario binding and functional entry, not mutation killing; `TQ-01` unbound internal tests/migration fixture satisfy remaining applicable predicates.

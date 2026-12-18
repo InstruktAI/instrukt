@@ -1,11 +1,11 @@
 ---
-source_sha256: da214339205d59dd2e8bfad16c496a3998cea5371e5a93a11943196c21a8d2c7
-model: claude-fable-5-2
+source_sha256: cc31752ab08c0599fefb15d5d528e69bcc8ea02ef5bc460ee240f58e00bc6065
+model: gemini-4-neon
 ---
-- MUST confine peer invitation to todo orchestrator's brief (`todo-orchestrator`, `general/principle/priming`); during preparation, material design judgment still uncertain after grounding -> consult one adversarial peer before acting; existing independent challenger on that exact decision counts.
-- NEVER consult a peer after preparation -- contract routes uncertainty to review verdict, halt, kickback or bug filing.
-- MUST have dispatched reviewers, diagnosers, builders and other dispatched sessions record unresolved matters in own output and artifacts; dispatcher reads and routes next contribution.
-- MUST send problem, evidence and source pointers for judgment formation; NEVER send answer or expected shape -- peer establishes independent coverage before comparing conclusions, over several breaths if disagreement warrants.
-- MUST give artifact reviewer the artifact without preferred verdict; reviewer grounds independently before reconciliation.
-- MUST stop observed dispatched-session consultation under `sdlc/procedure/orchestration` -- orchestrator owns routing.
+- MUST confine peer invitation to the todo's continuing engineering owner (`todo-orchestrator`, through its brief); consult one independent adversarial peer when a consequential architectural choice is uncertain after grounding, before committing large effort to an unproved design, or when implementation evidence or repeated review failures suggest the design is disproportionate or wrong.
+- PREFER a different frontier model family where available -- reduces correlated blind spots.
+- NEVER have dispatched sessions (reviewer, verifier, diagnoser, etc.) consult peers on their own -- record unresolved questions in own output/artifacts for owner routing.
+- MUST send problem, real constraints and primary-source pointers for judgment formation; NEVER send preferred architecture or pre-framed verdict -- peer reconstructs smallest working extension independently before proposals meet.
+- MUST give artifact reviewer target without preferred verdict; reviewer grounds independently before reconciling.
+- MUST stop observed dispatched-session consultation under `sdlc/procedure/orchestration` -- owner owns routing.
 - human exception = human MAY direct any session to consult a peer on a named question; direction becomes its brief for that question.

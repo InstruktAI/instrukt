@@ -1,36 +1,36 @@
 ---
-source_sha256: da91e1dc78103a401d3c912c27a370a4086d5c7e1d4d2fd80bdf1c270991f5b3
-model: gpt-6.3-astra
+source_sha256: 9e654b98fd67176f54cd3819de2471cc2914050b288eac3b9dc26da7ff5d64a0
+model: gemini-4-neon
 ---
-- Ready = all gates satisfied for any todo before build; prepare and independent review produce evidence. Ready -> build; any failed gate -> block until clarified, split, deferred or otherwise remediated. Orchestrator NEVER dispatches build before prepare complete. Emergency hotfix MAY bypass with explicit risk acceptance and follow-up.
+- Ready = work grounded enough before broad implementation to avoid waste and drift; emergency hotfix MAY bypass with explicit risk acceptance and follow-up.
 ### 1. Intent & success
-- MUST state authorized horizon, enrich target where situation-specific domain intelligence warrants; NEVER convert advice into human intent. Explain consequential inclusions/exclusions via inspectable premises or named assumptions. Success = observable outcomes, not mechanism or concrete proof.
-- MUST independently review product intent before human approval; no PRD -> plan review applies same contract to plan's Intent & scope.
-### 2. Scope & size
-- MUST deliver one coherent bounded outcome, identify and justify cross-cutting changes. Multiple builder sessions only with durable plan task boundaries, completed-work evidence and unambiguous resumption without rediscovery.
-- MUST name one bounded-context owner per behavior, invariant, state transition, validation rule and vocabulary decision; partition crossings into owner-local changes joined by explicit contracts, never shared ownership.
-- MUST keep indivisible cutover/outcome phases as tasks in one todo. Before splitting open actual source files listed in input, assess change volume/complexity, never count files/tasks or decide from description alone (3-line edit across 15 files = one delivery).
-- MUST keep one behavior including model and consumers together; split into dependent todos only if independently shippable AND independently valuable. Half-working intermediate -> keep together with durable execution boundaries.
-- MUST weigh exact paths/lines/before-after code as completed discovery reducing split case; NEVER split if dependencies, state management, review and sequencing cost exceed session-size benefit.
+- MUST state authorized horizon, enrich target where domain intelligence warrants; NEVER convert advice into human intent. Explain consequential inclusions/exclusions via inspectable premises or named assumptions. Success = observable outcomes, not mechanism or concrete proof.
+- MUST for `kind: feature` (and any todo carrying a PRD) pass independent PRD review before human approval; for no-PRD work (`change`/`bug`), continuing engineering owner's design/scope (or optional `implementation-plan` Intent & scope when drafted) stays anchored to `input` (and `diagnosis` for bugs) and is checked at independent build review (or optional plan review).
+### 2. Scope, increments & engineering feedback
+- MUST separate indivisible product cutover from engineering feedback increments: before build entry on substantial work, identify riskiest seam/external boundary and thin compiling increment that will prove it first; execute that thin increment immediately after crossing build entry (`--build-started`) and challenge interfaces before broad expansion.
+- MUST justify cross-cutting changes against nearest existing end-to-end operation; name one bounded-context owner per behavior/invariant/state transition/validation rule/vocabulary decision, partitioning crossings into owner-local changes via explicit contracts (never shared ownership).
+- PREFER keeping one cohesive behavior in one todo using compiling increments and early seam proof in `<slug>/work`; MAY split into dependent todos when pieces are independently valuable OR separating a foundational seam prevents a speculative monolith and lets the seam verify on `main` first.
+- MUST open actual source files and working sibling capabilities before deciding increment vs split; judge architectural risk, new durable state and blast radius, NEVER file/task counts or input description alone.
+- MUST treat detailed inputs naming files/mechanisms as hypotheses, NEVER mechanical scripts -- verify every seam against current code and external contracts first.
+- PREFER internal compiling increments over inter-todo splits when coordination overhead exceeds benefit.
 ### 3. Delivery quality
-- MUST apply testing contract unless explicit project opt-out (`sdlc/policy/testing`); address edges/errors or defer with meaningful trigger; task respects Definition of Done.
+- MUST apply testing contract unless project opts out (`sdlc/policy/testing`); address reachable edges/errors or defer with meaningful trigger; honor Definition of Done.
 ### 4. Approach known
-- MUST apply `sdlc/policy/preparation-artifact-quality` design focuses to approach and independent challenge; ground material choices in sources, naming helper/interface alone insufficient. Assess current patterns and credible intended state against approved target.
-- PREFER fitting reuse; ground adaptation, replacement, retirement or deliberate divergence. MUST assign remaining unknowns concrete next contribution and owner within authorized scope, never infer research/verification capability (`sdlc/policy/todo-creation-discipline`).
-- MUST resolve all plan-changing architecture decisions; each plan task names bounded-context owner and layer therein; each crossing names published command/query/event/type consumer uses.
+- MUST apply `sdlc/policy/preparation-artifact-quality` design focuses to approach and challenge; ground choices in sources; assess current patterns and credible intended state against approved target.
+- PREFER fitting reuse; ground adaptation, replacement, retirement or deliberate divergence; assign remaining unknowns a concrete next contribution and owner without inferring capability (`sdlc/policy/todo-creation-discipline`).
+- MUST resolve plan-changing architecture decisions; name bounded-context owner/layer and published cross-context contracts.
 ### 5. Research complete
-- MUST on introduced/modified third-party tools, libraries or integrations research and document authoritative sources in findings; no third-party dependencies -> satisfied.
+- MUST when introducing/modifying third-party tools, libraries or integrations research them from authoritative sources and document sources in findings; no third-party deps -> satisfied.
 ### 6. Security awareness
-- MUST on trust boundary/data flow/security control changes (API endpoints, authn/authz, data handling, user input paths, credentials) identify security implications in requirements and specific mitigation tasks in plan; no security surface -> satisfied.
+- MUST on API endpoints, auth/authorization boundaries, data handling, user input paths, credential management or delivery-protection changes have continuing owner's design (or optional implementation plan) identify security implications and concrete mitigations; no security surface -> satisfied.
 ### 7. Performance sensitivity
-- MUST for throughput/latency/resource impacts (hot paths, large datasets, latency-critical or resource-intensive operations) record constraints in requirements and address in plan; insensitive -> satisfied.
+- MUST for hot paths, large dataset operations, latency-critical flows or resource-intensive operations have continuing owner's design (or optional implementation plan) note performance constraints and address them proportionately; insensitive -> satisfied.
 ### 8. Dependencies & preconditions
-- MUST list prerequisite tasks, block if needed; know required configs/access/environments; external systems reachable or stubbed.
+- MUST list prerequisites, block if needed; verify configs, access, environments and reachable/stubbed externals.
 ### 9. Integration safety
-- MUST permit incremental merge with stable main, explicit entry/exit points, rollback or containment for risky changes.
+- MUST permit incremental merge with stable main, explicit entry/exit points, rollback/containment for risky changes.
 ### 10. Tooling impact
 - MUST on tooling/scaffolding changes update relevant scaffolding procedure and verify once; unchanged -> satisfied.
-### Remediation
-- MUST return unresolved human horizon/product judgment to intent shaping; replace generic/unsupported scope with situation-specific reason, inspectable premise or named assumption; omitted valuable outcome -> rerun open shaping questions, revise slice.
-- MUST for oversized execution establish task boundaries/resumption evidence first, apply split test; unknown approach -> authoritative solution evidence before planning; unresolved/shared ownership -> resolve boundary/contracts before implementation planning, never default to placement/hosting/caller proximity.
-- MUST clarify missing observable outcome before implementation planning; address security/performance/tooling gaps only where triggered, never for catalogue compliance.
+### Remediation & enforcement
+- MUST return unresolved human horizon/product judgment to intent shaping; replace unsupported scope with inspectable premises/assumptions; oversized execution -> stage compiling increments with early seam proof in `<slug>/work` first, split into dependent todos when independently valuable OR separating a foundational seam lets it verify on `main` first; resolve ownership before coding, never default to caller/host proximity; address security/performance/tooling only when triggered.
+- MUST for substantial work have continuing engineering owner (or optional planner) ground discovery, identify nearest existing end-to-end operation and establish first falsifying seam check before broad implementation; human approval gates (`prd`, `task`, `irreversible` sign-off) remain enforced.

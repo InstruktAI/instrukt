@@ -27,9 +27,9 @@ prototyping.
   - a tracked todo lifecycle following the written-ahead and build split
     defined in Step 4 below (the creating session's authoring, independent
     review and merge of Steps 1 and 4 while the todo is held under
-    `sdlc/policy/todo-creation-discipline`, followed by `planner` /
-    `plan-reviewer` and admitted `builder` executing Steps 2–3 in
-    `<slug>/work`).
+    `sdlc/policy/todo-creation-discipline`, followed by the continuing
+    engineering owner — or optional `planner` / `plan-reviewer` and admitted
+    `builder` — executing Steps 2–3 in `<slug>/work`).
 - Repository manifests, runtime entrypoints, and existing `docs/project/`
   snippets are readable.
 
@@ -199,16 +199,14 @@ Following `general/procedure/doc-snippet-authoring`,
         (`general/policy/shared-machine-resources`), and the todo's
         orchestrator creates `<slug>/work` from main when it starts.
 
-     In the active lifecycle, `planner` (`sdlc/procedure/lifecycle/prepare/plan-draft`) plans only Steps 2–3
-     against those reviewed fills without assigning documentation tasks to
-     `builder` (`sdlc/procedure/lifecycle/prepare/plan-draft`), and `plan-reviewer` approves
-     `implementation-plan` before build. During build, `builder` executes only
-     Steps 2–3 (stack authoring and live probe); if the live probe discovers an
-     irreducible contract delta to Layer 1 or Layer 2 (such as an uncovered
-     declared blind spot or changed execution host / isolation primitive),
-     `builder` stops and escalates to `todo-orchestrator` so the owning
-     preparation route (`planner` → `plan-reviewer`) updates and
-     re-reviews the pending fills and plan. At delivery
+     In the active lifecycle, the continuing engineering owner (or optional
+     `planner` → `plan-reviewer` and admitted `builder`) executes Steps 2–3
+     against those reviewed fills. If the live probe discovers an irreducible
+     contract delta to Layer 1 or Layer 2 (such as an uncovered declared blind
+     spot or changed execution host / isolation primitive), the continuing owner
+     updates the pending fills directly in `<slug>/work` (or, when a delegated
+     `builder` is active, stops and escalates to `todo-orchestrator` so the
+     owning route updates and re-reviews the pending fills). At delivery
      (`sdlc/procedure/lifecycle/integrate`), `integrate` runs
      `instrukt docs fold <slug>`, adds any newly delivered fill IDs under
      `listed` in `docs/project/index.yaml`, runs `instrukt docs render`, and
@@ -235,11 +233,12 @@ single credential-pool request once while completing the rest of the bootstrap.
 - `verification/` stack (`Dockerfile.verify`, `docker-compose.verify.yml`,
   `seed/`) and CI workflow wiring when warranted by the project's archetype,
   verified live from clean state.
-- When invoked inline by an admitted `builder` during a todo lifecycle, that
-  `builder` commits the verified `verification/` stack and CI workflow files in
-  `<slug>/work` (escalating any Layer 1 / Layer 2 contract delta back through
-  preparation) and releases its workspace attempt via
-  `instrukt todo stamp {slug} --build-complete`.
+- When invoked during a todo lifecycle, the continuing engineering owner commits
+  the verified `verification/` stack and CI workflow files (plus any required
+  pending Layer 1 / Layer 2 updates) in `<slug>/work`; when invoked by an
+  optional delegated `builder`, that `builder` commits the stack and workflow
+  files (escalating any Layer 1 / Layer 2 contract delta to `todo-orchestrator`)
+  and releases its workspace attempt via `instrukt todo stamp {slug} --build-complete`.
 
 ## Recovery
 

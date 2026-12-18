@@ -1,6 +1,6 @@
 ---
-source_sha256: 4e25ce911b79b7558db0d35d877cf2690ea1ff999f19ed682ba85319f0afe2c1
-model: gemini-4-hydrogen
+source_sha256: 73866b8b9c5917d22510099e5b41ecaf83c4eb6386948ca60c01755e95981bf0
+model: gemini-4-neon
 ---
 - MUST independently verify committed candidate HEAD on real user/runtime surface; builder claims insufficient. `todo-orchestrator` supplies slug and clean SHA, reserves/binds `verifier` shared child in `<slug>/work` after `build-reviewer` releases. Work at captured HEAD; session distinct from orchestrator and every writer for admitted `pass`, `fail` or `blocked` (`general/principle/verification-independence`).
 - MUST keep tree clean; ignored build outputs permitted, slots/raw evidence/all other run files outside worktree. Approved `input` plus feature `prd` or bug settled `diagnosis` readable by name.
@@ -35,7 +35,7 @@ model: gemini-4-hydrogen
 - MUST for `Tier 1` / `Tier 2` compose Layer 3 plan for Step 6: exact SHA, tier, cheapest honest oracles, real surfaces, host (`ci` | `local`) from Layer 1/matrix; approved user goals and targeted perturbations (cancel/abort mid-flow, reload/restart, duplicate submit, invalid boundary input, persisted-state check); every semantic Layer 2 diff match; single slot/CI job Tier 1, parallel slots/CI matrix jobs within Layer 1 cap Tier 2.
 
 ### 3. Setup isolated slots
-- MUST on both hosts check required delivered `verification/` stack/seeders with `git log -1 --format=%H "<canonical-ref>" -- verification/`; exit `0` required before empty means absent. Nonempty `<stack-commit>` -> `git merge-base --is-ancestor "<stack-commit>" HEAD`; 0 present, 1 stale -> BLOCKED cite commit, `todo-orchestrator` synchronizes `<slug>/work` via `finalizer` Steps 1-4 then fresh independent `build-reviewer` approval before rerunning `verifier`; other nonzero -> BLOCKED with diagnostic.
+- MUST on both hosts check required delivered `verification/` stack/seeders with `git log -1 --format=%H "<canonical-ref>" -- verification/`; exit `0` required before empty means absent. Nonempty `<stack-commit>` -> `git merge-base --is-ancestor "<stack-commit>" HEAD`; 0 present, 1 stale -> BLOCKED cite commit, `todo-orchestrator` synchronizes `<slug>/work` (directly or via optional `finalizer` Steps 1-4) then fresh independent `build-reviewer` approval before rerunning `verifier`; other nonzero -> BLOCKED with diagnostic.
 - MUST select by archetype and Layer 1 `execution_host`; CI container/browser/mobile-simulator default for Web, API, Mobile, ERP. Confirm orchestrator pushed exact HEAD to `origin/<slug>/work`; absent -> BLOCKED name missing push.
 - MUST before dispatch resolve `<owner>/<repo>` via `instrukt config get github.repository` else tracked remote (`git config branch.<default-branch>.remote`, `git remote get-url <remote>`). Explicitly query `repos/<owner>/<repo>`, never implicit default; GitHub: `gh api "repos/<owner>/<repo>" --jq '[.full_name, .default_branch] | @tsv'` and `gh api "repos/<owner>/<repo>/git/ref/heads/<default-branch>" --jq '.object.sha'`. Require matching `.full_name` and `.default_branch`, capture `<default-branch-sha>`; unresolved identity, failed query or disagreement -> BLOCKED citing mismatch.
 - MUST established path: trigger `workflow_dispatch` with `--repo "<owner>/<repo>"` on host-verified `<default-branch>`, pass pushed `candidate_ref` / `candidate_sha` plus read-only sanitized mission/perturbations, firing triggers and, for public in-job Checker, sanitized approved criteria/diff summary. Oversize inputs -> authorized private-storage reference; fresh runner independent of local todo DB/pending `--target` reads.
@@ -62,7 +62,7 @@ model: gemini-4-hydrogen
 - MUST establish those three facts from workflow definition at executed revision incl every called workflow, record them in `verification-findings`; no admitted channel -> BLOCKED; local probe credits only local behavior, never substitutes for CI evidence.
 - MUST 1. confirm real surface at exact candidate SHA (established non-workflow CI: trusted default-branch workflow), no JS-eval bypass/internal endpoint shortcut/mock downgrade; rerun compromised flow honestly before verdict.
 - MUST 2. prove every approved intent goal, perturbation and firing trigger from raw observables including persisted DB/file/ledger state where applicable; standalone smoke -> bootstrap/migration baseline contract plus static workflow review and explicit new-path dispatch boundary; dispatch-input bootstrap -> Run 2 goals plus explicit note of default-branch dispatch path unexercised until merge and static dispatch-interface review.
-- MUST 3. classify candidate-caused/exposed change-surface defects as blocking, `Verdict: FAIL` with actionable records compatible with `sdlc/procedure/lifecycle/fix-review-findings`; separate pre-existing unrelated observations with sanitized repro for `deferrer` / `bug` intake.
+- MUST 3. classify candidate-caused/exposed change-surface defects as blocking, `Verdict: FAIL` with actionable records compatible with `sdlc/procedure/lifecycle/fix-review-findings`; separate pre-existing unrelated observations with sanitized repro for `todo-orchestrator` (or optional `deferrer`) / `bug` intake.
 
 ### 6. Tear down, record findings and disposition
 - MUST 1. local: end every spawned process group (declared container teardown) and managed temp holder per Layer 1; confirm slot/raw evidence removed, the processes the run started have ended and empty `git status --porcelain` in `<slug>/work`.
@@ -99,7 +99,7 @@ Blocking Defects:
      Closure: <required behavioral outcome within frozen scope>
 
 Pre-existing Observations:
-- None (or sanitized reproduction steps for deferrer/bug intake)
+- None (or sanitized reproduction steps for continuing-owner / optional deferrer / bug intake)
 
 Verdict: PASS | FAIL | BLOCKED | TIER_0_SKIP
 ```

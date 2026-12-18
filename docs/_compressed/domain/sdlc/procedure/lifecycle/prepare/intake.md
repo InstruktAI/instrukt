@@ -1,6 +1,6 @@
 ---
-source_sha256: a0e52ac88032b9a9427ed33a78c1a5d659a3681368d102641569a26baec58573
-model: claude-fable-5-2
+source_sha256: 3435fc8d0fcb62ec4fe607081a4ca5d82db0cd37b24959fa83168d6a57cc0564
+model: gemini-4-neon
 ---
 - MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.
 - reader = todo's `todo-orchestrator`, intake own work: MUST author PRD and pending feature-spec material itself in the conversation the human reaches it in -- PO's words reach PRD author without a second session; independent `prd-reviewer` = check on what it writes.
@@ -8,11 +8,11 @@ model: claude-fable-5-2
 - scope = `kind=feature` only; MUST on first entry before eliciting/authoring check need for product decisions; input + contracts already settle bounded outcome | no observable behavior change -> evidence for `change`: decide route under kind correction of `sdlc/procedure/lifecycle/overview` before writing feature artifacts.
 - `prd` workflow.artifact = ephemeral delivery guidance (MoSCoW scope, Why, actors, risks, brownfield context), stays `workflow.artifacts`, retires after delivery; required every confirmed feature.
 - MUST author/enrich durable feature spec(s) at `docs/project/spec/feature/<context>/<concept-name>.md` for every confirmed behavioral feature incl agent/operator CLI/event/structured runtime; business value, prose behavioral contract, Gherkin only admitted user goals per `sdlc/procedure/feature-spec-authoring`; classify use case before drafting scenarios, may need no Gherkin, no separate test-specs phase; pending carriers per `general/procedure/doc-snippet-authoring`.
-- MUST note domain spec touchpoints (aggregates/events/invariants), CLI-surface/architecture docs in PRD Scope / "Docs to author or update" when affected; architecture authors actual updates.
+- MUST note domain spec touchpoints (aggregates/events/invariants), CLI-surface/architecture docs in PRD Scope / "Docs to author or update" when affected; continuing owner (or optional architecture specialist) authors pending updates.
 - MUST reconcile landscape per 1.6: dependency `after` edges, overlap descoped or surfaced to PO, supersession escalated; halt building only on certainty.
 - MUST identify pillars from `project/<slug>/spec/domain/context-map` and per-context specs during grounding.
 - single pillar -> regular one todo, feature spec under touched context.
-- independent multi-pillar slices -> container first, one child/pillar via `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <container>`; read full parent scope first; children together partition all existing scope, no new functional/business scope (extra scope = NEW todo); each owns feature specs 1:1 (never shared), own slice PRD, independent delivery.
+- independent multi-pillar slices -> apply Step 4 grouping safeguards (creation-time `--after` for dependent slices, first-revision holds + written-ahead carrier reassignment onto `main` whenever parent pending docs are already on `main`, no stranded local carriers): container first, one child/pillar via `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <container> [--after <dep>]`; read full parent scope first; children together partition all existing scope, no new functional/business scope (extra scope = NEW todo); each owns feature specs 1:1 (never shared), own slice PRD, independent delivery.
 - multi-pillar slices must land together -> one todo, multiple per-context commits; independence discriminator; grouping agent decision no human approval gate.
 - container = feature identity/frozen source input, no own lifecycle state, projects delivered when all children deliver.
 - PO = human in conversation, sole product input authority and final `prd_approved` owner; stop when needed input unavailable, never substitute.
@@ -41,7 +41,7 @@ model: claude-fable-5-2
 - this premise supersedes -> replaces/broadens/obsoletes older work, precedence displaced; action targets other todo, higher stakes.
 - undeclared dependency = needs deliverable without declared `after`.
 - MUST for dependency/handoff to living orchestrator (active prepare/work) with missing context send one best-effort informational configured runtime message, substance only no ack/echo; absent/flaky move on, never block.
-- MUST for dormant prepared/unclaimed dependency record `instrukt todo update {slug} --after {dep}`; unmet edge gates dispatch until satisfied, reliable backbone vs best-effort message.
+- MUST for dormant prepared/unclaimed dependency read current prerequisites from `instrukt todo show {slug}` and record `instrukt todo update {slug} --after <live-existing>,{dep}` (or `--after {dep}` when none are live, omitting already-delivered prerequisites because `--after` replaces the whole list and resolves live slugs); unmet edge gates dispatch until satisfied, reliable backbone vs best-effort message.
 - supersession judgment = hypothesis not verdict; obsoleting human call unless unambiguous; never halt running work except certainty.
 - dormant prepared/unclaimed superseded -> surface human; MAY reversible freeze (`instrukt todo freeze`) pending decision.
 - claimed still prepare -> hand to living orchestrator via configured runtime message and surface human, obsolete call human's.
@@ -63,11 +63,9 @@ model: claude-fable-5-2
 - MUST carry accepted reasoning not drafting transcript; no framework report, perspective checklist, per-requirement metadata form, implementation outline.
 ### 3. Steward, don't quiz
 - MUST BA state routing in PO register, never offload technical choices; novice goals/outcomes vs expert compressed technical terms.
-### 4. Assess size and skip decisions for downstream phases
-- small (single-file/copy edit/simple modification) -> BA MAY stamp `architecture_skipped` with reason at intake end, PRD straight to plan.
-- standard -> PRD then Architecture then Plan.
-- large/epic -> BA decides breakdown per `sdlc/policy/definition-of-ready`, orient PO in plain register before action (`general/policy/leadership`); container then child/part via `instrukt todo create <child> "<content>" --kind <k> --approved --group <container>`; own prepare/work each; `work_split` stamps reference child slugs.
-- MUST skip stamp `reason` field explain phase not needed.
+### 4. Assess size, decomposition, and irreversibility
+- small or standard -> after PRD review and approval continue directly into continuing-owner discovery, design, early thin-slice proof, and build under `sdlc/procedure/lifecycle/overview`; no `architecture_skipped` stamp needed on default route; optional specialist preparation (`architect`/`planner`) only when warranted (cross-cutting redesign, major new persistence/protocol contracts, or multi-session coordination).
+- large/epic -> ground decomposition in actual source files and working siblings under `sdlc/policy/definition-of-ready` Gate 2, orient PO in plain register before action (`general/policy/leadership`); keep one cohesive delivery with internal compiling increments and early seam proof in `<slug>/work` when pieces share a coordinated cutover or internal increments offer equivalent proof with less overhead; ONLY when Gate 2 grounds an inter-todo split (independently valuable shippable slices, or separating a foundational seam onto `main` first to prevent a speculative monolith) create grouped children via `instrukt todo create <child> "<content>" --kind <k> --approved --group <container> [--after <dep>]`, creating any foundational/prerequisite child first and passing `--after <foundation>` at creation time for every dependent child (preserving every still-live prerequisite and omitting already-delivered ones on any later `--after <live-existing>,<new>` update since `--after` replaces the list and resolves live slugs), and handling existing parent pending docs cleanly: whenever parent pending carriers are already published on `main` (or whenever publishing partitioned pending carriers ahead), create affected children HELD from their first revision naming the reassignment branch's merge onto `main` and publish partitioned carriers onto `main` via written-ahead one-off worktree + review + `instrukt repo submit` (`sdlc/policy/todo-creation-discipline`) so no parent markers remain orphaned on `main` and no foundation delivery folds dependent contracts prematurely; when parent pending docs exist only locally (absent from `main`), either publish ahead that way or carry each child's contract slice in its `input` for authoring inside `<child>/work` (first grouped child permanently converts parent into stateless structural holder; each child has own prepare/work track).
 - MUST for repository todos only (NEVER `kind: task`) judge in prose whether this specific todo crosses a one-way door `git revert` cannot undo (lossy/destructive data or schema change, breaking published/external contract, security/trust-boundary shift, unrecallable external side effect; `general/principle/intelligence-boundaries`); NEVER use pre-declared project area lists or code heuristics; crossing -> record irreversible classification and reason with `instrukt todo stamp` (help for exact flags; `general/policy/command-contract-read`) + state crossing, mitigation factors and rollback/recovery posture in `prd` **Risks, deferrals, and open decisions** (`general/policy/leadership`).
 ### 5. Write the PRD artifact
 - MUST when coherent write `instrukt todo artifacts write {slug} prd <content>` per shaping structure at earned depth, inspectable horizon/consequential scope reasons, assumptions, observable outcomes without concrete proof selection.
@@ -80,7 +78,7 @@ model: claude-fable-5-2
 - NEVER agent reviews/approves own draft; human sole intent authority, carry records only prior decided intent.
 - exact literal owner correction + explicit approval direction under policy exception -> active prepare claimant writes ONLY replacement, stamps `prd_review=approve` corrected digest, no `sdlc/procedure/lifecycle/prepare/review-prd` dispatch; if human also approves corrected PRD record `prd_approved`, advance normally.
 ### 7. Final step -- continue the feature route
-- MUST after PRD and applicable `architecture_skipped` written and review approves continue under `sdlc/procedure/lifecycle/overview`: present reviewed PRD for human approval (unclaim waiting, runner wakes on approval), advance architecture/planning/build once approved.
+- MUST after PRD written and review approves continue under `sdlc/procedure/lifecycle/overview`: present reviewed PRD for human approval (unclaim waiting, runner wakes on approval), advance into continuing-owner design and build (or optional specialist preparation when warranted) once approved.
 ### Recovery
 - human returns to draft without them -> draft/review findings visible in session, human stamps `prd_approved` | refines.
 - sparse/contradictory input -> BA specific gaps, targeted human questions, no invention; unresolvable gaps Open questions in PRD.

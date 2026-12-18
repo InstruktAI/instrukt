@@ -35,8 +35,11 @@ implementation mechanism, and concrete proof to downstream phases.
 
 ## Steps
 
-1. Discover the todo's artifacts, then read the `input`, the drafted `prd`, and
-   any `log` or deferral material that bears on product intent. Load the relevant
+1. Discover the todo's artifacts, then read the `input`, the drafted `prd`, any
+   pending feature-spec snippets and scenarios in `<slug>/work` (inspecting
+   `git diff` under `docs/project/spec/feature/` and reading their
+   `--target {slug}` pending view against the current contract), and any `log`
+   or deferral material that bears on product intent. Load the relevant
    product and domain snippets. Take `input` as the behavioral scope basis
    (`sdlc/policy/todo-creation-discipline`), and surface any concrete
    contradiction or unresolved human-owned choice as a publishable finding
@@ -70,6 +73,10 @@ implementation mechanism, and concrete proof to downstream phases.
    - Each consequential inclusion the input carries, and each exclusion,
      explains why it belongs here, resting on an inspectable premise or a named
      assumption.
+   - Every pending feature-spec scenario authored at intake derives strictly
+     from the authorized `input` and `prd` outcomes (no unrequested user goals,
+     no scope inflation beyond the PRD, and no implementation mechanism baked
+     into behavioral outcomes — `sdlc/policy/testing`).
    - The present slice is coherent for the project's scale and phase. A future
      concern appears only when it constrains today's choice or has a meaningful
      deferral trigger.

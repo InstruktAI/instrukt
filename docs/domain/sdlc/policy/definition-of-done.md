@@ -109,8 +109,8 @@ project's ruling.
 
 ### After Build
 
-- [ ] Implementation matches plan
-- [ ] All task checkboxes completed
+- [ ] Implementation delivers all authorized outcomes (treating any optional plan's task decomposition and placement as a revisable technical hypothesis under `sdlc/policy/preparation-artifact-quality`)
+- [ ] Pending contract updates and scenario bindings completed in `<slug>/work`
 - [ ] Code committed
 - [ ] No TODOs or FIXMEs without tickets
 

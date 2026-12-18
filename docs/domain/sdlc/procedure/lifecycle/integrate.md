@@ -205,6 +205,14 @@ or promote whatever commit now occupies the integration branch.
 6. The integrator may batch finalized candidates according to its judgment.
    Retain the work and commits represented by the batch so a failure can be
    attributed to its responsible todo or proposal.
+   **Composition-semantics check:** a clean Git merge establishes provenance,
+   not that two individually approved changes compose correctly. Whenever a
+   merged delivery or batch touches a shared invariant, schema, workflow
+   contract, or coordination boundary alongside recent `main` changes or
+   another batched delivery — even with zero textual conflicts — examine both
+   sides' combined semantics and require focused behavioral evidence covering
+   both changes together before promoting; split, serialize, or kick back any
+   delivery whose composed behavior breaks a shared invariant.
 7. Push the resulting exact commit to `origin/integrate`. Keep main unchanged
    while verification is pending. A rejected candidate push is a failed
    publication, never verification evidence.
@@ -256,14 +264,14 @@ builders, reviewers and the evaluator add no suite execution of their own.
 - **Red:** read the failure. Return it to the responsible todo as findings and
   record `instrukt todo stamp <slug> --kickback --reason "<failure summary>"`
   (which resets the finalized handoff so the runner wakes `todo-orchestrator`
-  even when no new commit was pushed yet; note that `--kickback` also marks any
-  existing `plan_review` invalidated in the ledger, so `todo-orchestrator`
-  inspects the recorded reason and routes directly to a `builder` round for
-  code-only or CI failures rather than re-planning unless the contract or plan
-  itself is defective), make a trivial fix within integration scope, or isolate
-  the culprit among a batch. A change to intent or the prepared contract returns
-  through `todo-orchestrator`; a trivial integration correction is no substitute
-  for it. Any changed candidate is pushed to `integrate` and verified again.
+  even when no new commit was pushed yet; `todo-orchestrator` inspects the
+  recorded reason and remediates directly in `<slug>/work` as continuing
+  engineering owner — or dispatches a specialist round when used — rather than
+  re-planning unless the contract itself is defective), make a trivial fix
+  within integration scope, or isolate the culprit among a batch. A change to
+  intent or the prepared contract returns through `todo-orchestrator`; a
+  trivial integration correction is no substitute for it. Any changed candidate
+  is pushed to `integrate` and verified again.
 
 Work branches and one-off heads receive the same candidate verification.
 A change to the candidate after a green

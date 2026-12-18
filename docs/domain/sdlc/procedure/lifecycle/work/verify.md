@@ -13,7 +13,6 @@ parameters:
 ## Required reads
 
 - [sdlc/policy/live-verification](../../../policy/live-verification.md)
-- [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
 - [general/principle/parallel-work](../../../../general/principle/parallel-work.md)
 - [general/policy/shared-machine-resources](../../../../general/policy/shared-machine-resources.md)
 
@@ -185,7 +184,7 @@ before interpreting empty stdout as absent), and when `<stack-commit>` is
 non-empty check `git merge-base --is-ancestor "<stack-commit>" HEAD` (exit `0` =
 present; exit `1` = confirmed stale retained candidate -> return
 `Verdict: BLOCKED` citing `<stack-commit>` so `todo-orchestrator` synchronizes
-`<slug>/work` through `finalizer` Steps 1–4 followed by fresh independent
+`<slug>/work` (directly or through optional `finalizer` Steps 1–4) followed by fresh independent
 `build-reviewer` approval before re-running `verifier`; any other non-zero exit
 status = fatal lookup failure -> return `Verdict: BLOCKED` with its diagnostic).
 
@@ -417,7 +416,7 @@ intent, and any firing Layer 2 triggers:
      change surface) — return `Verdict: FAIL` with actionable findings matching
      the `sdlc/procedure/lifecycle/fix-review-findings` contract below.
    - **Pre-existing unrelated observations** — record separately with sanitized
-     reproduction steps for `deferrer` / `bug` intake, keeping this todo's
+     reproduction steps for `todo-orchestrator` (or optional `deferrer`) / `bug` intake, keeping this todo's
      scope bounded.
 
 ### 6. Tear down, record findings and the disposition
@@ -489,7 +488,7 @@ Blocking Defects:
      Closure: <required behavioral outcome within frozen scope>
 
 Pre-existing Observations:
-- None (or sanitized reproduction steps for deferrer/bug intake)
+- None (or sanitized reproduction steps for continuing-owner / optional deferrer / bug intake)
 
 Verdict: PASS | FAIL | BLOCKED | TIER_0_SKIP
 ```

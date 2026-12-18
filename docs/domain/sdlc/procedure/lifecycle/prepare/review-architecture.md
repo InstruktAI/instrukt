@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'Architecture review phase. Validate the architecture artifact against the approved PRD, project architecture, codebase reality, and platform defaults.'
+description: 'Optional specialist architecture review. Independently challenge an architecture design against the approved intent, project homes, smallest working existing-path extension, and codebase reality.'
 visibility: local
 role: architecture-reviewer
 parameters:
@@ -13,22 +13,20 @@ parameters:
 ## Required reads
 
 - general
-- [general/principle/agent-boundaries](../../../../general/principle/agent-boundaries.md)
 - [sdlc/procedure/lifecycle/review](../review.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
-- [sdlc/principle/design-fundamentals](../../../principle/design-fundamentals.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/state-storage](../../../policy/state-storage.md)
-- [general/policy/command-contract-read](../../../../general/policy/command-contract-read.md)
 
 ## Goal
 
-Validate that the architecture preserves and can reach the independently
-reviewed and human-approved target while reconciling it with current code,
-credible intended state, relevant solution evidence, operational concurrency,
-and platform defaults. Reject unsupported invention, status-quo absorption, and
-designs whose measured premises or standing-principle compliance fail to reach
-the target.
+Optional specialist review invoked when a separate architecture pass is
+dispatched (or used as an independent architectural challenge). Validate that
+the architecture preserves and can reach the approved target economically while
+reconciling it with current code, project homes, credible intended state,
+relevant solution evidence, and operational concurrency. Reject unsupported
+invention, parallel mechanisms where a smaller working extension of an existing
+path suffices, and status-quo absorption.
 
 ## Preconditions
 
@@ -42,22 +40,29 @@ First read the sdlc principles that apply to this work, as listed in the `sdlc` 
 
 ### 1. Read context
 
-- Apply the artifact-discovery rule from `preparation-artifact-quality`
-  (`instrukt todo artifacts list {slug}`) — read `log` when present, and any
-  other present artifact relevant to this review.
+- List the slug's artifacts (`instrukt todo artifacts list {slug}`) without
+  reading author design reasoning yet (`log` may carry the owner's proposed
+  design).
 - `instrukt todo artifacts read {slug} prd` — the approved product contract.
-- From the PRD and the code alone, before any design material, name the
-  nearest existing in-system path that does the same job and the primitives
-  the work's external systems offer for it, read from their current
-  documentation (`sdlc/procedure/lifecycle/prepare/architecture`, step 1a).
-  This is the baseline step 3 judges the design against.
-- In the same pass, before any design material, classify each piece of state
-  the PRD's outcomes touch under `sdlc/policy/state-storage` — first judging
-  whether it earns durable persistence at all or belongs strictly in memory,
-  logs, or live transport. Step 2 compares the design against this
+- From the PRD and the code alone, before any design material or `log`, name
+  the nearest existing in-system path that does the same job, read the
+  primitives the work's external systems offer for it from their current
+  documentation (`sdlc/procedure/lifecycle/prepare/architecture`, step 1a), and
+  construct the **smallest working extension** of the governing paradigm and
+  existing path that satisfies every approved outcome. This independent baseline
+  is what Step 3 judges every structural decision in the proposed design
+  against.
+- In the same pass, before any design material or `log`, classify each piece of
+  state the PRD's outcomes touch under `sdlc/policy/state-storage` — first
+  judging whether it earns durable persistence at all or belongs strictly in
+  memory, logs, or live transport. Step 2 compares the design against this
   classification.
-- `instrukt todo artifacts read {slug} architecture` — the delivery reasoning
-  under review.
+- Walk the governing-contracts entry points yourself before you read the
+  artifact's Governing contracts section, then compare
+  (`preparation-artifact-quality`, Governing contracts).
+- **Only now read the proposed design and author notes:** read `log` when
+  present, `instrukt todo artifacts read {slug} architecture`, and any other
+  relevant present artifacts.
 - Discover the complete documentation change set directly from the worktree's
   diff under `docs/` against its merge base with canonical main (covering new
   pending snippets, companions, in-body pending markers, ADRs, frontmatter
@@ -65,9 +70,6 @@ First read the sdlc principles that apply to this work, as listed in the `sdlc` 
   `--target {slug}` pending view compared with its current
   contract — the design under review is the pending material, not the live text.
 - Relevant code paths cited by the artifact.
-- Walk the governing-contracts entry points yourself before you read the
-  artifact's Governing contracts section, then compare
-  (`preparation-artifact-quality`, Governing contracts).
 
 ### 2. Verify grounding
 
@@ -106,12 +108,15 @@ outcome merely because the current implementation lacks a convenient path. A
 departure from current code may be correct; it must name the collision, the
 evidence, and why the target earns the change.
 
-For every structural decision, build the alternative the governing paradigm
-already gives before you read the author's reasoning. Reject a decision that
-never weighs that alternative, rejects it without an argument, or places an
-operation callers see outside its governing paradigm without saying what those
-callers then wait for (`preparation-artifact-quality`, Structural decisions
-carry architecture review).
+For every structural decision, compare the proposed design against the smallest
+*working* extension you independently constructed in Step 1 (before reading
+`log` or `architecture`). Reject a decision that never weighs a real working
+extension (comparing only against obviously inadequate strawmen), rejects it
+without concrete evidence, adds a new state owner or recovery protocol an
+existing owner can absorb, or places an operation callers see outside its
+governing paradigm without saying what those callers then wait for
+(`preparation-artifact-quality`, Structural decisions carry architecture
+review).
 
 Against the baseline of the existing path and external primitives named in
 step 1, judge every part of the design that departs from them as a cost the
@@ -149,9 +154,10 @@ returns to intake rather than editing intake's pending block in place.
 
 ### 4. Write the complete review report
 
-Write `architecture-review-findings` on every pass before stamping, including
-every executed lane, the arithmetic verdict, and a clean-pass analysis when no
-findings remain:
+Write `architecture-review-findings` on every pass before stamping, covering
+the relevant organizing lenses and triggered checks, the arithmetic verdict,
+and concise clean-pass substance when no findings remain (no mandatory `N/A`
+inventories):
 
 ```bash
 instrukt todo artifacts write {slug} architecture-review-findings <content>

@@ -23,41 +23,52 @@ Gates (all required):
   resting on inspectable premises or named assumptions.
 - Success criteria describe observable outcomes rather than mechanisms or
   concrete proof.
-- Product intent has passed independent preparation review before human
-  approval. For no-PRD work, plan review applies the same contract to the
-  plan's _Intent & scope_.
+- For `kind: feature` (and any todo carrying a PRD), product intent passes
+  independent PRD review before human approval. For no-PRD work (`change` or
+  `bug`), the continuing engineering owner's design/scope (or optional
+  `implementation-plan`'s _Intent & scope_ when drafted) stays anchored to
+  `input` (and `diagnosis` for bugs) and is checked at independent build review
+  (or optional plan review).
 
-2. **Scope & size**
-   - The work is one coherent, bounded delivery. Execution may span builder
-     sessions only when the implementation plan provides durable task
-     boundaries, completed-work evidence, and an unambiguous resumption point,
-     so continuation requires no rediscovery.
-   - Cross-cutting changes are called out explicitly and justified.
+2. **Scope, increments & engineering feedback**
+   - **Separate product cutover from engineering increments.** An indivisible
+     product outcome (one eventual activation or user-visible cutover) does not
+     require an indivisible engineering feedback cycle. Before build entry on
+     substantial work, identify the riskiest seam or external boundary and the
+     thin compiling increment that will prove it first; execute that thin
+     increment immediately after crossing build entry (`--build-started`) and
+     challenge its interfaces before expanding the rest of the delivery.
+   - Cross-cutting changes are called out explicitly and justified against the
+     nearest existing end-to-end operation.
    - Every behavior, invariant, state transition, validation rule, and
      vocabulary decision has one named bounded-context owner. Cross-context
      work is partitioned into owner-local changes joined by explicit contracts;
      todo coherence never creates shared ownership.
-   - Multiple phases remain tasks in one todo when they share an indivisible
-     cutover or observable outcome. They become dependent todos only when the
-     resulting pieces pass the coherence test below.
+   - Multiple phases remain inside one todo (using compiling increments and
+     early seam proof in `<slug>/work`) when they share an indivisible product
+     cutover, or split into dependent todos when independent increments can
+     land cleanly behind an inactive setting or deliver standalone value.
 
-   **Splitting heuristics — read the code before deciding:**
-   - **Ground first.** Open the actual source files listed in the input before
-     deciding to split. Estimate change volume and complexity, not files or
-     plan tasks counted. A 3-line edit across 15 files is one bounded delivery.
-     Never split based on the input description alone.
-   - **Coherence test.** One behavior = one todo. A model change flowing through
-     its consumers (DTOs, renderers, CLI flags, tests) is one behavior, not four.
-     Only split when the pieces are independently shippable AND independently
-     valuable. If splitting creates a half-working codebase, don't split; give
-     the coherent delivery durable execution boundaries instead.
-   - **Detail inverts complexity.** A detailed input with exact file paths, line
-     numbers, and before/after code means the approach is fully known. Treat
-     detail as reducing the case for splitting — the discovery is done, what
-     remains is mechanical execution.
-   - **Coordination cost.** Splitting creates inter-todo dependencies, state
-     management, review overhead, and sequencing complexity. If the coordination
-     cost exceeds the session-size benefit, don't split.
+   **Splitting heuristics — ground in code before deciding:**
+   - **Ground first.** Open the actual source files and working sibling
+     capabilities before deciding whether to stage increments in one worktree
+     or split into dependent todos. Judge architectural risk, new durable
+     state, and blast radius — not file counts or task counts. Never decide
+     from the input description alone.
+   - **Coherence vs. feedback risk.** One cohesive behavior normally stays one
+     todo. Split into dependent todos either when pieces are independently
+     valuable OR when separating a foundational seam (for example, a runtime
+     adapter capability, a shared schema migration, or a reusable domain
+     extension) prevents a speculative monolith and lets the seam be verified
+     independently on `main` before dependent work builds on it.
+   - **Treat detailed inputs as hypotheses, not mechanical scripts.** A detailed
+     input naming files or mechanisms does not mean brownfield discovery is
+     finished; verify every named seam against current code and external
+     contracts before committing to it.
+   - **Coordination cost.** Splitting creates inter-todo dependencies and
+     sequencing overhead; where compiling increments inside one `<slug>/work`
+     worktree provide the same early proof with less overhead, prefer internal
+     increments.
 
 3. **Delivery quality**
 
@@ -92,15 +103,16 @@ Gates (all required):
 6. **Security awareness (when applicable)**
    - If the change introduces or modifies API endpoints, authentication or
      authorization boundaries, data handling, user input paths, or credential
-     management, or changes the protection a delivery relies on, requirements
-     must identify security implications and the
-     implementation plan must include specific tasks to address them.
+     management, or changes the protection a delivery relies on, the continuing
+     owner's design (or optional implementation plan) must identify security
+     implications and concrete mitigations.
    - If the change has no security surface, this gate is automatically satisfied.
    - Triggered by changes to trust boundaries, data flows or security controls.
 7. **Performance sensitivity (when applicable)**
    - If the change touches hot paths, large dataset operations, latency-critical
-     flows, or resource-intensive operations: requirements must note the
-     performance constraints and the implementation plan must address them.
+     flows, or resource-intensive operations: the continuing owner's design (or
+     optional implementation plan) must note the performance constraints and
+     address them proportionately.
    - If the change is not performance-sensitive, this gate is automatically
      satisfied.
    - Triggered when the change affects throughput, latency, or resource
@@ -130,9 +142,11 @@ Remediation playbook:
   reason, inspectable premise, or named assumption.
 - Valuable outcome omitted → re-run the open shaping questions and revise the
   current slice.
-- Too large for one uninterrupted execution context → establish durable task
-  boundaries and resumption evidence first; split only when the resulting
-  todos are independently shippable and independently valuable.
+- Too large for one uninterrupted execution context → stage compiling
+  increments with early seam proof inside `<slug>/work` and durable resumption
+  notes first; split into dependent todos when pieces are independently
+  shippable and valuable OR separating a foundational seam lets it verify
+  independently on `main` before dependent work builds on it.
 - Unknown approach → gather authoritative solution evidence before planning.
 - Unresolved or shared ownership → resolve the context boundary and contracts
   before planning implementation; current placement, hosting, or caller
@@ -153,11 +167,12 @@ Remediation playbook:
 
 ## Enforcement
 
-- The prepare phase and its independent review gates produce artifacts that
-  satisfy these readiness properties.
-
-- Orchestrators must not dispatch build work for items that haven't completed
-  prepare.
+- For substantial work, the continuing engineering owner (or a specialist
+  planning pass when dispatched) grounds discovery, identifies the nearest
+  existing end-to-end operation, and establishes the first falsifying seam
+  check before broad implementation.
+- Human approval gates (`prd`, `task`, and `irreversible` sign-off where
+  applicable) remain enforced before work crosses their boundary.
 
 ## Exceptions
 

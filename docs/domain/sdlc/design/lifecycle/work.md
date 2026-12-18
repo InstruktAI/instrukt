@@ -1,5 +1,5 @@
 ---
-description: 'Work phase design: build-review-fix loops, artifact consumption rules, and role focus for realizing prepared changes.'
+description: 'Work phase design: continuing engineering ownership from thin-slice proof through implementation, independent whole-change review, live verification, and upward design reconsideration.'
 visibility: internal
 ---
 
@@ -11,44 +11,44 @@ visibility: internal
 
 ## Purpose
 
-Define how prepared artifacts are realized into code through iterative
-build-review-fix loops.
+Define how authorized intent is realized into economical, verified code through
+continuing engineering ownership paired with independent exact-SHA review and
+live behavioral verification.
 
 ## Inputs/Outputs
 
 **Inputs**
 
-- `prd`
-- optional `architecture`
+- `input` (and approved `prd` for features, or settled `diagnosis` for bugs)
+- project `homes`, domain specs, and working sibling capabilities
 - in-scope feature-spec scenarios
-- `implementation-plan`
+- optional `architecture` or `implementation-plan` when specialist passes ran
 - computed supporting context and evidence where automation can provide it
 
 **Outputs**
 
-- implemented change
-- review findings
-- approved change ready for integration
+- implemented change and pending contract updates in `<slug>/work`
+- independent whole-change review findings (`build_review`) and live verification findings (`--verification`)
+- approved, verified exact candidate HEAD ready for integration
 
 ## Invariants
 
-- Build consumes the full prepare artifact chain rather than treating any single
-  artifact as sufficient truth.
-- Review validates both local correctness and upstream artifact fidelity.
-- Fixes are treated as new work that must be re-reviewed, not as automatically
-  safe patches.
-- Automation supplies supporting evidence and checks, but work quality still
-  depends on judgment during build, review, and fixes.
-- Work is iterative by default; rigor comes from explicit loops, not from
-  assuming one-pass implementation.
-
-- The implementation worker (`builder`) consumes prepare artifacts, in build
-  and in remediation rounds alike; it
-  never rewrite them. A finding is resolved by changing code, or — when it
-  reveals the intent or plan itself is wrong — by kicking back to
-  `todo-orchestrator`. A builder never edits a prepare artifact to make
-  a finding pass; `todo-orchestrator` makes PRD edits itself and routes plan
-  edits to `planner` on the same `<slug>/work` worktree.
+- Authorized intent (`input`, approved `prd`, `diagnosis`) and standing
+  invariants bind delivery; technical designs and optional plans are
+  falsifiable hypotheses, not stone tablets.
+- One continuing engineering owner (`todo-orchestrator`) normally owns
+  discovery, thin-slice proof, implementation, pending docs, and remediation
+  directly in `<slug>/work` while no child workspace attempt is open; a
+  delegated `builder` worker is optional when delegation earns its keep (and
+  never edits upstream prepare artifacts while delegated).
+- Independent exact-SHA static review (`build-reviewer`) and independent live
+  behavioral verification (`verifier`) always run in separate sessions distinct
+  from every writer.
+- Fixes are treated as new work that must be re-reviewed, and repeated
+  failures on the same invariant or disproportionate machinery trigger upward
+  design reconsideration rather than symptom patching.
+- Automation supplies supporting evidence and mechanical integrity checks,
+  while engineering judgment governs architectural economy, review, and fixes.
 
 ## Primary flows
 
@@ -56,17 +56,19 @@ build-review-fix loops.
 
 Goal:
 
-- realize the prepared artifacts in code
+- prove risky seams early via a thin executable slice, then realize authorized
+  intent economically with continuous deterministic checks
 
 Lead/support:
 
-- `B` leads
-- `A` supports
+- Continuing engineering owner (`todo-orchestrator`, or optional delegated `builder`) leads
+- Independent adversarial peer supports on consequential architectural turns
 
 How rigor is preserved:
 
-- execution is constrained by `prd + optional architecture + feature-spec scenarios + implementation-plan`
-- `A` prevents drift away from intended outcome and user value
+- execution stays bound to authorized intent, project `homes`, single
+  bounded-context ownership, and ongoing architectural-cost interrogation
+- risky seams compile and run against real contracts early before broad expansion
 
 Automation supplies:
 
@@ -87,49 +89,59 @@ Exit condition:
 
 Goal:
 
-- validate the built change against intent, acceptance, execution, and quality
+- validate the built change whole against intent, architectural economy,
+  correctness, security/privacy, and real-boundary proof
 
-Lead/support:
+Owner / independence:
 
-- `A` leads
-- `B` supports
+- independent `build-reviewer` executes whole-change static review on the exact
+  committed candidate HEAD
+- independent `verifier` executes black-box live behavioral verification on the
+  real runtime surface when warranted (`sdlc/policy/live-verification`)
 
 How rigor is preserved:
 
-- review asks whether the right thing was built correctly
-- `B` pressures technical rigor, edge handling, and structural correctness
+- review asks whether the right thing was built economically and correctly
+  without sharing authoring context with the producer
+- orthogonal static and black-box checks catch both design/structural defects
+  and real-surface behavioral escapes
 
 Automation supplies:
 
-- diffs, failing/passing evidence, computed scope, and other factual review
-  inputs where available
+- exact committed diffs, failing/passing evidence, ledger state, and other
+  factual review inputs where available
 
 Human/AI touchpoint:
 
-- AI can perform most review work
-- humans enter where acceptance, risk, or product meaning requires explicit
-  judgment
+- AI performs independent review and live verification
+- humans enter where product acceptance, exposure, or irreversibility requires
+  explicit human judgment
 
 Exit condition:
 
-- findings are explicit enough to either approve the change or send it back for
-  targeted rework
+- findings are explicit and evidence-backed enough to either approve the exact
+  HEAD or send it back for targeted remediation or design reconsideration
 
 ### Fix and re-review
 
 Goal:
 
-- resolve findings without losing alignment
+- resolve valid findings (or simplify flawed mechanisms upward) without losing
+  alignment with authorized intent
 
-Lead/support:
+Owner / independence:
 
-- `B` leads fixes
-- `A` supports and then leads re-review
+- continuing engineering owner (`todo-orchestrator`, or optional delegated
+  producer when one wrote the change) leads remediation and design
+  reconsideration
+- independent `build-reviewer` (and `verifier` where warranted) re-verify the
+  resulting exact HEAD
 
 How rigor is preserved:
 
-- fixes remain bound to the same authority chain
-- every loop must close by re-validating the actual resolved change
+- fixes remain bound to authorized intent and engineering precedence
+- every remediation round closes by independently re-validating the exact
+  resulting commit rather than assuming patches are safe
 
 Automation supplies:
 
@@ -149,11 +161,11 @@ Exit condition:
 
 ### Work loop matrix
 
-| Step     | Main question                                | Lead | Support | Rigor mechanism                                                  |
-| -------- | -------------------------------------------- | ---- | ------- | ---------------------------------------------------------------- |
-| `build`  | Can we realize the prepared truth correctly? | `B`  | `A`     | build stays bound to PRD, architecture context, specs, and plan  |
-| `review` | Did we build the right thing correctly?      | `A`  | `B`     | review checks intent, acceptance, and technical quality together |
-| `fix`    | Can we resolve the finding without drift?    | `B`  | `A`     | fixes remain tied to the same artifact chain and are re-reviewed |
+| Step | Main question | Owner | Rigor mechanism |
+| --- | --- | --- | --- |
+| `build` | Can we prove risky seams early and realize authorized intent economically? | Continuing engineering owner (`todo-orchestrator`, or optional `builder`) | Bound to authorized intent, `homes`, single-context ownership, thin-slice proof, and ongoing architectural-cost interrogation |
+| `review` | Is this change a good, economical evolution serving the authorized outcome? | Independent `build-reviewer` | Whole-change evaluation across five lenses, primary-source baseline first, consequence-based blocking findings |
+| `fix` | Should we fix locally or reconsider the design? | Continuing engineering owner (or optional `builder`) | Re-reviewed on exact HEAD; repeated invariant failure or disproportionate machinery reopens the design |
 
 ## Failure modes
 

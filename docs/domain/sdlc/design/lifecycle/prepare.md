@@ -1,5 +1,5 @@
 ---
-description: 'Prepare phase design: todo-orchestrator performs intake itself, routes the other preparation primitives (architect, planner) in <slug>/work and submits each derived artifact to an independently dispatched reviewer. PRD is the human approval gate.'
+description: 'Prepare phase design: todo-orchestrator performs feature intake with independent PRD review and human approval, and owns continuing technical discovery directly (with optional specialist architect/planner passes when scale or contention warrants them).'
 ---
 
 # Prepare — Design
@@ -10,16 +10,18 @@ description: 'Prepare phase design: todo-orchestrator performs intake itself, ro
 
 ## Purpose
 
-Define how preparation produces the aligned artifacts that downstream
-implementation consumes.
+Define how preparation turns a problem impulse into grounded intent and
+falsifiable technical direction without forcing a mandatory conveyor belt.
 
-Prepare exists to turn a problem impulse into build-ready truth. One unified
-`todo-orchestrator` routes preparation in prose from the factual ledger. It
-performs intake itself, in the conversation the human reaches it in, and
-dispatches focused role workers (optional `architect`, `planner`)
-in `<slug>/work` for the other steps the todo needs. Each derived artifact is
-verified by an independently dispatched reviewer session. The PRD is verified
-by the human, who is the sole authority on intent.
+One continuing `todo-orchestrator` drives the todo in prose from the factual
+ledger. For `feature` work it performs intake itself in the human's
+conversation, routes the PRD through independent `prd-reviewer`, and obtains
+human PRD approval. Once intent is settled, the continuing engineering owner
+handles discovery, design notes, and early thin-slice proof directly in
+`<slug>/work` by default — invoking optional specialist `architect` or
+`planner` passes (and their reviewers) only when cross-cutting scale,
+multi-session coordination, or architectural contention genuinely warrants
+separate artifacts.
 
 ## Inputs/Outputs
 
@@ -27,48 +29,32 @@ by the human, who is the sole authority on intent.
 
 - whatever the todo carries: a brain dump (`input`), existing artifacts, or
   any other starting state — all treated as input to the process
-- the codebase (ground truth)
-- the todo list (signal about project direction and adjacent work)
+- the codebase, project `homes`, and working sibling capabilities (ground truth)
+- the todo list (signal about project direction and overlapping shared-contract work)
 - applicable documentation and domain context
 - whether a human is in the conversation, read from the conversation itself
 
 **Outputs**
 
-- `prd` (intake) — plus the feature spec snippet with Gherkin for Category A work
-- architecture: structural domain-spec / design-doc snippet updates plus the `architecture` delivery-reasoning artifact (when not skipped)
-- `implementation-plan`
+- `prd` (intake, `kind: feature`) — plus the feature spec snippet with Gherkin for Category A work
+- concise falsifiable design note in `log` (or optional `architecture` + pending design snippets / optional `implementation-plan` when specialist passes run)
 
 ## Invariants
 
-- One unified `todo-orchestrator` drives the lifecycle in prose from the factual
-  ledger (`instrukt todo show <slug> --json`), dispatching only the preparation
-  primitives that earn their keep in `<slug>/work`. Bounded bugs and small
-  localized changes may fast-track directly to build and independent review;
-  non-trivial changes and features run the appropriate preparation steps.
-
-- Each preparation primitive has its own procedure. Intake
-  (`sdlc/procedure/lifecycle/prepare/intake`) is the orchestrator's own work,
-  so the Product Owner's words reach the PRD's author directly. Architecture
-  (`architect` → `sdlc/procedure/lifecycle/prepare/architecture`) and Plan
-  (`planner` → `sdlc/procedure/lifecycle/prepare/plan-draft`) each have a
-  focused role.
-
-- The orchestrator starts on the model intake needs and steps down once the
-  PRD is approved, or at once for a todo with no intake
-  (`sdlc/procedure/lifecycle/overview`).
-
-- Reviewers are independently dispatched. Each derived artifact
-  (PRD, architecture, plan) is reviewed by a separate reviewer session
-  (`prd-reviewer`, `architecture-reviewer`, `plan-reviewer`). `todo-orchestrator`
-  reads the findings and verdict from the factual ledger before routing the next step.
-- The PRD is the human approval gate, enforced in code before
-  implementation or finalization for features and any todo carrying a `prd`.
-  Architecture and plan advance under reviewer judgment and prose orchestration.
-- The architecture step is optional and runs only when structural boundaries or
-  durable state change. Planning is optional for bounded bugs and small localized
-  changes on the fast track.
-- Each phase grounds in the prior phase's output. Human refinement at any
-  layer invalidates downstream approvals and re-enters the affected phase.
+- One continuing `todo-orchestrator` drives the lifecycle in prose from the
+  factual ledger (`instrukt todo show <slug> --json`), retaining its configured
+  frontier model through repository delivery rather than stepping down after
+  intake (`sdlc/procedure/lifecycle/overview`).
+- Feature intake (`sdlc/procedure/lifecycle/prepare/intake`) is the
+  orchestrator's own work so the human's words reach the PRD's author directly,
+  with independent `prd-reviewer` review before human approval (`prd_approved`
+  enforced in code before build or finalization).
+- Separate `architect`/`architecture-reviewer` and `planner`/`plan-reviewer`
+  passes are optional callable specialists, not mandatory stations. Technical
+  designs and plans remain falsifiable hypotheses subject to revision whenever
+  early executable proof or implementation evidence contradicts them.
+- Human refinement of intent invalidates downstream approvals and re-enters
+  intake.
 - Automation supplies supporting facts for judgment; it does not decide
   scope, trade-offs, or design quality on its own.
 - **Gherkin (`Given / When / Then`) belongs in the feature spec snippet, not in `prd`.**
@@ -87,34 +73,30 @@ by the human, who is the sole authority on intent.
 `todo-orchestrator` routes preparation in prose from the factual ledger rather
 than a fixed state machine:
 
-| Primitive    | Procedure                                       | Role      | Authority gate                          |
-| ------------ | ----------------------------------------------- | --------- | --------------------------------------- |
-| Intake       | `sdlc/procedure/lifecycle/prepare/intake`       | `todo-orchestrator` | `prd_approved` (human approval gate)    |
-| Architecture | `sdlc/procedure/lifecycle/prepare/architecture` | `architect` | `architecture_review` verdict `approve` |
-| Plan         | `sdlc/procedure/lifecycle/prepare/plan-draft`   | `planner` | `plan_review` verdict `approve`         |
-
-After each primitive completes, `todo-orchestrator` reads `instrukt todo show {slug} --json`
-and routes the next primitive in prose — dispatch an independent reviewer, pause
-for human approval, or advance to build in the same `<slug>/work` worktree.
+| Primitive | Procedure | Role | Default / Gate |
+| --- | --- | --- | --- |
+| Intake (`feature`) | `sdlc/procedure/lifecycle/prepare/intake` | `todo-orchestrator` + `prd-reviewer` | Required for `feature`; `prd_approved` (human gate) |
+| Discovery & design note | `sdlc/procedure/lifecycle/overview` / `build` | `todo-orchestrator` (continuing owner) | Default for all repo work; adversarial peer challenge on consequential turns |
+| Architecture (optional) | `sdlc/procedure/lifecycle/prepare/architecture` | `architect` (+ optional `architecture-reviewer`) | Optional specialist for substantial cross-cutting structural work |
+| Plan (optional) | `sdlc/procedure/lifecycle/prepare/plan-draft` | `planner` (+ optional `plan-reviewer`) | Optional specialist when coordination or multi-session resumption warrants a formal plan |
 
 ### Intake
 
 `todo-orchestrator` interviews the Product Owner — the human — and fills the PRD template
-via elicitation. PRD success
-criteria are outcome-shaped, in PO language. For Category A work it also
-authors the feature spec snippet's Gherkin acceptance scenarios in `<slug>/work`. When the
-work warrants it, `architecture_skipped` may be recorded with reason. It
-writes the PRD, dispatches its independent review and presents it for approval. The
-human is the sole authority on PRD correctness because only the human owns
-intent.
+via elicitation. PRD success criteria are outcome-shaped, in PO language. For
+Category A work it also authors the feature spec snippet's Gherkin acceptance
+scenarios in `<slug>/work`. It writes the PRD, dispatches independent
+`prd-reviewer`, and presents the reviewed PRD for human approval. The human is
+the sole authority on PRD correctness because only the human owns intent.
 
-### Derivation primitives (architecture, plan)
+### Optional specialist passes (architecture, plan)
 
-For each derivation primitive, `todo-orchestrator` dispatches the owning role in
-`<slug>/work`, then dispatches an independent reviewer session against the written
-artifact. On `approve`, `todo-orchestrator` advances to the next primitive or build;
-on `needs_work`, it routes findings back to the owning role for remediation and
-re-review.
+When scale, cross-cutting structural change, or multi-session coordination
+warrants a dedicated specialist pass, `todo-orchestrator` dispatches
+`architect` or `planner` in `<slug>/work` and optionally its independent
+reviewer (`architecture-reviewer` / `plan-reviewer`). Otherwise, the continuing
+owner proceeds directly from discovery and `--build-started` into thin-slice
+executable proof and implementation.
 
 ### No human in the conversation
 
@@ -123,28 +105,25 @@ With no human to interview, intake has no source for product intent beyond the
 authoring; a sparse or ambiguous one stops the prepare flow against `@input`
 rather than producing a PRD nothing authorized. `prd_approved` is the human's
 gate either way, so the chain pauses there until the human engages. Once the
-PRD is approved, all other phases (architecture, plan) proceed under reviewer
-authority.
+PRD is approved, engineering delivery proceeds autonomously under the
+continuing owner and independent review.
 
 ### Refinement
 
-When the human refines an artifact, the change classifies into one of four
-scopes:
-
-- **Intent-level** (new thinking, scope changes) → re-enter intake with the
-  delta. Downstream approvals invalidated.
-- **Architecture-level** (design-snippet change) → re-enter architecture
-  phase. Plan approval invalidated.
-- **Plan-level** (task adjustment) → re-enter plan phase.
+When the human refines intent, re-enter intake with the delta (downstream
+approvals invalidate). Technical refinements within settled intent are handled
+directly by the continuing engineering owner in `<slug>/work` (or routed to an
+optional specialist pass if one is active).
 
 ### Drift
 
 When the factual ledger reports that artifact-referenced paths, snippets, or
-dependencies changed since an artifact was authored, `todo-orchestrator`
-dispatches a lean `sdlc/procedure/lifecycle/prepare/drift-analyze` worker. It
-stamps each pending artifact as `cosmetic` or `substantive`. Substantive drift
-invalidates the affected review/approval and `todo-orchestrator` re-derives the
-affected artifact before continuing.
+dependencies changed since a preparation artifact was authored, the continuing
+engineering owner — or an optional dispatched
+`sdlc/procedure/lifecycle/prepare/drift-analyze` worker — adjudicates and
+stamps `--drift-reviewed` as `cosmetic` or `substantive`. Substantive drift
+invalidates affected reviews (and PRD approval for substantive PRD drift) so
+the affected artifact is re-derived before continuing.
 
 ## Failure modes
 

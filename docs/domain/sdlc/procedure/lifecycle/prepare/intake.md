@@ -65,8 +65,8 @@ writing feature artifacts.
   runtime surfaces.
 - **Domain spec touchpoints** — if intake identifies that a delivery WILL
   require domain spec updates (new aggregates, new events, refined
-  invariants), note them in the PRD scope. The architecture phase authors
-  those updates.
+  invariants), note them in the PRD scope. The continuing owner (or an optional
+  architecture specialist when warranted) authors those pending updates.
 
 The PRD is scaffolding. The feature spec snippet — when warranted — is the
 durable behavioral contract that survives delivery.
@@ -103,8 +103,12 @@ Decision rule:
 
 - **Single-pillar feature** → regular todo flow. Author the feature spec under
   the touched context's directory; one todo carries the work.
-- **Multi-pillar feature, slices INDEPENDENT** → create a container todo first,
-  then one child per pillar using `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <container>`. Read the container's full scope first; each
+- **Multi-pillar feature, slices INDEPENDENT** → apply Step 4's grouping
+  safeguards (creation-time `--after` ordering for any dependent slices,
+  first-revision holds plus written-ahead carrier reassignment onto `main`
+  whenever parent pending documentation is already published on `main`, and no
+  stranded local pending carriers): create a container todo first, then one
+  child per pillar using `instrukt todo create <child> "<child-content>" --kind <k> --approved --group <container> [--after <dep>]`. Read the container's full scope first; each
   child partitions the parent's existing scope — adding no functional or business
   scope absent from the parent. A child that needs scope not present in the parent
   is a NEW todo, not a grouped child. Each child owns its own feature spec(s) 1:1;
@@ -267,8 +271,11 @@ pattern as the duplicate triage in `diagnose`:
   message (the configured runtime message instruction), substance only — no
   acknowledgement, no echo. Never block on it: if that session is absent or flaky,
   move on.
-- A **dormant prepared/unclaimed** todo this premise depends on → record the edge:
-  `instrukt todo update {slug} --after {dep}`. The edge **records the ordering
+- A **dormant prepared/unclaimed** todo this premise depends on → read current
+  prerequisites from `instrukt todo show {slug}` and record the edge preserving
+  every still-live prerequisite (omitting already-delivered prerequisites, since
+  `--after` replaces the full list and resolves live slugs):
+  `instrukt todo update {slug} --after <live-existing>,{dep}` (or `--after {dep}` when none are live). The edge **records the ordering
   dependency that gates dispatch** — an unmet dependency holds the dependent until
   the dep is satisfied. That gate is the reliable backbone; the message above is
   the best-effort enhancement on top of it.
@@ -379,21 +386,18 @@ form, or implementation outline.
 
 The BA states routing decisions in the user's register — does not ask the user to make technical choices they have no basis for. Example phrasings:
 
-- "This work needs no separate architecture phase. After PRD review and your approval, preparation proceeds to planning."
+- "After PRD review and your approval, I will design the boundary, prove the riskiest seam early, and build it directly without separate ceremony phases."
 - "This feels like a lot to tackle in one go. Let me propose breaking it into smaller pieces we can tackle one at a time."
 - "I think we have what we need. Let me write the PRD and you can review."
 
 Calibration applies: for a novice PO, frame in goals and outcomes; for an expert PO, compressed technical terms are fine.
 
-### 4. Assess size and skip decisions for downstream phases
+### 4. Assess size, decomposition, and irreversibility
 
-As the conversation progresses, the BA senses the size and nature of the work and makes routing decisions:
+As the conversation progresses, assess the size and nature of the work and decide how to route it:
 
-- **Small work** (single-file change, copy edit, simple modification) → BA may stamp `architecture_skipped` with reason at the end of intake. Downstream goes from PRD straight to plan.
-- **Standard work** (typical feature) → full chain: PRD → Architecture → Plan.
-- **Large / epic work** → the BA decides the breakdown under the scope-and-size gate (`sdlc/policy/definition-of-ready`) and orients the PO in plain register before acting (`general/policy/leadership`). Creates a container todo, then one child per part using `instrukt todo create <child> "<content>" --kind <k> --approved --group <container>`. Each child gets its own prepare/work track.
-
-Skip stamps carry a `reason` field describing why the phase isn't needed for this work.
+- **Small or standard work** — once the PRD is reviewed and approved, continue directly into continuing-owner discovery, design, early thin-slice proof, and build under `sdlc/procedure/lifecycle/overview`. No separate `architecture_skipped` ceremony stamp is needed on the default route; call optional specialist preparation (`architect`/`planner`) only when genuinely warranted (cross-cutting redesign, major new persistence/protocol contracts, or multi-session coordination).
+- **Large / epic work** — ground the decomposition decision in actual source files and working sibling capabilities under the scope-and-size gate (`sdlc/policy/definition-of-ready`, Gate 2) and orient the PO in plain register before acting (`general/policy/leadership`). Keep one cohesive delivery with internal compiling increments and early seam proof in `<slug>/work` when pieces share a coordinated cutover or internal increments offer equivalent proof with less overhead. Only when Gate 2 grounds an inter-todo split (independently valuable shippable slices, or separating a foundational seam onto `main` first to prevent a speculative monolith) create grouped children via `instrukt todo create <child> "<content>" --kind <k> --approved --group <container> [--after <dep>]` — creating any foundational/prerequisite child first and passing `--after <foundation>` at creation time for every dependent child so grouping (which adds no dependency edge on its own) never makes dependent children eligible before their foundation delivers, preserving every still-live prerequisite (omitting already-delivered ones) on any later `--after <live-existing>,<new>` update, and handling any existing parent pending documentation cleanly: whenever parent pending carriers are already published on `main` (or whenever publishing partitioned pending carriers ahead), create affected children **held from their first revision** naming the reassignment branch's merge onto `main` and publish the partitioned carriers onto `main` via the written-ahead one-off worktree, review, and `instrukt repo submit` path (`sdlc/policy/todo-creation-discipline`) so no parent markers remain orphaned on `main` and no foundation delivery folds dependent contracts prematurely; when parent pending docs exist only locally (absent from `main`), either publish them ahead that way or carry each child's contract slice in its `input` for authoring in `<child>/work` (the first grouped child permanently converts the parent into a stateless structural holder, with each child carrying its own prepare/work track).
 
 **Irreversibility classification (repository todos only).** Evaluate in prose whether this specific todo crosses a one-way door whose harm reverting a commit cannot undo — such as lossy or destructive data/schema changes, breaking published or external contracts, moving a security or trust boundary, or unrecallable external side effects (`general/principle/intelligence-boundaries`). Never classify `kind: task` todos and never rely on pre-declared project area lists or code heuristics. When the todo crosses a one-way door, record the irreversible classification and reason with `instrukt todo stamp` (see its help for exact flags; `general/policy/command-contract-read`) and state the crossing, mitigation factors, and rollback/recovery posture in `prd` under **Risks, deferrals, and open decisions** so human accountability and independent review see it upfront (`general/policy/leadership`).
 
@@ -454,11 +458,11 @@ corrected PRD, the claimant records `prd_approved` and advances normally.
 
 ### 7. Final step — continue the feature route
 
-When the PRD (and any size-based `architecture_skipped` stamp) is written and
-its review approves, continue under `sdlc/procedure/lifecycle/overview`:
-present the reviewed PRD for the human's approval (unclaiming while waiting
-so the runner wakes you when the approval arrives), and advance to
-architecture, planning, or build once approved.
+When the PRD is written and its review approves, continue under
+`sdlc/procedure/lifecycle/overview`: present the reviewed PRD for the human's
+approval (unclaiming while waiting so the runner wakes you when the approval
+arrives), and advance into continuing-owner design and build (or optional
+specialist preparation when warranted) once approved.
 
 ## Outputs
 
@@ -469,15 +473,15 @@ architecture, planning, or build once approved.
 
 - **`prd` artifact** — written via `instrukt todo artifacts write {slug} prd <content>`, following the PRD template structure for every confirmed feature.
 - **Feature spec snippet** at `docs/project/spec/feature/<context>/<concept-name>.md` — produced for human-facing and agent/operator-facing behavioral features alike. Concept-named, never slug-named. Its new or changed material is pending under this slug.
-- **Domain spec / CLI-surface spec / architecture doc touchpoints noted in PRD** — when the behavioral feature also changes domain or cross-cutting design. The architecture phase authors the actual updates; intake names the affected docs in the PRD's "Docs to author or update" section.
+- **Domain spec / CLI-surface spec / architecture doc touchpoints noted in PRD** — when the behavioral feature also changes domain or cross-cutting design. The continuing owner (or an optional architecture specialist) authors the pending updates; intake names the affected docs in the PRD's "Docs to author or update" section.
 - **Kind mismatch** — a kind decision under `sdlc/procedure/lifecycle/overview` instead of feature-lane artifacts.
 - **`prd_approved` stamp** — recorded when the human confirms, or when the
   review report concludes that the human's earlier approval carries. The human
   always owns the intent it records.
-- **Skip stamp** when applicable: `architecture_skipped`, with reason.
-- **`work_split` stamps** when the BA breaks the work down — references to child slugs.
+- **Grouped child todos** when a grounded Gate 2 split is executed — created via `--group <container>`, with each child carrying its own slice and prepare/work track while the parent becomes a stateless structural holder.
 - **Dependency edges + overlap reconciliation** (step 1.6) — an undeclared
-  dependency is recorded via `instrukt todo update {slug} --after {dep}`; overlap
+  dependency is recorded preserving every still-live prerequisite via
+  `instrukt todo update {slug} --after <live-existing>,{dep}` (or `--after {dep}` when none are live); overlap
   where this premise yields is reconciled into the PRD Scope or surfaced to the PO;
   a supersession is escalated to the human, and a superseded todo already building
   is halted only on certainty.

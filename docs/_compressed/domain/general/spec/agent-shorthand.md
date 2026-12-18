@@ -1,6 +1,6 @@
 ---
-source_sha256: cd39829bef5a2cf72fe0f9a1b9e531a58ecc4a75350094906838aec3a5f9ea3a
-model: gpt-6.2-sol
+source_sha256: 9f17299b206f3ac8c0fd73045e88a1a11241df08f1a0bede4ef2e5f57877ad65
+model: gemini-4-neon
 ---
 - agent shorthand = protocol for compression when enabled, not when to enable; [general/principle/communication-compression](../principle/communication-compression.md) governs opt-in.
 - MUST default every exchange to `L1`; higher levels require explicit human authorization | verified agent-only channel genuinely without human observer.
@@ -31,7 +31,8 @@ model: gpt-6.2-sol
 - MUST use fixed notation, explained by one legend per rendering holding units -- readers across models and people lack shared working context.
 - MUST use plain ASCII only, no typographic quotes, dashes, arrows or other non-ASCII symbols.
 - MUST use one flat list, each line `- `, one line per rule; headings only for source parts reader must distinguish; ordered steps stay numbered.
-- MUST open rule lines with one keyword: `MUST` = required; `NEVER` = forbidden; `MAY` = permitted not required; `PREFER` = default yielding to stated reason; rule in telegraphic words.
+- MUST open rule lines with one keyword matching source modality: `MUST` = inviolable requirement; `NEVER` = inviolable prohibition; `MAY` = permitted not required; `PREFER` = rebuttable default, `SHOULD` or craft guidance yielding to stated reason or higher-tier concern; rule in telegraphic words.
+- NEVER upgrade a `SHOULD`, default or preference into `MUST` or `NEVER`.
 - MUST put reason after ` -- ` in one clause naming invariant protected or failure prevented.
 - fact line = `<term> = <meaning>` (term rules rest on).
 - connectives = `->` leads to or then; `|` or; `vs` two forces in tension.

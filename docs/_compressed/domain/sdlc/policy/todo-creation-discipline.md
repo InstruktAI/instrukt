@@ -1,6 +1,6 @@
 ---
-source_sha256: 2c43bd01923ede7433926b40534a717fb240147d960dfd691d47efeaf15b0cc0
-model: claude-opus-5-5
+source_sha256: ed2503d2f6cc2ce2f04b01f59fa558a2a67b870ea7fa4a609ca85d89bfd7b9b3
+model: gemini-4-neon
 ---
 - MUST apply configured action values to identified assignment and session.
 
@@ -36,7 +36,7 @@ model: claude-opus-5-5
 
 ## Decide before creating
 
-- MUST write pending contracts before plan; author per `general/policy/documentation-discipline` (Functionality is doc-driven): creating session when handoff would lose context, otherwise preparation claimant via dispatched workers in todo worktree.
+- MUST write pending contracts ahead of implementation (and before any optional formal plan is drafted); author per `general/policy/documentation-discipline` (Functionality is doc-driven): creating session when handoff would lose context, otherwise claimant (`todo-orchestrator`, directly as continuing engineering owner or via optional specialist workers it dispatches) in the todo's worktree.
 - MUST creating session write pending carriers naming todo in one-off worktree per `general/policy/commits`, commit with `instrukt repo commit --todo <slug> --review`, independently review exact committed head (author declaration not review), submit via `instrukt repo submit`, leave post-merge worktree/branch cleanup to mechanical runner (`general/policy/shared-machine-resources`), file held naming branch merge onto main; todo worktree exists only once orchestrator starts.
 - MUST judge doc impact by intelligence: identify required pending contracts | explicit `doc_impact_none` basis; NEVER workflow derivation or creation command grade prose/infer semantic impact.
 - MUST file once outcome converged; unwritten/unreviewed contracts are preparation, not filing delay; forming outcome never enters lifecycle.
@@ -59,7 +59,7 @@ model: claude-opus-5-5
 ## Ground every defect claim in evidence
 
 - terms = `sdlc/concept/defect-evidence`.
-- worker = session executing one job for governing session it reports to (builder/reviewer/verifier/diagnosis peer/finalizer); MUST send outside-job observation (what, where, how seen) via procedure channel | final report, governing session decides per standard; build entries and verifier pre-existing observations decided by deferral worker dispatched by `todo-orchestrator`, including permitted creation/filing (`sdlc/procedure/lifecycle/work/deferrals`).
+- worker = session executing one job for governing session it reports to (builder/reviewer/verifier/diagnosis peer/finalizer); MUST send outside-job observation (what, where, how seen) via procedure channel | final report, governing session decides per standard; build entries and verifier pre-existing observations decided before finalization by continuing engineering owner (`todo-orchestrator`) directly or optional dispatched deferrer (`sdlc/procedure/lifecycle/work/deferrals`).
 - defect = observed contradiction of current contract (snippet without pending ownership | declared outcome of misbehaving surface); fix restores contract and corrects contradictory lower text; bug report names contract and contradiction; no current expected-behavior contract -> not defect even if real failure, `change` via `instrukt todo create --kind change --approved` only if wanted, otherwise no filing; evidence shows occurrence, contract shows wrongness.
 - MUST any filed defect or defense premise cite occurrence | dangerous path, file by kind: defect via `general/procedure/bug-reporting`, defense as work it is; neither -> observation remains with holder.
 - MUST bug report separate observations/addresses first from causal account (each transition/evidence, alternatives checked, unknowns | cause not established); completed diagnosis not required; existing account -> preparation confirms sources, no peer for already settled facts (`sdlc/procedure/lifecycle/prepare/diagnose`).

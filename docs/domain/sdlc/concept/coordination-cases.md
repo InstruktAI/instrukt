@@ -391,9 +391,10 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
 - **Evidence available:** grounding stamps, artifact path references, current path
   fingerprints, and factual-ledger drift facts
   (`sdlc/procedure/lifecycle/overview`).
-- **Ownership:** the dispatched `drift-analyzer` exclusively judges and stamps impact;
-  `todo-orchestrator` dispatches drift analysis or re-derivation from the factual
-  ledger; the todo work record owns invalidation and drift stamps.
+- **Ownership:** the continuing engineering owner (`todo-orchestrator`) — or an
+  optional dispatched `drift-analyzer` — judges and stamps impact
+  (`--drift-reviewed`) from the factual ledger; the todo work record owns
+  invalidation and drift stamps.
 - **Coordinator:** do not classify drift or dispatch the analyzer independently. Point
   a live `todo-orchestrator` only after the ledger reports pending or substantive
   drift. If no owner or recovery path exists, preserve the missing path as a
@@ -439,11 +440,13 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
   outcome and dependency rationale
   (`sdlc/procedure/lifecycle/work/deferrals` and todo creation
   discipline).
-- **Ownership:** the dispatched deferral worker performs the mandatory minimal overlap
-  judgment and executes creation/no-op; the todo creation mechanism is state authority.
-- **Coordinator:** if the deferral worker is live and positive evidence shows the
+- **Ownership:** the continuing engineering owner (`todo-orchestrator`) or
+  optional dispatched `deferrer` performs the mandatory minimal overlap judgment
+  and executes creation/no-op (and records `--deferrals-processed` once every
+  entry is disposed); the todo creation mechanism is state authority.
+- **Coordinator:** if the deferral owner is live and positive evidence shows the
   creation check was skipped, point it to the deferral and existing-todo addresses.
-- **Stop and settlement:** stop after one pointer. Settle when the worker records its
+- **Stop and settlement:** stop after one pointer. Settle when the owner records its
   overlap decision and creates, links, or marks no-op accordingly.
 
 ##### NC-20-b — Deferral overlap discovered after creation
@@ -769,8 +772,12 @@ a recommended resolution, never what a person said in another conversation
 - **Ownership:** the Coordinator aligns the boundary; each orchestrator keeps its
   own work.
 - **Coordinator:** send each claimant the boundary by address and declare the
-  dependency that orders them (`instrukt todo update <slug> --after <other>`).
-  Nobody else is told.
+  dependency that orders them — reading current prerequisites from
+  `instrukt todo show <slug>` first and passing every still-live prerequisite
+  plus `<other>` (`instrukt todo update <slug> --after <live-existing>,<other>`,
+  or `--after <other>` when none are live, omitting already-delivered ones
+  because `--after` replaces the whole list and resolves live slugs). Nobody
+  else is told.
 - **Stop and settlement:** settle when the dependency is recorded and both
   owners work to the boundary.
 

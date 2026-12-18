@@ -55,13 +55,19 @@ byte target (`general/principle/communication-compression`).
    parent. `instrukt docs get <id> --target <slug>` shows the same delivered
    text with configured values resolved.
 
-4. **Extract the rules, then deduplicate them flat.** List every behavioral
-   invariant the source states: each obligation, prohibition, permission,
-   condition, exception, scope limit, threshold, owner and order. Merge repeated
-   statements of one rule into one line retaining its one-clause reason. Keep
-   source order, headings only for distinctions the reader needs, and ordered
-   steps numbered. Preserve every invariant without a byte or compression-ratio
-   target; a runtime cap never warrants dropping or weakening one
+4. **Extract the rules, preserving modality, then deduplicate them flat.** List
+   every behavioral rule the source states: each inviolable obligation or
+   prohibition, each rebuttable default or `SHOULD` recommendation, each
+   permission, condition, exception, scope limit, threshold, owner and order.
+   Preserve the source's exact modality: reserve `MUST` and `NEVER` for
+   inviolable invariants; express `SHOULD`, rebuttable defaults, and craft
+   preferences as `PREFER`, and permissions as `MAY`. Upgrading a `SHOULD` or
+   default into `MUST` or `NEVER` is a fidelity defect on par with dropping an
+   invariant (`general/spec/agent-shorthand`). Merge repeated statements of one
+   rule into one line retaining its one-clause reason. Keep source order,
+   headings only for distinctions the reader needs, and ordered steps numbered.
+   Preserve every invariant without a byte or compression-ratio target; a
+   runtime cap never warrants dropping or weakening one
    (`general/principle/communication-compression`).
 
 5. **Write the unit in the notation.** Write every line as
@@ -116,7 +122,8 @@ byte target (`general/principle/communication-compression`).
 
 7. **Check fidelity independently.** First read the unit beside its prose
    source yourself, rule by rule. Then have a reviewer independent of its author
-   compare that same pair: every invariant is retained and no rule is added.
+   compare that same pair: every invariant is retained, no rule is added, and
+   no `SHOULD`, default, or craft preference is upgraded to `MUST` or `NEVER`.
    The reviewer returns concrete fidelity findings to the author; the author
    repairs them and returns the unit for review until clean, without an
    artificial retry cap or a discard-to-prose branch. This is review by
