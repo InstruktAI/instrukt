@@ -1463,6 +1463,86 @@ fn nightly_edge_select_advances_past_non_first_parent_edge_tag() {
 }
 
 #[test]
+fn nightly_edge_select_advances_past_deep_non_first_parent_edge_tag() {
+    let f = EdgeFixture::new();
+    let _base = f.commit_main("base");
+    // Branch off base to create the commit that becomes the merge's first parent.
+    f.repo.git(["checkout", "--quiet", "-b", "other"]);
+    f.repo.write("other.txt", "other\n");
+    let first_parent = f.repo.commit("other");
+    // Advance main past the tagged commit before merging main as parent 2 so the
+    // tag sits strictly behind the merge's second parent (not a direct parent).
+    f.repo.git(["checkout", "--quiet", "main"]);
+    let tagged = f.commit_main("tagged-on-main");
+    f.tag_edge(&tagged);
+    let post_tag_on_old_main = f.commit_main("post-tag-on-old-main");
+    f.repo.git(["checkout", "--quiet", "other"]);
+    f.repo.git([
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "-m",
+        "merge advanced main as second parent",
+        &post_tag_on_old_main,
+    ]);
+    let merged_main = f.repo.git(["rev-parse", "HEAD"]);
+    f.repo.git([
+        "push",
+        "--quiet",
+        "--force",
+        "origin",
+        "HEAD:refs/heads/main",
+    ]);
+    assert_ne!(first_parent, tagged);
+
+    f.set_ci_page(
+        1,
+        2,
+        vec![
+            ci_main_run(60, 1, &merged_main, "completed", Some("success")),
+            ci_main_run(40, 1, &tagged, "completed", Some("success")),
+        ],
+        None,
+    );
+    f.set_ci_exact(
+        &merged_main,
+        1,
+        vec![ci_main_run(
+            60,
+            1,
+            &merged_main,
+            "completed",
+            Some("success"),
+        )],
+        None,
+    );
+
+    f.reset_logs();
+    insta::assert_snapshot!(
+        f.github_output(
+            None,
+            &["--select"],
+            &[],
+            &[(&tagged, "TAG"), (&merged_main, "MERGED")],
+        ),
+        @r"
+    should_publish=true
+    head_sha=[SHA_MERGED]
+    tag_sha=[SHA_TAG]
+    release_label=v0.1.0-edge.[SHA_MERGED12]
+    "
+    );
+    assert_eq!(
+        (
+            f.ledger().actions_pages,
+            f.ledger().actions_exact,
+            f.ledger().actions_jobs
+        ),
+        (1, 1, 0)
+    );
+}
+
+#[test]
 fn nightly_edge_select_finishes_draft_same_tag_refresh() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
@@ -1947,6 +2027,13 @@ fn prepare_edge_release_fails_on_invalid_arguments() {
     let f = EdgeFixture::new();
     let a = f.commit_main("a");
     f.assert_fails(Some(&a), &["--unknown"], &[]);
+}
+
+#[test]
+fn prepare_edge_release_fails_on_extra_select_argument() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+    f.assert_fails(Some(&a), &["--select", "extra"], &[]);
 }
 
 #[test]

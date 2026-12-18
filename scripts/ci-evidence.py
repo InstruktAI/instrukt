@@ -51,35 +51,41 @@ def git_rev_parse(spec: str) -> str | None:
     return out if is_sha(out) else None
 
 
-def git_first_parent_chain(main_sha: str, stop_inclusive: str | None) -> list[str] | None:
-    if stop_inclusive is None:
-        cmd = ["git", "rev-list", "--first-parent", main_sha]
-    else:
-        if not git_is_ancestor(stop_inclusive, main_sha):
-            return None
-        if stop_inclusive == main_sha:
-            return [main_sha]
-        cmd = [
-            "git",
-            "rev-list",
-            "--first-parent",
-            "--ancestry-path",
-            f"{stop_inclusive}..{main_sha}",
-        ]
+def _parse_rev_list(cmd: list[str]) -> list[str] | None:
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         return None
-    chain: list[str] = []
+    commits: list[str] = []
     for raw in res.stdout.splitlines():
         sha = raw.strip()
         if not sha:
             continue
         if not is_sha(sha):
             return None
-        chain.append(sha)
-    if stop_inclusive is not None:
-        chain.append(stop_inclusive)
-    return chain if chain else None
+        commits.append(sha)
+    return commits
+
+
+def git_first_parent_chain(main_sha: str, stop_inclusive: str | None) -> list[str] | None:
+    if stop_inclusive is None:
+        chain = _parse_rev_list(["git", "rev-list", "--first-parent", main_sha])
+        return chain if chain else None
+    if not git_is_ancestor(stop_inclusive, main_sha):
+        return None
+    if stop_inclusive == main_sha:
+        return [main_sha]
+    first_parents = _parse_rev_list(
+        ["git", "rev-list", "--first-parent", f"{stop_inclusive}..{main_sha}"]
+    )
+    descendants = _parse_rev_list(
+        ["git", "rev-list", "--ancestry-path", f"{stop_inclusive}..{main_sha}"]
+    )
+    if first_parents is None or descendants is None:
+        return None
+    descendant_set = set(descendants)
+    chain = [sha for sha in first_parents if sha in descendant_set]
+    chain.append(stop_inclusive)
+    return chain
 
 
 def parse_gh_response(raw: str) -> tuple[dict[str, str], object | None]:
