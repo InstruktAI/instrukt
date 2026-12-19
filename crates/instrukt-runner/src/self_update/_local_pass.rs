@@ -28,6 +28,7 @@ use super::_host::{
 };
 use super::_install::{InstallDestination, TargetSnapshot};
 use super::_poll;
+use super::_signing::check_signing_preflight;
 use super::_state::{
     FailedLocalBuild, InstallFailureSource, LocalFailureCause, PreflightCheck, SelfUpdateState,
     Sha1Commit, redact_error,
@@ -186,6 +187,13 @@ pub(super) fn execute_combined_edge_pass(
                             .map(|_| ())
                             .map_err(Clone::clone)
                             .and_then(|()| available_bytes_for(destination.path()).map(|_| ())),
+                        PreflightCheck::CodeSigning => {
+                            if cfg!(target_os = "macos") && destination.is_live() {
+                                check_signing_preflight(home).map_err(|err| err.to_string())
+                            } else {
+                                Ok(())
+                            }
+                        }
                     };
                     match recheck_result {
                         Ok(()) => {
@@ -320,6 +328,20 @@ pub(super) fn execute_combined_edge_pass(
         });
         let redacted = redact_error(&detail);
         return settle_without_local_fetch(epx, state, &api_base, obs, Some(&redacted));
+    }
+
+    if cfg!(target_os = "macos")
+        && destination.is_live()
+        && let Err(err) = check_signing_preflight(home)
+    {
+        let reason = redact_error(&format!("macOS binary signing preflight failed: {err}"));
+        state.failed_local_build = Some(FailedLocalBuild {
+            commit: tip.clone(),
+            cause: LocalFailureCause::Preflight {
+                check: PreflightCheck::CodeSigning,
+            },
+        });
+        return settle_without_local_fetch(epx, state, &api_base, obs, Some(&reason));
     }
 
     let staging = match LocalStagingGuard::new(home, env, destination, admitted) {

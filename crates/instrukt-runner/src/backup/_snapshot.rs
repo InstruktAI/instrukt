@@ -625,4 +625,31 @@ mod tests {
             "retired connector-read-back.sqlite must be excluded from backup snapshots: {archived:?}"
         );
     }
+
+    #[test]
+    fn collect_excludes_macos_code_signing_store() {
+        let (_dir, home) = make_home();
+        std::fs::create_dir_all(home.signing_dir()).unwrap();
+        std::fs::write(home.signing_keychain_file(), b"keychain").unwrap();
+        std::fs::write(home.signing_unlock_secret_file(), b"secret\n").unwrap();
+        std::fs::write(home.signing_backup_p12_file(), b"pkcs12").unwrap();
+        std::fs::write(home.signing_backup_passphrase_file(), b"pass\n").unwrap();
+        std::fs::write(home.signing_lock_file(), b"").unwrap();
+        std::fs::write(home.state_dir().join("machine-id"), b"0123456789abcdef\n").unwrap();
+
+        let plan = collect(&home).unwrap();
+        let archived: Vec<&Path> = plan
+            .entries
+            .iter()
+            .map(|e| match e {
+                SnapshotEntry::File { archive_path, .. }
+                | SnapshotEntry::Database { archive_path, .. } => archive_path.as_path(),
+            })
+            .collect();
+        assert!(archived.contains(&Path::new("state/machine-id")));
+        assert!(
+            !archived.iter().any(|p| p.starts_with("signing")),
+            "machine-local macOS signing store must never be backed up: {archived:?}"
+        );
+    }
 }

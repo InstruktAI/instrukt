@@ -3564,3 +3564,505 @@ fn ci_macos_with_edge_verified_sha_runs_full_workspace_and_rejects_head_mismatch
     );
     assert!(!mismatched.status.success());
 }
+
+fn compile_version_executable(dir: &Path, name: &str, reported_version: &str) -> PathBuf {
+    let src = dir.join(format!("{name}.c"));
+    let out = dir.join(name);
+    std::fs::write(
+        &src,
+        format!(
+            "#include <stdio.h>\nint main(void) {{ puts(\"instrukt {reported_version}\"); return 0; }}\n"
+        ),
+    )
+    .unwrap();
+    let cc = common::tool_executable("cc");
+    let status = std::process::Command::new(&cc)
+        .arg(&src)
+        .arg("-o")
+        .arg(&out)
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "cc failed compiling test candidate {name}"
+    );
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o755)).unwrap();
+    out
+}
+
+fn install_signing_tool_doubles(
+    tool_dir: &Path,
+    state_file: &Path,
+    default_keychain: &Path,
+    fail_codesign_marker: &Path,
+) -> instrukt_runner::self_update::SigningTools {
+    std::fs::create_dir_all(tool_dir).unwrap();
+    let python = common::tool_executable("python3");
+    let security = tool_dir.join("security");
+    let codesign = tool_dir.join("codesign");
+    let openssl = tool_dir.join("openssl");
+
+    let security_py = r#"#!__PY__
+import hashlib, json, os, shlex, sys
+from pathlib import Path
+STATE = Path(__STATE__)
+DEFAULT_KC = __DEFAULT_KC__
+
+def load():
+    if STATE.exists():
+        return json.loads(STATE.read_text())
+    return {"search_list": [DEFAULT_KC], "default": DEFAULT_KC, "keychains": {}, "unlocked": [], "events": []}
+
+def save(data):
+    STATE.write_text(json.dumps(data))
+
+def run_cmd(args, from_stdin=False):
+    data = load()
+    if not args:
+        return 1
+    cmd = args[0]
+    data["events"].append([cmd, from_stdin])
+    if cmd == "list-keychains":
+        if "-s" in args:
+            idx = args.index("-s")
+            data["search_list"] = args[idx+1:]
+            save(data)
+            return 0
+        for entry in data["search_list"]:
+            print(f'    "{entry}"')
+        return 0
+    if cmd == "default-keychain":
+        print(f'    "{data["default"]}"')
+        return 0
+    if cmd == "create-keychain":
+        assert from_stdin, "create-keychain password must come from stdin"
+        pw = args[args.index("-p") + 1]
+        kc = args[-1]
+        Path(kc).write_text("keychain")
+        data["keychains"][kc] = {"password": pw, "certs": [], "partitioned": False, "idle": None}
+        save(data)
+        return 0
+    if cmd == "unlock-keychain":
+        assert from_stdin, "unlock-keychain password must come from stdin"
+        pw = args[args.index("-p") + 1]
+        kc = args[-1]
+        entry = data["keychains"].get(kc)
+        if not entry or entry["password"] != pw:
+            return 36
+        if kc not in data["unlocked"]:
+            data["unlocked"].append(kc)
+        save(data)
+        return 0
+    if cmd == "lock-keychain":
+        kc = args[-1]
+        data["unlocked"] = [k for k in data["unlocked"] if k != kc]
+        save(data)
+        return 0
+    if cmd == "set-keychain-settings":
+        kc = args[-1]
+        if kc not in data["keychains"]:
+            return 1
+        data["keychains"][kc]["idle"] = args[args.index("-lut") + 1]
+        save(data)
+        return 0
+    if cmd == "import":
+        assert from_stdin, "import passphrase must come from stdin"
+        p12 = Path(args[1])
+        kc = args[args.index("-k") + 1]
+        pw = args[args.index("-P") + 1]
+        meta = json.loads(p12.read_text())
+        if meta["passphrase"] != pw:
+            return 1
+        data["keychains"][kc]["certs"].append({"name": meta["name"], "fp": meta["fp"]})
+        save(data)
+        return 0
+    if cmd == "set-key-partition-list":
+        assert from_stdin, "set-key-partition-list password must come from stdin"
+        kc = args[-1]
+        pw = args[args.index("-k") + 1]
+        if data["keychains"][kc]["password"] != pw:
+            return 1
+        data["keychains"][kc]["partitioned"] = True
+        save(data)
+        return 0
+    if cmd == "find-certificate":
+        name = args[args.index("-c") + 1]
+        pem = "-p" in args
+        target_kcs = [args[-1]] if not args[-1].startswith("-") and args[-1] != name else data["search_list"]
+        found = []
+        for kc in target_kcs:
+            for cert in data["keychains"].get(kc, {}).get("certs", []):
+                if name.lower() in cert["name"].lower():
+                    found.append((kc, cert))
+        if pem:
+            if not found:
+                return 44
+            print("-----BEGIN CERTIFICATE-----\nVALID\n-----END CERTIFICATE-----")
+            return 0
+        for kc, cert in found:
+            print(f'SHA-256 hash: {"A" * 64}')
+            print(f'SHA-1 hash: {cert["fp"]}')
+            print(f'keychain: "{kc}"')
+            print('attributes:')
+            print(f'    "labl"<blob>="{cert["name"]}"')
+        return 0
+    if cmd == "find-identity":
+        kc = args[-1]
+        certs = data["keychains"].get(kc, {}).get("certs", [])
+        print("Policy: Code Signing\n  Matching identities")
+        for i, cert in enumerate(certs, 1):
+            print(f'  {i}) {cert["fp"]} "{cert["name"]}" (CSSMERR_TP_NOT_TRUSTED)')
+        print(f'     {len(certs)} identities found')
+        return 0
+    if cmd == "dump-keychain":
+        kc = args[-1]
+        entry = data["keychains"].get(kc, {})
+        for cert in entry.get("certs", []):
+            print(f'keychain: "{kc}"')
+            print('version: 256')
+            print('class: 0x00000010 ')
+            print('attributes:')
+            print(f'    0x00000001 <blob>="{cert["name"]}"')
+            if entry.get("partitioned"):
+                print('access: 1 entries')
+                print('    entry 0:')
+                print('        authorizations (2): decrypt sign')
+                print("        don't-require-password")
+                print('        applications (1):')
+                print(f'            0: __CODESIGN__ (OK)')
+        return 0
+    return 1
+
+if len(sys.argv) == 2 and sys.argv[1] == "-i":
+    lines = [l for l in sys.stdin.read().splitlines() if l.strip()]
+    assert len(lines) == 1, f"expected single security -i command, got {len(lines)}"
+    sys.exit(run_cmd(shlex.split(lines[0]), from_stdin=True))
+sys.exit(run_cmd(sys.argv[1:], from_stdin=False))
+"#
+    .replace("__PY__", &python.display().to_string())
+    .replace("__STATE__", &format!("{:?}", state_file.to_str().unwrap()))
+    .replace(
+        "__DEFAULT_KC__",
+        &format!("{:?}", default_keychain.to_str().unwrap()),
+    )
+    .replace("__CODESIGN__", &codesign.display().to_string());
+    script(&security, &security_py);
+
+    let openssl_py = r#"#!__PY__
+import hashlib, json, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[0] == "req":
+    keyout = Path(args[args.index("-keyout") + 1])
+    out = Path(args[args.index("-out") + 1])
+    subj = args[args.index("-subj") + 1]
+    keyout.write_text("PRIVATE-KEY")
+    out.write_text(subj)
+    sys.exit(0)
+if args[0] == "pkcs12" and "-export" in args:
+    name = args[args.index("-name") + 1]
+    out = Path(args[args.index("-out") + 1])
+    pass_file = Path(args[args.index("-passout") + 1].removeprefix("file:"))
+    pw = pass_file.read_text().strip()
+    fp = hashlib.sha1((name + pw).encode()).hexdigest().upper()
+    out.write_text(json.dumps({"name": name, "fp": fp, "passphrase": pw}))
+    sys.exit(0)
+if args[0] == "pkcs12" and "-in" in args:
+    p12 = json.loads(Path(args[args.index("-in") + 1]).read_text())
+    pass_file = Path(args[args.index("-passin") + 1].removeprefix("file:"))
+    sys.exit(0 if p12["passphrase"] == pass_file.read_text().strip() else 1)
+if args[0] == "x509" and "-checkend" in args:
+    sys.exit(0 if "VALID" in sys.stdin.read() else 1)
+sys.exit(1)
+"#
+    .replace("__PY__", &python.display().to_string());
+    script(&openssl, &openssl_py);
+
+    let codesign_py = r#"#!__PY__
+import hashlib, json, sys
+from pathlib import Path
+STATE = Path(__STATE__)
+FAIL_MARKER = Path(__FAIL__)
+
+def sig_key(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+def load():
+    return json.loads(STATE.read_text()) if STATE.exists() else {"sigs": {}, "keychains": {}, "unlocked": [], "search_list": []}
+
+def save(data):
+    STATE.write_text(json.dumps(data))
+
+args = sys.argv[1:]
+if "--sign" in args:
+    if FAIL_MARKER.exists():
+        sys.stderr.write("simulated codesign failure\n")
+        sys.exit(1)
+    kc = args[args.index("--keychain") + 1]
+    ident = args[args.index("--identifier") + 1]
+    fp = args[args.index("--sign") + 1]
+    target = args[-1]
+    data = load()
+    assert kc in data.get("unlocked", []), "keychain must be unlocked during signing"
+    assert kc in data.get("search_list", []), "keychain must be registered in user search list"
+    certs = data["keychains"][kc]["certs"]
+    match = [c for c in certs if c["fp"] == fp]
+    assert len(match) == 1, "fingerprint must select one certificate"
+    sigs = data.setdefault("sigs", {})
+    digest = sig_key(target)
+    sigs[digest] = {"fp": fp, "identifier": ident, "authority": match[0]["name"], "cdhash": digest[:40].upper()}
+    save(data)
+    sys.exit(0)
+if "--verify" in args:
+    target = args[-1]
+    data = load()
+    sys.exit(0 if sig_key(target) in data.get("sigs", {}) else 1)
+if "-dvvv" in args:
+    target = args[-1]
+    sig = load().get("sigs", {}).get(sig_key(target))
+    if not sig:
+        sys.stderr.write("Signature=adhoc\nIdentifier=adhoc-bin\n")
+        sys.exit(0)
+    sys.stderr.write(f'Executable={target}\nIdentifier={sig["identifier"]}\nCDHash={sig["cdhash"]}\nAuthority={sig["authority"]}\n')
+    sys.exit(0)
+if "-r-" in args:
+    target = args[-1]
+    sig = load().get("sigs", {}).get(sig_key(target))
+    if not sig:
+        sys.exit(1)
+    sys.stdout.write(f'designated => identifier "{sig["identifier"]}" and certificate leaf = H"{sig["fp"].lower()}"\n')
+    sys.exit(0)
+sys.exit(1)
+"#
+    .replace("__PY__", &python.display().to_string())
+    .replace("__STATE__", &format!("{:?}", state_file.to_str().unwrap()))
+    .replace(
+        "__FAIL__",
+        &format!("{:?}", fail_codesign_marker.to_str().unwrap()),
+    );
+    script(&codesign, &codesign_py);
+
+    instrukt_runner::self_update::SigningTools {
+        security,
+        codesign,
+        openssl,
+    }
+}
+
+// spec: project/instrukt/spec/feature/distribution/release-installer UC-RI7
+#[test]
+fn macos_install_and_update_preserve_stable_code_identity_and_fail_closed() {
+    use instrukt_core::home::Home;
+    use instrukt_runner::self_update::{
+        SIGNING_AUTHORITY_NAME, SIGNING_IDENTIFIER, SigningStageConfig, SigningStorePaths,
+        StageInstallRequest, TargetSnapshot, stage_sign_verify_and_replace,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let home = Home::at_user_home(root.join("user-home"));
+    let signing_paths = SigningStorePaths::from_home(&home);
+    let default_kc = root.join("login.keychain-db");
+    let state_file = root.join("signing-state.json");
+    let fail_marker = root.join("fail-codesign");
+    let tools =
+        install_signing_tool_doubles(&root.join("tools"), &state_file, &default_kc, &fail_marker);
+
+    let bin_dir = root.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let dest = bin_dir.join("instrukt");
+
+    // First install: creates machine-local signing authority once and signs with ai.instrukt.cli.
+    let cand1 = compile_version_executable(&root, "cand1", "0.1.0+edge.111111111111");
+    let first = stage_sign_verify_and_replace(&StageInstallRequest {
+        staged_binary: &cand1,
+        target_path: &dest,
+        expected_release: "0.1.0+edge.111111111111",
+        expected_snapshot: Some(&TargetSnapshot::Absent),
+        signing: Some(SigningStageConfig {
+            paths: &signing_paths,
+            tools: &tools,
+            limit: None,
+        }),
+    })
+    .unwrap()
+    .expect("signing outcome expected");
+
+    assert!(first.authority_created);
+    assert_eq!(first.identifier, SIGNING_IDENTIFIER);
+    assert_eq!(first.authority, SIGNING_AUTHORITY_NAME);
+    assert!(first.summary_line().contains(&first.fingerprint));
+    assert!(first.summary_line().contains("[created]"));
+    assert_eq!(
+        std::fs::metadata(&signing_paths.unlock_secret)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert!(signing_paths.backup_p12.is_file());
+    assert!(signing_paths.backup_passphrase.is_file());
+
+    // Keychain must be relocked after signing and appended to search list without changing default.
+    let state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+    assert_eq!(state["unlocked"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        state["search_list"].as_array().unwrap(),
+        &vec![
+            serde_json::Value::String(default_kc.display().to_string()),
+            serde_json::Value::String(signing_paths.keychain.display().to_string()),
+        ]
+    );
+    assert_eq!(
+        state["default"].as_str().unwrap(),
+        default_kc.to_str().unwrap()
+    );
+
+    // Second install of a different verified build reuses the exact same authority fingerprint.
+    let snap1 = TargetSnapshot::capture(&dest).unwrap();
+    let cand2 = compile_version_executable(&root, "cand2", "0.1.0+edge.222222222222");
+    let second = stage_sign_verify_and_replace(&StageInstallRequest {
+        staged_binary: &cand2,
+        target_path: &dest,
+        expected_release: "0.1.0+edge.222222222222",
+        expected_snapshot: Some(&snap1),
+        signing: Some(SigningStageConfig {
+            paths: &signing_paths,
+            tools: &tools,
+            limit: None,
+        }),
+    })
+    .unwrap()
+    .expect("signing outcome expected");
+
+    assert!(!second.authority_created);
+    assert_eq!(second.fingerprint, first.fingerprint);
+    assert_eq!(second.identifier, SIGNING_IDENTIFIER);
+    assert!(second.summary_line().contains("[reused]"));
+    let out2 = std::process::Command::new(&dest)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out2.stdout).trim(),
+        "instrukt 0.1.0+edge.222222222222"
+    );
+
+    // Third attempt fails during signing: previously installed binary #2 stays intact.
+    std::fs::write(&fail_marker, b"fail").unwrap();
+    let snap2 = TargetSnapshot::capture(&dest).unwrap();
+    let cand3 = compile_version_executable(&root, "cand3", "0.1.0+edge.333333333333");
+    let err = stage_sign_verify_and_replace(&StageInstallRequest {
+        staged_binary: &cand3,
+        target_path: &dest,
+        expected_release: "0.1.0+edge.333333333333",
+        expected_snapshot: Some(&snap2),
+        signing: Some(SigningStageConfig {
+            paths: &signing_paths,
+            tools: &tools,
+            limit: None,
+        }),
+    })
+    .unwrap_err();
+    assert!(err.contains("macOS binary signing failed"), "got: {err}");
+    assert_eq!(TargetSnapshot::capture(&dest).unwrap(), snap2);
+    let still_v2 = std::process::Command::new(&dest)
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&still_v2.stdout).trim(),
+        "instrukt 0.1.0+edge.222222222222"
+    );
+}
+
+#[test]
+fn install_self_refuses_development_builds() {
+    let env = TestEnv::new();
+    let dest = env.path("out/instrukt");
+    let out = env
+        .run(
+            env.home(),
+            ["install-self", "--destination", dest.to_str().unwrap()],
+        )
+        .failure();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr);
+    assert!(
+        stderr.contains("release-authority") || stderr.contains("development"),
+        "unexpected stderr: {stderr}"
+    );
+    assert!(!dest.exists());
+}
+
+#[test]
+fn install_sh_on_macos_delegates_to_install_self_and_preserves_previous_on_failure() {
+    use sha2::{Digest as _, Sha256};
+
+    let release = Release::new();
+    // Override uname so install.sh takes the Darwin/arm64 path.
+    script(
+        &release.bin.join("uname"),
+        "#!/bin/sh\ncase $1 in -s) echo Darwin;; -m) echo arm64;; esac\n",
+    );
+
+    let publish_darwin_stub = |tag: &str, reported: &str, fail_install_self: bool| {
+        std::fs::create_dir_all(release.env.path(&format!("assets/{tag}"))).unwrap();
+        let name = format!("instrukt-{tag}-aarch64-apple-darwin");
+        let folder = release.env.path(&format!("payload/{name}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let install_body = if fail_install_self {
+            "echo 'simulated signing failure' >&2; exit 1"
+        } else {
+            "cp \"$0\" \"$3\" && chmod 755 \"$3\" && echo 'Signed with authority `InstruktAI Local Code Signing` (AA) [created]; identifier `ai.instrukt.cli`.'"
+        };
+        let stub = format!(
+            "#!/bin/sh\n\
+             if [ \"${{1:-}}\" = \"--version\" ]; then echo 'instrukt {reported}'; exit 0; fi\n\
+             if [ \"${{1:-}}\" = \"install-self\" ] && [ \"${{2:-}}\" = \"--destination\" ]; then\n\
+               {install_body}\n\
+               exit 0\n\
+             fi\n\
+             exit 1\n"
+        );
+        script(&folder.join("instrukt"), &stub);
+        std::fs::write(folder.join("README.md"), "release\n").unwrap();
+        let archive = release.env.path(&format!("assets/{tag}/{name}.tar.gz"));
+        assert!(
+            std::process::Command::new("tar")
+                .args(["-czf"])
+                .arg(&archive)
+                .arg("-C")
+                .arg(folder.parent().unwrap())
+                .arg(&name)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let digest = hex::encode(Sha256::digest(std::fs::read(&archive).unwrap()));
+        std::fs::write(
+            release.env.path(&format!("assets/{tag}/SHA256SUMS")),
+            format!("{digest}  {name}.tar.gz\n"),
+        )
+        .unwrap();
+    };
+
+    // 1. Fresh install on macOS delegates to `install-self --destination <abs>/instrukt`.
+    publish_darwin_stub("v0.1.0", "0.1.0", false);
+    let ok = release.install(&["--version", "0.1.0"]);
+    assert!(
+        ok.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    assert!(stdout.contains("Signed with authority"), "stdout: {stdout}");
+    assert_eq!(release.installed_version().trim(), "instrukt 0.1.0");
+
+    // 2. Failed install-self on macOS preserves the previously installed binary.
+    publish_darwin_stub("v0.1.1", "0.1.1", true);
+    let failed = release.install(&["--version", "0.1.1"]);
+    assert!(!failed.status.success());
+    assert_eq!(release.installed_version().trim(), "instrukt 0.1.0");
+}
