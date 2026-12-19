@@ -22,7 +22,6 @@ use crate::install::{Scheduler, WakeUp};
 pub use _demand::CommandDemand;
 use _demand::Demand;
 pub use _event_status::events_status;
-pub(crate) use _package::find_nats_server;
 pub use _participants::{
     BackupStep, BackupTargets, MigrationError, MigrationFindings, MigrationParticipant,
     MigrationSources, ReadBack, UnsafePath,

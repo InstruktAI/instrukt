@@ -14,8 +14,8 @@ defaulting to `stable`; no third `nightly` channel) without requiring inbound
 webhook ingress or an `events` listener. Published releases are the baseline
 for every computer and the sole path for hosts without a local `instrukt`
 checkout or Rust toolchain; on `edge` machines with an adopted local checkout
-and toolchain, canonical `main` commits ahead of published `edge` are built,
-tested on that host, and installed locally without waiting for a hosted release.
+and toolchain, canonical `main` commits ahead of published `edge` are built
+and installed locally after Linux CI succeeds for that commit.
 
 Compatible updates apply automatically and atomically through the verified
 binary release contract, converge services through the upgrade boundary, and
@@ -40,9 +40,13 @@ standing `installation-inspector` agent on that machine.
   touching any local working tree.
 - On an `edge` host with an adopted local `instrukt` git checkout and a Rust
   toolchain, when canonical `main` advances ahead of both the active binary
-  and the latest published `edge` release, the runner builds and tests that
-  exact canonical `main` commit locally on that host (never a pull request,
-  feature branch, or uncommitted tree) and installs it through the same
+  and the latest published `edge` release, the runner waits for green Linux CI
+  on that exact commit. Missing, pending, failed or unavailable results defer
+  local compilation and leave published fallback eligible. A malformed CI
+  response shows as an obstruction in local update standing when no published
+  update applies. The runner builds the verified revision locally without
+  running tests (never a pull request, feature branch, or uncommitted tree)
+  and installs it through the same
   `instrukt install` convergence and post-install assessment boundary.
 - Self-update honors the deployment authority boundary
   (`project/instrukt/policy/deployment-authority`): ad-hoc development builds and
@@ -61,8 +65,8 @@ standing `installation-inspector` agent on that machine.
   machine running a local build ahead of the latest published `edge` build is
   never downgraded to that older published build; once a published `edge` build
   reaches or supersedes the active local build's `main` commit, the machine
-  adopts the published `edge` build normally. When a local checkout build or its
-  host test check fails, the previously active binary remains intact and
+  adopts the published `edge` build normally. When a local checkout build
+  fails, the previously active binary remains intact and
   running, the failure is surfaced in local update standing, and newer
   published `edge` releases (not older than the active binary) remain eligible
   as fallback.
@@ -116,7 +120,7 @@ standing `installation-inspector` agent on that machine.
   local checkout build during cheap host preflight (retried automatically once
   repaired) and any signing or signature-verification failure preserves the
   previously active binary and surfaces the installation obstruction in local
-  update standing without suppressing the commit as a code build/test failure.
+  update standing without suppressing the commit as a build failure.
   Isolated test destinations and development builds never access or mutate the
   live signing store.
 - A post-replacement convergence or migration failure in `instrukt install`
@@ -201,13 +205,13 @@ Scenario Outline: A stable computer detects a release crossing its compatibility
     | 1.3.0  | 2.0.0     |
 ```
 
-### UC-SU5: Build, test, and install canonical main from a local checkout on edge
+### UC-SU5: Build and install Linux-verified canonical main from a local checkout on edge
 
 ```gherkin
 Given an operator's computer on the edge channel holds an adopted local instrukt checkout and a Rust toolchain
 And canonical main has a commit newer than both the active binary and the latest published edge release
-When periodic self-update observes the newer canonical main commit
-Then the computer builds and runs its platform tests on that exact canonical main commit locally without modifying any working tree or branch
+When periodic self-update confirms successful Linux CI for that exact commit
+Then the computer builds that revision locally without running tests or modifying any working tree or branch
 And installs it atomically and converges services and home state through the upgrade boundary
 And post-install health assessment completes automatically and records the active local build and healthy standing
 ```
@@ -222,10 +226,10 @@ When a later published edge release reaches or supersedes the active local build
 Then the computer installs that published edge release and converges through the upgrade boundary
 ```
 
-### UC-SU7: Fall back to published edge when a local checkout build or test check fails
+### UC-SU7: Fall back to published edge when a local checkout build fails
 
 ```gherkin
-Given an operator's computer on the edge channel detects a newer canonical main commit whose local build or host test check fails
+Given an operator's computer on the edge channel detects a newer canonical main commit whose local build fails
 When self-update attempts the local checkout build
 Then the previously active binary remains intact and running
 And the local build failure is surfaced visibly in local update standing

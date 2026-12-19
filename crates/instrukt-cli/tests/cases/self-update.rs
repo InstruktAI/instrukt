@@ -900,6 +900,28 @@ fn converge_failure_records_real_install_unmet_findings_in_standing() -> Result<
     Ok(())
 }
 
+fn main_ci(fake: &FakeGitHub, tip: &str, result: &str) -> Result<()> {
+    fake.respond_once(
+        "GET",
+        &format!("/repos/{RELEASE_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={tip}&per_page=10"),
+        CannedResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::json!({
+                "total_count": 1,
+                "workflow_runs": [{
+                    "id": 42, "run_attempt": 1,
+                    "repository": {"full_name": RELEASE_REPOSITORY},
+                    "head_repository": {"full_name": RELEASE_REPOSITORY},
+                    "head_branch": "main", "head_sha": tip, "event": "push",
+                    "status": "completed", "conclusion": result
+                }]
+            }),
+        },
+    )?;
+    Ok(())
+}
+
 fn publish_edge_release(
     fake: &FakeGitHub,
     version: &str,
@@ -963,6 +985,7 @@ fn canonical_main_installs_and_assesses_without_changing_checkout() -> Result<()
         "advance canonical main to B",
     )?;
 
+    main_ci(&fake, &sha_b, "success")?;
     // Dirty the adopted checkout on a feature branch with broken marker and staged + unstaged edits.
     let adopted = fixture.adopted()?;
     adopted.git(["checkout", "-q", "-b", "feature/dirty-work"]);
@@ -975,11 +998,11 @@ fn canonical_main_installs_and_assesses_without_changing_checkout() -> Result<()
     let marker_before = std::fs::read_to_string(adopted.path().join("marker.txt"))?;
 
     // First due tick hands off the update pass to the finite worker and exits
-    // while the worker is still blocked at the test barrier.
+    // while the worker is still blocked at the build barrier.
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
     common::wait_until(
-        "local build worker enters verification barrier",
+        "local build worker enters compilation barrier",
         Duration::from_secs(60),
         || barrier_entered.exists(),
     );
@@ -998,7 +1021,7 @@ fn canonical_main_installs_and_assesses_without_changing_checkout() -> Result<()
         "busy wake must not start a second remote git acquisition"
     );
 
-    // Release the barrier and wait for the worker to build, test, swap, converge, and assess.
+    // Release the barrier and wait for the worker to build, swap, converge, and assess.
     std::fs::write(&barrier_release, "go\n")?;
     let expected_identity = format!("0.1.0+local.{sha_b}");
     common::wait_until(
@@ -1189,7 +1212,7 @@ fn local_build_survives_older_edge_then_rejoins_at_equality() -> Result<()> {
 
 // spec: project/instrukt/spec/feature/runner/self-update UC-SU7
 #[test]
-fn failed_host_test_preserves_binary_then_accepts_published_fallback() -> Result<()> {
+fn failed_host_build_preserves_binary_then_accepts_published_fallback() -> Result<()> {
     let mut env = TestEnv::new();
     let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
@@ -1201,17 +1224,18 @@ fn failed_host_test_preserves_binary_then_accepts_published_fallback() -> Result
     install_edge_baseline(&env, &fake, &target_bin, sha_a12, "baseline-su7.log")?;
     let original_bytes = std::fs::read(&target_bin)?;
 
-    // Commit B (green intermediate) then Commit X (genuine failing test: marker != "canonical").
+    // Commit B (green intermediate) then Commit X (release compilation fails).
     let sha_b = fixture.commit_package("0.1.0", "canonical", None, "intermediate commit B")?;
     let sha_b12 = &sha_b[..12];
-    let _sha_x = fixture.commit_package("0.1.0", "broken", None, "failing commit X")?;
+    let sha_x = fixture.commit_package("0.1.0", "broken", None, "failing commit X")?;
 
-    // First due wake attempts local build of X -> real cargo test fails, old binary preserved,
+    main_ci(&fake, &sha_x, "success")?;
+    // First due wake attempts local build of X -> real cargo build fails, old binary preserved,
     // failure visible in standing.
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
     common::wait_until(
-        "failed local test surfaces install failure in standing",
+        "failed local build surfaces install failure in standing",
         Duration::from_secs(120),
         || {
             status_json(&env).ok().is_some_and(|st| {
@@ -1342,6 +1366,7 @@ fn missing_pinned_toolchain_rechecks_locally_without_refetching_canonical_main()
         .write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.1\"\n");
     let sha_b = fixture.commit_package("0.1.0", "canonical", None, "pin rust toolchain")?;
 
+    main_ci(&fake, &sha_b, "success")?;
     // Wrap fixture-bin/rustc so it refuses ./rust-toolchain.toml until the sentinel exists.
     let fixture_bin = env.path("fixture-bin");
     let rustc_link = fixture_bin.join("rustc");
@@ -1409,6 +1434,7 @@ fn missing_pinned_toolchain_rechecks_locally_without_refetching_canonical_main()
         UpdateStandingStatus::Failed.as_str()
     );
 
+    main_ci(&fake, &sha_b, "success")?;
     // Pass 3: host installs the pinned toolchain; local recheck clears refusal and builds B.
     std::fs::write(&pin_installed, b"installed\n")?;
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:20:00Z");
@@ -1450,8 +1476,9 @@ fn diverged_stable_tag_preserves_active_binary_without_building() -> Result<()> 
         .author
         .git(["push", "-q", "origin", "refs/tags/v0.2.0"]);
     fixture.author.git(["checkout", "-q", "main"]);
-    let _sha_b = fixture.commit_package("0.2.0", "canonical", None, "advance main")?;
+    let sha_b = fixture.commit_package("0.2.0", "canonical", None, "advance main")?;
 
+    main_ci(&fake, &sha_b, "success")?;
     let active_log = env.path("active-diverged-tag.log");
     let active_stub = stub_binary("0.2.0", &active_log);
     std::fs::write(&target_bin, &active_stub)?;
@@ -1484,6 +1511,7 @@ fn unknown_local_commit_preserves_active_binary_without_downgrading() -> Result<
 
     let sha_a = fixture.author.head();
     let sha_a12 = &sha_a[..12];
+    main_ci(&fake, &sha_a, "success")?;
     let unknown_sha = "0".repeat(40);
     let active_identity = format!("0.1.0+local.{unknown_sha}");
     let active_log = env.path("active-unknown-local.log");
@@ -1683,6 +1711,7 @@ fn missing_pre_push_hook_surfaces_local_obstruction_keeps_fallback_and_recovers_
     // the obstruction.
     env.run(adopted.path(), ["hooks", "install"]).success();
     let sha_c = fixture.commit_package("0.1.0", "canonical", None, "advance main to C")?;
+    main_ci(&fake, &sha_c, "success")?;
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:30:00Z");
     env.run(env.home(), ["tick", "--self-update"]).success();
     assert_eq!(
@@ -1817,6 +1846,7 @@ fn eligible_matching_checkout_wins_over_hook_blocked_sibling() -> Result<()> {
     let sha_a = fixture.author.head();
     install_edge_baseline(&env, &fake, &target_bin, &sha_a[..12], "baseline-multi.log")?;
     let sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main for multi")?;
+    main_ci(&fake, &sha_b, "success")?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick", "--self-update"]).success();
@@ -1902,50 +1932,94 @@ fn missing_rust_toolchain_stays_on_published_updates_without_install_failure() -
     Ok(())
 }
 
-#[test]
-fn outdated_nats_server_reports_local_install_obstruction() -> Result<()> {
-    let mut env = TestEnv::new();
-    let fake = crate::common::github::start();
-    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
-    let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
-
-    // Downgrade fixture-bin/nats-server below the pinned version.
-    let nats_stub = env.path("fixture-bin").join("nats-server");
-    std::fs::write(&nats_stub, "#!/bin/sh\necho 'nats-server: v2.10.0'\n")?;
-    std::fs::set_permissions(&nats_stub, std::fs::Permissions::from_mode(0o755))?;
+fn local_ci_candidate(
+    env: &mut TestEnv,
+    fake: &FakeGitHub,
+) -> Result<(checkout::CheckoutFixture, PathBuf, String)> {
+    let target_bin = configure_machine(env, fake, ReleaseChannel::Edge, None)?;
+    let fixture = checkout::CheckoutFixture::setup(env, true)?;
 
     let sha_a = fixture.author.head();
-    install_edge_baseline(
-        &env,
-        &fake,
-        &target_bin,
-        &sha_a[..12],
-        "baseline-old-nats.log",
-    )?;
-    let _sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
+    install_edge_baseline(env, fake, &target_bin, &sha_a[..12], "baseline-ci.log")?;
+    let sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
+    Ok((fixture, target_bin, sha_b))
+}
 
+#[test]
+fn push_after_ci_check_cannot_inherit_the_previous_tips_success() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let (fixture, target_bin, sha_b) = local_ci_candidate(&mut env, &fake)?;
+    let original = std::fs::read(&target_bin)?;
+    let sha_c = fixture.commit_package("0.1.0", "canonical", None, "advance again before fetch")?;
+    fixture.advertise_once(&sha_b)?;
+    main_ci(&fake, &sha_b, "success")?;
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick", "--self-update"]).success();
-    assert!(
-        fixture.remote_git_calls()?.is_empty(),
-        "outdated nats-server must fail preflight before any canonical git call"
-    );
-    let st = status_json(&env)?;
+    assert_eq!(fixture.remote_git_calls()?, ["ls-remote", "fetch"]);
+    assert_eq!(std::fs::read(&target_bin)?, original);
+
+    main_ci(&fake, &sha_c, "success")?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:10:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
     assert_eq!(
-        st["self_update"]["standing"],
+        run_version(&target_bin)?,
+        format!("instrukt 0.1.0+local.{sha_c}")
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_linux_ci_defers_build_until_the_same_commit_passes() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let (fixture, target_bin, sha_b) = local_ci_candidate(&mut env, &fake)?;
+    let baseline_stub = std::fs::read_to_string(&target_bin)?;
+
+    // An invalid response needs operator attention, but must not suppress a retry.
+    fake.respond_once(
+        "GET",
+        "/actions/workflows/ci.yml/runs",
+        CannedResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::json!({"workflow_runs": "invalid"}),
+        },
+    )?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T11:50:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    let status = status_json(&env)?;
+    assert_eq!(
+        status["self_update"]["standing"],
         UpdateStandingStatus::Failed.as_str()
     );
-    assert_eq!(
-        st["self_update"]["failure_stage"],
-        UpdateFailureStage::Install.as_str()
+    assert!(
+        status["self_update"]["last_error"]
+            .as_str()
+            .is_some_and(|s| s.contains("Linux CI"))
     );
-    let ev_out = env
-        .run(env.home(), ["events", "status", "--json"])
-        .success();
-    let ev_st: serde_json::Value = serde_json::from_slice(&ev_out.get_output().stdout)?;
-    insta::assert_snapshot!(
-        ev_st["self_update"]["repair_door"].as_str().unwrap_or(""),
-        @"inspect `last_error`; the previous binary remains intact, newer published releases remain eligible as fallback, and a changed canonical main revision or resolved condition retries on a later due pass"
+
+    main_ci(&fake, &sha_b, "failure")?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    assert_eq!(std::fs::read_to_string(&target_bin)?, baseline_stub);
+    assert!(
+        !fixture
+            .remote_git_calls()?
+            .iter()
+            .any(|call| call == "fetch")
+    );
+    assert_eq!(
+        status_json(&env)?["self_update"]["standing"],
+        UpdateStandingStatus::Ok.as_str()
+    );
+
+    main_ci(&fake, &sha_b, "success")?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:10:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    assert_eq!(
+        run_version(&target_bin)?,
+        format!("instrukt 0.1.0+local.{sha_b}")
     );
     Ok(())
 }

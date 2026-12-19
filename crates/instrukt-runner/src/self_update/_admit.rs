@@ -944,7 +944,7 @@ mod tests {
     }
 
     #[test]
-    fn combined_edge_decision_falls_back_to_published_when_tip_failed_tests() {
+    fn combined_edge_decision_falls_back_to_published_when_tip_failed_to_build() {
         use super::super::_state::{FailedLocalBuild, LocalFailureCause};
 
         let sha_a = Sha1Commit::parse(&"1".repeat(40)).unwrap();
@@ -956,7 +956,7 @@ mod tests {
         let active_a = parse_build_identity(&active_a_str).unwrap();
         let failed_c = FailedLocalBuild {
             commit: sha_c.clone(),
-            cause: LocalFailureCause::Test,
+            cause: LocalFailureCause::Build,
         };
 
         let decision = decide_edge_update(&EdgeAdmissionInput {

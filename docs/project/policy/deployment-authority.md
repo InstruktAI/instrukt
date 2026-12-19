@@ -9,8 +9,8 @@ description: Which builds may replace the installed binary and how repository wo
 - Only CI release automation and the installed runner's automatic local
   build path may request live release identity. Both use the release profile
   without debug assertions. For the local path, the runner on `edge` must
-  verify the reviewed canonical `main` revision with the host's tests and
-  build from that same clean revision
+  confirm successful Linux CI for the exact reviewed canonical `main` commit
+  and build that clean revision without running a local test suite
   (`project/instrukt/spec/feature/runner/self-update`). A version string
   grants no authority.
 - Use development builds for repository work, including local release-profile

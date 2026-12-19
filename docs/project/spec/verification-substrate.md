@@ -32,10 +32,10 @@ concurrency cap, and declared blind spots (`sdlc/policy/live-verification`).
 
 Use the isolated runner slot with an explicit private install directory,
 an adopted temporary checkout and a separate bare Git repository. Route
-the canonical remote at the Git process boundary and serve release and
-ancestry responses over loopback. A small locked workspace with real host
-tests and a development executable keeps the run finite. Supply the native
-toolchain, linker, Python and test server required by
+the canonical remote at the Git process boundary and serve release,
+Linux CI and ancestry responses over loopback. A small locked workspace
+with a development executable and a failing test demonstrates that local
+updates compile without testing. Supply the native toolchain and linker from
 `project/instrukt/spec/domain/runner`. Keep the machine's disk floor intact
 (`general/policy/shared-machine-resources`).
 

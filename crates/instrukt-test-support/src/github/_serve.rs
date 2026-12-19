@@ -164,6 +164,7 @@ pub(super) fn serve(
             || (path.starts_with("/repos/")
                 && (path.ends_with("/releases")
                     || path.contains("/releases/tags/")
+                    || path.ends_with("/actions/workflows/ci.yml/runs")
                     || path.contains("/git/ref/")
                     || path.contains("/git/tags/")
                     || path.contains("/compare/"))));

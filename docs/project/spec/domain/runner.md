@@ -37,7 +37,7 @@ authorization and derived workflow state.
   Only its screened safe members can enter a curation assignment.
 
 **Local edge build**
-: A host's own tested binary of an observed canonical `InstruktAI/instrukt`
+: A host's own build of a Linux CI verified canonical `InstruktAI/instrukt`
   `main` commit. Its identity is `<version>+local.<sha40>` with the workspace
   version and the full lowercase hexadecimal commit ID. A published edge
   build uses `project/instrukt/spec/domain/distribution`'s identity.
@@ -1739,7 +1739,7 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     discarding a staged candidate whose checkout lost hook eligibility during
     the build.
   - With an isolated home and an explicit isolated install directory
-    admitted by the deployment guard, the same pass can build, test and
+    admitted by the deployment guard, the same pass can build and
     replace a development binary there. It compares against the installed
     target's reported identity when present. The running binary still
     reports its own compiled version. A development build or isolated home
@@ -1748,7 +1748,7 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     (`project/instrukt/spec/feature/runner/task-timing`). After dispatch and
     runner lock release, a tick that may build hands the whole due update
     pass to one finite maintenance process. The tick waits only for bounded
-    startup, never for Git acquisition, tests, compilation or convergence
+    startup, never for Git acquisition, compilation or convergence
     in that process. The process survives the wake job's exit on launchd,
     systemd and cron. It has no schedule and runs no other wake work.
     `instrukt run` keeps its existing deferred pass. A running maintenance
@@ -1765,31 +1765,31 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   - The next pass samples the newest tip. New descendants do not invalidate
     work in progress. A candidate that leaves canonical history, loses
     eligibility or ceases to be newer before replacement is discarded.
-  - Source, dependencies, tests and build outputs use a private temporary
+  - Source, dependencies and build outputs use a private temporary
     directory outside the live home, install directory and developer
     checkout. Runner owns this scratch for one attempt. Loss costs a fresh
     build. Reserve room above the machine floor and monitor it throughout.
     Refuse or stop work on insufficient or unknown headroom. Reap children
     and remove scratch on exit. After interruption reclaim only abandoned
     runner staging under the self-update lock.
-  - Before checkout preparation, resolve Git, Python 3 and the host Rust
-    toolchain in the runner's execution environment. Supply the test suite
-    with a usable `nats-server` through installation's executable selection
-    (`project/instrukt/spec/feature/runner/module-installation`), including
-    its home pin when absent from the service path. Tests receive only the
-    executable and run their own servers. Verification never installs
-    machine tools or changes a live service.
+  - Resolve Git, Cargo, rustc and the linker on the trusted host path.
+    Before fetching source for a new build, confirm the latest `ci.yml`
+    push run on canonical `main` completed successfully for the exact tip.
+    Missing, incomplete or non-green evidence defers local work to a later
+    due pass without bookmarking a build failure. Keep published fallback
+    eligible. A malformed CI response surfaces as a local install
+    obstruction when no published update applies. If the fetched tip
+    differs, defer it for its own CI check.
   - A missing Rust toolchain leaves the host on published updates. If
     another required tool is unavailable, report the unmet prerequisite
     as a local preflight refusal, keep the active binary and continue
     published admission. Recheck availability on subsequent due passes.
-  - Run the host workspace tests and doctests with development identity
-    and isolated application roots. Build the installable binary only from
-    the same clean committed sources with locked dependencies. Keep live
+  - Build the installable binary from the clean pinned sources with locked
+    dependencies. Run no local test suite or doctests. Keep live
     credentials, hooks, user build overrides and checkout outputs out of
     the build. Verify the resulting regular executable against the expected
     local identity before the shared atomic replacement and convergence.
-  - A disk skip, failed build or failed test is an `install` obstruction
+  - A disk skip or failed build is an `install` obstruction
     with a bounded, redacted reason identifying the failed step. An
     unchanged publication alone cannot clear an outstanding local failure.
     A healthy replacement or a pass establishing that no update is owed
@@ -1798,8 +1798,9 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   - Runner records one failed local revision and obstruction kind with
     the existing per-home install result in `state/self-update.json`.
     This is external bookkeeping under `sdlc/policy/state-storage`. Losing
-    it permits one cold attempt. An unchanged failed build or test waits
-    for a different canonical tip. A preflight refusal is reconsidered
+    it permits one cold attempt. Reading an older record drops a retired
+    host-test bookmark and preserves build failures. An unchanged failed
+    build waits for a different canonical tip. A preflight refusal is reconsidered
     through cheap local checks, with no source or dependency fetch while
     blocked. A disk stop during a build requires additional headroom
     beyond that attempt's starting budget before trying the same tip.
@@ -1827,6 +1828,8 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     comparison. Cost grows with publications needing proof, independent
     of the distance between commits. Incomplete evidence can incur this
     cost again on a later due poll.
+  - **Linux CI.** At most one metered workflow-runs read per due pass
+    evaluating a new tip. No pagination or per-project requests.
   - **Canonical Git.** At most one tip query per eligible due pass, zero
     extra when shared. At idle this is at most *n* queries per hour. One
     admitted attempt adds one main fetch, at most one stable tag fetch,
@@ -1836,13 +1839,13 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     negotiation round to those two. Transfer grows with history and
     missing objects. Superseded intermediate tips add no attempts.
   - **Host dependencies.** Zero while idle or skipping a failed tip.
-    One cold acquisition per attempted revision shares its private Cargo
-    home across tests and build. For the sparse registry budget one
+    One cold acquisition per attempted revision uses a private Cargo
+    home for dependency fetch and offline compilation. For the sparse registry budget one
     configuration read per index opened, one read per requested crate
     index entry and one download per missing package version. Count
     repeats and failed sends as well. Cost grows with the locked
     dependencies fetched for the host, independent of adopted projects.
-    A second build phase uses the acquired dependencies offline.
+    Compilation uses the acquired dependencies offline.
 - **Native verified atomic binary installation:** Rather than downloading or
   executing an unverified remote shell script, the runner executes the
   verification contract of
