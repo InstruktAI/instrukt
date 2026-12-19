@@ -6,8 +6,8 @@
 //! of instrukt, so every crate reaches it.
 //!
 //! - [`Gate`] — made once by the host of the parts and handed down;
-//!   [`Gate::attempt`] tries at most once and never pauses, [`Gate::call`]
-//!   pauses within the caller's wait.
+//!   [`Gate::attempt`] / [`Gate::attempt_async`] try at most once and never
+//!   pause, [`Gate::call_ordered_async`] coordinates ordered alternatives.
 //! - [`Key`] — what a call reaches: a service, a scope and optionally an item
 //!   within it.
 //! - [`Tried`] — what a part's try returns; [`Attempted`] — what the gate
@@ -23,8 +23,8 @@ mod _report;
 mod _runtime;
 
 pub use _gate::{
-    Backoff, BackoffError, CallerWait, Clock, Gate, Monotonic, Ordered, OrderedBudget,
-    OrderedDecision, OrderedFailure, Settings, Wait,
+    Backoff, BackoffError, Clock, Gate, Monotonic, Ordered, OrderedBudget, OrderedDecision,
+    OrderedFailure, Settings, Wait,
 };
 pub use _judgment::{Attempted, Extent, Named, Reason, Tried, Unavailable};
 pub use _key::Key;

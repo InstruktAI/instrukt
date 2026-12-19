@@ -92,13 +92,6 @@ impl Default for Settings<'_> {
     }
 }
 
-/// How long the caller of [`Gate::call`] waits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallerWait {
-    UntilReturns,
-    Within(Duration),
-}
-
 /// A wait the gate gave: what is waited on, why, and the moment of the next
 /// possible try. Only the gate makes one; clones share it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,8 +281,7 @@ impl Gate {
         (self.inner.clock)()
     }
 
-    /// The gate's monotonic source now: what multi-step callers capture a
-    /// shared deadline against before calling [`Gate::call_async_until`].
+    /// The gate's monotonic source now.
     pub fn monotonic(&self) -> Instant {
         (self.inner.monotonic)()
     }
@@ -318,43 +310,6 @@ impl Gate {
         }
     }
 
-    /// For a call whose repetition is safe: tries, and after a temporary
-    /// unavailability pauses until the next moment and tries again. Answers
-    /// the wait at once when the next moment falls after the caller's wait or
-    /// `stop` is asked.
-    pub fn call<T, E>(
-        &self,
-        key: &Key,
-        settings: &Settings<'_>,
-        caller_wait: CallerWait,
-        stop: &dyn Fn() -> bool,
-        mut try_once: impl FnMut() -> Tried<T, E>,
-    ) -> Attempted<T, E> {
-        let monotonic = &self.inner.monotonic;
-        let bound = match caller_wait {
-            CallerWait::UntilReturns => None,
-            CallerWait::Within(within) => Some(monotonic().checked_add(within)),
-        };
-        loop {
-            match self.attempt(key, settings, &mut try_once) {
-                Attempted::Wait { wait, error } => {
-                    let beyond = bound.is_some_and(|bound| bound.is_none_or(|b| wait.until() > b));
-                    if beyond || stop() {
-                        return Attempted::Wait { wait, error };
-                    }
-                    while monotonic() < wait.until() && !stop() {
-                        let left = wait.until().saturating_duration_since(monotonic());
-                        std::thread::sleep(left.min(PAUSE_SLICE));
-                    }
-                    if stop() {
-                        return Attempted::Wait { wait, error };
-                    }
-                }
-                answered => return answered,
-            }
-        }
-    }
-
     /// One async try at most, never a pause: a key or scope inside a wait is
     /// answered with the wait and not tried.
     pub async fn attempt_async<T, E, Fut>(
@@ -379,114 +334,6 @@ impl Gate {
                 wait: self.failed(key, settings, unavailable),
                 error: Some(error),
             },
-        }
-    }
-
-    /// Async counterpart to [`Gate::call`]: pauses with `tokio::time::sleep`
-    /// between tries without blocking a Tokio worker thread, and bounds each
-    /// in-flight try when [`CallerWait::Within`] is given.
-    pub async fn call_async<T, E, Fut>(
-        &self,
-        key: &Key,
-        settings: &Settings<'_>,
-        caller_wait: CallerWait,
-        stop: &(dyn Fn() -> bool + Sync),
-        try_once: impl FnMut() -> Fut,
-    ) -> Attempted<T, E>
-    where
-        Fut: Future<Output = Tried<T, E>>,
-    {
-        match caller_wait {
-            CallerWait::UntilReturns => {
-                self.call_async_until(key, settings, None, stop, try_once)
-                    .await
-            }
-            CallerWait::Within(within) if within.is_zero() => {
-                // A zero caller-wait budget performs a single try without
-                // pausing afterward.
-                self.attempt_async(key, settings, try_once).await
-            }
-            CallerWait::Within(within) => {
-                let deadline = self.monotonic().checked_add(within);
-                self.call_async_until(key, settings, deadline, stop, try_once)
-                    .await
-            }
-        }
-    }
-
-    /// Runs async tries through the gate until a shared monotonic `deadline`
-    /// (`Some`) or indefinitely (`None`), returning [`Attempted::Wait`] without
-    /// invoking `try_once` when `self.monotonic() >= deadline`.
-    pub async fn call_async_until<T, E, Fut>(
-        &self,
-        key: &Key,
-        settings: &Settings<'_>,
-        deadline: Option<Instant>,
-        stop: &(dyn Fn() -> bool + Sync),
-        mut try_once: impl FnMut() -> Fut,
-    ) -> Attempted<T, E>
-    where
-        Fut: Future<Output = Tried<T, E>>,
-    {
-        let monotonic = &self.inner.monotonic;
-        loop {
-            let outcome = match deadline {
-                None => self.attempt_async(key, settings, &mut try_once).await,
-                Some(bound) => {
-                    let remaining = bound.saturating_duration_since(monotonic());
-                    if remaining.is_zero() {
-                        if let Some(wait) = self.waiting(key) {
-                            return Attempted::Wait { wait, error: None };
-                        }
-                        let wait = self.failed(
-                            key,
-                            settings,
-                            Unavailable {
-                                reason: Reason::TimedOut,
-                                extent: Extent::Call,
-                                named: None,
-                            },
-                        );
-                        return Attempted::Wait { wait, error: None };
-                    }
-                    match tokio::time::timeout(
-                        remaining,
-                        self.attempt_async(key, settings, &mut try_once),
-                    )
-                    .await
-                    {
-                        Ok(outcome) => outcome,
-                        Err(_) => {
-                            let wait = self.failed(
-                                key,
-                                settings,
-                                Unavailable {
-                                    reason: Reason::TimedOut,
-                                    extent: Extent::Call,
-                                    named: None,
-                                },
-                            );
-                            return Attempted::Wait { wait, error: None };
-                        }
-                    }
-                }
-            };
-            match outcome {
-                Attempted::Wait { wait, error } => {
-                    let beyond = deadline.is_some_and(|bound| wait.until() > bound);
-                    if beyond || stop() {
-                        return Attempted::Wait { wait, error };
-                    }
-                    while monotonic() < wait.until() && !stop() {
-                        let left = wait.until().saturating_duration_since(monotonic());
-                        tokio::time::sleep(left.min(PAUSE_SLICE)).await;
-                    }
-                    if stop() {
-                        return Attempted::Wait { wait, error };
-                    }
-                }
-                answered => return answered,
-            }
         }
     }
 
@@ -634,7 +481,7 @@ impl Gate {
 
 #[cfg(test)]
 mod tests {
-    use super::{Backoff, BackoffError, CallerWait, Gate, Settings};
+    use super::{Backoff, BackoffError, Gate, Settings};
     use crate::_judgment::{Attempted, Extent, Named, Reason, Tried, Unavailable};
     use crate::_key::Key;
     use crate::_report::{Episode, Record, Report};
@@ -871,64 +718,6 @@ mod tests {
     }
 
     #[test]
-    fn a_call_answers_a_wait_past_its_bound_without_pausing() {
-        let f = Fixture::new();
-        let settings = Settings {
-            backoff: Backoff::new(Duration::from_secs(10), Duration::from_secs(10)).unwrap(),
-            ..Settings::default()
-        };
-        // Whenever the call asks whether to stop, the monotonic source moves
-        // past any pause and the answer is no: a call that paused would try
-        // again at once and succeed, so only the caller's bound answers the
-        // wait after one try.
-        let far = *f.mono.lock().unwrap() + Duration::from_secs(86_400);
-        let mut tries = 0;
-        let answer = f.gate.call(
-            &scope().item("a"),
-            &settings,
-            CallerWait::Within(Duration::from_secs(5)),
-            &|| {
-                f.reach(far);
-                false
-            },
-            || {
-                tries += 1;
-                if tries == 1 {
-                    Outcome::Down(Extent::Key, None).tried()
-                } else {
-                    Outcome::Done.tried()
-                }
-            },
-        );
-        assert!(matches!(
-            answer,
-            Attempted::Wait {
-                error: Some(()),
-                ..
-            }
-        ));
-        assert_eq!(tries, 1);
-    }
-
-    #[test]
-    fn a_call_returns_when_stop_is_asked() {
-        let f = Fixture::new();
-        let mut tries = 0;
-        let answer = f.gate.call(
-            &scope().item("a"),
-            &Settings::default(),
-            CallerWait::UntilReturns,
-            &|| true,
-            || {
-                tries += 1;
-                Outcome::Down(Extent::Key, None).tried()
-            },
-        );
-        assert!(matches!(answer, Attempted::Wait { .. }));
-        assert_eq!(tries, 1);
-    }
-
-    #[test]
     fn a_wait_is_reported_once_when_it_starts_and_once_when_it_ends() {
         let f = Fixture::new();
         let key = scope().item("a");
@@ -1028,169 +817,6 @@ mod tests {
             Err(BackoffError::ZeroFirst)
         );
     }
-
-    #[test]
-    fn async_gate_retries_and_reports_through_shared_runtime_bridge() {
-        let f = Fixture::new();
-        let key = scope().item("async-op");
-        let settings = Settings {
-            backoff: Backoff::new(Duration::from_millis(1), Duration::from_millis(4)).unwrap(),
-            ..Settings::default()
-        };
-        let tries = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let tries_clone = tries.clone();
-        let answer = crate::runtime::block_on(f.gate.call_async(
-            &key,
-            &settings,
-            CallerWait::Within(Duration::from_secs(5)),
-            &|| {
-                f.advance_mono(Duration::from_millis(2));
-                false
-            },
-            || {
-                let n = tries_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async move {
-                    if n == 0 {
-                        Outcome::Down(Extent::Key, None).tried()
-                    } else {
-                        Outcome::Done.tried()
-                    }
-                }
-            },
-        ))
-        .unwrap();
-        assert!(matches!(answer, Attempted::Done(())));
-        assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert_eq!(f.records.lock().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn call_async_bounds_in_flight_attempt_by_caller_wait() {
-        let f = Fixture::new();
-        let key = scope().item("slow-op");
-        let answer = crate::runtime::block_on(f.gate.call_async(
-            &key,
-            &Settings::default(),
-            CallerWait::Within(Duration::from_millis(20)),
-            &|| false,
-            || async {
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                Tried::<(), ()>::Done(())
-            },
-        ))
-        .unwrap();
-        assert!(matches!(
-            answer,
-            Attempted::Wait {
-                ref wait,
-                error: None
-            } if wait.reason() == Reason::TimedOut
-        ));
-    }
-
-    #[test]
-    fn call_async_with_zero_caller_wait_tries_once_and_does_not_pause() {
-        let f = Fixture::new();
-        let key = scope().item("single-try");
-        let tries = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let tries_clone = tries.clone();
-        let done = crate::runtime::block_on(f.gate.call_async(
-            &key,
-            &Settings::default(),
-            CallerWait::Within(Duration::ZERO),
-            &|| false,
-            || {
-                tries_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async { Tried::<(), ()>::Done(()) }
-            },
-        ))
-        .unwrap();
-        assert!(matches!(done, Attempted::Done(())));
-        assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), 1);
-
-        let wait_key = scope().item("single-try-down");
-        let wait_tries = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let wait_tries_clone = wait_tries.clone();
-        let waited = crate::runtime::block_on(f.gate.call_async(
-            &wait_key,
-            &Settings::default(),
-            CallerWait::Within(Duration::ZERO),
-            &|| false,
-            || {
-                wait_tries_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async { Outcome::Down(Extent::Key, None).tried() }
-            },
-        ))
-        .unwrap();
-        assert!(matches!(
-            waited,
-            Attempted::Wait {
-                error: Some(()),
-                ..
-            }
-        ));
-        assert_eq!(wait_tries.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn call_async_until_with_elapsed_deadline_returns_timed_out_without_trying() {
-        let f = Fixture::new();
-        let key = scope().item("shared-deadline");
-        let deadline = f.gate.monotonic() + Duration::from_secs(5);
-        // Simulate step 1 exhausting the shared deadline on the controlled monotonic source.
-        f.advance_mono(Duration::from_secs(5));
-        let tries = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let tries_clone = tries.clone();
-        let answer = crate::runtime::block_on(f.gate.call_async_until(
-            &key,
-            &Settings::default(),
-            Some(deadline),
-            &|| false,
-            || {
-                tries_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async { Tried::<(), ()>::Done(()) }
-            },
-        ))
-        .unwrap();
-        assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert!(matches!(
-            answer,
-            Attempted::Wait {
-                ref wait,
-                error: None
-            } if wait.reason() == Reason::TimedOut
-        ));
-    }
-
-    #[test]
-    fn call_async_until_with_elapsed_deadline_surfaces_existing_wait_without_trying() {
-        let f = Fixture::new();
-        let held_key = scope().item("held-deadline");
-        f.attempt(&held_key, Outcome::Down(Extent::Key, None));
-        let past_deadline = f.gate.monotonic();
-        let held_tries = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let held_tries_clone = held_tries.clone();
-        let held_answer = crate::runtime::block_on(f.gate.call_async_until(
-            &held_key,
-            &Settings::default(),
-            Some(past_deadline),
-            &|| false,
-            || {
-                held_tries_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                async { Tried::<(), ()>::Done(()) }
-            },
-        ))
-        .unwrap();
-        assert_eq!(held_tries.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert!(matches!(
-            held_answer,
-            Attempted::Wait {
-                ref wait,
-                error: None
-            } if wait.reason() == Reason::Unavailable { status: None }
-        ));
-    }
-
     #[test]
     fn pace_until_preserves_later_deadline_and_emits_no_outage_episodes() {
         let f = Fixture::new();

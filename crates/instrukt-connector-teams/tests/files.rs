@@ -4,25 +4,28 @@
 //! rejection, oversize caps, Connector media normalization, and transient
 //! failure / outside-gate cooldown propagation (C2, C3).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use aws_lc_rs::encoding::AsDer;
-use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+#[path = "support/microsoft.rs"]
+mod microsoft;
+#[path = "support/rsa.rs"]
+mod rsa;
+#[path = "support/secrets.rs"]
+mod secrets;
+
 use instrukt_connector::{
-    Attachment, AttachmentFetchError, CallMode, Connector, ConnectorError, Declared, Kind,
-    REPLY_REFERENCE_VERSION, ReplyReferenceEnvelope, RequestContext, SecretResolver,
-    canonical_registration,
+    Attachment, AttachmentFetchError, CallMode, Connector, Declared, Kind, REPLY_REFERENCE_VERSION,
+    ReplyReferenceEnvelope, RequestContext, canonical_registration,
 };
 use instrukt_connector_teams::{
-    API_URL_SETTING, LOOPBACK_TARGET_HOST_HEADER, TEAMS, TeamsDestination, TeamsEndpoint,
-    TeamsKind, TeamsTarget,
+    API_URL_SETTING, TEAMS, TeamsDestination, TeamsEndpoint, TeamsKind, TeamsTarget,
 };
 use instrukt_outside::{CallMeter, Gate, Report};
 use jiff::Timestamp;
+use microsoft::MockMicrosoftServer;
+use secrets::MapSecrets;
 use serde_json::json;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -38,17 +41,6 @@ const USER_CLARA: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const FILE_UNIQUE_GUID: &str = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const OTHER_UNIQUE_GUID: &str = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 
-struct MapSecrets(HashMap<String, String>);
-
-impl SecretResolver for MapSecrets {
-    fn resolve(&self, reference: &str) -> Result<String, ConnectorError> {
-        self.0
-            .get(reference)
-            .cloned()
-            .ok_or_else(|| ConnectorError::new(format!("unknown secret {reference}")))
-    }
-}
-
 fn teams_reg() -> String {
     let mut map = BTreeMap::new();
     map.insert("app_id".to_owned(), APP_ID.to_owned());
@@ -57,90 +49,13 @@ fn teams_reg() -> String {
 }
 
 fn generate_rsa_pkcs8_pem() -> Result<String, Box<dyn std::error::Error>> {
-    let key = PrivateDecryptingKey::generate(KeySize::Rsa2048)
-        .map_err(|_| std::io::Error::other("RSA keygen failed"))?;
-    let der = key
-        .as_der()
-        .map_err(|_| std::io::Error::other("PKCS8 export failed"))?;
-    let b64 = STANDARD.encode(der.as_ref());
-    let mut pem = String::from("-----BEGIN PRIVATE KEY-----\n");
-    for chunk in b64.as_bytes().chunks(64) {
-        pem.push_str(std::str::from_utf8(chunk)?);
-        pem.push('\n');
-    }
-    pem.push_str("-----END PRIVATE KEY-----\n");
-    Ok(pem)
+    Ok(rsa::generate_rsa_keypair()?.1)
 }
-
-type ByteRouteHandler = Arc<
-    dyn Fn(&str, &str, &[(String, String)]) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync,
->;
 
 struct MockServer {
     base_url: String,
     hits: Arc<AtomicUsize>,
-    server: Arc<tiny_http::Server>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Drop for MockServer {
-    fn drop(&mut self) {
-        self.server.unblock();
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
-}
-
-impl MockServer {
-    fn start(handler: ByteRouteHandler) -> Result<Self, Box<dyn std::error::Error>> {
-        let server = Arc::new(
-            tiny_http::Server::http("127.0.0.1:0")
-                .map_err(|e| std::io::Error::other(e.to_string()))?,
-        );
-        let base_url = format!("http://{}", server.server_addr());
-        let hits = Arc::new(AtomicUsize::new(0));
-        let bg_server = Arc::clone(&server);
-        let bg_hits = Arc::clone(&hits);
-        let handle = std::thread::spawn(move || {
-            for mut req in bg_server.incoming_requests() {
-                bg_hits.fetch_add(1, Ordering::SeqCst);
-                let host = req
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv(LOOPBACK_TARGET_HOST_HEADER))
-                    .map(|h| h.value.as_str().to_owned())
-                    .unwrap_or_default();
-                let headers: Vec<(String, String)> = req
-                    .headers()
-                    .iter()
-                    .map(|h| {
-                        (
-                            h.field.as_str().as_str().to_ascii_lowercase(),
-                            h.value.as_str().to_owned(),
-                        )
-                    })
-                    .collect();
-                let url = req.url().to_owned();
-                let mut discard = Vec::new();
-                let _ = req.as_reader().read_to_end(&mut discard);
-                let (status, extra_headers, body) = handler(&host, &url, &headers);
-                let mut resp = tiny_http::Response::from_data(body).with_status_code(status);
-                for (k, v) in extra_headers {
-                    if let Ok(h) = tiny_http::Header::from_bytes(k.as_bytes(), v.as_bytes()) {
-                        resp = resp.with_header(h);
-                    }
-                }
-                let _ = req.respond(resp);
-            }
-        });
-        Ok(Self {
-            base_url,
-            hits,
-            server,
-            handle: Some(handle),
-        })
-    }
+    _inner: MockMicrosoftServer,
 }
 
 fn make_connector(
@@ -176,13 +91,11 @@ fn make_connector(
         declared.insert_text("sharepoint_origin", "https://contoso.sharepoint.com");
         declared.insert_set("allowed_site_ids", vec![SITE_GUID.to_owned()]);
     }
-    let mut secrets_map = HashMap::new();
-    secrets_map.insert("${TEAMS_APP_SECRET}".to_owned(), "bot-secret".to_owned());
-    secrets_map.insert(
-        "${TEAMS_SITE_READER_KEY}".to_owned(),
-        site_reader_pem.to_owned(),
-    );
-    Ok(kind.open("acme", "teams", &declared, &MapSecrets(secrets_map))?)
+    let secrets = MapSecrets::from_pairs([
+        ("${TEAMS_APP_SECRET}", "bot-secret"),
+        ("${TEAMS_SITE_READER_KEY}", site_reader_pem),
+    ]);
+    Ok(kind.open("acme", "teams", &declared, &secrets)?)
 }
 
 fn make_reply_ref(
@@ -221,92 +134,93 @@ fn start_file_fixture(
     state: Arc<Mutex<FileFixtureState>>,
 ) -> Result<MockServer, Box<dyn std::error::Error>> {
     let bg = Arc::clone(&state);
-    MockServer::start(Arc::new(move |host, url, headers| {
-        if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
-            return (
-                200,
-                vec![("Content-Type".into(), "application/json".into())],
-                json!({"token_type": "Bearer", "expires_in": 3600, "access_token": "tok-file"})
-                    .to_string()
-                    .into_bytes(),
-            );
-        }
-
-        if host == "smba.trafficmanager.net" && url.contains("/v3/attachments/media-voice-1/") {
-            return (
-                200,
-                vec![("Content-Type".into(), "audio/ogg; codecs=opus".into())],
-                b"OGG-VOICE-BYTES".to_vec(),
-            );
-        }
-
-        if host == "contoso.sharepoint.com" || host == "contoso-my.sharepoint.com" {
-            if url.starts_with("/sites/eng/_api/web/sitegroups(7)/users") {
-                let owners_only = bg.lock().map(|s| s.channel_owners_only).unwrap_or(false);
-                let claim = if owners_only {
-                    format!("c:0o.c|federateddirectoryclaimprovider|{TEAM_AAD_ID}_o")
-                } else {
-                    format!("c:0o.c|federateddirectoryclaimprovider|{TEAM_AAD_ID}")
-                };
+    let (inner, hits) = MockMicrosoftServer::start(Arc::new(move |host, url, headers, _body| {
+        Some((|| {
+            if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
                 return (
                     200,
                     vec![("Content-Type".into(), "application/json".into())],
-                    json!({
-                        "value": [{
-                            "Id": 101,
-                            "LoginName": claim,
-                            "PrincipalType": 4,
-                            "IsHiddenInUI": false
-                        }]
-                    })
-                    .to_string()
-                    .into_bytes(),
+                    json!({"token_type": "Bearer", "expires_in": 3600, "access_token": "tok-file"})
+                        .to_string()
+                        .into_bytes(),
                 );
             }
-            if url.starts_with("/storage/download/") {
-                if let Ok(mut s) = bg.lock() {
-                    if headers.iter().any(|(k, _)| k == "authorization") {
-                        s.storage_auth_seen = true;
-                    }
-                    if headers.iter().any(|(k, _)| k == "cookie") {
-                        s.storage_cookie_seen = true;
-                    }
-                    if s.unbounded_oversize {
-                        return (
-                            200,
-                            vec![("Content-Type".into(), "application/octet-stream".into())],
-                            vec![b'X'; 2048],
-                        );
-                    }
-                }
+
+            if host == "smba.trafficmanager.net" && url.contains("/v3/attachments/media-voice-1/") {
                 return (
                     200,
-                    vec![(
-                        "Content-Type".into(),
-                        "application/pdf; charset=binary".into(),
-                    )],
-                    b"%PDF-1.7-VERIFIED".to_vec(),
+                    vec![("Content-Type".into(), "audio/ogg; codecs=opus".into())],
+                    b"OGG-VOICE-BYTES".to_vec(),
                 );
             }
-        }
 
-        if host != "graph.microsoft.com" {
-            return (404, vec![], b"{}".to_vec());
-        }
+            if host == "contoso.sharepoint.com" || host == "contoso-my.sharepoint.com" {
+                if url.starts_with("/sites/eng/_api/web/sitegroups(7)/users") {
+                    let owners_only = bg.lock().map(|s| s.channel_owners_only).unwrap_or(false);
+                    let claim = if owners_only {
+                        format!("c:0o.c|federateddirectoryclaimprovider|{TEAM_AAD_ID}_o")
+                    } else {
+                        format!("c:0o.c|federateddirectoryclaimprovider|{TEAM_AAD_ID}")
+                    };
+                    return (
+                        200,
+                        vec![("Content-Type".into(), "application/json".into())],
+                        json!({
+                            "value": [{
+                                "Id": 101,
+                                "LoginName": claim,
+                                "PrincipalType": 4,
+                                "IsHiddenInUI": false
+                            }]
+                        })
+                        .to_string()
+                        .into_bytes(),
+                    );
+                }
+                if url.starts_with("/storage/download/") {
+                    if let Ok(mut s) = bg.lock() {
+                        if headers.iter().any(|(k, _)| k == "authorization") {
+                            s.storage_auth_seen = true;
+                        }
+                        if headers.iter().any(|(k, _)| k == "cookie") {
+                            s.storage_cookie_seen = true;
+                        }
+                        if s.unbounded_oversize {
+                            return (
+                                200,
+                                vec![("Content-Type".into(), "application/octet-stream".into())],
+                                vec![b'X'; 2048],
+                            );
+                        }
+                    }
+                    return (
+                        200,
+                        vec![(
+                            "Content-Type".into(),
+                            "application/pdf; charset=binary".into(),
+                        )],
+                        b"%PDF-1.7-VERIFIED".to_vec(),
+                    );
+                }
+            }
 
-        if url.starts_with(&format!("/v1.0/users/{USER_ADA}/drive")) {
-            let status = bg.lock().map(|s| s.sender_drive_status).unwrap_or(200);
-            if status == 429 {
+            if host != "graph.microsoft.com" {
+                return (404, vec![], b"{}".to_vec());
+            }
+
+            if url.starts_with(&format!("/v1.0/users/{USER_ADA}/drive")) {
+                let status = bg.lock().map(|s| s.sender_drive_status).unwrap_or(200);
+                if status == 429 {
+                    return (
+                        429,
+                        vec![("Retry-After".into(), "15".into())],
+                        b"{}".to_vec(),
+                    );
+                }
+                if status != 0 && status != 200 {
+                    return (status, vec![], b"{}".to_vec());
+                }
                 return (
-                    429,
-                    vec![("Retry-After".into(), "15".into())],
-                    b"{}".to_vec(),
-                );
-            }
-            if status != 0 && status != 200 {
-                return (status, vec![], b"{}".to_vec());
-            }
-            return (
                 200,
                 vec![("Content-Type".into(), "application/json".into())],
                 json!({
@@ -318,12 +232,12 @@ fn start_file_fixture(
                 .to_string()
                 .into_bytes(),
             );
-        }
+            }
 
-        if url.contains(&format!(
-            "/v1.0/teams/{TEAM_AAD_ID}/channels/19%3Achan%40thread.tacv2/filesFolder"
-        )) {
-            return (
+            if url.contains(&format!(
+                "/v1.0/teams/{TEAM_AAD_ID}/channels/19%3Achan%40thread.tacv2/filesFolder"
+            )) {
+                return (
                 200,
                 vec![("Content-Type".into(), "application/json".into())],
                 json!({
@@ -338,22 +252,22 @@ fn start_file_fixture(
                 .to_string()
                 .into_bytes(),
             );
-        }
-
-        if url.contains("/hostedContents/hc-img-1/$value") {
-            return (
-                200,
-                vec![("Content-Type".into(), "image/png".into())],
-                b"PNG-HOSTED".to_vec(),
-            );
-        }
-
-        if url.starts_with(&format!("/v1.0/drives/drive-ada/items/{FILE_UNIQUE_GUID}")) {
-            let status = bg.lock().map(|s| s.personal_id_status).unwrap_or(200);
-            if status != 0 && status != 200 {
-                return (status, vec![], b"{}".to_vec());
             }
-            return (
+
+            if url.contains("/hostedContents/hc-img-1/$value") {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "image/png".into())],
+                    b"PNG-HOSTED".to_vec(),
+                );
+            }
+
+            if url.starts_with(&format!("/v1.0/drives/drive-ada/items/{FILE_UNIQUE_GUID}")) {
+                let status = bg.lock().map(|s| s.personal_id_status).unwrap_or(200);
+                if status != 0 && status != 200 {
+                    return (status, vec![], b"{}".to_vec());
+                }
+                return (
                 200,
                 vec![("Content-Type".into(), "application/json".into())],
                 json!({
@@ -370,15 +284,15 @@ fn start_file_fixture(
                 .to_string()
                 .into_bytes(),
             );
-        }
-        if url.starts_with(
-            "/v1.0/drives/drive-ada/root:/Microsoft%20Teams%20Chat%20Files/budget.pdf:",
-        ) {
-            let guid = bg
-                .lock()
-                .map(|s| s.personal_path_guid.clone())
-                .unwrap_or_else(|_| FILE_UNIQUE_GUID.to_owned());
-            return (
+            }
+            if url.starts_with(
+                "/v1.0/drives/drive-ada/root:/Microsoft%20Teams%20Chat%20Files/budget.pdf:",
+            ) {
+                let guid = bg
+                    .lock()
+                    .map(|s| s.personal_path_guid.clone())
+                    .unwrap_or_else(|_| FILE_UNIQUE_GUID.to_owned());
+                return (
                 200,
                 vec![("Content-Type".into(), "application/json".into())],
                 json!({
@@ -395,57 +309,57 @@ fn start_file_fixture(
                 .to_string()
                 .into_bytes(),
             );
-        }
-        if url.starts_with("/v1.0/drives/drive-ada/items/opaque-item-1/permissions") {
-            let (with_clara, expired) = bg
-                .lock()
-                .map(|s| (s.group_shared_with_clara, s.group_link_expired))
-                .unwrap_or((false, false));
-            let mut perms = vec![json!({
-                "id": "p-bram",
-                "roles": ["read"],
-                "grantedToV2": {"user": {"id": USER_BRAM}}
-            })];
-            if with_clara {
-                let mut clara_perm = json!({
-                    "id": "p-clara",
+            }
+            if url.starts_with("/v1.0/drives/drive-ada/items/opaque-item-1/permissions") {
+                let (with_clara, expired) = bg
+                    .lock()
+                    .map(|s| (s.group_shared_with_clara, s.group_link_expired))
+                    .unwrap_or((false, false));
+                let mut perms = vec![json!({
+                    "id": "p-bram",
                     "roles": ["read"],
-                    "grantedToV2": {"user": {"id": USER_CLARA}}
-                });
-                if expired && let Some(obj) = clara_perm.as_object_mut() {
-                    obj.insert(
-                        "expirationDateTime".to_owned(),
-                        json!("2026-12-10T09:00:00Z"),
-                    );
+                    "grantedToV2": {"user": {"id": USER_BRAM}}
+                })];
+                if with_clara {
+                    let mut clara_perm = json!({
+                        "id": "p-clara",
+                        "roles": ["read"],
+                        "grantedToV2": {"user": {"id": USER_CLARA}}
+                    });
+                    if expired && let Some(obj) = clara_perm.as_object_mut() {
+                        obj.insert(
+                            "expirationDateTime".to_owned(),
+                            json!("2026-12-10T09:00:00Z"),
+                        );
+                    }
+                    perms.push(clara_perm);
                 }
-                perms.push(clara_perm);
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    json!({"value": perms}).to_string().into_bytes(),
+                );
             }
-            return (
-                200,
-                vec![("Content-Type".into(), "application/json".into())],
-                json!({"value": perms}).to_string().into_bytes(),
-            );
-        }
-        if url.starts_with("/v1.0/drives/drive-ada/items/opaque-item-1/content") {
-            if let Ok(mut s) = bg.lock() {
-                s.content_reads += 1;
+            if url.starts_with("/v1.0/drives/drive-ada/items/opaque-item-1/content") {
+                if let Ok(mut s) = bg.lock() {
+                    s.content_reads += 1;
+                }
+                return (
+                    302,
+                    vec![(
+                        "Location".into(),
+                        "https://contoso-my.sharepoint.com/storage/download/opaque-item-1?sig=temp"
+                            .into(),
+                    )],
+                    Vec::new(),
+                );
             }
-            return (
-                302,
-                vec![(
-                    "Location".into(),
-                    "https://contoso-my.sharepoint.com/storage/download/opaque-item-1?sig=temp"
-                        .into(),
-                )],
-                Vec::new(),
-            );
-        }
-        if url.starts_with("/v1.0/drives/drive-ada/items/opaque-item-1") {
-            let etag = bg
-                .lock()
-                .map(|s| s.personal_etag_on_recheck.clone())
-                .unwrap_or_else(|_| "\"v1\"".to_owned());
-            return (
+            if url.starts_with("/v1.0/drives/drive-ada/items/opaque-item-1") {
+                let etag = bg
+                    .lock()
+                    .map(|s| s.personal_etag_on_recheck.clone())
+                    .unwrap_or_else(|_| "\"v1\"".to_owned());
+                return (
                 200,
                 vec![("Content-Type".into(), "application/json".into())],
                 json!({
@@ -462,44 +376,45 @@ fn start_file_fixture(
                 .to_string()
                 .into_bytes(),
             );
-        }
+            }
 
-        if url.starts_with("/v1.0/drives/drive-chan/items/chan-item-1/permissions") {
-            return (
-                200,
-                vec![("Content-Type".into(), "application/json".into())],
-                json!({
-                    "value": [{
-                        "id": "p-sitegroup",
-                        "roles": ["read"],
-                        "grantedToV2": {
-                            "siteGroup": {"id": "7", "loginName": "Engineering Members"}
-                        }
-                    }]
-                })
-                .to_string()
-                .into_bytes(),
-            );
-        }
-        if url.starts_with("/v1.0/drives/drive-chan/items/chan-item-1/content") {
-            if let Ok(mut s) = bg.lock() {
-                s.content_reads += 1;
+            if url.starts_with("/v1.0/drives/drive-chan/items/chan-item-1/permissions") {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    json!({
+                        "value": [{
+                            "id": "p-sitegroup",
+                            "roles": ["read"],
+                            "grantedToV2": {
+                                "siteGroup": {"id": "7", "loginName": "Engineering Members"}
+                            }
+                        }]
+                    })
+                    .to_string()
+                    .into_bytes(),
+                );
             }
-            return (
-                302,
-                vec![(
-                    "Location".into(),
-                    "https://contoso.sharepoint.com/storage/download/chan-item-1?sig=temp".into(),
-                )],
-                Vec::new(),
-            );
-        }
-        if url.starts_with("/v1.0/drives/drive-chan/items/chan-item-1") {
-            let status = bg.lock().map(|s| s.channel_item_status).unwrap_or(200);
-            if status != 0 && status != 200 {
-                return (status, vec![], b"{}".to_vec());
+            if url.starts_with("/v1.0/drives/drive-chan/items/chan-item-1/content") {
+                if let Ok(mut s) = bg.lock() {
+                    s.content_reads += 1;
+                }
+                return (
+                    302,
+                    vec![(
+                        "Location".into(),
+                        "https://contoso.sharepoint.com/storage/download/chan-item-1?sig=temp"
+                            .into(),
+                    )],
+                    Vec::new(),
+                );
             }
-            return (
+            if url.starts_with("/v1.0/drives/drive-chan/items/chan-item-1") {
+                let status = bg.lock().map(|s| s.channel_item_status).unwrap_or(200);
+                if status != 0 && status != 200 {
+                    return (status, vec![], b"{}".to_vec());
+                }
+                return (
                 200,
                 vec![("Content-Type".into(), "application/json".into())],
                 json!({
@@ -518,69 +433,75 @@ fn start_file_fixture(
                 .to_string()
                 .into_bytes(),
             );
-        }
+            }
 
-        if url.starts_with("/v1.0/chats/19%3Agroup%40thread.v2/members") {
-            return (
-                200,
-                vec![("Content-Type".into(), "application/json".into())],
-                json!({
-                    "value": [
-                        {"id": "m1", "userId": USER_ADA, "tenantId": TENANT_ID},
-                        {"id": "m2", "userId": USER_BRAM, "tenantId": TENANT_ID},
-                        {"id": "m3", "userId": USER_CLARA, "tenantId": TENANT_ID}
-                    ]
-                })
-                .to_string()
-                .into_bytes(),
-            );
-        }
-        if url.starts_with(&format!(
-            "/v1.0/teams/{TEAM_AAD_ID}/channels/19%3Achan%40thread.tacv2/members"
-        )) {
-            return (
-                200,
-                vec![("Content-Type".into(), "application/json".into())],
-                json!({
-                    "value": [
-                        {"id": "cm1", "userId": USER_ADA, "tenantId": TENANT_ID},
-                        {"id": "cm2", "userId": USER_BRAM, "tenantId": TENANT_ID}
-                    ]
-                })
-                .to_string()
-                .into_bytes(),
-            );
-        }
-        if url.starts_with(&format!("/v1.0/groups/{TEAM_AAD_ID}/members")) {
-            return (
-                200,
-                vec![("Content-Type".into(), "application/json".into())],
-                json!({
-                    "value": [
-                        {"id": USER_ADA, "@odata.type": "#microsoft.graph.user"},
-                        {"id": USER_BRAM, "@odata.type": "#microsoft.graph.user"}
-                    ]
-                })
-                .to_string()
-                .into_bytes(),
-            );
-        }
-        if url.starts_with(&format!("/v1.0/groups/{TEAM_AAD_ID}/owners")) {
-            return (
-                200,
-                vec![("Content-Type".into(), "application/json".into())],
-                json!({
-                    "value": [
-                        {"id": USER_ADA, "@odata.type": "#microsoft.graph.user"}
-                    ]
-                })
-                .to_string()
-                .into_bytes(),
-            );
-        }
+            if url.starts_with("/v1.0/chats/19%3Agroup%40thread.v2/members") {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    json!({
+                        "value": [
+                            {"id": "m1", "userId": USER_ADA, "tenantId": TENANT_ID},
+                            {"id": "m2", "userId": USER_BRAM, "tenantId": TENANT_ID},
+                            {"id": "m3", "userId": USER_CLARA, "tenantId": TENANT_ID}
+                        ]
+                    })
+                    .to_string()
+                    .into_bytes(),
+                );
+            }
+            if url.starts_with(&format!(
+                "/v1.0/teams/{TEAM_AAD_ID}/channels/19%3Achan%40thread.tacv2/members"
+            )) {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    json!({
+                        "value": [
+                            {"id": "cm1", "userId": USER_ADA, "tenantId": TENANT_ID},
+                            {"id": "cm2", "userId": USER_BRAM, "tenantId": TENANT_ID}
+                        ]
+                    })
+                    .to_string()
+                    .into_bytes(),
+                );
+            }
+            if url.starts_with(&format!("/v1.0/groups/{TEAM_AAD_ID}/members")) {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    json!({
+                        "value": [
+                            {"id": USER_ADA, "@odata.type": "#microsoft.graph.user"},
+                            {"id": USER_BRAM, "@odata.type": "#microsoft.graph.user"}
+                        ]
+                    })
+                    .to_string()
+                    .into_bytes(),
+                );
+            }
+            if url.starts_with(&format!("/v1.0/groups/{TEAM_AAD_ID}/owners")) {
+                return (
+                    200,
+                    vec![("Content-Type".into(), "application/json".into())],
+                    json!({
+                        "value": [
+                            {"id": USER_ADA, "@odata.type": "#microsoft.graph.user"}
+                        ]
+                    })
+                    .to_string()
+                    .into_bytes(),
+                );
+            }
 
-        (404, vec![], b"{}".to_vec())
-    }))
+            (404, vec![], b"{}".to_vec())
+        })())
+    }))?;
+    Ok(MockServer {
+        base_url: inner.base_url.clone(),
+        hits,
+        _inner: inner,
+    })
 }
 
 fn personal_dest() -> TeamsDestination {

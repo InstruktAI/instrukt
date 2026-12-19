@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use instrukt_core::config::{LlmAdmission, LlmEndpoints};
-use instrukt_outside::{CallMeter, CallerWait, Gate, OrderedBudget, Wait};
+use instrukt_outside::{CallMeter, Gate, OrderedBudget, Wait};
 use serde::Deserialize;
 
 use crate::_client::{
@@ -70,18 +70,11 @@ pub fn is_safe(
     text: &str,
     gate: &Gate,
     meter: Option<(&CallMeter, &str)>,
-    caller_wait: CallerWait,
+    budget: OrderedBudget,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<SafeOutcome, CallDefect> {
-    instrukt_outside::runtime::block_on(is_safe_async(
-        admission,
-        text,
-        gate,
-        meter,
-        caller_wait,
-        stop,
-    ))
-    .map_err(|error| CallDefect::Runtime(error.to_string()))?
+    instrukt_outside::runtime::block_on(is_safe_async(admission, text, gate, meter, budget, stop))
+        .map_err(|error| CallDefect::Runtime(error.to_string()))?
 }
 
 /// Screens `text` through two independent capability-free checks over shuffled
@@ -92,7 +85,7 @@ pub async fn is_safe_async(
     text: &str,
     gate: &Gate,
     meter: Option<(&CallMeter, &str)>,
-    caller_wait: CallerWait,
+    budget: OrderedBudget,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<SafeOutcome, CallDefect> {
     let started = Instant::now();
@@ -120,10 +113,6 @@ pub async fn is_safe_async(
 
     let fragment_count = fragments.len();
     let prompt = build_screening_prompt(&fragments)?;
-    // Capture ONE shared monotonic deadline before check 1 so both sequential
-    // checks together stay within `CallerWait::Within(d)` without resetting
-    // time or converting elapsed budget into a fresh pass on check 2.
-    let budget = OrderedBudget::from_caller_wait(gate, caller_wait);
 
     let first = run_check(admission, &prompt, gate, meter, budget, stop).await?;
     let first_unsafe = match first {

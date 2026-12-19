@@ -5,7 +5,6 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map as JsonMap, json};
 use serde_yaml_ng::{Mapping, Value};
 
 use super::_error::{ConfigError, Finding, FindingKind};
@@ -15,8 +14,9 @@ use super::_llm::LlmAdmission;
 use super::_nats::{NATS_KEY, NatsClusterEndpoint, NatsTransport};
 use super::_notify::{Notify, parse_notify};
 use super::_runtime::resolve_runtime;
-use super::_schema::{KeyFinding, LayerKind, secret_reference};
+use super::_schema::{KeyFinding, global_secret_field, schema_for};
 use super::_secrets::{SecretSnapshot, SecretSource, SecretValue, reference};
+use super::_url::{parse_strict_literal_https, redact_url};
 use crate::home::Home;
 use crate::machine::{MachineId, existing_machine_id};
 
@@ -183,6 +183,12 @@ fn read_feedback_mapping(home: &Home) -> Result<FeedbackDocument, ConfigError> {
     Ok(FeedbackDocument::Present { path, global, map })
 }
 
+fn single_entry_mapping(key: &str, value: Value) -> Value {
+    let mut map = Mapping::new();
+    map.insert(Value::String(key.to_owned()), value);
+    Value::Mapping(map)
+}
+
 /// Fresh per-operation admission for `instrukt feedback` from the machine layer,
 /// bypassing any stale served generation.
 pub fn inspect_global_feedback_sender(
@@ -196,22 +202,33 @@ pub fn inspect_global_feedback_sender(
     let mut findings = Vec::new();
     let dest_path = feedback_path(&[KEY_DESTINATION]);
     let secret_path = feedback_path(&[KEY_SECRET]);
-    let destination = match map.get(KEY_DESTINATION) {
-        None => None,
-        Some(val) => parse_destination_value(val, &dest_path, &mut findings),
+    let mut sender_map = Mapping::new();
+    if let Some(val) = map.get(KEY_DESTINATION) {
+        let _ = parse_destination_value(val, &dest_path, &mut findings);
+        sender_map.insert(Value::String(KEY_DESTINATION.to_owned()), val.clone());
+    }
+    if let Some(val) = map.get(KEY_SECRET) {
+        let _ = parse_secret_ref(val, &secret_path, &mut findings);
+        sender_map.insert(Value::String(KEY_SECRET.to_owned()), val.clone());
+    }
+    if !findings.is_empty() {
+        return Ok(FeedbackAdmission::Withheld(to_findings(&path, findings)));
+    }
+    let wire: FeedbackWire =
+        serde_yaml_ng::from_value(Value::Mapping(sender_map)).map_err(|_| {
+            ConfigError::InvalidValue {
+                key: FEEDBACK_KEY.into(),
+                message: "expected a mapping".into(),
+            }
+        })?;
+    let Some(destination) = wire
+        .destination
+        .as_deref()
+        .and_then(|raw| parse_destination_str(raw).ok().flatten())
+    else {
+        return Ok(FeedbackAdmission::Disabled);
     };
-    let secret_ref = match map.get(KEY_SECRET) {
-        None => None,
-        Some(val) => parse_secret_ref(val, &secret_path, &mut findings),
-    };
-    let Some(destination) = destination else {
-        return Ok(if findings.is_empty() {
-            FeedbackAdmission::Disabled
-        } else {
-            FeedbackAdmission::Withheld(to_findings(&path, findings))
-        });
-    };
-    let secret = if let Some(ref_text) = secret_ref {
+    let secret = if let Some(ref_text) = wire.secret.as_deref() {
         let secrets = SecretSnapshot::read(home, &SecretSource::Machine);
         resolve_bearer(&secrets, ref_text, &secret_path, &mut findings)
     } else {
@@ -243,17 +260,22 @@ pub fn inspect_global_feedback_receiver(
     };
     let mut findings = Vec::new();
     let receiver_path = feedback_path(&[KEY_RECEIVER]);
-    let (enabled, secret_ref) = check_receiver_shape(receiver_raw, &receiver_path, &mut findings);
-    if !enabled {
-        return Ok(if findings.is_empty() {
-            FeedbackAdmission::Disabled
-        } else {
-            FeedbackAdmission::Withheld(to_findings(&path, findings))
-        });
+    check_receiver_shape(receiver_raw, &receiver_path, &mut findings);
+    if !findings.is_empty() {
+        return Ok(FeedbackAdmission::Withheld(to_findings(&path, findings)));
     }
+    let wire: FeedbackWire =
+        serde_yaml_ng::from_value(single_entry_mapping(KEY_RECEIVER, receiver_raw.clone()))
+            .map_err(|_| ConfigError::InvalidValue {
+                key: receiver_path.clone(),
+                message: "expected a mapping".into(),
+            })?;
+    let Some(receiver) = wire.receiver.filter(|r| r.enabled) else {
+        return Ok(FeedbackAdmission::Disabled);
+    };
     let this = existing_machine_id(home).ok().flatten();
     let placement = check_receiver_prerequisites(&global, this.as_ref(), &mut findings);
-    let secret = if let Some(ref_text) = secret_ref {
+    let secret = if let Some(ref_text) = receiver.secret.as_deref() {
         let secrets = SecretSnapshot::read(home, &SecretSource::Machine);
         let receiver_secret_path = feedback_path(&[KEY_RECEIVER, KEY_SECRET]);
         resolve_bearer(&secrets, ref_text, &receiver_secret_path, &mut findings)
@@ -287,13 +309,18 @@ pub fn inspect_global_feedback_curation(
     };
     let mut findings = Vec::new();
     let curation_path = feedback_path(&[KEY_CURATION]);
-    let enabled = check_curation_shape(curation_raw, &curation_path, &mut findings);
-    if !enabled {
-        return Ok(if findings.is_empty() {
-            FeedbackAdmission::Disabled
-        } else {
-            FeedbackAdmission::Withheld(to_findings(&path, findings))
-        });
+    check_curation_shape(curation_raw, &curation_path, &mut findings);
+    if !findings.is_empty() {
+        return Ok(FeedbackAdmission::Withheld(to_findings(&path, findings)));
+    }
+    let wire: FeedbackWire =
+        serde_yaml_ng::from_value(single_entry_mapping(KEY_CURATION, curation_raw.clone()))
+            .map_err(|_| ConfigError::InvalidValue {
+                key: curation_path.clone(),
+                message: "expected a mapping".into(),
+            })?;
+    if !wire.curation.is_some_and(|c| c.enabled) {
+        return Ok(FeedbackAdmission::Disabled);
     }
     let this = existing_machine_id(home).ok().flatten();
     let placement =
@@ -338,12 +365,8 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
             KEY_SECRET => {
                 let _ = parse_secret_ref(field_value, &child, out);
             }
-            KEY_RECEIVER => {
-                let _ = check_receiver_shape(field_value, &child, out);
-            }
-            KEY_CURATION => {
-                let _ = check_curation_shape(field_value, &child, out);
-            }
+            KEY_RECEIVER => check_receiver_shape(field_value, &child, out),
+            KEY_CURATION => check_curation_shape(field_value, &child, out),
             _ => {}
         }
     }
@@ -450,91 +473,56 @@ fn redact_destination(raw: &str) -> Option<String> {
     if raw == FEEDBACK_OFF || raw == FEEDBACK_UPSTREAM {
         return None;
     }
-    match url::Url::parse(raw) {
-        Ok(mut parsed) => {
-            if parsed.username().is_empty() && parsed.password().is_none() {
-                return None;
-            }
-            if parsed.set_username("").is_err() || parsed.set_password(None).is_err() {
-                return Some(REDACTED_SECRET_PLACEHOLDER.into());
-            }
-            Some(parsed.to_string())
-        }
-        Err(_) if raw.contains('@') => Some(REDACTED_SECRET_PLACEHOLDER.into()),
-        Err(_) => None,
-    }
+    redact_url(raw, false, REDACTED_SECRET_PLACEHOLDER)
+}
+
+/// Receive-only ingress collector settings for `/hooks/inbound/feedback` on `ingress.computer`.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FeedbackReceiverWire {
+    /// Enable `/hooks/inbound/feedback` on the designated ingress computer (requires distinct `ingress.reactions` and TLS-first `nats.cluster.url`).
+    #[serde(default)]
+    #[schemars(extend("default" = false))]
+    enabled: bool,
+    /// Optional shared bearer token required on `/hooks/inbound/feedback`
+    #[serde(default)]
+    #[schemars(transform = global_secret_field)]
+    secret: Option<String>,
+}
+
+/// Nightly safety-screened curation settings on `ingress.reactions`.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FeedbackCurationWire {
+    /// Enable nightly safety-screened feedback curation on the distinct reacting computer (requires TLS-first `nats.cluster.url`, admitted `llm.screening`, selected `runner.runtime`, and explicit `runner.notify`).
+    #[serde(default)]
+    #[schemars(extend("default" = false))]
+    enabled: bool,
+}
+
+/// Independent global product feedback sender, ingress receiver, and nightly curation opt-ins.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FeedbackWire {
+    /// Sender destination: `off` (default, zero outbound traffic), `upstream` (https://feedback.instrukt.ai/hooks/inbound/feedback), or a literal absolute HTTPS URL without userinfo, fragments, controls, or interpolation.
+    #[serde(default)]
+    #[schemars(extend("default" = FEEDBACK_OFF))]
+    destination: Option<String>,
+    /// Optional bearer token sent by `instrukt feedback` to an authenticated collector
+    #[serde(default)]
+    #[schemars(transform = global_secret_field)]
+    secret: Option<String>,
+    /// Receive-only ingress collector settings for `/hooks/inbound/feedback` on `ingress.computer`.
+    #[serde(default)]
+    receiver: Option<FeedbackReceiverWire>,
+    /// Nightly safety-screened curation settings on `ingress.reactions`.
+    #[serde(default)]
+    curation: Option<FeedbackCurationWire>,
 }
 
 /// JSON Schema of the global `feedback` mapping.
 pub(super) fn json_schema() -> serde_json::Value {
-    let receiver_props = JsonMap::from_iter([
-        (
-            KEY_ENABLED.into(),
-            json!({
-                "type": "boolean",
-                "default": false,
-                "description": "Enable `/hooks/inbound/feedback` on the designated ingress computer (requires distinct `ingress.reactions` and TLS-first `nats.cluster.url`).",
-            }),
-        ),
-        (
-            KEY_SECRET.into(),
-            secret_reference(
-                "Optional shared bearer token required on `/hooks/inbound/feedback`",
-                LayerKind::Global,
-            ),
-        ),
-    ]);
-    let curation_props = JsonMap::from_iter([(
-        KEY_ENABLED.into(),
-        json!({
-            "type": "boolean",
-            "default": false,
-            "description": "Enable nightly safety-screened feedback curation on the distinct reacting computer (requires TLS-first `nats.cluster.url`, admitted `llm.screening`, selected `runner.runtime`, and explicit `runner.notify`).",
-        }),
-    )]);
-    let top_props = JsonMap::from_iter([
-        (
-            KEY_DESTINATION.into(),
-            json!({
-                "type": "string",
-                "default": FEEDBACK_OFF,
-                "description": format!(
-                    "Sender destination: `{FEEDBACK_OFF}` (default, zero outbound traffic), `{FEEDBACK_UPSTREAM}` ({UPSTREAM_FEEDBACK_URL}), or a literal absolute HTTPS URL without userinfo, fragments, controls, or interpolation."
-                ),
-            }),
-        ),
-        (
-            KEY_SECRET.into(),
-            secret_reference(
-                "Optional bearer token sent by `instrukt feedback` to an authenticated collector",
-                LayerKind::Global,
-            ),
-        ),
-        (
-            KEY_RECEIVER.into(),
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "description": "Receive-only ingress collector settings for `/hooks/inbound/feedback` on `ingress.computer`.",
-                "properties": receiver_props,
-            }),
-        ),
-        (
-            KEY_CURATION.into(),
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "description": "Nightly safety-screened curation settings on `ingress.reactions`.",
-                "properties": curation_props,
-            }),
-        ),
-    ]);
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "description": "Independent global product feedback sender, ingress receiver, and nightly curation opt-ins.",
-        "properties": top_props,
-    })
+    schema_for::<FeedbackWire>()
 }
 
 fn parse_destination_value(
@@ -572,38 +560,7 @@ fn parse_destination_str(raw: &str) -> Result<Option<url::Url>, &'static str> {
             .map(Some)
             .map_err(|_| "invalid upstream feedback URL");
     }
-    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(
-            "expected `off`, `upstream`, or a literal absolute HTTPS URL without whitespace or control characters",
-        );
-    }
-    if raw.contains("${") || raw.contains('{') || raw.contains('}') {
-        return Err("feedback.destination must be a literal address without interpolation");
-    }
-    if raw.contains('#') {
-        return Err("feedback.destination must not contain a fragment");
-    }
-    let Some(after_scheme) = raw.strip_prefix("https://") else {
-        return Err("expected `off`, `upstream`, or an absolute `https://` URL");
-    };
-    let authority = after_scheme.split(['/', '?']).next().unwrap_or_default();
-    if authority.is_empty() {
-        return Err("feedback.destination must include a host");
-    }
-    if authority.contains('@') {
-        return Err("feedback.destination must not embed userinfo or credentials");
-    }
-    let parsed = url::Url::parse(raw)
-        .map_err(|_| "expected `off`, `upstream`, or a valid absolute HTTPS URL")?;
-    if parsed.scheme() != "https"
-        || parsed.host().is_none()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err("expected an absolute HTTPS URL with a host and no userinfo or fragment");
-    }
-    Ok(Some(parsed))
+    parse_strict_literal_https(raw).map(Some)
 }
 
 fn parse_secret_ref<'a>(
@@ -661,21 +618,15 @@ fn resolve_bearer(
     }
 }
 
-fn check_receiver_shape<'a>(
-    value: &'a Value,
-    path: &str,
-    out: &mut Vec<KeyFinding>,
-) -> (bool, Option<&'a str>) {
+fn check_receiver_shape(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     let Some(map) = value.as_mapping() else {
         out.push(KeyFinding::new(
             path,
             FindingKind::InvalidValue,
             "expected a mapping",
         ));
-        return (false, None);
+        return;
     };
-    let mut enabled = false;
-    let mut secret_ref = None;
     for (key, field_value) in map {
         let name = key_text(key);
         let child = join(path, &name);
@@ -688,33 +639,32 @@ fn check_receiver_shape<'a>(
             continue;
         }
         match name.as_str() {
-            KEY_ENABLED => match field_value.as_bool() {
-                Some(v) => enabled = v,
-                None => out.push(KeyFinding::new(
-                    &child,
-                    FindingKind::InvalidValue,
-                    "expected true or false",
-                )),
-            },
+            KEY_ENABLED => {
+                if !field_value.is_bool() {
+                    out.push(KeyFinding::new(
+                        &child,
+                        FindingKind::InvalidValue,
+                        "expected true or false",
+                    ));
+                }
+            }
             KEY_SECRET => {
-                secret_ref = parse_secret_ref(field_value, &child, out);
+                let _ = parse_secret_ref(field_value, &child, out);
             }
             _ => {}
         }
     }
-    (enabled, secret_ref)
 }
 
-fn check_curation_shape(value: &Value, path: &str, out: &mut Vec<KeyFinding>) -> bool {
+fn check_curation_shape(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     let Some(map) = value.as_mapping() else {
         out.push(KeyFinding::new(
             path,
             FindingKind::InvalidValue,
             "expected a mapping",
         ));
-        return false;
+        return;
     };
-    let mut enabled = false;
     for (key, field_value) in map {
         let name = key_text(key);
         let child = join(path, &name);
@@ -726,18 +676,14 @@ fn check_curation_shape(value: &Value, path: &str, out: &mut Vec<KeyFinding>) ->
             ));
             continue;
         }
-        if name == KEY_ENABLED {
-            match field_value.as_bool() {
-                Some(v) => enabled = v,
-                None => out.push(KeyFinding::new(
-                    &child,
-                    FindingKind::InvalidValue,
-                    "expected true or false",
-                )),
-            }
+        if name == KEY_ENABLED && !field_value.is_bool() {
+            out.push(KeyFinding::new(
+                &child,
+                FindingKind::InvalidValue,
+                "expected true or false",
+            ));
         }
     }
-    enabled
 }
 
 fn check_distinct_placement(
@@ -931,7 +877,9 @@ fn to_findings(document: &Path, key_findings: Vec<KeyFinding>) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{GLOBAL_SCHEMA_VERSION, Layer, PROJECT_SCHEMA_VERSION, validate};
+    use crate::config::{
+        GLOBAL_SCHEMA_VERSION, Layer, LayerKind, PROJECT_SCHEMA_VERSION, validate,
+    };
 
     fn write_file(path: &Path, content: &str) {
         if let Some(parent) = path.parent() {

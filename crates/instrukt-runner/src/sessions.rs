@@ -605,10 +605,6 @@ impl<'c> Sessions<'c> {
         }
     }
 
-    pub fn link(&self, a: &SessionRef, b: &SessionRef, remove: bool) -> Result<(), SessionsError> {
-        Ok(self.adapter()?.link(a, b, remove)?)
-    }
-
     pub fn caller(&self) -> Result<SessionRef, SessionsError> {
         self.adapter()?
             .caller_identity(self.env)

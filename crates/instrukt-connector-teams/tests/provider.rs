@@ -16,24 +16,30 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
-use aws_lc_rs::rsa::{KeyPair as RsaKeyPair, KeySize};
+#[path = "support/microsoft.rs"]
+mod microsoft;
+#[path = "support/rsa.rs"]
+mod rsa;
+#[path = "support/secrets.rs"]
+mod secrets;
+
 use aws_lc_rs::signature::KeyPair;
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use instrukt_connector::{
-    Admission, Attachment, CallMode, ConnectorError, ContextDecision, ContextSelector, Declared,
-    EarlierFact, IngressRoute, Kind, OriginEvidence, PermissionCheck, PostOrigin,
-    ReplyReferenceEnvelope, RequestContext, SecretResolver, canonical_registration,
+    Admission, Attachment, CallMode, ContextDecision, ContextSelector, Declared, EarlierFact,
+    IngressRoute, Kind, OriginEvidence, PermissionCheck, PostOrigin, ReplyReferenceEnvelope,
+    RequestContext, canonical_registration,
 };
 use instrukt_connector_teams::{
-    API_URL_SETTING, IntakeError, IntakeOutcome, LOOPBACK_TARGET_HOST_HEADER, TEAMS,
-    TeamsDestination, TeamsEndpoint, TeamsIngressVerifier, TeamsKind, TeamsRouteIdentity,
-    TeamsTarget,
+    API_URL_SETTING, IntakeError, IntakeOutcome, TEAMS, TeamsDestination, TeamsEndpoint,
+    TeamsIngressVerifier, TeamsKind, TeamsRouteIdentity, TeamsTarget,
 };
 use instrukt_outside::{CallMeter, Gate, Report};
 use jiff::Timestamp;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use microsoft::MockMicrosoftServer as BaseMockServer;
+use secrets::MapSecrets;
 use serde_json::{Value, json};
 use teams_protocol::{BOT_CONNECTOR_ISSUER, MSTEAMS_ENDORSEMENT};
 
@@ -49,15 +55,8 @@ const GROUP_ROLE_ASSIGNED: &str = "99999999-9999-4999-8999-999999999999";
 const ROLE_COMPANY_ADMIN: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const SERVICE_URL: &str = "https://smba.trafficmanager.net/emea/";
 
-struct StaticSecrets;
-
-impl SecretResolver for StaticSecrets {
-    fn resolve(&self, reference: &str) -> Result<String, ConnectorError> {
-        match reference {
-            "${BOT_SECRET}" => Ok("synthetic-bot-secret-value".into()),
-            _ => Err(ConnectorError::new("unknown secret")),
-        }
-    }
+fn provider_secrets() -> MapSecrets {
+    MapSecrets::from_pairs([("${BOT_SECRET}", "synthetic-bot-secret-value")])
 }
 
 struct EphemeralRsa {
@@ -69,18 +68,7 @@ struct EphemeralRsa {
 
 impl EphemeralRsa {
     fn generate(kid: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let key_pair = RsaKeyPair::generate(KeySize::Rsa2048)
-            .map_err(|_| std::io::Error::other("RSA generation failed"))?;
-        let pkcs8: Pkcs8V1Der<'static> = key_pair
-            .as_der()
-            .map_err(|_| std::io::Error::other("PKCS8 export failed"))?;
-        let b64 = STANDARD.encode(pkcs8.as_ref());
-        let mut pem = String::from("-----BEGIN PRIVATE KEY-----\n");
-        for chunk in b64.as_bytes().chunks(64) {
-            pem.push_str(std::str::from_utf8(chunk)?);
-            pem.push('\n');
-        }
-        pem.push_str("-----END PRIVATE KEY-----\n");
+        let (key_pair, pem) = rsa::generate_rsa_keypair()?;
         let pub_key = key_pair.public_key();
         let n_b64 = URL_SAFE_NO_PAD.encode(pub_key.modulus().big_endian_without_leading_zero());
         let e_b64 = URL_SAFE_NO_PAD.encode(pub_key.exponent().big_endian_without_leading_zero());
@@ -119,61 +107,21 @@ type RouteHandler =
 struct MockMicrosoftServer {
     base_url: String,
     hits: Arc<AtomicUsize>,
-    server: Arc<tiny_http::Server>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Drop for MockMicrosoftServer {
-    fn drop(&mut self) {
-        self.server.unblock();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
+    _inner: BaseMockServer,
 }
 
 impl MockMicrosoftServer {
     fn start(handler: RouteHandler) -> Result<Self, Box<dyn std::error::Error>> {
-        let server = Arc::new(
-            tiny_http::Server::http("127.0.0.1:0")
-                .map_err(|err| std::io::Error::other(err.to_string()))?,
-        );
-        let base_url = format!("http://{}", server.server_addr());
-        let hits = Arc::new(AtomicUsize::new(0));
-        let bg_server = Arc::clone(&server);
-        let bg_hits = Arc::clone(&hits);
-        let handle = std::thread::spawn(move || {
-            for mut request in bg_server.incoming_requests() {
-                bg_hits.fetch_add(1, Ordering::SeqCst);
-                let target_host = request
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv(LOOPBACK_TARGET_HOST_HEADER))
-                    .map(|h| h.value.as_str().to_owned())
-                    .unwrap_or_default();
-                let url = request.url().to_owned();
-                let mut body = String::new();
-                let _ = request.as_reader().read_to_string(&mut body);
-                let (status, extra_headers, resp_body) = handler(&target_host, &url, &body);
-                let mut response =
-                    tiny_http::Response::from_string(resp_body).with_status_code(status);
-                if let Ok(ct) = tiny_http::Header::from_bytes("Content-Type", "application/json") {
-                    response = response.with_header(ct);
-                }
-                for (name, value) in extra_headers {
-                    if let Ok(h) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes())
-                    {
-                        response = response.with_header(h);
-                    }
-                }
-                let _ = request.respond(response);
-            }
-        });
+        let (inner, hits) = BaseMockServer::start(Arc::new(move |host, url, _headers, body| {
+            let body = String::from_utf8_lossy(body);
+            let (status, mut extra_headers, resp_body) = handler(host, url, &body);
+            extra_headers.insert(0, ("Content-Type".into(), "application/json".into()));
+            Some((status, extra_headers, resp_body.into_bytes()))
+        }))?;
         Ok(Self {
-            base_url,
+            base_url: inner.base_url.clone(),
             hits,
-            server,
-            handle: Some(handle),
+            _inner: inner,
         })
     }
 }
@@ -721,7 +669,7 @@ impl StandingFixture {
             "acme",
             "teams",
             &declared_teams(&[GROUP_ADMINS], &[ROLE_COMPANY_ADMIN]),
-            &StaticSecrets,
+            &provider_secrets(),
         )?)
     }
 }
@@ -734,7 +682,7 @@ async fn check_permissions_withholds_non_security_enabled_group()
         "acme",
         "teams",
         &declared_teams(&[GROUP_NON_SECURITY], &[]),
-        &StaticSecrets,
+        &provider_secrets(),
     )?;
     assert!(conn.check_permissions().await.is_err());
     Ok(())
@@ -954,7 +902,12 @@ async fn oneshot_caller_meters_under_distinct_caller_name() -> Result<(), Box<dy
         CallMode::OneShot,
     )?;
     let cli_kind = TeamsKind::new(cli_endpoint);
-    let cli_conn = cli_kind.open("acme", "teams", &declared_teams(&[], &[]), &StaticSecrets)?;
+    let cli_conn = cli_kind.open(
+        "acme",
+        "teams",
+        &declared_teams(&[], &[]),
+        &provider_secrets(),
+    )?;
     assert_eq!(cli_conn.check_permissions().await?, PermissionCheck::Ready);
 
     let snap = f.meter.drain();
@@ -1324,7 +1277,7 @@ impl CaptureFixture {
         let kind = TeamsKind::new(endpoint);
         let mut declared = declared_teams(&[], &[]);
         declared.insert_count("context_messages", 1);
-        let conn = kind.open("acme", "teams", &declared, &StaticSecrets)?;
+        let conn = kind.open("acme", "teams", &declared, &provider_secrets())?;
         Ok(Self {
             now,
             reg,
@@ -1516,7 +1469,12 @@ async fn group_chat_capture_preserves_verified_connector_media()
         CallMode::OneShot,
     )?;
     let kind = TeamsKind::new(endpoint);
-    let conn = kind.open("acme", "teams", &declared_teams(&[], &[]), &StaticSecrets)?;
+    let conn = kind.open(
+        "acme",
+        "teams",
+        &declared_teams(&[], &[]),
+        &provider_secrets(),
+    )?;
     let grp_conv = "19:group@thread.v2";
     let grp_dest = TeamsDestination {
         service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
@@ -1621,7 +1579,12 @@ async fn group_chat_capture_excludes_earlier_messages_without_timestamp()
         CallMode::OneShot,
     )?;
     let kind = TeamsKind::new(endpoint);
-    let conn = kind.open("acme", "teams", &declared_teams(&[], &[]), &StaticSecrets)?;
+    let conn = kind.open(
+        "acme",
+        "teams",
+        &declared_teams(&[], &[]),
+        &provider_secrets(),
+    )?;
     let grp_conv = "19:group@thread.v2";
     let grp_dest = TeamsDestination {
         service_url: SERVICE_URL.trim_end_matches('/').to_owned(),
@@ -1720,7 +1683,12 @@ async fn speaker_email_enrichment_surfaces_forbidden_directory_failure()
         CallMode::OneShot,
     )?;
     let kind = TeamsKind::new(endpoint);
-    let conn = kind.open("acme", "teams", &declared_teams(&[], &[]), &StaticSecrets)?;
+    let conn = kind.open(
+        "acme",
+        "teams",
+        &declared_teams(&[], &[]),
+        &provider_secrets(),
+    )?;
     let grp_conv = "19:group@thread.v2";
     let grp_dest = TeamsDestination {
         service_url: SERVICE_URL.trim_end_matches('/').to_owned(),

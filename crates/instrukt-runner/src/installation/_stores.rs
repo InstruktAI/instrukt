@@ -100,7 +100,7 @@ impl<'a> Stores<'a> {
         earlier: &EarlierCopies,
     ) -> Result<(), MigrationError> {
         if self.state.is_some_and(StateUpgrade::needs_credentials)
-            && let Some(conn) = self.primary.read_as_found(StoreAccess::Live)?
+            && let Some(conn) = self.primary.read_as_found(StoreAccess::RecoverRollback)?
         {
             self.live = state_db::inspect_stored_credentials(&conn, &self.primary.file)?;
         }
@@ -243,7 +243,7 @@ impl MigrationParticipant for Stores<'_> {
 /// Opens `store` through SQLite, which rolls back the journal an
 /// interrupted write left; its version is read again afterwards.
 fn recover_journal(store: &Store) -> Result<(), MigrationError> {
-    match store.read_as_found(StoreAccess::Live) {
+    match store.read_as_found(StoreAccess::RecoverRollback) {
         Ok(_) | Err(StoreError::Newer { .. } | StoreError::Older { .. }) => Ok(()),
         Err(error) => Err(error.into()),
     }

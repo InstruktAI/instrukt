@@ -5,26 +5,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use instrukt_connector::{
-    Attachment, AttachmentFetchError, ConnectorError, Declared, Kind, RequestContext,
-    SecretResolver,
-};
+#[path = "support/secrets.rs"]
+mod secrets;
+
+use instrukt_connector::{Attachment, AttachmentFetchError, Declared, Kind, RequestContext};
 use instrukt_connector_slack::{SlackEndpoint, SlackKind};
 use instrukt_outside::{Gate, Report};
 use jiff::Timestamp;
+use secrets::StaticSecrets;
 use serde_json::json;
-
-struct StaticSecrets;
-
-impl SecretResolver for StaticSecrets {
-    fn resolve(&self, reference: &str) -> Result<String, ConnectorError> {
-        match reference {
-            "${APP}" => Ok("xapp-test".into()),
-            "${BOT}" => Ok("xoxb-test".into()),
-            _ => Err(ConnectorError::new("unknown secret")),
-        }
-    }
-}
 
 struct StubServer {
     base: String,

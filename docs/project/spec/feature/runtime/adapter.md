@@ -109,8 +109,6 @@ its features require.
 | Thread retention / purge | Optional non-live inventory and guarded deletion of finished threads, including exposed child and automated threads. Neutral observations carry finishing time, latest activity, quietness, pin state, structured provenance, live-parent dependence and content freshness. The adapter identifies the native affected set, rechecks observations before mutation, and distinguishes confirmed deletion, already absent, changed, unsupported and failed outcomes. Runner owns retention selection and history owns durable capture (`project/instrukt/spec/feature/runner/thread-retention`, `project/instrukt/spec/feature/runner/history`). |
 | Multi-account provider isolation | Optional ability to host multiple isolated model-provider accounts on one shared host so co-located companies run on their own subscriptions (`project/instrukt/spec/feature/configuration/company-homes`). |
 | Remote peer-linking | Optional ability for an operator's runtime to link into an isolated per-company Linux guest's runtime over a private authenticated network boundary, and optionally allow a technical company owner to link their own client account scoped strictly to that guest (`project/instrukt/design/architecture/company-hosting`). |
-| Notification (`notify`) | Optional runtime-native notification accepting a session or work-item reference and deep link (`project/instrukt/spec/feature/runner/anomaly-notification`). |
-| Conversation link (`link`) | Optional sharing of human clarifications between linked conversations, identified as the human's words. |
 
 | Capability | Neutral contract |
 | --- | --- |

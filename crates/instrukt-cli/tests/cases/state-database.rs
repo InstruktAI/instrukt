@@ -202,6 +202,7 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
     let written = writer.wait_with_output().unwrap();
     assert!(written.status.success(), "{written:?}");
     let sidecar = state.join("instrukt.db-shm");
+    let _ = std::fs::remove_file(&sidecar);
     let outside = env.path("sidecar-target");
     std::fs::write(&outside, "unchanged").unwrap();
     symlink(&outside, &sidecar).unwrap();
@@ -275,14 +276,14 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     };
 
     // Status reports it with the door; the other sections are still shown;
-    // nothing on disk changes.
+    // the durable database and WAL bytes stay unchanged (SQLite updates SHM read marks).
     let older = bytes();
     let machine = status(&["status", "--json"])["machine"].clone();
     insta::assert_snapshot!(shown(machine["state_database"]["reason"].as_str().unwrap()), @"the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
     let events = status(&["events", "status", "--json"]);
     assert_eq!(events["state_database"], machine["state_database"]);
     assert!(events["admission"].is_object());
-    assert_eq!(bytes(), older);
+    assert_eq!(bytes()[..2], older[..2]);
 
     // An ordinary read and write are refused with the door, without waiting
     // for the writer lock or changing the database.
@@ -306,7 +307,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     let refused = finished_within(create, UNBLOCKED).expect("the write waited for the writer lock");
     assert!(!refused.status.success());
     insta::assert_snapshot!(shown(&String::from_utf8_lossy(&refused.stderr)), @"instrukt: the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
-    assert_eq!(bytes(), older);
+    assert_eq!(bytes()[..2], older[..2]);
     // So is the same write by a recognized standing agent session, whose
     // caller resolution has already read the database as found.
     let mut session = project.env.command(
@@ -877,7 +878,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     let events = status(&["events", "status", "--json"]);
     assert_eq!(events["state_database"]["reason"], reason);
     assert!(events["admission"].is_object());
-    assert_eq!(bytes(), newer);
+    assert_eq!(bytes()[..2], newer[..2]);
     let refused = project
         .todo([
             "create",
@@ -1828,7 +1829,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
     //    `<mid>/...` in FakeS3's lexicographic key listing.
     let backup_machine_id = "fedcba9876543210fedcba9876543210";
     std::fs::write(home.machine_id_file(), format!("{backup_machine_id}\n")).unwrap();
-    let s3 = crate::fixtures::s3::FakeS3::start().unwrap();
+    let s3 = instrukt_test_support::s3::FakeS3::start().unwrap();
     let identity = age::x25519::Identity::generate();
     let recipient = identity.to_public().to_string();
     let notify_script = project.env.path("notify-sd7.sh");

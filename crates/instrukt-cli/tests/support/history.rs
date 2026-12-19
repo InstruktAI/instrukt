@@ -72,7 +72,6 @@ CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KE
         let payload = json!({"id":id,"projectId":"project","title":"Local jewels","lineage":{"parentThreadId":parent,"relationshipToParent":parent.map(|_|"subagent")},"createdAt":at,"updatedAt":at,"archivedAt":archive,"deletedAt":null});
         self.db.execute("INSERT OR REPLACE INTO orchestration_v2_projection_threads VALUES(?1,'project','Local jewels',?2,?2,?3,NULL,?4)",params![id,at,archive,payload.to_string()]).unwrap();
     }
-    #[allow(dead_code, reason = "used by the conversation presence scenarios")]
     pub fn unproject_thread(&self, id: &str) {
         self.db
             .execute(
@@ -164,15 +163,9 @@ CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KE
             self.db.execute("INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,type,status,updated_at,payload_json) VALUES(?1,'child',?2,'completed',?3,?4)",params![id,kind,at,item.to_string()]).unwrap();
         }
     }
-    /// T3 changes a row of each of its run, subagent and turn-item tables
-    /// for `child`, and nothing else of it.
-    #[allow(dead_code, reason = "used by the history scenarios")]
-    /// T3's run, subagent and turn-item tables are gone.
-    #[allow(dead_code, reason = "used by the history scenarios")]
     /// T3's server writes two notifications into `child`: its report that a
     /// background command finished, with the command's output, and a
     /// delegated task's result whose own words open as such a report does.
-    #[allow(dead_code, reason = "used by the history scenarios")]
     pub fn background_reports(&self) {
         let at = "2026-11-08T10:30:00.000Z";
         for (id, text, source) in [
@@ -191,126 +184,8 @@ CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KE
             self.db.execute("INSERT INTO orchestration_v2_projection_messages VALUES(?1,'child','user',0,?2,?2,?3)",params![id,at,payload.to_string()]).unwrap();
         }
     }
-    #[allow(
-        dead_code,
-        reason = "completed turns are used by the shared relay scenarios"
-    )]
-    pub fn turn(&self, thread: &str, id: &str, order: u64, human: &str, agent: &str) {
-        self.terminal_turn(thread, id, order, human, Some(agent), "completed", false);
-    }
-
-    #[allow(
-        dead_code,
-        reason = "failed turns are used by the conversation scenarios"
-    )]
-    pub fn failed_turn(&self, thread: &str, id: &str, order: u64, human: &str) {
-        self.terminal_turn(thread, id, order, human, None, "failed", false);
-    }
-
-    #[allow(dead_code, reason = "used by the conversation answer scenarios")]
-    pub fn streaming_turn(&self, thread: &str, id: &str, order: u64, human: &str, agent: &str) {
-        self.terminal_turn(thread, id, order, human, Some(agent), "completed", true);
-    }
-
-    #[allow(dead_code, reason = "used by the conversation answer scenarios")]
-    pub fn failed_turn_with_progress(
-        &self,
-        thread: &str,
-        id: &str,
-        order: u64,
-        human: &str,
-        progress: &str,
-    ) {
-        self.terminal_turn(thread, id, order, human, Some(progress), "failed", false);
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "native fixture dimensions are independent"
-    )]
-    fn terminal_turn(
-        &self,
-        thread: &str,
-        id: &str,
-        order: u64,
-        human: &str,
-        agent: Option<&str>,
-        status: &str,
-        streaming_reply: bool,
-    ) {
-        let at = "2026-11-08T10:00:00.000Z";
-        let tx = self.db.unchecked_transaction().unwrap();
-        let user = format!("{id}-user");
-        let reply = format!("{id}-reply");
-        for (message, role, text, ordinal) in std::iter::once((&user, "user", human, 0))
-            .chain(agent.map(|text| (&reply, "assistant", text, 1)))
-        {
-            let streaming = role == "assistant" && streaming_reply;
-            let native = json!({"id":message,"threadId":thread,"runId":id,"role":role,"text":text,"streaming":streaming,"createdAt":at,"updatedAt":at,"createdBy":if role=="user"{"user"}else{"agent"},"creationSource":if role=="user"{"web"}else{"provider"},"attachments":[]});
-            tx.execute(
-                "INSERT INTO orchestration_v2_projection_messages VALUES(?1,?2,?3,?4,?5,?5,?6)",
-                params![message, thread, role, streaming, at, native.to_string()],
-            )
-            .unwrap();
-            let item_id = format!("{id}-item-{ordinal}");
-            let kind = if role == "user" {
-                "user_message"
-            } else {
-                "assistant_message"
-            };
-            let item = json!({"id":item_id,"threadId":thread,"runId":id,"type":kind,"messageId":message,"ordinal":ordinal,"status":"completed","streaming":false,"text":text,"createdAt":at,"updatedAt":at,"completedAt":at});
-            tx.execute("INSERT INTO orchestration_v2_projection_turn_items(turn_item_id,thread_id,type,status,updated_at,payload_json) VALUES(?1,?2,?3,'completed',?4,?5)",params![item_id,thread,kind,at,item.to_string()]).unwrap();
-        }
-        let run = json!({"id":id,"threadId":thread,"ordinal":order,"providerInstanceId":"fixture","modelSelection":{"instanceId":"fixture","model":"fixture"},"userMessageId":user,"status":status,"requestedAt":at,"completedAt":at});
-        tx.execute(
-            "INSERT INTO orchestration_v2_projection_runs VALUES(?1,?2,?3,?4,?4,?5)",
-            params![id, thread, status, at, run.to_string()],
-        )
-        .unwrap();
-        tx.commit().unwrap();
-    }
-    /// The messages whose id begins with `prefix` leave T3's projection, kept
-    /// aside until [`T3Store::show_messages`] puts them back.
-    #[allow(dead_code, reason = "used by the conversation scenarios")]
-    pub fn hide_messages(&self, prefix: &str) {
-        let pattern = format!("{prefix}%");
-        self.db.execute_batch("CREATE TABLE IF NOT EXISTS hidden_messages AS SELECT * FROM orchestration_v2_projection_messages WHERE 0;").unwrap();
-        self.db.execute("INSERT INTO hidden_messages SELECT * FROM orchestration_v2_projection_messages WHERE message_id LIKE ?1", [&pattern]).unwrap();
-        self.db
-            .execute(
-                "DELETE FROM orchestration_v2_projection_messages WHERE message_id LIKE ?1",
-                [&pattern],
-            )
-            .unwrap();
-    }
-    /// Puts back the messages [`T3Store::hide_messages`] kept aside; they
-    /// stay kept aside, so putting them back again is harmless.
-    #[allow(dead_code, reason = "used by the conversation scenarios")]
-    pub fn show_messages(&self) {
-        self.db.execute_batch("INSERT OR REPLACE INTO orchestration_v2_projection_messages SELECT * FROM hidden_messages;").unwrap();
-    }
-    /// Keep the WAL writer's exclusive lock across commits, so a native
-    /// wake can reach a relay that cannot read the just-written data.
-    #[allow(dead_code, reason = "used by the conversation scenarios")]
-    pub fn exclude_readers(&self) {
-        self.db
-            .execute_batch("PRAGMA locking_mode=EXCLUSIVE")
-            .unwrap();
-    }
-
-    /// Return to shared WAL access without writing another projection row.
-    #[allow(dead_code, reason = "used by the conversation scenarios")]
-    pub fn let_readers_in(&self) {
-        self.db
-            .execute_batch(
-                "PRAGMA locking_mode=NORMAL; BEGIN; SELECT 1 FROM effect_sql_migrations; COMMIT",
-            )
-            .unwrap();
-    }
-
     /// The agent writes `text` in the running turn `run` of `thread`: an
     /// assistant message T3 records in that turn, `ordinal` among its items.
-    #[allow(dead_code, reason = "used by the conversation scenarios")]
     pub fn agent_writes(&self, thread: &str, run: &str, ordinal: u64, text: &str) {
         let at = "2026-11-08T10:00:00.000Z";
         let id = format!("{run}-written-{ordinal}");
@@ -333,7 +208,6 @@ CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KE
     /// scenario's own, each saying `said`, and one more whose answer is
     /// still streaming; [`Elsewhere::stream`] keeps rewriting it until
     /// [`Elsewhere::settle`], after which it says `said` too.
-    #[allow(dead_code, reason = "shared by the source-reading scenarios")]
     pub fn elsewhere(&self, count: usize, said: &str) -> Elsewhere {
         let tx = self.db.unchecked_transaction().unwrap();
         let threads = (0..count)
@@ -356,7 +230,6 @@ CREATE TABLE orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KE
             said: said.to_owned(),
             stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             writer: None,
-            deltas: 0,
         }
     }
     pub fn remove_threads(&self) {
@@ -386,9 +259,7 @@ pub struct Elsewhere {
     said: String,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     writer: Option<std::thread::JoinHandle<()>>,
-    deltas: u64,
 }
-#[allow(dead_code, reason = "shared by the source-reading scenarios")]
 impl Elsewhere {
     /// The streaming answer keeps changing, as a provider's deltas do,
     /// until [`Self::settle`].
@@ -410,12 +281,6 @@ impl Elsewhere {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }));
-    }
-    /// One more delta of the streaming answer, now.
-    pub fn nudge(&mut self) {
-        self.deltas += 1;
-        let db = Connection::open(&self.file).unwrap();
-        delta(&db, &format!("{} nudged {}", self.said, self.deltas), true);
     }
     /// Stops the stream; its answer is finished and says what the others say.
     pub fn settle(&mut self) {

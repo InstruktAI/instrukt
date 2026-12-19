@@ -1552,7 +1552,7 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
         common::Snapshot::over(vec![], vec![env.home().into(), repo.path().into()]);
     env.run(repo.path(), ["install", "--check"]).success();
     assert_eq!(original.as_bytes(), std::fs::read(&path).unwrap());
-    let changed = inspection_only.changed();
+    let changed = inspection_only.changed_excluding_sqlite_read_sidecars();
     assert!(changed.is_empty(), "changed under the home: {changed:?}");
     // Installing finds the wake-up by its name, unchanged, and removes the
     // record its names replace.
@@ -1716,7 +1716,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     let before = fixture.request(&["inspect", unit]);
     let untouched = common::Snapshot::over(vec![], vec![env.home().into()]);
     env.run(env.home(), ["install", "--check"]).failure();
-    let changed = untouched.changed();
+    let changed = untouched.changed_excluding_sqlite_read_sidecars();
     assert!(changed.is_empty(), "changed under the home: {changed:?}");
     let copied = env.path("replacement-instrukt");
     std::fs::copy(env!("CARGO_BIN_EXE_instrukt"), &copied).unwrap();
@@ -1747,7 +1747,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     std::fs::rename(repo.path(), &moved).unwrap();
     let inspection_only = common::Snapshot::over(vec![], vec![env.home().into()]);
     assert!(inspect().status.success());
-    let changed = inspection_only.changed();
+    let changed = inspection_only.changed_excluding_sqlite_read_sidecars();
     assert!(changed.is_empty(), "changed under the home: {changed:?}");
     std::fs::rename(moved, repo.path()).unwrap();
     fixture.request(&["force-legacy", unit]);
@@ -1761,7 +1761,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     );
     let unchanged = common::Snapshot::over(vec![], vec![env.home().into()]);
     assert!(!inspect().status.success());
-    let changed = unchanged.changed();
+    let changed = unchanged.changed_excluding_sqlite_read_sidecars();
     assert!(changed.is_empty(), "changed under the home: {changed:?}");
     // A misleading unsigned 401 is insufficient when the native override did not apply.
     fixture.request(&["ignore-debug", "on"]);
@@ -1797,7 +1797,8 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     );
     let cold = common::Snapshot::over(vec![], vec![env.home().into()]);
     assert!(!inspect().status.success());
-    assert!(cold.changed().is_empty());
+    let changed = cold.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "changed under the home: {changed:?}");
     let stopped = fixture.request(&["inspect", unit]);
     assert_eq!(stopped["queued"], serde_json::Value::Bool(false));
     assert_eq!(before["custody"], stopped["custody"]);
@@ -1838,11 +1839,8 @@ fn github_check(env: &TestEnv, repo: &Repo, healthy: bool) -> serde_json::Value 
     } else {
         command.assert().failure()
     };
-    assert!(
-        guard.changed().is_empty(),
-        "inspection changed {:?}",
-        guard.changed()
-    );
+    let changed = guard.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "inspection changed {changed:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
     report["findings"].clone()
 }
@@ -2067,7 +2065,8 @@ fn background_maintenance_installs_only_its_dependencies() {
         .success();
     let inspected: Value = serde_json::from_slice(&inspected.get_output().stdout).unwrap();
     assert_eq!(inspected["findings"], json!([]), "{inspected}");
-    assert!(guard.changed().is_empty());
+    let changed = guard.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "inspection changed {changed:?}");
     assert_eq!(event_streams(&env), vec![None, None]);
 
     // In a company environment history demands no NATS server and no
@@ -2159,8 +2158,8 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     assert_eq!(result["findings"].as_array().unwrap().len(), 2);
     insta::assert_json_snapshot!(result["findings"], @r#"
     [
-      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`",
-      "nats: `nats` not written yet; run `instrukt install`"
+      "nats: `nats` not written yet; run `instrukt install`",
+      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`"
     ]
     "#);
 }
@@ -2252,7 +2251,8 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     let before = common::Snapshot::over(vec![], vec![env.home().into()]);
     env.run(env.home(), ["install", "--check", "--module", "todos"])
         .failure();
-    assert!(before.changed().is_empty(), "{:?}", before.changed());
+    let changed = before.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "{changed:?}");
     env.run(env.home(), ["install", "--module", "todos"])
         .success();
     let binary = env.instrukt_home().join("tools/bin/graphify");
@@ -2269,7 +2269,8 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
         std::fs::write(&binary, tool).unwrap();
         let before = common::Snapshot::over(vec![], vec![env.home().into()]);
         env.run(env.home(), ["install", "--check"]).failure();
-        assert!(before.changed().is_empty(), "{:?}", before.changed());
+        let changed = before.changed_excluding_sqlite_read_sidecars();
+        assert!(changed.is_empty(), "{changed:?}");
         fake_uv(&env);
         env.run(env.home(), ["install"]).success();
         assert_eq!(installed, std::fs::read(&binary).unwrap());
@@ -2551,8 +2552,8 @@ fn installation_reports_event_responses_without_the_event_transport() {
     insta::assert_json_snapshot!(findings, @r#"
     [
       "project events: `events` [base]/home/.instrukt/state/configuration/events.yaml has no retained desired configuration; run instrukt install to record it",
-      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`",
       "nats: `nats` not written yet; run `instrukt install`",
+      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`",
       "runtime project [base]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`",
       "wake-up: missing/broken registration; run instrukt install after resolving prerequisites"
     ]
@@ -3615,9 +3616,21 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
         assert!(first.status.success());
     }
     // Installing again restarts the service: a new process, which connects
-    // the connector again.
+    // the connector again. Platform docs stay on the fast `reused` path even
+    // when the first install patched global config (such as macOS
+    // transcription settings).
     let pid = manager.pid();
-    assert!(instrukt(&c, &["install"]).status.success());
+    let second = instrukt(&c, &["install", "--json"]);
+    assert!(second.status.success());
+    let second_report: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert!(
+        second_report["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "platform docs" && r["disposition"] == "reused"),
+        "repeat install must reuse platform docs after first install converged global config, got: {second_report}"
+    );
     assert_ne!(manager.pid(), pid);
     wait("the reinstalled service's connection", || {
         c.slack.connections() == 2

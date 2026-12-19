@@ -6,16 +6,14 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use instrukt_company::RegisteredKind;
 use instrukt_company::conversations::{
-    ConversationError, ExplicitReply, InboundConversationMessage, MAX_SETTLED_TURNS_PER_BINDING,
-    Ports, prune_settled_turns, send_explicit_reply,
+    ConversationError, ExplicitReply, InboundConversationMessage, Ports, prune_settled_turns,
+    send_explicit_reply,
 };
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CallMode, CapturedSource, Connector, ConnectorError,
@@ -25,28 +23,18 @@ use instrukt_connector::{
     canonical_registration,
 };
 use instrukt_core::config::{
-    Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Configuration, Current,
-    Env, FindingKind, GLOBAL_SCHEMA_VERSION, NativeCapabilities, RuntimeDeclaration,
-    install_connector_declarations, install_runtime_declarations,
+    Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Configuration, Current, Env, FindingKind,
+    GLOBAL_SCHEMA_VERSION, NativeCapabilities, RuntimeDeclaration, install_connector_declarations,
+    install_runtime_declarations,
 };
 use instrukt_core::fsx;
-use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
-use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
-use instrukt_core::state_db::rusqlite::params;
-use instrukt_core::state_db::{StateDb, StateDbError};
 use instrukt_outside::{CallMeter, Gate};
 use instrukt_runner::consumers::{KeyedDelivery, KeyedOutcome};
-use instrukt_runner::interfaces::{
-    CompanyPorts, CompanyStart, ConversationConsumerContext, ConversationPublisher,
-};
-use instrukt_runner::runtime::{
-    Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
-    Presence, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory, RuntimeRegistry,
-    RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread, ThreadLifecycle,
-    TurnFile,
-};
+use instrukt_runner::interfaces::{CompanyPorts, CompanyStart, ConversationConsumerContext};
+use instrukt_runner::runtime::{RuntimeAdapter, RuntimeRegistry};
+use instrukt_test_support::repo;
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{mpsc, watch};
 
@@ -219,19 +207,14 @@ fn write_teams_home(home: &Home, company: &ProjectSlug, spec: TeamsHomeSpec<'_>)
         )?;
     }
     if !company_dir.join(".git").exists() {
-        git::run(&company_dir, ["init", "--quiet", "--initial-branch=main"])?;
-        git::run(&company_dir, ["config", "user.email", "test@example.com"])?;
-        git::run(&company_dir, ["config", "user.name", "Test"])?;
+        repo::git(&company_dir, ["init", "--quiet", "--initial-branch=main"])?;
     }
-    git::run(&company_dir, ["add", COMPANY_DOCUMENT])?;
-    let staged = git::run(&company_dir, ["diff", "--cached", "--name-only"])?;
+    repo::git(&company_dir, ["add", COMPANY_DOCUMENT])?;
+    let staged = repo::git(&company_dir, ["diff", "--cached", "--name-only"])?;
     if !staged.trim().is_empty() {
-        git::run(&company_dir, ["commit", "--quiet", "-m", "update company"])?;
+        repo::git(&company_dir, ["commit", "--quiet", "-m", "update company"])?;
     }
-    fsx::write(
-        home.index_file(),
-        "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
-    )?;
+    index::write_assistance_index(home)?;
     Ok(())
 }
 
@@ -431,217 +414,32 @@ fn build_recording_kind(
     }))
 }
 
-struct NoopPublisher;
-impl ConversationPublisher for NoopPublisher {
-    fn publish(&self, _: &str, _: Vec<u8>) -> Result<(), String> {
-        Ok(())
-    }
+#[path = "support/index.rs"]
+mod index;
+#[path = "support/publisher.rs"]
+mod publisher;
+#[path = "support/runtime.rs"]
+mod runtime;
+
+use publisher::NoopPublisher;
+use runtime::{FakeRuntimeAdapter, FakeRuntimeConfig, StubRuntimeFactory};
+
+fn new_adapter() -> Arc<FakeRuntimeAdapter> {
+    Arc::new(FakeRuntimeAdapter::new(FakeRuntimeConfig::default()))
 }
 
-struct MultiSessionAdapter {
-    next_id: AtomicUsize,
-    created: Mutex<Vec<SessionRef>>,
-    sent: Mutex<Vec<(SessionRef, String)>>,
-    on_dispatched: Mutex<Option<watch::Sender<bool>>>,
-}
-
-impl MultiSessionAdapter {
-    fn new() -> Self {
-        Self {
-            next_id: AtomicUsize::new(1),
-            created: Mutex::new(Vec::new()),
-            sent: Mutex::new(Vec::new()),
-            on_dispatched: Mutex::new(None),
-        }
-    }
-
-    fn set_shutdown_on_dispatch(&self, tx: watch::Sender<bool>) {
-        if let Ok(mut guard) = self.on_dispatched.lock() {
-            *guard = Some(tx);
-        }
-    }
-
-    fn signal_dispatched(&self) {
-        if let Ok(guard) = self.on_dispatched.lock()
-            && let Some(tx) = guard.as_ref()
-        {
-            let _ = tx.send(true);
-        }
-    }
-
-    fn created_sessions(&self) -> Vec<SessionRef> {
-        self.created.lock().map(|g| g.clone()).unwrap_or_default()
-    }
-}
-
-impl CallerIdentityLookup for MultiSessionAdapter {
-    fn caller_variables(&self) -> &'static [&'static str] {
-        &[]
-    }
-    fn lookup_caller(&self, _: &Env) -> Option<CallerIdentity> {
-        None
-    }
-}
-
-impl RuntimeAdapter for MultiSessionAdapter {
-    fn runtime_name(&self) -> &'static str {
-        "t3"
-    }
-    fn provider_snapshot(&self, _: &Home) -> Result<ProviderSnapshot, RuntimeError> {
-        Err(RuntimeError::Refused("stub".into()))
-    }
-    fn selection_realization(&self, _: SelectionOperation) -> String {
-        String::new()
-    }
-    fn native_selection(&self, selection: &AgentSelection) -> AgentSelection {
-        selection.clone()
-    }
-    fn launch_scope(&self, _: &Home) -> String {
-        String::new()
-    }
-    fn resolve_launch(
-        &self,
-        request: &RuntimeStart,
-        _: Option<&SessionRef>,
-    ) -> Result<RuntimeStart, RuntimeError> {
-        let mut out = request.clone();
-        if let Some(native) = out.native_launch.as_mut() {
-            native.project_id = "proj-1".into();
-        }
-        Ok(out)
-    }
-    fn accepted_start(&self, _: &RuntimeStart) -> Result<bool, RuntimeError> {
-        Ok(false)
-    }
-    fn create_thread(
-        &self,
-        request: &RuntimeStart,
-        _: &[TurnFile],
-    ) -> Result<SessionRef, RuntimeError> {
-        let raw_id = match request.native_launch.as_ref() {
-            Some(native) => format!("t3:{}", native.thread_id),
-            None => {
-                let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-                format!("t3:sess-{id}")
-            }
-        };
-        let session: SessionRef = raw_id
-            .parse()
-            .map_err(|err| RuntimeError::Refused(format!("{err}")))?;
-        if let Ok(mut list) = self.created.lock() {
-            list.push(session.clone());
-        }
-        self.signal_dispatched();
-        Ok(session)
-    }
-    fn verify_start(&self, _: &RuntimeStart, _: &Thread) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn verify_placement(&self, _: &RuntimeStart, _: &Thread) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn verify_thread_project(
-        &self,
-        _: &Path,
-        _: &Thread,
-        _: Option<&str>,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn execution_root(
-        &self,
-        _: &Path,
-        _: ExecutionRootMode,
-    ) -> Result<ExecutionRootStatus, RuntimeError> {
-        Ok(ExecutionRootStatus {
-            project_id: Some("proj-1".into()),
-            created: false,
-        })
-    }
-    fn delivery_realization(&self) -> DeliveryRealization {
-        DeliveryRealization::Queued
-    }
-    fn supports(&self, _: Capability) -> bool {
-        true
-    }
-    fn observe_send(
-        &self,
-        _: &SessionRef,
-        _: &str,
-        _: Option<&str>,
-    ) -> Result<SendEvidence, RuntimeError> {
-        Ok(SendEvidence::Unresolved)
-    }
-    fn list(&self, _: &Path) -> Result<Vec<Thread>, RuntimeError> {
-        Ok(Vec::new())
-    }
-    fn dispatch_send(
-        &self,
-        session: &SessionRef,
-        _: &str,
-        message: &str,
-        _: &[TurnFile],
-        before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
-    ) -> Result<(), DispatchError> {
-        before_frame().map_err(DispatchError::BeforeFrame)?;
-        if let Ok(mut list) = self.sent.lock() {
-            list.push((session.clone(), message.to_owned()));
-        }
-        self.signal_dispatched();
-        Ok(())
-    }
-    fn send(&self, _: &SessionRef, _: &str) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn read_state(&self, session: &SessionRef) -> Result<Thread, RuntimeError> {
-        Ok(Thread {
-            session: session.clone(),
-            project_id: Some("proj-1".into()),
-            title: Some("Acme".into()),
-            lifecycle: ThreadLifecycle::from_observation(
-                SessionState::InputReady,
-                Presence::Present,
-                None,
-            )
-            .map_err(|err| RuntimeError::Refused(err.to_string()))?,
-            branch: None,
-            worktree: None,
-            provider: None,
-            model: None,
-            interrupted: false,
-            settled: false,
-            settled_at: None,
-            native_status: SessionState::InputReady.as_str().to_owned(),
-            run_id: Some("run-1".to_owned()),
-            recent_turns: Vec::new(),
-            activity: None,
-        })
-    }
-    fn read_state_within(&self, session: &SessionRef, _: Duration) -> Result<Thread, RuntimeError> {
-        self.read_state(session)
-    }
-    fn send_certainly_rejected(&self, _: &SessionRef, _: &RuntimeError) -> bool {
-        false
-    }
-}
-
-struct StubRuntimeFactory {
-    adapter: Arc<dyn RuntimeAdapter>,
-}
-
-impl RuntimeFactory for StubRuntimeFactory {
-    fn runtime_name(&self) -> &'static str {
-        "t3"
-    }
-    fn create(&self, _: &Env) -> Arc<dyn RuntimeAdapter> {
-        Arc::clone(&self.adapter)
-    }
+fn created_sessions(adapter: &FakeRuntimeAdapter) -> Vec<SessionRef> {
+    adapter
+        .created
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
 }
 
 fn deliver_incoming(
     home: &Home,
     rec_id: &str,
-    adapter: Arc<MultiSessionAdapter>,
+    adapter: Arc<FakeRuntimeAdapter>,
     incoming: Incoming,
     now: Timestamp,
 ) -> Result<KeyedOutcome, Box<dyn Error>> {
@@ -653,7 +451,9 @@ fn deliver_incoming(
     );
     let current = Current::new(candidate.generation);
     let (tx, rx) = watch::channel(false);
-    adapter.set_shutdown_on_dispatch(tx);
+    if let Ok(mut guard) = adapter.on_dispatched.lock() {
+        *guard = Some(tx);
+    }
     let runtimes = RuntimeRegistry::new().with(Arc::new(StubRuntimeFactory {
         adapter: adapter as Arc<dyn RuntimeAdapter>,
     }));
@@ -805,7 +605,7 @@ fn explicit_reply_honors_configuration_route_withholding_for_missing_destination
         now,
         r#"{"serviceUrl":"https://smba.trafficmanager.net/emea/"}"#,
     )?;
-    let adapter = Arc::new(MultiSessionAdapter::new());
+    let adapter = new_adapter();
     assert_eq!(
         deliver_incoming(
             &home,
@@ -824,7 +624,7 @@ fn explicit_reply_honors_configuration_route_withholding_for_missing_destination
         )?,
         KeyedOutcome::Ack
     );
-    let session = adapter.created_sessions()[0].clone();
+    let session = created_sessions(&adapter)[0].clone();
 
     // Switch to a structurally valid remote route targeting this computer with
     // identical tenant_id/app_id, but leave destination_private_key (${DST_KEY})
@@ -915,7 +715,7 @@ fn same_name_connector_replacement_isolates_conversation_scope_and_blocks_former
         now,
         r#"{"serviceUrl":"https://smba.trafficmanager.net/emea/"}"#,
     )?;
-    let adapter = Arc::new(MultiSessionAdapter::new());
+    let adapter = new_adapter();
     assert_eq!(
         deliver_incoming(
             &home,
@@ -934,7 +734,7 @@ fn same_name_connector_replacement_isolates_conversation_scope_and_blocks_former
         )?,
         KeyedOutcome::Ack
     );
-    let session_a = adapter.created_sessions()[0].clone();
+    let session_a = created_sessions(&adapter)[0].clone();
 
     // Replace same-named `teams` connector with new app_id registration B.
     write_teams_home(
@@ -972,7 +772,7 @@ fn same_name_connector_replacement_isolates_conversation_scope_and_blocks_former
         )?,
         KeyedOutcome::Ack
     );
-    let sessions = adapter.created_sessions();
+    let sessions = created_sessions(&adapter);
     assert_eq!(sessions.len(), 2);
     assert_ne!(sessions[0], sessions[1]);
 
@@ -1005,7 +805,7 @@ fn same_name_connector_replacement_isolates_company_scope_and_blocks_former_bind
         now,
         r#"{"serviceUrl":"https://smba.trafficmanager.net/emea/"}"#,
     )?;
-    let adapter = Arc::new(MultiSessionAdapter::new());
+    let adapter = new_adapter();
     assert_eq!(
         deliver_incoming(
             &home,
@@ -1024,7 +824,7 @@ fn same_name_connector_replacement_isolates_company_scope_and_blocks_former_bind
         )?,
         KeyedOutcome::Ack
     );
-    let session_a = adapter.created_sessions()[0].clone();
+    let session_a = created_sessions(&adapter)[0].clone();
 
     write_teams_home(
         &home,
@@ -1061,7 +861,7 @@ fn same_name_connector_replacement_isolates_company_scope_and_blocks_former_bind
         )?,
         KeyedOutcome::Ack
     );
-    let sessions = adapter.created_sessions();
+    let sessions = created_sessions(&adapter);
     assert_eq!(sessions.len(), 2);
     let session_b = sessions[1].clone();
     assert_ne!(session_a, session_b);
@@ -1099,7 +899,7 @@ fn region_change_preserves_session_and_selects_latest_immutable_activity() -> Te
     let (_root, home, _acme) = init_home(TENANT_A, APP_A, Some("company"))?;
     let (rec_id, rec) = register_recorder();
     let reg = reg_for(TENANT_A, APP_A);
-    let adapter = Arc::new(MultiSessionAdapter::new());
+    let adapter = new_adapter();
 
     let t1: Timestamp = "2026-12-01T10:00:00Z".parse()?;
     let t2: Timestamp = "2026-12-01T10:05:00Z".parse()?;
@@ -1178,7 +978,7 @@ fn region_change_preserves_session_and_selects_latest_immutable_activity() -> Te
         )?,
         KeyedOutcome::Ack
     );
-    let sessions = adapter.created_sessions();
+    let sessions = created_sessions(&adapter);
     assert_eq!(
         sessions.len(),
         1,
@@ -1208,7 +1008,7 @@ fn persisted_reply_reference_accepts_identical_timestamp_tie_with_same_destinati
     let (_root, home, _acme) = init_home(TENANT_A, APP_A, Some("company"))?;
     let (rec_id, rec) = register_recorder();
     let reg = reg_for(TENANT_A, APP_A);
-    let adapter = Arc::new(MultiSessionAdapter::new());
+    let adapter = new_adapter();
     let now: Timestamp = "2026-12-01T10:00:00Z".parse()?;
     let env_same = make_envelope(
         &reg,
@@ -1253,7 +1053,7 @@ fn persisted_reply_reference_accepts_identical_timestamp_tie_with_same_destinati
         )?,
         KeyedOutcome::Ack
     );
-    let session = adapter.created_sessions()[0].clone();
+    let session = created_sessions(&adapter)[0].clone();
     let _ = send_reply(
         &home,
         &rec_id,
@@ -1278,7 +1078,7 @@ fn persisted_reply_reference_refuses_identical_timestamp_tie_with_distinct_desti
     let (_root, home, _acme) = init_home(TENANT_A, APP_A, Some("company"))?;
     let (rec_id, _rec) = register_recorder();
     let reg = reg_for(TENANT_A, APP_A);
-    let adapter = Arc::new(MultiSessionAdapter::new());
+    let adapter = new_adapter();
     let now: Timestamp = "2026-12-01T10:00:00Z".parse()?;
     let env_a = make_envelope(
         &reg,
@@ -1329,7 +1129,7 @@ fn persisted_reply_reference_refuses_identical_timestamp_tie_with_distinct_desti
         )?,
         KeyedOutcome::Ack
     );
-    let session = adapter.created_sessions()[0].clone();
+    let session = created_sessions(&adapter)[0].clone();
     let res = send_reply(
         &home,
         &rec_id,
@@ -1348,7 +1148,7 @@ fn prune_settled_turns_partitions_by_registration_and_only_marks_matching_bindin
     let (_root, home, acme) = init_home(TENANT_A, APP_A, Some("company"))?;
     let (rec_id, _rec) = register_recorder();
     let reg_a = reg_for(TENANT_A, APP_A);
-    let adapter = Arc::new(MultiSessionAdapter::new());
+    let adapter = new_adapter();
     let base: Timestamp = "2026-01-01T00:00:00Z".parse()?;
     let env_a = make_envelope(
         &reg_a,
@@ -1412,89 +1212,158 @@ fn prune_settled_turns_partitions_by_registration_and_only_marks_matching_bindin
         KeyedOutcome::Ack
     );
 
-    // Seed enough old settled turns under registration A's stored conversation
-    // to trigger pruning, leaving registration B's single settled turn untouched.
-    let db = StateDb::open(&home)?;
-    let conv_a: String = db.conn().query_row(
-        "SELECT conversation FROM conversation_turns WHERE message = 'm-a-seed'",
-        [],
-        |r| r.get(0),
-    )?;
-    let conv_b: String = db.conn().query_row(
-        "SELECT conversation FROM conversation_turns WHERE message = 'm-b-seed'",
-        [],
-        |r| r.get(0),
-    )?;
-    drop(db);
-    assert_ne!(conv_a, conv_b);
+    // Settle registration A's turn at `base` (older than retention) and
+    // registration B's turn 24h before `prune_now` (recent) through public replies.
+    let sessions = created_sessions(&adapter);
+    assert_eq!(sessions.len(), 2);
+    let session_a = sessions[0].clone();
+    let session_b = sessions[1].clone();
+    let cmd_a = adapter.created_command_ids.lock().unwrap()[0].clone();
+    let cmd_b = adapter.created_command_ids.lock().unwrap()[1].clone();
+
+    let completed_thread =
+        |session: SessionRef, cmd_id: &str, at: Timestamp| -> instrukt_runner::runtime::Thread {
+            instrukt_runner::runtime::Thread {
+                session,
+                project_id: Some("proj-1".into()),
+                title: Some("Acme".into()),
+                lifecycle: instrukt_runner::runtime::ThreadLifecycle::from_observation(
+                    instrukt_runner::runtime::SessionState::InputReady,
+                    instrukt_runner::runtime::Presence::Present,
+                    None,
+                )
+                .unwrap(),
+                branch: None,
+                worktree: None,
+                provider: None,
+                model: None,
+                interrupted: false,
+                settled: false,
+                settled_at: None,
+                native_status: instrukt_runner::runtime::SessionState::InputReady
+                    .as_str()
+                    .to_owned(),
+                run_id: None,
+                recent_turns: vec![instrukt_runner::runtime::ObservedTurn {
+                    run_id: instrukt_core::ids::RunId::parse("run-1").unwrap(),
+                    input_id: Some(instrukt_core::ids::InputId::parse(cmd_id).unwrap()),
+                    state: instrukt_runner::runtime::TurnState::Completed {
+                        started_at: at,
+                        completed_at: at,
+                    },
+                }],
+                activity: None,
+            }
+        };
 
     let prune_now: Timestamp = "2026-12-01T00:00:00Z".parse()?;
-    let recent_settled = (prune_now - SignedDuration::from_hours(24)).to_string();
-    let mut db = StateDb::open(&home)?;
-    let path = db.path().to_path_buf();
-    db.write::<_, StateDbError>(|tx| {
-        tx.execute(
-            "UPDATE conversation_turns SET attempt_status = 'settled', replied_at = ?1, settled_at = ?1 WHERE message = 'm-a-seed'",
-            [base.to_string()],
-        )
-        .map_err(StateDbError::sqlite(&path))?;
-        tx.execute(
-            "UPDATE conversation_turns SET attempt_status = 'settled', replied_at = ?1, settled_at = ?1 WHERE message = 'm-b-seed'",
-            [recent_settled],
-        )
-        .map_err(StateDbError::sqlite(&path))?;
-        for i in 0..(MAX_SETTLED_TURNS_PER_BINDING + 2) {
-            let ts = (base + SignedDuration::from_secs(i + 1)).to_string();
-            tx.execute(
-                "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_is_admin,is_direct,attempt_status,retry_count,dispatch_command_id,boundary,reply_reference,replied_at,settled_at,updated_at)
-                 VALUES ('acme','teams',?1,?2,'oid-ada','Ada',0,0,'settled',0,?3,'0123456789abcdef0123456789abcdef',?4,?5,?5,?5)",
-                params![conv_a, format!("m-a-{i}"), format!("cmd-a-{i}"), env_a, ts],
-            )
-            .map_err(StateDbError::sqlite(&path))?;
-        }
-        Ok(())
-    })?;
-    drop(db);
-
-    let removed = prune_settled_turns(&home, prune_now)?;
-    assert!(removed >= 3);
-
-    let db = StateDb::open(&home)?;
-    let b_turns: i64 = db.conn().query_row(
-        "SELECT COUNT(*) FROM conversation_turns WHERE conversation = ?1",
-        [&conv_b],
-        |r| r.get(0),
+    let recent_settled = prune_now - SignedDuration::from_hours(24);
+    send_reply(
+        &home,
+        &rec_id,
+        &session_b,
+        adapter.as_ref(),
+        Some("19:chat@thread.v2"),
+        "reply B",
+        recent_settled,
     )?;
+    *adapter.override_thread.lock().unwrap() =
+        Some(completed_thread(session_b.clone(), &cmd_b, recent_settled));
     assert_eq!(
-        b_turns, 1,
-        "registration B turns must not be pruned by registration A"
+        deliver_incoming(
+            &home,
+            &rec_id,
+            Arc::clone(&adapter),
+            make_incoming(
+                "19:chat@thread.v2",
+                "m-b-seed",
+                "oid-ada",
+                false,
+                &reg_b,
+                &env_b,
+                base
+            ),
+            recent_settled,
+        )?,
+        KeyedOutcome::Ack
     );
 
-    let mut pruned_flags: Vec<(String, i64)> = Vec::new();
-    let mut stmt = db.conn().prepare(
-        "SELECT conversation, turns_pruned FROM connected_conversations WHERE company = 'acme' AND connector = 'teams'",
+    // Switch config back to registration A briefly to reply and settle registration A's turn at `base`.
+    write_teams_home(
+        &home,
+        &acme,
+        TeamsHomeSpec {
+            ingress_url: "https://ingress.example.test",
+            tenant_id: TENANT_A,
+            app_id: APP_A,
+            session_scope: Some("company"),
+        },
     )?;
-    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-        pruned_flags.push(row?);
-    }
-    let b_tag = conv_b
-        .strip_prefix("push:")
-        .and_then(|s| s.split(':').next())
-        .ok_or("missing tag on conv_b")?;
-    let a_tag = conv_a
-        .strip_prefix("push:")
-        .and_then(|s| s.split(':').next())
-        .ok_or("missing tag on conv_a")?;
-    let a_pruned = pruned_flags
-        .iter()
-        .find(|(c, _)| c.contains(a_tag))
-        .map(|(_, p)| *p);
-    let b_pruned = pruned_flags
-        .iter()
-        .find(|(c, _)| c.contains(b_tag))
-        .map(|(_, p)| *p);
-    assert_eq!(a_pruned, Some(1));
-    assert_eq!(b_pruned, Some(0));
+    *adapter.override_thread.lock().unwrap() = None;
+    send_reply(
+        &home,
+        &rec_id,
+        &session_a,
+        adapter.as_ref(),
+        Some("19:chat@thread.v2"),
+        "reply A",
+        base,
+    )?;
+    *adapter.override_thread.lock().unwrap() =
+        Some(completed_thread(session_a.clone(), &cmd_a, base));
+    assert_eq!(
+        deliver_incoming(
+            &home,
+            &rec_id,
+            Arc::clone(&adapter),
+            make_incoming(
+                "19:chat@thread.v2",
+                "m-a-seed",
+                "oid-ada",
+                false,
+                &reg_a,
+                &env_a,
+                base
+            ),
+            base,
+        )?,
+        KeyedOutcome::Ack
+    );
+    *adapter.override_thread.lock().unwrap() = None;
+
+    let removed = prune_settled_turns(&home, prune_now)?;
+    assert_eq!(
+        removed, 1,
+        "only registration A's expired settled turn must be pruned"
+    );
+
+    // Evaluate cold membership under company `acme` scope on the same state DB.
+    fsx::write(
+        home.root()
+            .parent()
+            .ok_or("missing home parent")?
+            .join("company.yaml"),
+        format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\n"),
+    )?;
+    let ports = Ports::new(reply_builders(), CallMeter::new());
+    let mem = ports.cold_membership(&home)?;
+    let unknown = instrukt_core::ids::InputId::parse("cmd-unknown")?;
+    let known_b = instrukt_core::ids::InputId::parse(&cmd_b)?;
+    assert_eq!(
+        mem.input(&session_a, Some(&unknown), None),
+        instrukt_runner::interfaces::Membership::Unavailable,
+        "registration A's binding must be marked turns_pruned = 1"
+    );
+    assert_eq!(
+        mem.input(&session_b, Some(&unknown), None),
+        instrukt_runner::interfaces::Membership::NotMember,
+        "registration B's binding must remain turns_pruned = 0"
+    );
+    assert_eq!(
+        mem.input(&session_b, Some(&known_b), None),
+        instrukt_runner::interfaces::Membership::Confirmed,
+        "registration B's settled turn must remain unpruned"
+    );
     Ok(())
 }
 
@@ -1503,7 +1372,7 @@ fn sign_in_dm_ignores_shared_conversations_and_other_registrations() -> TestResu
     let (_root, home, acme) = init_home(TENANT_A, APP_A, None)?;
     let (rec_id, rec) = register_recorder();
     let reg_a = reg_for(TENANT_A, APP_A);
-    let adapter = Arc::new(MultiSessionAdapter::new());
+    let adapter = new_adapter();
     let now: Timestamp = "2026-12-01T10:00:00Z".parse()?;
 
     // Direct turn under registration A (soon to be replaced).
@@ -1588,7 +1457,7 @@ fn sign_in_dm_selects_latest_direct_turn_destination() -> TestResult {
     let (_root, home, _acme) = init_home(TENANT_A, APP_A, None)?;
     let (rec_id, rec) = register_recorder();
     let reg = reg_for(TENANT_A, APP_A);
-    let adapter = Arc::new(MultiSessionAdapter::new());
+    let adapter = new_adapter();
     let t1: Timestamp = "2026-12-01T10:00:00Z".parse()?;
     let t2: Timestamp = "2026-12-01T10:10:00Z".parse()?;
     let env_1 = make_envelope(
@@ -1637,7 +1506,7 @@ fn sign_in_dm_refuses_ambiguous_personal_destination_tie() -> TestResult {
     let (_root, home, _acme) = init_home(TENANT_A, APP_A, None)?;
     let (rec_id, rec) = register_recorder();
     let reg = reg_for(TENANT_A, APP_A);
-    let adapter = Arc::new(MultiSessionAdapter::new());
+    let adapter = new_adapter();
     let t: Timestamp = "2026-12-01T10:00:00Z".parse()?;
     let env_a = make_envelope(
         &reg,
@@ -1826,7 +1695,7 @@ fn explicit_reply_stops_between_pieces_when_registration_changes_and_does_not_se
         now,
         r#"{"serviceUrl":"https://smba.trafficmanager.net/emea/"}"#,
     )?;
-    let adapter = Arc::new(MultiSessionAdapter::new());
+    let adapter = new_adapter();
     assert_eq!(
         deliver_incoming(
             &home,
@@ -1845,7 +1714,7 @@ fn explicit_reply_stops_between_pieces_when_registration_changes_and_does_not_se
         )?,
         KeyedOutcome::Ack
     );
-    let caller = adapter.created_sessions()[0].clone();
+    let caller = created_sessions(&adapter)[0].clone();
 
     ROTATING_PIECES_SENT.store(0, Ordering::SeqCst);
     {
@@ -1883,15 +1752,15 @@ fn explicit_reply_stops_between_pieces_when_registration_changes_and_does_not_se
         "must stop immediately before posting piece 2"
     );
 
-    let db = StateDb::open(&home)?;
-    let replied_at: Option<String> = db.conn().query_row(
-        "SELECT replied_at FROM conversation_turns WHERE message = 'm-split'",
-        [],
-        |r| r.get(0),
-    )?;
+    let status = instrukt_company::conversations::status_at(&home, now)?;
     assert!(
-        replied_at.is_none(),
-        "partial failed reply must NOT settle turn"
+        status
+            .conversations
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|c| c.company == "acme" && c.connector == "teams" && c.pending_messages == 1),
+        "partial failed reply must NOT settle turn: {status:?}"
     );
     Ok(())
 }

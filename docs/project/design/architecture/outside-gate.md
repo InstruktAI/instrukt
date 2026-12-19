@@ -96,21 +96,16 @@ none:
 
 ### Operations
 
-- **Attempt** — one try at most, never a pause. A key or scope inside a wait is
-  not tried. Answers the result, the defect, or the wait: its reason and the
-  moment of the next possible try. Used by a part that must not block, such as
-  a pass of a long-running loop, and by every call whose repetition is not
-  safe.
-- **Call** — for a call whose repetition is safe, in a part that may wait.
-  Takes, beside the settings, the caller's wait — until the service returns, or
-  within a stated duration — and a stop request. Tries, and after a temporary
-  unavailability pauses until the next moment and tries again. Answers the
-  result, the defect, or — when the next moment falls after the caller's wait or
-  stop is requested — the wait, at once, without pausing into it.
+- **Attempt** (`attempt`, `attempt_async`) — one try at most, never a pause. A
+  key or scope inside a wait is not tried. Answers the result, the defect, or
+  the wait: its reason and the moment of the next possible try. Used by a part
+  that must not block, such as a pass of a long-running loop, by every call
+  whose repetition is not safe, and as the per-destination primitive under an
+  ordered call.
 
-A try brought to an attempt or a call makes its request through the part's own
-client, never through another operation of the gate, so each failure is judged
-once and reported once.
+A try brought to an attempt makes its request through the part's own client,
+never through another operation of the gate, so each failure is judged once and
+reported once.
 
 The wait a part receives renders as the operator sees it: the service, the
 reason and the moment of the next try. A part that records a cause records
@@ -137,16 +132,11 @@ A key already due starts another pass immediately. Each attempt rechecks
 its own scope and key, including waits extended by concurrent calls.
 The gate observes stop during pauses and before dispatch.
 
-A zero wait allows one pass and returns the earliest outstanding wait if
-work remains. A positive budget uses one monotonic deadline
-across passes, pauses and in-flight work, including when a caller shares
-the deadline across operations. A next try outside the budget returns the
-earliest wait immediately. If time runs out before a ready key completes
-or starts, that key is due now. The gate returns an immediately eligible,
-call-only timeout for unfinished work unless all remaining keys are held,
-in which case it returns the earliest of their waits.
-Budget expiry leaves shared cooldowns and failure counts intact. A stopped
-operation sends nothing further.
+Two budgets govern ordered calls: `SinglePass` allows one pass over ready
+keys without pausing and returns the earliest outstanding wait if work
+remains, and `UntilReturns` pauses between passes until one destination is
+accepted, all retire, or `stop` is requested. A stopped operation sends
+nothing further.
 
 ### The HTTP adapter
 
@@ -278,26 +268,27 @@ in `instrukt status` and notifies a nearing allowance as an anomaly
 
 ## Primary flows
 
-### A call that may wait
+### An ordered call that may wait
 
 ```mermaid
 sequenceDiagram
   participant P as Part
   participant G as Outside gate
   participant S as Service (through the part's client)
-  P->>G: key, settings, caller's wait, stop, one try
-  G->>G: key or scope inside a wait? pause until it (within the caller's wait)
-  G->>S: try
+  P->>G: ordered keys, settings, budget, stop, try_one, decide
+  G->>G: skip keys held by scope, key, or call wait
+  G->>S: attempt_async(key)
   S-->>G: unavailable (reason, extent, named moment?)
   G->>G: first of this wait: report it started
   G->>G: next moment = named moment, else backoff
-  alt next moment within the caller's wait
-    G->>S: try again at that moment
+  alt UntilReturns and not stopped
+    G->>G: pause until earliest remaining wait
+    G->>S: attempt_async(next ready key)
     S-->>G: result
     G->>G: report the wait ended and how long it lasted
-    G-->>P: result
-  else beyond the caller's wait, or stop requested
-    G-->>P: the wait: reason and next moment
+    G-->>P: accepted result
+  else SinglePass or stop requested
+    G-->>P: earliest wait or stopped
   end
 ```
 

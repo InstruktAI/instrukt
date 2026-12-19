@@ -11,7 +11,6 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use instrukt_core::config::{
     Configuration, LlmAdmission, LlmEndpoints, REVIEW_ROLE, inspect_global_screening,
@@ -19,7 +18,7 @@ use instrukt_core::config::{
 use instrukt_core::github::Bot;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
-use instrukt_outside::CallerWait;
+use instrukt_outside::OrderedBudget;
 use instrukt_runner::events::CoreviewSurface;
 use instrukt_runner::review::{PresenceAnswer, SessionPresence};
 use instrukt_runner::validators::{RequestValidators, surface_review_key};
@@ -1107,7 +1106,7 @@ fn assemble_and_screen_context(
                     &comment.stripped_body,
                     screening_gate,
                     Some((meter, "work.review.coreview")),
-                    CallerWait::Within(Duration::ZERO),
+                    OrderedBudget::SinglePass,
                     &|| false,
                 ) {
                     Ok(SafeOutcome::Safe) => entries.push(ReadContextEntry::Comment {

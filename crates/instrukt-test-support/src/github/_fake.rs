@@ -573,30 +573,6 @@ impl FakeGitHub {
             ))
     }
 
-    /// Edits a pull-request inline review comment and records `editor` in
-    /// GraphQL `userContentEdits`.
-    pub fn edit_pull_comment(
-        &self,
-        repo: &str,
-        id: u64,
-        editor: Option<&str>,
-        body: &str,
-    ) -> Result<()> {
-        let mut state = self.lock()?;
-        let now = state.now();
-        let r = state.repo(repo)?;
-        let comment = r.pull_comments.get_mut(&id).ok_or(FixtureError::Invalid(
-            "edit_pull_comment: missing or invalid seed",
-        ))?;
-        comment.body = body.to_owned();
-        comment.updated_at = now;
-        r.comment_edits
-            .entry(format!("PRRC_{id}"))
-            .or_default()
-            .push(editor.map(str::to_owned));
-        Ok(())
-    }
-
     /// Seeds a native pull-request review out of band and returns its id.
     pub fn seed_review(
         &self,
@@ -689,26 +665,6 @@ impl FakeGitHub {
             .entry(format!("PRR_{review_id}"))
             .or_default()
             .push(editor.map(str::to_owned));
-        Ok(())
-    }
-
-    /// Replaces the GraphQL `userContentEdits` history for `node_id`.
-    pub fn set_comment_edits(
-        &self,
-        repo: &str,
-        node_id: &str,
-        editors: Vec<Option<String>>,
-    ) -> Result<()> {
-        self.lock()?
-            .repo(repo)?
-            .comment_edits
-            .insert(node_id.to_owned(), editors);
-        Ok(())
-    }
-
-    /// Sets the page size used for GraphQL `userContentEdits` pagination.
-    pub fn set_comment_edits_page_size(&self, repo: &str, size: Option<usize>) -> Result<()> {
-        self.lock()?.repo(repo)?.comment_edits_page_size = size;
         Ok(())
     }
 
@@ -910,13 +866,6 @@ impl FakeGitHub {
         Ok(())
     }
 
-    /// Sends `X-Poll-Interval: <seconds>` on every answer from now on;
-    /// `None` stops sending it.
-    pub fn set_poll_interval(&self, seconds: Option<u64>) -> Result<()> {
-        self.lock()?.poll_interval = seconds;
-        Ok(())
-    }
-
     // --- inspection --------------------------------------------------
 
     /// Every request received so far, in order.
@@ -1096,15 +1045,6 @@ impl FakeGitHub {
                 assets,
             },
         );
-        Ok(())
-    }
-
-    /// Removes all seeded releases for `repo`.
-    pub fn clear_releases(&self, repo: &str) -> Result<()> {
-        let mut state = self.lock()?;
-        if let Some(repo) = state.repos.get_mut(repo) {
-            repo.releases.clear();
-        }
         Ok(())
     }
 

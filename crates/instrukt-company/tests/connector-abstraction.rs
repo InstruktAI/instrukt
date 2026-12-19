@@ -21,7 +21,7 @@ use instrukt_core::config::{
 };
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
-use instrukt_runner::interfaces::{CompanyPorts, CompanyStart, ConversationPublisher};
+use instrukt_runner::interfaces::{CompanyPorts, CompanyStart};
 use jiff::Timestamp;
 use tokio::sync::{mpsc, watch};
 
@@ -75,13 +75,10 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-struct NoopPublisher;
+#[path = "support/publisher.rs"]
+mod publisher;
 
-impl ConversationPublisher for NoopPublisher {
-    fn publish(&self, _msg_id: &str, _payload: Vec<u8>) -> Result<(), String> {
-        Ok(())
-    }
-}
+use publisher::NoopPublisher;
 
 struct RecordingTeamsConnector;
 

@@ -40,7 +40,9 @@ pub(super) fn declaration(key: &str) -> Option<&'static Declaration> {
 }
 
 /// Who is admitted to address a company connector.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectorAdmit {
     #[default]
@@ -66,7 +68,9 @@ impl ConnectorAdmit {
 }
 
 /// How sessions are scoped for a company connector.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionScope {
     #[default]

@@ -39,10 +39,15 @@ settings travel together at every position.
 
 A home with an explicit account order under
 `project/instrukt/spec/feature/configuration/company-homes` uses only those
-profiles, in the home's order, taking each profile once and preserving the
-role's order of choices for it. This includes company-only choices.
-If none match, the candidate list for that home and role is empty.
-A home without an account order uses ordinary selection.
+profiles, in the home's order, taking each profile once. For each profile, it
+takes the role's matching choices in role order; if the role lists no choice
+for that profile, it falls back to matching choices in the effective
+`default.candidates` in default order (without mixing default choices into a
+profile the role already lists). This includes company-only choices; a user
+override replacing `default.candidates` replaces that fallback list whole. If
+neither the role nor `default.candidates` lists a choice for any of the home's
+profiles, the candidate list for that home and role is empty. A home without an
+account order uses ordinary selection.
 
 ### Shipped defaults and upgrades
 

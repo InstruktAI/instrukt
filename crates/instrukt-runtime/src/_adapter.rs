@@ -201,20 +201,6 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         self.lookup_caller(env)
     }
 
-    fn link(&self, _a: &SessionRef, _b: &SessionRef, _remove: bool) -> Result<(), RuntimeError> {
-        Err(RuntimeError::MissingCapability {
-            runtime: self.runtime_name().into(),
-            capability: Capability::Link,
-        })
-    }
-
-    fn notify(&self, _reference: &str, _link: Option<&str>) -> Result<(), RuntimeError> {
-        Err(RuntimeError::MissingCapability {
-            runtime: self.runtime_name().into(),
-            capability: Capability::Notify,
-        })
-    }
-
     fn purge_capability(&self) -> Result<&dyn crate::purge::Purge, RuntimeError> {
         Err(RuntimeError::MissingCapability {
             runtime: self.runtime_name().into(),

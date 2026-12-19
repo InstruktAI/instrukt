@@ -302,66 +302,8 @@ mod tests {
     use instrukt_core::ids::ProjectSlug;
 
     use super::{EvaluationHost, fleet_evaluation_allowed, tick_step};
-    use crate::interfaces::{
-        CompanyError, CompanyPorts, CompanyStart, CompanySupervision, ConversationConsumerContext,
-        EvaluationAnswers, HistoryScope, ProposalSource, ProposalStoreCondition, RunnerWiring,
-        UnestablishedProposal,
-    };
-
-    struct StubCompany {
-        scope: Result<HistoryScope, String>,
-    }
-
-    impl CompanyPorts for StubCompany {
-        fn history_scope(&self, _home: &Home) -> Result<HistoryScope, CompanyError> {
-            self.scope.clone().map_err(CompanyError)
-        }
-        fn demand(&self, _admitted: &Admitted) -> bool {
-            false
-        }
-        fn start(
-            &self,
-            _start: CompanyStart<'_>,
-        ) -> Result<Box<dyn CompanySupervision>, CompanyError> {
-            Err(CompanyError("unused".into()))
-        }
-        fn conversation_handler(
-            &self,
-            _ctx: ConversationConsumerContext,
-        ) -> Result<std::sync::Arc<dyn crate::consumers::KeyedHandler>, CompanyError> {
-            Err(CompanyError("unused".into()))
-        }
-        fn status(
-            &self,
-            _home: &Home,
-            _now: jiff::Timestamp,
-        ) -> Result<serde_json::Value, CompanyError> {
-            Ok(serde_json::json!({}))
-        }
-        fn admitted_proposal(
-            &self,
-            _home: &Home,
-            _root: &std::path::Path,
-            _head: &instrukt_core::ids::CommitSha,
-            _source: ProposalSource,
-        ) -> Result<bool, CompanyError> {
-            Ok(false)
-        }
-        fn unestablished_proposals(
-            &self,
-            _home: &Home,
-            _root: &std::path::Path,
-        ) -> Result<Vec<UnestablishedProposal>, CompanyError> {
-            Ok(Vec::new())
-        }
-        fn proposal_store(
-            &self,
-            _home: &Home,
-            _root: &std::path::Path,
-        ) -> Result<ProposalStoreCondition, CompanyError> {
-            Err(CompanyError("unused".into()))
-        }
-    }
+    use crate::interfaces::{EvaluationAnswers, HistoryScope, RunnerWiring};
+    use crate::test_doubles::FakeCompanyPorts;
 
     struct StubAnswers;
     impl EvaluationAnswers for StubAnswers {
@@ -399,7 +341,7 @@ mod tests {
             Err("unreadable company home".into()),
         ] {
             let wiring = RunnerWiring {
-                company: Some(Arc::new(StubCompany { scope })),
+                company: Some(Arc::new(FakeCompanyPorts::new().with_history_scope(scope))),
                 evaluation: Some(Arc::new(StubAnswers)),
                 ..RunnerWiring::default()
             };
@@ -416,9 +358,9 @@ mod tests {
 
         // Operator scope is permitted.
         let operator_wiring = RunnerWiring {
-            company: Some(Arc::new(StubCompany {
-                scope: Ok(HistoryScope::Operator),
-            })),
+            company: Some(Arc::new(
+                FakeCompanyPorts::new().with_history_scope(Ok(HistoryScope::Operator)),
+            )),
             evaluation: Some(Arc::new(StubAnswers)),
             ..RunnerWiring::default()
         };

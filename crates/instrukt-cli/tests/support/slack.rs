@@ -3,7 +3,6 @@
 //! real; it reaches this fake through `INSTRUKT_SLACK_API_URL`. Real Slack is
 //! never contacted.
 #![allow(
-    dead_code,
     clippy::unwrap_used,
     clippy::panic,
     reason = "shared test setup: a failed step fails the test"
@@ -61,9 +60,6 @@ pub enum Fate {
     Lost,
     /// Committed with a successful response that omits its timestamp.
     MissingTimestamp,
-    /// Committed only once [`FakeSlack::commit_late`] is called, invisible
-    /// until then; the poster is told it failed, as after its own timeout.
-    Late,
 }
 
 /// One person in Slack's records: their names, address and standing.
@@ -93,15 +89,6 @@ impl Person {
             guest: false,
             is_admin: false,
         }
-    }
-    /// The name Slack shows for them: the display name, the real name when
-    /// that is empty, the id when there is neither.
-    pub fn shown(&self) -> String {
-        [&self.display_name, &self.real_name]
-            .into_iter()
-            .find(|name| !name.is_empty())
-            .cloned()
-            .unwrap_or_else(|| self.id.clone())
     }
     fn record(&self) -> Value {
         let mut profile = json!({"display_name": self.display_name, "real_name": self.real_name});
@@ -136,14 +123,6 @@ fn people() -> std::collections::BTreeMap<String, Person> {
     .collect()
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum PostResponse {
-    #[default]
-    Send,
-    Hold,
-    Timeout,
-}
-
 #[derive(Default)]
 struct Workspace {
     /// Slack's records of its people, by id.
@@ -153,8 +132,6 @@ struct Workspace {
     /// The status line each place shows now: a call sets it, and a post of
     /// the app's own in that place drops it, as Slack does.
     shown: std::collections::BTreeMap<(String, String), String>,
-    /// `users.info` answers that Slack cannot be asked.
-    refuse_lookups: bool,
     /// The next `users.info` is limited: HTTP 429 with this `Retry-After`.
     limit_lookup: Option<u64>,
     /// How many times `users.info` was called.
@@ -163,52 +140,25 @@ struct Workspace {
     /// `user`, optional `bot_id`, `text`.
     messages: Vec<Value>,
     posts: Vec<Post>,
-    rendered_posts: std::collections::BTreeMap<String, String>,
     outgoing: VecDeque<String>,
     acknowledged: Vec<String>,
     connections: usize,
     disconnections: usize,
     next: u64,
-    refuse: bool,
     hold_reads: bool,
-    hold_later_history_pages: bool,
     refuse_replies: bool,
     read_back_channels: Vec<String>,
-    hold_read_back_channel: Option<String>,
-    refuse_app_connection: bool,
     scope_header: Option<String>,
     app_token: Option<String>,
-    refused_app_connections: usize,
-    read_back_limit: Option<(String, u64)>,
-    delete_thread_on_scan: Option<(String, String)>,
-    deleted_thread_scan_calls: usize,
     unavailable_read_back_channels: std::collections::BTreeSet<String>,
-    history_pages: Vec<(String, Option<String>)>,
-    hold_reads_from: std::collections::BTreeSet<String>,
-    metadata_miss_before_hold: Option<String>,
     refuse_metadata_reads: bool,
     metadata_reads: usize,
-    /// A post Slack accepted is answered only once released.
-    post_response: PostResponse,
-    /// Every post fails, accepting nothing.
-    fail_posts: bool,
-    /// A post waits until released, then fails, accepting nothing.
-    hold_failing_posts: bool,
-    /// How many posts waited to fail.
-    held_failing_posts: usize,
-    /// How many accepted posts were held back.
-    held_posts: usize,
     /// `users.info` answers wait until released.
     hold_lookups: bool,
-    /// How many lookups were held back.
-    held_lookups: usize,
-    reads: usize,
     held: usize,
     /// The fate of the next posts beginning with each beginning: how many
-    /// more it meets (`usize::MAX` until cleared).
+    /// more it meets (`usize::MAX`).
     fates: Vec<(String, Fate, usize)>,
-    /// Posts committed late, not yet visible.
-    late: Vec<(Value, Post)>,
     /// Mapping from user id to DM channel id (e.g. USTEVEN -> D1), matching real Slack's
     /// `chat.postMessage(channel=<user_id>)` delivery into that user's DM channel.
     dm_channels: std::collections::BTreeMap<String, String>,
@@ -300,20 +250,6 @@ impl ExtraSlackApp {
         ts
     }
 
-    pub fn direct(&self, channel: &str, user: &str, text: &str) -> String {
-        let ts = {
-            let mut w = self.workspace.lock().unwrap();
-            let ts = FakeSlack::stamp(&mut w);
-            w.messages
-                .push(json!({"channel": channel, "ts": ts, "user": user, "text": text}));
-            w.dm_channels.insert(user.to_owned(), channel.to_owned());
-            ts
-        };
-        let event = json!({"type": "message", "channel_type": "im", "channel": channel, "user": user, "text": text, "ts": ts, "event_ts": ts});
-        self.deliver(&format!("envelope-{ts}"), event);
-        ts
-    }
-
     fn deliver(&self, envelope: &str, event: Value) {
         self.state.lock().unwrap().outgoing.push_back(
             json!({"envelope_id": envelope, "type": "events_api", "accepts_response_payload": false, "payload": {"type": "event_callback", "event": event}})
@@ -327,14 +263,6 @@ impl ExtraSlackApp {
 
     pub fn connections(&self) -> usize {
         self.state.lock().unwrap().connections
-    }
-
-    pub fn limit_lookup(&self, seconds: u64) {
-        self.state.lock().unwrap().limit_lookup = Some(seconds);
-    }
-
-    pub fn lookups(&self) -> usize {
-        self.state.lock().unwrap().lookups
     }
 }
 
@@ -466,31 +394,7 @@ impl FakeSlack {
                         // Held reads answer only once released.
                         let mut counted = false;
                         while method.starts_with("conversations.")
-                            && {
-                                let workspace = workspace.lock().unwrap();
-                                workspace.hold_reads
-                                    || (workspace.hold_later_history_pages
-                                        && method == "conversations.history"
-                                        && args.contains_key("cursor"))
-                                    || (method == "conversations.history"
-                                        && workspace.hold_read_back_channel.as_ref().is_some_and(
-                                            |channel| {
-                                                args.get("channel").map(String::as_str)
-                                                    == Some(channel.as_str())
-                                                    && args.get("limit").map(String::as_str)
-                                                        == Some("200")
-                                                    && !args.contains_key("cursor")
-                                                    && !args.contains_key("oldest")
-                                                    && !args.contains_key("latest")
-                                            },
-                                        ))
-                                    || workspace.hold_reads_from.iter().any(|oldest| {
-                                        args.get("oldest").map(String::as_str)
-                                            == Some(oldest.as_str())
-                                            && args.get("latest").map(String::as_str)
-                                                == Some("9999999999.999999")
-                                    })
-                            }
+                            && workspace.lock().unwrap().hold_reads
                             && !stop.load(Ordering::Acquire)
                         {
                             if !counted {
@@ -499,15 +403,10 @@ impl FakeSlack {
                             }
                             std::thread::sleep(Duration::from_millis(20));
                         }
-                        let mut counted = false;
                         while method == "users.info"
                             && workspace.lock().unwrap().hold_lookups
                             && !stop.load(Ordering::Acquire)
                         {
-                            if !counted {
-                                workspace.lock().unwrap().held_lookups += 1;
-                                counted = true;
-                            }
                             std::thread::sleep(Duration::from_millis(20));
                         }
                         let limited = {
@@ -525,19 +424,6 @@ impl FakeSlack {
                                 } else {
                                     w.lookups += 1;
                                     w.limit_lookup.take()
-                                }
-                            } else if method == "conversations.history" {
-                                let channel = args.get("channel").unwrap();
-                                let cursor = args.get("cursor").cloned();
-                                w.history_pages.push((channel.clone(), cursor.clone()));
-                                if cursor.is_some()
-                                    && w.read_back_limit
-                                        .as_ref()
-                                        .is_some_and(|(target, _)| target == channel)
-                                {
-                                    w.read_back_limit.take().map(|(_, seconds)| seconds)
-                                } else {
-                                    None
                                 }
                             } else {
                                 None
@@ -559,31 +445,6 @@ impl FakeSlack {
                                 .unwrap();
                             return;
                         }
-                        // A post held to fail waits, then is refused, nothing
-                        // accepted.
-                        if method == "chat.postMessage"
-                            && workspace.lock().unwrap().hold_failing_posts
-                        {
-                            workspace.lock().unwrap().held_failing_posts += 1;
-                            while workspace.lock().unwrap().hold_failing_posts
-                                && !stop.load(Ordering::Acquire)
-                            {
-                                std::thread::sleep(Duration::from_millis(20));
-                            }
-                            let _ = request.respond(
-                                tiny_http::Response::from_string(
-                                    json!({"ok": false, "error": "not_in_channel"}).to_string(),
-                                )
-                                .with_header(
-                                    tiny_http::Header::from_bytes(
-                                        "Content-Type",
-                                        "application/json",
-                                    )
-                                    .unwrap(),
-                                ),
-                            );
-                            return;
-                        }
                         let answer = Self::answer(
                             &workspace,
                             &socket_url,
@@ -592,35 +453,6 @@ impl FakeSlack {
                             &token,
                             &args,
                         );
-                        // A held post is accepted, and its answer waits: the
-                        // poster may be gone by the time it is sent.
-                        if method == "chat.postMessage"
-                            && workspace.lock().unwrap().post_response == PostResponse::Hold
-                        {
-                            workspace.lock().unwrap().held_posts += 1;
-                            while workspace.lock().unwrap().post_response == PostResponse::Hold
-                                && !stop.load(Ordering::Acquire)
-                            {
-                                std::thread::sleep(Duration::from_millis(20));
-                            }
-                            let response = if workspace.lock().unwrap().post_response
-                                == PostResponse::Timeout
-                            {
-                                json!({"ok": false, "error": "request_timeout"})
-                            } else {
-                                answer
-                            };
-                            let _ = request.respond(
-                                tiny_http::Response::from_string(response.to_string()).with_header(
-                                    tiny_http::Header::from_bytes(
-                                        "Content-Type",
-                                        "application/json",
-                                    )
-                                    .unwrap(),
-                                ),
-                            );
-                            return;
-                        }
                         let mut response = tiny_http::Response::from_string(answer.to_string())
                             .with_header(
                                 tiny_http::Header::from_bytes("Content-Type", "application/json")
@@ -741,9 +573,6 @@ impl FakeSlack {
             })
             .cloned();
         let (eff_socket_url, eff_bot_user, eff_bot_id) = if let Some(ref slot) = extra {
-            if w.refuse {
-                return json!({"ok": false, "error": "invalid_auth"});
-            }
             let s = slot.lock().unwrap();
             (s.socket_url.clone(), s.bot_user.clone(), s.bot_id.clone())
         } else {
@@ -752,11 +581,7 @@ impl FakeSlack {
             } else {
                 BOT_TOKEN
             };
-            if app && w.refuse_app_connection {
-                w.refused_app_connections += 1;
-                return json!({"ok": false, "error": "invalid_auth"});
-            }
-            if w.refuse || token != accepted {
+            if token != accepted {
                 return json!({"ok": false, "error": "invalid_auth"});
             }
             (
@@ -926,7 +751,6 @@ impl FakeSlack {
                     json!({"ok":true,"channel":{"id":channel,"name":channel.to_ascii_lowercase(),"is_member":true,"is_archived":false}})
                 }
             }
-            "users.info" if w.refuse_lookups => json!({"ok": false, "error": "ratelimited"}),
             "users.info" => match w.people.get(arg("user").unwrap()) {
                 Some(person) => json!({"ok": true, "user": person.record()}),
                 None => json!({"ok": false, "error": "user_not_found"}),
@@ -943,25 +767,6 @@ impl FakeSlack {
                 json!({"ok": true})
             }
             "conversations.history" | "conversations.replies" => {
-                if method == "conversations.replies"
-                    && arg("latest").is_none()
-                    && w.delete_thread_on_scan
-                        .as_ref()
-                        .is_some_and(|(channel, parent)| {
-                            arg("channel") == Some(channel) && arg("ts") == Some(parent)
-                        })
-                {
-                    w.deleted_thread_scan_calls += 1;
-                    if w.deleted_thread_scan_calls == 1 {
-                        let (channel, parent) = w.delete_thread_on_scan.clone().unwrap();
-                        w.messages.retain(|message| {
-                            message["channel"] != channel
-                                || (message["ts"] != parent && message["thread_ts"] != parent)
-                        });
-                    }
-                    return json!({"ok": false, "error": "thread_not_found"});
-                }
-
                 if method == "conversations.history"
                     && arg("limit") == Some("200")
                     && arg("channel")
@@ -1024,14 +829,7 @@ impl FakeSlack {
                     }
                 }
                 let include_metadata = arg("include_all_metadata") == Some("true");
-                let miss = include_metadata
-                    && w.metadata_miss_before_hold
-                        .as_deref()
-                        .is_some_and(|oldest| Some(oldest) == arg("oldest"));
-                if miss && let Some(oldest) = w.metadata_miss_before_hold.take() {
-                    w.hold_reads_from.insert(oldest);
-                }
-                if !include_metadata || miss {
+                if !include_metadata {
                     for message in &mut page {
                         if let Some(metadata) = message.get_mut("metadata") {
                             *metadata = json!({"event_type": metadata["event_type"]});
@@ -1039,7 +837,6 @@ impl FakeSlack {
                     }
                 }
                 let more = from + size < found.len();
-                w.reads += 1;
                 json!({"ok": true, "messages": page, "has_more": more, "response_metadata": {"next_cursor": if more { (from + size).to_string() } else { String::new() }}})
             }
             // As Slack does: Markdown goes alone, never together with `text`
@@ -1056,9 +853,6 @@ impl FakeSlack {
             "chat.postMessage" if w.next_post_error.is_some() => {
                 let err = w.next_post_error.take().unwrap();
                 json!({"ok": false, "error": err})
-            }
-            "chat.postMessage" if w.fail_posts => {
-                json!({"ok": false, "error": "not_in_channel"})
             }
             "files.info" => {
                 w.files_info_calls += 1;
@@ -1124,17 +918,12 @@ impl FakeSlack {
                     return json!({"ok": false, "error": "not_in_channel"});
                 }
                 let ts = Self::posted(&mut w);
-                let rendered = w.rendered_posts.get(&shown).unwrap_or(&shown);
-                let mut message = json!({"channel": post.channel, "ts": ts, "user": eff_bot_user, "bot_id": eff_bot_id, "text": rendered});
+                let mut message = json!({"channel": post.channel, "ts": ts, "user": eff_bot_user, "bot_id": eff_bot_id, "text": shown});
                 if let Some(metadata) = arg("metadata") {
                     message["metadata"] = serde_json::from_str(metadata).unwrap();
                 }
                 if let Some(thread) = &post.thread {
                     message["thread_ts"] = json!(thread);
-                }
-                if fate == Some(Fate::Late) {
-                    w.late.push((message, post));
-                    return json!({"ok": false, "error": "request_timeout"});
                 }
                 w.messages.push(message);
                 // Slack drops the app's status in the place it posts to: the
@@ -1441,19 +1230,6 @@ impl FakeSlack {
         self.workspace.lock().unwrap().app_token = Some(token.to_owned());
     }
 
-    pub fn refuse_app_connection(&self, refuse: bool) {
-        self.workspace.lock().unwrap().refuse_app_connection = refuse;
-    }
-
-    pub fn refused_app_connections(&self) -> usize {
-        self.workspace.lock().unwrap().refused_app_connections
-    }
-
-    pub fn delete_thread_on_scan(&self, channel: &str, parent: &str) {
-        self.workspace.lock().unwrap().delete_thread_on_scan =
-            Some((channel.to_owned(), parent.to_owned()));
-    }
-
     pub fn add_person(&self, person: Person) {
         self.workspace
             .lock()
@@ -1502,10 +1278,6 @@ impl FakeSlack {
         self.workspace.lock().unwrap().scheduled_now = Some(unix_seconds);
     }
 
-    pub fn deleted_thread_scan_calls(&self) -> usize {
-        self.workspace.lock().unwrap().deleted_thread_scan_calls
-    }
-
     pub fn unavailable_for_read_back(&self, channel: &str, unavailable: bool) {
         let mut workspace = self.workspace.lock().unwrap();
         if unavailable {
@@ -1515,35 +1287,6 @@ impl FakeSlack {
         } else {
             workspace.unavailable_read_back_channels.remove(channel);
         }
-    }
-
-    pub fn throttle_later_history_page(&self, channel: &str, seconds: u64) {
-        self.workspace.lock().unwrap().read_back_limit = Some((channel.to_owned(), seconds));
-    }
-
-    pub fn history_pages(&self, channel: &str) -> Vec<Option<String>> {
-        self.workspace
-            .lock()
-            .unwrap()
-            .history_pages
-            .iter()
-            .filter(|(seen, _)| seen == channel)
-            .map(|(_, cursor)| cursor.clone())
-            .collect()
-    }
-
-    pub fn broadcast(&self, channel: &str, ts: &str) {
-        let mut workspace = self.workspace.lock().unwrap();
-        let message = workspace
-            .messages
-            .iter_mut()
-            .find(|message| message["channel"] == channel && message["ts"] == ts)
-            .unwrap();
-        message["subtype"] = json!("thread_broadcast");
-    }
-
-    pub fn hold_read_back_channel(&self, channel: Option<&str>) {
-        self.workspace.lock().unwrap().hold_read_back_channel = channel.map(str::to_owned);
     }
 
     pub fn read_back_channels(&self, channels: &[&str]) {
@@ -1774,19 +1517,9 @@ impl FakeSlack {
         ts
     }
 
-    /// Slack's record of the person `id`.
-    pub fn person(&self, id: &str) -> Person {
-        self.workspace.lock().unwrap().people[id].clone()
-    }
-
     /// Changes Slack's record of the person `id`.
     pub fn change(&self, id: &str, change: impl FnOnce(&mut Person)) {
         change(self.workspace.lock().unwrap().people.get_mut(id).unwrap());
-    }
-
-    /// Whether `users.info` answers that Slack cannot be asked.
-    pub fn refuse_lookups(&self, refuse: bool) {
-        self.workspace.lock().unwrap().refuse_lookups = refuse;
     }
 
     /// The next `users.info` is limited by Slack for `seconds`.
@@ -1812,18 +1545,6 @@ impl FakeSlack {
             .filter(|text| !text.is_empty())
     }
 
-    /// How many times a status was set or cleared on a channel's thread or
-    /// a direct message's message.
-    pub fn status_calls(&self, channel: &str, thread: &str) -> usize {
-        self.workspace
-            .lock()
-            .unwrap()
-            .statuses
-            .iter()
-            .filter(|(c, t, _)| c == channel && t == thread)
-            .count()
-    }
-
     /// Every text set as the status line on a channel's thread or a direct
     /// message's message, in order; a clearing is an empty text.
     pub fn status_texts(&self, channel: &str, thread: &str) -> Vec<String> {
@@ -1835,30 +1556,6 @@ impl FakeSlack {
             .filter(|(c, t, _)| c == channel && t == thread)
             .map(|(_, _, text)| text.clone())
             .collect()
-    }
-
-    /// Every later post waits until [`FakeSlack::fail_held_posts`], then
-    /// fails, accepting nothing.
-    pub fn hold_posts_to_fail(&self) {
-        self.workspace.lock().unwrap().hold_failing_posts = true;
-    }
-
-    pub fn fail_held_posts(&self) {
-        self.workspace.lock().unwrap().hold_failing_posts = false;
-    }
-
-    /// How many posts waited to fail.
-    pub fn held_failing_posts(&self) -> usize {
-        self.workspace.lock().unwrap().held_failing_posts
-    }
-
-    /// Every later post fails, until [`FakeSlack::accept_posts`].
-    pub fn fail_posts(&self) {
-        self.workspace.lock().unwrap().fail_posts = true;
-    }
-
-    pub fn accept_posts(&self) {
-        self.workspace.lock().unwrap().fail_posts = false;
     }
 
     /// Sets whether Slack reports `user` as a workspace administrator.
@@ -1881,38 +1578,8 @@ impl FakeSlack {
         self.workspace.lock().unwrap().hold_lookups = false;
     }
 
-    /// How many lookups were held back while lookups were held.
-    pub fn held_lookups(&self) -> usize {
-        self.workspace.lock().unwrap().held_lookups
-    }
-
-    /// History and replies reads wait until [`FakeSlack::release_reads`].
-    /// Every later post is accepted, and its answer held until released.
-    pub fn hold_posts(&self) {
-        self.workspace.lock().unwrap().post_response = PostResponse::Hold;
-    }
-
-    pub fn release_posts(&self) {
-        self.workspace.lock().unwrap().post_response = PostResponse::Send;
-    }
-
-    /// End accepted, held posts with a provider timeout on demand.
-    pub fn time_out_held_posts(&self) {
-        self.workspace.lock().unwrap().post_response = PostResponse::Timeout;
-    }
-
-    /// How many accepted posts had their answer held.
-    pub fn held_posts(&self) -> usize {
-        self.workspace.lock().unwrap().held_posts
-    }
-
     pub fn refuse_replies(&self, refused: bool) {
         self.workspace.lock().unwrap().refuse_replies = refused;
-    }
-
-    /// Keep the first history page available and hold continuations.
-    pub fn hold_later_history_pages(&self) {
-        self.workspace.lock().unwrap().hold_later_history_pages = true;
     }
 
     pub fn hold_reads(&self) {
@@ -1927,48 +1594,13 @@ impl FakeSlack {
         self.workspace.lock().unwrap().metadata_reads
     }
 
-    /// Omit the receipt on the first metadata read and hold later reads
-    /// of the same range until the test releases them.
-    pub fn miss_metadata_read_before_holding(&self, oldest: &str) {
-        self.workspace.lock().unwrap().metadata_miss_before_hold = Some(oldest.into());
-    }
-
-    pub fn hold_reads_from(&self, oldest: &str) {
-        self.workspace
-            .lock()
-            .unwrap()
-            .hold_reads_from
-            .insert(oldest.into());
-    }
-
-    pub fn release_reads_from(&self, oldest: &str) {
-        self.workspace
-            .lock()
-            .unwrap()
-            .hold_reads_from
-            .remove(oldest);
-    }
-
     pub fn release_reads(&self) {
-        let mut workspace = self.workspace.lock().unwrap();
-        workspace.hold_reads = false;
-        workspace.hold_later_history_pages = false;
-        workspace.hold_reads_from.clear();
+        self.workspace.lock().unwrap().hold_reads = false;
     }
 
     /// How many reads were held back while reads were held.
     pub fn held(&self) -> usize {
         self.workspace.lock().unwrap().held
-    }
-
-    /// How many history and replies pages were read.
-    pub fn reads(&self) -> usize {
-        self.workspace.lock().unwrap().reads
-    }
-
-    /// The Web API refuses every token from now on.
-    pub fn refuse_tokens(&self) {
-        self.workspace.lock().unwrap().refuse = true;
     }
 
     pub fn posts(&self) -> Vec<Post> {
@@ -1983,36 +1615,14 @@ impl FakeSlack {
         self.workspace.lock().unwrap().next_post_error = Some(error.to_owned());
     }
 
-    /// What Slack returns as text for the submitted Markdown.
-    pub fn render_post(&self, submitted: &str, returned: &str) {
-        self.workspace
-            .lock()
-            .unwrap()
-            .rendered_posts
-            .insert(submitted.into(), returned.into());
-    }
-
     /// The next `times` posts beginning with `beginning` meet `fate`
-    /// (`usize::MAX`: every one, until [`FakeSlack::clear_fates`]).
+    /// (`usize::MAX`: every one).
     pub fn fate(&self, beginning: &str, fate: Fate, times: usize) {
         self.workspace
             .lock()
             .unwrap()
             .fates
             .push((beginning.to_owned(), fate, times));
-    }
-
-    pub fn clear_fates(&self) {
-        self.workspace.lock().unwrap().fates.clear();
-    }
-
-    /// Every post committed late becomes visible, as it lands at Slack.
-    pub fn commit_late(&self) {
-        let mut w = self.workspace.lock().unwrap();
-        for (message, post) in std::mem::take(&mut w.late) {
-            w.messages.push(message);
-            w.posts.push(post);
-        }
     }
 
     /// The posts that begin with `beginning`, as Slack shows them.

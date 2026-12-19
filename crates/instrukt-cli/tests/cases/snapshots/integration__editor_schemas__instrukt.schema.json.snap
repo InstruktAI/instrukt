@@ -18,6 +18,8 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
     "requires": {
       "type": "array",
       "items": {
+        "description": "A switchable module. Core has no switch; events follow `runner.runtime`\n(or receive-only ingress) and blueprint follows `modules.todos`.",
+        "type": "string",
         "enum": [
           "todos",
           "history"
@@ -33,7 +35,8 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
           "type": "string",
           "pattern": "^[A-Za-z0-9-]+/[0-9]*[1-9][0-9]*$"
         }
-      ]
+      ],
+      "description": "GitHub project `<owner>/<number>` for todo reflection, or `false`."
     },
     "github": {
       "type": "object",
@@ -78,6 +81,7 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
         "watch": {
           "type": "array",
           "items": {
+            "description": "A ref the runner watches (`events.watch`).",
             "type": "object",
             "properties": {
               "remote": {
@@ -87,11 +91,11 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
                 "type": "string"
               }
             },
+            "additionalProperties": false,
             "required": [
               "remote",
               "ref"
-            ],
-            "additionalProperties": false
+            ]
           }
         }
       },
@@ -99,41 +103,14 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
     },
     "webhooks": {
       "type": "object",
-      "description": "Inbound event sources, keyed by event domain (`[a-z][a-z0-9_]*`); each declared domain is served at `/hooks/inbound/project/<slug>/<domain>`, and a delivery's event type is `<domain>.<name>`.",
-      "propertyNames": {
-        "pattern": "^[a-z][a-z0-9_]*$"
-      },
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
-        "required": [
-          "secret"
-        ],
-        "description": "One event source, under its event domain: how its deliveries are verified and where each one's event name comes from.",
         "properties": {
           "secret": {
             "type": "string",
-            "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
-            "description": "The signing secret every delivery is verified against; an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`"
-          },
-          "previous_secret": {
-            "type": "string",
-            "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
-            "description": "The signing secret being rotated out, which verifies too until it is removed; an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`"
-          },
-          "verify": {
-            "enum": [
-              "native",
-              "github",
-              "hmac-sha256"
-            ],
-            "default": "native",
-            "description": "The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer) or `hmac-sha256` (the declared `header`); never an unsigned fallback."
-          },
-          "header": {
-            "type": "string",
-            "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
-            "description": "The HTTP header carrying the signature; required with `verify: hmac-sha256` and refused with the other schemes."
+            "description": "The signing secret every delivery is verified against; an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`",
+            "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$"
           },
           "state": {
             "type": "array",
@@ -145,20 +122,44 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
           },
           "subject_from": {
             "type": "string",
-            "minLength": 1,
-            "description": "The dotted payload field whose nonempty string or number qualifies the source's subject for its state names."
+            "description": "The dotted payload field whose nonempty string or number qualifies the source's subject for its state names.",
+            "minLength": 1
+          },
+          "verify": {
+            "type": "string",
+            "enum": [
+              "native",
+              "github",
+              "hmac-sha256"
+            ],
+            "description": "The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer) or `hmac-sha256` (the declared `header`); never an unsigned fallback.",
+            "default": "native"
+          },
+          "header": {
+            "type": "string",
+            "description": "The HTTP header carrying the signature; required with `verify: hmac-sha256` and refused with the other schemes.",
+            "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
           },
           "name_from": {
             "type": "string",
-            "minLength": 1,
-            "description": "The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name` and with `verify: github`."
+            "description": "The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name` and with `verify: github`.",
+            "minLength": 1
           },
           "name": {
             "type": "string",
-            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
-            "description": "A fixed event name for every delivery; exclusive with `name_from` and with `verify: github`."
+            "description": "A fixed event name for every delivery; exclusive with `name_from` and with `verify: github`.",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+          },
+          "previous_secret": {
+            "type": "string",
+            "description": "The signing secret being rotated out, which verifies too until it is removed; an exact ${NAME} reference into the machine's secrets file `~/.instrukt/secrets.env`, its value written with `instrukt secrets set <NAME>`",
+            "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$"
           }
         },
+        "required": [
+          "secret"
+        ],
+        "description": "One event source, under its event domain: how its deliveries are verified and where each one's event name comes from.",
         "allOf": [
           {
             "if": {
@@ -238,6 +239,10 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
             }
           }
         ]
+      },
+      "description": "Inbound event sources, keyed by event domain (`[a-z][a-z0-9_]*`); each declared domain is served at `/hooks/inbound/project/<slug>/<domain>`, and a delivery's event type is `<domain>.<name>`.",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*$"
       }
     },
     "ci": {
@@ -268,8 +273,8 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
     },
     "company_repository": {
       "type": "boolean",
-      "default": false,
-      "description": "On, declares the repository a company's: its documentation is the company's knowledge, read and rendered as a company's (project/instrukt/spec/feature/configuration/company-homes, The home). Off, it is a project like any other."
+      "description": "On, declares the repository a company's: its documentation is the company's knowledge, read and rendered as a company's (project/instrukt/spec/feature/configuration/company-homes, The home). Off, it is a project like any other.",
+      "default": false
     },
     "company_name": {
       "type": "string",
@@ -287,9 +292,11 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
       "type": "object",
       "properties": {
         "engine": {
+          "type": "string",
           "enum": [
             "graphify"
-          ]
+          ],
+          "description": "Shipped blueprint engine adapters permitted in a project layer."
         }
       },
       "additionalProperties": false
@@ -299,79 +306,79 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
       "properties": {
         "autostart": {
           "type": "object",
-          "description": "Automatic todo pickup controls with a master kill-switch and separate preparation (`prep`) and build/work (`work`) phase gates.",
+          "additionalProperties": false,
           "properties": {
             "enabled": {
               "type": "boolean",
-              "default": false,
-              "description": "Master kill-switch for automatic todo pickup; false stops all automatic pickup across both prep and work."
+              "description": "Master kill-switch for automatic todo pickup; false stops all automatic pickup across both prep and work.",
+              "default": false
             },
             "prep": {
               "type": "object",
-              "description": "Automatic pickup controls for entering preparation; omitted kind booleans default to true under this phase gate.",
+              "additionalProperties": false,
               "properties": {
                 "enabled": {
                   "type": "boolean",
-                  "default": true,
-                  "description": "Hard gate for this phase; false disables all kinds in this phase."
+                  "description": "Hard gate for this phase; false disables all kinds in this phase.",
+                  "default": true
                 },
                 "feature": {
                   "type": "boolean",
-                  "default": true,
-                  "description": "Whether `feature` todos are permitted in this phase."
+                  "description": "Whether `feature` todos are permitted in this phase.",
+                  "default": true
                 },
                 "change": {
                   "type": "boolean",
-                  "default": true,
-                  "description": "Whether `change` todos are permitted in this phase."
+                  "description": "Whether `change` todos are permitted in this phase.",
+                  "default": true
                 },
                 "bug": {
                   "type": "boolean",
-                  "default": true,
-                  "description": "Whether `bug` todos are permitted in this phase."
+                  "description": "Whether `bug` todos are permitted in this phase.",
+                  "default": true
                 },
                 "task": {
                   "type": "boolean",
-                  "default": true,
-                  "description": "Whether `task` todos are permitted in this phase."
+                  "description": "Whether `task` todos are permitted in this phase.",
+                  "default": true
                 }
               },
-              "additionalProperties": false
+              "description": "Automatic pickup controls for entering preparation; omitted kind booleans default to true under this phase gate."
             },
             "work": {
               "type": "object",
-              "description": "Automatic pickup and continuing-orchestrator entry controls for build/implementation and approved task execution; omitted kind booleans default to true under this phase gate.",
+              "additionalProperties": false,
               "properties": {
                 "enabled": {
                   "type": "boolean",
-                  "default": true,
-                  "description": "Hard gate for this phase; false disables all kinds in this phase."
+                  "description": "Hard gate for this phase; false disables all kinds in this phase.",
+                  "default": true
                 },
                 "feature": {
                   "type": "boolean",
-                  "default": true,
-                  "description": "Whether `feature` todos are permitted in this phase."
+                  "description": "Whether `feature` todos are permitted in this phase.",
+                  "default": true
                 },
                 "change": {
                   "type": "boolean",
-                  "default": true,
-                  "description": "Whether `change` todos are permitted in this phase."
+                  "description": "Whether `change` todos are permitted in this phase.",
+                  "default": true
                 },
                 "bug": {
                   "type": "boolean",
-                  "default": true,
-                  "description": "Whether `bug` todos are permitted in this phase."
+                  "description": "Whether `bug` todos are permitted in this phase.",
+                  "default": true
                 },
                 "task": {
                   "type": "boolean",
-                  "default": true,
-                  "description": "Whether `task` todos are permitted in this phase."
+                  "description": "Whether `task` todos are permitted in this phase.",
+                  "default": true
                 }
               },
-              "additionalProperties": false
+              "description": "Automatic pickup and continuing-orchestrator entry controls for build/implementation and approved task execution; omitted kind booleans default to true under this phase gate."
             }
           },
-          "additionalProperties": false
+          "description": "Automatic todo pickup controls with a master kill-switch and separate preparation (`prep`) and build/work (`work`) phase gates."
         }
       },
       "additionalProperties": false

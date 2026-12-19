@@ -1173,6 +1173,82 @@ impl Snapshot {
             .collect()
     }
 
+    /// Paths that appeared, disappeared or changed since the snapshot,
+    /// excluding transient WAL sidecars created or touched by SQLite's native
+    /// `SQLITE_OPEN_READ_ONLY` on an already-existing database:
+    /// - `<db>-shm` (regular file) beside a `<db>` that existed before,
+    /// - a 0-byte `<db>-wal` (regular file) beside a `<db>` that existed
+    ///   before when `<db>-wal` was previously absent or 0-byte, and
+    /// - the pre-existing parent directory whose mtime changed solely because
+    ///   one of those sibling sidecars appeared.
+    ///
+    /// Durable database files, non-zero WAL files, lock files, newly created
+    /// directories, configs, logs, and repository files remain strictly checked.
+    pub fn changed_excluding_sqlite_read_sidecars(&self) -> Vec<PathBuf> {
+        let changed = self.changed();
+        let mut sidecar_parents = std::collections::BTreeSet::new();
+        let mut remaining = Vec::new();
+        for path in changed {
+            if self.is_transient_sqlite_read_sidecar(&path) {
+                if let Some(parent) = path.parent() {
+                    sidecar_parents.insert(parent.to_path_buf());
+                }
+                continue;
+            }
+            remaining.push(path);
+        }
+        remaining
+            .into_iter()
+            .filter(|path| {
+                let preexisted = self
+                    .entries
+                    .get(path)
+                    .is_some_and(|prior| prior.link.is_some());
+                !(preexisted && path.is_dir() && sidecar_parents.contains(path))
+            })
+            .collect()
+    }
+
+    fn is_transient_sqlite_read_sidecar(&self, path: &Path) -> bool {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        let Some((stem, suffix)) = name
+            .strip_suffix("-shm")
+            .map(|stem| (stem, "-shm"))
+            .or_else(|| name.strip_suffix("-wal").map(|stem| (stem, "-wal")))
+        else {
+            return false;
+        };
+        if !stem.ends_with(".db") {
+            return false;
+        }
+        let sibling_db = path.with_file_name(stem);
+        if !self
+            .entries
+            .get(&sibling_db)
+            .is_some_and(|prior| prior.link.is_some())
+        {
+            return false;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        if !meta.file_type().is_file() {
+            return false;
+        }
+        if suffix == "-shm" {
+            return true;
+        }
+        // Only a 0-byte WAL file that was previously absent or 0-byte is
+        // excused; any committed WAL frame or modification to a live WAL fails.
+        meta.len() == 0
+            && self
+                .entries
+                .get(path)
+                .is_none_or(|prior| prior.link.as_ref().is_none_or(|(len, _, _)| *len == 0))
+    }
+
     fn walk_trees(&self) -> Vec<(PathBuf, Stat)> {
         let mut found = Vec::new();
         for tree in &self.trees {

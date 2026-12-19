@@ -392,9 +392,6 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
             Err(error) => report.finding("installation record", error),
         }
     }
-    if request.scope == InstallScope::All {
-        _release_docs::converge(request, &mut report);
-    }
     if request.scope == InstallScope::All
         && let Err(error) = _services::withdraw_legacy(request, demand.complete, &mut report)
     {
@@ -403,10 +400,13 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     // Before admission is judged: installation may write the `nats` entry
     // that event responses and company connectors need, and on macOS the local
     // speech-to-text server's `llm.transcription` entry before the runner
-    // service restarts.
+    // service restarts. Converge release platform docs afterward so their
+    // cached global-input digest reflects the final global `instrukt.yaml`
+    // and the next `instrukt install` takes the fast `reused` path.
     _nats::converge(request, &demand, &mut report);
     _transcription::converge(request, &demand, &mut report);
     if request.scope == InstallScope::All {
+        _release_docs::converge(request, &mut report);
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);
     }
