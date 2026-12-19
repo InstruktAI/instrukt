@@ -103,6 +103,14 @@ or installed conversations. Schema inspection and validation are local.
   any separate download after a redirect.
 - **Posting.** Each answer part, notice, refusal, private message or
   supported status operation costs one send.
+<!-- planned:company-chat-scheduled-messages -->
+- **Scheduled messages.** Native scheduled chat messages
+  (`instrukt company message --at`, `instrukt company scheduled list`, and
+  `instrukt company scheduled cancel`) are unsupported on Teams and are refused
+  locally with zero Microsoft Graph or Bot Connector requests, allowing company
+  agents to fall back cleanly to runtime scheduling
+  (`project/instrukt/spec/feature/company/conversations`).
+<!-- /planned:company-chat-scheduled-messages -->
 
 Each repeated attempt costs the requests it actually sends. Growth follows
 the registrations started and the batches, pages, files and posts needed

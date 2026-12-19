@@ -448,6 +448,30 @@ own company and connector with no separate messaging queue or local outbox
   match a full workspace member of that connector, or when a `#channel` or
   conversation target is not reachable by that connector; a refused call posts
   nothing and names the unresolved target.
+<!-- planned:company-chat-scheduled-messages -->
+- **Native scheduled chat messages (`instrukt company message --to <target> --text <text> --at <ISO-8601>`, `instrukt company scheduled list [--to <target>]`, and `instrukt company scheduled cancel --id <id> [--conversation <conversation>]`):**
+  When `--at <ISO-8601>` is supplied on `instrukt company message`, the command
+  schedules a single verbatim message directly with the bound connector's native
+  scheduled-message API for delivery at that future timestamp — burning zero
+  agent tokens at delivery time and persisting no local queue, outbox, or
+  schedule row (`project/instrukt/principle/one-home-per-concern`,
+  `sdlc/policy/state-storage`). The timestamp must carry an explicit UTC (`Z`)
+  or numeric timezone offset and lie strictly in the future; ambiguous naive
+  timestamps, past timestamps, empty text, and text exceeding the connector's
+  single-message character limit are refused locally before any provider call.
+  Connectors without native scheduled-message support refuse `--at`,
+  `instrukt company scheduled list`, and `instrukt company scheduled cancel`
+  before any target lookup or provider call with a clear unsupported refusal so
+  company agents fall back cleanly to runtime scheduling.
+  `instrukt company scheduled list` returns pending scheduled messages created
+  by the calling session's bound `(company, connector)` (optionally filtered to
+  a resolved `--to` target), and `instrukt company scheduled cancel` deletes a
+  pending scheduled message by its provider identifier (using `--conversation`
+  directly when given, or locating the pending entry's conversation from the
+  connector's scheduled list when omitted). All three commands require an
+  active company conversation binding under the `company-reply` capability and
+  stay strictly confined to the calling session's `(company, connector)`.
+<!-- /planned:company-chat-scheduled-messages -->
 - **Ordinary conversation continuity.** When a member addresses the agent
   in response to outreach from another session, the normal turn carries the
   outreach as context. The same selection rules apply when a single session
@@ -810,6 +834,26 @@ And a member addressing the agent in that conversation under the connector's add
 But when the target email does not belong to a member of that workspace or the target channel is not reachable by the connector
 Then the command is refused naming the unresolved target and nothing is posted
 ```
+
+<!-- planned:company-chat-scheduled-messages -->
+### UC-CV31: Schedule, list, and cancel native chat messages
+
+```gherkin
+Given an active company conversation session is bound to a company's connector supporting native scheduled messages
+When the agent schedules a future message with an explicit-offset timestamp to a workspace member by canonical email or to a reachable channel
+Then the message is scheduled directly on the provider with no local schedule store or outbox and returns its provider schedule identifier and destination conversation
+When the agent lists pending scheduled messages for that connector or filters by target
+Then it sees the pending scheduled messages with their identifiers, destination conversations, delivery times, and text
+When the agent cancels a pending scheduled message by identifier
+Then the provider deletes that scheduled message and it no longer appears in the pending list
+But when the timestamp lacks an explicit timezone offset, lies in the past, or exceeds the provider's scheduling window, or the message exceeds the single-message limit
+Then the command is refused without scheduling a message
+And when an active company conversation session is bound to a connector without native scheduled-message support
+Then scheduling, listing, and cancelling scheduled messages are refused locally without calling the provider
+And when a session outside an active company conversation binding invokes scheduled-message commands
+Then each command is refused
+```
+<!-- /planned:company-chat-scheduled-messages -->
 
 ## Known caveats
 

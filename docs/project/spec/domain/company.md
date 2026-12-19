@@ -10,8 +10,15 @@ The company context lets a company's people talk to the company's agent where
 they already talk. It owns the
 connectors that carry addressed messages in and explicit replies and direct
 outreach out, canonical speaker email framing in conversation envelopes,
+<!-- planned-change:company-chat-scheduled-messages -->
 workspace member and reachable channel discovery (`instrukt company members`,
 `instrukt company channels`), direct outreach (`instrukt company message`),
+<!-- change:company-chat-scheduled-messages -->
+workspace member and reachable channel discovery (`instrukt company members`,
+`instrukt company channels`), direct outreach and native scheduled chat
+messages (`instrukt company message [--at]`,
+`instrukt company scheduled list|cancel`),
+<!-- /planned-change:company-chat-scheduled-messages -->
 curated working status (`instrukt company status`),
 the conversations those messages belong to (each bound to one agent session in
 the company's home), the decision of who is answered, and fail-closed active-turn

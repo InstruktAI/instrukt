@@ -40,6 +40,18 @@ pub struct Post {
     pub markdown: Option<String>,
 }
 
+/// One pending scheduled message held by [`FakeSlack`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledPost {
+    pub id: String,
+    pub channel: String,
+    pub thread: Option<String>,
+    pub markdown: Option<String>,
+    pub text: Option<String>,
+    pub post_at: i64,
+    pub date_created: i64,
+}
+
 /// What becomes of a post whose text begins with a given beginning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fate {
@@ -219,6 +231,13 @@ struct Workspace {
     fail_auth_test_remaining: usize,
     /// Number of injected `auth.test` 503 failures served.
     failed_auth_test_calls: usize,
+    /// Pending scheduled messages created via `chat.scheduleMessage`.
+    scheduled: Vec<ScheduledPost>,
+    /// Monotonic counter for synthetic Slack scheduled message IDs (`Q1001`, ...).
+    next_scheduled_seq: u64,
+    /// Optional fixed reference time (Unix seconds) used to evaluate Slack's
+    /// 120-day scheduling horizon, `time_in_past`, and 60-second cancel window.
+    scheduled_now: Option<i64>,
 }
 
 const DEFAULT_SCOPES: &str = "app_mentions:read,chat:write,channels:history,channels:read,files:read,groups:history,groups:read,im:history,im:read,users:read,users:read.email";
@@ -765,10 +784,32 @@ impl FakeSlack {
                 json!({"ok": true, "user_id": eff_bot_user, "bot_id": eff_bot_id, "team_id": TEAM})
             }
             "users.conversations" => {
-                if !w.channels.is_empty() {
-                    let types = arg("types").unwrap_or("public_channel");
-                    let want_public = types.split(',').any(|t| t == "public_channel");
-                    let want_private = types.split(',').any(|t| t == "private_channel");
+                let types = arg("types").unwrap_or("public_channel");
+                let want_public = types.split(',').any(|t| t == "public_channel");
+                let want_private = types.split(',').any(|t| t == "private_channel");
+                let want_im = types.split(',').any(|t| t == "im");
+                if want_im && !want_public && !want_private {
+                    let matching: Vec<Value> = w
+                        .dm_channels
+                        .iter()
+                        .map(|(user, id)| json!({"id": id, "is_im": true, "user": user}))
+                        .collect();
+                    let from: usize = arg("cursor").map_or(0, |c| c.parse().unwrap_or(0));
+                    let size = arg("limit")
+                        .map_or(PAGE, |l| l.parse::<usize>().unwrap_or(PAGE))
+                        .min(PAGE);
+                    let page: Vec<Value> = matching.iter().skip(from).take(size).cloned().collect();
+                    let next = if from + size < matching.len() {
+                        (from + size).to_string()
+                    } else {
+                        String::new()
+                    };
+                    json!({
+                        "ok": true,
+                        "channels": page,
+                        "response_metadata": {"next_cursor": next},
+                    })
+                } else if !w.channels.is_empty() {
                     let exclude_archived = arg("exclude_archived") == Some("true");
                     let matching: Vec<Value> = w
                         .channels
@@ -1116,6 +1157,118 @@ impl FakeSlack {
                 }
                 json!({"ok": true, "channel": reply_channel, "ts": ts})
             }
+            "chat.scheduleMessage" if arg("metadata").is_some() => {
+                json!({"ok": false, "error": "metadata_not_supported_for_scheduled"})
+            }
+            "chat.scheduleMessage"
+                if arg("markdown_text").is_some()
+                    && (arg("text").is_some() || arg("blocks").is_some()) =>
+            {
+                json!({"ok": false, "error": "markdown_text_conflict"})
+            }
+            "chat.scheduleMessage" if arg("markdown_text").is_none() && arg("text").is_none() => {
+                json!({"ok": false, "error": "no_text"})
+            }
+            "chat.scheduleMessage" => {
+                let Some(post_at) = arg("post_at").and_then(|v| v.parse::<i64>().ok()) else {
+                    return json!({"ok": false, "error": "invalid_time"});
+                };
+                let ref_now = w
+                    .scheduled_now
+                    .unwrap_or_else(|| jiff::Timestamp::now().as_second());
+                if post_at <= ref_now {
+                    return json!({"ok": false, "error": "time_in_past"});
+                }
+                if post_at > ref_now + 120 * 86_400 {
+                    return json!({"ok": false, "error": "time_too_far"});
+                }
+                let raw_channel = arg("channel").unwrap_or_default().to_owned();
+                let resolved_channel = if w.people.contains_key(&raw_channel) {
+                    w.dm_channels
+                        .get(&raw_channel)
+                        .cloned()
+                        .unwrap_or_else(|| format!("DM-{raw_channel}"))
+                } else {
+                    raw_channel
+                };
+                w.next_scheduled_seq += 1;
+                let id = format!("Q{}", 1000 + w.next_scheduled_seq);
+                let markdown = arg("markdown_text").map(str::to_owned);
+                let text = arg("text").map(str::to_owned).or_else(|| markdown.clone());
+                let entry = ScheduledPost {
+                    id: id.clone(),
+                    channel: resolved_channel.clone(),
+                    thread: arg("thread_ts").map(str::to_owned),
+                    markdown,
+                    text,
+                    post_at,
+                    date_created: ref_now,
+                };
+                w.scheduled.push(entry);
+                json!({
+                    "ok": true,
+                    "channel": resolved_channel,
+                    "scheduled_message_id": id,
+                    "post_at": post_at,
+                })
+            }
+            "chat.scheduledMessages.list" => {
+                let filter_channel = arg("channel");
+                if let Some(ch) = filter_channel
+                    && ch.starts_with('U')
+                {
+                    return json!({"ok": false, "error": "invalid_channel"});
+                }
+                let matching: Vec<Value> = w
+                    .scheduled
+                    .iter()
+                    .filter(|entry| filter_channel.is_none_or(|ch| entry.channel == ch))
+                    .map(|entry| {
+                        json!({
+                            "id": entry.id,
+                            "channel_id": entry.channel,
+                            "post_at": entry.post_at,
+                            "date_created": entry.date_created,
+                            "text": entry.text.as_deref().unwrap_or(""),
+                        })
+                    })
+                    .collect();
+                let from: usize = arg("cursor").map_or(0, |c| c.parse().unwrap_or(0));
+                let size = arg("limit")
+                    .map_or(PAGE, |l| l.parse::<usize>().unwrap_or(PAGE))
+                    .min(PAGE);
+                let page: Vec<Value> = matching.iter().skip(from).take(size).cloned().collect();
+                let next = if from + size < matching.len() {
+                    (from + size).to_string()
+                } else {
+                    String::new()
+                };
+                json!({
+                    "ok": true,
+                    "scheduled_messages": page,
+                    "response_metadata": {"next_cursor": next},
+                })
+            }
+            "chat.deleteScheduledMessage" => {
+                let channel = arg("channel").unwrap_or_default();
+                let id = arg("scheduled_message_id").unwrap_or_default();
+                let ref_now = w
+                    .scheduled_now
+                    .unwrap_or_else(|| jiff::Timestamp::now().as_second());
+                if let Some(pos) = w
+                    .scheduled
+                    .iter()
+                    .position(|entry| entry.id == id && entry.channel == channel)
+                {
+                    if w.scheduled[pos].post_at <= ref_now + 60 {
+                        return json!({"ok": false, "error": "invalid_scheduled_message_id"});
+                    }
+                    w.scheduled.remove(pos);
+                    json!({"ok": true})
+                } else {
+                    json!({"ok": false, "error": "invalid_scheduled_message_id"})
+                }
+            }
             other => json!({"ok": false, "error": format!("unknown_method {other}")}),
         }
     }
@@ -1339,6 +1492,14 @@ impl FakeSlack {
 
     pub fn conversations_open_calls(&self) -> usize {
         self.workspace.lock().unwrap().conversations_open_calls
+    }
+
+    pub fn scheduled_posts(&self) -> Vec<ScheduledPost> {
+        self.workspace.lock().unwrap().scheduled.clone()
+    }
+
+    pub fn set_scheduled_now(&self, unix_seconds: i64) {
+        self.workspace.lock().unwrap().scheduled_now = Some(unix_seconds);
     }
 
     pub fn deleted_thread_scan_calls(&self) -> usize {

@@ -1030,6 +1030,16 @@ impl TeamsCompany {
         Ok(normalized[start..].to_owned())
     }
 
+    /// Build an `instrukt` CLI command targeting `session`'s active Teams binding.
+    pub fn cli_for_session(&self, session: &str) -> assert_cmd::Command {
+        let native = self.runtime.native_id(session);
+        wait_for_binding(&self.env, &native);
+        let here = self.env.path("");
+        let mut cmd = self.env.instrukt(&here);
+        cmd.env("T3CODE_THREAD_ID", &native);
+        cmd
+    }
+
     /// Invoke the real separate `instrukt company reply` CLI process bound to `session`.
     pub fn reply_via_cli(&self, session: &str, text: &str) -> anyhow::Result<()> {
         let native = self.runtime.native_id(session);

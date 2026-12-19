@@ -50,6 +50,8 @@ pub enum GovernedAction {
     CompanyReply,
     CompanyStatus,
     CompanyMessage,
+    CompanyScheduledList,
+    CompanyScheduledCancel,
     CompanyMembers,
     CompanyChannels,
     /// Retired from CLI emission; kept strictly to deserialize immutable
@@ -153,6 +155,8 @@ impl GovernedAction {
             Self::CompanyReply => "company.reply",
             Self::CompanyStatus => "company.status",
             Self::CompanyMessage => "company.message",
+            Self::CompanyScheduledList => "company.scheduled.list",
+            Self::CompanyScheduledCancel => "company.scheduled.cancel",
             Self::CompanyMembers => "company.members",
             Self::CompanyChannels => "company.channels",
             Self::CompanyTargets => "company.targets",
@@ -264,6 +268,8 @@ impl FromStr for GovernedAction {
             "company.reply" => Self::CompanyReply,
             "company.status" => Self::CompanyStatus,
             "company.message" => Self::CompanyMessage,
+            "company.scheduled.list" => Self::CompanyScheduledList,
+            "company.scheduled.cancel" => Self::CompanyScheduledCancel,
             "company.members" => Self::CompanyMembers,
             "company.channels" => Self::CompanyChannels,
             "company.targets" => Self::CompanyTargets,
@@ -524,6 +530,8 @@ mod tests {
         for action in [
             GovernedAction::CompanyMembers,
             GovernedAction::CompanyChannels,
+            GovernedAction::CompanyScheduledList,
+            GovernedAction::CompanyScheduledCancel,
             GovernedAction::CompanyTargets,
         ] {
             let parsed: GovernedAction = action.as_str().parse().unwrap();
@@ -539,6 +547,14 @@ mod tests {
         assert_eq!(
             "company.channels".parse::<GovernedAction>(),
             Ok(GovernedAction::CompanyChannels)
+        );
+        assert_eq!(
+            "company.scheduled.list".parse::<GovernedAction>(),
+            Ok(GovernedAction::CompanyScheduledList)
+        );
+        assert_eq!(
+            "company.scheduled.cancel".parse::<GovernedAction>(),
+            Ok(GovernedAction::CompanyScheduledCancel)
         );
         assert_eq!(
             "company.targets".parse::<GovernedAction>(),

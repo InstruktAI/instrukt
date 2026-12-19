@@ -125,7 +125,8 @@ pub fn action(path: &[&str]) -> Option<Action> {
         [
             "company",
             "reply" | "status" | "message" | "members" | "channels",
-        ] => CompanyReply,
+        ]
+        | ["company", "scheduled", "list" | "cancel"] => CompanyReply,
         ["sessions", "list"] => SessionObserve,
         ["history", "search" | "show" | "extract" | "maintain"] => HistoryRead,
         ["events", "bind"] => StandingBind,

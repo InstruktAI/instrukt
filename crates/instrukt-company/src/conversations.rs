@@ -22,6 +22,7 @@ mod _intake;
 mod _migration;
 mod _outbound;
 mod _ports;
+mod _scheduled;
 mod _speaker;
 mod _status;
 mod _store;
@@ -54,6 +55,10 @@ pub use _outbound::{
     send_explicit_reply, send_outreach, split,
 };
 pub use _ports::{CompanyConversationIntake, Ports, conversation_intake};
+pub use _scheduled::{
+    CancelScheduledRequest, CancelledScheduledMessage, ScheduleOutreachRequest, ScheduledOutreach,
+    cancel_scheduled_message, list_scheduled_messages, schedule_outreach,
+};
 pub use _speaker::{
     ConversationBinding, SpeakerError, conversation_assignment, conversation_binding, speaker,
     speaker_within,
