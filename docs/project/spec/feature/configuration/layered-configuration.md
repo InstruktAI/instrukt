@@ -470,6 +470,7 @@ without withholding its other capabilities
 since prerequisites are checked where they enter
 (`sdlc/principle/design-fundamentals`, Fail Fast).
 
+<!-- planned-change:company-procedure-subscriptions-and-authoring -->
 `timezone` (optional IANA timezone identifier, such as `Europe/Lisbon`) and
 `procedures` (optional map of slug-keyed scheduled procedure entries carrying
 `procedure`, `schedule`, optional `catch_up: once | skip`, optional
@@ -483,6 +484,24 @@ evaluation consumes the admitted values from the committed default branch
 (`project/instrukt/spec/feature/configuration/company-homes`, Timezone and
 Scheduled procedures; `project/instrukt/spec/feature/runner/task-timing`,
 Scheduled procedures).
+<!-- change:company-procedure-subscriptions-and-authoring -->
+`timezone` (optional IANA timezone identifier, such as `Europe/Lisbon`) and
+`procedures` (optional map of slug-keyed company procedure entries carrying
+`procedure`, at least one of `schedule` or `subscriptions`, optional
+`catch_up: once | skip` when `schedule` is present, optional
+`enabled: true | false`, and optional `role`) are company home only
+(`company.yaml`); declaring either key in the global or project layer is a
+validation finding, and invalid values are rejected by configuration validation
+and refused by `instrukt config patch`
+(`sdlc/principle/design-fundamentals`, Fail Fast). Omitting `timezone` leaves
+the company home on the host computer's local timezone; scheduled procedure
+evaluation and company-scoped event activation consume the admitted values from
+the committed default branch
+(`project/instrukt/spec/feature/configuration/company-homes`, Timezone and
+Company procedures; `project/instrukt/spec/feature/runner/task-timing`,
+Scheduled procedures;
+`project/instrukt/spec/feature/runner/procedure-subscription-routing`).
+<!-- /planned-change:company-procedure-subscriptions-and-authoring -->
 
 Runtime choice is global-only: a cloned repository does not decide which runtime
 executes on the machine. Procedures run checks as the project documents them;

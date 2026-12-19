@@ -133,6 +133,7 @@ verb.
 - A finding of `validate` or a refused patch that names a key the document
   cannot declare directs to `instrukt config schema` at that key's parent.
 
+<!-- planned-change:company-procedure-subscriptions-and-authoring -->
 - For `--company <name>`, schema inspection includes `timezone` and
   `procedures` (all entry fields, defaults, allowed values, and reach rules),
   directing callers to `instrukt docs index --areas procedure` (and
@@ -140,6 +141,17 @@ verb.
   advisory default schedules without breaking schema inspection's read-no-home
   contract (`project/instrukt/spec/feature/configuration/company-homes`,
   `project/instrukt/spec/feature/docs/progressive-retrieval`).
+<!-- change:company-procedure-subscriptions-and-authoring -->
+- For `--company <name>`, schema inspection includes `timezone` and
+  `procedures` (all entry fields including `schedule`, `subscriptions`,
+  `catch_up`, `enabled`, and `role`, defaults, allowed values, and reach
+  rules), directing callers to `instrukt docs index --areas procedure` (and
+  `--domain <domain>` or `--project company-<name>`) to discover delivered
+  published procedures and any advisory default schedules or subscriptions
+  without breaking schema inspection's read-no-home contract
+  (`project/instrukt/spec/feature/configuration/company-homes`,
+  `project/instrukt/spec/feature/docs/progressive-retrieval`).
+<!-- /planned-change:company-procedure-subscriptions-and-authoring -->
 
 ### Webhook and transport edits
 

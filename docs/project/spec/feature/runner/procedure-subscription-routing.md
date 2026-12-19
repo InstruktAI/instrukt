@@ -82,6 +82,35 @@ home (`project/instrukt/principle/one-home-per-concern`). If the referenced
 procedure is absent from the published index or pending-only, activation
 records a visible failure without substituting another procedure or home.
 
+<!-- planned:company-procedure-subscriptions-and-authoring -->
+When any other admitted domain event (excluding `unknown` origin, disk
+headroom transitions, `runner.company_procedure_due`, and structurally
+excluding `INSTRUKT_CONVERSATIONS`) carries a `company:<name>` origin, the
+consumer also matches every enabled (`enabled: true` or omitted) entry
+declaring `subscriptions` in that company's admitted committed default-branch
+`company.yaml` `procedures` map
+(`project/instrukt/spec/feature/configuration/company-homes`), in deterministic
+entry-key order, alongside any matching frontmatter-subscribed procedures.
+Entries with `enabled: false` are skipped. Patterns on a `company.yaml` entry
+match strictly against that company's own `company:<name>` origin — never
+fanning out to other companies, projects, or platform events, even when a
+pattern is `*`. Each matching entry resolves its referenced delivered published
+procedure within company reach (any published domain excluding `system`, or
+`project/company-<name>/procedure/...`) and records one durable activation
+keyed by `(event ID, canonical procedure ID, company:<name>)` with
+`subscription_home: company`, `subscription_identity: home`,
+`subscription_attendance: unattended`, `interruptible: false`, effective role
+(`entry.role`, else the procedure's declared `role`, else `event-handler`), and
+the event's delivery kind (`occurrence` or `state`, applying existing state
+supersession for `state` events). If the referenced procedure is absent from
+the published index, pending-only, or outside company reach, activation records
+a visible failure for `(event ID, procedure, company:<name>)` without
+substituting another procedure or home and without suppressing other matching
+procedures. Overlapping patterns or multiple entries matching the same
+`(event ID, canonical procedure ID, company:<name>)` reuse the single keyed
+activation record.
+<!-- /planned:company-procedure-subscriptions-and-authoring -->
+
 For each event admitted to matching, the consumer checks publication-index
 identity and reloads on change. Additions, edits and removals take effect
 at the next eligible event without a restart. An unreadable or invalid
@@ -276,6 +305,19 @@ When that computer emits a matching event with demo project origin
 Then the project-local procedure receives one accepted activation
 And events for another project or none origin cannot activate it
 ```
+
+<!-- planned:company-procedure-subscriptions-and-authoring -->
+### UC-PSR21: Route company-origin events to enabled company-configured subscriptions without cross-company fan-out
+
+```gherkin
+Given two company homes on a computer where company alpha configures enabled, paused, and overridden event-subscribed procedures in committed company settings and company beta configures none
+When a matching event with alpha company origin arrives on the activating computer
+Then only alpha's enabled matching procedures receive one accepted activation each for company alpha, paused entries receive none, and overlapping patterns do not duplicate an activation
+And an event with beta company origin, project origin, or none origin activates none of alpha's company-configured subscriptions even when alpha declares a wildcard pattern
+When an alpha company-configured subscription references a procedure that is absent from the published index or pending-only
+Then routing records a visible failed activation for that procedure and company alpha without substituting another procedure or home and without suppressing other matching procedures
+```
+<!-- /planned:company-procedure-subscriptions-and-authoring -->
 
 ## Known caveats
 
