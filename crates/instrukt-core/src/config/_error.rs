@@ -7,6 +7,15 @@ use crate::fsx::FsError;
 use crate::git::GitError;
 use crate::ids::IdError;
 
+/// Remediation command door a finding's message already names, when distinct
+/// from general configuration validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FindingDoor {
+    #[default]
+    ConfigValidate,
+    SecretsSet,
+}
+
 /// One validation finding: a key of a document that breaks a rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
@@ -18,6 +27,8 @@ pub struct Finding {
     pub kind: FindingKind,
     /// What is wrong with it, for a reader.
     pub message: String,
+    /// Which remediation door applies to this finding.
+    pub door: FindingDoor,
 }
 
 impl fmt::Display for Finding {

@@ -295,6 +295,7 @@ impl Admitted {
                 key: super::NATS_KEY.into(),
                 kind: FindingKind::EventsNeedTransport,
                 message: "event transport is not configured yet; run `instrukt install`".into(),
+                door: super::_error::FindingDoor::ConfigValidate,
             });
         }
         let events_withheld = machine_events_withheld || missing_transport;
@@ -354,12 +355,11 @@ impl Admitted {
                     Some(&companies),
                     None,
                 );
-            findings.extend(route_findings.into_iter().map(|finding| Finding {
-                document: global_path.clone(),
-                key: finding.key,
-                kind: finding.kind,
-                message: finding.message,
-            }));
+            findings.extend(
+                route_findings
+                    .into_iter()
+                    .map(|finding| finding.into_finding(global_path.clone())),
+            );
             admitted_routes
         } else {
             BTreeMap::new()
@@ -851,6 +851,7 @@ fn unreadable(document: PathBuf, error: &ConfigError) -> Finding {
         key: String::new(),
         kind: FindingKind::InvalidValue,
         message: error.to_string(),
+        door: super::_error::FindingDoor::ConfigValidate,
     }
 }
 
@@ -957,6 +958,7 @@ mod tests {
             key: key.into(),
             kind: FindingKind::InvalidValue,
             message: String::new(),
+            door: crate::config::FindingDoor::ConfigValidate,
         }
     }
 
@@ -998,12 +1000,7 @@ mod tests {
         let findings: Vec<Finding> =
             super::super::_validate::judge(&old, super::super::LayerKind::Project, None, None)
                 .into_iter()
-                .map(|f| Finding {
-                    document: PathBuf::from("instrukt.yaml"),
-                    key: f.key,
-                    kind: f.kind,
-                    message: f.message,
-                })
+                .map(|f| f.into_finding(PathBuf::from("instrukt.yaml")))
                 .collect();
         assert_eq!(
             findings

@@ -242,12 +242,7 @@ fn assess_purpose<'a>(
 fn to_document_findings(document: &std::path::Path, key_findings: Vec<KeyFinding>) -> Vec<Finding> {
     key_findings
         .into_iter()
-        .map(|finding| Finding {
-            document: document.to_path_buf(),
-            key: finding.key,
-            kind: finding.kind,
-            message: finding.message,
-        })
+        .map(|finding| finding.into_finding(document.to_path_buf()))
         .collect()
 }
 
@@ -559,11 +554,14 @@ fn check_endpoint(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
             }
             "api_key" => {
                 if !field_value.as_str().is_some_and(|s| reference(s).is_some()) {
-                    out.push(KeyFinding::new(
-                        &child,
-                        FindingKind::InvalidValue,
-                        "credentials must be an exact `${NAME}` secret reference into `~/.instrukt/secrets.env`; store the value with `instrukt secrets set <NAME>`",
-                    ));
+                    out.push(
+                        KeyFinding::new(
+                            &child,
+                            FindingKind::InvalidValue,
+                            "credentials must be an exact `${NAME}` secret reference into `~/.instrukt/secrets.env`; store the value with `instrukt secrets set <NAME>`",
+                        )
+                        .with_door(super::_error::FindingDoor::SecretsSet),
+                    );
                 }
             }
             "timeout"
@@ -702,12 +700,7 @@ pub fn validate_todos_screening(
     let document = repo_root
         .map(|root| root.join(super::CONFIG_FILE_NAME))
         .unwrap_or_else(|| home.global_config());
-    Ok(Some(Finding {
-        document,
-        key: finding.key,
-        kind: finding.kind,
-        message: finding.message,
-    }))
+    Ok(Some(finding.into_finding(document)))
 }
 
 /// Whether global document `global` already triggers `TodosNeedScreening`
@@ -764,11 +757,14 @@ fn check_purpose_secrets(
             return;
         };
         if let Err(error) = secrets.resolve(ref_text) {
-            out.push(KeyFinding::new(
-                &join(&entry_path, "api_key"),
-                FindingKind::Missing,
-                format!("{error}; store it with `instrukt secrets set {var_name}`"),
-            ));
+            out.push(
+                KeyFinding::new(
+                    &join(&entry_path, "api_key"),
+                    FindingKind::Missing,
+                    format!("{error}; store it with `instrukt secrets set {var_name}`"),
+                )
+                .with_door(super::_error::FindingDoor::SecretsSet),
+            );
         }
     });
 }

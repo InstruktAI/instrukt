@@ -9,7 +9,7 @@ use instrukt_runner::event_log::DbEventLog;
 use instrukt_runner::events::EventLog;
 use instrukt_runner::interfaces::{ScreeningOutcome, ScreeningRequest, TextScreening};
 use instrukt_runner::state::RunnerState;
-use instrukt_screening::{SafeOutcome, is_safe_async_metered};
+use instrukt_screening::{SafeOutcome, is_safe_async};
 
 use crate::context::Ctx;
 
@@ -42,12 +42,11 @@ impl TextScreening for GlobalTextScreening {
             Err(error) => return ScreeningOutcome::Unsettled(error.to_string()),
         };
         let outcome = instrukt_outside::runtime::block_on(async {
-            let call = is_safe_async_metered(
+            let call = is_safe_async(
                 &admission,
                 request.text,
                 request.gate,
-                request.meter,
-                request.caller,
+                Some((request.meter, request.caller)),
                 CallerWait::Within(Duration::ZERO),
                 request.stop,
             );

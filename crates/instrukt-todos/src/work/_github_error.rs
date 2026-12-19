@@ -262,7 +262,7 @@ pub(super) fn map_octocrab_error(
             }
         },
         other => transport_error(
-            instrukt_outside::http::octocrab_error_reached_wire(&other),
+            instrukt_runner::github::octocrab_error_reached_wire(&other),
             redact(&other.to_string(), token),
         ),
     }

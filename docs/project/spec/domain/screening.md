@@ -99,6 +99,7 @@ comes from or what its caller does with an unsafe verdict.
   and command admission from
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`.
   Consumers decide which text needs screening and how to act on a verdict.
+<!-- planned-change:subtract-runtime-and-blueprint-bloat -->
 - **Published contracts:**
   - CLI command: `instrukt is-safe [<file>] [--json]` (reads stdin by default
     or when `<file>` is `-`; reads `<file>` when supplied; stateless, read-only).
@@ -109,6 +110,17 @@ comes from or what its caller does with an unsafe verdict.
     - `is_safe` takes the same admission and execution controls with text
       in place of prompt and bound. It returns `Result<SafeOutcome, CallDefect>`.
       Both operations have asynchronous and metered entry points.
+<!-- change:subtract-runtime-and-blueprint-bloat -->
+- **Published contracts:**
+  - CLI command: `instrukt is-safe [<file>] [--json]` (reads stdin by default
+    or when `<file>` is `-`; reads `<file>` when supplied; stateless, read-only).
+  - Internal Rust functions of `instrukt-screening`:
+    - `is_safe` and `is_safe_async` take the capability-free form of
+      `LlmAdmission`, text, host gate, optional call meter and caller name,
+      caller wait, and stop signal, returning `Result<SafeOutcome, CallDefect>`.
+      Each invokes the crate-internal capability-free call client over the
+      admitted endpoints.
+<!-- /planned-change:subtract-runtime-and-blueprint-bloat -->
 - **Allowed dependencies** include `instrukt-core` for the typed
   capability-free admission and `instrukt-outside` for ordered calls,
   the HTTP adapter and client, metering and the runtime bridge.
