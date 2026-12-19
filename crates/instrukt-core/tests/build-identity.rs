@@ -492,7 +492,8 @@ fn source_commit_follows_source_edge_and_local_shas_and_rejects_mismatch() -> Te
     assert_eq!(emitted_version(&stable), "0.1.0");
     assert_eq!(emitted_source_commit(&stable), sha_a);
 
-    // Edge build emits the full 40-char edge SHA as INSTRUKT_SOURCE_COMMIT.
+    // Edge build emits the full 40-char edge SHA as INSTRUKT_SOURCE_COMMIT,
+    // both alone and when paired with matching INSTRUKT_SOURCE_SHA from checkout HEAD.
     let edge = probe.run(
         "release",
         "0.1.0",
@@ -503,6 +504,18 @@ fn source_commit_follows_source_edge_and_local_shas_and_rejects_mismatch() -> Te
     )?;
     assert!(edge.status.success());
     assert_eq!(emitted_source_commit(&edge), sha_a);
+
+    let edge_with_source = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_EDGE_SHA", OsString::from(&sha_a)),
+            ("INSTRUKT_SOURCE_SHA", OsString::from(&sha_a)),
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("1")),
+        ],
+    )?;
+    assert!(edge_with_source.status.success());
+    assert_eq!(emitted_source_commit(&edge_with_source), sha_a);
 
     // Mismatched INSTRUKT_SOURCE_SHA and INSTRUKT_EDGE_SHA is refused.
     let edge_mismatch = probe.run(

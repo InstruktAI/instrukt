@@ -15,9 +15,7 @@ use crate::home::Home;
 /// Inspects the committed tree's compressed units under `Lens::Current`,
 /// returning `Some(Refusal::Units(report))` whenever any in-scope unit is
 /// stale, missing, orphaned, or carries a finding.
-pub(in crate::publication) fn check_units(
-    committed: &Committed,
-) -> Result<Option<Refusal>, PublicationError> {
+pub(super) fn check_units(committed: &Committed) -> Result<Option<Refusal>, PublicationError> {
     let report = _units::inspect(committed, Lens::Current)?;
     Ok((report.outcome() != UnitsOutcome::NothingToCompress).then_some(Refusal::Units(report)))
 }
