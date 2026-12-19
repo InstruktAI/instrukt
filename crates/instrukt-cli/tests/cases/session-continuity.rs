@@ -314,25 +314,7 @@ fn stalled_events(project: &Tracked, todo: &str, cause: &str) -> usize {
         .count()
 }
 
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS24
-#[test]
-fn a_preparer_that_finished_its_turn_without_evidence_is_recovered_then_reported() {
-    let mut p = Tracked::new(true);
-    let preparer = p.authorized_task("weekly-status", "2030-01-06T09:00:00Z", &[]);
-    p.tick_at("2030-01-06T09:00:20Z");
-    let fake = FakeT3::create(&p.env);
-    let briefed = fake.message_count(&preparer);
-    fake.set_status(&preparer, "completed");
-
-    p.tick_at("2030-01-06T09:01:20Z");
-    assert_eq!(fake.message_count(&preparer), briefed + 1);
-    // The recovery turn ends without evidence too.
-    fake.set_status(&preparer, "completed");
-    p.tick_at("2030-01-06T09:02:20Z");
-    assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 1);
-}
-
-// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS24
+// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS31
 #[test]
 fn a_preparer_waiting_on_a_live_delegate_is_neither_recovered_nor_reported() {
     let mut p = Tracked::new(true);
@@ -357,10 +339,14 @@ fn a_preparer_waiting_on_a_live_delegate_is_neither_recovered_nor_reported() {
     assert_eq!(fake.message_count(&preparer), briefed);
     assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 0);
 
-    // Once the wait clears, the finished turn is recovered normally.
+    // Once the wait clears, the finished turn is recovered normally, and if the
+    // recovery turn also ends without evidence it is reported stalled once.
     fake.change(&preparer, "blockedOnThreadWait", serde_json::json!(false));
     p.tick_at("2030-01-06T09:05:20Z");
     assert_eq!(fake.message_count(&preparer), briefed + 1);
+    fake.set_status(&preparer, "completed");
+    p.tick_at("2030-01-06T09:06:20Z");
+    assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS1

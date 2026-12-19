@@ -689,6 +689,19 @@ And the earlier session receives nothing more
 And no failed start is reported for the pickup
 ```
 
+<!-- planned:fix-t3-projection-ignores-pending-background-tasks -->
+### UC-SS31: A session whose turn ended while delegated or background work is live is neither recovered nor reported stalled
+
+```gherkin
+Given a claimed session finished its own turn without recording completion
+And the runtime's live shell reports the session waiting on pending background tasks or a thread wait
+When the runner observes the execution across subsequent ticks
+Then the runner sends no recovery input to that session
+And the runner raises no stalled execution alert
+And once the delegated or background wait clears with no recorded completion, the runner recovers it and reports it stalled if the recovery turn also ends without completion
+```
+<!-- /planned:fix-t3-projection-ignores-pending-background-tasks -->
+
 ## Known caveats
 
 - A legacy native admission whose original startup request is unknown remains
