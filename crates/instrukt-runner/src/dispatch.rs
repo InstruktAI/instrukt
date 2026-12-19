@@ -350,13 +350,10 @@ fn dispatch_one(
         }
     };
     let sessions = Sessions::new(cx.home, config, cx.env, cx.runtimes);
-    let runtime = match sessions.runner_runtime() {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            tracing::warn!(event="runtime_not_chosen",error=%error);
-            return None;
-        }
-    };
+    if let Err(error) = sessions.runner_runtime() {
+        tracing::warn!(event = "runtime_not_chosen", error = %error);
+        return None;
+    }
     let bind_role = prepared.role.clone().unwrap_or(role);
     let reservation =
         match work
@@ -444,9 +441,7 @@ fn dispatch_one(
             return None;
         }
         Err(err) => {
-            if crate::keyed::report_start_finding(cx.state, runtime.name(), &err) {
-                tracing::warn!(event="dispatch_pending",project=%project.slug,todo=%todo,error=%err);
-            }
+            tracing::warn!(event="dispatch_pending",project=%project.slug,todo=%todo,error=%err);
             return Some(Dispatched::StartUncertain { todo: todo.clone() });
         }
     };

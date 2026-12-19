@@ -174,6 +174,7 @@ pub fn publication_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
 /// an empty slot means the implementation is not available in this build.
 pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     let evidence = _work::evidence(ctx)?;
+    let workflow = _workflow::runner_workflow(ctx, evidence)?;
     Ok(RunnerWiring {
         behavioral_extraction: instrukt_runner::interfaces::BehavioralExtractionPort::Owner(
             _work::behavioral_extraction(ctx)?,
@@ -182,10 +183,10 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
         runtimes: ctx.runtimes.clone(),
         github_credentials: Some(ctx.github.clone()),
         review: Some(_work::review(ctx)?),
-        work: _work::ports(ctx)?,
+        work: Some(_work::ports(ctx)?),
         todo_ownership: Some(_work::todo_ownership(ctx)?),
-        workflow: _workflow::assignments(ctx, evidence.clone())?,
-        standings: _workflow::standings(ctx, evidence)?,
+        workflow: Some(workflow.clone()),
+        standings: Some(workflow),
         company: Some(company(&ctx.meter)),
         evaluation: Some(_work::evaluation(ctx)?),
         screening: Some(_runner::text_screening()),
@@ -239,7 +240,7 @@ pub fn todo_ownership(
 
 /// Work's command contract, for `instrukt todo work`'s deliberate
 /// pickup claim (workflow) and for work's own commands.
-pub fn work_ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {
+pub fn work_ports(ctx: &Ctx) -> anyhow::Result<WorkPorts> {
     _work::ports(ctx)
 }
 
@@ -257,12 +258,12 @@ pub fn fleet_record(
 }
 
 /// Work's evidence read contract, for workflow's fact provider.
-pub fn work_evidence(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn WorkEvidence>>> {
+pub fn work_evidence(ctx: &Ctx) -> anyhow::Result<Arc<dyn WorkEvidence>> {
     _work::evidence(ctx)
 }
 
 /// The runner's event log, for work's finalize-ready stamp.
-pub fn event_log(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn EventLog>>> {
+pub fn event_log(ctx: &Ctx) -> Arc<dyn EventLog> {
     _runner::event_log(ctx)
 }
 

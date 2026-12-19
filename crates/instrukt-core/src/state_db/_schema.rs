@@ -179,6 +179,7 @@ pub(super) const SCHEMA: Schema = Schema {
         Migration::Step(migrate_v61_release_completed_prior_executor_task_bindings),
         Migration::Sql("ALTER TABLE reflections ADD COLUMN native_issue TEXT;"),
         Migration::Step(migrate_v63_subtract_drift),
+        Migration::Step(migrate_v64_subtract_runner_drift),
     ],
 };
 
@@ -1209,4 +1210,45 @@ fn migrate_v63_subtract_drift(tx: &rusqlite::Transaction<'_>) -> rusqlite::Resul
     }
 
     Ok(())
+}
+
+/// Version 64: drop `poll_deferrals` (in-process `instrukt-outside::Gate` owns
+/// CI/review source pacing), move feedback retirement attempt timestamps onto
+/// `runtime_bindings.last_start_attempt_at` and drop `runtime_key_locks` (the
+/// per-key OS lock is the exclusion mechanism), and merge `agent_quota` into
+/// `agent_availability` under a closed `source` column (`manual` | `quota`).
+fn migrate_v64_subtract_runner_drift(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS poll_deferrals;
+
+         ALTER TABLE runtime_bindings ADD COLUMN last_start_attempt_at TEXT;
+         UPDATE runtime_bindings
+         SET last_start_attempt_at = (
+             SELECT acquired_at
+             FROM runtime_key_locks
+             WHERE runtime_key_locks.runtime = runtime_bindings.runtime
+               AND runtime_key_locks.semantic_key = runtime_bindings.semantic_key
+         )
+         WHERE kind = 'feedback';
+         DROP TABLE IF EXISTS runtime_key_locks;
+
+         CREATE TABLE agent_availability_v64 (
+             agent        TEXT NOT NULL,
+             model        TEXT NOT NULL DEFAULT '',
+             source       TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'quota')),
+             status       TEXT NOT NULL,
+             status_until TEXT,
+             reason       TEXT,
+             PRIMARY KEY (agent, model, source)
+         );
+         INSERT INTO agent_availability_v64 (agent, model, source, status, status_until, reason)
+         SELECT agent, model, 'manual', status, status_until, reason
+         FROM agent_availability;
+         INSERT INTO agent_availability_v64 (agent, model, source, status, status_until, reason)
+         SELECT agent, model, 'quota', status, status_until, reason
+         FROM agent_quota;
+         DROP TABLE agent_availability;
+         ALTER TABLE agent_availability_v64 RENAME TO agent_availability;
+         DROP TABLE agent_quota;",
+    )
 }

@@ -338,7 +338,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 63);
+    assert_eq!(current, 64);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -357,7 +357,13 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE holds;
+        "ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+         DROP TABLE agent_availability;
+         CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         DROP TABLE holds;
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);
@@ -531,7 +537,13 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE holds;
+        "ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+         DROP TABLE agent_availability;
+         CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         DROP TABLE holds;
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);
@@ -695,7 +707,13 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         })
         .unwrap();
     db.execute_batch(
-        "DROP TABLE holds;
+        "ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+         DROP TABLE agent_availability;
+         CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         DROP TABLE holds;
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);
@@ -1501,7 +1519,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 63; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 64; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);

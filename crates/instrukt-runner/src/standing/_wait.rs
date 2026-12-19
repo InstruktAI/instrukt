@@ -30,24 +30,20 @@ pub const FEEDBACK_DIGEST_SUMMARY: &str =
     "Nightly product feedback digest is ready in this thread.";
 
 /// Refusal message when a focused feedback curator attempts a free-form alert.
-pub const FOCUSED_CURATOR_ALERT_REFUSAL: &str =
-    "focused feedback curator sessions must use `instrukt events alert --feedback-digest`";
+pub use instrukt_core::capabilities::FOCUSED_CURATOR_ALERT_REFUSAL;
 
 /// Whether an assignment represents a runner-owned feedback curator binding.
 fn is_feedback_binding(assignment: &Assignment) -> bool {
-    crate::keyed::is_valid_feedback_key(&assignment.key)
+    assignment.is_feedback_binding()
 }
 
 /// Whether a bound session is a focused feedback curator subject to the
 /// free-form alert restriction.
-///
-/// Both CLI admission (`authorization`) and execution (`alert`) consult this
-/// predicate so the restriction and its refusal text stay in one place.
 pub fn is_focused_feedback_curator(
     assignment: &Assignment,
     caps: &instrukt_core::capabilities::Capabilities,
 ) -> bool {
-    is_feedback_binding(assignment) && caps.class == instrukt_core::capabilities::RoleClass::Focused
+    assignment.is_focused_feedback_curator(caps)
 }
 
 /// Explicit alert form chosen on the CLI.

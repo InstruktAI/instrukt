@@ -112,11 +112,7 @@ pub enum ReadBack {
 }
 
 type ReviewSource = fn(&Home) -> Result<Box<dyn MigrationParticipant>, MigrationError>;
-type CompanySource = for<'a> fn(
-    &Home,
-    Option<&'a dyn CompanyPorts>,
-    ReadBack,
-) -> Result<Box<dyn MigrationParticipant + 'a>, MigrationError>;
+type CompanySource = fn(&Home, ReadBack) -> Result<Box<dyn MigrationParticipant>, MigrationError>;
 
 /// Declarations from outside runner. A context that is absent supplies no factory.
 #[derive(Clone, Default)]
@@ -149,6 +145,14 @@ pub trait MigrationParticipant {
     fn has_live_work(&self) -> bool;
     fn pending_findings(&self, report: &mut MigrationFindings<'_>);
     fn backup_targets(&self, targets: &mut BackupTargets);
+    /// Pre-reads legacy connector read-back watermarks after backup and before
+    /// the state writer opens, when a v51 state migration needs them.
+    fn legacy_read_back_watermarks(
+        &self,
+        _home: &Home,
+    ) -> Result<std::collections::BTreeMap<(String, String), i64>, MigrationError> {
+        Ok(std::collections::BTreeMap::new())
+    }
     fn migrate(&self, home: &Home, completed: &mut Vec<String>) -> Result<(), MigrationError>;
     fn cleanup(&self, _home: &Home, _notices: &mut Vec<String>) {}
 }
@@ -165,7 +169,7 @@ pub(super) struct Inspected<'a> {
     stores: Stores<'a>,
     review: Option<Box<dyn MigrationParticipant>>,
     retired: Retired,
-    company: Option<Box<dyn MigrationParticipant + 'a>>,
+    company: Option<Box<dyn MigrationParticipant>>,
     earlier: EarlierCopies,
     workspaces: EnvelopeMigration,
 }
@@ -193,7 +197,7 @@ impl MigrationSources {
         let retired = Retired::inspect(home)?;
         let company = self
             .company
-            .map(|inspect| inspect(home, ports, stores.read_back()))
+            .map(|inspect| inspect(home, stores.read_back()))
             .transpose()?;
         Ok(Inspected {
             configuration,
@@ -280,10 +284,16 @@ impl Inspected<'_> {
     }
 
     pub(super) fn migrate(
-        &self,
+        &mut self,
         home: &Home,
         completed: &mut Vec<String>,
     ) -> Result<(), MigrationError> {
+        if self.stores.read_back() == ReadBack::Required
+            && let Some(company) = self.company.as_deref()
+        {
+            self.stores
+                .set_legacy_read_back_watermarks(company.legacy_read_back_watermarks(home)?);
+        }
         for owner in self.migration_order() {
             owner.migrate(home, completed)?;
         }

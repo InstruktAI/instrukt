@@ -12,10 +12,11 @@
 //! strictly outside network I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
-use instrukt_core::state_db::rusqlite::{OptionalExtension, Transaction, params};
+use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::state::{self, RunnerState, StateError};
 
@@ -150,6 +151,28 @@ impl RequestValidators {
             .write(|tx| Self::delete_prefix_in_tx(tx, project, prefix))
     }
 
+    /// Lock-free read of a single validator entry for `(project, request)` on an
+    /// already-open read connection (for single-snapshot offline traversals).
+    pub fn get_on(
+        conn: &Connection,
+        path: &Path,
+        project: &ProjectSlug,
+        request: &str,
+    ) -> Result<Option<CachedValidator>, StateError> {
+        conn.query_row(
+            "SELECT etag, body FROM request_validators WHERE project = ?1 AND request = ?2",
+            params![project.as_str(), request],
+            |row| {
+                Ok(CachedValidator {
+                    etag: row.get(0)?,
+                    body: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(state::sql(path))
+    }
+
     /// Lock-free read of a single validator entry for `(project, request)`.
     pub fn get(
         &self,
@@ -158,21 +181,59 @@ impl RequestValidators {
     ) -> Result<Option<CachedValidator>, StateError> {
         Ok(self
             .state
-            .read(|conn, path| {
-                conn.query_row(
-                    "SELECT etag, body FROM request_validators WHERE project = ?1 AND request = ?2",
-                    params![project.as_str(), request],
-                    |row| {
-                        Ok(CachedValidator {
-                            etag: row.get(0)?,
-                            body: row.get(1)?,
-                        })
-                    },
-                )
-                .optional()
-                .map_err(state::sql(path))
-            })?
+            .read(|conn, path| Self::get_on(conn, path, project, request))?
             .flatten())
+    }
+
+    /// Key-only lock-free listing of validator keys for `project` starting with
+    /// literal `prefix` (loads no response bodies).
+    pub fn list_keys_with_prefix(
+        &self,
+        project: &ProjectSlug,
+        prefix: &str,
+    ) -> Result<Vec<String>, StateError> {
+        Ok(self
+            .state
+            .read(|conn, path| {
+                let sql = state::sql(path);
+                let mut statement = conn
+                    .prepare(
+                        "SELECT request FROM request_validators
+                         WHERE project = ?1 AND substr(request, 1, length(?2)) = ?2",
+                    )
+                    .map_err(&sql)?;
+                let keys = statement
+                    .query_map(params![project.as_str(), prefix], |row| {
+                        row.get::<_, String>(0)
+                    })
+                    .map_err(&sql)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(&sql)?;
+                Ok(keys)
+            })?
+            .unwrap_or_default())
+    }
+
+    /// Deletes the named validator keys for `project` in one short write
+    /// transaction. Returns `Ok(0)` without acquiring `writer.lock` when
+    /// `keys` is empty.
+    pub fn delete_keys(&self, project: &ProjectSlug, keys: &[String]) -> Result<usize, StateError> {
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        self.state.write(|tx| {
+            let path = state::db_path(tx);
+            let mut deleted = 0usize;
+            for key in keys {
+                deleted += tx
+                    .execute(
+                        "DELETE FROM request_validators WHERE project = ?1 AND request = ?2",
+                        params![project.as_str(), key],
+                    )
+                    .map_err(state::sql(&path))?;
+            }
+            Ok(deleted)
+        })
     }
 
     /// Lock-free read of all validator entries for `project` whose `request`

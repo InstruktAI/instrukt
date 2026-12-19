@@ -105,9 +105,9 @@ impl CommitExemption for ReviewExemption {
 /// switch: a scheduled tick runs from `$HOME`, and the runner considers
 /// each project by its own effective `modules.todos` (`work-dispatch`,
 /// "Execution contract"). The `todo` namespace keeps its own refusal.
-pub(super) fn ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {
+pub(super) fn ports(ctx: &Ctx) -> anyhow::Result<WorkPorts> {
     let work = Arc::new(work(ctx)?);
-    Ok(Some(WorkPorts {
+    Ok(WorkPorts {
         pickup: work.clone(),
         claims: work.clone(),
         bindings: work.clone(),
@@ -118,7 +118,7 @@ pub(super) fn ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {
         reclamation: work.clone(),
         fleet: work.clone(),
         open_sessions: work,
-    }))
+    })
 }
 
 /// Work's lock-free todo workspace/branch ownership lookup, wired
@@ -137,7 +137,7 @@ pub(super) fn review(
     Ok(Arc::new(instrukt_todos::work::review::ReviewWork::new(
         ctx.home.clone(),
         ctx.github.clone(),
-        evidence(ctx)?,
+        Some(evidence(ctx)?),
     )))
 }
 
@@ -180,8 +180,8 @@ pub(super) fn evaluation(
 
 /// Work's evidence read contract for workflow, wired as the ports are: the
 /// runner's workflow reads it per project.
-pub(super) fn evidence(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn WorkEvidence>>> {
-    Ok(Some(Arc::new(work(ctx)?)))
+pub(super) fn evidence(ctx: &Ctx) -> anyhow::Result<Arc<dyn WorkEvidence>> {
+    Ok(Arc::new(work(ctx)?))
 }
 
 /// The work record of this invocation: the process environment supplies

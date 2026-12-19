@@ -1886,23 +1886,15 @@ fn seed_settled_curator_start(
     fx.t3.consume(&id);
     fx.tick_at(settle_at);
     let home = Home::at_user_home(fx.env.home().to_path_buf());
-    let key: String = instrukt_core::state_db::StateRead::open_as_found(&home)?
+    let (key, attempt_at): (String, String) = instrukt_core::state_db::StateRead::open_as_found(&home)?
         .ok_or_else(|| anyhow::anyhow!("state db missing"))?
         .conn()
         .query_row(
-            "SELECT semantic_key FROM runtime_bindings WHERE kind='feedback' AND session=?1",
+            "SELECT semantic_key, last_start_attempt_at FROM runtime_bindings WHERE kind='feedback' AND session=?1",
             [format!("t3:{id}")],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-    let acquired: String = instrukt_core::state_db::StateRead::open_as_found(&home)?
-        .ok_or_else(|| anyhow::anyhow!("state db missing"))?
-        .conn()
-        .query_row(
-            "SELECT acquired_at FROM runtime_key_locks WHERE runtime='t3' AND semantic_key=?1",
-            [&key],
-            |r| r.get(0),
-        )?;
-    Ok((id, key, acquired))
+    Ok((id, key, attempt_at))
 }
 
 fn feedback_binding_count(home: &Home, key: &str) -> anyhow::Result<i64> {
@@ -1935,17 +1927,17 @@ fn feedback_start_survives_archive_past_max_age_without_refreshing_lock() -> any
         1,
         "archived curator binding must survive past MaxAge"
     );
-    let acquired_after: String = instrukt_core::state_db::StateRead::open_as_found(&home)?
+    let attempt_after: String = instrukt_core::state_db::StateRead::open_as_found(&home)?
         .ok_or_else(|| anyhow::anyhow!("state db missing"))?
         .conn()
         .query_row(
-            "SELECT acquired_at FROM runtime_key_locks WHERE runtime='t3' AND semantic_key=?1",
+            "SELECT last_start_attempt_at FROM runtime_bindings WHERE runtime='t3' AND semantic_key=?1",
             [&key],
             |r| r.get(0),
         )?;
     assert_eq!(
-        acquired_after, acquired,
-        "maintenance sweeps must not refresh acquired_at"
+        attempt_after, acquired,
+        "maintenance sweeps must not refresh last_start_attempt_at"
     );
     Ok(())
 }
@@ -2122,13 +2114,6 @@ fn obsolete_feedback_start_retires_after_opt_out_past_deferred_first_key() -> an
         receipt_left, 0,
         "settled assignment receipt (content & selected_content) must be deleted"
     );
-
-    let lock_left: i64 = db.conn().query_row(
-        "SELECT COUNT(*) FROM runtime_key_locks WHERE runtime='t3' AND semantic_key=?1",
-        [&eligible_key],
-        |r| r.get(0),
-    )?;
-    assert_eq!(lock_left, 0, "retired feedback lock row must be removed");
 
     let generations: i64 = db.conn().query_row(
         "SELECT COUNT(*) FROM runtime_generations WHERE semantic_key=?1",

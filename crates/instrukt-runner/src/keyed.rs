@@ -70,31 +70,25 @@ pub fn task_key(project: &str, slug: &str, occurrence: Timestamp) -> String {
 /// exact-key ownership protects the subsequent runtime calls.
 pub struct RuntimeInvocation {
     home: Home,
-    owner: String,
     attribution: Option<std::sync::Arc<dyn crate::interfaces::SessionAttribution>>,
 }
 impl RuntimeInvocation {
     pub fn acquire(home: &Home, wait: Duration) -> Result<Self, StateError> {
         let _gate = LockGuard::acquire(&home.state_dir().join("runtime-dispatch.lock"), wait)?;
-        Self::admitted(home)
+        Ok(Self::admitted(home))
     }
     pub fn try_acquire(home: &Home) -> Result<Option<Self>, StateError> {
         let Some(_gate) = LockGuard::try_acquire(&home.state_dir().join("runtime-dispatch.lock"))?
         else {
             return Ok(None);
         };
-        Self::admitted(home).map(Some)
+        Ok(Some(Self::admitted(home)))
     }
-    fn admitted(home: &Home) -> Result<Self, StateError> {
-        let owner = instrukt_core::machine::random_hex(16).map_err(|source| StateError::Read {
-            path: "/dev/urandom".into(),
-            source,
-        })?;
-        Ok(Self {
+    fn admitted(home: &Home) -> Self {
+        Self {
             home: home.clone(),
-            owner,
             attribution: None,
-        })
+        }
     }
     pub fn with_attribution(
         mut self,
@@ -112,7 +106,7 @@ impl RuntimeInvocation {
 }
 
 /// Non-blocking OS lock acquisition for one `(runtime, key)` pair without
-/// mutating `runtime_key_locks.acquired_at`.
+/// mutating `runtime_bindings.last_start_attempt_at`.
 pub(super) fn try_acquire_key_os_lock(
     home: &Home,
     runtime: &str,
@@ -124,12 +118,11 @@ pub(super) fn try_acquire_key_os_lock(
     LockGuard::try_acquire(&path).map_err(StateError::from)
 }
 
-/// Exclusive ownership of one key, including across processes.
+/// Exclusive ownership of one key across processes via its per-key OS lock.
 pub struct KeyGuard {
     state: RunnerState,
     runtime: String,
     key: String,
-    owner: String,
     feedback_owner: Option<_feedback::FeedbackStartOwner>,
     _lock: LockGuard,
 }
@@ -138,28 +131,25 @@ impl KeyGuard {
         invocation: &RuntimeInvocation,
         adapter: &dyn RuntimeAdapter,
         key: &str,
-        project: Option<&str>,
-        now: Timestamp,
+        _project: Option<&str>,
+        _now: Timestamp,
     ) -> Result<Self, SessionsError> {
-        Self::claim_inner(invocation, adapter, key, project, now, None)
+        Self::claim_inner(invocation, adapter, key, None)
     }
 
     pub(super) fn claim_feedback(
         invocation: &RuntimeInvocation,
         adapter: &dyn RuntimeAdapter,
         feedback_owner: _feedback::FeedbackStartOwner,
-        now: Timestamp,
     ) -> Result<Self, SessionsError> {
         let key = feedback_owner.key().to_owned();
-        Self::claim_inner(invocation, adapter, &key, None, now, Some(feedback_owner))
+        Self::claim_inner(invocation, adapter, &key, Some(feedback_owner))
     }
 
     fn claim_inner(
         invocation: &RuntimeInvocation,
         adapter: &dyn RuntimeAdapter,
         key: &str,
-        project: Option<&str>,
-        now: Timestamp,
         feedback_owner: Option<_feedback::FeedbackStartOwner>,
     ) -> Result<Self, SessionsError> {
         let runtime = adapter.runtime_name().to_owned();
@@ -168,29 +158,13 @@ impl KeyGuard {
                 "runtime key `{key}` is already owned by an active dispatch"
             ))
         })?;
-        let state = RunnerState::new(invocation.home());
-        state.write::<_,StateError>(|tx| {
-            tx.execute("INSERT INTO runtime_key_locks(runtime,semantic_key,project,owner,acquired_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(runtime,semantic_key) DO UPDATE SET owner=excluded.owner,acquired_at=excluded.acquired_at",params![runtime,key,project,invocation.owner,now.to_string()]).map_err(state::sql(&state::db_path(tx)))?; Ok(())
-        })?;
         Ok(Self {
-            state,
+            state: RunnerState::new(invocation.home()),
             runtime,
             key: key.into(),
-            owner: invocation.owner.clone(),
             feedback_owner,
             _lock: lock,
         })
-    }
-}
-impl Drop for KeyGuard {
-    fn drop(&mut self) {
-        let result = self.state.write::<_,StateError>(|tx| {
-            tx.execute("UPDATE runtime_key_locks SET owner=NULL WHERE runtime=?1 AND semantic_key=?2 AND owner=?3", params![self.runtime,self.key,self.owner]).map_err(state::sql(&state::db_path(tx)))?;
-            Ok(())
-        });
-        if let Err(error) = result {
-            tracing::error!(event="runtime_key_release_failed", key=%self.key, error=%error);
-        }
     }
 }
 pub(crate) fn recovery_command<'a>(arguments: impl IntoIterator<Item = &'a str>) -> String {
@@ -315,12 +289,16 @@ fn persist_in(
         .ok_or_else(|| SessionsError::Refused("missing native launch identity".into()))?;
     let encoded =
         serde_json::to_string(request).map_err(|e| SessionsError::Refused(e.to_string()))?;
+    let attempt_at = guard
+        .feedback_owner
+        .as_ref()
+        .map(|owner| owner.attempt_at().to_string());
     // Retirements delete the live row before a new generation is inserted.
     // On replay retain storage-only fields alongside this generation's capture.
     tx.execute(
         "INSERT INTO runtime_bindings(runtime,semantic_key,kind,project,subject,session,display_title,
-            project_id,checkout,worktree,branch,base_head,accepted,request,generation,start_key,replaced_session)
-         VALUES(?1,?2,?3,?4,?2,?5,?6,?7,?8,?9,?10,?11,0,?12,?13,?14,?15)
+            project_id,checkout,worktree,branch,base_head,accepted,request,generation,start_key,replaced_session,last_start_attempt_at)
+         VALUES(?1,?2,?3,?4,?2,?5,?6,?7,?8,?9,?10,?11,0,?12,?13,?14,?15,?16)
          ON CONFLICT(runtime,semantic_key) DO UPDATE SET session=excluded.session,
             request=CASE WHEN runtime_bindings.request IS NULL THEN excluded.request ELSE
               json_set(runtime_bindings.request,
@@ -328,8 +306,9 @@ fn persist_in(
                 '$.launch_modes',json_extract(excluded.request,'$.launch_modes'),
                 '$.selection',json_extract(excluded.request,'$.selection'),
                 '$.selection_evidence',json_extract(excluded.request,'$.selection_evidence')) END,
-            project_id=excluded.project_id,start_key=excluded.start_key",
-        params![guard.runtime,request.key,row_kind,project,format!("{}:{}",guard.runtime,native.thread_id),request.title,(!native.project_id.is_empty()).then_some(&native.project_id),request.checkout.to_string_lossy(),native.existing_worktree.as_ref().map(|p|p.to_string_lossy()),request.worktree.as_ref().map(|w|&w.branch),request.worktree.as_ref().map(|w|&w.base),encoded,generation,native.command_id,replaced.map(ToString::to_string)]).map_err(state::sql(&state::db_path(tx)))?;
+            project_id=excluded.project_id,start_key=excluded.start_key,
+            last_start_attempt_at=COALESCE(excluded.last_start_attempt_at,runtime_bindings.last_start_attempt_at)",
+        params![guard.runtime,request.key,row_kind,project,format!("{}:{}",guard.runtime,native.thread_id),request.title,(!native.project_id.is_empty()).then_some(&native.project_id),request.checkout.to_string_lossy(),native.existing_worktree.as_ref().map(|p|p.to_string_lossy()),request.worktree.as_ref().map(|w|&w.branch),request.worktree.as_ref().map(|w|&w.base),encoded,generation,native.command_id,replaced.map(ToString::to_string),attempt_at]).map_err(state::sql(&state::db_path(tx)))?;
     Ok(())
 }
 
@@ -1647,33 +1626,37 @@ pub fn followup(
         selection: recorded.request.and_then(|r| r.selection),
     })
 }
-/// An occurrence chosen before an interrupted dispatch wins over a new due time.
+/// Whether an unresolved legacy task launch exists for `(project, slug)` at
+/// an occurrence later than `last`.
 pub fn pending_task(
     home: &Home,
     project: &str,
     slug: &str,
     last: Option<Timestamp>,
-) -> Result<Option<Timestamp>, StateError> {
+) -> Result<bool, StateError> {
     let state = RunnerState::new(home);
     let id = state
         .read(|conn, _| crate::state::todo_id(conn, project, slug))?
         .flatten();
     let Some(id) = id else {
-        return Ok(None);
+        return Ok(false);
     };
     let prefix = format!("{TASK_KEY_PREFIX}{}/{}:", encode(project), encode(&id));
-    let keys = RunnerState::new(home)
+    let keys = state
         .read(|conn, path| {
             let mut q = conn
-                .prepare("SELECT semantic_key FROM runtime_bindings WHERE kind='task'")
+                .prepare(
+                    "SELECT semantic_key FROM runtime_bindings
+                     WHERE kind='task' AND project=?1
+                       AND substr(semantic_key, 1, length(?2)) = ?2",
+                )
                 .map_err(state::sql(path))?;
-            q.query_map([], |r| r.get::<_, String>(0))
+            q.query_map(params![project, prefix], |r| r.get::<_, String>(0))
                 .map_err(state::sql(path))?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(state::sql(path))
         })?
         .unwrap_or_default();
-    let mut pending = Vec::new();
     for key in keys {
         if let Some(value) = key.strip_prefix(&prefix) {
             let value = value.replace("%3A", ":").replace("%2B", "+");
@@ -1681,11 +1664,11 @@ pub fn pending_task(
                 .parse::<Timestamp>()
                 .map_err(|e| state::invalid(&home.state_db_file(), e))?;
             if last.is_none_or(|last| occurrence > last) {
-                pending.push(occurrence);
+                return Ok(true);
             }
         }
     }
-    Ok(pending.into_iter().min())
+    Ok(false)
 }
 
 pub fn pending_run(home: &Home, project: &str) -> Result<Option<String>, StateError> {
@@ -1706,14 +1689,6 @@ pub fn request(
     record(&RunnerState::new(home), adapter.runtime_name(), key)?
         .request
         .ok_or_else(|| SessionsError::Refused(format!("`{key}` has no recorded request")))
-}
-
-pub(crate) fn report_start_finding(
-    _state: &RunnerState,
-    _runtime: &str,
-    _error: &SessionsError,
-) -> bool {
-    true
 }
 
 /// Extracts only the runner-authored opening assignment block from a retained

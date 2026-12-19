@@ -413,42 +413,22 @@ impl S3Storage {
         })
     }
 
-    /// Verifies `staging_key` matches `expected_size` via `HeadObject`. On
-    /// mismatch or error, performs best-effort deletion of `staging_key` and
-    /// refuses publication.
+    /// Verifies `staging_key` matches `expected_size` via `HeadObject`.
+    /// Pre-validation staging cleanup is owned solely by
+    /// `execute_staged_backup`.
     pub fn verify_staging(&self, staging_key: &str, expected_size: u64) -> Result<(), BackupError> {
-        match self.head_object(staging_key) {
-            Ok(remote_size) if remote_size == expected_size => Ok(()),
-            Ok(remote_size) => {
-                let _ = self.delete_object(staging_key);
-                Err(BackupError::Storage(format!(
-                    "staged object `{staging_key}` size mismatch: remote has {remote_size} bytes, expected {expected_size} bytes"
-                )))
-            }
-            Err(err) => {
-                let _ = self.delete_object(staging_key);
-                Err(err)
-            }
+        match self.head_object(staging_key)? {
+            remote_size if remote_size == expected_size => Ok(()),
+            remote_size => Err(BackupError::Storage(format!(
+                "staged object `{staging_key}` size mismatch: remote has {remote_size} bytes, expected {expected_size} bytes"
+            ))),
         }
     }
 
     /// Promotes `staging_key` to `live_key` via server-side copy, switching to
-    /// multipart `UploadPartCopy` above `single_copy_max`. On any error,
-    /// performs best-effort deletion of `staging_key`.
+    /// multipart `UploadPartCopy` above `single_copy_max`. Pre-validation
+    /// staging cleanup is owned solely by `execute_staged_backup`.
     pub fn promote_staging(
-        &self,
-        staging_key: &str,
-        live_key: &str,
-        size_bytes: u64,
-    ) -> Result<(), BackupError> {
-        let result = self.promote_staging_inner(staging_key, live_key, size_bytes);
-        if result.is_err() {
-            let _ = self.delete_object(staging_key);
-        }
-        result
-    }
-
-    fn promote_staging_inner(
         &self,
         staging_key: &str,
         live_key: &str,
@@ -1362,7 +1342,7 @@ mod tests {
     }
 
     #[test]
-    fn head_mismatch_and_promote_failure_delete_staging_object() {
+    fn head_mismatch_and_promote_failure_report_errors_without_duplicate_delete() {
         let mock = MockS3::start();
         let cfg = mock.config();
         let storage = S3Storage::new(&cfg);
@@ -1373,18 +1353,17 @@ mod tests {
         let live = "hosts/0123456789abcdef/instrukt-home.20300106T030000Z.tar.zst.age";
         let stg = staging_key(live);
 
-        // Head mismatch deletes staging object.
+        // Head mismatch refuses without deleting staging (execute_staged_backup owns deletion).
         storage.upload_to_staging(&archive, 15, &stg).unwrap();
         mock.state.lock().unwrap().head_size_override = Some(999);
         assert!(storage.verify_staging(&stg, 15).is_err());
-        assert!(!mock.state.lock().unwrap().objects.contains_key(&stg));
+        assert!(mock.state.lock().unwrap().objects.contains_key(&stg));
 
-        // Promote error deletes staging object.
+        // Promote error refuses without deleting staging (execute_staged_backup owns deletion).
         mock.state.lock().unwrap().head_size_override = None;
         mock.state.lock().unwrap().fail_copy = true;
-        storage.upload_to_staging(&archive, 15, &stg).unwrap();
         assert!(storage.promote_staging(&stg, live, 15).is_err());
-        assert!(!mock.state.lock().unwrap().objects.contains_key(&stg));
+        assert!(mock.state.lock().unwrap().objects.contains_key(&stg));
     }
 
     #[test]

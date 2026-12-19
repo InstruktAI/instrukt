@@ -14,38 +14,12 @@ pub use _wait::{
 };
 use instrukt_core::config::Configuration;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
-use instrukt_core::index::{GlobalIndex, IndexEntry, IndexScope};
+use instrukt_core::index::{GlobalIndex, IndexEntry};
 use instrukt_core::publication::PublishedRecord;
 use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use instrukt_core::subscription::{SubscriptionAttendance, SubscriptionIdentity};
 use jiff::Timestamp;
 use std::path::PathBuf;
-
-pub fn pattern_matches(pattern: &str, name: &str) -> bool {
-    crate::events::TypePattern::parse(pattern).is_ok_and(|p| p.matches(name))
-}
-pub fn subscribers<'i>(index: &'i GlobalIndex, project: &ProjectSlug) -> Vec<&'i IndexEntry> {
-    index
-        .snippets
-        .iter()
-        .filter(|e| e.taxonomy == "procedure" && !e.subscriptions.is_empty())
-        .filter(|e| e.scope == IndexScope::Global || &e.source_project == project)
-        .collect()
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Delivery {
-    Nothing,
-    Started(SessionRef),
-    Woken(SessionRef),
-    Waiting(SessionRef),
-    Unobservable(SessionRef),
-    StartUncertain,
-}
-#[derive(Debug, thiserror::Error)]
-pub enum StandingError {
-    #[error(transparent)]
-    Sessions(#[from] SessionsError),
-}
 
 #[derive(Clone)]
 struct Pending {
@@ -281,9 +255,7 @@ pub(crate) fn deliver_pending(
         );
         if let Err(error) = result {
             state.write::<_,StateError>(|tx|{for p in &group{tx.execute("UPDATE procedure_activations SET failure=?4,state='pending' WHERE event_id=?1 AND procedure=?2 AND exact_home=?3 AND state IN ('accepted','pending')",params![p.event,p.procedure,p.home,error.to_string()]).map_err(state::sql(&state::db_path(tx)))?;}Ok(())})?;
-            if keyed::report_start_finding(&state, selected.name(), &error) {
-                tracing::warn!(event="standing_delivery_failed",key=%responsibility,error=%error);
-            }
+            tracing::warn!(event="standing_delivery_failed",key=%responsibility,error=%error);
         }
     }
     Ok(())

@@ -54,7 +54,6 @@ pub(crate) fn build_mention_standing(
             return map;
         }
     };
-    let orchestrator_role = RoleName::parse(TODO_OWNER_ROLE).ok();
     for todo in active {
         let standing = match workflow.mention_standing(project, &todo.slug) {
             Ok(Some(standing)) => standing,
@@ -70,22 +69,8 @@ pub(crate) fn build_mention_standing(
             }
         };
         let mapped = match standing {
-            WorkflowMentionStanding::InOrchestratorHands {
-                waiting_for_human_approval,
-            } => {
-                let live_session = todo.claimed_session.clone().or_else(|| {
-                    orchestrator_role.as_ref().and_then(|role| {
-                        work.bindings
-                            .session_binding(project, &todo.slug, role)
-                            .ok()
-                            .flatten()
-                            .map(|b| b.session)
-                    })
-                });
-                MentionStanding::OrchestratorAvailable {
-                    waiting_for_human_approval,
-                    live_session,
-                }
+            WorkflowMentionStanding::InOrchestratorHands { .. } => {
+                MentionStanding::OrchestratorAvailable
             }
             WorkflowMentionStanding::BlockedOnPrerequisites { unmet } => {
                 MentionStanding::WaitingOnPrerequisites(unmet)
@@ -98,10 +83,7 @@ pub(crate) fn build_mention_standing(
                 work_gate_released,
             } => {
                 if autostart_admits(&autostart, phase, kind, work_gate_released) {
-                    MentionStanding::OrchestratorAvailable {
-                        waiting_for_human_approval: false,
-                        live_session: None,
-                    }
+                    MentionStanding::OrchestratorAvailable
                 } else {
                     MentionStanding::NotStartedYet { kind }
                 }

@@ -17,11 +17,11 @@ use crate::context::Ctx;
 /// appends `workflow.finalized` to, in the stamp's own transaction. Always
 /// wired: the event lands in the log; `runner.runtime` governs whether a
 /// standing agent reacts to it.
-pub(super) fn event_log(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn EventLog>>> {
-    Ok(Some(Arc::new(DbEventLog::new(
+pub(super) fn event_log(ctx: &Ctx) -> Arc<dyn EventLog> {
+    Arc::new(DbEventLog::new(
         RunnerState::new(&ctx.home),
         ctx.clock.now(),
-    ))))
+    ))
 }
 
 /// Stateless untrusted-text screening adapter backed by `instrukt_screening`
