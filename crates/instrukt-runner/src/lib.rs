@@ -88,3 +88,6 @@ pub mod assignments;
 pub mod mcp;
 
 pub mod installation;
+
+#[cfg(test)]
+pub(crate) mod test_doubles;

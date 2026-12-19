@@ -52,7 +52,6 @@ pub(super) struct State {
     pub(super) requests: Vec<RecordedRequest>,
     pub(super) canned: VecDeque<Canned>,
     pub(super) pauses: VecDeque<PausedRequest>,
-    pub(super) poll_interval: Option<u64>,
     /// GitHub projects (Projects v2), served through `/graphql`.
     pub(super) projects: Vec<Project>,
     pub(super) project_discovery_available: bool,
@@ -85,7 +84,6 @@ impl State {
             requests: Vec::new(),
             canned: VecDeque::new(),
             pauses: VecDeque::new(),
-            poll_interval: None,
             projects: Vec::new(),
             project_discovery_available: true,
             project_visibility_refused: false,
@@ -297,8 +295,6 @@ pub(super) struct Repo {
     /// GraphQL `userContentEdits` editor histories keyed by `node_id`.
     /// `None` represents a deleted/null editor.
     pub(super) comment_edits: BTreeMap<String, Vec<Option<String>>>,
-    /// Optional page size for GraphQL `userContentEdits` pagination tests.
-    pub(super) comment_edits_page_size: Option<usize>,
     /// GraphQL `PullRequestReview.updatedAt` overrides recorded by `edit_review`
     /// without mutating REST `submitted_at` (matching GitHub's API behavior).
     pub(super) review_updated_at: BTreeMap<u64, String>,
@@ -524,7 +520,6 @@ impl Repo {
             collaborators: BTreeMap::new(),
             permissions: BTreeMap::new(),
             comment_edits: BTreeMap::new(),
-            comment_edits_page_size: None,
             review_updated_at: BTreeMap::new(),
             branch_source: None,
             statuses: BTreeMap::new(),

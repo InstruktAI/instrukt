@@ -6,31 +6,21 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
+#[path = "support/secrets.rs"]
+mod secrets;
+
 use futures_util::SinkExt as _;
-use instrukt_connector::{
-    Connector, ConnectorError, Declared, Inbox, Incoming, Kind, Place, SecretResolver,
-};
+use instrukt_connector::{Connector, ConnectorError, Declared, Inbox, Incoming, Kind, Place};
 use instrukt_connector_slack::{API_URL_SETTING, SlackEndpoint, SlackKind};
 use instrukt_outside::{CallMeter, Gate, Report};
 use jiff::Timestamp;
+use secrets::StaticSecrets;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-struct StaticSecrets;
-
-impl SecretResolver for StaticSecrets {
-    fn resolve(&self, reference: &str) -> Result<String, ConnectorError> {
-        match reference {
-            "${APP}" => Ok("xapp-test".into()),
-            "${BOT}" => Ok("xoxb-test".into()),
-            _ => Err(ConnectorError::new("unknown secret")),
-        }
-    }
-}
 
 struct ShutdownOnConnected {
     shutdown: watch::Sender<bool>,

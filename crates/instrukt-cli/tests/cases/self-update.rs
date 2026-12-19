@@ -159,6 +159,34 @@ fn status_json(env: &TestEnv) -> Result<serde_json::Value> {
     Ok(serde_json::from_slice(&out.get_output().stdout)?)
 }
 
+fn write_notify_script(env: &TestEnv) -> Result<(PathBuf, PathBuf)> {
+    let notify_log = env.path("notify.log");
+    let notify_script = env.path("notify.sh");
+    std::fs::write(
+        &notify_script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"{}\"\n",
+            notify_log.display()
+        ),
+    )?;
+    std::fs::set_permissions(&notify_script, std::fs::Permissions::from_mode(0o700))?;
+    Ok((notify_log, notify_script))
+}
+
+fn install_edge_baseline(
+    env: &TestEnv,
+    fake: &FakeGitHub,
+    target_bin: &Path,
+    sha12: &str,
+    log_name: &str,
+) -> Result<()> {
+    let baseline_log = env.path(log_name);
+    let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha12}"), &baseline_log);
+    std::fs::write(target_bin, &baseline_stub)?;
+    std::fs::set_permissions(target_bin, std::fs::Permissions::from_mode(0o755))?;
+    publish_edge_release(fake, "0.1.0", sha12, &baseline_stub, "2030-01-01T11:00:00Z")
+}
+
 fn run_version(binary: &Path) -> Result<String> {
     let out = Command::new(binary).arg("--version").output()?;
     assert!(out.status.success(), "installed binary --version failed");
@@ -272,16 +300,7 @@ fn duplicate_older_and_not_modified_signals_absorb_idempotently() -> Result<()> 
 fn verification_failure_preserves_active_binary_and_surfaces_standing() -> Result<()> {
     let mut env = TestEnv::new();
     let fake = crate::common::github::start();
-    let notify_log = env.path("notify.log");
-    let notify_script = env.path("notify.sh");
-    std::fs::write(
-        &notify_script,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"{}\"\n",
-            notify_log.display()
-        ),
-    )?;
-    std::fs::set_permissions(&notify_script, std::fs::Permissions::from_mode(0o700))?;
+    let (notify_log, notify_script) = write_notify_script(&env)?;
 
     let target_bin = configure_machine(
         &mut env,
@@ -352,16 +371,7 @@ fn breaking_stable_release_holds_emits_local_platform_event_and_notifies_when_un
 -> Result<()> {
     let mut env = TestEnv::new();
     let fake = crate::common::github::start();
-    let notify_log = env.path("notify.log");
-    let notify_script = env.path("notify.sh");
-    std::fs::write(
-        &notify_script,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"{}\"\n",
-            notify_log.display()
-        ),
-    )?;
-    std::fs::set_permissions(&notify_script, std::fs::Permissions::from_mode(0o700))?;
+    let (notify_log, notify_script) = write_notify_script(&env)?;
 
     let target_bin = configure_machine(
         &mut env,
@@ -707,13 +717,7 @@ fn due_pass_reassesses_converge_failure_without_re_notifying_and_clears_when_hea
 {
     let mut env = TestEnv::new();
     let fake = crate::common::github::start();
-    let notify_log = env.path("notify.log");
-    let notify_script = env.path("notify.sh");
-    std::fs::write(
-        &notify_script,
-        format!("#!/bin/sh\necho \"$1\" >> \"{}\"\n", notify_log.display()),
-    )?;
-    std::fs::set_permissions(&notify_script, std::fs::Permissions::from_mode(0o755))?;
+    let (notify_log, notify_script) = write_notify_script(&env)?;
 
     let target_bin = configure_machine(
         &mut env,
@@ -947,19 +951,7 @@ fn canonical_main_installs_and_assesses_without_changing_checkout() -> Result<()
 
     // Baseline commit A is published on edge and installed at target_bin.
     let sha_a = fixture.author.head();
-    let sha_a12 = &sha_a[..12];
-    let baseline_identity = format!("0.1.0+edge.{sha_a12}");
-    let baseline_log = env.path("baseline-calls.log");
-    let baseline_stub = stub_binary(&baseline_identity, &baseline_log);
-    std::fs::write(&target_bin, &baseline_stub)?;
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-    publish_edge_release(
-        &fake,
-        "0.1.0",
-        sha_a12,
-        &baseline_stub,
-        "2030-01-01T11:00:00Z",
-    )?;
+    install_edge_baseline(&env, &fake, &target_bin, &sha_a[..12], "baseline-calls.log")?;
 
     // Advance canonical `main` to commit B with an observable child barrier.
     let barrier_entered = env.path("barrier-entered");
@@ -1206,19 +1198,8 @@ fn failed_host_test_preserves_binary_then_accepts_published_fallback() -> Result
     // Commit A is active and published on edge.
     let sha_a = fixture.author.head();
     let sha_a12 = &sha_a[..12];
-    let baseline_identity = format!("0.1.0+edge.{sha_a12}");
-    let baseline_log = env.path("baseline-su7.log");
-    let baseline_stub = stub_binary(&baseline_identity, &baseline_log);
-    std::fs::write(&target_bin, &baseline_stub)?;
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
+    install_edge_baseline(&env, &fake, &target_bin, sha_a12, "baseline-su7.log")?;
     let original_bytes = std::fs::read(&target_bin)?;
-    publish_edge_release(
-        &fake,
-        "0.1.0",
-        sha_a12,
-        &baseline_stub,
-        "2030-01-01T11:00:00Z",
-    )?;
 
     // Commit B (green intermediate) then Commit X (genuine failing test: marker != "canonical").
     let sha_b = fixture.commit_package("0.1.0", "canonical", None, "intermediate commit B")?;
@@ -1353,19 +1334,7 @@ fn missing_pinned_toolchain_rechecks_locally_without_refetching_canonical_main()
 
     // Commit A is active and published on edge.
     let sha_a = fixture.author.head();
-    let sha_a12 = &sha_a[..12];
-    let baseline_identity = format!("0.1.0+edge.{sha_a12}");
-    let baseline_log = env.path("baseline-pin.log");
-    let baseline_stub = stub_binary(&baseline_identity, &baseline_log);
-    std::fs::write(&target_bin, &baseline_stub)?;
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-    publish_edge_release(
-        &fake,
-        "0.1.0",
-        sha_a12,
-        &baseline_stub,
-        "2030-01-01T11:00:00Z",
-    )?;
+    install_edge_baseline(&env, &fake, &target_bin, &sha_a[..12], "baseline-pin.log")?;
 
     // Commit B pins a toolchain file on canonical main.
     fixture
@@ -1564,17 +1533,12 @@ fn unrelated_registered_checkout_stays_on_published_updates() -> Result<()> {
     env.run(other.path(), ["sync"]).success();
 
     let sha_a = fixture.author.head();
-    let sha_a12 = &sha_a[..12];
-    let baseline_log = env.path("baseline-other-repo.log");
-    let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
-    std::fs::write(&target_bin, &baseline_stub)?;
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-    publish_edge_release(
+    install_edge_baseline(
+        &env,
         &fake,
-        "0.1.0",
-        sha_a12,
-        &baseline_stub,
-        "2030-01-01T11:00:00Z",
+        &target_bin,
+        &sha_a[..12],
+        "baseline-other-repo.log",
     )?;
     let _sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
 
@@ -1642,17 +1606,12 @@ fn missing_pre_push_hook_surfaces_local_obstruction_keeps_fallback_and_recovers_
     );
 
     let sha_a = fixture.author.head();
-    let sha_a12 = &sha_a[..12];
-    let baseline_log = env.path("baseline-uc-su8.log");
-    let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
-    std::fs::write(&target_bin, &baseline_stub)?;
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-    publish_edge_release(
+    install_edge_baseline(
+        &env,
         &fake,
-        "0.1.0",
-        sha_a12,
-        &baseline_stub,
-        "2030-01-01T11:00:00Z",
+        &target_bin,
+        &sha_a[..12],
+        "baseline-uc-su8.log",
     )?;
     let sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main to B")?;
     let sha_b12 = &sha_b[..12];
@@ -1759,17 +1718,12 @@ fn canonical_checkout_without_hooks_surfaces_obstruction_with_rust_and_stays_ok_
         std::fs::remove_dir_all(&hooks_dir)?;
 
         let sha_a = fixture.author.head();
-        let sha_a12 = &sha_a[..12];
-        let baseline_log = env.path("baseline-no-hooks.log");
-        let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
-        std::fs::write(&target_bin, &baseline_stub)?;
-        std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-        publish_edge_release(
+        install_edge_baseline(
+            &env,
             &fake,
-            "0.1.0",
-            sha_a12,
-            &baseline_stub,
-            "2030-01-01T11:00:00Z",
+            &target_bin,
+            &sha_a[..12],
+            "baseline-no-hooks.log",
         )?;
         let _sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
 
@@ -1811,17 +1765,12 @@ fn canonical_checkout_without_hooks_surfaces_obstruction_with_rust_and_stays_ok_
         env.set_env("PATH", no_rust_bin.to_str().context("no_rust_bin utf-8")?);
 
         let sha_a = fixture.author.head();
-        let sha_a12 = &sha_a[..12];
-        let baseline_log = env.path("baseline-no-hooks-no-rust.log");
-        let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
-        std::fs::write(&target_bin, &baseline_stub)?;
-        std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-        publish_edge_release(
+        install_edge_baseline(
+            &env,
             &fake,
-            "0.1.0",
-            sha_a12,
-            &baseline_stub,
-            "2030-01-01T11:00:00Z",
+            &target_bin,
+            &sha_a[..12],
+            "baseline-no-hooks-no-rust.log",
         )?;
         let _sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
 
@@ -1866,18 +1815,7 @@ fn eligible_matching_checkout_wins_over_hook_blocked_sibling() -> Result<()> {
     env.run(second.path(), ["sync"]).success();
 
     let sha_a = fixture.author.head();
-    let sha_a12 = &sha_a[..12];
-    let baseline_log = env.path("baseline-multi.log");
-    let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
-    std::fs::write(&target_bin, &baseline_stub)?;
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-    publish_edge_release(
-        &fake,
-        "0.1.0",
-        sha_a12,
-        &baseline_stub,
-        "2030-01-01T11:00:00Z",
-    )?;
+    install_edge_baseline(&env, &fake, &target_bin, &sha_a[..12], "baseline-multi.log")?;
     let sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main for multi")?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
@@ -1904,17 +1842,12 @@ fn removed_adopted_checkout_loses_local_eligibility_cleanly() -> Result<()> {
     std::fs::remove_dir_all(fixture.adopted()?.path())?;
 
     let sha_a = fixture.author.head();
-    let sha_a12 = &sha_a[..12];
-    let baseline_log = env.path("baseline-removed-checkout.log");
-    let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
-    std::fs::write(&target_bin, &baseline_stub)?;
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-    publish_edge_release(
+    install_edge_baseline(
+        &env,
         &fake,
-        "0.1.0",
-        sha_a12,
-        &baseline_stub,
-        "2030-01-01T11:00:00Z",
+        &target_bin,
+        &sha_a[..12],
+        "baseline-removed-checkout.log",
     )?;
     let _sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
 
@@ -1946,17 +1879,12 @@ fn missing_rust_toolchain_stays_on_published_updates_without_install_failure() -
     env.set_env("PATH", no_rust_bin.to_str().context("no_rust_bin utf-8")?);
 
     let sha_a = fixture.author.head();
-    let sha_a12 = &sha_a[..12];
-    let baseline_log = env.path("baseline-no-rust.log");
-    let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
-    std::fs::write(&target_bin, &baseline_stub)?;
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-    publish_edge_release(
+    install_edge_baseline(
+        &env,
         &fake,
-        "0.1.0",
-        sha_a12,
-        &baseline_stub,
-        "2030-01-01T11:00:00Z",
+        &target_bin,
+        &sha_a[..12],
+        "baseline-no-rust.log",
     )?;
     let _sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
 
@@ -1987,17 +1915,12 @@ fn outdated_nats_server_reports_local_install_obstruction() -> Result<()> {
     std::fs::set_permissions(&nats_stub, std::fs::Permissions::from_mode(0o755))?;
 
     let sha_a = fixture.author.head();
-    let sha_a12 = &sha_a[..12];
-    let baseline_log = env.path("baseline-old-nats.log");
-    let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
-    std::fs::write(&target_bin, &baseline_stub)?;
-    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
-    publish_edge_release(
+    install_edge_baseline(
+        &env,
         &fake,
-        "0.1.0",
-        sha_a12,
-        &baseline_stub,
-        "2030-01-01T11:00:00Z",
+        &target_bin,
+        &sha_a[..12],
+        "baseline-old-nats.log",
     )?;
     let _sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
 

@@ -240,11 +240,6 @@ pub(super) fn serve(
         }
     };
 
-    if let Some(seconds) = guard.poll_interval {
-        reply
-            .headers
-            .push(("X-Poll-Interval".into(), seconds.to_string()));
-    }
     let payload: Option<(Vec<u8>, &'static str)> = reply.body.as_ref().map(|body| match body {
         ReplyBody::Json(value) => (
             value.to_string().into_bytes(),

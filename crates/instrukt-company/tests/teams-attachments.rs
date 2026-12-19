@@ -8,9 +8,8 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -25,37 +24,32 @@ use instrukt_connector_teams::{
     TeamsEndpoint, TeamsKind, TeamsTarget,
 };
 use instrukt_core::config::{
-    Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, Env,
-    GLOBAL_SCHEMA_VERSION, NativeCapabilities, RuntimeDeclaration, TurnFileLimits,
-    install_connector_declarations, install_runtime_declarations,
+    Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, Env, GLOBAL_SCHEMA_VERSION,
+    NativeCapabilities, RuntimeDeclaration, TurnFileLimits, install_connector_declarations,
+    install_runtime_declarations,
 };
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
-use instrukt_core::ids::{ProjectSlug, SessionRef};
-use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
+use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::{CallMeter, Gate};
 use instrukt_runner::consumers::{KeyedDelivery, KeyedOutcome};
-use instrukt_runner::interfaces::{
-    CompanyPorts, CompanyStart, ConversationConsumerContext, ConversationPublisher,
-};
-use instrukt_runner::runtime::{
-    Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
-    Presence, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory, RuntimeRegistry,
-    RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread, ThreadLifecycle,
-    TurnFile,
-};
+use instrukt_runner::interfaces::{CompanyPorts, CompanyStart, ConversationConsumerContext};
+use instrukt_runner::runtime::{RuntimeAdapter, RuntimeRegistry, SessionState, TurnFile};
 use instrukt_test_support::repo;
 use jiff::Timestamp;
 use serde_json::json;
 use tiny_http::{Header, Response, Server};
 use tokio::sync::{mpsc, watch};
 
-struct NoopPublisher;
-impl ConversationPublisher for NoopPublisher {
-    fn publish(&self, _: &str, _: Vec<u8>) -> Result<(), String> {
-        Ok(())
-    }
-}
+#[path = "support/index.rs"]
+mod index;
+#[path = "support/publisher.rs"]
+mod publisher;
+#[path = "support/runtime.rs"]
+mod runtime;
+
+use publisher::NoopPublisher;
+use runtime::{FakeRuntimeAdapter, FakeRuntimeConfig, StubRuntimeFactory};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -368,162 +362,6 @@ struct CapturedTurn {
     files: Vec<TurnFile>,
 }
 
-struct RecordingAdapter {
-    captured: Arc<Mutex<Vec<CapturedTurn>>>,
-    shutdown_tx: watch::Sender<bool>,
-}
-
-impl CallerIdentityLookup for RecordingAdapter {
-    fn caller_variables(&self) -> &'static [&'static str] {
-        &[]
-    }
-    fn lookup_caller(&self, _: &Env) -> Option<CallerIdentity> {
-        None
-    }
-}
-
-impl RuntimeAdapter for RecordingAdapter {
-    fn runtime_name(&self) -> &'static str {
-        "t3"
-    }
-    fn provider_snapshot(&self, _: &Home) -> Result<ProviderSnapshot, RuntimeError> {
-        Err(RuntimeError::Refused("stub".into()))
-    }
-    fn selection_realization(&self, _: SelectionOperation) -> String {
-        String::new()
-    }
-    fn native_selection(&self, selection: &AgentSelection) -> AgentSelection {
-        selection.clone()
-    }
-    fn launch_scope(&self, _: &Home) -> String {
-        String::new()
-    }
-    fn resolve_launch(
-        &self,
-        request: &RuntimeStart,
-        _: Option<&SessionRef>,
-    ) -> Result<RuntimeStart, RuntimeError> {
-        Ok(request.clone())
-    }
-    fn accepted_start(&self, _: &RuntimeStart) -> Result<bool, RuntimeError> {
-        Ok(true)
-    }
-    fn create_thread(
-        &self,
-        start: &RuntimeStart,
-        files: &[TurnFile],
-    ) -> Result<SessionRef, RuntimeError> {
-        if let Ok(mut list) = self.captured.lock() {
-            list.push(CapturedTurn {
-                prompt: start.brief.clone(),
-                files: files.to_vec(),
-            });
-        }
-        let _ = self.shutdown_tx.send(true);
-        "t3:sess-teams-att"
-            .parse()
-            .map_err(|err| RuntimeError::Refused(format!("{err}")))
-    }
-    fn verify_start(&self, _: &RuntimeStart, _: &Thread) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn verify_placement(&self, _: &RuntimeStart, _: &Thread) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn verify_thread_project(
-        &self,
-        _: &Path,
-        _: &Thread,
-        _: Option<&str>,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn execution_root(
-        &self,
-        _: &Path,
-        _: ExecutionRootMode,
-    ) -> Result<ExecutionRootStatus, RuntimeError> {
-        Ok(ExecutionRootStatus {
-            project_id: Some("proj-1".into()),
-            created: false,
-        })
-    }
-    fn delivery_realization(&self) -> DeliveryRealization {
-        DeliveryRealization::Queued
-    }
-    fn supports(&self, _: Capability) -> bool {
-        true
-    }
-    fn observe_send(
-        &self,
-        _: &SessionRef,
-        _: &str,
-        _: Option<&str>,
-    ) -> Result<SendEvidence, RuntimeError> {
-        Ok(SendEvidence::Unresolved)
-    }
-    fn list(&self, _: &Path) -> Result<Vec<Thread>, RuntimeError> {
-        Ok(Vec::new())
-    }
-    fn dispatch_send(
-        &self,
-        _: &SessionRef,
-        _: &str,
-        _: &str,
-        _: &[TurnFile],
-        before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
-    ) -> Result<(), DispatchError> {
-        before_frame().map_err(DispatchError::BeforeFrame)?;
-        Ok(())
-    }
-    fn send(&self, _: &SessionRef, _: &str) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn read_state(&self, session: &SessionRef) -> Result<Thread, RuntimeError> {
-        Ok(Thread {
-            session: session.clone(),
-            project_id: None,
-            title: Some("Acme".into()),
-            lifecycle: ThreadLifecycle::from_observation(
-                SessionState::Running,
-                Presence::Present,
-                None,
-            )
-            .map_err(|err| RuntimeError::Refused(err.to_string()))?,
-            branch: None,
-            worktree: None,
-            provider: None,
-            model: None,
-            interrupted: false,
-            settled: false,
-            settled_at: None,
-            native_status: SessionState::Running.as_str().to_owned(),
-            run_id: Some("run-1".to_owned()),
-            recent_turns: Vec::new(),
-            activity: None,
-        })
-    }
-    fn read_state_within(&self, session: &SessionRef, _: Duration) -> Result<Thread, RuntimeError> {
-        self.read_state(session)
-    }
-    fn send_certainly_rejected(&self, _: &SessionRef, _: &RuntimeError) -> bool {
-        false
-    }
-}
-
-struct StubRuntimeFactory {
-    adapter: Arc<dyn RuntimeAdapter>,
-}
-
-impl RuntimeFactory for StubRuntimeFactory {
-    fn runtime_name(&self) -> &'static str {
-        "t3"
-    }
-    fn create(&self, _: &Env) -> Arc<dyn RuntimeAdapter> {
-        Arc::clone(&self.adapter)
-    }
-}
-
 fn build_teams_kind(
     lookup: &dyn Fn(&str) -> Option<String>,
     gate: Gate,
@@ -618,10 +456,7 @@ fn deliver_group_turn(
     repo::git(&company_dir, ["init", "--quiet", "--initial-branch=main"])?;
     repo::git(&company_dir, ["add", COMPANY_DOCUMENT])?;
     repo::git(&company_dir, ["commit", "--quiet", "-m", "init"])?;
-    fsx::write(
-        home.index_file(),
-        "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
-    )?;
+    index::write_assistance_index(&home)?;
 
     let candidate = Admitted::load(&home)?;
     assert!(
@@ -632,11 +467,17 @@ fn deliver_group_turn(
     let current = Current::new(candidate.generation);
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let adapter: Arc<dyn RuntimeAdapter> = Arc::new(RecordingAdapter {
-        captured: Arc::clone(&captured),
-        shutdown_tx,
-    });
+    let fake_adapter = Arc::new(FakeRuntimeAdapter::new(FakeRuntimeConfig {
+        default_state: SessionState::Running,
+        accepted_start: true,
+        fixed_create_session: Some("t3:sess-teams-att".into()),
+        ..FakeRuntimeConfig::default()
+    }));
+    *fake_adapter
+        .on_dispatched
+        .lock()
+        .map_err(|_| std::io::Error::other("lock poisoned"))? = Some(shutdown_tx);
+    let adapter: Arc<dyn RuntimeAdapter> = Arc::clone(&fake_adapter) as Arc<dyn RuntimeAdapter>;
     let runtimes = RuntimeRegistry::new().with(Arc::new(StubRuntimeFactory { adapter }));
 
     let env = Env::from_pairs([(API_URL_SETTING, mock.base_url.as_str())]);
@@ -724,10 +565,12 @@ fn deliver_group_turn(
 
     let denied_hits = mock.denied_content_hits.load(Ordering::SeqCst);
     let denied_perm_hits = mock.denied_permissions_hits.load(Ordering::SeqCst);
-    let mut turns = captured
+    let mut turns = fake_adapter
+        .captured
         .lock()
         .map_err(|_| std::io::Error::other("lock poisoned"))?;
-    let turn = turns.pop().ok_or("expected runtime turn creation")?;
+    let (prompt, files) = turns.pop().ok_or("expected runtime turn creation")?;
+    let turn = CapturedTurn { prompt, files };
     Ok((turn, denied_hits, denied_perm_hits))
 }
 

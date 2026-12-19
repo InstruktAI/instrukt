@@ -1811,7 +1811,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
     //    `<mid>/...` in FakeS3's lexicographic key listing.
     let backup_machine_id = "fedcba9876543210fedcba9876543210";
     std::fs::write(home.machine_id_file(), format!("{backup_machine_id}\n")).unwrap();
-    let s3 = crate::fixtures::s3::FakeS3::start().unwrap();
+    let s3 = instrukt_test_support::s3::FakeS3::start().unwrap();
     let identity = age::x25519::Identity::generate();
     let recipient = identity.to_public().to_string();
     let notify_script = project.env.path("notify-sd7.sh");

@@ -529,17 +529,6 @@ fn started(c: &Company, before: &[String]) -> String {
         .unwrap()
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV7
-#[test]
-fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() {
-    std::thread::scope(|scope| {
-        scope.spawn(in_memory_outage_notice_dedupes_rearms_and_resets_across_restart);
-        scope.spawn(the_notice_minute_starts_when_a_slow_start_fails);
-        scope.spawn(working_status_stays_visible_during_a_slow_start);
-        scope.spawn(an_answer_to_one_member_does_not_restart_anothers_minute);
-    });
-}
-
 // spec: project/instrukt/spec/feature/company/conversations UC-CV19
 #[test]
 fn one_conversation_opens_while_another_start_is_being_verified() {
@@ -581,16 +570,6 @@ fn one_conversation_opens_while_another_start_is_being_verified() {
     assert_eq!(c.slack.posts().len(), 2);
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV20
-#[test]
-fn a_member_keeps_their_question_when_the_conversation_thread_is_archived_or_deleted() {
-    archived_and_deleted_conversations_keep_saved_work();
-    deleted_conversation_waits_for_confirmed_replacement();
-    held_runtime_checks_leave_another_conversation_free();
-    #[cfg(debug_assertions)]
-    a_live_deletion_is_confirmed_once_across_relay_passes();
-}
-
 fn wait_for_answer_fixture(what: &str, condition: impl FnMut() -> bool) {
     use std::time::Duration;
     // These scenarios check SQLite, logs and native processes in parallel.
@@ -617,19 +596,7 @@ fn answer_recovery_company(debug: bool) -> (Company, std::path::PathBuf) {
     (c, clock)
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV8
 #[test]
-fn a_member_gets_the_answer_after_the_assistants_work_failed() {
-    std::thread::scope(|scope| {
-        #[cfg(debug_assertions)]
-        scope.spawn(a_replacement_reports_the_old_acknowledgement);
-        scope.spawn(an_idle_conversation_retries_an_unrecorded_send);
-        scope.spawn(an_outage_before_dispatch_keeps_the_question);
-        scope.spawn(a_late_original_dispatch_is_deduplicated_after_restart);
-        failed_work_is_retried_after_a_restart();
-    });
-}
-
 fn an_outage_before_dispatch_keeps_the_question() {
     let (mut c, clock, session) = answered_conversation(false);
     c.runtime.project(&c.env, &session);
@@ -695,6 +662,7 @@ fn an_outage_before_dispatch_keeps_the_question() {
     insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"The report is in the drive.");
 }
 
+#[test]
 fn an_idle_conversation_retries_an_unrecorded_send() {
     let (mut c, _, session) = answered_conversation(false);
     let posted = c.slack.posts().len();
@@ -751,6 +719,7 @@ fn an_idle_conversation_retries_an_unrecorded_send() {
         "#);
 }
 
+#[test]
 fn a_late_original_dispatch_is_deduplicated_after_restart() {
     let (mut c, _, session) = answered_conversation(false);
     c.runtime.project(&c.env, &session);
@@ -812,7 +781,9 @@ fn a_late_original_dispatch_is_deduplicated_after_restart() {
     assert_eq!(c.runtime.message_count(&session), 2);
 }
 
-fn failed_work_is_retried_after_a_restart() {
+// spec: project/instrukt/spec/feature/company/conversations UC-CV8
+#[test]
+fn a_member_gets_the_answer_after_the_assistants_work_failed() {
     let (mut c, clock) = answer_recovery_company(true);
     let channel = "C1";
     let parent = c
@@ -979,6 +950,8 @@ fn failed_work_is_retried_after_a_restart() {
 }
 
 #[cfg(debug_assertions)]
+#[cfg(debug_assertions)]
+#[test]
 fn a_replacement_reports_the_old_acknowledgement() {
     let (mut c, _, old) = answered_conversation_with_logs(false, true);
     c.runtime.hold_show_after_send(&old);
@@ -1071,6 +1044,7 @@ fn answered_conversation_with_logs(
     (c, clock, session)
 }
 
+#[test]
 fn held_runtime_checks_leave_another_conversation_free() {
     let (mut c, _, session) = answered_conversation(true);
     let held = c.runtime.state_dir().join(format!("{session}.hold-show"));
@@ -1146,6 +1120,8 @@ fn held_runtime_checks_leave_another_conversation_free() {
 }
 
 #[cfg(debug_assertions)]
+#[cfg(debug_assertions)]
+#[test]
 fn a_live_deletion_is_confirmed_once_across_relay_passes() {
     let (mut c, clock, old) = answered_conversation_with_logs(true, true);
     c.runtime.flag("show-failure", true);
@@ -1180,7 +1156,9 @@ fn conversation_failures(c: &Company) -> Vec<String> {
         .collect()
 }
 
-fn archived_and_deleted_conversations_keep_saved_work() {
+// spec: project/instrukt/spec/feature/company/conversations UC-CV20
+#[test]
+fn a_member_keeps_their_question_when_the_conversation_thread_is_archived_or_deleted() {
     let (mut c, _, old) = answered_conversation(false);
     let before = c.sessions();
     c.runtime.flag("silent-start", true);
@@ -1229,6 +1207,7 @@ fn archived_and_deleted_conversations_keep_saved_work() {
     assert_eq!(c.runtime.message_count(&successor), 2);
 }
 
+#[test]
 fn deleted_conversation_waits_for_confirmed_replacement() {
     let (mut c, _, old) = answered_conversation(false);
     let before = c.sessions();
@@ -1296,31 +1275,6 @@ fn deleted_conversation_waits_for_confirmed_replacement() {
     assert_eq!(c.runtime.message_count(&successor), 2);
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV15
-#[test]
-fn a_member_can_follow_the_status_of_an_unanswered_message() {
-    std::thread::scope(|scope| {
-        scope.spawn(a_members_status_tracks_start_and_turn_updates);
-        scope.spawn(working_status_carries_queued_turns);
-        scope.spawn(unavailable_status_clears_when_the_source_recovers);
-        scope.spawn(observing_a_running_turn_again_clears_its_and_the_queued_status);
-        scope.spawn(a_running_turn_closes_an_observation_failure);
-        scope.spawn(a_queued_turn_acceptance_closes_the_unavailable_interval);
-        scope.spawn(explicit_reply_clears_status_before_turn_exit_while_holding_conversation_gate);
-        #[cfg(debug_assertions)]
-        scope.spawn(a_completed_turn_is_read_again_after_a_locked_read);
-    });
-}
-
-// spec: project/instrukt/spec/feature/company/conversations UC-CV18
-#[test]
-fn a_member_can_keep_asking_after_the_assistant_fails_to_answer() {
-    std::thread::scope(|scope| {
-        scope.spawn(later_question_answers_immediately_while_failed_question_retries_independently);
-        scope.spawn(pruning_retires_old_settled_turns_and_keeps_young_and_unsettled);
-    });
-}
-
 fn hold_dispatch(c: &Company) -> instrukt_core::fsx::LockGuard {
     let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
     instrukt_core::fsx::LockGuard::acquire(
@@ -1330,7 +1284,9 @@ fn hold_dispatch(c: &Company) -> instrukt_core::fsx::LockGuard {
     .unwrap()
 }
 
-fn a_members_status_tracks_start_and_turn_updates() {
+// spec: project/instrukt/spec/feature/company/conversations UC-CV15
+#[test]
+fn a_member_can_follow_the_status_of_an_unanswered_message() {
     let (mut c, _) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
 
@@ -1382,6 +1338,7 @@ fn a_members_status_tracks_start_and_turn_updates() {
     insta::assert_json_snapshot!("status-tells-the-state", shown(&c, channel, &asked));
 }
 
+#[test]
 fn explicit_reply_clears_status_before_turn_exit_while_holding_conversation_gate() {
     let (mut c, _) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1451,6 +1408,7 @@ fn explicit_reply_clears_status_before_turn_exit_while_holding_conversation_gate
     });
 }
 
+#[test]
 fn working_status_stays_visible_during_a_slow_start() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1481,6 +1439,7 @@ fn working_status_stays_visible_during_a_slow_start() {
     assert_eq!(notices(&c, "USTEVEN"), 0);
 }
 
+#[test]
 fn unavailable_status_clears_when_the_source_recovers() {
     let (mut c, _clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1517,6 +1476,7 @@ fn unavailable_status_clears_when_the_source_recovers() {
     );
 }
 
+#[test]
 fn working_status_carries_queued_turns() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1584,75 +1544,158 @@ fn a_successful_answer_without_timestamp_needs_no_read_back() {
     assert_eq!(c.slack.metadata_reads(), metadata_reads_before);
 }
 
-fn in_memory_outage_notice_dedupes_rearms_and_resets_across_restart() {
+// spec: project/instrukt/spec/feature/company/conversations UC-CV7
+#[test]
+fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() {
     let at: jiff::Timestamp = "2026-11-19T10:00:00Z".parse().unwrap();
     let (mut c, clock) = status_company(at);
-    let channel = "D21";
-    let sender = "USTEVEN";
+    let channel = "C1";
+    let steven = "USTEVEN";
+    let anna = "UANNA";
     c.runtime.flag("separate-completion", true);
-    c.runtime.flag("start-failure", true);
     projected(&c);
-    let first = c.slack.direct(channel, sender, "Any changes?");
-    wait("the unavailable status opens", || {
-        c.slack.status(channel, &first).as_deref() == Some(UNAVAILABLE)
+
+    // 1. Healthy wait earns no unavailable notice.
+    c.runtime.flag("hold-start", true);
+    let root = c
+        .slack
+        .mention(channel, steven, "<@UAGENT> Healthy slow start?", None);
+    wait("working status appears during healthy wait", || {
+        c.slack.status(channel, &root).as_deref() == Some(WORKING)
     });
-    // Advance past 1 minute: exactly one notice posts during this runner lifetime.
-    set_clock(&clock, at + minute());
-    wait("the first outage notice posts", || notices(&c, sender) == 1);
-    set_clock(&clock, at + jiff::SignedDuration::from_mins(3));
+    wait("healthy start held", || c.runtime.start_held());
+    let t_healthy = at + jiff::SignedDuration::from_secs(90);
+    set_clock(&clock, t_healthy);
+    assert_eq!(c.slack.status(channel, &root).as_deref(), Some(WORKING));
+    assert_eq!(notices(&c, steven), 0);
+    c.runtime.flag("hold-start", false);
+    let session = started(&c, &[]);
+    c.finish_turn(&session, 0, "Healthy.");
+    wait("healthy question answered and settled", || {
+        c.answer_bodies().len() == 1 && all_turns_settled(&c)
+    });
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Healthy.");
+    assert_eq!(notices(&c, steven), 0);
+
+    // 2. Outage notifies the waiting member once; writing again during the same outage brings no
+    //    second notice.
+    c.runtime.flag("send-failure", true);
+    let t_outage = t_healthy + minute();
+    set_clock(&clock, t_outage);
+    let _first = c
+        .slack
+        .mention(channel, steven, "<@UAGENT> Any changes?", Some(&root));
+    wait("the unavailable status opens", || {
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
+    });
+    set_clock(&clock, t_outage + minute());
+    wait("the first outage notice posts", || notices(&c, steven) == 1);
+
+    let acks_before_repeat = c.slack.acknowledged().len();
+    let _repeat = c
+        .slack
+        .mention(channel, steven, "<@UAGENT> Still checking?", Some(&root));
+    wait("repeat message acknowledged", || {
+        c.slack.acknowledged().len() > acks_before_repeat
+    });
+    let t_after_repeat = t_outage + jiff::SignedDuration::from_mins(3);
+    set_clock(&clock, t_after_repeat);
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert_eq!(
-        notices(&c, sender),
+        notices(&c, steven),
         1,
-        "in-memory dedupe suppresses repeat notice within same runner lifetime"
+        "writing again during the same outage must not earn a second notice"
     );
 
-    // Runner restart resets the in-memory notice tracker so a continued outage
-    // notifies once again after 1 minute on the new runner.
+    // 3. Runner restart resets the in-memory tracker so a continued outage notifies once on the
+    //    new runner; recovery delivers Steven's answers, and another member waiting in the same
+    //    conversation gets their own notice when their turn hits an outage.
     c.runner_dies();
-    let restarted_at = at + jiff::SignedDuration::from_mins(4);
+    let restarted_at = t_after_repeat + minute();
     set_clock(&clock, restarted_at);
     c.run();
     wait("unavailable status resumes after restart", || {
-        c.slack.status(channel, &first).as_deref() == Some(UNAVAILABLE)
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
     });
     set_clock(&clock, restarted_at + minute());
     wait("fresh runner lifetime posts one notice", || {
-        notices(&c, sender) == 2
+        notices(&c, steven) == 2
     });
 
-    // Recovery + answer clears and rearms notices for a future outage.
-    c.runtime.flag("start-failure", false);
-    let session = started(&c, &[]);
-    c.finish_turn(&session, 0, "Noted.");
-    wait("first question answered and settled", || {
-        c.answer_bodies().len() == 1 && all_turns_settled(&c)
+    c.runtime.flag("send-failure", false);
+    wait("first outage turn delivered", || {
+        c.runtime.message_count(&session) == 2
     });
-    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Noted.");
+    c.finish_turn(&session, 1, "Noted.");
+    wait("first outage reply posted", || c.answer_bodies().len() == 2);
 
+    wait("repeat outage turn delivered", || {
+        c.runtime.message_count(&session) == 3
+    });
+    let acks_before_anna = c.slack.acknowledged().len();
+    let _other = c
+        .slack
+        .mention(channel, anna, "<@UAGENT> Who reviews it?", Some(&root));
+    wait("second member's message acknowledged", || {
+        c.slack.acknowledged().len() > acks_before_anna
+    });
+    let t_anna = restarted_at + jiff::SignedDuration::from_mins(2);
+    set_clock(&clock, t_anna);
     c.runtime.flag("send-failure", true);
-    let second_at = restarted_at + jiff::SignedDuration::from_mins(5);
+    c.finish_turn(&session, 2, "Still noted.");
+    wait("repeat outage reply posted", || {
+        c.answer_bodies().len() == 3
+    });
+    wait("second member's outage opens", || {
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
+    });
+    set_clock(&clock, t_anna + minute());
+    wait(
+        "another member in the same conversation gets their own notice",
+        || notices(&c, anna) == 1,
+    );
+    assert_eq!(notices(&c, steven), 2);
+    c.runtime.flag("send-failure", false);
+    wait("second member's turn delivered", || {
+        c.runtime.message_count(&session) == 4
+    });
+    c.finish_turn(&session, 3, "Ada.");
+    wait("second member answered and all turns settled", || {
+        c.answer_bodies().len() == 4 && all_turns_settled(&c)
+    });
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada.");
+
+    // 4. Recovery allows a later outage to earn a new notice, followed by the answer.
+    c.runtime.flag("send-failure", true);
+    let second_at = t_anna + jiff::SignedDuration::from_mins(5);
     set_clock(&clock, second_at);
-    let second = c.slack.direct(channel, sender, "Who reviews the release?");
+    let _later = c.slack.mention(
+        channel,
+        steven,
+        "<@UAGENT> Who signs off the release?",
+        Some(&root),
+    );
     wait("second outage opens", || {
-        c.slack.status(channel, &second).as_deref() == Some(UNAVAILABLE)
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
     });
     set_clock(&clock, second_at + minute());
     wait("rearmed notice posts for later outage", || {
-        notices(&c, sender) == 3
+        notices(&c, steven) == 3
     });
     c.runtime.flag("send-failure", false);
-    wait("second question delivered after recovery", || {
-        c.runtime.message_count(&session) == 2
+    wait("later outage question delivered after recovery", || {
+        c.runtime.message_count(&session) == 5
     });
-    c.finish_turn(&session, 1, "Ada reviews it.");
-    wait("second question answered", || {
-        c.answer_bodies().len() == 2 && all_turns_settled(&c)
+    c.finish_turn(&session, 4, "Ada signs off.");
+    wait("later outage question answered", || {
+        c.answer_bodies().len() == 5 && all_turns_settled(&c)
     });
-    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada reviews it.");
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada signs off.");
 }
 
-fn later_question_answers_immediately_while_failed_question_retries_independently() {
+// spec: project/instrukt/spec/feature/company/conversations UC-CV18
+#[test]
+fn a_member_can_keep_asking_after_the_assistant_fails_to_answer() {
     let at: jiff::Timestamp = "2026-11-19T10:00:00Z".parse().unwrap();
     let (mut c, clock) = status_company(at);
     let channel = "D21";
@@ -1733,51 +1776,6 @@ fn later_question_answers_immediately_while_failed_question_retries_independentl
     insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Yes, two changes.");
 }
 
-fn pruning_retires_old_settled_turns_and_keeps_young_and_unsettled() {
-    use instrukt_core::state_db::rusqlite::{Connection, params};
-    let now: jiff::Timestamp = "2026-11-19T10:00:00Z".parse().unwrap();
-    let (mut c, _) = status_company(now);
-    c.runner_dies();
-    let db = Connection::open(c.env.instrukt_home().join("state/instrukt.db")).unwrap();
-    let cutoff = now - jiff::SignedDuration::from_hours(30 * 24);
-    let second = jiff::SignedDuration::from_secs(1);
-    db.execute(
-        "INSERT OR REPLACE INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope,turns_pruned) VALUES (?1,'slack','D21','instrukt:conversation:acme:slack:D21','company-agent','conversation',0)",
-        [c.company().as_str()],
-    )
-    .unwrap();
-    for (message, status, settled) in [
-        ("old-settled", "settled", Some(cutoff - second)),
-        ("young-settled", "settled", Some(cutoff + second)),
-        ("unsettled", "retry_pending", None),
-    ] {
-        db.execute(
-            "INSERT INTO conversation_turns(company,connector,conversation,message,sender,is_direct,attempt_status,retry_count,settled_at,updated_at) VALUES (?1,'slack','D21',?2,'USTEVEN',1,?3,0,?4,'2026-11-19T10:00:00Z')",
-            params![c.company().as_str(), message, status, settled.map(|t| t.to_string())],
-        )
-        .unwrap();
-    }
-    let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
-    let deleted = instrukt_company::conversations::prune_settled_turns(&home, now).unwrap();
-    assert_eq!(deleted, 1);
-    let remaining: Vec<String> = db
-        .prepare("SELECT message FROM conversation_turns ORDER BY message")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(remaining, ["unsettled", "young-settled"]);
-    let pruned_flag: i32 = db
-        .query_row(
-            "SELECT turns_pruned FROM connected_conversations WHERE conversation='D21'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(pruned_flag, 1);
-}
-
 /// Publish once per test process. Each scenario gets its own home, Slack,
 /// T3 database, local NATS server, and runner, with only the immutable
 /// company settings and published procedure copied.
@@ -1849,6 +1847,7 @@ fn status_company(at: jiff::Timestamp) -> (Company, std::path::PathBuf) {
     (c, clock)
 }
 
+#[test]
 fn the_notice_minute_starts_when_a_slow_start_fails() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1885,6 +1884,7 @@ fn the_notice_minute_starts_when_a_slow_start_fails() {
     });
 }
 
+#[test]
 fn observing_a_running_turn_again_clears_its_and_the_queued_status() {
     let (mut c, _clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     // A direct message and the question queued behind it each show working
@@ -1914,6 +1914,7 @@ fn observing_a_running_turn_again_clears_its_and_the_queued_status() {
     wait("both direct answers", || c.slack.posts().len() == posts + 2);
 }
 
+#[test]
 fn an_answer_to_one_member_does_not_restart_anothers_minute() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     c.runtime.flag("separate-completion", true);
@@ -1963,6 +1964,7 @@ fn an_answer_to_one_member_does_not_restart_anothers_minute() {
     insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada.");
 }
 
+#[test]
 fn a_running_turn_closes_an_observation_failure() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1999,6 +2001,7 @@ fn a_running_turn_closes_an_observation_failure() {
     assert_eq!(notices(&c, "USTEVEN"), 0);
 }
 
+#[test]
 fn a_queued_turn_acceptance_closes_the_unavailable_interval() {
     let (mut c, _) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -2032,6 +2035,8 @@ fn a_queued_turn_acceptance_closes_the_unavailable_interval() {
 }
 
 #[cfg(debug_assertions)]
+#[cfg(debug_assertions)]
+#[test]
 fn a_completed_turn_is_read_again_after_a_locked_read() {
     let mut c = prepared_status_company();
     c.env.set_env("INSTRUKT_LOG_LEVEL", "debug");

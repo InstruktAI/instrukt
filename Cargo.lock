@@ -2531,6 +2531,7 @@ dependencies = [
 name = "instrukt-test-support"
 version = "0.1.0"
 dependencies = [
+ "form_urlencoded",
  "instrukt-core",
  "jiff 0.2.39",
  "jsonwebtoken 9.3.1",
