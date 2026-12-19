@@ -260,7 +260,11 @@ checkout-local, owned by `work` for `kind: task` todos).
 | --- | --- | --- |
 | `instrukt.yaml` | the global configuration layer (runtime choice, App public profiles and fallback identity, non-bot git authors, module switches, runner settings, global `llm` model endpoints) | the user |
 | `agents.yaml` | the user's overrides of the shipped role map (class, scoped `can` bundles, ordered model candidates, App references) and provider-instance profiles; optional | the user; the defaults are in the program (`project/instrukt/spec/feature/configuration/agent-selection`) |
+<!-- planned-change:macos-stable-binary-signing -->
 | `secrets.env` | one owner-only machine-local source for all instrukt secrets, read by every path | protected secrets commands; agent runtimes' model-provider keys remain with the selected runtime, and API keys for configured capability-free model endpoints (`llm.*`) are instrukt secrets (`project/instrukt/spec/feature/configuration/owned-files`) |
+<!-- change:macos-stable-binary-signing -->
+| `secrets.env` | one owner-only machine-local source for configured and state instrukt secrets included in encrypted home backups, read by every path (excludes non-exportable macOS `signing/` credentials) | protected secrets commands; agent runtimes' model-provider keys remain with the selected runtime, and API keys for configured capability-free model endpoints (`llm.*`) are instrukt secrets (`project/instrukt/spec/feature/configuration/owned-files`, `project/instrukt/design/architecture/homes`) |
+<!-- /planned-change:macos-stable-binary-signing -->
 <!-- planned:macos-stable-binary-signing -->
 | `signing/` | macOS-only `0700` machine-local code-signing store (`code-signing.keychain-db`, `0600` `unlock-secret`, creation-time `0600` encrypted backup `authority-backup.p12` + `authority-backup.passphrase`, and `signing.lock`); never backed up or restored across machines (`project/instrukt/spec/feature/distribution/release-installer`) | created once on first live macOS binary installation when absent; never recreated automatically on failure |
 <!-- /planned:macos-stable-binary-signing -->
