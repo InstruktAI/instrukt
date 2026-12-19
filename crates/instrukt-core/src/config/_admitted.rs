@@ -140,6 +140,9 @@ pub struct AdmittedProject {
     /// finding at `review.automatic` that needs no GitHub. Whether the two
     /// identities are ready is asked where review is done.
     pub review: bool,
+    /// Contributor pull-request intake switched on with automatic review and
+    /// todos admitted and no finding at `review.contributor_intake`.
+    pub contributor_intake: bool,
     /// Worktree reclamation of the declared regenerable output admitted: no
     /// finding stands at `regenerable`.
     pub reclamation: bool,
@@ -792,6 +795,14 @@ fn admit_project(
         && !findings
             .iter()
             .any(|f| f.key == super::_review::REVIEW_AUTOMATIC_KEY);
+    let contributor_intake = review
+        && todos
+        && config
+            .review_contributor_intake()
+            .map_err(|error| unreadable(document.clone(), &error))?
+        && !findings
+            .iter()
+            .any(|f| f.key == super::_review::REVIEW_CONTRIBUTOR_INTAKE_KEY);
     let reclamation = !findings
         .iter()
         .any(super::_regenerable::withholds_reclamation);
@@ -805,6 +816,7 @@ fn admit_project(
             events,
             history,
             review,
+            contributor_intake,
             reclamation,
         },
         findings,

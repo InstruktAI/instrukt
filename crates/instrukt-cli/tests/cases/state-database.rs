@@ -339,7 +339,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 65);
+    assert_eq!(current, 66);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -358,7 +358,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+        "DROP TABLE IF EXISTS outside_pull_requests;
+         CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
          CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
          ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
@@ -544,7 +545,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+        "DROP TABLE IF EXISTS outside_pull_requests;
+         CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
          CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
          ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
@@ -720,7 +722,8 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         })
         .unwrap();
     db.execute_batch(
-        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+        "DROP TABLE IF EXISTS outside_pull_requests;
+         CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
          CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
          ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
@@ -1538,7 +1541,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 65; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 66; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);

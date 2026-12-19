@@ -403,6 +403,17 @@ Every reflection read runs lock-free via WAL snapshot, and every write runs in
 a short local transaction under `state/writer.lock` that never spans GitHub
 REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
 
+<!-- planned:external-pr-intake -->
+- **`outside_pull_requests`** — Nature: `Authoritative operational state`
+  (outside PR mechanical results, private pre-decision assessments, owner
+  decisions, and permanent adopted-PR exclusions); Owner: `work`; added in
+  schema v66 (`project/instrukt/spec/feature/runner/contributor-pull-requests`).
+  Key: `(project, pr_number, head_sha)`, with a partial unique index on
+  `(project, pr_number) WHERE decision = 'adopted'` guaranteeing at most one
+  adoption per outside pull request and preventing re-intake after later fork
+  pushes. Private `assessment_json` is pruned when an owner adopts or declines.
+<!-- /planned:external-pr-intake -->
+
 - **`github_surface_cursors`** — Nature: `External bookkeeping` (compact
   correlation bookmark); Owner: `work`; Loss cost: `a conditional cold re-read`
   (re-scans comments once; thread context falls back to the bounded recent

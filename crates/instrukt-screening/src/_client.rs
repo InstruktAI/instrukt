@@ -105,7 +105,7 @@ impl fmt::Display for EntryRefusal {
 
 /// Non-defect refusal returned by a capability-free call.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CallRefusal {
+pub enum CallRefusal {
     /// Prerequisite or input check failed before any HTTP call.
     Entry(EntryRefusal),
     /// The model did not finish its answer with `finish_reason == "stop"`
@@ -143,7 +143,7 @@ impl fmt::Display for CallRefusal {
 
 /// Outcome of one capability-free call.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CallOutcome {
+pub enum CallOutcome {
     /// Complete bounded text answer (`finish_reason == "stop"`).
     Answered(String),
     /// Refused at entry, or every configured endpoint ended in a post-call refusal.
@@ -170,6 +170,37 @@ pub enum CallDefect {
     Runtime(String),
     #[error("cryptographic random source unavailable")]
     RandomSource,
+}
+
+/// Synchronous wrapper around [`call_async`] using the workspace-shared Tokio
+/// runtime bridge (`project/instrukt/spec/feature/screening/capability-free-calls`).
+pub fn call(
+    admission: &LlmAdmission<LlmEndpoints>,
+    prompt: &str,
+    max_tokens: Option<u32>,
+    gate: &Gate,
+    meter: Option<(&CallMeter, &str)>,
+    budget: OrderedBudget,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<CallOutcome, CallDefect> {
+    instrukt_outside::runtime::block_on(call_async(
+        admission, prompt, max_tokens, gate, meter, budget, stop,
+    ))
+    .map_err(|error| CallDefect::Runtime(error.to_string()))?
+}
+
+/// Sends one capability-free prompt across the admitted endpoints in failover
+/// order (`project/instrukt/spec/feature/screening/capability-free-calls`).
+pub async fn call_async(
+    admission: &LlmAdmission<LlmEndpoints>,
+    prompt: &str,
+    max_tokens: Option<u32>,
+    gate: &Gate,
+    meter: Option<(&CallMeter, &str)>,
+    budget: OrderedBudget,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Result<CallOutcome, CallDefect> {
+    call_with_budget(admission, prompt, max_tokens, gate, meter, budget, stop).await
 }
 
 pub(crate) async fn call_with_budget(

@@ -153,6 +153,10 @@ impl Work {
         &self.home
     }
 
+    pub(crate) fn github_access(&self) -> Arc<GitHubAccess> {
+        Arc::clone(&self.github)
+    }
+
     pub(crate) fn env(&self) -> &Env {
         &self.env
     }
@@ -166,5 +170,6 @@ impl Work {
     }
 }
 
+pub mod intake;
 pub mod review;
 pub mod suppressions;

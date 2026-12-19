@@ -16,20 +16,23 @@ handles them in bounded, staged steps before any tool-capable agent, project
 secret, or local build touches their content:
 
 1. **Model-free mechanical checks** enforce the structural outside-contribution
-   bar as a required pull-request check and reject non-conforming heads with
-   actionable failure details before any model is called.
+   bar as a required pull-request check (`instrukt/contributor-bar`) and reject
+   non-conforming heads with actionable failure details before any model is
+   called.
 2. **Untrusted-text screening** flags obvious prompt injection on passing heads
    without granting trust (`project/instrukt/spec/feature/screening/untrusted-text-screening`).
 3. **Tool-less assessment** uses a single capability-free model call
    (`project/instrukt/spec/feature/screening/capability-free-calls`) to prepare
-   advisory context for a project owner.
-4. **Owner decision** puts the summary, bar assessment, screening flag (if any),
-   and recommendation for an exact head commit to a project owner, who decides
-   by reading the original pull request.
+   private advisory context for a project owner.
+4. **Owner decision** puts a reference-only alert (exact head commit, screening
+   flag, recommendation, and original pull-request link) to a project owner,
+   who inspects the private advice and decides by reading the original pull
+   request.
 5. **Adoption into a todo** turns an adopted head commit into an ordinary
-   tracked todo carrying that exact head's commits (preserving contributor
-   authorship) so the standard lifecycle delivers the change without merging
-   the outside pull request directly.
+   tracked `change` todo whose initial worktree starts at that exact decided
+   head (preserving contributor authorship) while its review base stays at the
+   canonical merge base preceding the contribution, so the standard lifecycle
+   delivers the change without merging the outside pull request directly.
 
 What bounds the risk is that nothing before explicit owner adoption has tools,
 project credentials, or local execution, that an owner decides by reading the
@@ -41,84 +44,116 @@ tool-less assessment are advisory aids, never safety gates.
 
 ### Activation
 
-Contributor pull-request intake operates only on projects opted in to
-pull-request observation and contributor intake
-(`project/instrukt/spec/feature/runner/pull-request-review`, Observation). A
-project not opted in observes no outside pull requests, posts no checks or
-comments, and closes nothing.
+Contributor pull-request intake is opt-in per project via
+`review.contributor_intake: true` in the project layer (default `false`;
+`project/instrukt/spec/feature/configuration/layered-configuration`), requiring
+`review.automatic: true` and `modules.todos: true`. A project where
+`review.contributor_intake` is off observes no outside pull requests, posts no
+contributor-bar checks or comments, and closes nothing.
+
+On opted-in projects, trusted and candidate heads that receive an approving
+`instrukt/review` status also receive `instrukt/contributor-bar: success`
+("Not an outside contribution") so branch protection requiring
+`instrukt/contributor-bar` never blocks ordinary deliveries.
 
 ### Eligibility
 
-In an opted-in project, a pull request enters contributor intake when it is
-open, not a draft, not owned by a todo's work lifecycle
-(`project/instrukt/spec/feature/work/github-record`), not already adopted into
-a todo, not opened by an automated dependency-update bot or the reviewer
-identity's own bot, and excluded from automatic pull-request review solely
-because its head branch lives in a fork or its author is outside the project's
-trusted authors
-(`project/instrukt/spec/feature/runner/pull-request-review`, Which heads are
-reviewed).
+In an opted-in project, open pull requests from the runner's shared conditional
+listing (`project/instrukt/spec/feature/runner/pull-request-review`,
+Observation) are partitioned before fork inspection so excluded pull requests
+never leak into intake:
+
+- Excluded from both automatic review and contributor intake: drafts,
+  unreadable metadata (including deleted forks with missing `head.repo`),
+  todo-owned pull requests (`project/instrukt/spec/feature/work/github-record`),
+  already-adopted outside pull requests, pull requests opened by the reviewer
+  identity's own bot, and pull requests opened by recognized automated
+  dependency-update bots (identified by bot identity, never branch name).
+- Trusted pull requests (in-repo head branch and trusted human or configured
+  App bot author) enter automatic pull-request review.
+- All remaining open, ready pull requests (fork head branch or author outside
+  trusted authors) enter contributor pull-request intake.
 
 Contributors without write access reach no agent through pull-request comments;
-they respond to mechanical check findings by pushing a new head. Before
-adoption, each observed head commit is processed at most once through the
-pre-adoption stages; a new push is a new head and starts again from Stage 1.
-Once an outside pull request is adopted, it leaves contributor intake
-permanently: later pushes to the contributor's fork reach nothing — no checks,
-no screening, no assessment, no owner escalation, and no second adoption.
+they respond to mechanical check findings by updating the pull-request
+description or pushing a new head. Before adoption, each `(head_sha,
+proposal_digest)` snapshot is processed at most once; editing the description
+or pushing a new commit changes the snapshot and re-runs Stage 1. Once an
+outside pull request is adopted, it leaves contributor intake permanently:
+later pushes to the contributor's fork reach nothing — no checks, no screening,
+no assessment, no owner escalation, and no second adoption.
 
 ### Stage 1 — Model-free mechanical checks
 
-Before any model call, the current head is evaluated purely mechanically against
-the project's outside-contribution bar and reported through a required check on
-the pull request:
+Before any model call, the current head is evaluated purely mechanically from
+GitHub API data (zero local checkout or fork fetch) and reported through the
+reviewer-App commit status `instrukt/contributor-bar`:
 
 | Check | Requirement |
 | --- | --- |
-| Required PR-template headings | Every required heading from the project's pull-request template is present and non-empty in the pull-request description. A linked issue does not substitute for a filled description. |
-| Size limit | The diff stays within the project's stated outside-contribution size limit. |
-| Protected files | The diff modifies no workflow files (`.github/workflows/**`) and no generated agent entry points. |
-| Hidden or direction-changing Unicode | The pull-request title, description, and diff contain no invisible format/tag characters or bidirectional override characters. |
+| Required PR-template headings | Every required heading from the project's committed pull-request template (`.github/pull_request_template.md`) is present and filled with non-empty prose outside HTML comments. A bare linked issue does not substitute for a filled description. |
+| Size limit | At most 500 changed lines (`additions + deletions`, inclusive), at most 20 changed files (inclusive), and at most 256 KiB UTF-8 total canonical proposal payload. |
+| Protected files | Modifies no workflow files (`.github/workflows/**`) and no generated agent entry points (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`), checking both old and new paths on renames. |
+| Hidden or direction-changing Unicode | The title, description, file paths, and diff text contain no invisible format/tag characters or bidirectional override characters. |
+| Provider completeness | GitHub returned every changed file and diff patch; omitted binary/oversized patches or truncated listings fail closed as incomplete rather than passing. |
 
-A head that fails any mechanical check fails that required check with output
-naming every unmet requirement and stops before any model call: no screening
-call, no tool-less assessment, and no local checkout or build occur.
+A head that fails any mechanical check or is incomplete fails
+`instrukt/contributor-bar`, posts or updates one fixed bot-authored findings
+comment on the pull request naming every unmet requirement (linked from the
+status `target_url`), stays silent to the project owner, and stops before any
+model call: no screening call, no tool-less assessment, and no local checkout
+or build occur.
 
 ### Stage 2 — Untrusted-text screening
 
-A head that passes Stage 1 is screened once as untrusted text under
+A head that passes Stage 1 is screened once per `(head_sha, proposal_digest)`
+as untrusted text under
 `project/instrukt/spec/feature/screening/untrusted-text-screening`. Screening
 catches obvious injection and records whether the head was flagged; it provides
-no safety guarantee and grants no authority.
+no safety guarantee and grants no authority. Screening refusal, waiting,
+cancellation, or operational defects defer processing without fabricating
+advice or admitting adoption.
 
 ### Stage 3 — Tool-less assessment
 
 A head that passes Stage 1 and completes Stage 2 is assessed once through a
 single capability-free model call
 (`project/instrukt/spec/feature/screening/capability-free-calls`) with no tools,
-no project secrets, and no local execution. The assessment produces advisory
-output for a project owner covering:
+no project secrets, and no local execution. The assessment parses a strict JSON
+object producing private advisory output for a project owner covering:
 
 - a concise summary of the proposed change;
 - judgment of the judged outside-contribution bar requirements: whether the pull
   request states a real problem the change solves, describes the change and
   verification adequately for an owner to decide (recognizing that "tests pass"
   alone is not verification evidence), and explicitly calls out any
-  documentation snippet changes (since snippets instruct agents); and
-- an adopt or decline recommendation.
+  documentation snippet changes under `docs/` (since snippets instruct agents);
+  and
+- an `adopt` or `decline` recommendation.
 
 The tool-less assessment is advice for the owner, never a safety gate. A chain
 of model judgments adds no independent security: if screening misses an attack,
 the tool-less assessment reading the same text can miss it too
-(`system/principle/security-under-compromise`).
+(`system/principle/security-under-compromise`). Private assessment text is
+never posted publicly on GitHub or carried inside alert summaries.
 
 ### Stage 4 — Owner decision
 
-Every assessed outside pull request head is put to a project owner with its
-exact head commit identity, screening flag (if any), summary, contribution-bar
-assessment, recommendation, and a direct link to the original pull request. The
-owner decides whether to adopt that exact head or decline by reading the
-original pull request.
+Every assessed outside pull request head triggers one private, reference-only
+owner alert through the existing notification home
+(`project/instrukt/spec/feature/runner/anomaly-notification`) carrying the pull
+request reference, exact head commit identity, screening flag boolean,
+recommendation, and direct link to the original pull request. The owner
+inspects the private assessment through `instrukt review outside show <number>`
+(and lists tracked proposals via `instrukt review outside list`, both gated
+behind `installation-write` so focused worker roles cannot read pre-adoption
+proposals) and decides by reading the original pull request.
+
+An owner records their decision either locally via `instrukt review outside
+adopt|decline <number> --head <40-hex-sha>` (gated behind `installation-write`)
+or on GitHub via an owner-verified comment `@<author-app> adopt|decline
+<40-hex-sha>` whose author and every editor hold verified project-owner
+standing (`project/instrukt/spec/feature/work/github-record`).
 
 Until an owner explicitly adopts a head, nothing outside-authored runs locally,
 accesses project secrets, or enters a tool-capable agent session; any CI runs
@@ -129,8 +164,8 @@ without project secrets.
 
 | Owner decision | Outcome |
 | --- | --- |
-| **Adopt** | Bound strictly to the exact head commit the owner decided on: creates a tracked todo whose `input` carries the pull request as its intent and brings only that exact decided head's commits into the todo's work branch while preserving the contributor's commit authorship. A newer head pushed after the owner's reading is never admitted by that adoption. The outside pull request leaves intake permanently and remains open with a link to where the work continues, noting that later pushes to the contributor's fork reach nothing. |
-| **Decline** | Closes the outside pull request with the owner's decision. No todo is created and no outside-authored code is checked out or built locally. |
+| **Adopt** | Live-verifies the pull request is open at the exact decided head commit and matching `proposal_digest`, fetches `refs/pull/<N>/head` into isolated `refs/instrukt/adopted-pr/<N>` verifying exact SHA equality, computes the canonical merge base preceding the contribution, creates a tracked `change` todo carrying the proposal reference, and permanently marks the pull request adopted in `state/instrukt.db` (`outside_pull_requests`, pruning private assessment prose). Initial workspace placement starts `<slug>/work` at the exact decided head commit (preserving contributor authorship) while recording the canonical merge base as `base_head` so independent review and writer attribution cover every contributor commit. The outside pull request leaves intake permanently and remains open with a link to where work continues, noting that later pushes to the contributor's fork reach nothing. |
+| **Decline** | Posts the owner's decline decision and closes the outside pull request on GitHub, recording `declined` and pruning private assessment prose. No todo is created and no outside-authored code is fetched, checked out, or executed locally. |
 
 Once adopted, the todo follows the ordinary lifecycle
 (`project/instrukt/spec/feature/workflow/delivery-cycle`) from independent
@@ -141,17 +176,21 @@ involved on the adopted todo's pull request or when project
 (`project/instrukt/spec/feature/workflow/integration-gate`). There is no
 separate path that merges an outside pull request directly.
 
-When the adopted todo delivers to the canonical branch, the outside pull request
-is closed with a link to the delivered change.
+When the adopted todo delivers to the canonical branch, delivery reflection
+posts a link to the delivered commit and closes the outside pull request
+idempotently.
 
-### Observation, cost, and concurrency
+### Observation, state, cost, and concurrency
 
 Outside pull-request observation reuses the runner's existing conditional
 pull-request listing (`project/instrukt/spec/feature/runner/pull-request-review`,
 Observation) and outside gate (`project/instrukt/design/architecture/outside-gate`,
-`sdlc/policy/outside-call-cost`). Pre-adoption stages consume no orchestrator
-session and no local worktree. Each head is checked, screened, and assessed at
-most once; ordinary runner concurrency limits apply from adoption onward.
+`sdlc/policy/outside-call-cost`). Durable intake records live in one compact
+Work-owned table `outside_pull_requests` inside `state/instrukt.db`
+(`project/instrukt/spec/feature/work/state-database`) with a unique partial
+index enforcing at most one adoption per `(project, pr_number)`. Pre-adoption
+stages consume no orchestrator session and no local worktree. Ordinary runner
+concurrency limits apply from adoption onward.
 
 ### Contributor documentation
 
@@ -161,11 +200,11 @@ where contributors encounter it on GitHub:
 - `CONTRIBUTING.md` states that an outside pull request is a proposal an owner
   may adopt or decline with no promise of review or merge, and documents the
   mechanical and judged contribution bar.
-- The repository pull-request template asks how the problem was found, how the
-  change was checked, and what was observed (noting that "tests pass" alone is
-  not evidence).
-- `README.md` points contributors to the contributing guide and pull-request
-  template.
+- `.github/pull_request_template.md` asks for the problem, how it was found,
+  what changed, how it was checked and what was observed ("tests pass" alone is
+  not evidence), and any documentation snippet changes.
+- `README.md` points contributors to `CONTRIBUTING.md` and
+  `.github/pull_request_template.md`.
 
 ## Use cases
 
@@ -228,5 +267,7 @@ And no todo is created and no outside-authored code is checked out or executed l
 - project/instrukt/spec/feature/screening/capability-free-calls
 - project/instrukt/spec/feature/work/review-conversation
 - project/instrukt/spec/feature/work/github-record
+- project/instrukt/spec/feature/work/state-database
+- project/instrukt/spec/feature/configuration/layered-configuration
 - project/instrukt/spec/feature/workflow/delivery-cycle
 - project/instrukt/design/architecture/homes

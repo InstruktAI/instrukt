@@ -181,6 +181,42 @@ pub(super) const SCHEMA: Schema = Schema {
         Migration::Step(migrate_v63_subtract_drift),
         Migration::Step(migrate_v64_subtract_runner_drift),
         Migration::Step(migrate_v65_simplify_withdrawal_and_company_outbox),
+        Migration::Sql(
+            "CREATE TABLE outside_pull_requests (
+                 project                 TEXT NOT NULL,
+                 pr_number               INTEGER NOT NULL,
+                 head_sha                TEXT NOT NULL,
+                 proposal_digest         TEXT NOT NULL,
+                 base_sha                TEXT NOT NULL DEFAULT '',
+                 pr_title                TEXT NOT NULL DEFAULT '',
+                 pr_author               TEXT NOT NULL DEFAULT '',
+                 pr_url                  TEXT NOT NULL DEFAULT '',
+                 stage1_status           TEXT NOT NULL CHECK (stage1_status IN ('passed', 'failed', 'incomplete')),
+                 stage1_findings_json    TEXT NOT NULL DEFAULT '[]',
+                 status_published_digest TEXT,
+                 findings_comment_id     INTEGER,
+                 screening_flagged       INTEGER,
+                 assessment_json         TEXT,
+                 notified_at             TEXT,
+                 decision                TEXT CHECK (decision IS NULL OR decision IN ('adopted', 'declined')),
+                 decision_actor          TEXT,
+                 decision_source         TEXT,
+                 decided_at              TEXT,
+                 adopted_todo_id         TEXT,
+                 adopted_todo_slug       TEXT,
+                 adopted_base_sha        TEXT,
+                 adoption_comment_posted INTEGER NOT NULL DEFAULT 0,
+                 delivery_closed_at      TEXT,
+                 updated_at              TEXT NOT NULL,
+                 PRIMARY KEY (project, pr_number, head_sha)
+             );
+             CREATE UNIQUE INDEX outside_pull_requests_one_adoption
+                 ON outside_pull_requests (project, pr_number)
+                 WHERE decision = 'adopted';
+             CREATE INDEX outside_pull_requests_adopted_todo
+                 ON outside_pull_requests (project, adopted_todo_id)
+                 WHERE adopted_todo_id IS NOT NULL;",
+        ),
     ],
 };
 

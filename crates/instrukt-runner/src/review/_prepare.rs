@@ -16,6 +16,7 @@ pub(crate) struct PreparedReview {
     pub(super) cached_pulls: Option<Vec<serde_json::Value>>,
     pub(super) identities: Option<crate::interfaces::ReviewIdentities>,
     pub(super) todo_pulls: Option<BTreeSet<u64>>,
+    pub(super) adopted_pulls: Option<BTreeSet<u64>>,
 }
 
 impl PreparedReview {
@@ -31,30 +32,42 @@ impl PreparedReview {
             cached_pulls: None,
             identities: None,
             todo_pulls: None,
+            adopted_pulls: None,
         }
     }
 }
 
-pub(crate) fn classify_eligible_heads(
+pub(crate) fn partition_pulls(
     project: &ProjectSlug,
     pulls: &[serde_json::Value],
     repository: &str,
     identities: &crate::interfaces::ReviewIdentities,
     todo_pulls: &BTreeSet<u64>,
-) -> BTreeMap<CommitSha, Vec<_eligibility::Eligible>> {
+    adopted_pulls: &BTreeSet<u64>,
+) -> (
+    BTreeMap<CommitSha, Vec<_eligibility::Eligible>>,
+    Vec<crate::interfaces::IntakePull>,
+) {
     let mut heads: BTreeMap<CommitSha, Vec<_eligibility::Eligible>> = BTreeMap::new();
+    let mut outside = Vec::new();
     for pull in pulls {
-        match _eligibility::eligibility(pull, repository, identities, todo_pulls) {
-            Ok(eligible) => heads
+        match _eligibility::classify(pull, repository, identities, todo_pulls, adopted_pulls) {
+            _eligibility::PullPartition::Trusted(eligible) => heads
                 .entry(eligible.head.clone())
                 .or_default()
                 .push(eligible),
-            Err(reason) => {
+            _eligibility::PullPartition::Outside(ext) => {
+                outside.push(crate::interfaces::IntakePull {
+                    number: ext.number,
+                    head: ext.head,
+                });
+            }
+            _eligibility::PullPartition::Excluded(reason) => {
                 tracing::debug!(event = "review_pull_ineligible", project = %project, pull = pull["number"].as_u64(), reason = ?reason);
             }
         }
     }
-    heads
+    (heads, outside)
 }
 
 pub(crate) fn publish_trigger_from(
@@ -147,19 +160,27 @@ pub(crate) fn prepare(
             };
         }
     };
-    let heads = classify_eligible_heads(
+    let adopted_pulls = match port.adopted_pulls(&project.slug) {
+        Ok(adopted) => adopted,
+        Err(error) => {
+            tracing::warn!(event = "review_adopted_pulls_unreadable", project = %project.slug, error = %error);
+            BTreeSet::new()
+        }
+    };
+    let (heads, _) = partition_pulls(
         &project.slug,
         &cached_pulls,
         repository,
         &identities,
         &todo_pulls,
+        &adopted_pulls,
     );
     let eligible: Vec<(u64, CommitSha)> = heads
         .iter()
         .flat_map(|(head, at)| at.iter().map(move |pull| (pull.number, head.clone())))
         .collect();
     let publish_trigger = publish_trigger_from(trigger);
-    let github_owed = match port.has_owed_publications(
+    let review_pub_owed = match port.has_owed_publications(
         project,
         &eligible,
         candidate,
@@ -171,12 +192,25 @@ pub(crate) fn prepare(
             true
         }
     };
+    let intake_enabled = considered
+        .config
+        .review_contributor_intake()
+        .unwrap_or(false);
+    let intake_owed = intake_enabled
+        && match port.has_owed_intake(&project.slug) {
+            Ok(owed) => owed,
+            Err(error) => {
+                tracing::warn!(event = "review_owed_intake_unreadable", project = %project.slug, error = %error);
+                true
+            }
+        };
     PreparedReview {
-        github_owed,
+        github_owed: review_pub_owed || intake_owed,
         is_company_repo,
         proposal_plan,
         cached_pulls: Some(cached_pulls),
         identities: Some(identities),
         todo_pulls: Some(todo_pulls),
+        adopted_pulls: Some(adopted_pulls),
     }
 }

@@ -128,6 +128,7 @@ pub(super) struct Publication<'a> {
     project: &'a ProjectSlug,
     repository: &'a str,
     reviewer: &'a Bot,
+    contributor_intake: bool,
     now: Timestamp,
     clock: &'a dyn Fn() -> Timestamp,
 }
@@ -155,9 +156,15 @@ impl<'a> Publication<'a> {
             project: cx.project,
             repository: cx.repository,
             reviewer: cx.reviewer,
+            contributor_intake: false,
             now: cx.now,
             clock: cx.clock,
         })
+    }
+
+    pub(super) fn with_contributor_intake(mut self, enabled: bool) -> Self {
+        self.contributor_intake = enabled;
+        self
     }
 
     fn gh(&self) -> Result<&GitHub, GitHubError> {
@@ -729,6 +736,17 @@ impl<'a> Publication<'a> {
             review_url: link.map(str::to_owned),
             written_at: self.now,
         }));
+        if self.contributor_intake
+            && desired_state == CommitStatusState::Success
+            && let Err(err) = crate::work::intake::publish_not_outside_status(self.gh()?, commit)
+        {
+            tracing::warn!(
+                event = "contributor_bar_not_outside_status_failed",
+                project = %self.project,
+                commit = %commit,
+                error = %err
+            );
+        }
         tracing::info!(event = "review_status_written", project = %self.project, commit = %commit);
         Ok(())
     }

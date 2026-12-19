@@ -1,5 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+assertion_line: 134
 expression: "read(&[\"config\", \"get\"])"
 ---
 modules:
@@ -64,4 +65,5 @@ ci:
 review:
   automatic: false
   owner_approval: false
+  contributor_intake: false
 project: hostile

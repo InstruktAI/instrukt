@@ -30,6 +30,8 @@ mod compressed_units;
 mod computer_fleet_compatibility;
 #[path = "cases/configuration-editing.rs"]
 mod configuration_editing;
+#[path = "cases/contributor-pull-requests.rs"]
+mod contributor_pull_requests;
 #[path = "cases/conversations.rs"]
 mod conversations;
 #[path = "cases/delivery-cycle.rs"]

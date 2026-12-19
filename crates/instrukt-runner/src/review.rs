@@ -25,7 +25,7 @@ use crate::interfaces::{AutomaticReview, ProjectRef};
 use crate::state::RunnerState;
 
 pub use _held::{HeldCandidate, HeldCommit, PresenceAnswer, SessionPresence};
-pub(crate) use _prepare::{PreparedReview, classify_eligible_heads, prepare, publish_trigger_from};
+pub(crate) use _prepare::{PreparedReview, partition_pulls, prepare, publish_trigger_from};
 pub use _presence::RuntimePresence;
 pub use _proposals::ProposalReports;
 pub use _requests::{Disposition, Request, Standing, observed_red, requests};
@@ -236,12 +236,78 @@ pub(crate) fn observe(
         Some(todo_pulls) => todo_pulls,
         None => pass.port.todo_pulls(project)?,
     };
-    let heads = classify_eligible_heads(project, &pulls, pass.repository, &identities, &todo_pulls);
+    let adopted_pulls = match prepared.adopted_pulls {
+        Some(adopted) => adopted,
+        None => pass.port.adopted_pulls(project)?,
+    };
+    let (heads, outside_pulls) = partition_pulls(
+        project,
+        &pulls,
+        pass.repository,
+        &identities,
+        &todo_pulls,
+        &adopted_pulls,
+    );
     let eligible: Vec<(u64, CommitSha)> = heads
         .iter()
         .flat_map(|(head, at)| at.iter().map(move |pull| (pull.number, head.clone())))
         .collect();
     observe_pull_coreview(pass, &heads, trigger);
+    if pass.config.review_contributor_intake().unwrap_or(false) {
+        match pass.port.run_intake_pass(
+            &crate::interfaces::IntakePass {
+                project: pass.project,
+                api_url: pass.api_url,
+                repository: pass.repository,
+                outside_pulls: &outside_pulls,
+            },
+            pass.now,
+        ) {
+            Ok(escalations) => {
+                for esc in escalations {
+                    let short = &esc.head_sha.as_str()[..12];
+                    let flag_label = if esc.screening_flagged {
+                        " [screening flagged]"
+                    } else {
+                        ""
+                    };
+                    let summary = format!(
+                        "Outside PR #{} ({short}) assessed — recommendation: {}{flag_label}. Run `instrukt review outside show {}` to inspect.",
+                        esc.pr_number, esc.recommendation, esc.pr_number
+                    );
+                    let alert = crate::anomaly::OperatorAlert::Explicit {
+                        reference: format!("outside-pr:{}/{}:{}", project, esc.pr_number, short),
+                        role: None,
+                        home: Some(crate::standing::BindingHome::Project(project.clone())),
+                        summary,
+                        deep_link: Some(esc.pr_url),
+                    };
+                    if let Err(err) = crate::anomaly::deliver(
+                        pass.home,
+                        pass.config,
+                        pass.env,
+                        pass.company,
+                        &alert,
+                        pass.now,
+                    ) {
+                        tracing::warn!(
+                            event = "contributor_intake_owner_alert_failed",
+                            project = %project,
+                            pull = esc.pr_number,
+                            error = %err
+                        );
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = "contributor_intake_pass_failed",
+                    project = %project,
+                    error = %error
+                );
+            }
+        }
+    }
     let publish_trigger = publish_trigger_from(trigger);
     let recognised = match pass.port.publish(
         &crate::interfaces::PublishPass {

@@ -17,6 +17,7 @@ pub mod is_safe;
 pub mod mcp;
 pub mod repository;
 pub mod review;
+pub mod review_outside;
 pub mod runner;
 pub mod specs;
 pub mod specs_trace;

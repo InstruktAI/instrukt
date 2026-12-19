@@ -799,6 +799,9 @@ fn refused_findings(
         if super::_review::review_on(before) {
             findings.retain(|f| f.key != super::_review::REVIEW_AUTOMATIC_KEY);
         }
+        if super::_review::contributor_intake_on(before) {
+            findings.retain(|f| f.key != super::_review::REVIEW_CONTRIBUTOR_INTAKE_KEY);
+        }
     }
     if layer.kind() == LayerKind::Global {
         let before_effective = super::_effective::effective_value(Some(before), None)?;

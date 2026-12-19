@@ -86,6 +86,16 @@ pub(super) fn pull_route(state: &mut State, resource: Resource<'_>) -> Result<Re
                 None => Reply::not_found(),
             }
         }
+        ("GET", ["files"]) => {
+            let files = state
+                .repo(full)?
+                .issues
+                .get(&n)
+                .and_then(|issue| issue.pull.as_ref())
+                .map(|p| p.files.clone())
+                .unwrap_or_default();
+            paginate(base, path, query, files)
+        }
         ("GET", ["reviews"]) => {
             let reviews = state.repo(full)?.issues[&n]
                 .pull

@@ -335,10 +335,14 @@ pub(super) fn publish(
     let candidate = pass.candidate;
     let trigger = pass.trigger;
     let project_slug = &project_ref.slug;
-    let owner_approval_required =
-        instrukt_core::config::Configuration::load(home, Some(&project_ref.root))
-            .and_then(|cfg| cfg.review_owner_approval())
-            .map_err(|error| refused(error.to_string()))?;
+    let project_cfg = instrukt_core::config::Configuration::load(home, Some(&project_ref.root))
+        .map_err(|error| refused(error.to_string()))?;
+    let owner_approval_required = project_cfg
+        .review_owner_approval()
+        .map_err(|error| refused(error.to_string()))?;
+    let contributor_intake = project_cfg
+        .review_contributor_intake()
+        .map_err(|error| refused(error.to_string()))?;
     let reviewer = access
         .review_identities()
         .map_err(|error| refused(error.to_string()))?
@@ -351,7 +355,8 @@ pub(super) fn publish(
         reviewer: &reviewer,
         now,
         clock,
-    })?;
+    })?
+    .with_contributor_intake(contributor_intake);
     let (standing, recorded_pull_heads) = match _store::reader(home)? {
         Some(conn) => (
             _store::standing(&conn, project_slug)?,

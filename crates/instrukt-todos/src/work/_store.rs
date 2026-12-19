@@ -3029,7 +3029,8 @@ mod tests {
 
     fn rewind_v63_to_v62(conn: &rusqlite::Connection) {
         conn.execute_batch(
-            "CREATE TABLE withdrawal_intents (
+            "DROP TABLE IF EXISTS outside_pull_requests;
+             CREATE TABLE withdrawal_intents (
                  todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE,
                  branch TEXT,
                  branch_head TEXT,

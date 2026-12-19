@@ -709,8 +709,19 @@ impl<'w> ReflectionSession<'w> {
             }
             let issue_write_owed =
                 reflected.reflection.pending || sign_off_sync_owed || native_sync_owed;
-            let owed =
-                issue_write_owed || _reflect::pull_request_owed(&reflected) || card.is_some();
+            let adopted_delivery_owed = reflected.record.delivery.is_some()
+                && super::intake::adopted_source_for_todo(
+                    self.session.work,
+                    &self.session.project.slug,
+                    &reflected.record.id,
+                )
+                .ok()
+                .flatten()
+                .is_some_and(|src| src.delivery_closed_at.is_none());
+            let owed = issue_write_owed
+                || _reflect::pull_request_owed(&reflected)
+                || card.is_some()
+                || adopted_delivery_owed;
             if owed {
                 if let Some(reason) = self.down_reason() {
                     reflected.reflection.failure = Some(describe(&reason));
@@ -761,6 +772,33 @@ impl<'w> ReflectionSession<'w> {
                             );
                             reflected.reflection.failure = Some(err.to_string());
                         }
+                    } else if adopted_delivery_owed
+                        && let Some(delivery) = &reflected.record.delivery
+                        && let Ok(author_gh) = super::_github::GitHub::for_app(
+                            self.session.work.github_access(),
+                            &self.api_url,
+                            &self.repository,
+                            Some("todo-owner"),
+                            instrukt_core::github::Operation::Author,
+                            self.clock,
+                        )
+                        && let Err(err) = super::intake::close_delivered_source_pr(
+                            self.session.work,
+                            &author_gh,
+                            &self.session.project.slug,
+                            &self.repository,
+                            &reflected.record,
+                            delivery.commit.as_str(),
+                            self.session.now,
+                        )
+                    {
+                        tracing::warn!(
+                            event = "adopted_source_pr_close_pending",
+                            project = %self.session.project.slug,
+                            todo = %reflected.record.slug,
+                            error = %err,
+                            "closing adopted source pull request failed; will retry on next flush"
+                        );
                     }
                     if let Some(error) = &board_error
                         && owing.contains(&id)
