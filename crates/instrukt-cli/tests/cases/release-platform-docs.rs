@@ -502,3 +502,80 @@ fn non_system_checkout_sync_rerenders_global_agent_files_when_release_owns_syste
         "expected global CLAUDE.md to re-render with customops when release owns system, got:\n{after}"
     );
 }
+
+#[test]
+fn repeat_install_renders_newly_enabled_runtime_and_repairs_drifted_global_files() {
+    let env = TestEnv::new();
+    disable_history(&env).unwrap();
+    let _t3 = crate::fixtures::t3::FakeT3::create(&env);
+    crate::common::t3_readiness::configure(
+        &env,
+        vec![crate::common::t3_readiness::provider(
+            "claude",
+            "claudeAgent",
+            true,
+        )],
+        serde_json::json!({}),
+    );
+
+    env.run(env.home(), ["install"]).success();
+    let claude_md = env.home().join(".claude/CLAUDE.md");
+    let codex_md = env.home().join(".codex/AGENTS.md");
+    let original_claude = std::fs::read_to_string(&claude_md).unwrap();
+    assert!(original_claude.contains("instrukt docs get --domain sdlc"));
+    assert!(!codex_md.exists());
+
+    // Enabling a second runtime (`codex`) causes the next `instrukt install` to
+    // render its global agent file even though the binary's platform docs are unchanged.
+    crate::common::t3_readiness::configure(
+        &env,
+        vec![
+            crate::common::t3_readiness::provider("claude", "claudeAgent", true),
+            crate::common::t3_readiness::provider("codex", "codex", true),
+        ],
+        serde_json::json!({}),
+    );
+    let added = env.run(env.home(), ["install", "--json"]).success();
+    let added_json: Value = serde_json::from_slice(&added.get_output().stdout).unwrap();
+    assert!(
+        added_json["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "platform docs" && r["disposition"] == "installed"),
+        "expected platform docs to re-render when codex is enabled, got: {added_json}"
+    );
+    let original_codex = std::fs::read_to_string(&codex_md).unwrap();
+    assert!(original_codex.contains("instrukt docs get --domain sdlc"));
+
+    // Unchanged repeat install reuses without rewriting.
+    let reused = env.run(env.home(), ["install", "--json"]).success();
+    let reused_json: Value = serde_json::from_slice(&reused.get_output().stdout).unwrap();
+    assert!(
+        reused_json["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "platform docs" && r["disposition"] == "reused"),
+        "expected reused platform docs when runtimes and files are unchanged, got: {reused_json}"
+    );
+
+    // Modifying one global file and deleting another are both repaired by `instrukt install`.
+    std::fs::write(&claude_md, "drifted\n").unwrap();
+    std::fs::remove_file(&codex_md).unwrap();
+    let repaired = env.run(env.home(), ["install", "--json"]).success();
+    let repaired_json: Value = serde_json::from_slice(&repaired.get_output().stdout).unwrap();
+    assert!(
+        repaired_json["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "platform docs" && r["disposition"] == "installed"),
+        "expected drifted/deleted global files to be repaired, got: {repaired_json}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&claude_md).unwrap(),
+        original_claude
+    );
+    assert_eq!(std::fs::read_to_string(&codex_md).unwrap(), original_codex);
+}

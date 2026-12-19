@@ -616,12 +616,18 @@ consumer contract; they are not company-base content.
   (`INSTRUKT_SOURCE_COMMIT`), and a length-framed SHA-256 inventory digest over
   the sorted path-and-byte set. Published into the home under the reserved owner
   slug `instrukt-release` (refused as a repository `project` slug in
-  configuration). Provenance (`version`, optional `commit`, `digest`) is
-  recorded in `~/.instrukt/state/publication/release/record.yaml`, outside
+  configuration). Provenance (`version`, optional `commit`, `digest`, and
+  optional `global_state` recording the digest of global-file rendering inputs
+  and each rendered global file/link when `instrukt-release` owns `system`
+  outside development homes) is recorded in
+  `~/.instrukt/state/publication/release/record.yaml`, outside
   `~/.instrukt/state/publication/*.yaml` so local-checkout discovery
   (`PublishedRecord::load_all`) never mistakes it for a local checkout. Which
   positions the release holds is read from `state/publication/claims/`, never
-  duplicated in the release record.
+  duplicated in the release record. Repeated `instrukt install` runs check
+  configured runtimes and on-disk global outputs against `global_state` and
+  re-render whenever enabled runtimes, inputs, or on-disk files/links change,
+  skipping embedded-corpus loading when everything is already current.
 - **Audience & visibility:** the carried bundle is the binary's input to home
   publication (serving this computer's agents through `instrukt docs` and
   global agent files, including `visibility: local` platform snippets) and is

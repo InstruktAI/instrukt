@@ -13,6 +13,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+mod _globals;
+
+pub use _globals::ReleaseGlobalState;
+use _globals::{build_global_state, global_state_is_current};
+
 use super::_company_base::inventory_digest;
 use super::_fingerprint;
 use super::_patch::{Contribution, patch};
@@ -34,7 +39,7 @@ use crate::fsx::LockGuard;
 use crate::home::Home;
 use crate::ids::{CommitSha, DomainName, ProjectSlug};
 use crate::index::GlobalIndex;
-use crate::interfaces::CoreWiring;
+use crate::interfaces::{Answer, CoreWiring};
 
 /// Provenance recorded in `state/publication/release/record.yaml` whenever the
 /// binary publishes release-carried platform documentation into a home.
@@ -47,12 +52,15 @@ pub struct ReleaseRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<CommitSha>,
     pub digest: String,
-    /// Set when `instrukt-release` holds `system` on a non-development home
-    /// and global agent files could not be rendered during the last install
-    /// (e.g., runtime unreachable), so a subsequent `instrukt install` retries
-    /// rendering them without paying that cost on already-converged installs.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub globals_pending: bool,
+    /// Snapshot of global-file rendering inputs (`index.yaml`, global
+    /// `instrukt.yaml`) and each rendered destination/link digest when
+    /// `instrukt-release` owns `system` on a non-development home. Allows
+    /// repeated `instrukt install` calls to verify enabled runtimes and
+    /// on-disk global files in milliseconds without re-parsing the embedded
+    /// corpus, while still re-rendering immediately when runtimes change or
+    /// any global output drifts or goes missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_state: Option<ReleaseGlobalState>,
 }
 
 impl ReleaseRecord {
@@ -478,26 +486,64 @@ where
             .is_some_and(ProjectSlug::is_release_owner)
             && home.domain_dir(domain).is_dir()
     });
-    let globals_current = !holds_system
-        || home.is_development()
-        || wiring.configured_runtimes.is_none()
-        || !previous_record.as_ref().is_some_and(|r| r.globals_pending);
-    if record_matches
-        && retired.is_empty()
-        && all_held_present
-        && home.index_file().is_file()
-        && globals_current
-    {
-        return Ok(ReleaseDocsReport {
-            outcome: ReleaseDocsOutcome::Unchanged { positions: held },
-            version: manifest.version.clone(),
-            commit: manifest.commit.clone(),
-            leftovers: std::mem::take(leftovers),
-            global_files: Vec::new(),
-            links: Vec::new(),
-            findings: Vec::new(),
-            superseded,
-        });
+    let positions_current =
+        record_matches && retired.is_empty() && all_held_present && home.index_file().is_file();
+    let mut prefetched_answer: Option<Answer> = None;
+    if positions_current {
+        if !holds_system || home.is_development() || wiring.configured_runtimes.is_none() {
+            return Ok(ReleaseDocsReport {
+                outcome: ReleaseDocsOutcome::Unchanged { positions: held },
+                version: manifest.version.clone(),
+                commit: manifest.commit.clone(),
+                leftovers: std::mem::take(leftovers),
+                global_files: Vec::new(),
+                links: Vec::new(),
+                findings: Vec::new(),
+                superseded,
+            });
+        }
+        if let Some(runtimes) = wiring.configured_runtimes.as_ref() {
+            let answer = runtimes.configured(home, &config::Env::from_process());
+            match &answer {
+                Answer::Unreachable { runtime, cause } => {
+                    // Positions are current and global files cannot be rendered
+                    // while the runtime is unreachable; avoid re-parsing the
+                    // embedded corpus only to produce the same finding.
+                    return Ok(ReleaseDocsReport {
+                        outcome: ReleaseDocsOutcome::Unchanged { positions: held },
+                        version: manifest.version.clone(),
+                        commit: manifest.commit.clone(),
+                        leftovers: std::mem::take(leftovers),
+                        global_files: Vec::new(),
+                        links: Vec::new(),
+                        findings: vec![SyncFinding::RuntimeUnreachable {
+                            runtime: runtime.clone(),
+                            cause: cause.clone(),
+                        }],
+                        superseded,
+                    });
+                }
+                Answer::Reported(instances) => {
+                    if let Some(state) = previous_record
+                        .as_ref()
+                        .and_then(|r| r.global_state.as_ref())
+                        && global_state_is_current(home, state, instances)?
+                    {
+                        return Ok(ReleaseDocsReport {
+                            outcome: ReleaseDocsOutcome::Unchanged { positions: held },
+                            version: manifest.version.clone(),
+                            commit: manifest.commit.clone(),
+                            leftovers: std::mem::take(leftovers),
+                            global_files: Vec::new(),
+                            links: Vec::new(),
+                            findings: Vec::new(),
+                            superseded,
+                        });
+                    }
+                }
+            }
+            prefetched_answer = Some(answer);
+        }
     }
 
     let source = load_source()?;
@@ -555,6 +601,16 @@ where
     } else {
         BTreeMap::new()
     };
+    let runtime_answer = if !home.is_development() && holds_system {
+        prefetched_answer.or_else(|| {
+            wiring
+                .configured_runtimes
+                .as_ref()
+                .map(|runtimes| runtimes.configured(home, &config::Env::from_process()))
+        })
+    } else {
+        None
+    };
     let GlobalPlan {
         global,
         copies,
@@ -562,20 +618,19 @@ where
         links: planned_links,
         findings: global_findings,
     } = if !home.is_development() && holds_system {
-        let answer = wiring
-            .configured_runtimes
-            .as_ref()
-            .map(|runtimes| runtimes.configured(home, &config::Env::from_process()));
-        global_files(home, &renderer, answer, cached_globals)?
+        global_files(home, &renderer, runtime_answer.clone(), cached_globals)?
     } else {
         GlobalPlan::default()
     };
-    let globals_pending = holds_system
+    let can_cache_globals = holds_system
         && !home.is_development()
-        && (wiring.configured_runtimes.is_none()
-            || global_findings
-                .iter()
-                .any(|f| matches!(f, SyncFinding::RuntimeUnreachable { .. })));
+        && matches!(runtime_answer, Some(Answer::Reported(_)))
+        && !global_findings.iter().any(|f| {
+            matches!(
+                f,
+                SyncFinding::RuntimeUnreachable { .. } | SyncFinding::SettingsLeft { .. }
+            )
+        });
     findings.extend(global_findings);
 
     // Preflight every home-owned target before entering the transaction.
@@ -690,11 +745,18 @@ where
             if held.is_empty() {
                 tx.remove_file(&in_home(&home.release_publication_record())?)?;
             } else {
+                let global_state = if can_cache_globals
+                    && let Some(Answer::Reported(instances)) = &runtime_answer
+                {
+                    build_global_state(home, index_text.as_bytes(), instances, &global, &copies)?
+                } else {
+                    None
+                };
                 let record = ReleaseRecord {
                     version: source.version.clone(),
                     commit: source.commit.clone(),
                     digest: source.digest.clone(),
-                    globals_pending,
+                    global_state,
                 };
                 let text = serde_yaml_ng::to_string(&record).map_err(PublicationError::Render)?;
                 tx.write(
@@ -741,168 +803,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SAMPLE_FILES: &[(&str, &[u8])] = &[
-        (
-            "docs/domain/general/index.yaml",
-            b"description: General rules.\ncompression: off\nexpanded:\n  - general/policy/sample\n",
-        ),
-        (
-            "docs/domain/general/policy/sample.md",
-            b"---\ndescription: Sample.\n---\n\n# Sample\n\nFollow sample.\n",
-        ),
-    ];
-
-    #[test]
-    fn fingerprint_recorded_only_when_release_source_has_commit() {
-        let now = jiff::Timestamp::from_second(1_770_000_000).unwrap();
-        let wiring = CoreWiring::default();
-
-        // Without a source commit (development build), no fingerprint is written.
-        let dev_dir = tempfile::tempdir().unwrap();
-        let dev_home = Home::at_user_home(dev_dir.path().to_path_buf());
-        let dev_source =
-            ReleaseDocsSource::from_entries(SAMPLE_FILES.iter().copied(), "0.1.0", None).unwrap();
-        converge_release_docs(&dev_home, &dev_source, &wiring, now).unwrap();
-        assert!(
-            super::super::EvalFingerprint::current(&dev_home)
-                .unwrap()
-                .is_none()
-        );
-
-        // With a source commit (release build), fingerprint records under `instrukt-release`.
-        let rel_dir = tempfile::tempdir().unwrap();
-        let rel_home = Home::at_user_home(rel_dir.path().to_path_buf());
-        let sha = "a".repeat(40);
-        let rel_source = ReleaseDocsSource::from_entries(
-            SAMPLE_FILES.iter().copied(),
-            "0.1.0+edge.aaaaaaaaaaaa",
-            Some(&sha),
-        )
-        .unwrap();
-        converge_release_docs(&rel_home, &rel_source, &wiring, now).unwrap();
-        let current = super::super::EvalFingerprint::current(&rel_home)
-            .unwrap()
-            .unwrap();
-        assert_eq!(current.project.as_str(), "instrukt-release");
-        assert_eq!(current.commit.as_str(), sha);
-    }
-
-    const SYSTEM_SAMPLE_FILES: &[(&str, &[u8])] = &[
-        (
-            "docs/system/index.yaml",
-            b"compression: off\nexpanded:\n  - system/policy/rule\n",
-        ),
-        (
-            "docs/system/policy/rule.md",
-            b"---\ndescription: System rule.\n---\n\n# Rule\n\nFollow rule.\n",
-        ),
-    ];
-
-    struct CountingRuntimes {
-        calls: std::sync::atomic::AtomicUsize,
-        reachable: bool,
-    }
-
-    impl crate::interfaces::ConfiguredAgentRuntimes for CountingRuntimes {
-        fn configured(&self, _home: &Home, _env: &crate::config::Env) -> crate::interfaces::Answer {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if self.reachable {
-                crate::interfaces::Answer::Reported(Vec::new())
-            } else {
-                crate::interfaces::Answer::Unreachable {
-                    runtime: "t3".to_owned(),
-                    cause: "offline".to_owned(),
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn unchanged_fast_path_skips_file_load_and_runtime_query_unless_globals_pending() {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let now = jiff::Timestamp::from_second(1_770_000_000).unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        let source =
-            ReleaseDocsSource::from_entries(SYSTEM_SAMPLE_FILES.iter().copied(), "0.1.0", None)
-                .unwrap();
-        let manifest = ReleaseDocsManifest::from_source(&source);
-
-        // First install with unreachable runtime marks `globals_pending = true`.
-        let offline = Arc::new(CountingRuntimes {
-            calls: AtomicUsize::new(0),
-            reachable: false,
-        });
-        let offline_wiring = CoreWiring {
-            configured_runtimes: Some(offline.clone()),
-            ..CoreWiring::default()
-        };
-        let first = converge_release_docs_lazy(
-            &home,
-            &manifest,
-            || Ok(source.clone()),
-            &offline_wiring,
-            now,
-        )
-        .unwrap();
-        assert!(matches!(
-            first.outcome,
-            ReleaseDocsOutcome::Published { .. }
-        ));
-        assert_eq!(offline.calls.load(Ordering::SeqCst), 1);
-        assert!(ReleaseRecord::load(&home).unwrap().unwrap().globals_pending);
-
-        // Next install with reachable runtime retries global rendering and clears `globals_pending`.
-        let online = Arc::new(CountingRuntimes {
-            calls: AtomicUsize::new(0),
-            reachable: true,
-        });
-        let online_wiring = CoreWiring {
-            configured_runtimes: Some(online.clone()),
-            ..CoreWiring::default()
-        };
-        let loads = AtomicUsize::new(0);
-        let second = converge_release_docs_lazy(
-            &home,
-            &manifest,
-            || {
-                loads.fetch_add(1, Ordering::SeqCst);
-                Ok(source.clone())
-            },
-            &online_wiring,
-            now,
-        )
-        .unwrap();
-        assert_eq!(loads.load(Ordering::SeqCst), 1);
-        assert_eq!(online.calls.load(Ordering::SeqCst), 1);
-        assert!(!ReleaseRecord::load(&home).unwrap().unwrap().globals_pending);
-        assert!(matches!(
-            second.outcome,
-            ReleaseDocsOutcome::Published { .. }
-        ));
-
-        // Subsequent install hits the `Unchanged` fast-path: zero file loads, zero runtime queries.
-        let third = converge_release_docs_lazy(
-            &home,
-            &manifest,
-            || {
-                loads.fetch_add(1, Ordering::SeqCst);
-                Ok(source.clone())
-            },
-            &online_wiring,
-            now,
-        )
-        .unwrap();
-        assert!(matches!(
-            third.outcome,
-            ReleaseDocsOutcome::Unchanged { .. }
-        ));
-        assert_eq!(loads.load(Ordering::SeqCst), 1);
-        assert_eq!(online.calls.load(Ordering::SeqCst), 1);
-    }
-}
+mod _tests;
