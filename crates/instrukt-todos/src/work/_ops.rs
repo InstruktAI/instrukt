@@ -23,8 +23,10 @@ use super::_model::{
 };
 use super::_session::{ReflectionStatus, Session, exact_local, find_in, past_recovery, status_of};
 use super::_stamps::{self, StampInputs, StampRequest};
-use super::_store::{BranchRelease, Completed, LocalItem, Store, WithdrawalIntent};
-use super::_withdrawal::{WithdrawalLock, plan_release, release};
+use super::_store::{LocalItem, Store};
+use super::_withdrawal::{
+    WorktreeReleaseLock, delete_released_branch, release_worktrees_and_prepare_branch,
+};
 use super::Work;
 use crate::evidence::{
     Actor, ArtifactHistory, ArtifactName, ArtifactVersion, ContentDigest, DependencyDigest,
@@ -468,39 +470,20 @@ impl Work {
     }
 
     /// `instrukt todo remove`: withdraws the live todo `slug` and releases
-    /// its working resources (`todos`, "Parking, withdrawal and delivery").
+    /// its working resources intent-free (`todos`, "Parking, withdrawal and
+    /// delivery").
     ///
-    /// 1. The entry reads only the local record without contacting GitHub.
-    /// 2. Under the withdrawal lock, the todo's worktrees, workspace and
-    ///    work branch are checked; work that would be lost refuses with
-    ///    nothing done. Then one writer transaction records the intent
-    ///    (`withdrawal_intents`) while the live todo under `slug` is still
-    ///    the one entered, unchanged. The todo's own row is not written: it
-    ///    stays live with its claim as it was, or unclaimed when it had
-    ///    none, and nothing withdrawn reaches GitHub before its resources
-    ///    are released. While the intent is open no other command changes
-    ///    the record and no runner reflection read replaces it.
-    /// 3. The resources are released outside the writer lock, the intent
-    ///    recording each outcome that must be recognized afterwards
-    ///    ([`release`]). A refusal git or the filesystem positively shows —
-    ///    a resource that must be kept, or an attempted release proven to
-    ///    have changed nothing or taken back — closes the intent and leaves
-    ///    the todo as it was while the intent records nothing released and
-    ///    nothing under way (a worktree the withdrawal moved or is moving, a partial
-    ///    marker) and the command attempted no other release. An
-    ///    observation or effect whose outcome was not established keeps the
-    ///    intent even when it records nothing released, and so does a branch
-    ///    update that left only its marker, whether or not the marker was
-    ///    taken back. A kept intent names what is recorded released and
-    ///    under way, for the withdrawal run again to complete.
-    /// 4. One writer transaction commits the withdrawn record, with
-    ///    `removal` naming exactly what was released, and closes the intent.
-    /// 5. The withdrawal lock is released; the runner's next reflection pass
-    ///    reflects the withdrawal to GitHub.
-    ///
-    /// A withdrawal interrupted with its intent recorded is completed by
-    /// running it again, which continues from the intent after recognizing
-    /// what the interrupted run did.
+    /// 1. Under `state/worktree-release.lock`, preflight all linked worktrees,
+    ///    the empty task workspace, and the local work branch; refuse before
+    ///    releasing anything if uncommitted work, a lock, workspace files, or
+    ///    a primary-checkout conflict is present.
+    /// 2. Release linked worktrees via `git::move_aside_and_remove`, remove
+    ///    any empty task workspace, and re-read the local work branch tip.
+    /// 3. Commit `TodoStatus::Removed` with the exact `ReleasedBranch`
+    ///    recovery commit SHA and released worktree paths in one short writer
+    ///    transaction (applying optimistic concurrency admission).
+    /// 4. Outside `state/writer.lock` (still holding `worktree-release.lock`),
+    ///    compare-and-delete the local work branch against that exact SHA.
     pub fn remove(
         &self,
         project: &ProjectRef,
@@ -508,86 +491,33 @@ impl Work {
     ) -> Result<Outcome<TodoRecord>, WorkError> {
         let mut s = Session::open(self, project)?;
         let store = Store::new(&self.home, &project.slug);
-        // A withdrawal already admitted resumes on the record it was
-        // admitted on.
-        let resuming = match s.find(slug, false) {
-            Some(index)
-                if store
-                    .withdrawal_intent(&s.items[index].record.id)?
-                    .is_some() =>
-            {
-                Some(index)
-            }
-            _ => None,
-        };
-        let index = match resuming {
-            Some(index) => index,
-            None => {
-                let index = s.enter(slug)?;
-                writable(&s.items[index].record)?;
-                index
-            }
-        };
+        let index = s.enter(slug)?;
+        writable(&s.items[index].record)?;
         let base = s.base(index).ok_or_else(|| {
             WorkError::refused(format!("`{slug}` has no stored record to withdraw"))
         })?;
-        let id = base.record.id.clone();
         // The withdrawal acts from the project's primary checkout: it holds
         // the project's workspace and HEAD, and is never one of the linked
         // worktrees the release moves away, which the command may run in.
         let checkout = instrukt_core::repository::primary_worktree(&project.root)
             .map_err(|err| WorkError::refused(err.to_string()))?;
-        let withdrawing = WithdrawalLock::acquire(&self.home)?;
-        let (intent, fresh) = match store.withdrawal_intent(&id)? {
-            None if resuming.is_some() => {
-                return Err(WorkError::refused(format!(
-                    "`{slug}`'s withdrawal ended while this command waited for it; nothing was done. See where it stands with `instrukt todo show {slug}`"
-                )));
-            }
-            Some(intent) => {
-                tracing::info!(
-                    event = "work_withdrawal_resumed",
-                    project = %project.slug,
-                    todo = %slug,
-                    started = %intent.started_at,
-                    "continuing an interrupted withdrawal from its recorded intent"
-                );
-                (intent, false)
-            }
-            None => {
-                let checked = plan_release(&checkout, &base.record)?;
-                let intent = WithdrawalIntent {
-                    todo: id.clone(),
-                    branch: checked.branch,
-                    branch_head: checked.head,
-                    worktrees: checked.worktrees,
-                    workspace_path: checked.workspace_path,
-                    workspace: checked.workspace,
-                    branch_state: BranchRelease::Pending,
-                    started_at: s.now,
-                };
-                if let Err(refusal) = store.open_withdrawal(&base, slug, &intent)? {
-                    return Err(s.refusal(index, refusal));
-                }
-                (intent, true)
-            }
+        let releasing = WorktreeReleaseLock::acquire(&self.home)?;
+        let prepared = release_worktrees_and_prepare_branch(&checkout, &base.record)?;
+        let row = match store.withdraw(
+            &base,
+            slug,
+            s.now,
+            prepared.branch.clone(),
+            prepared.worktrees,
+        )? {
+            Ok(row) => row,
+            Err(refusal) => return Err(s.refusal(index, refusal)),
         };
-        let released = release(&checkout, slug, &store, intent, fresh)?;
-        match store.complete_withdrawal(&id, s.now, released.branch, released.worktrees)? {
-            Completed::Withdrawn(row) => s.take_written(index, *row, "removed"),
-            Completed::NotLive(row) => {
-                let status = status_word(row.record.status);
-                return Err(WorkError::refused(format!(
-                    "`{slug}` became {status} while its working resources were released; its record is left as it is"
-                )));
-            }
-            Completed::Gone => {
-                return Err(WorkError::refused(format!(
-                    "`{slug}` left this computer's record while its working resources were released"
-                )));
-            }
+        s.take_written(index, row, "removed");
+        if let Some(ref branch) = prepared.branch {
+            delete_released_branch(&checkout, branch);
         }
-        drop(withdrawing);
+        drop(releasing);
         Ok(Outcome {
             value: s.items[index].record.clone(),
             reflection: s.status(index),
@@ -649,7 +579,6 @@ impl Work {
                         .collect();
                     super::_graph::completable_holders(&group_nodes, &BTreeSet::new(), None)
                         .contains(&parent.id)
-                        && s.store.withdrawal_intent(&parent.id)?.is_none()
                 }
                 _ => false,
             }
@@ -1796,7 +1725,6 @@ fn join_group(
     let holder_status = s.items[p].record.status;
     match holder_status {
         TodoStatus::StructuralHolder => {
-            s.refuse_withdrawing(p)?;
             // Refuse attaching to a still-open holder that already qualifies
             // for completion so a filing cannot defeat catch-up before the
             // next runner pass.

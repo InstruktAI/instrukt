@@ -100,9 +100,6 @@ impl Pickup for Work {
             if record.status != TodoStatus::Active || record.hold.is_some() {
                 continue;
             }
-            if s.store.withdrawal_intent(&record.id)?.is_some() {
-                continue;
-            }
             out.push(ActiveTodoSummary {
                 id: record.id.as_str().to_owned(),
                 slug: record.slug.clone(),
@@ -315,12 +312,9 @@ pub(super) fn admitted(
     machine: &instrukt_core::machine::MachineId,
     holds: impl Fn(&Binding) -> bool,
 ) -> Result<(), &'static str> {
-    let Some((live, withdrawing)) = s.confirmed(index).map_err(|_| "cannot be read back")? else {
+    let Some(live) = s.confirmed(index).map_err(|_| "cannot be read back")? else {
         return Err("is gone from this computer's record");
     };
-    if withdrawing {
-        return Err("belongs to a todo whose withdrawal is releasing its working resources");
-    }
     let record = &live.record;
     if record.status != TodoStatus::Active
         || record.hold.is_some()
@@ -425,9 +419,6 @@ impl SessionBindings for Work {
         use instrukt_runner::interfaces::{AssignmentKind, DispatchReservation};
         let mut s = Session::open(self, project)?;
         let index = s.enter(todo)?;
-        // A start or follow-up on a todo whose working resources are being
-        // released would run in a worktree that is going.
-        s.refuse_withdrawing(index)?;
         let machine = s.machine()?;
         let record = &s.items[index].record;
         if record.status != TodoStatus::Active
@@ -746,7 +737,6 @@ impl SessionBindings for Work {
         let machine = s.machine()?;
         let todo = replacement_todo(&s, key)?;
         let index = s.enter(&todo)?;
-        s.refuse_withdrawing(index)?;
         checked_replacement(&s.items[index].record, &machine, key, stopped)?;
         Ok(())
     }

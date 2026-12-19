@@ -143,25 +143,8 @@ pub(super) fn get_surface_etag(
         .map_err(map_runner_state_error)
 }
 
-/// Lock-free WAL check whether `todo_id` has an open withdrawal intent.
-pub(super) fn has_withdrawal_intent(home: &Home, todo_id: &str) -> Result<bool, WorkError> {
-    let Some(db) = StateRead::open(home)? else {
-        return Ok(false);
-    };
-    let found: Option<i64> = db
-        .conn()
-        .query_row(
-            "SELECT 1 FROM withdrawal_intents WHERE todo_id = ?1",
-            params![todo_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(StateDbError::sqlite(db.path()))?;
-    Ok(found.is_some())
-}
-
-/// Lock-free WAL check whether `todo_id` is still present, live (neither
-/// `delivered` nor `removed`), and free of an open withdrawal intent.
+/// Lock-free WAL check whether `todo_id` is still present and live (neither
+/// `delivered` nor `removed`).
 pub(super) fn todo_accepts_waking_mention(home: &Home, todo_id: &str) -> Result<bool, WorkError> {
     let Some(db) = StateRead::open(home)? else {
         return Ok(false);
@@ -171,10 +154,7 @@ pub(super) fn todo_accepts_waking_mention(home: &Home, todo_id: &str) -> Result<
         .query_row(
             "SELECT 1 FROM todos t
              WHERE t.id = ?1
-               AND t.status NOT IN ('delivered', 'removed')
-               AND NOT EXISTS (
-                   SELECT 1 FROM withdrawal_intents w WHERE w.todo_id = t.id
-               )",
+               AND t.status NOT IN ('delivered', 'removed')",
             params![todo_id],
             |row| row.get(0),
         )
@@ -187,22 +167,6 @@ fn todo_exists_in_tx(tx: &Transaction<'_>, path: &Path, todo_id: &str) -> Result
     let found: Option<i64> = tx
         .query_row(
             "SELECT 1 FROM todos WHERE id = ?1",
-            params![todo_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(StateDbError::sqlite(path))?;
-    Ok(found.is_some())
-}
-
-fn has_withdrawal_intent_in_tx(
-    tx: &Transaction<'_>,
-    path: &Path,
-    todo_id: &str,
-) -> Result<bool, WorkError> {
-    let found: Option<i64> = tx
-        .query_row(
-            "SELECT 1 FROM withdrawal_intents WHERE todo_id = ?1",
             params![todo_id],
             |row| row.get(0),
         )
@@ -290,10 +254,7 @@ fn apply_validator_op_in_tx(
             .map_err(map_runner_state_error)?;
     }
     match &op.put_etag {
-        Some(etag)
-            if todo_exists_in_tx(tx, path, &op.todo_id)?
-                && !has_withdrawal_intent_in_tx(tx, path, &op.todo_id)? =>
-        {
+        Some(etag) if todo_exists_in_tx(tx, path, &op.todo_id)? => {
             RequestValidators::put_etag_in_tx(tx, project, &op.key, etag)
                 .map_err(map_runner_state_error)?;
         }
@@ -541,36 +502,6 @@ mod tests {
         assert_eq!(
             get_surface_etag(&home, &project, &vkey).unwrap().as_deref(),
             Some("\"e1\"")
-        );
-
-        // Open withdrawal intent suppresses put_etag and clears existing validator.
-        db.write(|tx| {
-            tx.execute(
-                "INSERT INTO withdrawal_intents
-                    (todo_id, branch, branch_head, worktrees, workspace_path, workspace, branch_state, started_at)
-                 VALUES ('t1', NULL, NULL, '[]', '/tmp/ws', 'absent', 'pending', '2026-12-05T10:00:00Z')",
-                [],
-            )
-            .map_err(StateDbError::sqlite(&db_path))?;
-            Ok::<_, WorkError>(())
-        })
-        .unwrap();
-        commit_cursors_and_validators(
-            &home,
-            &project,
-            &[],
-            &[ValidatorOp {
-                todo_id: "t1".into(),
-                key: vkey.clone(),
-                stale_prefix: None,
-                put_etag: Some("\"e2\"".into()),
-            }],
-        )
-        .unwrap();
-        assert_eq!(
-            get_surface_etag(&home, &project, &vkey).unwrap(),
-            None,
-            "open withdrawal intent must prevent persisting a cached ETag"
         );
     }
 }

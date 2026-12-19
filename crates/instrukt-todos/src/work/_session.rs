@@ -484,19 +484,19 @@ impl<'w> Session<'w> {
             let mut detached_on_reactivate = std::collections::BTreeSet::new();
             if !new_memberships.is_empty() || !reactivating_grouped.is_empty() {
                 let pre_nodes = _store::load_project_nodes(tx, path, project)?;
-                let pre_protected = _store::load_withdrawing_ids(tx, path, project)?;
                 let pre_group_nodes: Vec<super::_graph::GroupNode> = pre_nodes
                     .iter()
                     .map(_store::ProjectNode::as_group_node)
                     .collect();
                 let pre_qualifying: std::collections::BTreeSet<TodoId> =
-                    super::_graph::completable_holders(&pre_group_nodes, &pre_protected, None)
-                        .into_iter()
-                        .collect();
+                    super::_graph::completable_holders(
+                        &pre_group_nodes,
+                        &std::collections::BTreeSet::new(),
+                        None,
+                    )
+                    .into_iter()
+                    .collect();
                 for (target_id, target_slug) in &new_memberships {
-                    if pre_protected.contains(target_id) {
-                        return Err(withdrawing_refusal(target_slug));
-                    }
                     if let Some(node) = pre_nodes.iter().find(|n| &n.id == target_id) {
                         if node.status == TodoStatus::Delivered {
                             return Err(WorkError::refused(format!(
@@ -544,10 +544,6 @@ impl<'w> Session<'w> {
                             "a live todo is already named `{}`; nothing of this change was written",
                             mine.record.slug
                         )));
-                    }
-                    Err(Refusal::Withdrawing) => {
-                        let read = base.map_or(&mine.record.slug, |base| &base.record.slug);
-                        return Err(withdrawing_refusal(read));
                     }
                 }
             }
@@ -690,20 +686,9 @@ impl<'w> Session<'w> {
 
     /// Item `index`'s row as the state database holds it now, `None` when
     /// it is gone from the project, whatever another command or reflection
-    /// committed since this command last read it. Read in the same snapshot,
-    /// whether the todo's withdrawal intent is open (`withdrawal_intents`).
-    pub fn confirmed(&self, index: usize) -> Result<Option<(LocalItem, bool)>, WorkError> {
-        self.store.item_withdrawing(&self.items[index].record.id)
-    }
-
-    /// Refuses acting on item `index` while its withdrawal is recorded and
-    /// not ended (`withdrawal_intents`): its working resources may be going.
-    pub fn refuse_withdrawing(&self, index: usize) -> Result<(), WorkError> {
-        let record = &self.items[index].record;
-        if self.store.withdrawal_intent(&record.id)?.is_some() {
-            return Err(withdrawing_refusal(&record.slug));
-        }
-        Ok(())
+    /// committed since this command last read it.
+    pub fn confirmed(&self, index: usize) -> Result<Option<LocalItem>, WorkError> {
+        self.store.item(&self.items[index].record.id)
     }
 
     /// Item `index`'s row as this command last read or wrote it, `None`
@@ -723,9 +708,6 @@ impl<'w> Session<'w> {
                 "a live todo is already named `{}`; nothing of this change was written",
                 mine.record.slug
             )),
-            Refusal::Withdrawing => {
-                withdrawing_refusal(base.as_ref().map_or(&mine.record.slug, |b| &b.record.slug))
-            }
         }
     }
 
@@ -964,14 +946,6 @@ pub(crate) fn several<'r>(what: &str, records: impl Iterator<Item = &'r TodoReco
     WorkError::refused(format!(
         "{what} names several entries; address one exactly: {}",
         addresses.join(", ")
-    ))
-}
-
-/// The refusal of a change to `slug` while its withdrawal is recorded and
-/// not ended (`withdrawal_intents`).
-pub(crate) fn withdrawing_refusal(slug: &TodoSlug) -> WorkError {
-    WorkError::refused(format!(
-        "`{slug}` is being withdrawn on this computer, or its withdrawal was interrupted; nothing of this change was written. Run `instrukt todo remove {slug}` to complete the withdrawal, or run this command again once it has ended"
     ))
 }
 

@@ -853,11 +853,9 @@ impl<'w> ReflectionSession<'w> {
         let remote = github::tracked_remote(&self.session.project.root, &self.session.base)?;
         for index in 0..self.session.items.len() {
             let item = &self.session.items[index];
-            let id = item.record.id.clone();
             let owed = super::_envelope::is_repository_work(item.record.kind)
                 && item.record.delivery.is_none()
-                && item.record.status != TodoStatus::Removed
-                && self.session.store.withdrawal_intent(&id)?.is_none();
+                && item.record.status != TodoStatus::Removed;
             let Some(branch) = item.record.branch.clone().filter(|_| owed) else {
                 if item.reflection.publication_outstanding.is_some() {
                     self.session

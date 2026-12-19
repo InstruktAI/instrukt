@@ -11,7 +11,13 @@ pub(super) use instrukt_core::git::{
 
 use super::_error::WorkError;
 use super::_model::TodoId;
-use super::_store::Checkout;
+
+/// What a worktree has checked out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Checkout {
+    Branch(String),
+    Detached(CommitSha),
+}
 
 /// What `worktree` has checked out: its branch, else the commit it is detached at.
 pub(super) fn checkout(worktree: &Worktree) -> Option<Checkout> {
