@@ -2158,8 +2158,8 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     assert_eq!(result["findings"].as_array().unwrap().len(), 2);
     insta::assert_json_snapshot!(result["findings"], @r#"
     [
-      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`",
-      "nats: `nats` not written yet; run `instrukt install`"
+      "nats: `nats` not written yet; run `instrukt install`",
+      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`"
     ]
     "#);
 }
@@ -2552,8 +2552,8 @@ fn installation_reports_event_responses_without_the_event_transport() {
     insta::assert_json_snapshot!(findings, @r#"
     [
       "project events: `events` [base]/home/.instrukt/state/configuration/events.yaml has no retained desired configuration; run instrukt install to record it",
-      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`",
       "nats: `nats` not written yet; run `instrukt install`",
+      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`",
       "runtime project [base]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`",
       "wake-up: missing/broken registration; run instrukt install after resolving prerequisites"
     ]
@@ -3616,9 +3616,21 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
         assert!(first.status.success());
     }
     // Installing again restarts the service: a new process, which connects
-    // the connector again.
+    // the connector again. Platform docs stay on the fast `reused` path even
+    // when the first install patched global config (such as macOS
+    // transcription settings).
     let pid = manager.pid();
-    assert!(instrukt(&c, &["install"]).status.success());
+    let second = instrukt(&c, &["install", "--json"]);
+    assert!(second.status.success());
+    let second_report: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert!(
+        second_report["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "platform docs" && r["disposition"] == "reused"),
+        "repeat install must reuse platform docs after first install converged global config, got: {second_report}"
+    );
     assert_ne!(manager.pid(), pid);
     wait("the reinstalled service's connection", || {
         c.slack.connections() == 2

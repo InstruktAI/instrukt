@@ -19,8 +19,8 @@ unmet: runtime project | [TMP]/home/.instrukt/platform | projects: platform | pl
 unmet: wake-up | [TMP]/home/.instrukt-crontab | projects: platform | file_only: not registered
 unmet: project app: `app` [TMP]/home/.instrukt/state/configuration/app.yaml has no retained desired configuration; run instrukt install to record it
 unmet: project bare: `bare` [TMP]/home/.instrukt/state/configuration/bare.yaml has no retained desired configuration; run instrukt install to record it
-unmet: platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`
 unmet: nats: the local NATS server needs launchd or systemd user services; cron cannot keep a process running
+unmet: platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`
 unmet: [TMP]/home/.instrukt/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
 unmet: [TMP]/app/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
 unmet: runtime project [TMP]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`
