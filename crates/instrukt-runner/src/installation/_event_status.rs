@@ -205,6 +205,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     let backup = crate::backup::events_status_json(request.home, request.now);
     let self_update = crate::self_update::events_status_json(request.home);
     let disk_headroom = crate::host_resources::events_status_json(request.home);
+    let outside_pull_requests = pending_outside_pull_requests_json(request.home);
     let github_sweep_only_projects = candidate
         .as_ref()
         .ok()
@@ -230,6 +231,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
                 "backup": backup,
                 "self_update": self_update,
                 "disk_headroom": disk_headroom,
+                "outside_pull_requests": outside_pull_requests,
             }),
         ));
     }
@@ -300,8 +302,111 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             "backup": backup,
             "self_update": self_update,
             "disk_headroom": disk_headroom,
+            "outside_pull_requests": outside_pull_requests,
         }),
     ))
+}
+
+/// Lists currently open, undecided, assessed outside pull-request heads
+/// awaiting an owner decision so owners see them in `instrukt events status`
+/// even when `runner.notify` is unset (`RuntimeDefault`) or `'off'`. Excludes
+/// superseded heads, decided PRs, and closed PRs, and never exposes raw private
+/// model prose.
+fn pending_outside_pull_requests_json(home: &instrukt_core::home::Home) -> serde_json::Value {
+    let Ok(Some(db)) = instrukt_core::state_db::StateRead::open(home) else {
+        return serde_json::json!([]);
+    };
+    let Ok(mut stmt) = db.conn().prepare(
+        "SELECT o.project, o.pr_number, o.head_sha, o.pr_url, o.screening_flagged,
+                json_extract(o.assessment_json, '$.recommendation'), o.notified_at
+         FROM outside_pull_requests o
+         WHERE o.decision IS NULL
+           AND o.assessment_json IS NOT NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM outside_pull_requests d
+               WHERE d.project = o.project AND d.pr_number = o.pr_number
+                 AND d.decision IS NOT NULL
+           )
+           AND NOT EXISTS (
+               SELECT 1 FROM outside_pull_requests newer
+               WHERE newer.project = o.project AND newer.pr_number = o.pr_number
+                 AND newer.head_sha != o.head_sha
+                 AND newer.updated_at > o.updated_at
+           )
+         ORDER BY o.project ASC, o.pr_number ASC, o.updated_at DESC",
+    ) else {
+        return serde_json::json!([]);
+    };
+    let state = crate::state::RunnerState::new(home);
+    let mut cached_open_by_project: std::collections::BTreeMap<
+        String,
+        Option<std::collections::BTreeMap<u64, String>>,
+    > = std::collections::BTreeMap::new();
+
+    struct PendingRow {
+        project: String,
+        pr_number: u64,
+        head_sha: String,
+        pr_url: String,
+        screening_flagged: bool,
+        recommendation: String,
+        notified: bool,
+    }
+    let candidates: Vec<PendingRow> = match stmt.query_map([], |r| {
+        Ok(PendingRow {
+            project: r.get(0)?,
+            pr_number: r.get::<_, i64>(1)? as u64,
+            head_sha: r.get(2)?,
+            pr_url: r.get(3)?,
+            screening_flagged: r.get::<_, Option<i64>>(4)?.unwrap_or(0) != 0,
+            recommendation: r
+                .get::<_, Option<String>>(5)?
+                .unwrap_or_else(|| "unknown".to_owned()),
+            notified: r.get::<_, Option<String>>(6)?.is_some(),
+        })
+    }) {
+        Ok(iter) => iter.filter_map(Result::ok).collect(),
+        Err(_) => Vec::new(),
+    };
+
+    let mut out = Vec::new();
+    for row in candidates {
+        let open_heads = cached_open_by_project
+            .entry(row.project.clone())
+            .or_insert_with(|| load_cached_open_heads(&state, &row.project));
+        if let Some(open_map) = open_heads {
+            match open_map.get(&row.pr_number) {
+                Some(current_head) if current_head == &row.head_sha => {}
+                _ => continue,
+            }
+        }
+        out.push(serde_json::json!({
+            "project": row.project,
+            "pr_number": row.pr_number,
+            "head_sha": row.head_sha,
+            "pr_url": row.pr_url,
+            "screening_flagged": row.screening_flagged,
+            "recommendation": row.recommendation,
+            "notified": row.notified,
+            "door": format!("instrukt review outside show {}", row.pr_number),
+        }));
+    }
+    serde_json::Value::Array(out)
+}
+
+fn load_cached_open_heads(
+    state: &crate::state::RunnerState,
+    project: &str,
+) -> Option<std::collections::BTreeMap<u64, String>> {
+    let slug = instrukt_core::ids::ProjectSlug::parse(project).ok()?;
+    let pulls = crate::review::load_cached_open_pulls(state, &slug).ok()?;
+    let mut map = std::collections::BTreeMap::new();
+    for pull in pulls {
+        if let (Some(num), Some(sha)) = (pull["number"].as_u64(), pull["head"]["sha"].as_str()) {
+            map.insert(num, sha.to_owned());
+        }
+    }
+    Some(map)
 }
 
 /// Projects admitted for runner work whose GitHub changes cannot arrive on

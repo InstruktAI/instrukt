@@ -50,6 +50,42 @@ pub(super) fn phase_base(root: &Path, branch: &str) -> Result<(String, CommitSha
     let base = head(root, &from)?;
     Ok((from, base))
 }
+
+/// Resolves `(from_ref, review_base_sha)` for a todo's initial workspace
+/// placement. For an adopted outside-PR todo whose remote work branch does not
+/// yet exist, `from_ref` is the verified isolated ref holding the exact
+/// decided contributor head commit (`refs/instrukt/adopted-pr/<N>`), while
+/// `review_base_sha` stays the canonical merge base preceding the contribution
+/// so independent review and `commit_writers` cover every contributor commit.
+pub(super) fn phase_base_for_todo(
+    work: &Work,
+    project: &instrukt_core::ids::ProjectSlug,
+    todo_id: &super::_model::TodoId,
+    root: &Path,
+    branch: &str,
+) -> Result<(String, CommitSha), WorkError> {
+    let remote = format!("origin/{branch}");
+    let has_remote_branch = git::succeeds(
+        root,
+        [
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/remotes/{remote}"),
+        ],
+    )?;
+    if !has_remote_branch
+        && let Some(source) = super::intake::adopted_source_for_todo(work, project, todo_id)?
+    {
+        return super::intake::resolve_adopted_placement(
+            root,
+            source.pr_number,
+            &source.head_sha,
+            &source.review_base_sha,
+        );
+    }
+    phase_base(root, branch)
+}
 pub(super) fn clean(root: &Path) -> Result<(), WorkError> {
     if !git::run(root, ["status", "--porcelain=v1"])?.is_empty() {
         return Err(WorkError::refused(
@@ -1232,11 +1268,30 @@ impl Work {
         let (from, base) = if let Admission::Bound { .. } = admission {
             (format!("origin/{default}"), head(&project.root, &branch)?)
         } else {
-            let (from, base) = phase_base(&project.root, &branch)?;
+            let (from, base) = phase_base_for_todo(
+                self,
+                &project.slug,
+                &s.items[index].record.id,
+                &project.root,
+                &branch,
+            )?;
             (
                 from,
                 if admitted {
-                    head(&project.root, &branch)?
+                    // For an adopted todo entering placement for the first
+                    // time, preserve the canonical review base rather than
+                    // overwriting it with the contributor's head tip.
+                    if super::intake::adopted_source_for_todo(
+                        self,
+                        &project.slug,
+                        &s.items[index].record.id,
+                    )?
+                    .is_some()
+                    {
+                        base
+                    } else {
+                        head(&project.root, &branch)?
+                    }
                 } else {
                     base
                 },

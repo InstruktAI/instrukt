@@ -1826,7 +1826,7 @@ mod tests {
             assert_eq!(verifier.as_deref(), Some(expected_verifier));
         }
 
-        // Idempotent re-open at v65.
+        // Idempotent re-open at the current schema.
         migrate(&mut conn, Path::new(":memory:")).unwrap();
         assert_eq!(
             user_version(&conn, Path::new(":memory:")).unwrap(),

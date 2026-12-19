@@ -1,5 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/editor-schemas.rs
+assertion_line: 176
 expression: "portable(String::from_utf8(bytes).unwrap())"
 ---
 {
@@ -266,6 +267,9 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
           "type": "boolean"
         },
         "owner_approval": {
+          "type": "boolean"
+        },
+        "contributor_intake": {
           "type": "boolean"
         }
       },

@@ -379,6 +379,8 @@ pub(super) struct Pull {
     pub(super) fork: Option<String>,
     /// GitHub's `author_association` for the pull request's author.
     pub(super) association: String,
+    /// Changed files reported by `GET /pulls/{n}/files`.
+    pub(super) files: Vec<Value>,
 }
 
 impl Pull {
@@ -391,6 +393,7 @@ impl Pull {
             draft: false,
             fork: None,
             association: CLIENT_ASSOCIATION.to_owned(),
+            files: Vec::new(),
         }
     }
 }
@@ -625,6 +628,9 @@ impl Repo {
             "head": {"ref": pull.head, "sha": self.branch_head(&pull.head), "repo": head_repo},
             "base": {"ref": pull.base, "sha": self.branch_head(&pull.base), "repo": self.json()},
             "merged": pull.merged,
+            "additions": pull.files.iter().filter_map(|f| f["additions"].as_u64()).sum::<u64>(),
+            "deletions": pull.files.iter().filter_map(|f| f["deletions"].as_u64()).sum::<u64>(),
+            "changed_files": pull.files.len() as u64,
             "created_at": issue.created_at,
             "updated_at": issue.updated_at,
             "closed_at": issue.closed_at,

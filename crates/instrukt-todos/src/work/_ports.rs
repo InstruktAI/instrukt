@@ -534,7 +534,13 @@ impl SessionBindings for Work {
                     "todo branch `{branch}` already exists; no replacement worktree is created"
                 )));
             }
-            let (from, base) = super::_attempts::phase_base(&project.root, &branch)?;
+            let (from, base) = super::_attempts::phase_base_for_todo(
+                self,
+                &project.slug,
+                &record.id,
+                &project.root,
+                &branch,
+            )?;
             Ok(Some(instrukt_runner::runtime::WorktreeRequest {
                 branch,
                 base: base.to_string(),

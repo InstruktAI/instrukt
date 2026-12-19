@@ -399,6 +399,15 @@ Every reflection read runs lock-free via WAL snapshot, and every write runs in
 a short local transaction under `state/writer.lock` that never spans GitHub
 REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
 
+- **`outside_pull_requests`** — Nature: `Authoritative operational state`
+  (outside PR mechanical results, private pre-decision assessments, owner
+  decisions, and permanent adopted-PR exclusions); Owner: `work`; added in
+  schema v66 (`project/instrukt/spec/feature/runner/contributor-pull-requests`).
+  Key: `(project, pr_number, head_sha)`, with a partial unique index on
+  `(project, pr_number) WHERE decision = 'adopted'` guaranteeing at most one
+  adoption per outside pull request and preventing re-intake after later fork
+  pushes. Private `assessment_json` is pruned when an owner adopts or declines.
+
 - **`github_surface_cursors`** — Nature: `External bookkeeping` (compact
   correlation bookmark); Owner: `work`; Loss cost: `a conditional cold re-read`
   (re-scans comments once; thread context falls back to the bounded recent
@@ -1190,7 +1199,7 @@ Brings the schema from version 64 to version 65 in one atomic transaction under
 
 **Rebased schema baseline (v62) and pre-v56 backup credential repair:** The
 state database baseline starts at schema version `62` (`schema-v62.sql`),
-retaining forward migrations `63`–`65` so hosts converged at the `0.1.0` `edge`
+retaining forward migrations `63`–`66` so hosts converged at the `0.1.0` `edge`
 floor upgrade cleanly in place while databases below version `62` fail closed
 directing operators to the pre-rebase bridging release in `UPGRADING.md` or
 reinstallation. At-rest encryption of stored MCP credentials (`enc:v1:`

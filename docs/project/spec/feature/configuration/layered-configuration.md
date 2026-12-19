@@ -197,6 +197,15 @@ reports it without changing anything. The setting governs final pull-request
 approval only: preparation reviews, change-requesting rounds and commits
 outside a pull request are unaffected.
 
+### Contributor pull-request intake setting
+
+`review.contributor_intake` is a boolean allowed in the project layer only and
+defaults off (`false`). On, the project opts in to staged contributor
+pull-request intake (`project/instrukt/spec/feature/runner/contributor-pull-requests`).
+It requires `review.automatic: true` and `modules.todos: true`; missing
+prerequisites report a validation finding at `review.contributor_intake` and
+withhold contributor intake without disabling automatic pull-request review.
+
 ### Regenerable output declaration
 
 `regenerable` is a list of paths allowed in the project layer only; absent or

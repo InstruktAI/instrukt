@@ -688,6 +688,16 @@ impl Configuration {
         }
     }
 
+    /// Whether the project opted in to contributor pull-request intake
+    /// (`review.contributor_intake`, `contributor-pull-requests`, "Activation").
+    pub fn review_contributor_intake(&self) -> Result<bool, ConfigError> {
+        match self.at(&["review", "contributor_intake"]) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(on)) => Ok(*on),
+            Some(_) => Err(invalid("review.contributor_intake", "is not a boolean")),
+        }
+    }
+
     /// The locations the project declares regenerable (`regenerable`);
     /// none when it declares nothing.
     pub fn regenerable(&self) -> Result<Vec<RegenerablePath>, ConfigError> {

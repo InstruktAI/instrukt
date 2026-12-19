@@ -2804,7 +2804,7 @@ mod tests {
         std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
 
         // Seed a baseline v62 DB with a reflection row whose `native_issue` is
-        // NULL, then upgrade through v63..v65 and verify round-trip + merge.
+        // NULL, then upgrade to the current schema and verify round-trip + merge.
         let conn = rusqlite::Connection::open(&db_store.file).unwrap();
         let prior_refusal = json_of(&vec![KeptRefusal {
             target: RefusedTarget::Issue,

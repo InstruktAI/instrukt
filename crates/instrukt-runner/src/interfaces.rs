@@ -1645,6 +1645,9 @@ pub struct PublishPass<'a> {
     pub eligible: &'a [(u64, instrukt_core::ids::CommitSha)],
     pub candidate: Option<&'a instrukt_core::ids::CommitSha>,
     pub trigger: &'a PublishTrigger,
+    /// Whether configuration admitted contributor pull-request intake for this
+    /// project (`AdmittedProject.contributor_intake`).
+    pub contributor_intake: bool,
 }
 
 /// An eligible pull-request head and project state work needs to derive
@@ -1717,6 +1720,38 @@ pub struct CoreviewPass {
 
 /// Work's answers the runner asks for automatic review
 /// (`project/instrukt/spec/feature/runner/pull-request-review`).
+/// One outside pull request head observed by the runner's shared conditional
+/// pull-request listing (`contributor-pull-requests`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntakePull {
+    pub number: u64,
+    pub head: instrukt_core::ids::CommitSha,
+}
+
+/// Inputs to one Work-owned contributor pull-request intake pass.
+pub struct IntakePass<'a> {
+    pub project: &'a ProjectRef,
+    pub api_url: &'a str,
+    pub repository: &'a str,
+    pub outside_pulls: &'a [IntakePull],
+    /// True on periodic safety-net sweeps where GitHub re-reads are owed.
+    pub sweep: bool,
+    /// Pull-request / issue numbers explicitly named by incoming webhook notices.
+    pub notice_pulls: &'a std::collections::BTreeSet<u64>,
+}
+
+/// Structured, reference-only private owner escalation returned when an outside
+/// pull request head completes Stage 1–3 cleanly (carries zero raw model prose).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsidePrEscalation {
+    pub pr_number: u64,
+    pub head_sha: instrukt_core::ids::CommitSha,
+    pub proposal_digest: String,
+    pub pr_url: String,
+    pub screening_flagged: bool,
+    pub recommendation: String,
+}
+
 pub trait AutomaticReview: Send + Sync {
     /// The two identities' readiness on `repository`; a met answer carries
     /// the observation credential, and work keeps the publication
@@ -1826,6 +1861,33 @@ pub trait AutomaticReview: Send + Sync {
         now: Timestamp,
         clock: &dyn Fn() -> Timestamp,
     ) -> Result<CoreviewPass, String>;
+    /// Outside pull requests permanently excluded from contributor intake
+    /// because they were already adopted into a todo (`contributor-pull-requests`).
+    fn adopted_pulls(
+        &self,
+        _project: &instrukt_core::ids::ProjectSlug,
+    ) -> Result<std::collections::BTreeSet<u64>, String> {
+        Ok(std::collections::BTreeSet::new())
+    }
+    /// Pure local check (zero GitHub calls): whether any currently open outside
+    /// pull request owes GitHub status/comment publication or assessment work,
+    /// or an adopted PR owes its continuation comment retry.
+    fn has_owed_intake(
+        &self,
+        _project: &instrukt_core::ids::ProjectSlug,
+        _outside_pulls: &[IntakePull],
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Runs one contributor pull-request intake pass over `pass.outside_pulls`
+    /// and returns private, reference-only escalations for newly assessed heads.
+    fn run_intake_pass(
+        &self,
+        _pass: &IntakePass<'_>,
+        _now: Timestamp,
+    ) -> Result<Vec<OutsidePrEscalation>, String> {
+        Ok(Vec::new())
+    }
     /// The pinned base of `head`'s current approving head verdict, when it
     /// has one that covers the canonical branch and any pull-request owner
     /// gate is satisfied on `head`.

@@ -559,6 +559,12 @@ make check          # lint, the whole test suite, coverage and the audit by hand
 
 ---
 
+## Contributing
+
+Outside pull requests are treated as proposals that a project owner may adopt into a tracked todo or decline, with no promise of review or merge. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the outside-contribution bar and [`.github/pull_request_template.md`](.github/pull_request_template.md) for the required pull-request headings and evidence expectations.
+
+---
+
 ## Licence
 
 Instrukt is source-available under the [Functional Source License](LICENSE.md) (FSL-1.1-ALv2). You may use, change and run it for anything except offering a competing product or service. Each release becomes available under Apache 2.0 two years after it is released.

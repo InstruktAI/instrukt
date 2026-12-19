@@ -328,6 +328,7 @@ fn schema() -> Node {
             map(vec![
                 ("automatic", Leaf(ProjectOnly, Shape::Bool)),
                 ("owner_approval", Leaf(ProjectOnly, Shape::Bool)),
+                ("contributor_intake", Leaf(ProjectOnly, Shape::Bool)),
             ]),
         ),
         (
@@ -912,6 +913,11 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
             );
             insert_at(&mut root, &["review", "automatic"], Value::Bool(false));
             insert_at(&mut root, &["review", "owner_approval"], Value::Bool(false));
+            insert_at(
+                &mut root,
+                &["review", "contributor_intake"],
+                Value::Bool(false),
+            );
         }
         // A company home's document is read alone, without defaults.
         LayerKind::Company => {}

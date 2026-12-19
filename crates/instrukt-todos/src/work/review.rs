@@ -681,6 +681,7 @@ pub struct ReviewWork {
     home: Home,
     access: std::sync::Arc<super::GitHubAccess>,
     records: Option<std::sync::Arc<dyn crate::evidence::WorkEvidence>>,
+    work: Option<std::sync::Arc<super::Work>>,
 }
 
 impl ReviewWork {
@@ -695,7 +696,15 @@ impl ReviewWork {
             home,
             access,
             records,
+            work: None,
         }
+    }
+
+    /// Attaches the full [`super::Work`] handle so automatic review can also
+    /// run contributor pull-request intake on opted-in projects.
+    pub fn with_work(mut self, work: std::sync::Arc<super::Work>) -> Self {
+        self.work = Some(work);
+        self
     }
 }
 
@@ -946,6 +955,69 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
     ) -> Result<BTreeSet<CommitSha>, String> {
         _publication_pass::publish(&self.home, &self.access, pass, now, clock)
             .map_err(|error| error.to_string())
+    }
+
+    fn adopted_pulls(&self, project: &ProjectSlug) -> Result<BTreeSet<u64>, String> {
+        super::intake::IntakeStore::new(&self.home)
+            .adopted_pulls(project)
+            .map_err(|error| error.to_string())
+    }
+
+    fn has_owed_intake(
+        &self,
+        project: &ProjectSlug,
+        outside_pulls: &[instrukt_runner::interfaces::IntakePull],
+    ) -> Result<bool, String> {
+        let pairs: Vec<(u64, CommitSha)> = outside_pulls
+            .iter()
+            .map(|p| (p.number, p.head.clone()))
+            .collect();
+        super::intake::IntakeStore::new(&self.home)
+            .has_owed_work(project, &pairs)
+            .map_err(|error| error.to_string())
+    }
+
+    fn run_intake_pass(
+        &self,
+        pass: &instrukt_runner::interfaces::IntakePass<'_>,
+        now: Timestamp,
+    ) -> Result<Vec<instrukt_runner::interfaces::OutsidePrEscalation>, String> {
+        let Some(work) = &self.work else {
+            return Ok(Vec::new());
+        };
+        let pulls: Vec<super::intake::ObservedOutsidePull> = pass
+            .outside_pulls
+            .iter()
+            .map(|p| super::intake::ObservedOutsidePull {
+                number: p.number,
+                head: p.head.clone(),
+            })
+            .collect();
+        let report = super::intake::run_pass(
+            work,
+            &super::intake::IntakeRunInput {
+                project: pass.project,
+                api_url: pass.api_url,
+                repository: pass.repository,
+                outside_pulls: &pulls,
+                sweep: pass.sweep,
+                notice_pulls: pass.notice_pulls,
+            },
+            now,
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(report
+            .escalations
+            .into_iter()
+            .map(|e| instrukt_runner::interfaces::OutsidePrEscalation {
+                pr_number: e.pr_number,
+                head_sha: e.head_sha,
+                proposal_digest: e.proposal_digest,
+                pr_url: e.pr_url,
+                screening_flagged: e.screening_flagged,
+                recommendation: e.recommendation.as_str().to_owned(),
+            })
+            .collect())
     }
 }
 

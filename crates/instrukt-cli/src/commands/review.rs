@@ -46,6 +46,8 @@ enum ReviewCommand {
     /// Record an owner's verbal approval on their own pull request or carry
     /// an owner approval to a later approved head.
     OwnerApprove(OwnerApproveArgs),
+    /// Inspect and explicitly adopt or decline outside contributor pull requests.
+    Outside(super::review_outside::OutsideArgs),
 }
 
 #[derive(Debug, clap::Args)]
@@ -174,6 +176,7 @@ pub fn run(args: ReviewArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         ReviewCommand::Read(args) => read(&args, ctx),
         ReviewCommand::Reply(args) => reply(&args, ctx),
         ReviewCommand::OwnerApprove(args) => owner_approve(&args, ctx),
+        ReviewCommand::Outside(args) => super::review_outside::run(args, ctx),
     }
 }
 
