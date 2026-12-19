@@ -1,5 +1,5 @@
 //! Provider-free retention controls for the real-release comparison.
-use super::{get_thread_projection, now, record, save_thread_json};
+use super::{now, record, save_thread_json};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -15,9 +15,11 @@ pub(super) fn family(dir: &Path, id: &str) -> Value {
         return serde_json::from_str(&malformed)
             .unwrap_or_else(|_| json!({"_tag":"Success","value":{}}));
     }
+    let hide_project_id = state.join("hide-project-id").exists();
     let raw = std::fs::read(state.join(format!("{id}.json")))
         .or_else(|_| std::fs::read(state.join(format!("{id}.deleted"))));
     let mut threads = Vec::new();
+    let mut busy_target: Option<Value> = None;
     if let Ok(raw) = raw {
         let target: Value = serde_json::from_slice(&raw).unwrap();
         let root = target["lineage"]["rootThreadId"].as_str().unwrap_or(id);
@@ -27,25 +29,82 @@ pub(super) fn family(dir: &Path, id: &str) -> Value {
                 continue;
             }
             let raw: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            let member = raw["threadId"].as_str().unwrap();
-            if raw["lineage"]["rootThreadId"].as_str().unwrap_or(member) != root {
+            let member = raw["threadId"].as_str().unwrap().to_owned();
+            if raw["lineage"]["rootThreadId"].as_str().unwrap_or(&member) != root {
                 continue;
             }
-            let projection = get_thread_projection(dir, member);
-            if projection["_tag"] != "Success" {
-                return projection;
+            let pending_count = raw["pendingRequestCount"].as_u64().unwrap_or(0);
+            let mut shell = raw.clone();
+            if let Some(obj) = shell.as_object_mut() {
+                obj.remove("messages");
+                obj.remove("checkout");
+                obj.remove("threadId");
+                obj.remove("pendingRequestCount");
+                obj.insert("id".into(), json!(member));
+                if hide_project_id {
+                    obj.remove("projectId");
+                }
+                obj.entry("status").or_insert_with(|| json!("idle"));
+                obj.entry("activityRunStatus").or_insert(Value::Null);
+                obj.entry("pendingBackgroundTasks")
+                    .or_insert_with(|| json!([]));
+                obj.entry("blockedOnThreadWait")
+                    .or_insert_with(|| json!(false));
+                let status_str = obj.get("status").and_then(Value::as_str).unwrap_or("idle");
+                if matches!(
+                    status_str,
+                    "idle"
+                        | "completed"
+                        | "stopped"
+                        | "failed"
+                        | "interrupted"
+                        | "cancelled"
+                        | "rolled_back"
+                ) {
+                    obj.insert("activeRunId".into(), Value::Null);
+                }
+                if obj.get("archived") == Some(&json!(true))
+                    && obj.get("archivedAt").is_none_or(Value::is_null)
+                {
+                    obj.insert("archivedAt".into(), json!("2026-11-06T10:05:00Z"));
+                }
+                obj.insert(
+                    "pendingRuntimeRequest".into(),
+                    if pending_count > 0 {
+                        json!({"status": "pending"})
+                    } else {
+                        Value::Null
+                    },
+                );
             }
-            let mut shell = projection["value"]["thread"].clone();
-            if shell["archived"] == true && shell.get("archivedAt").is_none_or(Value::is_null) {
-                shell["archivedAt"] = json!("2026-11-06T10:05:00Z");
+            if member == id {
+                busy_target = Some(raw);
             }
-            shell["pendingRuntimeRequest"] = projection["value"]["runtimeRequests"]
-                .as_array()
-                .and_then(|requests| requests.first())
-                .cloned()
-                .unwrap_or(Value::Null);
             threads.push(shell);
         }
+    }
+    if state.join("busy-after-idle-read").exists()
+        && let Some(mut raw) = busy_target
+    {
+        let counter_path = state.join("asap-checks");
+        let count: u64 = std::fs::read_to_string(&counter_path)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+            + 1;
+        std::fs::write(&counter_path, count.to_string()).unwrap();
+        if count >= 2 {
+            raw["status"] = json!("running");
+            if let Some(latest) = raw.get("latestRunId").cloned() {
+                raw["activeRunId"] = latest;
+            }
+            save_thread_json(&state, id, &raw);
+            let _ = std::fs::remove_file(state.join("busy-after-idle-read"));
+            let _ = std::fs::remove_file(&counter_path);
+        }
+    }
+    if state.join(format!("{id}.preparing")).exists() {
+        let _ = std::fs::write(state.join(format!("{id}.read-while-preparing")), "");
     }
     json!({"_tag":"Success","value":{"snapshotSequence":1,"threads":threads}})
 }

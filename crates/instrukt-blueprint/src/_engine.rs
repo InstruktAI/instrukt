@@ -17,7 +17,7 @@
 //! An engine that cannot be found is reported with what to install;
 //! `instrukt install` converges the release pin.
 
-use std::io::{self, Write as _};
+use std::io;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -93,8 +93,6 @@ pub enum EngineError {
     },
     #[error("the graph engine did not finish within {}s and was ended", .0.as_secs())]
     TimedOut(Duration),
-    #[error("the graph engine was not started: its process group could not be recorded ({0})")]
-    Untracked(String),
     #[error("the graph engine produced no graph at {0}")]
     NoOutput(PathBuf),
     #[error("the graph engine's output at {0} is a symbolic link; it is not read")]
@@ -135,22 +133,15 @@ impl Engine {
     /// engine's captured output; `timeout` bounds the run, after which the
     /// engine's whole process group is ended.
     ///
-    /// The engine runs in a process group of its own, with no input.
-    /// `started` receives the group's id before any engine code runs and
-    /// records it; the engine starts only when it returns `Ok`. When its
+    /// The engine runs in a process group of its own, with no input. When its
     /// main process ends, any process left in the group is ended too.
     pub fn generate(
         &self,
         tree: &Path,
         scratch: &Path,
         timeout: Duration,
-        started: &mut dyn FnMut(u32) -> Result<(), String>,
     ) -> Result<Graph, EngineError> {
-        let mut runner = Runner {
-            scratch,
-            timeout,
-            started,
-        };
+        let runner = Runner { scratch, timeout };
         match self {
             Self::Shipped { binary } => {
                 // A committed `graphify-out` (or a link of that name) is not
@@ -223,12 +214,7 @@ impl Engine {
             .arg("--graph")
             .arg(graph)
             .current_dir(scratch);
-        let stdout = Runner {
-            scratch,
-            timeout,
-            started: &mut |_| Ok(()),
-        }
-        .run(GRAPHIFY, command)?;
+        let stdout = Runner { scratch, timeout }.run(GRAPHIFY, command)?;
         let bytes = std::fs::read(&stdout).map_err(|source| EngineError::Io {
             what: "cannot read",
             path: stdout.clone(),
@@ -276,13 +262,12 @@ fn shell(line: &str, tree: &Path) -> Command {
 struct Runner<'a> {
     scratch: &'a Path,
     timeout: Duration,
-    started: &'a mut dyn FnMut(u32) -> Result<(), String>,
 }
 
 impl Runner<'_> {
     /// Runs `command` and waits for it within the bound; returns the
     /// captured stdout's path.
-    fn run(&mut self, program: &str, command: Command) -> Result<PathBuf, EngineError> {
+    fn run(&self, program: &str, mut command: Command) -> Result<PathBuf, EngineError> {
         let stdout_path = self.scratch.join("engine.stdout");
         let stderr_path = self.scratch.join("engine.stderr");
         let create = |path: &Path| {
@@ -292,54 +277,17 @@ impl Runner<'_> {
                 source,
             })
         };
-        // The engine's process group is created by a shell that waits for
-        // the go-ahead before it becomes the engine: the group is announced
-        // (`started`) before any engine code runs, so no engine process can
-        // exist that its generation does not know about.
-        let mut gated = Command::new("/bin/sh");
-        gated
-            .arg("-c")
-            .arg(GO_AHEAD)
-            .arg(command.get_program())
-            .args(command.get_args());
-        if let Some(dir) = command.get_current_dir() {
-            gated.current_dir(dir);
-        }
-        gated
-            .stdin(Stdio::piped())
+        command
+            .stdin(Stdio::null())
             .stdout(create(&stdout_path)?)
             .stderr(create(&stderr_path)?)
             .process_group(0);
         let (mut child, owned_group) =
-            instrukt_core::process::spawn(&mut gated).map_err(|source| EngineError::Spawn {
+            instrukt_core::process::spawn(&mut command).map_err(|source| EngineError::Spawn {
                 program: program.to_owned(),
                 source,
             })?;
-        let group = child.id();
-        let stdin = child.stdin.take();
-        let status = match go_ahead((self.started)(group)) {
-            // Closing its input without the line makes the shell exit
-            // without running the engine.
-            Start::Withhold(reason) => {
-                drop(stdin);
-                if let Err(err) = owned_group.wait(&mut child) {
-                    tracing::warn!(event = "blueprint_engine_reap_failed", error = %err);
-                }
-                Err(EngineError::Untracked(reason))
-            }
-            Start::Go => match stdin.map(|mut stdin| stdin.write_all(b"go\n")).transpose() {
-                Ok(_) => wait(&owned_group, &mut child, self.timeout),
-                Err(source) => Err(EngineError::Io {
-                    what: "cannot start the engine in",
-                    path: self.scratch.to_path_buf(),
-                    source,
-                }),
-            },
-        };
-        // Whatever the engine left behind in its group ends with it.
-        if group_alive(group).unwrap_or(true) {
-            kill_group(group);
-        }
+        let status = wait(&owned_group, &mut child, self.timeout);
         if let Err(err) = owned_group.try_wait(&mut child) {
             tracing::warn!(event = "blueprint_engine_reap_failed", error = %err);
         }
@@ -361,28 +309,6 @@ impl Runner<'_> {
         Ok(stdout_path)
     }
 }
-
-/// Whether an engine whose group was announced may start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Start {
-    Go,
-    /// The group was not recorded; the reason.
-    Withhold(String),
-}
-
-/// The go-ahead: only an engine whose group is recorded starts.
-fn go_ahead(recorded: Result<(), String>) -> Start {
-    match recorded {
-        Ok(()) => Start::Go,
-        Err(reason) => Start::Withhold(reason),
-    }
-}
-
-/// The shell that holds an engine's process group until its generation
-/// knows the group: it reads one line, then becomes the engine (`$0` and
-/// its arguments) with no input. Without the line — its generation is gone
-/// — it ends.
-const GO_AHEAD: &str = "IFS= read -r _ || exit 125; exec \"$0\" \"$@\" </dev/null";
 
 /// Waits for the engine within `timeout`, measured as every limit on a
 /// started program is ([`Limit`]); past it the engine's group is ended.
@@ -406,43 +332,13 @@ fn wait(
             }
             Look::Passed => EngineError::TimedOut(timeout),
         };
-        kill_group(child.id());
+        if let Err(err) = group.stop() {
+            tracing::warn!(event = "blueprint_engine_stop_failed", error = %err);
+        }
         if let Err(err) = group.wait(child) {
             tracing::warn!(event = "blueprint_engine_reap_failed", error = %err);
         }
         return Err(stopped);
-    }
-}
-
-/// Whether the process group `group` still has a member, asked of the
-/// operating system through the POSIX `kill` utility (`kill -0`).
-pub(crate) fn group_alive(group: u32) -> io::Result<bool> {
-    Command::new("kill")
-        .args(["-0", "--", &format!("-{group}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-}
-
-/// Ends every process of the process group `group` with SIGKILL, through
-/// the POSIX `kill` utility.
-pub(crate) fn kill_group(group: u32) {
-    let ended = Command::new("kill")
-        .args(["-s", "KILL", "--", &format!("-{group}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match ended {
-        Ok(status) if status.success() => {}
-        Ok(status) => {
-            tracing::warn!(event = "blueprint_engine_kill_failed", group, status = %status);
-        }
-        Err(err) => {
-            tracing::warn!(event = "blueprint_engine_kill_failed", group, error = %err);
-        }
     }
 }
 
@@ -486,22 +382,4 @@ fn remove_entry(path: &Path) -> Result<(), EngineError> {
         path: path.to_path_buf(),
         source,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_engine_whose_group_is_recorded_is_given_the_go_ahead() {
-        assert_eq!(go_ahead(Ok(())), Start::Go);
-    }
-
-    #[test]
-    fn an_engine_whose_group_could_not_be_recorded_is_withheld() {
-        assert!(matches!(
-            go_ahead(Err("disk full".to_owned())),
-            Start::Withhold(_)
-        ));
-    }
 }

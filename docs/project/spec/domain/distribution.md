@@ -18,7 +18,8 @@ command installs.
 
 **Channel**
 : One of two published streams. `stable` is the default and carries immutable
-  SemVer releases. The rolling prerelease at tag `edge` refreshes nightly.
+  SemVer releases. The rolling prerelease at tag `edge` refreshes nightly and
+  whenever an operator dispatches its refresh by hand on `main`.
   A host build under `project/instrukt/spec/domain/runner` adds no channel
   or published asset.
 
@@ -94,11 +95,14 @@ command installs.
   - the skill name `instrukt` at `skills/instrukt/SKILL.md`; the skill install
     command.
 - **Allowed dependencies:** the binary's `instrukt --version` output, which the
-  installer compares with the identity the release names, publication's
-  `instrukt status` report and the CLI's `-h`, the configuration, repository
-  and runner commands the cockpit runs, GitHub Actions scheduling and
-  workflow results (`ci` and `macos`), GitHub Releases, the Agent Skills
-  format and the `skills` command.
+  installer compares with the identity the release names, the verified release
+  binary's narrow macOS self-installation bootstrap (`install-self`) that
+  applies the stable code-identity contract before atomic replacement,
+  publication's `instrukt status` report and the CLI's `-h`, the configuration,
+  repository
+  and runner commands the cockpit runs, GitHub Actions scheduling, manual
+  dispatch and workflow results (`ci` and `macos`), GitHub Releases, the
+  Agent Skills format and the `skills` command.
 - **Implementation roots:** `.github/workflows/build-release.yml`,
   `.github/workflows/release.yml`, `.github/workflows/edge-release.yml`,
   `scripts/release-linux-arm64-baseline.env`,
@@ -135,10 +139,11 @@ command installs.
     cockpit skill's `metadata.version` at the tagged commit. It becomes visible,
     and GitHub's latest release, only with all its assets, and is never changed
     once published.
-  - The `edge` prerelease never becomes GitHub's latest release. A nightly
-    refresh selects at most one candidate. Starting at the observed canonical
-    `main` tip, it takes the newest first-parent commit whose latest `ci`
-    push run for this repository's `main` completed successfully. A newer
+  - The `edge` prerelease never becomes GitHub's latest release. A refresh,
+    nightly or dispatched on `main`, selects at most one candidate; a
+    dispatch from any other ref starts no refresh. Starting at the observed
+    canonical `main` tip, it takes the newest first-parent commit whose
+    latest `ci` push run for this repository's `main` completed successfully. A newer
     failed, unfinished or unchecked tip cannot hide an eligible predecessor.
     Missing evidence never counts as success. An unreadable selection fails
     closed. There is no work behind the tag or for an already current build.
@@ -151,7 +156,7 @@ command installs.
     `main` ancestry and tag order before starting the shared build. Checks,
     workspace version, archives and publication refer to the selected commit
     even if `main` advances. A failed check ends the refresh without trying
-    another revision that night.
+    another revision in that run.
   - **Nightly selection cost** (`sdlc/policy/outside-call-cost`). Between
     scheduled runs, pushes add zero selection calls. Each preparation
     observes main and the edge tag once. If main is already published,
@@ -181,18 +186,20 @@ command installs.
     refresh that finds `SHA256SUMS` already naming its build changes nothing.
 - **Identifier:** the release tag.
 - **Lifecycle:** a version tag publishes one `stable` release. The first
-  complete nightly build creates `edge` and subsequent eligible builds
-  refresh it in place.
+  complete `edge` build, nightly or dispatched, creates `edge` and subsequent
+  eligible builds refresh it in place.
 
-The release binary carries publication's company-base source as compiled
-build data (`project/instrukt/spec/domain/publication`), together with
-configuration's prepared new-home overview source
-(`project/instrukt/spec/domain/configuration`). Building a release
-takes that source from the same committed checkout as the binary; installing
-its archive requires no accompanying documentation checkout, home
-publication, asset download or additional installation step. Distribution
-packages that binary through the ordinary release and checksum path.
-Each source owner retains its inventory and consumer interface.
+The release binary carries publication's company-base source and
+release-carried platform documentation (`docs/system/`, every ordinary
+`docs/domain/<x>/` except `company-base`, and their matching compressed unit
+trees) as compiled build data (`project/instrukt/spec/domain/publication`),
+together with configuration's prepared new-home overview source
+(`project/instrukt/spec/domain/configuration`). Building a release takes those
+sources from the same committed checkout as the binary; installing its archive
+and converging with `instrukt install` requires no accompanying documentation
+checkout, asset download or separate clone. Distribution packages that binary
+through the ordinary release and checksum path. Each source owner retains its
+inventory and consumer interface.
 
 #### Installed binary from a release
 
@@ -203,8 +210,11 @@ replacement belongs to `project/instrukt/spec/domain/runner`.
 - **Contains:** the binary of one build for the computer's target.
 - **Invariants:** written only after its archive matched `SHA256SUMS` and the
   unpacked binary reported the identity the release names (its version for
-  `stable`, its edge build identity for `edge`); replaced by rename, never in
-  place; left as it is when it already reports that identity. The verification
+  `stable`, its edge build identity for `edge`), and on macOS after signing
+  and strict signature verification under the machine-local signing authority
+  (`project/instrukt/spec/feature/distribution/release-installer`); replaced by
+  rename, never in place; left as it is when it already reports that identity
+  (and on macOS already carries that stable signing identity). The verification
   steps and what the installer writes are
   `project/instrukt/spec/feature/distribution/release-installer`'s.
 - **Identifier:** the install directory.
@@ -250,9 +260,9 @@ This context emits no events.
 - **GitHub Releases → distribution — Conformist:** both channels' releases and
   the installer use GitHub's release asset URLs, prerelease status and latest
   release as they are.
-- **GitHub Actions → distribution — Conformist:** the schedule starts the
-  refresh. Actions supplies the `ci` push results and the result of the
-  refresh's call to `macos`.
+- **GitHub Actions → distribution — Conformist:** the nightly schedule, or an
+  operator's manual dispatch on `main`, starts the refresh. Actions supplies
+  the `ci` push results and the result of the refresh's call to `macos`.
 
 ## Known caveats
 

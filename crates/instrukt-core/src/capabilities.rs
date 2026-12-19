@@ -34,7 +34,7 @@ actions! {
     TodoRead => "todo-read", TodoWrite => "todo-write", BugReport => "bug-report",
     ArtifactRead => "artifact-read", ArtifactWrite => "artifact-write", Stamp => "stamp",
     TodoOrchestration => "todo-orchestration", AssignmentWrite => "assignment-write", Integration => "integration",
-    SessionObserve => "session-observe", HistoryRead => "history-read", StandingBind => "standing-bind", ConversationLink => "conversation-link",
+    SessionObserve => "session-observe", HistoryRead => "history-read", StandingBind => "standing-bind",
     AgentsRead => "agents-read", AgentsWrite => "agents-write",
     ConfigRead => "config-read", ConfigWrite => "config-write", SecretsWrite => "secrets-write",
     RepositoryRead => "repository-read", RepositoryWrite => "repository-write", CodeCommit => "code-commit",
@@ -149,7 +149,35 @@ pub struct Assignment {
     pub dispatcher: Option<crate::ids::SessionRef>,
 }
 
+/// Semantic key prefix for runner-owned feedback curation starts.
+pub const FEEDBACK_KEY_PREFIX: &str = "instrukt:feedback:";
+
+/// Refusal message when a focused feedback curator attempts a free-form alert.
+pub const FOCUSED_CURATOR_ALERT_REFUSAL: &str =
+    "focused feedback curator sessions must use `instrukt events alert --feedback-digest`";
+
+/// Whether `key` is a valid `instrukt:feedback:<64 lowercase hex>` semantic key.
+pub fn is_valid_feedback_key(key: &str) -> bool {
+    key.strip_prefix(FEEDBACK_KEY_PREFIX).is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 impl Assignment {
+    /// Whether this assignment represents a runner-owned feedback curator binding.
+    pub fn is_feedback_binding(&self) -> bool {
+        is_valid_feedback_key(&self.key)
+    }
+
+    /// Whether this assignment is a focused feedback curator subject to the
+    /// free-form alert restriction.
+    pub fn is_focused_feedback_curator(&self, caps: &Capabilities) -> bool {
+        self.is_feedback_binding() && caps.class == RoleClass::Focused
+    }
+
     /// An explicit company selector must agree with the recorded home.
     pub fn owns_mcp_target(&self, company: Option<&str>) -> bool {
         match &self.company {
@@ -172,7 +200,9 @@ pub enum TargetAddress<'a> {
     Todo(&'a str, TodoOperation<'a>),
     Report(Option<&'a ProjectSlug>),
     Mcp(Option<&'a str>),
+    CompanyOutreach(Option<&'a ProjectSlug>),
     Bind(BindingRequest<'a>),
+    Alert { feedback_digest: bool },
 }
 
 /// Evidence forms carry the parsed facts separately from grant selection.
@@ -207,6 +237,7 @@ pub enum BindingHome {
 pub enum Refusal {
     RoleScope,
     ObjectClaim,
+    FocusedCuratorAlert,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -239,6 +270,21 @@ impl<E: From<ConfigError>> Admission<'_, E> {
     ) -> Result<Decision, E> {
         if grants.class != RoleClass::Focused {
             return Ok(Decision::Granted);
+        }
+        if matches!(
+            (action, target),
+            (
+                Action::OperatorAlert,
+                TargetAddress::Alert {
+                    feedback_digest: false
+                }
+            )
+        ) && assignment.is_feedback_binding()
+        {
+            return Ok(Decision::Refused {
+                reason: Refusal::FocusedCuratorAlert,
+                reclaim_door: false,
+            });
         }
         let mut facts = Facts::default();
         if !target.machine_wide(action)
@@ -342,6 +388,23 @@ impl Facts {
         action: Action,
         target: &TargetAddress<'_>,
     ) -> Decision {
+        if grants.class == RoleClass::Focused
+            && matches!(
+                (action, target),
+                (
+                    Action::OperatorAlert,
+                    TargetAddress::Alert {
+                        feedback_digest: false
+                    }
+                )
+            )
+            && assignment.is_feedback_binding()
+        {
+            return Decision::Refused {
+                reason: Refusal::FocusedCuratorAlert,
+                reclaim_door: false,
+            };
+        }
         let machine_wide = target.machine_wide(action);
         let owned = !machine_wide && self.owned(assignment, action, *target);
         if grants.admits(action, owned) {
@@ -399,8 +462,12 @@ impl Facts {
             ) => self.workspace,
             (Action::SessionObserve, Target::Checkout) => true,
             (Action::CompanyReply, Target::Checkout) => assignment.company.is_some(),
+            (Action::CompanyReply, Target::CompanyOutreach(asked)) => {
+                assignment.company.is_some()
+                    && asked.is_none_or(|company| assignment.company.as_ref() == Some(company))
+            }
             (Action::AttentionRaise, Target::Checkout) => assignment.project.is_some(),
-            (Action::OperatorAlert, Target::Checkout) => {
+            (Action::OperatorAlert, Target::Checkout | Target::Alert { .. }) => {
                 assignment.procedure.is_some() && assignment.todo.is_none()
             }
             (Action::EvalRead, Target::Checkout) => assignment.company.is_some() || in_project,
@@ -533,5 +600,160 @@ mod tests {
         let mut value = assignment();
         value["procedure"] = "not-a-snippet".into();
         assert!(serde_json::from_value::<Assignment>(value).is_err());
+    }
+
+    #[test]
+    fn focused_feedback_curator_free_form_alert_is_refused_even_with_any_scope() {
+        let mut value = assignment();
+        value["role"] = "feedback-curator".into();
+        value["key"] = format!("instrukt:feedback:{}", "a".repeat(64)).into();
+        value["procedure"] = "general/procedure/feedback-curation".into();
+        value["platform"] = true.into();
+        let curator: Assignment = serde_json::from_value(value).unwrap();
+        let any_grants = Capabilities {
+            role: "feedback-curator".into(),
+            class: RoleClass::Focused,
+            grants: [Grant {
+                action: Action::OperatorAlert,
+                scope: Scope::Any,
+            }]
+            .into(),
+        };
+        let facts = Facts::default();
+        assert_eq!(
+            facts.decide(
+                &curator,
+                &any_grants,
+                Action::OperatorAlert,
+                &TargetAddress::Alert {
+                    feedback_digest: false
+                }
+            ),
+            Decision::Refused {
+                reason: Refusal::FocusedCuratorAlert,
+                reclaim_door: false,
+            }
+        );
+        assert_eq!(
+            facts.decide(
+                &curator,
+                &any_grants,
+                Action::OperatorAlert,
+                &TargetAddress::Alert {
+                    feedback_digest: true
+                }
+            ),
+            Decision::Granted
+        );
+        let standing_grants = Capabilities {
+            class: RoleClass::Standing,
+            ..any_grants
+        };
+        assert_eq!(
+            facts.decide(
+                &curator,
+                &standing_grants,
+                Action::OperatorAlert,
+                &TargetAddress::Alert {
+                    feedback_digest: false
+                }
+            ),
+            Decision::Granted
+        );
+    }
+
+    #[test]
+    fn focused_company_outreach_checks_explicit_company_selector_while_standing_passes_freely() {
+        let acme = crate::ids::ProjectSlug::parse("acme").unwrap();
+        let other = crate::ids::ProjectSlug::parse("other").unwrap();
+        let mut value = assignment();
+        value["company"] = "acme".into();
+        let bound: Assignment = serde_json::from_value(value.clone()).unwrap();
+        value["company"] = serde_json::Value::Null;
+        let unbound: Assignment = serde_json::from_value(value).unwrap();
+
+        let focused_own = Capabilities {
+            role: "focused-company".into(),
+            class: RoleClass::Focused,
+            grants: [Grant {
+                action: Action::CompanyReply,
+                scope: Scope::Own,
+            }]
+            .into(),
+        };
+        let standing = Capabilities {
+            role: "company-agent".into(),
+            class: RoleClass::Standing,
+            grants: [Grant {
+                action: Action::CompanyReply,
+                scope: Scope::Own,
+            }]
+            .into(),
+        };
+        let facts = Facts::default();
+
+        // Focused role with company-reply:own is confined to its own company.
+        assert_eq!(
+            facts.decide(
+                &bound,
+                &focused_own,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(None)
+            ),
+            Decision::Granted
+        );
+        assert_eq!(
+            facts.decide(
+                &bound,
+                &focused_own,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(Some(&acme))
+            ),
+            Decision::Granted
+        );
+        assert_eq!(
+            facts.decide(
+                &bound,
+                &focused_own,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(Some(&other))
+            ),
+            Decision::Refused {
+                reason: Refusal::ObjectClaim,
+                reclaim_door: false,
+            }
+        );
+        assert_eq!(
+            facts.decide(
+                &unbound,
+                &focused_own,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(Some(&acme))
+            ),
+            Decision::Refused {
+                reason: Refusal::ObjectClaim,
+                reclaim_door: false,
+            }
+        );
+
+        // Standing roles operate freely under briefs (standing-agent-freedom).
+        assert_eq!(
+            facts.decide(
+                &unbound,
+                &standing,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(Some(&acme))
+            ),
+            Decision::Granted
+        );
+        assert_eq!(
+            facts.decide(
+                &bound,
+                &standing,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(Some(&other))
+            ),
+            Decision::Granted
+        );
     }
 }

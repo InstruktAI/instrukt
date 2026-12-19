@@ -222,82 +222,18 @@ fn prepare_disk_headroom_alert(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
-    use instrukt_core::config::{Admitted, ConnectorNotify, Env, GLOBAL_SCHEMA_VERSION};
+    use instrukt_core::config::{Env, GLOBAL_SCHEMA_VERSION};
     use instrukt_core::fsx;
     use instrukt_core::home::Home;
     use instrukt_core::ids::{RoleName, SessionRef};
     use jiff::Timestamp;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::{OPERATOR_ALERT_CONSUMER, OperatorAlertDelivery, consumer};
     use crate::events::{EmissionContext, EventEnvelope, EventHomeOwner, OperatorAttentionNeeded};
-    use crate::interfaces::{
-        CompanyError, CompanyPorts, CompanyStart, CompanySupervision, ConversationConsumerContext,
-        ProposalSource, ProposalStoreCondition, UnestablishedProposal,
-    };
-
-    struct StubCompany {
-        sent: Mutex<Vec<String>>,
-        fail: Option<String>,
-    }
-
-    impl CompanyPorts for StubCompany {
-        fn demand(&self, _: &Admitted) -> bool {
-            false
-        }
-        fn start(&self, _: CompanyStart<'_>) -> Result<Box<dyn CompanySupervision>, CompanyError> {
-            Err(CompanyError("unused".into()))
-        }
-        fn conversation_handler(
-            &self,
-            _: ConversationConsumerContext,
-        ) -> Result<Arc<dyn crate::consumers::KeyedHandler>, CompanyError> {
-            Err(CompanyError("unused".into()))
-        }
-        fn status(&self, _: &Home, _: Timestamp) -> Result<Value, CompanyError> {
-            Ok(json!({}))
-        }
-        fn admitted_proposal(
-            &self,
-            _: &Home,
-            _: &Path,
-            _: &instrukt_core::ids::CommitSha,
-            _: ProposalSource,
-        ) -> Result<bool, CompanyError> {
-            Ok(false)
-        }
-        fn unestablished_proposals(
-            &self,
-            _: &Home,
-            _: &Path,
-        ) -> Result<Vec<UnestablishedProposal>, CompanyError> {
-            Ok(Vec::new())
-        }
-        fn proposal_store(
-            &self,
-            _: &Home,
-            _: &Path,
-        ) -> Result<ProposalStoreCondition, CompanyError> {
-            Ok(ProposalStoreCondition::Usable)
-        }
-        fn send_operator_alert(
-            &self,
-            _: &Home,
-            _: &Env,
-            _: &ConnectorNotify,
-            text: &str,
-            _: Timestamp,
-        ) -> Result<(), CompanyError> {
-            if let Some(err) = &self.fail {
-                return Err(CompanyError(err.clone()));
-            }
-            self.sent.lock().unwrap().push(text.to_owned());
-            Ok(())
-        }
-    }
+    use crate::test_doubles::FakeCompanyPorts;
 
     fn sample_envelope(now: Timestamp) -> EventEnvelope {
         let fact = OperatorAttentionNeeded {
@@ -378,10 +314,7 @@ mod tests {
         let (_dir, home) = home_with_config(
             "runner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
         );
-        let company = Arc::new(StubCompany {
-            sent: Mutex::new(Vec::new()),
-            fail: None,
-        });
+        let company = Arc::new(FakeCompanyPorts::new());
         let built = consumer(
             &home,
             Some(OperatorAlertDelivery {
@@ -394,7 +327,7 @@ mod tests {
             (built.reaction)(&sample_envelope(now), now).unwrap(),
             json!({ "delivered": true })
         );
-        assert_eq!(company.sent.lock().unwrap().len(), 1);
+        assert_eq!(company.sent_alerts().len(), 1);
     }
 
     #[test]
@@ -403,10 +336,7 @@ mod tests {
         let (_dir, home) = home_with_config(
             "runner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
         );
-        let company = Arc::new(StubCompany {
-            sent: Mutex::new(Vec::new()),
-            fail: Some("slack outage".into()),
-        });
+        let company = Arc::new(FakeCompanyPorts::new().with_failing_alert("slack outage"));
         let built = consumer(
             &home,
             Some(OperatorAlertDelivery {
@@ -494,7 +424,7 @@ mod tests {
         home: Home,
         local_id: String,
         state: crate::state::RunnerState,
-        company: Arc<StubCompany>,
+        company: Arc<FakeCompanyPorts>,
         built: crate::consumers::Consumer,
         now: Timestamp,
     }
@@ -506,10 +436,7 @@ mod tests {
         );
         let local_id = instrukt_core::machine::machine_id(&home)?.to_string();
         let state = crate::state::RunnerState::new(&home);
-        let company = Arc::new(StubCompany {
-            sent: Mutex::new(Vec::new()),
-            fail: None,
-        });
+        let company = Arc::new(FakeCompanyPorts::new());
         let built = consumer(
             &home,
             Some(OperatorAlertDelivery {
@@ -645,13 +572,7 @@ mod tests {
             (fx.built.reaction)(&stale_env, fx.now)?,
             json!({ "delivered": false, "stale": true })
         );
-        assert!(
-            fx.company
-                .sent
-                .lock()
-                .map_err(|_| "lock poisoned")?
-                .is_empty()
-        );
+        assert!(fx.company.sent_alerts().is_empty());
         Ok(())
     }
 
@@ -665,9 +586,9 @@ mod tests {
             (fx.built.reaction)(&matching_env, fx.now)?,
             json!({ "delivered": true })
         );
-        let messages = fx.company.sent.lock().map_err(|_| "lock poisoned")?;
+        let messages = fx.company.sent_alerts();
         assert_eq!(messages.len(), 1);
-        let normalized = messages[0].replace(&occurrence_id, "[OCCURRENCE_ID]");
+        let normalized = messages[0].1.replace(&occurrence_id, "[OCCURRENCE_ID]");
         insta::assert_snapshot!(normalized, @r"
         Instrukt anomaly alert
         Ref: disk-headroom occ=[OCCURRENCE_ID] dev=16777234 root=home avail=12.0GiB floor=30.0GiB top=home:state:5.0GiB,project:0123456789abcdef:3.0GiB partial=false inspect=instrukt events status
@@ -698,13 +619,7 @@ mod tests {
             (fx.built.reaction)(&closed_env, fx.now)?,
             json!({ "delivered": false, "stale": true })
         );
-        assert!(
-            fx.company
-                .sent
-                .lock()
-                .map_err(|_| "lock poisoned")?
-                .is_empty()
-        );
+        assert!(fx.company.sent_alerts().is_empty());
         Ok(())
     }
 }

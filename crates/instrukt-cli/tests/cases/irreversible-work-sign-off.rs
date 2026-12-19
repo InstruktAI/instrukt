@@ -244,6 +244,13 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
         "--reason",
         "drops legacy billing table permanently",
     ]);
+    // Attempting build start enters native IrreversibilityWait and refuses without sign-off.
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", "drop-legacy", "--build-started"])
+        .assert()
+        .failure();
 
     // Runner tick reflects the waiting state without dispatching build.
     tracked.tick();
@@ -261,7 +268,7 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     identity: <id 1>
     record status: active
     created: <time> by Test Developer
-    revision: 5
+    revision: 6
     intent:
       Drop deprecated billing columns.
     reflection: reflected to GitHub
@@ -278,6 +285,7 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     stamps:
       #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:plan-reviewer, model unknown, eval <digest 4>
       #5 <time> irreversible: true — drops legacy billing table permanently — by Test Developer, eval <digest 4>
+      #6 <time> irreversibility wait — preparation <digest 5> — by Test Developer, eval <digest 4>
     irreversible: true (drops legacy billing table permanently; by Test Developer #5)
     irreversibility sign-off: pending human approval (<digest 5>)
     "
@@ -334,7 +342,7 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     identity: <id 1>
     record status: active
     created: <time> by Test Developer
-    revision: 10
+    revision: 11
     intent:
       Drop deprecated billing columns.
     reflection: pending: not yet reflected
@@ -342,8 +350,8 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     claim: held since <time> by session t3:lead
     hold: none
     sessions:
-      todo-orchestrator/1: t3:lead
-        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+      todo-owner/1: t3:lead
+        key: instrukt:todo:demo/<id 1>:todo-owner:1
         branch: drop-legacy/work; base: <commit 1>
         worktree: [TMP]/native-drop-legacy
       builder/1: t3:b1
@@ -360,7 +368,8 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     stamps:
       #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:plan-reviewer, model unknown, eval <digest 4>
       #5 <time> irreversible: true — drops legacy billing table permanently — by Test Developer, eval <digest 4>
-      #6 <time> irreversibility approved by a human — <digest 5> — by session thread-host:thread-9, model unknown, eval <digest 4>
+      #6 <time> irreversibility wait — preparation <digest 5> — by Test Developer, eval <digest 4>
+      #7 <time> irreversibility approved by a human — <digest 5> — by session thread-host:thread-9, model unknown, eval <digest 4>
     workspace:
       branch: drop-legacy/work
       worktree: [TMP]/native-drop-legacy (clean)
@@ -445,7 +454,7 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     identity: <id 1>
     record status: active
     created: <time> by Test Developer
-    revision: 23
+    revision: 24
     intent:
       Drop deprecated billing columns.
     reflection: pending: not yet reflected
@@ -453,21 +462,21 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     claim: held since <time> by session t3:lead
     hold: none
     sessions:
-      todo-orchestrator/1: t3:lead
-        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+      todo-owner/1: t3:lead
+        key: instrukt:todo:demo/<id 1>:todo-owner:1
         branch: drop-legacy/work; base: <commit 1>
         worktree: [TMP]/native-drop-legacy
       builder/1: t3:b1
         key: instrukt:todo:demo/<id 1>:builder:1
         branch: drop-legacy/work; base: <commit 1>
         worktree: [TMP]/native-drop-legacy
-        completion: stamp #8; head: <commit 2>
+        completion: stamp #9; head: <commit 2>
         released: <time>
       build-reviewer/1: t3:r1
         key: instrukt:todo:demo/<id 1>:build-reviewer:1
         branch: drop-legacy/work; base: <commit 2>
         worktree: [TMP]/native-drop-legacy
-        completion: stamp #10; head: <commit 2>
+        completion: stamp #11; head: <commit 2>
         released: <time>
     artifacts:
       input (1 version)
@@ -486,13 +495,14 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
     stamps:
       #4 <time> plan_review verdict approve — target <digest 2>, report <digest 4> — by session t3:plan-reviewer, model unknown, eval <digest 8>
       #5 <time> irreversible: true — drops legacy billing table permanently — by Test Developer, eval <digest 8>
-      #6 <time> irreversibility approved by a human — <digest 9> — by session thread-host:thread-9, model unknown, eval <digest 8>
-      #7 <time> build started — base <commit 1>, plan <digest 2> — by session t3:b1 as builder, model codex gpt-test, eval <digest 8>
-      #8 <time> build complete — head <commit 2> — by session t3:b1 as builder, model codex gpt-test, eval <digest 8>
-      #10 <time> build_review verdict approve — commit <commit 2>, report <digest 6> — by session t3:r1 as build-reviewer, model codex gpt-test, eval <digest 8>
-      #12 <time> verification tier_0_skip — commit <commit 2>, report <digest 7> — by session t3:lead as todo-orchestrator, model unknown, eval <digest 8>
-      #13 <time> finalize ready — commit <commit 2> — by session t3:lead as todo-orchestrator, model unknown, eval <digest 8>
-      #17 <time> plan_review verdict approve — target <digest 2>, report <digest 5> — by session t3:plan-reviewer-2, model unknown, eval <digest 8>
+      #6 <time> irreversibility wait — preparation <digest 9> — by Test Developer, eval <digest 8>
+      #7 <time> irreversibility approved by a human — <digest 9> — by session thread-host:thread-9, model unknown, eval <digest 8>
+      #8 <time> build started — base <commit 1>, plan <digest 2> — by session t3:b1 as builder, model codex gpt-test, eval <digest 8>
+      #9 <time> build complete — head <commit 2> — by session t3:b1 as builder, model codex gpt-test, eval <digest 8>
+      #11 <time> build_review verdict approve — commit <commit 2>, report <digest 6> — by session t3:r1 as build-reviewer, model codex gpt-test, eval <digest 8>
+      #13 <time> verification tier_0_skip — commit <commit 2>, report <digest 7> — by session t3:lead as todo-owner, model unknown, eval <digest 8>
+      #14 <time> finalize ready — commit <commit 2> — by session t3:lead as todo-owner, model unknown, eval <digest 8>
+      #18 <time> plan_review verdict approve — target <digest 2>, report <digest 5> — by session t3:plan-reviewer-2, model unknown, eval <digest 8>
     workspace:
       branch: drop-legacy/work
       worktree: [TMP]/native-drop-legacy (clean)
@@ -1043,7 +1053,8 @@ fn fast_track_bug_enters_build_entry_wait_and_sign_off_transitions_to_work_gate_
 }
 
 #[test]
-fn plan_review_approve_defers_work_gate_hold_until_sign_off_or_reclassification() -> Result<()> {
+fn build_entry_irreversibility_wait_defers_work_gate_hold_until_sign_off_or_reclassification()
+-> Result<()> {
     let tracked = Tracked::without_nats(true);
     let cfg = tracked.repo.read("instrukt.yaml");
     tracked.repo.write(
@@ -1061,7 +1072,7 @@ fn plan_review_approve_defers_work_gate_hold_until_sign_off_or_reclassification(
         .repo
         .commit("config: gate work autostart and irreversible sign-off");
 
-    let setup_classified_plan_approved = |slug: &str| {
+    let setup_waiting_at_build_entry = |slug: &str| {
         tracked.todo([
             "create",
             slug,
@@ -1071,13 +1082,6 @@ fn plan_review_approve_defers_work_gate_hold_until_sign_off_or_reclassification(
             "--approved",
         ]);
         tracked.todo(["artifacts", "write", slug, "implementation-plan", "Plan v1"]);
-        tracked.todo([
-            "artifacts",
-            "write",
-            slug,
-            "plan-review-findings",
-            "Looks good",
-        ]);
         tracked.todo([
             "stamp",
             slug,
@@ -1089,18 +1093,9 @@ fn plan_review_approve_defers_work_gate_hold_until_sign_off_or_reclassification(
         tracked
             .env
             .instrukt(tracked.repo.path())
-            .env("T3CODE_THREAD_ID", format!("plan-rev-{slug}"))
-            .args([
-                "todo",
-                "stamp",
-                slug,
-                "--verdict",
-                "approve",
-                "--phase",
-                "plan_review",
-            ])
+            .args(["todo", "stamp", slug, "--build-started"])
             .assert()
-            .success();
+            .failure();
     };
 
     let db = Connection::open(tracked.env.instrukt_home().join("state/instrukt.db"))?;
@@ -1112,8 +1107,8 @@ fn plan_review_approve_defers_work_gate_hold_until_sign_off_or_reclassification(
         )?)
     };
 
-    // 1. Local sign-off transitions from deferred WorkGateHeld directly into automatic hold.
-    setup_classified_plan_approved("signed-gate");
+    // 1. Local sign-off transitions from IrreversibilityWait directly into automatic hold.
+    setup_waiting_at_build_entry("signed-gate");
     assert!(show_json(&tracked, "signed-gate")?["ledger"]["hold_reason"].is_null());
     assert_eq!(work_gate_held_for("signed-gate")?, 0);
 
@@ -1130,7 +1125,7 @@ fn plan_review_approve_defers_work_gate_hold_until_sign_off_or_reclassification(
     assert_eq!(work_gate_held_for("signed-gate")?, 1);
 
     // 2. Reclassifying --irreversible false also places WorkGateHeld + automatic hold atomically.
-    setup_classified_plan_approved("cleared-gate");
+    setup_waiting_at_build_entry("cleared-gate");
     assert!(show_json(&tracked, "cleared-gate")?["ledger"]["hold_reason"].is_null());
     assert_eq!(work_gate_held_for("cleared-gate")?, 0);
 
@@ -1170,6 +1165,12 @@ fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bi
         "--reason",
         "drops legacy index",
     ]);
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", "defer-upload", "--build-started"])
+        .assert()
+        .failure();
 
     // First tick creates issue, uploads plan v1, and sets needs-sign-off + sign_off_reflected = 1.
     tracked.tick();
@@ -1203,28 +1204,12 @@ fn deferred_inbound_verification_defers_artifact_uploads_and_preserves_remote_bi
         "implementation-plan",
         "Plan v2: adds extra drop.",
     ]);
-    tracked.todo([
-        "artifacts",
-        "write",
-        "defer-upload",
-        "plan-review-findings",
-        "Plan v2 approved.",
-    ]);
     tracked
         .env
         .instrukt(tracked.repo.path())
-        .env("T3CODE_THREAD_ID", "plan-reviewer-v2")
-        .args([
-            "todo",
-            "stamp",
-            "defer-upload",
-            "--verdict",
-            "approve",
-            "--phase",
-            "plan_review",
-        ])
+        .args(["todo", "stamp", "defer-upload", "--build-started"])
         .assert()
-        .success();
+        .failure();
 
     tracked
         .github
@@ -1320,6 +1305,7 @@ fn mid_flight_sign_off_toggle_reflects_without_board_or_while_held_and_goes_quie
     tracked.repo.commit("config: remove board declaration");
 
     prepare_change(&tracked, "toggle-held", "Plan: irreversible toggle test.");
+    tracked.todo(["stamp", "toggle-held", "--build-started"]);
     tracked.todo([
         "update",
         "toggle-held",

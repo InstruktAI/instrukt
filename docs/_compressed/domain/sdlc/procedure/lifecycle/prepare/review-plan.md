@@ -1,5 +1,5 @@
 ---
-source_sha256: f238a4d11a6cfc690552bc11fbf52911ab1e3928241212ba33da9fcfc8a6f87d
+source_sha256: d1c0d605f62f43a27b541252173e466de100aea25f66e3f6f42de6ae44202957
 model: gemini-4-neon
 ---
 - scope = independent plan review (invoked when a separate planning pass is dispatched or as an independent challenge reference); MUST validate `implementation-plan` against approved intent, optional architecture, project homes and triggered quality obligations under `sdlc/procedure/lifecycle/review` (loading `sdlc/policy/testing` and specialist sections of `sdlc/policy/definition-of-done-lanes` on demand for touched surfaces).
@@ -39,7 +39,7 @@ model: gemini-4-neon
 - MUST reject consequential product/business detail beyond input; another reasonable implementation omitting/varying it -> unspecified, technical prudence not authority.
 - MUST treat acceptance-shape divergence (delivered thing, observer experience, kind of outcome) as intent change regardless of grounded reasoning -> `needs_work`, return single question to intent path, never adjudicate; mechanism divergence (function/module/event/sequence realizing fixed outcome) reviewed as planner HOW.
 - MUST flag missing/unjustified shaping per preparation artifact quality; NEVER add intent-formation delivery lane or relitigate at build/commit review.
-- MUST base comparison on `input` (`sdlc/policy/todo-creation-discipline`); concrete discrepancy/unresolved human choice -> publishable summary in findings, conversation content remains runtime, `todo-orchestrator` pauses affected work only and returns to origin (`general/policy/human-contract`); corroborative gaps follow shared review contract.
+- MUST base comparison on `input` (`sdlc/policy/todo-creation-discipline`); concrete discrepancy/unresolved human choice -> publishable summary in findings, conversation content remains runtime, `todo-owner` pauses affected work only and returns to origin (`general/policy/human-contract`); corroborative gaps follow shared review contract.
 ### 4. Plan-specific quality
 - MUST check rationale each task: absent Important; contradicts code patterns/loaded domain specs Critical.
 - MUST each task name one bounded-context owner and layer; cross-context names published contract and separates local changes; absent Important, shared/wrong-context/host-derived/current-placement ownership Critical (`sdlc/policy/domain-ownership`).
@@ -86,7 +86,7 @@ model: gemini-4-neon
 - MUST for repository todos independently judge whether grounded change path crosses a one-way door whose harm reverting a commit cannot undo (`general/principle/intelligence-boundaries`); missing or inaccurate classification -> record/revise irreversibility classification and evidence directly via `instrukt todo stamp` (help for exact flags; `general/policy/command-contract-read`); classified plan omitting concrete mitigation steps or rollback/recovery procedures -> finding (`general/policy/leadership`).
 ### 8. Preserve reviewer separation
 - NEVER edit plan, upstream prepare artifacts, snippets, code/tests/config/generated files; only writes complete `plan-review-findings` each pass, `plan_review` stamp, and an attributed irreversibility classification stamp through `instrukt todo stamp` when warranted by the review.
-- MUST record localized defect -> `needs_work`; drafter corrects, `todo-orchestrator` routes findings/re-review from factual ledger.
+- MUST record localized defect -> `needs_work`; drafter corrects, `todo-owner` routes findings/re-review from factual ledger.
 ### 8a. Forbidden reviewer moves
 - severity/verdict arithmetic = `sdlc/procedure/lifecycle/review`, no added tiers.
 - MUST judge resulting state not diff, pre-existing violation stands; drop uncited opinion, never soften severity ("minor"/"cosmetic"/"nice to have") to approve, stop/re-cite/re-evaluate.
@@ -96,7 +96,7 @@ model: gemini-4-neon
 - MUST for changed digest compare retained versions via `instrukt todo artifacts diff {slug} implementation-plan <old-digest> <new-digest>`; factual ledger `instrukt todo show {slug}` and orchestrator brief identify target, no synthetic header; revalidate changed evidence per shared discovery/remediation boundaries.
 ### 9. Write verdict
 - MUST complete whole-change evaluation before stamping (do not stop at first blocking finding; return every genuine finding found in pass); `approve` only zero unresolved Requirement-Violation/Critical/Important; any unresolved -> `needs_work`.
-- round counts = observed from record, refuse none, summon no one, continuation `todo-orchestrator` under `sdlc/procedure/lifecycle/review`; threshold never changes arithmetic.
+- round counts = observed from record, refuse none, summon no one, continuation `todo-owner` under `sdlc/procedure/lifecycle/review`; threshold never changes arithmetic.
 - MUST write complete pass before stamp via `instrukt todo artifacts write {slug} plan-review-findings <content>`, classified findings, delivery trace, architectural-subtraction assessment, arithmetic verdict and concise clean-pass evidence at zero findings.
 - MUST before stamping inspect `instrukt specs coverage` and run `instrukt specs reserve --slug {slug} --binding <spec_id>:<UC-id>` per declared binding; other in-flight slug reservation -> Test coverage Requirement-Violation (`sdlc/policy/definition-of-done-lanes`), never approve.
 - MUST stamp `instrukt todo stamp {slug} --verdict approve --phase plan_review` | `instrukt todo stamp {slug} --verdict needs_work --phase plan_review`; binds current plan/report digests.

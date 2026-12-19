@@ -1,7 +1,7 @@
 //! Forge-agnostic SQLite storage for pull-request co-review tables in
 //! `state/instrukt.db` (`project/instrukt/spec/feature/work/state-database`,
-//! schema v53): `review_gates`, `review_owner_approvals`, `review_pull_heads`,
-//! and `review_input_cursors`.
+//! schema v63): `review_gates`, `review_owner_approvals`, `review_pull_heads`,
+//! and co-review `review:…` scopes in `github_surface_cursors`.
 //!
 //! All reads are lock-free WAL snapshots; all writes commit in short local
 //! transactions under `state/writer.lock` strictly outside network, Git,
@@ -16,7 +16,11 @@ use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transacti
 use jiff::Timestamp;
 
 use super::{_store, ReviewError};
-use crate::work::_mentions_db::compare_cursor_tuple;
+use crate::work::_github_surfaces::compare_cursor_tuple;
+
+/// Disjoint scope prefix isolating pull-request co-review cursors inside the
+/// shared `github_surface_cursors` table from todo mention cursors.
+pub(crate) const REVIEW_SCOPE_PREFIX: &str = "review:";
 
 /// Why a pull request's owner gate is engaged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +111,7 @@ pub struct PullHeadRecord {
     pub observed_at: Timestamp,
 }
 
-/// One row of `review_input_cursors`.
+/// One co-review row of `github_surface_cursors`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewInputCursor {
     pub last_comment_key: String,
@@ -312,8 +316,8 @@ pub(crate) fn load_input_cursor(
     scope_key: &str,
 ) -> Result<Option<ReviewInputCursor>, ReviewError> {
     conn.query_row(
-        "SELECT last_comment_key, last_comment_at FROM review_input_cursors
-         WHERE project = ?1 AND pull_request = ?2 AND scope_key = ?3",
+        "SELECT last_comment_key, last_comment_at FROM github_surface_cursors
+         WHERE project = ?1 AND number = ?2 AND scope_key = ?3",
         params![project.as_str(), pull_request, scope_key],
         |row| {
             Ok(ReviewInputCursor {
@@ -431,10 +435,10 @@ pub(crate) fn advance_input_cursor(
         return Ok(());
     }
     tx.execute(
-        "INSERT INTO review_input_cursors
-            (project, pull_request, scope_key, last_comment_key, last_comment_at)
+        "INSERT INTO github_surface_cursors
+            (project, number, scope_key, last_comment_key, last_comment_at)
          VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(project, pull_request, scope_key) DO UPDATE SET
+         ON CONFLICT(project, number, scope_key) DO UPDATE SET
             last_comment_key = excluded.last_comment_key,
             last_comment_at = excluded.last_comment_at",
         params![
@@ -697,16 +701,21 @@ pub(crate) fn prune_contained_and_closed(
         )?;
     }
     let cursor_pulls: Vec<u64> = {
-        let mut stmt = tx
-            .prepare("SELECT DISTINCT pull_request FROM review_input_cursors WHERE project = ?1")?;
-        stmt.query_map(params![project.as_str()], |row| row.get::<_, u64>(0))?
-            .collect::<Result<Vec<_>, _>>()?
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT number FROM github_surface_cursors
+             WHERE project = ?1 AND substr(scope_key, 1, length(?2)) = ?2",
+        )?;
+        stmt.query_map(params![project.as_str(), REVIEW_SCOPE_PREFIX], |row| {
+            row.get::<_, u64>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?
     };
     for pr in cursor_pulls {
         if !keep_pulls.contains(&pr) {
             tx.execute(
-                "DELETE FROM review_input_cursors WHERE project = ?1 AND pull_request = ?2",
-                params![project.as_str(), pr],
+                "DELETE FROM github_surface_cursors
+                 WHERE project = ?1 AND number = ?2 AND substr(scope_key, 1, length(?3)) = ?3",
+                params![project.as_str(), pr, REVIEW_SCOPE_PREFIX],
             )?;
         }
     }
@@ -917,11 +926,14 @@ fn maintain_coreview_lifecycle_inner(
         })
         .collect();
     let validators = instrukt_runner::validators::RequestValidators::for_home(home);
-    match validators.load_prefix(&project.slug, instrukt_runner::validators::COREVIEW_PREFIX) {
+    match validators.load_prefix(
+        &project.slug,
+        instrukt_runner::validators::SURFACE_REVIEW_PREFIX,
+    ) {
         Ok(loaded) if loaded.keys().any(|k| !keep_validator_keys.contains(k)) => {
             if let Err(error) = validators.prune_prefix(
                 &project.slug,
-                instrukt_runner::validators::COREVIEW_PREFIX,
+                instrukt_runner::validators::SURFACE_REVIEW_PREFIX,
                 &keep_validator_keys,
             ) {
                 tracing::warn!(

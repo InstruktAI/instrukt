@@ -13,6 +13,7 @@ pub(crate) mod _install;
 mod _local_pass;
 pub(crate) mod _poll;
 mod _route;
+pub(crate) mod _signing;
 pub(crate) mod _standing;
 pub(crate) mod _state;
 #[cfg(test)]
@@ -38,9 +39,17 @@ pub use _admit::{
     has_reached_held, host_target_triple, parse_build_identity, parse_checksum_for_target,
 };
 pub use _converge::complete_pending_convergence;
+pub use _install::{
+    SelfInstallOutcome, SigningStageConfig, StageInstallRequest, TargetSnapshot,
+    install_self_executable, stage_sign_verify_and_replace,
+};
 pub use _poll::RELEASE_REPOSITORY;
 use _route::{PassMode, PassOptions};
 pub(crate) use _route::{execute_deferred_pass, maintenance_pass, tick_route_pass};
+pub use _signing::{
+    SIGNING_AUTHORITY_NAME, SIGNING_IDENTIFIER, SigningError, SigningOutcome, SigningStorePaths,
+    SigningTools, VerifiedSignature,
+};
 pub use _standing::{Standing, events_status_json};
 pub use _state::{
     ConvergenceStage, FailedLocalBuild, HeldRelease, InstallFailureSource, LocalFailureCause,

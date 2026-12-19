@@ -152,14 +152,20 @@ fn outside_contributions_and_dependency_updates_start_no_review() {
     assert_eq!(project.rt.started_count(), 0, "no review is started");
 }
 
-// spec: project/instrukt/spec/feature/runner/pull-request-review UC-RV4
-#[test]
-fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrator() {
-    const COMPANY_REPO: &str = "acme/company";
-
+fn setup_company_review_env(
+    repo: &str,
+    docs_name: &str,
+    with_company_yaml: bool,
+) -> (
+    TestEnv,
+    FakeGitHub,
+    FakeRuntime,
+    crate::common::Repo,
+    String,
+) {
     let mut env = TestEnv::new();
     let github = crate::common::github::start();
-    github.add_repo(COMPANY_REPO).unwrap();
+    github.add_repo(repo).unwrap();
     let rt = FakeRuntime::new(&env, "rt", false);
     global_layer_with(&env, "history: false", &[&rt], "ticks: off\n");
     env.configure_github(&github);
@@ -177,15 +183,14 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
         )
         .unwrap();
 
-    // Publish review-commits and integrate procedures from a separate docs repo.
     let docs = docs_project(
         &env,
-        "proposal-docs",
+        docs_name,
         &[
             (
                 "instrukt.yaml",
                 format!(
-                    "schema_version: {}\nproject: proposal-docs\nmodules: {{todos: false}}\n",
+                    "schema_version: {}\nproject: {docs_name}\nmodules: {{todos: false}}\n",
                     instrukt_core::config::PROJECT_SCHEMA_VERSION
                 ),
             ),
@@ -215,15 +220,19 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
     );
     sync(&env, &docs);
 
-    // Initialize an isolated company repository with zero `.instrukt/proposals/` files.
     let company = env.git_repo("company-acme");
-    company.write(
-        "instrukt.yaml",
-        &format!(
-            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\nreview: {{automatic: true}}\ngithub: {{repository: {COMPANY_REPO}}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
-        ),
+    let project_yaml = format!(
+        "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\nreview: {{automatic: true}}\ngithub: {{repository: {repo}}}\n",
+        instrukt_core::config::PROJECT_SCHEMA_VERSION
     );
+    company.write("instrukt.yaml", &project_yaml);
+    if with_company_yaml {
+        let company_yaml = format!(
+            "schema_version: {}\ncompany: company-acme\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        );
+        company.write("company.yaml", &company_yaml);
+    }
     company.write(
         "docs/project/index.yaml",
         "compression: off\nexpanded: [project/company-acme/concept/company]\n",
@@ -240,10 +249,19 @@ fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrat
     let origin = env.bare_remote("company-acme-origin");
     company.git(["remote", "add", "origin", origin.to_str().unwrap()]);
     company.git(["push", "--quiet", "-u", "origin", "main"]);
+    github.set_branch(repo, "main", &company.head()).unwrap();
+
+    (env, github, rt, company, project_yaml)
+}
+
+// spec: project/instrukt/spec/feature/runner/pull-request-review UC-RV4
+#[test]
+fn a_trusted_human_approved_knowledge_pull_request_reaches_the_standing_integrator() {
+    const COMPANY_REPO: &str = "acme/company";
+
+    let (mut env, github, rt, company, _) =
+        setup_company_review_env(COMPANY_REPO, "proposal-docs", false);
     let initial_main = company.head();
-    github
-        .set_branch(COMPANY_REPO, "main", &initial_main)
-        .unwrap();
     assert!(
         !env.instrukt_home()
             .join("companies/acme/.instrukt/proposals")
@@ -557,95 +575,12 @@ impl CompanyConfigPrFixture {
     const REPO: &str = "acme/company-config";
 
     fn new() -> Self {
-        let mut env = TestEnv::new();
-        let github = crate::common::github::start();
-        github.add_repo(Self::REPO).unwrap();
-        let rt = FakeRuntime::new(&env, "rt", false);
-        global_layer_with(&env, "history: false", &[&rt], "ticks: off\n");
-        env.configure_github(&github);
-        env.set_env("GITHUB_TOKEN", "test-token");
-        github
-            .set_installation_permissions(
-                REVIEWER_APP,
-                serde_json::json!({
-                    "contents": "read",
-                    "pull_requests": "write",
-                    "statuses": "write",
-                    "issues": "write",
-                    "checks": "read"
-                }),
-            )
-            .unwrap();
-
-        let docs = docs_project(
-            &env,
-            "proposal-config-docs",
-            &[
-                (
-                    "instrukt.yaml",
-                    format!(
-                        "schema_version: {}\nproject: proposal-config-docs\nmodules: {{todos: false}}\n",
-                        instrukt_core::config::PROJECT_SCHEMA_VERSION
-                    ),
-                ),
-                (
-                    "docs/domain/sdlc/procedure/lifecycle/work/review-commits.md",
-                    snippet(
-                        "procedure",
-                        "Review Commits",
-                        "Review a committed head independently and record the verdict.",
-                        "role: commit-reviewer\nsubscriptions:\n  - runner.review_needed\nsubscription_home: project\nsubscription_identity: subject\nsubscription_attendance: unattended\n",
-                        &[],
-                        "Review the head.\n",
-                    ),
-                ),
-                (
-                    "docs/domain/sdlc/procedure/lifecycle/integrate.md",
-                    snippet(
-                        "procedure",
-                        "Integrate",
-                        "Integrate exact approved candidates.",
-                        "role: integrator\nsubscription_home: project\ninterruptible: false\nsubscriptions:\n  - runner.proposal_approved\n",
-                        &[],
-                        "Integrate.\n",
-                    ),
-                ),
-            ],
-        );
-        sync(&env, &docs);
-
-        let company = env.git_repo("company-acme");
-        let project_yaml = format!(
-            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\nreview: {{automatic: true}}\ngithub: {{repository: {}}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION,
-            Self::REPO
-        );
+        let (env, github, rt, company, project_yaml) =
+            setup_company_review_env(Self::REPO, "proposal-config-docs", true);
         let company_yaml = format!(
             "schema_version: {}\ncompany: company-acme\n",
             instrukt_core::config::COMPANY_SCHEMA_VERSION
         );
-        company.write("instrukt.yaml", &project_yaml);
-        company.write("company.yaml", &company_yaml);
-        company.write(
-            "docs/project/index.yaml",
-            "compression: off\nexpanded: [project/company-acme/concept/company]\n",
-        );
-        company.write(
-            "docs/project/concept/company.md",
-            "---\ndescription: Who Acme is.\n---\n\n# Company — Concept\n\n## What\n\nAcme builds bicycles.\n\n## Why\n\nShared context.\n",
-        );
-        company.commit("feat: initialize company repository");
-        env.run(company.path(), ["sync"]).success();
-        if !company.git(["status", "--porcelain"]).trim().is_empty() {
-            company.commit("fixture: include generated publication files");
-        }
-        let origin = env.bare_remote("company-acme-origin");
-        company.git(["remote", "add", "origin", origin.to_str().unwrap()]);
-        company.git(["push", "--quiet", "-u", "origin", "main"]);
-        github
-            .set_branch(Self::REPO, "main", &company.head())
-            .unwrap();
-
         Self {
             env,
             github,
@@ -1063,25 +998,8 @@ const COMPANY_REPO: &str = "acme/company";
 const PROJECT_APP: u64 = 1;
 
 fn setup_company_proposal(allow_proposal_open: bool) -> (TestEnv, FakeGitHub, String) {
-    let mut env = TestEnv::new();
-    let github = crate::common::github::start();
-    github.add_repo(COMPANY_REPO).unwrap();
-    let rt = FakeRuntime::new(&env, "rt", false);
-    global_layer_with(&env, "history: false", &[&rt], "ticks: off\n");
-    env.configure_github(&github);
-    env.set_env("GITHUB_TOKEN", "test-token");
-    github
-        .set_installation_permissions(
-            REVIEWER_APP,
-            serde_json::json!({
-                "contents": "read",
-                "pull_requests": "write",
-                "statuses": "write",
-                "issues": "write",
-                "checks": "read"
-            }),
-        )
-        .unwrap();
+    let (env, github, _rt, company, _) =
+        setup_company_review_env(COMPANY_REPO, "proposal-docs", false);
     if !allow_proposal_open {
         github
             .set_installation_permissions(
@@ -1097,71 +1015,6 @@ fn setup_company_proposal(allow_proposal_open: bool) -> (TestEnv, FakeGitHub, St
             )
             .unwrap();
     }
-
-    let docs = docs_project(
-        &env,
-        "proposal-docs",
-        &[
-            (
-                "instrukt.yaml",
-                format!(
-                    "schema_version: {}\nproject: proposal-docs\nmodules: {{todos: false}}\n",
-                    instrukt_core::config::PROJECT_SCHEMA_VERSION
-                ),
-            ),
-            (
-                "docs/domain/sdlc/procedure/lifecycle/work/review-commits.md",
-                snippet(
-                    "procedure",
-                    "Review Commits",
-                    "Review a committed head independently and record the verdict.",
-                    "role: commit-reviewer\nsubscriptions:\n  - runner.review_needed\nsubscription_home: project\nsubscription_identity: subject\nsubscription_attendance: unattended\n",
-                    &[],
-                    "Review the head.\n",
-                ),
-            ),
-            (
-                "docs/domain/sdlc/procedure/lifecycle/integrate.md",
-                snippet(
-                    "procedure",
-                    "Integrate",
-                    "Integrate exact approved candidates.",
-                    "role: integrator\nsubscription_home: project\ninterruptible: false\nsubscriptions:\n  - runner.proposal_approved\n",
-                    &[],
-                    "Integrate.\n",
-                ),
-            ),
-        ],
-    );
-    sync(&env, &docs);
-
-    let company = env.git_repo("company-acme");
-    company.write(
-        "instrukt.yaml",
-        &format!(
-            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\nreview: {{automatic: true}}\ngithub: {{repository: {COMPANY_REPO}}}\n",
-            instrukt_core::config::PROJECT_SCHEMA_VERSION
-        ),
-    );
-    company.write(
-        "docs/project/index.yaml",
-        "compression: off\nexpanded: [project/company-acme/concept/company]\n",
-    );
-    company.write(
-        "docs/project/concept/company.md",
-        "---\ndescription: Who Acme is.\n---\n\n# Company — Concept\n\n## What\n\nAcme builds bicycles.\n\n## Why\n\nShared context.\n",
-    );
-    company.commit("feat: initialize company repository");
-    env.run(company.path(), ["sync"]).success();
-    if !company.git(["status", "--porcelain"]).trim().is_empty() {
-        company.commit("fixture: include generated publication files");
-    }
-    let origin = env.bare_remote("company-acme-origin");
-    company.git(["remote", "add", "origin", origin.to_str().unwrap()]);
-    company.git(["push", "--quiet", "-u", "origin", "main"]);
-    github
-        .set_branch(COMPANY_REPO, "main", &company.head())
-        .unwrap();
 
     // Push a proposal branch and record its atomic local proposal entry.
     let knowledge_doc = "---\ndescription: Pricing rules.\n---\n\n# Pricing — Concept\n\n## What\n\nFrames cost 450.\n\n## Why\n\nShared pricing.\n";

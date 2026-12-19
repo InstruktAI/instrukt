@@ -720,32 +720,48 @@ pub fn current_irreversibility_wait(stamps: &[StampRecord], artifacts: &[Artifac
         })
 }
 
-/// Latest stamp sequence invalidating `plan_review` (and any standing build
-/// or work-gate release): either a `Kickback` whose `invalidated_reviews`
-/// includes `PlanReview`, or a substantive `DriftReviewed` on `prd`,
-/// `architecture`, or `implementation-plan`.
-pub fn latest_plan_invalidation_seq(stamps: &[StampRecord]) -> Option<u64> {
+/// Whether substantive drift on `artifact` invalidates `phase`:
+/// `prd` invalidates every preparation phase, `architecture` invalidates
+/// `architecture_review` and `plan_review`, and `implementation-plan`
+/// invalidates `plan_review`.
+pub fn drift_invalidates_phase(artifact: &str, phase: PreparationReview) -> bool {
+    match artifact {
+        artifact_names::PRD => true,
+        artifact_names::ARCHITECTURE => matches!(
+            phase,
+            PreparationReview::ArchitectureReview | PreparationReview::PlanReview
+        ),
+        artifact_names::IMPLEMENTATION_PLAN => phase == PreparationReview::PlanReview,
+        _ => false,
+    }
+}
+
+/// Latest stamp sequence invalidating `phase`: either a `Kickback` whose
+/// `invalidated_reviews` includes `phase`, or a substantive `DriftReviewed`
+/// on `phase`'s artifact or an upstream preparation artifact.
+pub fn latest_invalidation_seq(stamps: &[StampRecord], phase: PreparationReview) -> Option<u64> {
     stamps
         .iter()
         .filter(|stamp| match &stamp.fact {
             StampFact::Kickback {
                 invalidated_reviews,
                 ..
-            } => invalidated_reviews.contains(&PreparationReview::PlanReview),
+            } => invalidated_reviews.contains(&phase),
             StampFact::DriftReviewed {
                 artifact,
                 class: DriftClass::Substantive,
                 ..
-            } => matches!(
-                artifact.as_str(),
-                artifact_names::PRD
-                    | artifact_names::ARCHITECTURE
-                    | artifact_names::IMPLEMENTATION_PLAN
-            ),
+            } => drift_invalidates_phase(artifact.as_str(), phase),
             _ => false,
         })
         .map(|stamp| stamp.sequence)
         .max()
+}
+
+/// Latest stamp sequence invalidating `plan_review` (and any standing build
+/// or work-gate release).
+pub fn latest_plan_invalidation_seq(stamps: &[StampRecord]) -> Option<u64> {
+    latest_invalidation_seq(stamps, PreparationReview::PlanReview)
 }
 
 /// Whether recorded evidence places the todo in an active build phase:

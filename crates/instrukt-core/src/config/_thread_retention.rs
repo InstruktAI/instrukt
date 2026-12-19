@@ -228,6 +228,7 @@ mod tests {
             key: PURGE_FINISHED_AFTER_KEY.into(),
             kind,
             message: String::new(),
+            door: crate::config::FindingDoor::ConfigValidate,
         };
         assert!(withholds_thread_retention(&at(
             FindingKind::RuntimeCapabilityMissing

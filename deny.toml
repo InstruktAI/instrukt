@@ -106,6 +106,10 @@ allow = ["FSL-1.1-ALv2"]
 name = "instrukt-connector-teams"
 allow = ["FSL-1.1-ALv2"]
 
+[[licenses.exceptions]]
+name = "instrukt-platform-docs"
+allow = ["FSL-1.1-ALv2"]
+
 [bans]
 # Compatible dependency graphs can include parallel major versions.
 multiple-versions = "allow"

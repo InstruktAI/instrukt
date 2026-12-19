@@ -12,10 +12,10 @@ use jiff::Timestamp;
 
 use crate::cold_text::ColdTextSource;
 use crate::{
-    AssignmentEvidence, Capability, CapacityOutcome, Conversation, DeliveryRealization,
-    DispatchError, ExecutionRootMode, ExecutionRootStatus, InputObservation, NativeDiagnostic,
-    ObservedSnapshot, ProviderSnapshot, RuntimeError, RuntimeStart, SelectionOperation,
-    SendEvidence, Thread, TurnFile, WorktreeActivity, diagnose,
+    Capability, CapacityOutcome, DeliveryRealization, DispatchError, ExecutionRootMode,
+    ExecutionRootStatus, InputObservation, NativeDiagnostic, ObservedSnapshot, ProviderSnapshot,
+    RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, Thread, TurnFile,
+    WorktreeActivity, diagnose,
 };
 
 /// A runtime's readiness kept by the runner: refreshed on the runner's own wake,
@@ -159,17 +159,6 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         })
     }
 
-    fn assignment_evidence(
-        &self,
-        _session: &SessionRef,
-        _now: Timestamp,
-    ) -> Result<AssignmentEvidence, RuntimeError> {
-        Err(RuntimeError::MissingCapability {
-            runtime: self.runtime_name().into(),
-            capability: Capability::AssignmentEvidence,
-        })
-    }
-
     fn list(&self, checkout: &Path) -> Result<Vec<Thread>, RuntimeError>;
 
     fn dispatch_send(
@@ -194,8 +183,6 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         self.read_state(session)
     }
 
-    fn read_conversation(&self, session: &SessionRef) -> Result<Conversation, RuntimeError>;
-
     /// Best-effort runtime deep link opening `session` (`http://` or `https://`),
     /// when the runtime supplies one (`anomaly-notification`).
     fn thread_link(&self, _session: &SessionRef) -> Result<Option<String>, RuntimeError> {
@@ -212,20 +199,6 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
 
     fn caller_identity(&self, env: &Env) -> Option<CallerIdentity> {
         self.lookup_caller(env)
-    }
-
-    fn link(&self, _a: &SessionRef, _b: &SessionRef, _remove: bool) -> Result<(), RuntimeError> {
-        Err(RuntimeError::MissingCapability {
-            runtime: self.runtime_name().into(),
-            capability: Capability::Link,
-        })
-    }
-
-    fn notify(&self, _reference: &str, _link: Option<&str>) -> Result<(), RuntimeError> {
-        Err(RuntimeError::MissingCapability {
-            runtime: self.runtime_name().into(),
-            capability: Capability::Notify,
-        })
     }
 
     fn purge_capability(&self) -> Result<&dyn crate::purge::Purge, RuntimeError> {

@@ -26,7 +26,6 @@
 mod _backup;
 mod _crypto;
 mod _schema;
-mod _snapshot;
 mod _upgrade;
 
 use std::collections::{BTreeMap, HashMap};
@@ -473,26 +472,19 @@ impl Store {
         Ok((found != 0 && found < known).then_some((found, known)))
     }
 
-    /// The schema version the store's file holds, read without migrating it,
-    /// taking its lock or copying it; `None` when no file exists yet. A
-    /// process that has not opened the file through SQLite reads the version
-    /// from the file's header and its write-ahead log, within the subset of
-    /// SQLite's file format `project/instrukt/spec/feature/work/state-database`
-    /// declares, creating no side file; one that has reads it from a live
-    /// connection that permits queries only.
+    /// The schema version the store's file holds, read without migrating it or
+    /// taking its writer lock; `None` when no file exists yet. Uses SQLite's
+    /// native read-only open with `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` and
+    /// `PRAGMA query_only = ON`, returning [`StoreError::RollbackPending`] when
+    /// an interrupted write left a hot rollback journal.
     pub fn stored_schema(&self) -> Result<Option<u32>, StoreError> {
         let path = &self.file;
         refuse_database_links(self.name, path)?;
         if !path.exists() {
             return Ok(None);
         }
-        if let Some(found) = _snapshot::user_version(self.name, path)? {
-            return Ok(Some(found));
-        }
-        let conn = open_live(self.name, path)?;
-        conn.pragma_update(None, "query_only", true)
-            .map_err(StoreError::sqlite(self.name, path))?;
-        stored_version(&conn, self.name, path).map(Some)
+        let (_conn, found) = open_readonly(self.name, path)?;
+        Ok(Some(found))
     }
 
     /// Whether a writer could open and write the store, asked of the file
@@ -511,20 +503,12 @@ impl Store {
         self.file.parent().is_some_and(crate::fsx::dir_writable)
     }
 
-    /// Opens the store for reading without its lock; `None` when no file
-    /// (or no schema) exists yet, which is empty state. The connection
-    /// permits queries only and nothing is migrated, on disk or in memory: a
-    /// store older than this build is refused with the `instrukt install`
-    /// door, as are a newer one and one below its baseline. A
-    /// [`StoreAccess::Snapshot`] read takes an in-memory image without
-    /// opening the file on disk or creating side files, unless this process
-    /// has opened it through SQLite, which then reads it live; a
-    /// [`StoreAccess::Live`] read opens it through SQLite. Either refuses a
-    /// store before SQLite opens it, when this process has not opened it,
-    /// except that a Live read of a store holding an interrupted write's
-    /// rollback journal opens it through SQLite first, which rolls the
-    /// journal back, and refuses it after that; a Snapshot read refuses such
-    /// a store with [`StoreError::RollbackPending`].
+    /// Opens the store for reading without its lock; `None` when absent or
+    /// empty. Uses `SQLITE_OPEN_READ_ONLY`, conditional
+    /// `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, and `PRAGMA query_only = ON`, never
+    /// migrating. Under [`StoreAccess::ReadOnly`], a hot rollback journal
+    /// returns [`StoreError::RollbackPending`]; under
+    /// [`StoreAccess::RecoverRollback`], SQLite rolls it back before reopening.
     pub fn read(&self, access: StoreAccess) -> Result<Option<Connection>, StoreError> {
         self.read_with(access, Behind::Refuse)
     }
@@ -547,30 +531,14 @@ impl Store {
         if !path.exists() {
             return Ok(None);
         }
-        let copied = match access {
-            StoreAccess::Snapshot => _snapshot::read(self.name, path)?,
-            StoreAccess::Live => match _snapshot::user_version(self.name, path) {
-                Ok(Some(0)) => return Ok(None),
-                Ok(Some(found)) => {
-                    self.admit(path, found, behind)?;
-                    None
-                }
-                // SQLite's own open below rolls an interrupted write's
-                // journal back; its version is admitted after that.
-                Ok(None) | Err(StoreError::RollbackPending { .. }) => None,
-                Err(error) => return Err(error),
-            },
-        };
-        let conn = match copied {
-            Some(conn) => {
-                configure(&conn, self.name, path)?;
-                conn
+        let (conn, found) = match open_readonly(self.name, path) {
+            Ok(pair) => pair,
+            Err(StoreError::RollbackPending { .. }) if access == StoreAccess::RecoverRollback => {
+                open_recover_rollback(self.name, path)?;
+                open_readonly(self.name, path)?
             }
-            None => open_live(self.name, path)?,
+            Err(error) => return Err(error),
         };
-        conn.pragma_update(None, "query_only", true)
-            .map_err(StoreError::sqlite(self.name, path))?;
-        let found = stored_version(&conn, self.name, path)?;
         if found == 0 {
             return Ok(None);
         }
@@ -579,28 +547,70 @@ impl Store {
     }
 }
 
-/// A live connection to the store at `path`, without its lock. It is
-/// opened for writing, as every holder of the file opens it, so that the
-/// open never reads the file outside SQLite to admit it at the fence. Every
-/// caller permits queries only, and leaves the store's files as it found
-/// them: a write-ahead log it found is left for a writer to checkpoint, and
-/// one SQLite creates for it is removed again when it closes.
-fn open_live(store: &'static str, path: &Path) -> Result<Connection, StoreError> {
-    let found_log = _snapshot::sidecar(path, "-wal").exists();
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    name.into()
+}
+
+fn map_readonly_error(store: &'static str, path: &Path, err: rusqlite::Error) -> StoreError {
+    if matches!(
+        err,
+        rusqlite::Error::SqliteFailure(ffi, _)
+            if ffi.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
+    ) {
+        return StoreError::RollbackPending {
+            store,
+            path: path.to_path_buf(),
+        };
+    }
+    StoreError::sqlite(store, path)(err)
+}
+
+/// Opens `path` strictly read-only through SQLite without taking `writer.lock`
+/// or checkpointing an existing WAL on close, and reads `PRAGMA user_version`.
+fn open_readonly(store: &'static str, path: &Path) -> Result<(Connection, u32), StoreError> {
+    let map_err = |err| map_readonly_error(store, path, err);
+    let found_log = sidecar(path, "-wal").exists();
     let conn = crate::fsx::open_database(
         path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(StoreError::sqlite(store, path))?;
+    .map_err(map_err)?;
     if found_log {
         conn.set_db_config(
             rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
             true,
         )
-        .map_err(StoreError::sqlite(store, path))?;
+        .map_err(map_err)?;
     }
-    configure(&conn, store, path)?;
-    Ok(conn)
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(map_err)?;
+    conn.pragma_update(None, "query_only", true)
+        .map_err(map_err)?;
+    let found = conn
+        .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+        .map_err(map_err)?;
+    Ok((conn, found))
+}
+
+/// Narrowly scoped recovery open invoked only when a `RecoverRollback` read
+/// encounters `SQLITE_READONLY_ROLLBACK`: opens without creation so SQLite
+/// rolls back the interrupted write's hot journal, then closes immediately.
+fn open_recover_rollback(store: &'static str, path: &Path) -> Result<(), StoreError> {
+    let sql = StoreError::sqlite(store, path);
+    let conn = crate::fsx::open_database(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(&sql)?;
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .map_err(&sql)?;
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(&sql)?;
+    let _ = stored_version(&conn, store, path)?;
+    Ok(())
 }
 
 /// The per-computer writer lock. Re-entrant within one process: a write
@@ -839,7 +849,7 @@ impl StoreDb {
             })
             .map_err(&sql)?;
         if busy != 0 || log != 0 || checkpointed != 0 {
-            let wal = _snapshot::sidecar(&self.path, "-wal");
+            let wal = sidecar(&self.path, "-wal");
             return Err(StoreError::invalid(
                 self.store,
                 &self.path,
@@ -961,10 +971,6 @@ fn protect(path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn configure(conn: &Connection, store: &'static str, path: &Path) -> Result<(), StoreError> {
-    configure_with(conn, store, path, SyncMode::Full, BUSY_TIMEOUT)
-}
-
 fn configure_with(
     conn: &Connection,
     store: &'static str,
@@ -1073,28 +1079,21 @@ fn migrate_with(
     Ok(migrate_store(conn, &store, Behind::Admit, ctx)?)
 }
 
-/// Inspect an existing SQLite store; the connection permits queries only.
-/// A process that has not opened the file through SQLite reads an in-memory
-/// image, without opening a disk connection or creating sidecars; one that
-/// has reads the file live.
+/// Inspect an existing SQLite store strictly read-only through SQLite
+/// (`SQLITE_OPEN_READ_ONLY`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, `query_only`).
 pub fn inspect_file(path: &Path) -> Result<Option<Connection>, StateDbError> {
     refuse_database_links(STATE_DATABASE, path)?;
     if !path.exists() {
         return Ok(None);
     }
-    let conn = match _snapshot::read(STATE_DATABASE, path)? {
-        Some(conn) => conn,
-        None => open_live(STATE_DATABASE, path)?,
-    };
-    conn.pragma_update(None, "query_only", true)
-        .map_err(StateDbError::sqlite(path))?;
+    let (conn, _) = open_readonly(STATE_DATABASE, path)?;
     Ok(Some(conn))
 }
 
 fn refuse_database_links(store: &'static str, path: &Path) -> Result<(), StoreError> {
     refuse_link(store, path)?;
     for suffix in ["-wal", "-shm", "-journal"] {
-        refuse_link(store, &_snapshot::sidecar(path, suffix))?;
+        refuse_link(store, &sidecar(path, suffix))?;
     }
     Ok(())
 }
@@ -1112,6 +1111,8 @@ pub fn refuse_link(store: &'static str, path: &Path) -> Result<(), StoreError> {
 
 #[cfg(test)]
 mod tests {
+    use rusqlite::OptionalExtension;
+
     use super::*;
 
     #[test]
@@ -1278,11 +1279,11 @@ mod tests {
             .unwrap();
         assert_eq!(idx_exists, 3);
 
-        // Exactly one compact `work`-owned cursor table exists with ON DELETE CASCADE,
+        // Unified `github_surface_cursors` replaces retired `github_mention_cursors`,
         // and the three rejected tables do not exist.
         let cursor_table: u64 = conn
             .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name = 'github_mention_cursors'",
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name = 'github_surface_cursors'",
                 [],
                 |r| r.get(0),
             )
@@ -1291,6 +1292,7 @@ mod tests {
         let rejected_tables: u64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN (
+                    'github_mention_cursors',
                     'github_mention_surfaces',
                     'github_mentions_seen',
                     'github_mention_dedupe'
@@ -1300,32 +1302,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rejected_tables, 0);
-        assert!(has_col("github_mention_cursors", "todo_id"));
-        assert!(has_col("github_mention_cursors", "scope_key"));
-        assert!(has_col("github_mention_cursors", "target_number"));
-        assert!(has_col("github_mention_cursors", "last_comment_key"));
-        assert!(has_col("github_mention_cursors", "last_comment_at"));
-        assert!(!has_col("github_mention_cursors", "updated_at"));
-
-        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
-        conn.execute_batch(
-            "INSERT INTO github_mention_cursors (todo_id, scope_key, target_number, last_comment_key, last_comment_at)
-             VALUES
-               ('t1', 'surface:issue_comments', 7, 'issue-comment:1', '2026-11-01T00:01:00Z'),
-               ('t1', 'thread:issue:7', 7, 'issue-comment:1', '2026-11-01T00:01:00Z');",
-        )
-        .unwrap();
-        conn.execute("DELETE FROM todos WHERE id = 't1'", [])
-            .unwrap();
-        let remaining: u64 = conn
-            .query_row("SELECT count(*) FROM github_mention_cursors", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(
-            remaining, 0,
-            "deleting todos row must ON DELETE CASCADE github_mention_cursors"
-        );
+        assert!(has_col("github_surface_cursors", "project"));
+        assert!(has_col("github_surface_cursors", "number"));
+        assert!(has_col("github_surface_cursors", "scope_key"));
+        assert!(has_col("github_surface_cursors", "last_comment_key"));
+        assert!(has_col("github_surface_cursors", "last_comment_at"));
+        assert!(!has_col("github_surface_cursors", "updated_at"));
     }
 
     #[test]
@@ -2040,12 +2022,12 @@ mod tests {
             .unwrap();
         assert_eq!(preserved, 1);
 
-        // All four co-review tables exist with zero FKs to `todos` or `reflections`.
+        // All four co-review/surface tables exist with zero FKs to `todos` or `reflections`.
         for table in [
             "review_gates",
             "review_owner_approvals",
             "review_pull_heads",
-            "review_input_cursors",
+            "github_surface_cursors",
         ] {
             let fk_count: u64 = conn
                 .query_row(
@@ -2110,8 +2092,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO review_input_cursors (project, pull_request, scope_key, last_comment_key, last_comment_at)
-             VALUES ('demo', 42, 'surface:pr_reviews', 'pr-review:9', '2026-12-01T00:00:00Z')",
+            "INSERT INTO github_surface_cursors (project, number, scope_key, last_comment_key, last_comment_at)
+             VALUES ('demo', 42, 'review:surface:pr_reviews', 'pr-review:9', '2026-12-01T00:00:00Z')",
             [],
         )
         .unwrap();
@@ -2185,24 +2167,22 @@ mod tests {
 
         // Pre-migration open and exchanging sign-ins are closed as expired with secrets cleared.
         for digest in ["open-digest", "exchanging-digest"] {
-            let (state, closed_at, verifier, nonce, link): (
+            let (state, closed_at, verifier, nonce): (
                 String,
-                Option<String>,
                 Option<String>,
                 Option<String>,
                 Option<String>,
             ) = conn
                 .query_row(
-                    "SELECT state, closed_at, code_verifier, nonce, link FROM mcp_sign_ins WHERE state_digest = ?1",
+                    "SELECT state, closed_at, code_verifier, nonce FROM mcp_sign_ins WHERE state_digest = ?1",
                     [digest],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .unwrap();
             assert_eq!(state, "expired", "{digest} must become expired");
             assert!(closed_at.is_some(), "{digest} must set closed_at");
             assert_eq!(verifier, None);
             assert_eq!(nonce, None);
-            assert_eq!(link, None);
         }
 
         // Pre-migration completed sign-in survives untouched.
@@ -2437,8 +2417,8 @@ mod tests {
                  VALUES ('ret-56', 'acme', 'drive', NULL, 'https://issuer.example', 0, 'cid', 'plain-dcr-secret', NULL, 'https://in.example/ret-56', '2026-12-09T00:00:00Z', NULL, 0);
                  INSERT INTO mcp_logins (company, person, server, resource, subject, return_id, access_token, expires_at, checked, refresh_token, scopes, signed_in_at, renewed_at, renewing_until)
                  VALUES ('acme', 'alice@example.com', 'drive', 'https://drive.example/mcp', 'sub:alice', 'ret-56', 'plain-access', NULL, 1, 'plain-refresh', 'openid', '2026-12-09T00:00:00Z', NULL, NULL);
-                 INSERT INTO mcp_sign_ins (state_digest, company, person, server, return_id, resource, scopes, generation, connector, conversation, message, recipient, code_verifier, nonce, link, created_at, expires_at, state, issuer_proof, issuer)
-                 VALUES ('dig-56', 'acme', 'alice@example.com', 'drive', 'ret-56', 'https://drive.example/mcp', 'openid', 0, 'slack', 'D1', 'm1', 'UALICE', 'plain-verifier', NULL, 'https://auth.example', '2026-12-09T00:00:00Z', '2099-01-01T00:00:00Z', 'open', 'named_return', 'https://issuer.example');",
+                 INSERT INTO mcp_sign_ins (state_digest, company, person, server, return_id, resource, scopes, generation, connector, conversation, message, recipient, code_verifier, nonce, link, link_sent_at, created_at, expires_at, state, issuer_proof, issuer)
+                 VALUES ('dig-56', 'acme', 'alice@example.com', 'drive', 'ret-56', 'https://drive.example/mcp', 'openid', 0, 'slack', 'D1', 'm1', 'UALICE', 'plain-verifier', NULL, NULL, '2026-12-09T00:00:01Z', '2026-12-09T00:00:00Z', '2099-01-01T00:00:00Z', 'open', 'named_return', 'https://issuer.example');",
             )
             .unwrap();
 
@@ -2528,10 +2508,35 @@ mod tests {
         //    double-encryption under matching key, and fails closed under foreign key.
         plain
             .execute_batch(
-                "ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+                "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+        CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
+        ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+        ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+        ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+        ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+        CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+        CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+        DROP TABLE agent_availability;
+        CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+        CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+        ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
-        ALTER TABLE reflections DROP COLUMN native_issue;",
+        ALTER TABLE reflections DROP COLUMN native_issue;
+        ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
+        DROP TABLE github_surface_cursors;
+        CREATE TABLE github_mention_cursors (
+            todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE,
+            scope_key TEXT NOT NULL, target_number INTEGER NOT NULL,
+            last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
+            PRIMARY KEY (todo_id, scope_key)
+        );
+        CREATE TABLE review_input_cursors (
+            project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL,
+            last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
+            PRIMARY KEY (project, pull_request, scope_key)
+        );",
             )
             .unwrap();
         plain.pragma_update(None, "user_version", 55).unwrap();
@@ -2597,7 +2602,7 @@ mod tests {
 
         // Once the reader closes, reclaim_truncate succeeds and empties the WAL.
         db.reclaim_truncate().unwrap();
-        let wal = _snapshot::sidecar(&store.file, "-wal");
+        let wal = sidecar(&store.file, "-wal");
         let wal_len = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
         assert_eq!(wal_len, 0);
     }
@@ -2735,5 +2740,776 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored.as_deref(), Some("{\"v\":1}"));
+    }
+
+    fn at_version_62() -> Connection {
+        let mut conn = at_version_58();
+        {
+            let tx = conn.transaction().unwrap();
+            let baseline = _schema::SCHEMA.baseline.get();
+            for (index, migration) in _schema::SCHEMA.migrations.iter().enumerate() {
+                let target_version = baseline + index as u32 + 1;
+                if (59..=62).contains(&target_version) {
+                    match migration {
+                        Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                        Migration::Step(step) => step(&tx).unwrap(),
+                        Migration::StepWithContext(step) => {
+                            step(&tx, &StateMigrationContext::default()).unwrap()
+                        }
+                    }
+                    tx.pragma_update(None, "user_version", target_version)
+                        .unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_63_drops_dead_tables_unifies_surface_cursors_and_normalizes_retired_drivers() {
+        let mut conn = at_version_62();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 62);
+
+        conn.execute_batch(
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES
+               ('t-alpha', 'demo', 'alpha', 'change', 'active', '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1),
+               ('t-beta',  'demo', 'beta',  'change', 'active', '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1);
+
+             -- Seed dead tables & columns that v63 drops.
+             INSERT INTO standing_bindings VALUES ('p', 'demo', 't3:s');
+             INSERT INTO standing_starts VALUES ('p', 'demo', '2026-12-01T00:00:00Z', 0);
+             INSERT INTO conversation_links VALUES ('l1', 'src', 'a', 'b', 1, NULL);
+             INSERT INTO conversation_relay_positions VALUES ('l1', 'a', 'b', '{}', '[]', '[]', NULL, '{}', NULL);
+             INSERT INTO provider_deferrals VALUES ('demo', '2026-12-10T00:00:00Z');
+
+             -- Seed both old cursor tables and obsolete ETag validators (plus one kept validator).
+             INSERT INTO github_mention_cursors VALUES
+               ('t-alpha', 'surface:issue_comments', 11, 'issue-comment:5', '2026-12-05T10:00:00Z'),
+               ('t-alpha', 'thread:issue:11', 11, 'issue-comment:5', '2026-12-05T10:00:00Z');
+             INSERT INTO review_input_cursors VALUES
+               ('demo', 42, 'surface:pr_reviews', 'pr-review:9', '2026-12-05T11:00:00Z');
+             INSERT INTO request_validators VALUES
+               ('demo', 'mentions:t-alpha:issue_comments:11', '\"e1\"', ''),
+               ('demo', 'coreview:42:pr_reviews', '\"e2\"', ''),
+               ('demo', 'review:pulls:page:1', '\"e3\"', '[]');
+
+             -- Seed retired driver bindings with PK collision & prepare lane:
+             -- 1. Unreleased prepare-orchestrator driver -> released in place, lane normalized to work.
+             INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, branch, evidence)
+             VALUES (
+               't-alpha', 'prepare-orchestrator', 1, 't3', 'instrukt:todo:demo/t-alpha:prepare-orchestrator:1',
+               't3:prep-1', 'alpha/prepare',
+               '{\"role\":\"prepare-orchestrator\",\"attempt\":1,\"assignment\":\"driver\",\"lane\":\"prepare\",\"semantic_key\":\"instrukt:todo:demo/t-alpha:prepare-orchestrator:1\",\"session\":\"t3:prep-1\",\"released_at\":null}'
+             );
+             -- 2. Bound work-orchestrator attempt 1 (collides with existing todo-owner attempt 1) -> todo-owner attempt 1, existing todo-owner bumped to attempt 2.
+             INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, branch, evidence)
+             VALUES (
+               't-alpha', 'work-orchestrator', 1, 't3', 'instrukt:todo:demo/t-alpha:work-orchestrator:1',
+               't3:work-1', 'alpha/work',
+               '{\"role\":\"work-orchestrator\",\"attempt\":1,\"assignment\":\"driver\",\"lane\":\"work\",\"semantic_key\":\"instrukt:todo:demo/t-alpha:work-orchestrator:1\",\"session\":\"t3:work-1\",\"released_at\":\"2026-12-02T00:00:00Z\"}'
+             );
+             INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, branch, evidence)
+             VALUES (
+               't-alpha', 'todo-owner', 1, 't3', 'instrukt:todo:demo/t-alpha:todo-owner:1',
+               't3:owner-1', 'alpha/work',
+               '{\"role\":\"todo-owner\",\"attempt\":1,\"assignment\":\"driver\",\"lane\":\"work\",\"semantic_key\":\"instrukt:todo:demo/t-alpha:todo-owner:1\",\"session\":\"t3:owner-1\",\"released_at\":null}'
+             );
+             -- 3. Unbound unstarted todo-orchestrator (no runtime_bindings) -> released in place, keeps retired role so it does not shadow resumable drivers.
+             INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, branch, evidence)
+             VALUES (
+               't-beta', 'todo-orchestrator', 1, 't3', 'instrukt:todo:demo/t-beta:todo-orchestrator:1',
+               NULL, 'beta/work',
+               '{\"role\":\"todo-orchestrator\",\"attempt\":1,\"assignment\":\"driver\",\"lane\":\"work\",\"semantic_key\":\"instrukt:todo:demo/t-beta:todo-orchestrator:1\",\"session\":null,\"released_at\":null}'
+             );
+             -- 4. Unbound todo-orchestrator WITH runtime_bindings start evidence -> migrated to todo-owner so reconciliation stays required.
+             INSERT INTO runtime_bindings (runtime, semantic_key, kind, project, subject, session, checkout, accepted)
+             VALUES ('t3', 'instrukt:todo:demo/t-beta:todo-orchestrator:2', 'todo', 'demo', 't-beta', 't3:pending-2', '/tmp/ws', 0);
+             INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, branch, evidence)
+             VALUES (
+               't-beta', 'todo-orchestrator', 2, 't3', 'instrukt:todo:demo/t-beta:todo-orchestrator:2',
+               NULL, 'beta/work',
+               '{\"role\":\"todo-orchestrator\",\"attempt\":2,\"assignment\":\"driver\",\"lane\":\"work\",\"semantic_key\":\"instrukt:todo:demo/t-beta:todo-orchestrator:2\",\"session\":null,\"released_at\":null}'
+             );
+
+             -- Seed executions rows including retired collision and prepare-orchestrator.
+             INSERT INTO executions VALUES
+               ('demo', 't-alpha', 'prepare-orchestrator', 't3:prep-1', 'prep', 0, 0),
+               ('demo', 't-alpha', 'work-orchestrator', 't3:work-1', 'work', 1, 0),
+               ('demo', 't-alpha', 'todo-owner', 't3:owner-1', 'work', 0, 1),
+               ('demo', 't-beta',  'todo-orchestrator', 't3:beta-1', 'work', 1, 0);",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        // Dead tables and legacy_evidence column are gone.
+        for dropped in [
+            "standing_bindings",
+            "standing_starts",
+            "conversation_links",
+            "conversation_relay_positions",
+            "provider_deferrals",
+            "github_mention_cursors",
+            "review_input_cursors",
+        ] {
+            let count: u64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [dropped],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "{dropped} must be dropped at v63");
+        }
+        let has_legacy_evidence: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('runtime_generations') WHERE name='legacy_evidence'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_legacy_evidence, 0);
+
+        // Unified github_surface_cursors carries both migrated mention and review scopes.
+        let cursors: Vec<(String, u64, String, String)> = conn
+            .prepare(
+                "SELECT project, number, scope_key, last_comment_key
+                 FROM github_surface_cursors
+                 ORDER BY project, number, scope_key",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            cursors,
+            vec![
+                (
+                    "demo".into(),
+                    11,
+                    "mention:t-alpha:surface:issue_comments".into(),
+                    "issue-comment:5".into(),
+                ),
+                (
+                    "demo".into(),
+                    11,
+                    "mention:t-alpha:thread:issue:11".into(),
+                    "issue-comment:5".into(),
+                ),
+                (
+                    "demo".into(),
+                    42,
+                    "review:surface:pr_reviews".into(),
+                    "pr-review:9".into(),
+                ),
+            ]
+        );
+
+        // Obsolete mentions:/coreview: validators dropped; review: validator preserved.
+        let validators: Vec<String> = conn
+            .prepare("SELECT request FROM request_validators ORDER BY request")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(validators, vec!["review:pulls:page:1".to_owned()]);
+
+        // Verify t-alpha session_bindings normalized in rowid order with semantic keys intact.
+        let alpha_rows: Vec<(String, i64, String, Option<String>, String)> = conn
+            .prepare(
+                "SELECT role, attempt, semantic_key, released_at, evidence
+                 FROM session_bindings
+                 WHERE todo_id='t-alpha'
+                 ORDER BY rowid ASC",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(alpha_rows.len(), 3);
+        // 1. prepare-orchestrator released in place, lane rewritten to work.
+        assert_eq!(alpha_rows[0].0, "prepare-orchestrator");
+        assert!(alpha_rows[0].3.is_some());
+        let ev0: serde_json::Value = serde_json::from_str(&alpha_rows[0].4).unwrap();
+        assert_eq!(ev0["lane"], "work");
+        assert!(ev0["released_at"].is_string());
+        // 2. work-orchestrator -> todo-owner attempt 1, semantic_key preserved.
+        assert_eq!(alpha_rows[1].0, "todo-owner");
+        assert_eq!(alpha_rows[1].1, 1);
+        assert_eq!(
+            alpha_rows[1].2,
+            "instrukt:todo:demo/t-alpha:work-orchestrator:1"
+        );
+        let ev1: serde_json::Value = serde_json::from_str(&alpha_rows[1].4).unwrap();
+        assert_eq!(ev1["role"], "todo-owner");
+        assert_eq!(ev1["attempt"], 1);
+        // 3. existing todo-owner bumped to attempt 2 cleanly without PK conflict.
+        assert_eq!(alpha_rows[2].0, "todo-owner");
+        assert_eq!(alpha_rows[2].1, 2);
+        assert_eq!(alpha_rows[2].2, "instrukt:todo:demo/t-alpha:todo-owner:1");
+        let ev2: serde_json::Value = serde_json::from_str(&alpha_rows[2].4).unwrap();
+        assert_eq!(ev2["role"], "todo-owner");
+        assert_eq!(ev2["attempt"], 2);
+
+        // Verify t-beta: unstarted unbound retired released in place; runtime-backed migrated to todo-owner.
+        let beta_rows: Vec<(String, i64, Option<String>)> = conn
+            .prepare(
+                "SELECT role, attempt, released_at
+                 FROM session_bindings
+                 WHERE todo_id='t-beta'
+                 ORDER BY rowid ASC",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(beta_rows[0].0, "todo-orchestrator");
+        assert!(beta_rows[0].2.is_some());
+        assert_eq!(beta_rows[1].0, "todo-owner");
+        assert_eq!(beta_rows[1].1, 2);
+        assert!(beta_rows[1].2.is_none());
+
+        // Verify executions migrated cleanly with flags merged and prepare-orchestrator removed.
+        let execs: Vec<(String, String, String, i64, i64)> = conn
+            .prepare(
+                "SELECT todo_id, role, session, recovery_sent, anomaly_raised
+                 FROM executions
+                 ORDER BY todo_id, role",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            execs,
+            vec![
+                (
+                    "t-alpha".into(),
+                    "todo-owner".into(),
+                    "t3:owner-1".into(),
+                    1,
+                    1
+                ),
+                (
+                    "t-beta".into(),
+                    "todo-owner".into(),
+                    "t3:beta-1".into(),
+                    1,
+                    0
+                ),
+            ]
+        );
+    }
+
+    fn at_version_63() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let target = 63usize - _schema::SCHEMA.baseline.get() as usize;
+        conn.execute_batch(_schema::SCHEMA.create).unwrap();
+        for (i, step) in _schema::SCHEMA.migrations[..target].iter().enumerate() {
+            let version = _schema::SCHEMA.baseline.get() + i as u32 + 1;
+            let tx = conn.transaction().unwrap();
+            match step {
+                Migration::Sql(sql) => tx.execute_batch(sql).unwrap(),
+                Migration::Step(run) => run(&tx).unwrap(),
+                Migration::StepWithContext(run) => {
+                    run(&tx, &StateMigrationContext::default()).unwrap();
+                }
+            }
+            tx.pragma_update(None, "user_version", version).unwrap();
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_64_drops_poll_deferrals_and_key_locks_backfills_feedback_age_and_merges_agent_quota()
+    {
+        let mut conn = at_version_63();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 63);
+        let feedback_key = format!("instrukt:feedback:{}", "a".repeat(64));
+
+        conn.execute_batch(&format!(
+            "INSERT INTO poll_deferrals (project, until, cause)
+             VALUES ('demo', '2030-01-01T00:05:00Z', 'rate limited');
+
+             INSERT INTO request_validators (project, request, etag, body)
+             VALUES ('demo', 'https://api.github.com/repos/a/b/commits/1/status', '\"e1\"', '{{\"state\":\"success\"}}');
+
+             INSERT INTO runtime_bindings (runtime, semantic_key, kind, project, subject, session, checkout, accepted, generation)
+             VALUES
+               ('t3', '{feedback_key}', 'feedback', NULL, '{feedback_key}', 't3:fb-1', '/tmp/platform', 1, 1),
+               ('t3', 'instrukt:standing:coord@demo', 'standing', 'demo', 'coord', 't3:st-1', '/tmp/demo', 1, 1);
+
+             INSERT INTO runtime_key_locks (runtime, semantic_key, project, owner, acquired_at)
+             VALUES
+               ('t3', '{feedback_key}', NULL, NULL, '2030-01-06T03:15:10Z'),
+               ('t3', 'instrukt:standing:coord@demo', 'demo', NULL, '2030-01-06T03:00:00Z');
+
+             -- Overlapping manual + quota marks for the same (agent, model) must both survive.
+             INSERT INTO agent_availability (agent, model, status, status_until, reason)
+             VALUES
+               ('codex', 'gpt-6', 'degraded', '2030-01-07T00:00:00Z', 'manual note'),
+               ('claude', '', 'unavailable', NULL, 'paused');
+             INSERT INTO agent_quota (agent, model, status, status_until, reason)
+             VALUES
+               ('codex', 'gpt-6', 'unavailable', '2030-01-06T05:00:00Z', 'usage window full');"
+        ))
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        for dropped in ["poll_deferrals", "runtime_key_locks", "agent_quota"] {
+            let count: u64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [dropped],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "{dropped} must be dropped at v64");
+        }
+
+        // Request validators preserved untouched.
+        let retained_body: String = conn
+            .query_row(
+                "SELECT body FROM request_validators WHERE project='demo'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained_body, "{\"state\":\"success\"}");
+
+        // Feedback binding backfilled from runtime_key_locks.acquired_at; non-feedback left NULL.
+        let fb_attempt: Option<String> = conn
+            .query_row(
+                "SELECT last_start_attempt_at FROM runtime_bindings WHERE semantic_key=?1",
+                [&feedback_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fb_attempt.as_deref(), Some("2030-01-06T03:15:10Z"));
+        let standing_attempt: Option<String> = conn
+            .query_row(
+                "SELECT last_start_attempt_at FROM runtime_bindings WHERE semantic_key='instrukt:standing:coord@demo'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(standing_attempt, None);
+
+        // Both manual and quota rows coexist cleanly in agent_availability.
+        let marks: Vec<(String, String, String, String, Option<String>)> = conn
+            .prepare(
+                "SELECT agent, model, source, status, reason
+                 FROM agent_availability
+                 ORDER BY agent, model, source",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            marks,
+            vec![
+                (
+                    "claude".into(),
+                    "".into(),
+                    "manual".into(),
+                    "unavailable".into(),
+                    Some("paused".into()),
+                ),
+                (
+                    "codex".into(),
+                    "gpt-6".into(),
+                    "manual".into(),
+                    "degraded".into(),
+                    Some("manual note".into()),
+                ),
+                (
+                    "codex".into(),
+                    "gpt-6".into(),
+                    "quota".into(),
+                    "unavailable".into(),
+                    Some("usage window full".into()),
+                ),
+            ]
+        );
+    }
+
+    fn at_version_64() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let target = 64usize - _schema::SCHEMA.baseline.get() as usize;
+        conn.execute_batch(_schema::SCHEMA.create).unwrap();
+        for (i, step) in _schema::SCHEMA.migrations[..target].iter().enumerate() {
+            let version = _schema::SCHEMA.baseline.get() + i as u32 + 1;
+            let tx = conn.transaction().unwrap();
+            match step {
+                Migration::Sql(sql) => tx.execute_batch(sql).unwrap(),
+                Migration::Step(run) => run(&tx).unwrap(),
+                Migration::StepWithContext(run) => {
+                    run(&tx, &StateMigrationContext::default()).unwrap();
+                }
+            }
+            tx.pragma_update(None, "user_version", version).unwrap();
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_65_forward_migrates_legacy_withdrawal_intents_preserving_recovery_evidence() {
+        let mut conn = at_version_64();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 64);
+
+        let sha = "a".repeat(40);
+        let worktrees_deleted = r#"[{"path":"/tmp/wt-released","released":true},{"path":"/tmp/wt-kept","released":false}]"#;
+        conn.execute_batch(&format!(
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, claim_machine, claim_session, claim_at, sequence)
+             VALUES
+               ('t-deleted', 'demo', 'deleted-todo', 'change', 'active', '2026-12-01T00:00:00Z', '{{\"person\":\"dev\"}}', 3, 'skip', 'm1', 't3:s1', '2026-12-01T00:00:00Z', 1),
+               ('t-pending', 'demo', 'pending-todo', 'change', 'iceboxed', '2026-12-01T00:00:00Z', '{{\"person\":\"dev\"}}', 2, 'skip', NULL, NULL, NULL, 2);
+             INSERT INTO reflections (todo_id, issue_number, issue_id, remote_revision, pending, etag, reviews, pull_closed, refusals, sign_off_reflected)
+             VALUES
+               ('t-deleted', 11, 1011, 3, 0, '\"etag-del\"', '[]', 0, '[]', 0),
+               ('t-pending', 12, 1012, 2, 0, '\"etag-pend\"', '[]', 0, '[]', 0);
+             INSERT INTO request_validators (project, request, etag, body)
+             VALUES
+               ('demo', 'surface:mention:t-deleted:issue:11', '\"e1\"', ''),
+               ('demo', 'surface:mention:t-pending:issue:12', '\"e2\"', ''),
+               ('demo', 'surface:mention:t-other:issue:99', '\"e3\"', '');
+             INSERT INTO github_surface_cursors (project, number, scope_key, last_comment_key, last_comment_at)
+             VALUES
+               ('demo', 11, 'mention:t-deleted:surface:issue', 'c1', '2026-12-01T00:00:00Z'),
+               ('demo', 12, 'mention:t-pending:surface:issue', 'c2', '2026-12-01T00:00:00Z');
+             INSERT INTO withdrawal_intents (todo_id, branch, branch_head, worktrees, workspace_path, workspace, branch_state, started_at)
+             VALUES
+               ('t-deleted', 'deleted-todo/work', '{sha}', '{worktrees_deleted}', '/tmp/ws1', 'released', 'deleted', '2026-12-01T00:05:00Z'),
+               ('t-pending', 'pending-todo/work', '{sha}', '[]', '/tmp/ws2', 'present', 'pending', '2026-12-01T00:06:00Z');"
+        ))
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        // withdrawal_intents table is dropped cleanly.
+        let dropped: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='withdrawal_intents'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dropped, 0);
+
+        // branch_state = 'deleted' finalizes as removed preserving ReleasedBranch & released worktrees.
+        let (del_status, del_at, del_from, del_removal, del_claim, del_rev): (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+        ) = conn
+            .query_row(
+                "SELECT status, removed_at, removed_from, removal, claim_session, revision FROM todos WHERE id = 't-deleted'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .unwrap();
+        assert_eq!(del_status, "removed");
+        assert_eq!(del_at.as_deref(), Some("2026-12-01T00:05:00Z"));
+        assert_eq!(del_from.as_deref(), Some("active"));
+        assert_eq!(del_claim, None);
+        assert_eq!(del_rev, 4);
+        let parsed: serde_json::Value =
+            serde_json::from_str(del_removal.as_deref().unwrap()).unwrap();
+        assert_eq!(parsed["branch"]["name"], "deleted-todo/work");
+        assert_eq!(parsed["branch"]["head"], sha);
+        assert_eq!(parsed["worktrees"], serde_json::json!(["/tmp/wt-released"]));
+
+        // branch_state = 'pending' stays live so `instrukt todo remove` can re-run cleanly.
+        let (pend_status, pend_at, pend_removal, pend_rev): (
+            String,
+            Option<String>,
+            Option<String>,
+            i64,
+        ) = conn
+            .query_row(
+                "SELECT status, removed_at, removal, revision FROM todos WHERE id = 't-pending'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(pend_status, "iceboxed");
+        assert_eq!(pend_at, None);
+        assert_eq!(pend_removal, None);
+        assert_eq!(pend_rev, 2);
+
+        // Reflections and mention validators/cursors updated accurately.
+        let (del_pending, del_etag): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT pending, etag FROM reflections WHERE todo_id = 't-deleted'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((del_pending, del_etag), (1, None));
+        let (pend_pending, pend_etag): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT pending, etag FROM reflections WHERE todo_id = 't-pending'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((pend_pending, pend_etag), (0, None));
+
+        let remaining_validators: Vec<String> = conn
+            .prepare("SELECT request FROM request_validators ORDER BY request")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            remaining_validators,
+            vec!["surface:mention:t-other:issue:99"]
+        );
+
+        let remaining_cursors: Vec<String> = conn
+            .prepare("SELECT scope_key FROM github_surface_cursors ORDER BY scope_key")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(remaining_cursors, vec!["mention:t-pending:surface:issue"]);
+    }
+
+    #[test]
+    fn version_65_migrates_rollover_bindings_unsent_sign_ins_and_drops_retired_schema() {
+        let mut conn = at_version_64();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 64);
+
+        conn.execute_batch(
+            "INSERT INTO connector_states (company, connector, state, failure, updated_at)
+             VALUES ('acme', 'slack', 'connected', NULL, '2026-12-01T00:00:00Z');
+
+             INSERT INTO connected_conversations
+                 (company, connector, conversation, semantic_key, opening, request, session, failure,
+                  display_title, role, session_scope, opening_conversation, needs_explicit_rollover)
+             VALUES
+                 ('acme', 'slack', 'C-rollover', 'instrukt:conversation:acme:slack:C-rollover',
+                  'open-1', '{\"req\":1}', 't3:old-sess', NULL, 'Rollover', 'company-agent',
+                  'conversation', 'C-rollover', 1),
+                 ('acme', 'slack', 'C-keep', 'instrukt:conversation:acme:slack:C-keep',
+                  'open-2', '{\"req\":2}', 't3:keep-sess', NULL, 'Keep', 'company-agent',
+                  'conversation', 'C-keep', 0);
+
+             INSERT INTO runtime_bindings
+                 (runtime, semantic_key, kind, project, subject, session, checkout, accepted, generation)
+             VALUES
+                 ('t3', 'instrukt:conversation:acme:slack:C-rollover', 'standing', 'acme',
+                  'instrukt:conversation:acme:slack:C-rollover', 't3:old-sess', '/tmp/acme', 1, 2),
+                 ('t3', 'instrukt:conversation:acme:slack:C-keep', 'standing', 'acme',
+                  'instrukt:conversation:acme:slack:C-keep', 't3:keep-sess', '/tmp/acme', 1, 1);
+
+             INSERT INTO runtime_inputs
+                 (runtime, session, input_id, intent, content, state, kind, arrived_at, waiting)
+             VALUES
+                 ('t3', 'old-sess', 'in-pending', 'followup', 'hello', 'pending', 'turn', '2026-12-01T00:00:00Z', 0),
+                 ('t3', 'old-sess', 'in-accepted', 'followup', 'hi', 'accepted', 'turn', '2026-12-01T00:00:01Z', 1),
+                 ('t3', 'old-sess', 'in-entered', 'followup', 'done', 'entered', 'turn', '2026-12-01T00:00:02Z', 0),
+                 ('t3', 'keep-sess', 'in-keep', 'followup', 'stay', 'pending', 'turn', '2026-12-01T00:00:03Z', 0);
+
+             INSERT INTO mcp_sign_ins
+                 (state_digest, company, person, server, return_id, resource, scopes, generation,
+                  connector, conversation, message, recipient, code_verifier, nonce, link,
+                  created_at, expires_at, state, link_sent_at, told_at, closed_at, failure)
+             VALUES
+                 ('unsent-company', 'acme', 'a@example.com', 'erp', 'ret-1', 'https://erp.example', 'openid', 0,
+                  'slack', 'D1', 'm1', 'U1', 'v-unsent', 'n-unsent', 'https://id.example/auth?state=1',
+                  '2026-12-01T00:00:00Z', '2026-12-01T00:10:00Z', 'open', NULL, NULL, NULL, NULL),
+                 ('sent-company', 'acme', 'b@example.com', 'erp', 'ret-1', 'https://erp.example', 'openid', 0,
+                  'slack', 'D2', 'm2', 'U2', 'v-sent', 'n-sent', NULL,
+                  '2026-12-01T00:00:00Z', '2026-12-01T00:10:00Z', 'open', '2026-12-01T00:00:05Z', NULL, NULL, NULL),
+                 ('open-operator', '', '', 'erp', 'ret-2', 'https://erp.example', 'openid', 0,
+                  '', '', '', '', 'v-op', 'n-op', 'https://id.example/auth?state=op',
+                  '2026-12-01T00:00:00Z', '2026-12-01T00:10:00Z', 'open', NULL, NULL, NULL, NULL);",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        // Retired tables dropped.
+        for dropped in ["withdrawal_intents", "connector_states"] {
+            let count: u64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [dropped],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "{dropped} must be dropped at v65");
+        }
+
+        // Retired columns dropped.
+        let cc_cols: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('connected_conversations')")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(!cc_cols.iter().any(|c| c == "needs_explicit_rollover"));
+
+        let si_cols: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('mcp_sign_ins')")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for dropped in ["link", "link_sent_at", "told_at"] {
+            assert!(
+                !si_cols.iter().any(|c| c == dropped),
+                "mcp_sign_ins.{dropped} must be dropped"
+            );
+        }
+
+        // Rollover conversation archived into runtime_generations, removed from runtime_bindings,
+        // pending/accepted inputs failed, and conversation binding columns cleared.
+        let archived_gen: Option<(i64, Option<String>)> = conn
+            .query_row(
+                "SELECT generation, session FROM runtime_generations WHERE semantic_key = 'instrukt:conversation:acme:slack:C-rollover'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(archived_gen, Some((2, Some("t3:old-sess".into()))));
+
+        let remaining_bindings: Vec<String> = conn
+            .prepare("SELECT semantic_key FROM runtime_bindings ORDER BY semantic_key")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            remaining_bindings,
+            vec!["instrukt:conversation:acme:slack:C-keep"]
+        );
+
+        let inputs: Vec<(String, String, i64)> = conn
+            .prepare("SELECT input_id, state, waiting FROM runtime_inputs ORDER BY input_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            inputs,
+            vec![
+                ("in-accepted".into(), "failed".into(), 0),
+                ("in-entered".into(), "entered".into(), 0),
+                ("in-keep".into(), "pending".into(), 0),
+                ("in-pending".into(), "failed".into(), 0),
+            ]
+        );
+
+        let rollover_cc: (Option<String>, Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT session, request, opening, opening_conversation FROM connected_conversations WHERE conversation = 'C-rollover'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(rollover_cc, (None, None, None, None));
+
+        let keep_cc: (Option<String>, Option<String>, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT session, request, opening, opening_conversation FROM connected_conversations WHERE conversation = 'C-keep'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            keep_cc,
+            (
+                Some("t3:keep-sess".into()),
+                Some("{\"req\":2}".into()),
+                Some("open-2".into()),
+                Some("C-keep".into()),
+            )
+        );
+
+        // Unsent open company sign-in closed as undelivered with secrets cleared;
+        // already-sent company sign-in and open operator sign-in remain open intact.
+        let (u_state, u_ver, u_nonce, u_closed, u_fail): (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = conn
+            .query_row(
+                "SELECT state, code_verifier, nonce, closed_at, failure FROM mcp_sign_ins WHERE state_digest = 'unsent-company'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(u_state, "undelivered");
+        assert_eq!(u_ver, None);
+        assert_eq!(u_nonce, None);
+        assert!(u_closed.is_some());
+        assert!(u_fail.is_some());
+
+        for (digest, expected_verifier) in [("sent-company", "v-sent"), ("open-operator", "v-op")] {
+            let (state, verifier): (String, Option<String>) = conn
+                .query_row(
+                    "SELECT state, code_verifier FROM mcp_sign_ins WHERE state_digest = ?1",
+                    [digest],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(state, "open", "{digest} must remain open");
+            assert_eq!(verifier.as_deref(), Some(expected_verifier));
+        }
+
+        // Idempotent re-open at v65.
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
     }
 }

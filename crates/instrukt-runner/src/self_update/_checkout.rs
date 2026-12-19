@@ -14,8 +14,9 @@ use instrukt_core::fsx;
 use instrukt_core::git;
 use instrukt_core::github::{self, ResolveError};
 use instrukt_core::home::Home;
+use instrukt_core::ids::ProjectSlug;
 use instrukt_core::process::Limit;
-use instrukt_core::repository;
+use instrukt_core::repository::{self, HooksStatus, SectionStatus};
 use instrukt_outside::{
     Attempted, CallKey, CallMeter, Extent, Gate, Key, Reason, Settings, Tried, Unavailable,
 };
@@ -52,9 +53,13 @@ pub(crate) enum CheckoutEligibility {
     /// At least one registered project resolves to `InstruktAI/instrukt` and
     /// its repository hooks are all current and executable.
     Eligible,
-    /// No registered project qualifies (absent, different repository, or
-    /// missing/outdated/damaged/non-executable hooks).
+    /// No registered `InstruktAI/instrukt` checkout is present on disk.
     NotEligible,
+    /// At least one present registered `InstruktAI/instrukt` checkout failed
+    /// local-build eligibility only because one or more required hook sections
+    /// are absent, outdated, damaged, or non-executable (and no other matching
+    /// checkout is eligible).
+    HooksBlocked(String),
     /// A registered `InstruktAI/instrukt` project could not be inspected cleanly.
     Unreadable(String),
 }
@@ -74,6 +79,7 @@ pub(crate) fn check_adopted_checkout(
     admitted: &Admitted,
     api_url: &str,
 ) -> CheckoutEligibility {
+    let mut hooks_blocked: Option<String> = None;
     let mut unreadable: Option<String> = None;
     for project in admitted.projects() {
         if !project.checkout.is_dir() {
@@ -102,7 +108,11 @@ pub(crate) fn check_adopted_checkout(
             Ok(status) if status.all_current_and_executable() => {
                 return CheckoutEligibility::Eligible;
             }
-            Ok(_) => {}
+            Ok(status) => {
+                if hooks_blocked.is_none() {
+                    hooks_blocked = Some(format_ineligible_hooks_reason(&project.slug, &status));
+                }
+            }
             Err(err) => {
                 if unreadable.is_none() {
                     unreadable = Some(format!("cannot read checkout hook status: {err}"));
@@ -110,10 +120,82 @@ pub(crate) fn check_adopted_checkout(
             }
         }
     }
-    match unreadable {
-        Some(reason) => CheckoutEligibility::Unreadable(reason),
-        None => CheckoutEligibility::NotEligible,
+    if let Some(reason) = hooks_blocked {
+        CheckoutEligibility::HooksBlocked(reason)
+    } else if let Some(reason) = unreadable {
+        CheckoutEligibility::Unreadable(reason)
+    } else {
+        CheckoutEligibility::NotEligible
     }
+}
+
+/// Formats a bounded, path-free diagnostic explaining why a matching checkout's
+/// hooks failed eligibility and naming the accurate repair remedy.
+pub(crate) fn format_ineligible_hooks_reason(slug: &ProjectSlug, status: &HooksStatus) -> String {
+    let mut issues = Vec::new();
+    let mut needs_install = false;
+    let mut has_damaged = false;
+    let mut has_not_executable = false;
+
+    for hook in &status.hooks {
+        let mut states = Vec::new();
+        match &hook.section {
+            SectionStatus::Current => {}
+            SectionStatus::Absent => {
+                states.push("absent");
+                needs_install = true;
+            }
+            SectionStatus::Outdated => {
+                states.push("outdated");
+                needs_install = true;
+            }
+            SectionStatus::Damaged { .. } => {
+                states.push("damaged");
+                has_damaged = true;
+            }
+        }
+        if hook.not_executable {
+            states.push("not executable");
+            has_not_executable = true;
+        }
+        if !states.is_empty() {
+            issues.push(format!("{}: {}", hook.hook.name(), states.join(", ")));
+        }
+    }
+
+    let detail = if issues.is_empty() {
+        needs_install = true;
+        "no hooks configured".to_owned()
+    } else {
+        issues.join(", ")
+    };
+
+    let mut actions = Vec::new();
+    if has_damaged {
+        actions.push("inspect `instrukt hooks status`, repair damaged hook markers");
+    }
+    if has_not_executable {
+        actions.push("restore execute permissions (`chmod +x`)");
+    }
+    if needs_install || has_damaged {
+        actions.push("run `instrukt hooks install` in the checkout");
+    }
+    let remedy = if actions.is_empty() {
+        "inspect `instrukt hooks status` and run `instrukt hooks install` in the checkout"
+            .to_owned()
+    } else {
+        actions.join(" and ")
+    };
+
+    let mut message = format!(
+        "local edge build blocked: checkout `{slug}` has ineligible hooks ({detail}); {remedy}"
+    );
+    if status.dir.from_hooks_path {
+        message.push_str(
+            "; hooks under `core.hooksPath` are repository files that must be reviewed and committed so canonical checkout sync stays clean",
+        );
+    }
+    message
 }
 
 /// Observes the canonical `refs/heads/main` commit SHA from
@@ -617,5 +699,84 @@ mod tests {
             classify_git_spawn_error("ls-remote", &other),
             GitRemoteError::Defect(_)
         ));
+    }
+
+    #[test]
+    fn format_ineligible_hooks_reason_names_states_and_remedies_without_paths() {
+        use instrukt_core::repository::{Hook, HookStatus, HooksDir};
+
+        let slug = ProjectSlug::parse("instrukt").unwrap();
+        let make_status = |from_hooks_path: bool, hooks: Vec<HookStatus>| HooksStatus {
+            dir: HooksDir {
+                path: PathBuf::from("/private/machine/checkout/.githooks"),
+                from_hooks_path,
+            },
+            repository: PathBuf::from("/private/machine/checkout/.git"),
+            blueprint_unknown: None,
+            hooks,
+        };
+        let make_hook = |hook: Hook, section: SectionStatus, not_executable: bool| HookStatus {
+            hook,
+            file: PathBuf::from(format!("/private/machine/checkout/.githooks/{hook}")),
+            section,
+            not_executable,
+            last_run: None,
+        };
+
+        let absent = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![
+                    make_hook(Hook::PreCommit, SectionStatus::Current, false),
+                    make_hook(Hook::PrePush, SectionStatus::Absent, false),
+                ],
+            ),
+        );
+        assert!(absent.contains("pre-push: absent"), "{absent}");
+        assert!(absent.contains("instrukt hooks install"), "{absent}");
+        assert!(!absent.contains("/private/machine"), "{absent}");
+        assert!(!absent.contains("core.hooksPath"), "{absent}");
+
+        let tracked = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                true,
+                vec![make_hook(Hook::PrePush, SectionStatus::Absent, false)],
+            ),
+        );
+        assert!(tracked.contains("pre-push: absent"), "{tracked}");
+        assert!(tracked.contains("core.hooksPath"), "{tracked}");
+        assert!(!tracked.contains("/private/machine"), "{tracked}");
+
+        let mixed = format_ineligible_hooks_reason(
+            &slug,
+            &make_status(
+                false,
+                vec![
+                    make_hook(Hook::PostCommit, SectionStatus::Outdated, true),
+                    make_hook(
+                        Hook::PrePush,
+                        SectionStatus::Damaged {
+                            reason: "secret marker text at line 9".into(),
+                        },
+                        false,
+                    ),
+                ],
+            ),
+        );
+        assert!(
+            mixed.contains("post-commit: outdated, not executable"),
+            "{mixed}"
+        );
+        assert!(mixed.contains("pre-push: damaged"), "{mixed}");
+        assert!(mixed.contains("chmod +x"), "{mixed}");
+        assert!(mixed.contains("repair damaged hook markers"), "{mixed}");
+        assert!(mixed.contains("instrukt hooks install"), "{mixed}");
+        assert!(!mixed.contains("secret marker text"), "{mixed}");
+
+        let empty = format_ineligible_hooks_reason(&slug, &make_status(false, vec![]));
+        assert!(empty.contains("no hooks configured"), "{empty}");
+        assert!(empty.contains("instrukt hooks install"), "{empty}");
     }
 }

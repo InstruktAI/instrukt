@@ -264,7 +264,7 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
         .into_iter()
         .find(|session| *session != first && *session != second)
         .unwrap();
-    assert!(!c.input(&third, 0).contains(history));
+    insta::assert_snapshot!("late-root-reply-delivered", c.input(&third, 0));
     c.finish_turn(&third, 0, "Noted.");
     let conversation = format!("{channel}/{root}");
     wait(
@@ -284,7 +284,7 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
     let delivered = c.delivered(&third, 1);
     assert_eq!(delivered.accompanying, 2);
     assert!(delivered.left_out);
-    assert!(c.input(&third, 1).contains(history));
+    insta::assert_snapshot!("late-root-itself-delivered", c.input(&third, 1));
 
     // When Slack temporarily refuses thread history reads, the addressed reply
     // stays saved, surfaces the provider failure on operator status, and
@@ -324,8 +324,7 @@ fn a_first_tag_brings_the_most_recent_messages_before_it() {
         .find(|session| !previous_sessions.contains(session))
         .unwrap();
     let input = c.input(&session, 0);
-    assert!(input.contains("What should we do?"), "{input}");
-    assert!(input.contains(intervening), "{input}");
+    insta::assert_snapshot!("recovered-reply-delivered", input);
     assert_eq!(c.delivered(&session, 0).accompanying, 1);
 }
 
@@ -494,9 +493,10 @@ fn a_member_is_answered_when_slack_cannot_read_the_earlier_messages() {
 
     c.slack.refuse_replies(false);
     let session = c.session();
-    let input = c.input(&session, 0);
-    assert!(input.contains("Where are the notes?"));
-    assert!(input.contains(earlier));
+    insta::assert_snapshot!(
+        "saved-question-after-recovery-delivered",
+        c.input(&session, 0)
+    );
     let answer = "They are in the release folder.";
     c.finish_turn(&session, 0, answer);
     wait("the answer posts in the saved question's thread", || {
@@ -557,16 +557,7 @@ fn two_named_slack_connectors_in_one_company_operate_independently() {
 
     let second_ts = second.mention("C2", "USTEVEN", "<@UAGENT2> secondary question", None);
     let session = c.session();
-    let opening = c.opening(&session);
-    assert!(
-        opening.contains("Connector: second"),
-        "expected Connector: second in opening:\n{opening}"
-    );
-    let input = c.input(&session, 0);
-    assert!(
-        input.contains("secondary question"),
-        "expected secondary question in input:\n{input}"
-    );
+    insta::assert_snapshot!("second-connector-opening", c.opening(&session));
     c.finish_turn(&session, 0, "Answer from second app.");
     wait("second app posts its answer", || {
         second

@@ -1205,7 +1205,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
     assert_eq!(oauth.auth_code_exchanges(), 2);
 
     // State DB holds exactly ONE active host-scoped registration row (pinned to oauth.base_url),
-    // TWO isolated speaker tokens, and every completed sign-in recorded link_sent_at & cleared link.
+    // TWO isolated speaker tokens, and two completed sign-ins.
     {
         let db = instrukt_core::state_db::StateRead::open(
             &instrukt_core::home::Home::at_user_home(c.env.home().into()),
@@ -1243,14 +1243,14 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
             "declared client secret must never be stored in SQLite"
         );
 
-        let sent_count: i64 = conn
+        let completed_count: i64 = conn
             .query_row(
-                "SELECT count(*) FROM mcp_sign_ins WHERE link_sent_at IS NOT NULL AND link IS NULL",
+                "SELECT count(*) FROM mcp_sign_ins WHERE state = 'completed' AND code_verifier IS NULL",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(sent_count, 2);
+        assert_eq!(completed_count, 2);
 
         let acme_token: String = conn
             .query_row(
@@ -2133,8 +2133,23 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
     let session = c.session();
     wait_for_binding(&c.env, &session);
 
-    // 1. Retryable Slack error (`ratelimited`): delivery worker retries and delivers the link cleanly.
+    // 1. Direct DM delivery failure (`ratelimited`): fails closed immediately as
+    //    `undelivered` without hanging or DB polling; a subsequent call starts a
+    //    fresh sign-in and succeeds cleanly.
     c.slack.fail_next_post("ratelimited");
+    let rate_limited = common::stderr(
+        &mcp_in(
+            &c.env,
+            &home,
+            &session,
+            &["call", "no_refresh", "whoami", "--json", "{}"],
+        )
+        .failure(),
+    );
+    assert!(
+        rate_limited.contains("ratelimited"),
+        "expected ratelimited failure, got: {rate_limited}"
+    );
     let dm_skip = c.slack.posts().len();
     let oauth_ref = &oauth;
     let first = {
@@ -2397,11 +2412,10 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
             algs: Option<String>,
             verifier: Option<String>,
             nonce: Option<String>,
-            link: Option<String>,
         }
         let row = db
             .query_row(
-                "SELECT state, issuer_proof, issuer, key_set, id_token_algorithms, code_verifier, nonce, link
+                "SELECT state, issuer_proof, issuer, key_set, id_token_algorithms, code_verifier, nonce
                  FROM mcp_sign_ins WHERE company = ?1 AND server = 'hybrid' ORDER BY rowid DESC LIMIT 1",
                 [COMPANY],
                 |r| {
@@ -2413,7 +2427,6 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
                         algs: r.get(4)?,
                         verifier: r.get(5)?,
                         nonce: r.get(6)?,
-                        link: r.get(7)?,
                     })
                 },
             )
@@ -2426,7 +2439,7 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
             Some(format!("{}/jwks.json", oauth.base_url).as_str())
         );
         assert_eq!(row.algs.as_deref(), Some("RS256 ES256"));
-        assert!(row.verifier.is_none() && row.nonce.is_none() && row.link.is_none());
+        assert!(row.verifier.is_none() && row.nonce.is_none());
     }
 
     let remaining = common::nats::client(&cluster.url)
@@ -2960,7 +2973,7 @@ fn expired_company_exchange_releases_the_next_sign_in() {
     let closed: bool = db
         .query_row(
             "SELECT state = 'expired' AND closed_at IS NOT NULL AND code_verifier IS NULL
-                AND nonce IS NULL AND link IS NULL AND NOT EXISTS(SELECT 1 FROM mcp_logins)
+                AND nonce IS NULL AND NOT EXISTS(SELECT 1 FROM mcp_logins)
          FROM mcp_sign_ins WHERE company = ?1",
             [COMPANY],
             |r| r.get(0),
@@ -4136,7 +4149,7 @@ fn operator_signs_in_once_across_platform_sessions() {
     insta::assert_snapshot!(common::stderr(&prompt), @"instrukt: MCP sign-in required");
     let digest = instrukt_core::digest::sha256_hex(query["state"].as_bytes());
     let verifier: String = op.computer.db().query_row(
-        "SELECT code_verifier FROM mcp_sign_ins WHERE state_digest=?1 AND company='' AND person='' AND link IS NULL", [&digest],|r| r.get(0)
+        "SELECT code_verifier FROM mcp_sign_ins WHERE state_digest=?1 AND company='' AND person=''", [&digest],|r| r.get(0)
     ).unwrap();
     let home = instrukt_core::home::Home::at_user_home(env.home().to_owned());
     let key = StateCredentialKey::load(&home).unwrap();
@@ -4510,7 +4523,7 @@ fn rotating_a_host_client_invalidates_only_its_dependent_keys() {
         .computer
         .db()
         .query_row(
-            "SELECT state='cancelled' AND code_verifier IS NULL AND nonce IS NULL AND link IS NULL
+            "SELECT state='cancelled' AND code_verifier IS NULL AND nonce IS NULL
          FROM mcp_sign_ins WHERE server='pending'",
             [],
             |row| row.get(0),
@@ -4684,4 +4697,164 @@ fn signed_operator_return_requires_the_same_subject_after_exchange() {
     op.list().failure();
     assert_eq!(op.oauth.revocations().len(), 1);
     assert_eq!(op.login_count(), 0);
+}
+
+#[test]
+fn late_sign_in_maintenance_preserves_unclaimed_return_across_discovery_outage_and_notifies_speaker()
+ {
+    use crate::fixtures::conversing::{COMPANY, Company, wait_for_binding};
+    use instrukt_core::state_db::rusqlite::Connection;
+
+    let mut env = TestEnv::new();
+    env.set_env("INSTRUKT_MCP_ALLOW_LOOPBACK_OAUTH", "1");
+    let cluster = NatsServer::new();
+    let declared = cluster.declaration(&env, None);
+    let mut c = Company::on(env, "", &declared, "");
+    let machine = machine_id(&c.env);
+    let _receiver = Receiver::start_for_env(&c.env, &machine, true);
+
+    let oauth = FakeOAuthMcp::start(OAuthMcpOptions {
+        name: "late-srv".into(),
+        registration_supported: false,
+        pkce_s256_supported: true,
+        iss_parameter_supported: true,
+        openid_provider: true,
+        signed_return_supported: false,
+        id_token_algs: None,
+        ema_jwt_bearer_supported: false,
+        expected_client: Some(("late-cid".into(), "late-secret".into())),
+    });
+    secret(&c.env, COMPANY, "LATE_ID", "late-cid");
+    secret(&c.env, COMPANY, "LATE_SECRET", "late-secret");
+    patch_company(
+        &c.env,
+        COMPANY,
+        &format!(
+            "mcp:\n  late_srv:\n    url: '{}'\n    description: Late sign-in MCP\n    speaker_login: sign-in\n    sign_in:\n      client:\n        id: '${{LATE_ID}}'\n        secret: '${{LATE_SECRET}}'\n      scopes: [openid, email]\n",
+            oauth.mcp_url
+        ),
+    );
+    c.env
+        .run(
+            &c.env.path(""),
+            ["mcp", "clients", "--company", COMPANY, "--json"],
+        )
+        .success();
+
+    let company_dir = c.env.instrukt_home().join("companies").join(COMPANY);
+    c.runtime.flag("lifecycle", true);
+    c.run();
+    c.slack.direct("D1", "USTEVEN", "Connect late_srv");
+    let session = c.session();
+    wait_for_binding(&c.env, &session);
+    // Stop background runner so we drive maintenance deterministically with `instrukt tick`.
+    c.kill_runner();
+
+    // Helper: start an open sign-in via `mcp call`, capture its DM link, then stop the
+    // waiting CLI process and clear its waiter row so the sign-in sits open with zero waiters.
+    let start_unwaited_sign_in = |c: &Company| -> String {
+        let dm_skip = c.slack.posts().len();
+        let mut child = c.env.instrukt_process(&company_dir);
+        child
+            .env("T3CODE_THREAD_ID", &session)
+            .args(["mcp", "call", "late_srv", "whoami", "--json", "{}"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut spawned = child.spawn().expect("spawn mcp call");
+        let link = wait_for_slack_sign_in_link(&c.slack, "D1", dm_skip, "late_srv");
+        let _ = spawned.kill();
+        let _ = spawned.wait();
+        let db = Connection::open(c.env.instrukt_home().join("state/instrukt.db")).unwrap();
+        db.execute("DELETE FROM mcp_sign_in_waiters", []).unwrap();
+        link
+    };
+
+    // 1. Open sign-in with NO return yet: `instrukt tick` makes zero discovery calls.
+    let link = start_unwaited_sign_in(&c);
+    let disc_before_empty_tick = oauth.discovery_calls();
+    c.env.run(&c.env.path(""), ["tick"]).success();
+    assert_eq!(
+        oauth.discovery_calls(),
+        disc_before_empty_tick,
+        "maintenance must not run discovery while no return entry is present"
+    );
+
+    // 2. Late browser return arrives while discovery fails transiently:
+    //    `instrukt tick` MUST leave the return unclaimed in INSTRUKT_SIGN_IN and the row `open`.
+    oauth.set_discovery_error(true);
+    assert_eq!(oauth.approve_browser_link(&link, "steven@example.com"), 200);
+    assert_eq!(sign_in_stream_message_count(&cluster), 1);
+
+    c.env.run(&c.env.path(""), ["tick"]).success();
+    assert_eq!(
+        sign_in_stream_message_count(&cluster),
+        1,
+        "transient pre-claim discovery failure must leave return entry unclaimed"
+    );
+    let db = Connection::open(c.env.instrukt_home().join("state/instrukt.db")).unwrap();
+    let state_after_outage: String = db
+        .query_row(
+            "SELECT state FROM mcp_sign_ins WHERE server = 'late_srv' ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state_after_outage, "open");
+
+    // 3. Discovery recovers: next `instrukt tick` claims the return, stores the login,
+    //    closes the sign-in as `completed`, and sends the ask-again DM.
+    oauth.set_discovery_error(false);
+    let dm_skip_done = c.slack.posts().len();
+    c.env.run(&c.env.path(""), ["tick"]).success();
+    assert_eq!(sign_in_stream_message_count(&cluster), 0);
+    let state_after_recovery: String = db
+        .query_row(
+            "SELECT state FROM mcp_sign_ins WHERE server = 'late_srv' ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state_after_recovery, "completed");
+    assert!(
+        c.slack.posts().iter().skip(dm_skip_done).any(|p| {
+            p.channel == "D1"
+                && p.text.as_deref()
+                    == Some("You are signed in to late_srv. Ask the agent again to continue.")
+        }),
+        "expected late completion DM after recovery"
+    );
+    // Subsequent `mcp call` succeeds immediately using the stored login.
+    let call_out = mcp_in(
+        &c.env,
+        &company_dir,
+        &session,
+        &["call", "late_srv", "whoami", "--json", "{}"],
+    )
+    .success();
+    assert!(common::stdout(&call_out).contains("late-srv verified steven@example.com"));
+
+    // 4. Post-claim failure (wrong speaker email): maintenance closes row as `refused`
+    //    and sends the contracted refusal DM.
+    mcp_in(&c.env, &company_dir, &session, &["sign-out", "late_srv"]).success();
+    let link2 = start_unwaited_sign_in(&c);
+    let dm_skip_refuse = c.slack.posts().len();
+    assert_eq!(oauth.approve_browser_link(&link2, "wrong@example.com"), 200);
+    c.env.run(&c.env.path(""), ["tick"]).success();
+    assert_eq!(sign_in_stream_message_count(&cluster), 0);
+    let state_after_refuse: String = db
+        .query_row(
+            "SELECT state FROM mcp_sign_ins WHERE server = 'late_srv' ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(state_after_refuse, "refused");
+    assert!(
+        c.slack.posts().iter().skip(dm_skip_refuse).any(|p| {
+            p.channel == "D1"
+                && p.text.as_deref()
+                    == Some("That sign-in to late_srv was not for your address and was not kept.")
+        }),
+        "expected refused outcome DM on post-claim email mismatch"
+    );
 }

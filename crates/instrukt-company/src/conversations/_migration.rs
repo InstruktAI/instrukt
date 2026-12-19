@@ -1,39 +1,35 @@
 //! Company inputs to the state upgrade, proposal conversion and post-success cleanup.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use instrukt_core::{fsx, home::Home};
 use instrukt_runner::installation::{
     BackupTargets, MigrationError, MigrationFindings, MigrationParticipant, ReadBack,
 };
-use instrukt_runner::interfaces::{CompanyPorts, LegacyProposalStore};
+use instrukt_runner::interfaces::CompanyError;
 
-use super::read_back::legacy_store_path;
+use super::read_back::{legacy_retained_until, legacy_store_path};
+use crate::proposals::LegacyProposalStore;
 
-struct CompanyMigration<'a> {
-    ports: Option<&'a dyn CompanyPorts>,
+struct CompanyMigration {
     proposals: Vec<LegacyProposalStore>,
     connector: Option<PathBuf>,
 }
 
 /// The connector can be an input even when no proposal needs conversion.
-pub fn company_migration<'a>(
+pub fn company_migration(
     home: &Home,
-    ports: Option<&'a dyn CompanyPorts>,
     read_back: ReadBack,
-) -> Result<Box<dyn MigrationParticipant + 'a>, MigrationError> {
-    let proposals = match ports {
-        Some(company) => company.pending_legacy_proposal_stores(home)?,
-        None => Vec::new(),
-    };
+) -> Result<Box<dyn MigrationParticipant>, MigrationError> {
+    let proposals = crate::proposals::pending_legacy_stores(home)?;
     Ok(Box::new(CompanyMigration {
-        ports,
         proposals,
         connector: (read_back == ReadBack::Required).then(|| legacy_store_path(home)),
     }))
 }
 
-impl MigrationParticipant for CompanyMigration<'_> {
+impl MigrationParticipant for CompanyMigration {
     fn has_live_work(&self) -> bool {
         !self.proposals.is_empty()
     }
@@ -68,23 +64,27 @@ impl MigrationParticipant for CompanyMigration<'_> {
             }));
     }
 
+    fn legacy_read_back_watermarks(
+        &self,
+        home: &Home,
+    ) -> Result<BTreeMap<(String, String), i64>, MigrationError> {
+        legacy_retained_until(home).map_err(|error| CompanyError(error.to_string()).into())
+    }
+
     fn migrate(&self, home: &Home, completed: &mut Vec<String>) -> Result<(), MigrationError> {
-        if let Some(company_ports) = self.ports {
-            for legacy in &self.proposals {
-                let migrated =
-                    company_ports.migrate_legacy_proposal_store(home, &legacy.company)?;
-                tracing::info!(
-                    event = "live_home_migrated",
-                    target = "knowledge-proposals",
-                    company = %legacy.company,
-                    migrated,
-                    "migrated legacy knowledge-proposals database to per-commit JSON files"
-                );
-                completed.push(format!(
-                    "migrated company {} knowledge-proposal store ({migrated} entries) to per-commit JSON files and removed retired files",
-                    legacy.company
-                ));
-            }
+        for legacy in &self.proposals {
+            let migrated = crate::proposals::migrate_legacy_store(home, &legacy.company)?;
+            tracing::info!(
+                event = "live_home_migrated",
+                target = "knowledge-proposals",
+                company = %legacy.company,
+                migrated,
+                "migrated legacy knowledge-proposals database to per-commit JSON files"
+            );
+            completed.push(format!(
+                "migrated company {} knowledge-proposal store ({migrated} entries) to per-commit JSON files and removed retired files",
+                legacy.company
+            ));
         }
 
         Ok(())

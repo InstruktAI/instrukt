@@ -12,15 +12,12 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use super::_corpus::{
-    BaselineManifest, Corpus, ManifestLine, Stray, Version, confined_docs, manifest_lines,
-    relative, unplaced_code,
-};
+use super::_corpus::{Corpus, Stray, Version, confined_docs, relative, unplaced_code};
 use super::_finding::{Finding, FindingCode, Notice, NoticeCode};
 use super::_frontmatter::{self, Visibility};
 use super::_identity::{
-    BaselineOwner, Classification, Placement, Scope, Taxonomy, companion_shape, place,
-    published_origin, published_source,
+    Classification, Placement, Scope, Taxonomy, companion_shape, place, published_origin,
+    published_source,
 };
 use super::_markers::Problem;
 use super::_position::{INDEX_FILE, Position, PositionIndex, SYSTEM, is_reserved_domain_folder};
@@ -290,9 +287,6 @@ pub(super) fn check_all(
             check_implied(next, &mut reads, &mut out)?;
             check_visibility_closure(next, &mut reads, &mut out)?;
         }
-    }
-    for manifest in corpus.baselines() {
-        check_baseline(corpus, manifest, &mut reads, &mut out)?;
     }
     let published = match corpus.home() {
         Some(home) => crate::index::GlobalIndex::load(home)?,
@@ -765,7 +759,6 @@ fn check_target(
 /// repository nor any adopted docs repository on the computer publishes.
 fn unpublished_domain(corpus: &Corpus, target: &RefTarget) -> Option<DomainName> {
     let domain = match target {
-        RefTarget::Bundle(domain) => domain.clone(),
         RefTarget::Snippet(id) if !target.is_local() => {
             DomainName::parse(id.as_str().split('/').next()?).ok()?
         }
@@ -790,7 +783,7 @@ fn check_implied(
         .required_reads()
         .iter()
         .filter_map(|r| match &r.target {
-            Some(t @ (RefTarget::Snippet(_) | RefTarget::Bundle(_) | RefTarget::Domain(_))) => {
+            Some(t @ (RefTarget::Snippet(_) | RefTarget::Domain(_))) => {
                 Some((r.raw.as_str(), t.clone()))
             }
             _ => None,
@@ -801,7 +794,6 @@ fn check_implied(
         let required = match target {
             RefTarget::Snippet(id) => BTreeSet::from([id.clone()]),
             RefTarget::Domain(_) => reads.reach(vec![target.clone()])?,
-            _ => continue,
         };
         if required.is_empty() {
             continue;
@@ -1106,36 +1098,10 @@ impl<'c> RequiredReads<'c> {
         }))
     }
 
-    /// The snippets and bundles a domain's `baseline.md` names: this
-    /// repository's manifest for a domain it publishes, the home's otherwise.
-    fn manifest(&self, domain: &DomainName) -> Result<Vec<RefTarget>, DocsError> {
-        let lines = match domain_baseline(self.corpus, domain) {
-            Some(manifest) => manifest.lines().to_vec(),
-            None => match self.corpus.home() {
-                Some(home) => read_home(&home.domain_dir(domain).join("baseline.md"))?
-                    .map(|text| {
-                        manifest_lines(&text, self.corpus.project(), self.corpus.user_home())
-                    })
-                    .unwrap_or_default(),
-                None => Vec::new(),
-            },
-        };
-        Ok(lines
-            .into_iter()
-            .filter_map(|line| match line {
-                ManifestLine::Entry(r) => r.target,
-                ManifestLine::Invalid(_) => None,
-            })
-            .filter(|t| matches!(t, RefTarget::Snippet(_) | RefTarget::Bundle(_)))
-            .collect())
-    }
-
     /// Every snippet reachable from `start` — required reads followed
-    /// transitively, each bundle expanded to its manifest — each visited
-    /// once, so cycles end.
+    /// transitively — each visited once, so cycles end.
     fn reach(&mut self, start: Vec<RefTarget>) -> Result<BTreeSet<SnippetId>, DocsError> {
         let mut seen = BTreeSet::new();
-        let mut bundles = BTreeSet::new();
         let mut domains = BTreeSet::new();
         let mut stack = start;
         while let Some(target) = stack.pop() {
@@ -1143,11 +1109,6 @@ impl<'c> RequiredReads<'c> {
                 RefTarget::Snippet(id) => {
                     if seen.insert(id.clone()) {
                         stack.extend(self.of(&id)?);
-                    }
-                }
-                RefTarget::Bundle(domain) => {
-                    if bundles.insert(domain.clone()) {
-                        stack.extend(self.manifest(&domain)?);
                     }
                 }
                 RefTarget::Domain(domain) => {
@@ -1160,7 +1121,6 @@ impl<'c> RequiredReads<'c> {
                         stack.extend(expanded.into_iter().map(RefTarget::Snippet));
                     }
                 }
-                RefTarget::LocalFile(_) => {}
             }
         }
         Ok(seen)
@@ -1175,26 +1135,15 @@ impl<'c> RequiredReads<'c> {
         }
         self.reach(start)
     }
-
-    /// What a domain's bundle carries: its `baseline.md` entries with their
-    /// transitive required reads, nested bundles expanded.
-    fn bundle(&mut self, domain: &DomainName) -> Result<BTreeSet<SnippetId>, DocsError> {
-        self.reach(vec![RefTarget::Bundle(domain.clone())])
-    }
 }
 
-/// The snippets and bundles a version's required reads name.
+/// The snippets and domains a version's required reads name.
 fn read_targets(version: &Version) -> Vec<RefTarget> {
     version
         .required_reads()
         .iter()
         .filter_map(|r| r.target.clone())
-        .filter(|t| {
-            matches!(
-                t,
-                RefTarget::Snippet(_) | RefTarget::Bundle(_) | RefTarget::Domain(_)
-            )
-        })
+        .filter(|t| matches!(t, RefTarget::Snippet(_) | RefTarget::Domain(_)))
         .collect()
 }
 
@@ -1207,120 +1156,6 @@ fn snippet_targets(version: &Version) -> Vec<SnippetId> {
             _ => None,
         })
         .collect()
-}
-
-fn manifest_ids(manifest: &BaselineManifest) -> Vec<(String, SnippetId)> {
-    manifest
-        .entries()
-        .into_iter()
-        .filter_map(|r| match &r.target {
-            Some(RefTarget::Snippet(id)) => Some((r.raw.clone(), id.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
-fn check_baseline(
-    corpus: &Corpus,
-    manifest: &BaselineManifest,
-    reads: &mut RequiredReads<'_>,
-    out: &mut Vec<Finding>,
-) -> Result<(), DocsError> {
-    let path = manifest.path();
-    let from = manifest.owner().position();
-    let mut highest: Option<Taxonomy> = None;
-    for line in manifest.lines() {
-        match line {
-            ManifestLine::Invalid(text) => {
-                push(
-                    out,
-                    path,
-                    FindingCode::BaselineLineInvalid,
-                    Some(text.clone()),
-                );
-            }
-            ManifestLine::Entry(reference) => {
-                check_target(
-                    corpus,
-                    path,
-                    &from,
-                    &reference.raw,
-                    reference.target.as_ref(),
-                    out,
-                );
-                let taxonomy = match &reference.target {
-                    Some(RefTarget::Snippet(id)) => taxonomy_of(id),
-                    _ => None,
-                };
-                if let Some(taxonomy) = taxonomy {
-                    if highest.is_some_and(|h| taxonomy < h) {
-                        push(
-                            out,
-                            path,
-                            FindingCode::BaselineOrder,
-                            Some(reference.raw.clone()),
-                        );
-                    }
-                    highest = highest.max(Some(taxonomy));
-                }
-            }
-        }
-    }
-    check_carried(manifest, reads, out)
-}
-
-/// What a domain's bundle carries is its `baseline.md` compiled: each
-/// entry with its transitive required reads. A finding when the compiled
-/// manifest names a snippet another of its entries already brings in, when
-/// a progressive manifest names one its domain's bundle carries, when any
-/// manifest names one a bundle it also names carries, or names one twice.
-fn check_carried(
-    manifest: &BaselineManifest,
-    reads: &mut RequiredReads<'_>,
-    out: &mut Vec<Finding>,
-) -> Result<(), DocsError> {
-    let entries = manifest_ids(manifest);
-    let compiled = match manifest.owner() {
-        BaselineOwner::Domain(_) => !manifest.is_progressive(),
-        BaselineOwner::Project => false,
-    };
-    let mut carried: BTreeSet<SnippetId> = BTreeSet::new();
-    if let (BaselineOwner::Domain(domain), true) = (manifest.owner(), manifest.is_progressive()) {
-        carried.extend(reads.bundle(domain)?);
-    }
-    for reference in manifest.entries() {
-        if let Some(RefTarget::Bundle(domain)) = &reference.target {
-            carried.extend(reads.bundle(domain)?);
-        }
-    }
-    for (index, (raw, id)) in entries.iter().enumerate() {
-        let earlier = entries[..index].iter().any(|(_, other)| other == id);
-        let brought_in = if compiled {
-            let others: Vec<&SnippetId> = entries
-                .iter()
-                .filter(|(_, other)| other != id)
-                .map(|(_, other)| other)
-                .collect();
-            reads.closure(&others)?.contains(id)
-        } else {
-            false
-        };
-        if earlier || brought_in || carried.contains(id) {
-            push(
-                out,
-                manifest.path(),
-                FindingCode::BaselineCarried,
-                Some(raw.clone()),
-            );
-        }
-    }
-    Ok(())
-}
-
-fn domain_baseline<'c>(corpus: &'c Corpus, domain: &DomainName) -> Option<&'c BaselineManifest> {
-    corpus.baselines().iter().find(|m| {
-        !m.is_progressive() && matches!(m.owner(), BaselineOwner::Domain(d) if d == domain)
-    })
 }
 
 /// One state of a procedure: its live file or a non-empty companion.

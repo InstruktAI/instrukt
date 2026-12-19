@@ -251,6 +251,10 @@ fn claims_lines(claims: &ClaimsPreview) -> Vec<String> {
         let what = match status {
             ClaimStatus::Free => "free; the sync claims it".to_owned(),
             ClaimStatus::Ours => "already owned by this project".to_owned(),
+            ClaimStatus::Release { version } => match version {
+                Some(v) => format!("held by instrukt release {v}; the sync supersedes it"),
+                None => "held by release platform docs; the sync supersedes it".to_owned(),
+            },
             ClaimStatus::OwnedBy(owner) => {
                 format!("owned by project `{owner}`; the sync would be refused")
             }
@@ -717,8 +721,7 @@ fn reclaim(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             reclaim_door(Some(&assignment))
         );
     };
-    let work = crate::wiring::work_ports(ctx)?
-        .ok_or_else(|| anyhow::anyhow!("the todos module is not available in this build"))?;
+    let work = crate::wiring::work_ports(ctx)?;
     let todo = instrukt_core::ids::TodoId::parse(todo).ok_or_else(|| {
         anyhow::anyhow!(
             "the assignment {} records `{todo}`, which is no todo identity",

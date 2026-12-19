@@ -33,7 +33,6 @@ pub enum NativeCause {
     },
     IncompatibleResponse,
     Unsupported,
-    InvalidConfiguration,
     ExecutionRootUnavailable {
         checkout: PathBuf,
         cause: ExecutionRootCause,
@@ -84,7 +83,6 @@ impl fmt::Display for NativeCause {
                 f.write_str("native response schema is incompatible; update the native CLI")
             }
             Self::Unsupported => f.write_str("native capability is unavailable"),
-            Self::InvalidConfiguration => f.write_str("native configuration is invalid"),
             Self::ExecutionRootUnavailable { checkout, cause } => write!(
                 f,
                 "no runtime project at {} can be used ({cause}); retried on later passes, or run `instrukt install`",
@@ -171,9 +169,7 @@ pub fn diagnose(
             line: *line,
             column: *column,
         },
-        RuntimeError::MissingCapability { .. } | RuntimeError::Unsupported(_) => {
-            NativeCause::Unsupported
-        }
+        RuntimeError::MissingCapability { .. } => NativeCause::Unsupported,
         RuntimeError::ExecutionRootUnavailable { checkout, cause } => {
             NativeCause::ExecutionRootUnavailable {
                 checkout: checkout.clone(),

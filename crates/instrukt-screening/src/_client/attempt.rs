@@ -3,13 +3,13 @@
 
 use instrukt_core::config::LlmEndpointConfig;
 use instrukt_outside::http::{
-    BodyReadError, ClientConfig, Judgment, build_single_send_client, judge_reqwest_error,
-    judge_response, read_bounded_body, redact_text, redact_url, send_metered,
+    BodyReadError, Judgment, judge_reqwest_error, judge_response, read_bounded_body, redact_text,
+    redact_url, send_metered, shared_single_send_no_redirect_client,
 };
 use instrukt_outside::{CallKey, CallMeter, ChargeRule, Extent, Gate, Settings, Tried};
 use serde::{Deserialize, Serialize};
 
-use super::{CONNECT_TIMEOUT, CallDefect, MAX_RESPONSE_BODY_BYTES};
+use super::{CallDefect, MAX_RESPONSE_BODY_BYTES};
 
 /// Completed response from one endpoint attempt: either a bounded text answer
 /// or a post-call refusal that retires only this endpoint for the current call.
@@ -111,17 +111,10 @@ impl<'a> AttemptTarget<'a> {
         gate: &Gate,
         settings: &Settings<'_>,
     ) -> Tried<AttemptCompletion, CallDefect> {
-        let client = match build_single_send_client(&ClientConfig {
-            connect_timeout: CONNECT_TIMEOUT,
-            request_timeout: self.endpoint.timeout,
-            follow_redirects: false,
-            ..ClientConfig::default()
-        }) {
+        let client = match shared_single_send_no_redirect_client() {
             Ok(client) => client,
             Err(error) => {
-                return Tried::Defect(CallDefect::HttpClient(redact_text(
-                    &error.without_url().to_string(),
-                )));
+                return Tried::Defect(CallDefect::HttpClient(redact_text(&error.to_string())));
             }
         };
         let body = ChatCompletionRequest {
@@ -132,7 +125,10 @@ impl<'a> AttemptTarget<'a> {
             }],
             max_completion_tokens: max_tokens,
         };
-        let mut request = client.post(self.request_url.as_str()).json(&body);
+        let mut request = client
+            .post(self.request_url.as_str())
+            .timeout(self.endpoint.timeout)
+            .json(&body);
         if let Some(secret) = self.endpoint.api_key.as_ref() {
             request = request.bearer_auth(secret.expose());
         }

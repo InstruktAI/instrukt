@@ -655,17 +655,12 @@ impl Session<'_> {
             }
             TodoCommand::Show(args) => {
                 let view = work.show(project, &args.todo)?;
-                let ledger_result: anyhow::Result<Option<instrukt_todos::workflow::TodoLedger>> =
-                    match crate::wiring::work_evidence(ctx)? {
-                        Some(evidence) => {
-                            let env = crate::wiring::environment(ctx)?;
-                            instrukt_todos::workflow::Workflow::new(ctx.home.clone(), evidence, env)
-                                .ledger_for_view(&ctx.cwd, &view)
-                                .map(Some)
-                                .map_err(anyhow::Error::from)
-                        }
-                        None => Ok(None),
-                    };
+                let evidence = crate::wiring::work_evidence(ctx)?;
+                let env = crate::wiring::environment(ctx)?;
+                let ledger_result: anyhow::Result<instrukt_todos::workflow::TodoLedger> =
+                    instrukt_todos::workflow::Workflow::new(ctx.home.clone(), evidence, env)
+                        .ledger_for_view(&ctx.cwd, &view)
+                        .map_err(anyhow::Error::from);
                 if args.json {
                     let ledger = ledger_result?;
                     ctx.out.json(&serde_json::json!({
@@ -682,7 +677,7 @@ impl Session<'_> {
                     }))?;
                 } else {
                     match ledger_result {
-                        Ok(ledger) => ctx.out.text(&render_view(&view, Ok(ledger.as_ref())))?,
+                        Ok(ledger) => ctx.out.text(&render_view(&view, Ok(Some(&ledger))))?,
                         Err(err) => ctx.out.text(&render_view(&view, Err(&err)))?,
                     }
                 }
@@ -937,10 +932,10 @@ impl Session<'_> {
             unclaim: args.unclaim,
             force: args.force,
         };
-        let events = crate::wiring::event_log(ctx)?;
+        let events = crate::wiring::event_log(ctx);
         let outcome = self
             .work
-            .update(self.project, &args.slug, request, events.as_deref())?;
+            .update(self.project, &args.slug, request, Some(events.as_ref()))?;
         ctx.out
             .line(&format!("updated {}", outcome.value.record.slug))?;
         for warning in &outcome.value.warnings {
@@ -950,33 +945,28 @@ impl Session<'_> {
     }
 
     fn stamp(&self, args: StampArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
-        if let Some(comment_key) = args.github_comment.as_deref() {
-            let gh_request = github_comment_stamp_request(&args, comment_key)?;
-            let outcome =
+        let outcome = match parse_stamp(&args)? {
+            ParsedStamp::GitHubComment(gh_request) => {
                 self.work
-                    .stamp_from_github_comment(self.project, &args.slug, &gh_request)?;
-            ctx.activity_ref = Some(format!("stamp:{}:{}", args.slug, outcome.value.sequence));
-            ctx.out.line(&format!(
-                "stamped {}: {}",
-                args.slug,
-                fact(&outcome.value.fact)
-            ))?;
-            return reflection(ctx, &outcome);
-        }
-        let request = stamp_request(&args)?;
-        let events = crate::wiring::event_log(ctx)?;
-        let caller_role = crate::authorization::caller(ctx)?.map(|(assignment, _)| assignment.role);
-        let outcome = self.work.stamp_with(
-            self.project,
-            &args.slug,
-            &request,
-            &self.cwd,
-            events.as_deref(),
-            &instrukt_todos::work::StampOptions {
-                caller_role: caller_role.as_ref(),
-                presence: None,
-            },
-        )?;
+                    .stamp_from_github_comment(self.project, &args.slug, &gh_request)?
+            }
+            ParsedStamp::Local(request) => {
+                let events = crate::wiring::event_log(ctx);
+                let caller_role =
+                    crate::authorization::caller(ctx)?.map(|(assignment, _)| assignment.role);
+                self.work.stamp_with(
+                    self.project,
+                    &args.slug,
+                    &request,
+                    &self.cwd,
+                    Some(events.as_ref()),
+                    &instrukt_todos::work::StampOptions {
+                        caller_role: caller_role.as_ref(),
+                        presence: None,
+                    },
+                )?
+            }
+        };
         ctx.activity_ref = Some(format!("stamp:{}:{}", args.slug, outcome.value.sequence));
         ctx.out.line(&format!(
             "stamped {}: {}",
@@ -1035,70 +1025,36 @@ impl Session<'_> {
     }
 }
 
-fn github_comment_stamp_request(
-    args: &StampArgs,
-    comment_key: &str,
-) -> anyhow::Result<GitHubCommentStampRequest> {
-    if args.verdict.is_some()
-        || args.phase.is_some()
-        || args.commit.is_some()
-        || args.irreversible.is_some()
-        || args.intent_checked
-        || args.kickback
-        || args.architecture_skipped.is_some()
-        || args.diagnosis_settled
-        || args.diagnosis_unresolved
-        || args.drift_reviewed.is_some()
-        || args.build_started
-        || args.build_complete
-        || args.role_complete
-        || args.deferrals_processed
-        || args.finalize_ready
-        || args.verification.is_some()
-        || args.task_firing_started
-        || args.task_outcome.is_some()
-        || args.reason.is_some()
-    {
-        bail!(
-            "`--github-comment` goes only with `--prd-approved`, `--task-approved`, `--irreversible-sign-off`, or `--request-changes <prd|task|irreversibility>` (and optional `--digest`); GitHub approvals retain the owner's comment words from GitHub, not `--reason`"
-        );
-    }
-    let mut kinds = Vec::new();
-    if args.prd_approved {
-        kinds.push(GitHubDecisionKind::Approve(ApprovalGate::Prd));
-    }
-    if args.task_approved {
-        kinds.push(GitHubDecisionKind::Approve(ApprovalGate::Task));
-    }
-    if args.irreversible_sign_off {
-        kinds.push(GitHubDecisionKind::Approve(ApprovalGate::Irreversibility));
-    }
-    if let Some(gate) = args.request_changes {
-        kinds.push(GitHubDecisionKind::RequestChanges(match gate {
-            GateArg::Prd => ApprovalGate::Prd,
-            GateArg::Task => ApprovalGate::Task,
-            GateArg::Irreversibility => ApprovalGate::Irreversibility,
-        }));
-    }
-    match kinds.len() {
-        1 => Ok(GitHubCommentStampRequest {
-            kind: kinds.remove(0),
-            comment_key: comment_key.to_owned(),
-            digest_prefix: args.digest.clone(),
-            comment_digest_prefix: args.comment_digest.clone(),
-        }),
-        0 => bail!(
-            "`--github-comment` requires `--prd-approved`, `--task-approved`, `--irreversible-sign-off`, or `--request-changes <prd|task|irreversibility>`"
-        ),
-        _ => bail!("one stamp records one fact; name a single gate decision"),
-    }
+#[derive(Debug)]
+enum ParsedStamp {
+    Local(StampRequest),
+    GitHubComment(GitHubCommentStampRequest),
 }
 
-fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
-    let mut forms: Vec<StampRequest> = Vec::new();
+fn parse_stamp(args: &StampArgs) -> anyhow::Result<ParsedStamp> {
+    let any_approval = args.prd_approved || args.task_approved || args.irreversible_sign_off;
+    if args.occurrence.is_some() && !(args.task_firing_started || args.task_outcome.is_some()) {
+        bail!("`--occurrence` names the occurrence of `--task-firing-started` or `--task-outcome`");
+    }
+    if (args.carry_from.is_some() || args.by.is_some()) && !any_approval {
+        bail!(
+            "`--by` and `--carry-from` go with `--prd-approved`, `--task-approved`, or `--irreversible-sign-off`"
+        );
+    }
+    if args.session.is_some() && !any_approval {
+        bail!(
+            "`--session` names the session an approval was stated in; it goes with `--prd-approved`, `--task-approved`, or `--irreversible-sign-off`"
+        );
+    }
+
+    let mut forms: Vec<ParsedStamp> = Vec::new();
     let reason = || args.reason.clone().unwrap_or_default();
     if let (Some(verdict), Some(phase)) = (args.verdict, args.phase) {
-        forms.push(verdict_request(verdict, phase, args.commit.clone())?);
+        forms.push(ParsedStamp::Local(verdict_request(
+            verdict,
+            phase,
+            args.commit.clone(),
+        )?));
     } else if args.commit.is_some() {
         bail!("`--commit` goes only with `--verdict ... --phase build_review`");
     }
@@ -1110,52 +1066,73 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
         if !set {
             continue;
         }
-        if let Some(from) = args.carry_from {
-            forms.push(StampRequest::CarriedApproval { gate, from });
-            continue;
-        }
-        let Some(ByArg::Human) = args.by else {
+        if let Some(comment_key) = args.github_comment.as_deref() {
+            forms.push(ParsedStamp::GitHubComment(GitHubCommentStampRequest {
+                kind: GitHubDecisionKind::Approve(gate),
+                comment_key: comment_key.to_owned(),
+                digest_prefix: args.digest.clone(),
+                comment_digest_prefix: args.comment_digest.clone(),
+            }));
+        } else if let Some(from) = args.carry_from {
+            forms.push(ParsedStamp::Local(StampRequest::CarriedApproval {
+                gate,
+                from,
+            }));
+        } else if matches!(args.by, Some(ByArg::Human)) {
+            forms.push(ParsedStamp::Local(StampRequest::Approval {
+                gate,
+                session: args.session.clone(),
+                reasoning: args.reason.clone(),
+            }));
+        } else {
             bail!(
                 "an approval names who approved with `--by human`, or carries one with `--carry-from <stamp>`"
             );
-        };
-        forms.push(StampRequest::Approval {
-            gate,
-            session: args.session.clone(),
-            reasoning: args.reason.clone(),
-        });
+        }
     }
-    if (args.carry_from.is_some() || args.by.is_some())
-        && !(args.prd_approved || args.task_approved || args.irreversible_sign_off)
-    {
-        bail!(
-            "`--by` and `--carry-from` go with `--prd-approved`, `--task-approved`, or `--irreversible-sign-off`"
-        );
+    if let Some(gate) = args.request_changes {
+        let Some(comment_key) = args.github_comment.as_deref() else {
+            bail!("`--request-changes` requires `--github-comment <comment-key>`");
+        };
+        forms.push(ParsedStamp::GitHubComment(GitHubCommentStampRequest {
+            kind: GitHubDecisionKind::RequestChanges(match gate {
+                GateArg::Prd => ApprovalGate::Prd,
+                GateArg::Task => ApprovalGate::Task,
+                GateArg::Irreversibility => ApprovalGate::Irreversibility,
+            }),
+            comment_key: comment_key.to_owned(),
+            digest_prefix: args.digest.clone(),
+            comment_digest_prefix: args.comment_digest.clone(),
+        }));
     }
     if let Some(irreversible) = args.irreversible {
-        forms.push(StampRequest::Irreversibility {
+        forms.push(ParsedStamp::Local(StampRequest::Irreversibility {
             irreversible,
             reason: reason(),
-        });
+        }));
     }
     if args.intent_checked {
-        forms.push(StampRequest::IntentChecked {
+        forms.push(ParsedStamp::Local(StampRequest::IntentChecked {
             conversation: args.conversation.clone(),
-        });
+        }));
     }
     if args.kickback {
-        forms.push(StampRequest::Kickback { reason: reason() });
+        forms.push(ParsedStamp::Local(StampRequest::Kickback {
+            reason: reason(),
+        }));
     }
     if let Some(skip) = &args.architecture_skipped {
-        forms.push(StampRequest::ArchitectureSkipped {
+        forms.push(ParsedStamp::Local(StampRequest::ArchitectureSkipped {
             reason: skip.clone(),
-        });
+        }));
     }
     if args.diagnosis_settled {
-        forms.push(StampRequest::DiagnosisSettled);
+        forms.push(ParsedStamp::Local(StampRequest::DiagnosisSettled));
     }
     if args.diagnosis_unresolved {
-        forms.push(StampRequest::DiagnosisUnresolved { reason: reason() });
+        forms.push(ParsedStamp::Local(StampRequest::DiagnosisUnresolved {
+            reason: reason(),
+        }));
     }
     if let Some(parts) = &args.drift_reviewed {
         let [artifact, class, why] = parts.as_slice() else {
@@ -1166,11 +1143,11 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
             "substantive" => DriftClass::Substantive,
             other => bail!("`{other}` is not a drift class: cosmetic or substantive"),
         };
-        forms.push(StampRequest::DriftReviewed {
+        forms.push(ParsedStamp::Local(StampRequest::DriftReviewed {
             artifact: ArtifactName::new(artifact.clone()),
             class,
             reason: why.clone(),
-        });
+        }));
     }
     for (set, form) in [
         (args.build_started, StampRequest::BuildStarted),
@@ -1186,11 +1163,11 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
         ),
     ] {
         if set {
-            forms.push(form);
+            forms.push(ParsedStamp::Local(form));
         }
     }
     if let Some(disposition) = args.verification {
-        forms.push(StampRequest::VerificationDisposition {
+        forms.push(ParsedStamp::Local(StampRequest::VerificationDisposition {
             disposition: match disposition {
                 VerificationArg::Pass => VerificationDisposition::Pass,
                 VerificationArg::Fail => VerificationDisposition::Fail,
@@ -1199,28 +1176,38 @@ fn stamp_request(args: &StampArgs) -> anyhow::Result<StampRequest> {
                 VerificationArg::HotfixDeferred => VerificationDisposition::HotfixDeferred,
             },
             follow_up: args.follow_up.clone(),
-        });
+        }));
     }
     if let Some(result) = args.task_outcome {
-        forms.push(StampRequest::TaskOutcome {
+        forms.push(ParsedStamp::Local(StampRequest::TaskOutcome {
             result: match result {
                 OutcomeArg::Success => TaskResult::Success,
                 OutcomeArg::Error => TaskResult::Error,
             },
             reason: args.reason.clone(),
             occurrence: args.occurrence,
-        });
+        }));
     }
-    if args.occurrence.is_some() && !(args.task_firing_started || args.task_outcome.is_some()) {
-        bail!("`--occurrence` names the occurrence of `--task-firing-started` or `--task-outcome`");
+
+    if args.github_comment.is_some() {
+        if args.reason.is_some()
+            || forms
+                .iter()
+                .any(|form| matches!(form, ParsedStamp::Local(_)))
+        {
+            bail!(
+                "`--github-comment` goes only with `--prd-approved`, `--task-approved`, `--irreversible-sign-off`, or `--request-changes <prd|task|irreversibility>` (and optional `--digest`); GitHub approvals retain the owner's comment words from GitHub, not `--reason`"
+            );
+        }
+        return match forms.len() {
+            1 => Ok(forms.remove(0)),
+            0 => bail!(
+                "`--github-comment` requires `--prd-approved`, `--task-approved`, `--irreversible-sign-off`, or `--request-changes <prd|task|irreversibility>`"
+            ),
+            _ => bail!("one stamp records one fact; name a single gate decision"),
+        };
     }
-    if args.session.is_some()
-        && !(args.prd_approved || args.task_approved || args.irreversible_sign_off)
-    {
-        bail!(
-            "`--session` names the session an approval was stated in; it goes with `--prd-approved`, `--task-approved`, or `--irreversible-sign-off`"
-        );
-    }
+
     match forms.len() {
         1 => Ok(forms.remove(0)),
         0 => bail!("name the fact to stamp; `instrukt todo stamp --help` lists the forms"),
@@ -2036,5 +2023,66 @@ mod tests {
         };
         assert!(!args.hold);
         assert_eq!(args.needs_human, Some(false));
+    }
+
+    #[test]
+    fn github_comment_stamp_rejects_occurrence_reason_and_mixed_forms() {
+        let parse = |argv: &[&str]| {
+            let parsed = Cli::try_parse_from(argv).unwrap();
+            let TodoCommand::Stamp(args) = parsed.todo.command else {
+                panic!("expected stamp command");
+            };
+            super::parse_stamp(&args)
+        };
+
+        let err = parse(&[
+            "todo",
+            "stamp",
+            "demo",
+            "--github-comment",
+            "issue-comment:1",
+            "--prd-approved",
+            "--occurrence",
+            "2026-01-01T00:00:00Z",
+        ])
+        .unwrap_err();
+        assert!(err.to_string().contains("--occurrence"), "{err}");
+
+        let err = parse(&[
+            "todo",
+            "stamp",
+            "demo",
+            "--github-comment",
+            "issue-comment:1",
+            "--prd-approved",
+            "--reason",
+            "looks good",
+        ])
+        .unwrap_err();
+        assert!(err.to_string().contains("--github-comment"), "{err}");
+
+        let err = parse(&[
+            "todo",
+            "stamp",
+            "demo",
+            "--github-comment",
+            "issue-comment:1",
+            "--prd-approved",
+            "--build-started",
+        ])
+        .unwrap_err();
+        assert!(err.to_string().contains("--github-comment"), "{err}");
+
+        let ok = parse(&[
+            "todo",
+            "stamp",
+            "demo",
+            "--github-comment",
+            "issue-comment:1",
+            "--request-changes",
+            "prd",
+        ])
+        .unwrap();
+        assert!(matches!(ok, super::ParsedStamp::GitHubComment(_)));
     }
 }

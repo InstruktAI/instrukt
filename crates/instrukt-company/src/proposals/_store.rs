@@ -20,8 +20,17 @@ use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::state_db::rusqlite::OpenFlags;
-use instrukt_runner::interfaces::{LegacyProposalStore, ProposalStoreCondition};
+use instrukt_runner::interfaces::ProposalStoreCondition;
 use serde::{Deserialize, Serialize};
+
+/// A legacy per-company SQLite knowledge-proposal store waiting for upgrade
+/// migration into per-commit JSON files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LegacyProposalStore {
+    pub company: ProjectSlug,
+    pub db_path: Option<PathBuf>,
+    pub legacy_files: Vec<PathBuf>,
+}
 
 const LEGACY_DB_NAME: &str = "knowledge-proposals.db";
 const LEGACY_LOCK_NAME: &str = "knowledge-proposals.lock";

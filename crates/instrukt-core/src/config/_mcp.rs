@@ -8,36 +8,51 @@ use serde_yaml_ng::Value;
 
 use super::_error::{ConfigError, FindingKind};
 use super::_interpolate::{join, key_text};
-use super::_schema::{KeyFinding, LayerKind};
+use super::_schema::{
+    KeyFinding, LayerKind, NON_BLANK_PATTERN, SECRET_REF_PATTERN, company_secret_field, schema_for,
+};
+use super::_url::{HTTPS_IDENTITY, HTTPS_OR_LOOPBACK, HTTPS_OR_LOOPBACK_CLEAN, is_admitted};
 use crate::ids::ProjectSlug;
 
 /// How a company home obtains a speaker's login for an MCP server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
 pub enum SpeakerLogin {
     #[default]
     Stored,
     SignIn,
 }
 
-/// A pre-registered OAuth client declared directly in a company home under
-/// `mcp.<name>.sign_in.client`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+enum SignInMode {
+    AuthorizationCode,
+}
+
+/// Company-local pre-registered OAuth client. Mutually exclusive with `client_ref`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SignInClient {
-    /// `${NAME}` reference in the company home's `secrets.env`.
+    /// The identifier of a client registered with the authorization server beforehand; required when `client` is declared
+    #[schemars(transform = company_secret_field)]
     pub id: String,
-    /// Optional `${NAME}` reference in the company home's `secrets.env`.
+    /// That client's secret, only for a client that has one
+    #[serde(default)]
+    #[schemars(transform = company_secret_field)]
     pub secret: Option<String>,
-    /// Whether the operator states this client's registration at the
-    /// authorization server permits the OIDC `code id_token` signed return.
+    /// Whether this client's registration at the authorization server permits the signed return (`code id_token`).
+    #[serde(default)]
+    #[schemars(extend("default" = false))]
     pub signed_return: bool,
 }
 
-/// Custom identity endpoint for a non-OpenID Provider authorization server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Identity lookup request for non-OpenID Provider authorization servers.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SignInIdentity {
-    /// Absolute `https` address (without credentials or fragment).
+    /// Absolute https URL without credentials or fragment.
     pub url: String,
-    /// Dot-separated path into the JSON response holding the email address.
+    /// Dot-separated JSON field path to the email address.
     pub email_field: String,
 }
 
@@ -107,46 +122,19 @@ pub struct McpClient {
 /// address on this computer's loopback, so a login never crosses the network
 /// unprotected.
 pub fn admitted_address(url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(url) else {
-        return false;
-    };
-    match parsed.scheme() {
-        "https" => parsed.host().is_some(),
-        "http" => match parsed.host() {
-            Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
-            Some(url::Host::Ipv4(address)) => address.is_loopback(),
-            Some(url::Host::Ipv6(address)) => address.is_loopback(),
-            None => false,
-        },
-        _ => false,
-    }
+    is_admitted(url, HTTPS_OR_LOOPBACK)
 }
 
 /// Whether `url` is a valid `sign_in.identity.url`: an absolute `https`
-/// address (or loopback `http`? No — spec states absolute `https` without
-/// credentials or fragment) without credentials or fragment.
+/// address without credentials or fragment.
 pub fn admitted_identity_url(url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(url) else {
-        return false;
-    };
-    parsed.scheme() == "https"
-        && parsed.host().is_some()
-        && parsed.username().is_empty()
-        && parsed.password().is_none()
-        && parsed.fragment().is_none()
+    is_admitted(url, HTTPS_IDENTITY)
 }
 
 /// Whether `url` is a valid OAuth issuer identifier: an absolute `https` address
 /// (or loopback `http` address) with no credentials, query, or fragment.
 pub fn admitted_issuer_url(url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(url) else {
-        return false;
-    };
-    admitted_address(parsed.as_str())
-        && parsed.username().is_empty()
-        && parsed.password().is_none()
-        && parsed.query().is_none()
-        && parsed.fragment().is_none()
+    is_admitted(url, HTTPS_OR_LOOPBACK_CLEAN)
 }
 
 fn finding(path: &str, kind: FindingKind, message: impl Into<String>) -> KeyFinding {
@@ -683,6 +671,162 @@ pub(super) fn check_client_refs(
     }
 }
 
+/// Sign-in options when `speaker_login: sign-in`.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CompanySignInWire {
+    /// `authorization-code` (interactive browser sign-in).
+    #[serde(default, rename = "mode")]
+    #[schemars(extend("default" = "authorization-code"))]
+    _mode: Option<SignInMode>,
+    /// OAuth scopes requested during sign-in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "nonempty_string_list_schema")]
+    scopes: Vec<String>,
+    /// Key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>`. Mutually exclusive with `client`.
+    #[serde(default)]
+    client_ref: Option<String>,
+    /// Company-local pre-registered OAuth client. Mutually exclusive with `client_ref`.
+    #[serde(default)]
+    client: Option<SignInClient>,
+    /// Accept an OAuth return without RFC 9207 `iss` parameter.
+    #[serde(default)]
+    #[schemars(extend("default" = false))]
+    accept_return_without_issuer: bool,
+    /// Identity lookup request for non-OpenID Provider authorization servers.
+    #[serde(default)]
+    identity: Option<SignInIdentity>,
+}
+
+/// Sign in as the machine operator with a host client.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct GlobalSignInWire {
+    /// `authorization-code` (interactive browser sign-in).
+    #[serde(default, rename = "mode")]
+    #[schemars(extend("default" = "authorization-code"))]
+    _mode: Option<SignInMode>,
+    /// OAuth scopes requested during sign-in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "nonempty_string_list_schema")]
+    scopes: Vec<String>,
+    /// Client declared under global mcp_clients.
+    #[schemars(regex(pattern = NON_BLANK_PATTERN))]
+    client_ref: String,
+    /// Accept an OAuth return without RFC 9207 `iss` parameter.
+    #[serde(default)]
+    #[schemars(extend("default" = false))]
+    accept_return_without_issuer: bool,
+}
+
+fn nonempty_string_list_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "items": {"type": "string", "minLength": 1}
+    })
+}
+
+/// One server, under a name following the grammar of a project slug.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CompanyMcpServerWire {
+    /// Remote Streamable HTTP MCP server URL (https, or loopback http).
+    url: String,
+    /// One-line description of what this MCP server is for.
+    description: String,
+    /// Exact ${NAME} reference into secrets.env (set with `instrukt secrets set`).
+    #[serde(default)]
+    #[schemars(regex(pattern = SECRET_REF_PATTERN))]
+    login: Option<String>,
+    /// How a speaker's login is obtained: `stored` (per-member credential) or `sign-in` (OAuth).
+    #[serde(default)]
+    #[schemars(extend("default" = "stored"))]
+    speaker_login: SpeakerLogin,
+    /// With `speaker_login: stored`, the credential key under `members.<member>.credentials`.
+    #[serde(default)]
+    credential: Option<String>,
+    /// Sign-in options when `speaker_login: sign-in`.
+    #[serde(default)]
+    sign_in: Option<CompanySignInWire>,
+}
+
+/// One server, under a name following the grammar of a project slug.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("not" = {"required": ["login", "sign_in"]}))]
+struct GlobalMcpServerWire {
+    /// Remote Streamable HTTP MCP server URL (https, or loopback http).
+    url: String,
+    /// One-line description of what this MCP server is for.
+    description: String,
+    /// Exact ${NAME} reference into secrets.env (set with `instrukt secrets set`).
+    #[serde(default)]
+    #[schemars(regex(pattern = SECRET_REF_PATTERN))]
+    login: Option<String>,
+    /// Sign in as the machine operator with a host client.
+    #[serde(default)]
+    sign_in: Option<GlobalSignInWire>,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct McpClientWire {
+    /// Required authorization server issuer URL (https, or loopback http) this host client is pinned to; sign-in refuses any other issuer before reading the secret.
+    issuer: String,
+    /// Required ${NAME} reference into ~/.instrukt/secrets.env (set with `instrukt secrets set`).
+    #[schemars(regex(pattern = SECRET_REF_PATTERN))]
+    id: String,
+    #[serde(default)]
+    #[schemars(regex(pattern = SECRET_REF_PATTERN))]
+    secret: Option<String>,
+    /// Optional one-line description of this shared host OAuth client.
+    #[serde(default)]
+    description: Option<String>,
+    /// Whether this client's registration at the authorization server permits the signed return (`code id_token`).
+    #[serde(default)]
+    #[schemars(extend("default" = false))]
+    signed_return: bool,
+}
+
+impl From<CompanySignInWire> for McpSignIn {
+    fn from(wire: CompanySignInWire) -> Self {
+        Self {
+            scopes: wire
+                .scopes
+                .into_iter()
+                .map(|s| s.trim().to_owned())
+                .collect(),
+            client_ref: wire.client_ref.map(|s| s.trim().to_owned()),
+            client: wire.client.map(|c| SignInClient {
+                id: c.id.trim().to_owned(),
+                secret: c.secret.map(|s| s.trim().to_owned()),
+                signed_return: c.signed_return,
+            }),
+            accept_return_without_issuer: wire.accept_return_without_issuer,
+            identity: wire.identity.map(|id| SignInIdentity {
+                url: id.url.trim().to_owned(),
+                email_field: id.email_field.trim().to_owned(),
+            }),
+        }
+    }
+}
+
+impl From<GlobalSignInWire> for McpSignIn {
+    fn from(wire: GlobalSignInWire) -> Self {
+        Self {
+            scopes: wire
+                .scopes
+                .into_iter()
+                .map(|s| s.trim().to_owned())
+                .collect(),
+            client_ref: Some(wire.client_ref.trim().to_owned()),
+            client: None,
+            accept_return_without_issuer: wire.accept_return_without_issuer,
+            identity: None,
+        }
+    }
+}
+
 /// The servers an `mcp` value declared in `layer` names, by name.
 pub(super) fn servers(
     raw: Option<&Value>,
@@ -700,96 +844,61 @@ pub(super) fn servers(
         });
     }
     let mut servers = BTreeMap::new();
-    for (name, declaration) in raw.as_mapping().into_iter().flatten() {
-        let name = ProjectSlug::parse(&key_text(name)).map_err(|e| ConfigError::InvalidValue {
+    if layer == LayerKind::Global {
+        let decoded: BTreeMap<String, GlobalMcpServerWire> = serde_yaml_ng::from_value(raw.clone())
+            .map_err(|_| ConfigError::InvalidValue {
+                key: "mcp".into(),
+                message: "expected a mapping of server names to declarations".into(),
+            })?;
+        for (name, wire) in decoded {
+            let name = ProjectSlug::parse(&name).map_err(|e| ConfigError::InvalidValue {
+                key: "mcp".into(),
+                message: e.to_string(),
+            })?;
+            servers.insert(
+                name.clone(),
+                McpServer {
+                    name,
+                    url: wire.url.trim().to_owned(),
+                    description: wire.description.trim().to_owned(),
+                    speaker_login: SpeakerLogin::Stored,
+                    credential: None,
+                    login: wire.login.map(|s| s.trim().to_owned()),
+                    sign_in: wire.sign_in.map(McpSignIn::from),
+                },
+            );
+        }
+        return Ok(servers);
+    }
+    let decoded: BTreeMap<String, CompanyMcpServerWire> = serde_yaml_ng::from_value(raw.clone())
+        .map_err(|_| ConfigError::InvalidValue {
+            key: "mcp".into(),
+            message: "expected a mapping of server names to declarations".into(),
+        })?;
+    for (name, wire) in decoded {
+        let name = ProjectSlug::parse(&name).map_err(|e| ConfigError::InvalidValue {
             key: "mcp".into(),
             message: e.to_string(),
         })?;
-        let text = |field: &str| {
-            declaration
-                .get(field)
-                .and_then(Value::as_str)
-                .map(|text| text.trim().to_owned())
-        };
-        let speaker_login = match text("speaker_login").as_deref() {
-            Some("sign-in") => SpeakerLogin::SignIn,
-            _ => SpeakerLogin::Stored,
-        };
-        let sign_in = declaration
-            .get("sign_in")
-            .map(parse_sign_in)
+        let speaker_login = wire.speaker_login;
+        let sign_in = wire
+            .sign_in
+            .map(McpSignIn::from)
             .or_else(|| (speaker_login == SpeakerLogin::SignIn).then(McpSignIn::default));
         servers.insert(
             name.clone(),
             McpServer {
                 name,
-                url: text("url").unwrap_or_default(),
-                description: text("description").unwrap_or_default(),
+                url: wire.url.trim().to_owned(),
+                description: wire.description.trim().to_owned(),
                 speaker_login,
-                credential: text("credential"),
-                login: text("login"),
+                credential: wire.credential.map(|s| s.trim().to_owned()),
+                login: wire.login.map(|s| s.trim().to_owned()),
                 sign_in,
             },
         );
     }
     Ok(servers)
-}
-
-fn parse_sign_in(raw: &Value) -> McpSignIn {
-    let scopes = raw
-        .get("scopes")
-        .and_then(Value::as_sequence)
-        .map(|seq| {
-            seq.iter()
-                .filter_map(|v| v.as_str().map(|s| s.trim().to_owned()))
-                .collect()
-        })
-        .unwrap_or_default();
-    let client_ref = raw
-        .get("client_ref")
-        .and_then(Value::as_str)
-        .map(|s| s.trim().to_owned());
-    let client = raw.get("client").map(|c| SignInClient {
-        id: c
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
-        secret: c
-            .get("secret")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_owned()),
-        signed_return: c
-            .get("signed_return")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-    });
-    let accept_return_without_issuer = raw
-        .get("accept_return_without_issuer")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let identity = raw.get("identity").map(|id| SignInIdentity {
-        url: id
-            .get("url")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
-        email_field: id
-            .get("email_field")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
-    });
-    McpSignIn {
-        scopes,
-        client_ref,
-        client,
-        accept_return_without_issuer,
-        identity,
-    }
 }
 
 /// The reusable host-level OAuth clients declared under global `mcp_clients`.
@@ -807,30 +916,26 @@ pub(super) fn clients(
             message: first.message.clone(),
         });
     }
+    let decoded: BTreeMap<String, McpClientWire> =
+        serde_yaml_ng::from_value(raw.clone()).map_err(|_| ConfigError::InvalidValue {
+            key: "mcp_clients".into(),
+            message: "expected a mapping of OAuth client names to declarations".into(),
+        })?;
     let mut clients = BTreeMap::new();
-    for (name, declaration) in raw.as_mapping().into_iter().flatten() {
-        let name = ProjectSlug::parse(&key_text(name)).map_err(|e| ConfigError::InvalidValue {
+    for (name, wire) in decoded {
+        let name = ProjectSlug::parse(&name).map_err(|e| ConfigError::InvalidValue {
             key: "mcp_clients".into(),
             message: e.to_string(),
         })?;
-        let text = |field: &str| {
-            declaration
-                .get(field)
-                .and_then(Value::as_str)
-                .map(|text| text.trim().to_owned())
-        };
         clients.insert(
             name.clone(),
             McpClient {
                 name,
-                issuer: text("issuer").unwrap_or_default(),
-                id: text("id").unwrap_or_default(),
-                secret: text("secret"),
-                description: text("description"),
-                signed_return: declaration
-                    .get("signed_return")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                issuer: wire.issuer.trim().to_owned(),
+                id: wire.id.trim().to_owned(),
+                secret: wire.secret.map(|s| s.trim().to_owned()),
+                description: wire.description.map(|s| s.trim().to_owned()),
+                signed_return: wire.signed_return,
             },
         );
     }
@@ -839,118 +944,13 @@ pub(super) fn clients(
 
 /// JSON Schema for `mcp` in `layer`.
 pub(super) fn mcp_json_schema(layer: LayerKind) -> serde_json::Value {
-    use super::_schema::secret_reference;
-    let mut properties = serde_json::Map::new();
-    properties.insert(
-        "url".into(),
-        json!({
-            "type": "string",
-            "description": "Remote Streamable HTTP MCP server URL (https, or loopback http)."
-        }),
-    );
-    properties.insert(
-        "description".into(),
-        json!({
-            "type": "string",
-            "description": "One-line description of what this MCP server is for."
-        }),
-    );
-    properties.insert(
-        "login".into(),
-        json!({
-            "type": "string",
-            "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
-            "description": "Exact ${NAME} reference into secrets.env (set with `instrukt secrets set`)."
-        }),
-    );
-    if layer == LayerKind::Company {
-        properties.insert(
-            "speaker_login".into(),
-            json!({
-                "enum": ["stored", "sign-in"],
-                "default": "stored",
-                "description": "How a speaker's login is obtained: `stored` (per-member credential) or `sign-in` (OAuth)."
-            }),
-        );
-        properties.insert(
-            "credential".into(),
-            json!({
-                "type": "string",
-                "description": "With `speaker_login: stored`, the credential key under `members.<member>.credentials`."
-            }),
-        );
-    }
-    if layer != LayerKind::Project {
-        let mut sign_in = json!({
-            "type": "object",
-            "additionalProperties": false,
-            "description": "Sign-in options when `speaker_login: sign-in`.",
-            "properties": {
-                "mode": {
-                    "enum": ["authorization-code"],
-                    "default": "authorization-code",
-                    "description": "`authorization-code` (interactive browser sign-in)."
-                },
-                "scopes": {
-                    "type": "array",
-                    "items": {"type": "string", "minLength": 1},
-                    "description": "OAuth scopes requested during sign-in."
-                },
-                "client_ref": {
-                    "type": "string",
-                    "description": "Key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>`. Mutually exclusive with `client`."
-                },
-                "client": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["id"],
-                    "description": "Company-local pre-registered OAuth client. Mutually exclusive with `client_ref`.",
-                    "properties": {
-                        "id": secret_reference(
-                            "The identifier of a client registered with the authorization \
-                             server beforehand; required when `client` is declared",
-                            LayerKind::Company,
-                        ),
-                        "secret": secret_reference(
-                            "That client's secret, only for a client that has one",
-                            LayerKind::Company,
-                        ),
-                        "signed_return": {
-                            "type": "boolean",
-                            "default": false,
-                            "description": "Whether this client's registration at the authorization server permits the signed return (`code id_token`)."
-                        }
-                    }
-                },
-                "accept_return_without_issuer": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Accept an OAuth return without RFC 9207 `iss` parameter."
-                },
-                "identity": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["url", "email_field"],
-                    "description": "Identity lookup request for non-OpenID Provider authorization servers.",
-                    "properties": {
-                        "url": {"type": "string", "description": "Absolute https URL without credentials or fragment."},
-                        "email_field": {"type": "string", "description": "Dot-separated JSON field path to the email address."}
-                    }
-                }
-            }
-        });
-        if layer == LayerKind::Global {
-            sign_in["description"] = json!("Sign in as the machine operator with a host client.");
-            sign_in["required"] = json!(["client_ref"]);
-            if let Some(fields) = sign_in["properties"].as_object_mut() {
-                fields.remove("client");
-                fields.remove("identity");
-                fields.insert("client_ref".into(),json!({"type":"string","pattern":r"\S","description":"Client declared under global mcp_clients."}));
-            }
+    let mut schema = match layer {
+        LayerKind::Company => schema_for::<BTreeMap<String, CompanyMcpServerWire>>(),
+        LayerKind::Global | LayerKind::Project => {
+            schema_for::<BTreeMap<String, GlobalMcpServerWire>>()
         }
-        properties.insert("sign_in".into(), sign_in);
-    }
-    let servers = match layer {
+    };
+    schema["description"] = json!(match layer {
         LayerKind::Company => {
             "The MCP servers whose tools the company's agent calls, one named declaration \
              each; a declaration here replaces the machine-wide one of the same name for \
@@ -960,57 +960,17 @@ pub(super) fn mcp_json_schema(layer: LayerKind) -> serde_json::Value {
             "The MCP servers whose tools this computer's agents call, one named declaration \
              each; a company home's declaration of the same name replaces it for that company."
         }
-    };
-    let mut schema = json!({
-        "type": "object",
-        "description": servers,
-        "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["url", "description"],
-            "description": "One server, under a name following the grammar of a project slug.",
-            "properties": properties
-        }
     });
-    if layer == LayerKind::Global {
-        schema["additionalProperties"]["not"] = json!({"required":["login","sign_in"]});
-    }
     schema
 }
 
 /// JSON Schema for global `mcp_clients`.
 pub(super) fn mcp_clients_json_schema() -> serde_json::Value {
-    let secret_ref = json!({"type": "string", "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$"});
-    json!({
-        "type": "object",
-        "description": "Reusable host-level OAuth clients available to machine and company servers via `sign_in.client_ref`.",
-        "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["issuer", "id"],
-            "properties": {
-                "issuer": {
-                    "type": "string",
-                    "description": "Required authorization server issuer URL (https, or loopback http) this host client is pinned to; sign-in refuses any other issuer before reading the secret."
-                },
-                "id": {
-                    "type": "string",
-                    "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
-                    "description": "Required ${NAME} reference into ~/.instrukt/secrets.env (set with `instrukt secrets set`)."
-                },
-                "secret": secret_ref,
-                "description": {
-                    "type": "string",
-                    "description": "Optional one-line description of this shared host OAuth client."
-                },
-                "signed_return": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Whether this client's registration at the authorization server permits the signed return (`code id_token`)."
-                }
-            }
-        }
-    })
+    let mut schema = schema_for::<BTreeMap<String, McpClientWire>>();
+    schema["description"] = json!(
+        "Reusable host-level OAuth clients available to machine and company servers via `sign_in.client_ref`."
+    );
+    schema
 }
 
 #[cfg(test)]

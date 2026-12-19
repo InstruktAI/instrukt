@@ -142,18 +142,27 @@ impl std::fmt::Display for DiskHeadroomRefusal {
 
 impl std::error::Error for DiskHeadroomRefusal {}
 
-/// Parses a `runner.disk_headroom_floor` YAML value into typed thresholds.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+#[schemars(extend(
+    "default" = DEFAULT_DISK_HEADROOM_FLOOR_GIB,
+    "description" = format!(
+        "Minimum available disk headroom in positive whole GiB required before unattended work-phase pickup (default {DEFAULT_DISK_HEADROOM_FLOOR_GIB} GiB, fixed +{DISK_HEADROOM_RECOVERY_MARGIN_GIB} GiB recovery margin; range {MIN_DISK_HEADROOM_FLOOR_GIB}..={MAX_DISK_HEADROOM_FLOOR_GIB} GiB)."
+    ),
+))]
+struct DiskHeadroomFloorWire(
+    #[schemars(range(min = MIN_DISK_HEADROOM_FLOOR_GIB, max = MAX_DISK_HEADROOM_FLOOR_GIB))] u64,
+);
+
+/// Parses a `runner.disk_headroom_floor` YAML value into typed thresholds via
+/// [`DiskHeadroomFloorWire`].
 pub fn parse_value(value: &Value) -> Result<DiskHeadroomThresholds, DiskHeadroomRefusal> {
-    let Value::Number(number) = value else {
-        return Err(DiskHeadroomRefusal::NotInteger);
-    };
-    if let Some(gib) = number.as_u64() {
-        return DiskHeadroomThresholds::from_floor_gib(gib);
-    }
-    if number.as_i64().is_some_and(|n| n <= 0) {
+    if value.as_i64().is_some_and(|n| n <= 0) {
         return Err(DiskHeadroomRefusal::NotPositive);
     }
-    Err(DiskHeadroomRefusal::NotInteger)
+    let wire: DiskHeadroomFloorWire =
+        serde_yaml_ng::from_value(value.clone()).map_err(|_| DiskHeadroomRefusal::NotInteger)?;
+    DiskHeadroomThresholds::from_floor_gib(wire.0)
 }
 
 /// Validates a `runner.disk_headroom_floor` value in the global layer.
@@ -169,15 +178,7 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
 
 /// JSON Schema of global-only `runner.disk_headroom_floor`.
 pub(super) fn json_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "integer",
-        "minimum": MIN_DISK_HEADROOM_FLOOR_GIB,
-        "maximum": MAX_DISK_HEADROOM_FLOOR_GIB,
-        "default": DEFAULT_DISK_HEADROOM_FLOOR_GIB,
-        "description": format!(
-            "Minimum available disk headroom in positive whole GiB required before unattended work-phase pickup (default {DEFAULT_DISK_HEADROOM_FLOOR_GIB} GiB, fixed +{DISK_HEADROOM_RECOVERY_MARGIN_GIB} GiB recovery margin; range {MIN_DISK_HEADROOM_FLOOR_GIB}..={MAX_DISK_HEADROOM_FLOOR_GIB} GiB)."
-        ),
-    })
+    super::_schema::schema_for::<DiskHeadroomFloorWire>()
 }
 
 #[cfg(test)]

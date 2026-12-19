@@ -205,20 +205,6 @@ fn default_slug(description: &str) -> anyhow::Result<TodoSlug> {
     Ok(slug.parse()?)
 }
 
-/// The phase a bug's recorded assignments place it in.
-fn phase(record: &instrukt_todos::work::TodoRecord) -> &'static str {
-    match record
-        .bindings
-        .iter()
-        .rev()
-        .find_map(|binding| binding.attempt.branch.as_deref())
-    {
-        Some(branch) if branch.ends_with("/work") => "work",
-        Some(branch) if branch.ends_with("/prepare") => "preparation",
-        _ => "not started",
-    }
-}
-
 pub fn run(args: BugsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     match args.command {
         Command::Report(args) => report(args, ctx),
@@ -231,19 +217,18 @@ pub fn run(args: BugsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     work.list(&project, selection)?
                         .entries
                         .into_iter()
-                        .map(|entry| entry.record)
-                        .filter(|record| record.kind == TodoKind::Bug),
+                        .filter(|entry| entry.record.kind == TodoKind::Bug),
                 );
             }
             if json {
                 ctx.out.json(
                     &bugs
                         .iter()
-                        .map(|record| {
+                        .map(|entry| {
                             serde_json::json!({
-                                "slug": record.slug,
-                                "status": status_word(record.status),
-                                "phase": phase(record),
+                                "slug": entry.record.slug,
+                                "status": status_word(entry.record.status),
+                                "phase": entry.phase.as_str(),
                             })
                         })
                         .collect::<Vec<_>>(),
@@ -251,12 +236,12 @@ pub fn run(args: BugsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             } else if bugs.is_empty() {
                 ctx.out.line("no open bugs")?;
             } else {
-                for record in &bugs {
+                for entry in &bugs {
                     ctx.out.line(&format!(
                         "{} | {} | {}",
-                        record.slug,
-                        status_word(record.status),
-                        phase(record)
+                        entry.record.slug,
+                        status_word(entry.record.status),
+                        entry.phase.as_str()
                     ))?;
                 }
             }

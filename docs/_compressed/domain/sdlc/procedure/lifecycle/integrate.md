@@ -1,5 +1,5 @@
 ---
-source_sha256: 33b690370d3be8a9575c06616dd7e96fc396a8298ae825817dd9bc8709b0a08b
+source_sha256: 7f8dc58448254c4ed49ec9ed3b5244588e1653f9fd6df088058419424022c3d2
 model: gemini-4-neon
 ---
 - goal = standing integrator composes finalized work, ready one-off heads, approved company knowledge proposals into verified candidate (company rendered agent material included), advances canonical main to exact commit, restores red baseline before cause repair, assesses failed dependency updates, clears provably zero-loss project upkeep obstructions or surfaces human-owned ones without discarding unique work; owns composition/failure interpretation/promotion/recovery/project upkeep response.
@@ -56,7 +56,7 @@ model: gemini-4-neon
 - MUST no CI: runner `runner.ci_completed` `no_ci` exact candidate -> documented project test command in integration checkout exact candidate; missing/fail no admission; company home ordinary docs validation + `instrukt docs render --check` exact candidate entrypoint-only local gate; builders/reviewers/evaluator add no suite execution.
 - green -> fast-forward main exactly verified candidate/push, no extra merge commit, confirm remote exact SHA, required checks guard push.
 - MUST when delivered todo's `verification-findings` name confirming runs owed (in-place dispatch-input bootstrap, `sdlc/policy/live-verification`): before recording delivery dispatch each named run on promoted main head, hold one scheduled reply check past expected completion (`general/procedure/ai-to-ai-operations`), on wake read each run's identity (repository, workflow path, branch, head SHA = promoted head) and result; all pass -> record delivery (Step 6); delivered workflow/script failing -> Step 5 revert first + `instrukt todo stamp <slug> --kickback --reason "<failure summary>"`; failure of tests delivery did not change = pre-existing observation, fails nothing; nothing waiting on delivery starts until recorded.
-- red -> read failure, return findings to responsible todo and `instrukt todo stamp <slug> --kickback --reason "<failure summary>"` (resets finalized handoff, wakes `todo-orchestrator` even with no new push; continuing engineering owner remediates directly in `<slug>/work` or via optional specialist round rather than re-planning unless contract itself is defective) | trivial fix within integration scope | isolate batch culprit; intent/prepared contract changes return through orchestrator not integration correction.
+- red -> read failure, return findings to responsible todo and `instrukt todo stamp <slug> --kickback --reason "<failure summary>"` (resets finalized handoff, wakes `todo-owner` even with no new push; continuing engineering owner remediates directly in `<slug>/work` or via optional specialist round rather than re-planning unless contract itself is defective) | trivial fix within integration scope | isolate batch culprit; intent/prepared contract changes return through orchestrator not integration correction.
 - MUST changed candidate push to `integrate` and fresh verify; same candidate gate for work branches/one-off heads, changed after green invalidates evidence.
 
 ### 4. Conflicts and rejected promotion

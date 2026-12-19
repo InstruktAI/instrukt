@@ -2,7 +2,8 @@
 mod _activity;
 
 pub use _activity::{
-    classify_error, governed_classification, is_version_refusal, resolve_entry_scope,
+    classify_error, governed_classification, is_version_refusal, populate_alert_subject,
+    resolve_entry_scope,
 };
 
 use anyhow::Context as _;
@@ -96,75 +97,270 @@ pub fn caller_identity(ctx: &Ctx) -> anyhow::Result<(Option<SessionRef>, Option<
     Ok((Some(session), recorded))
 }
 
-pub fn action(path: &[&str]) -> Option<Action> {
-    use Action::*;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Activity {
+    Governed(GovernedAction),
+    Excluded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandDescriptor {
+    pub action: Action,
+    pub activity: Activity,
+    pub opening: Opening,
+    pub read_only: bool,
+    pub repository_local: bool,
+    pub untraced: bool,
+    pub strict_inspection: bool,
+    pub named_project: bool,
+    pub company_init: bool,
+}
+
+impl CommandDescriptor {
+    const fn write(action: Action, governed: GovernedAction) -> Self {
+        Self {
+            action,
+            activity: Activity::Governed(governed),
+            opening: Opening::Write,
+            read_only: false,
+            repository_local: false,
+            untraced: false,
+            strict_inspection: false,
+            named_project: false,
+            company_init: false,
+        }
+    }
+
+    const fn read(action: Action, governed: GovernedAction) -> Self {
+        Self {
+            action,
+            activity: Activity::Governed(governed),
+            opening: Opening::Read,
+            read_only: true,
+            repository_local: false,
+            untraced: false,
+            strict_inspection: false,
+            named_project: false,
+            company_init: false,
+        }
+    }
+
+    const fn excluded(action: Action, opening: Opening, read_only: bool) -> Self {
+        Self {
+            action,
+            activity: Activity::Excluded,
+            opening,
+            read_only,
+            repository_local: false,
+            untraced: false,
+            strict_inspection: false,
+            named_project: false,
+            company_init: false,
+        }
+    }
+
+    const fn opening(mut self, opening: Opening) -> Self {
+        self.opening = opening;
+        self
+    }
+
+    const fn repository_local(mut self) -> Self {
+        self.repository_local = true;
+        self
+    }
+
+    const fn untraced(mut self) -> Self {
+        self.untraced = true;
+        self
+    }
+
+    const fn strict_inspection(mut self) -> Self {
+        self.strict_inspection = true;
+        self
+    }
+
+    const fn named_project(mut self) -> Self {
+        self.named_project = true;
+        self
+    }
+
+    pub fn governed_action(self) -> Option<GovernedAction> {
+        match self.activity {
+            Activity::Governed(action) => Some(action),
+            Activity::Excluded => None,
+        }
+    }
+}
+
+/// Base command descriptor for every CLI leaf path, used both by invocation
+/// resolution and role-aware help (`help` sees only the subcommand tree).
+pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
+    use Action as A;
+    use CommandDescriptor as D;
+    use GovernedAction as G;
+    use Opening::{Boundary, Diagnostic, Quiet, Read, Write};
+
     Some(match path {
-        ["status"] => ConfigRead,
-        ["bugs", "suppressions" | "list"] => TodoRead,
-        ["bugs", "report"] => BugReport,
-        ["bugs", "suppress" | "unsuppress"] => TodoWrite,
-        ["docs", "fold" | "render" | "skills"] => DocsWrite,
-        [
-            "docs",
-            "index" | "get" | "schema" | "validate" | "units" | "budget",
-        ] => DocsRead,
-        ["workspace", "show" | "list"] => WorkspaceRead,
-        ["workspace", "init" | "update" | "record" | "rm" | "restore"] => WorkspaceWrite,
-        ["todo", "list" | "show"] => TodoRead,
-        ["todo", "artifacts", "list" | "read" | "diff"] => ArtifactRead,
-        ["todo", "artifacts", "write"] => ArtifactWrite,
-        ["todo", "stamp"] => Stamp,
-        ["todo", "work" | "reply"] => TodoOrchestration,
-        ["todo", "attempt" | "bind"] => AssignmentWrite,
-        ["todo", "deliver"] => Integration,
-        [
-            "todo",
-            "create" | "update" | "freeze" | "unfreeze" | "remove" | "reactivate",
-        ] => TodoWrite,
-        ["company", "list"] => ConfigRead,
-        [
-            "company",
-            "reply" | "status" | "message" | "members" | "channels",
-        ] => CompanyReply,
-        ["sessions", "list"] => SessionObserve,
-        ["history", "search" | "show" | "extract" | "maintain"] => HistoryRead,
-        ["events", "bind"] => StandingBind,
-        ["events", "alert"] => OperatorAlert,
-        ["events", "raise"] => AttentionRaise,
-        ["events", "list" | "schema" | "status" | "dead-letters"] => EventsRead,
-        ["agents", "list" | "availability"] => AgentsRead,
-        ["agents", "status"] => AgentsWrite,
-        ["config", "get" | "show" | "validate" | "schema"] => ConfigRead,
-        ["config", "init" | "patch"] => ConfigWrite,
-        ["secrets", "set" | "generate"] => SecretsWrite,
-        ["hooks", "status"] => RepositoryRead,
-        ["hooks", "install" | "remove"] | ["init"] | ["dev-seed"] => RepositoryWrite,
-        ["repo", "commit" | "reclaim" | "submit"] | ["hooks", "run"] => CodeCommit,
-        ["sync"] => Publication,
-        ["specs", "coverage" | "reserve" | "trace"] => CodeCheck,
-        [
-            "blueprint",
-            "affected" | "path" | "query" | "explain" | "status",
-        ] => CodeCheck,
-        ["eval", "report" | "query"] => EvalRead,
-        ["review", "record" | "exempt" | "reply" | "owner-approve"] => Stamp,
-        ["review", "show" | "read"] => ArtifactRead,
-        ["review", "export" | "import"] => InstallationWrite,
-        [
-            "mcp",
-            "list" | "list-tools" | "call" | "clients" | "discover" | "check-ingress" | "sign-out",
-        ] => McpAccess,
-        ["is-safe"] => SafetyCheck,
-        ["feedback"] => FeedbackSubmit,
-        ["ticks", "status"] | ["backup", "list"] | ["fleet", "members" | "check-removal"] => {
-            InstallationRead
+        ["status"] => D::excluded(A::ConfigRead, Diagnostic, true).strict_inspection(),
+        ["bugs", "list"] => D::read(A::TodoRead, G::BugsList).named_project(),
+        ["bugs", "suppressions"] => D::read(A::TodoRead, G::BugsSuppressions).named_project(),
+        ["bugs", "report"] => D::write(A::BugReport, G::BugsReport).named_project(),
+        ["bugs", "suppress"] => D::write(A::TodoWrite, G::BugsSuppress),
+        ["bugs", "unsuppress"] => D::write(A::TodoWrite, G::BugsUnsuppress),
+        ["docs", "index"] => D::read(A::DocsRead, G::DocsIndex).opening(Quiet),
+        ["docs", "get"] => D::read(A::DocsRead, G::DocsGet).opening(Quiet),
+        ["docs", "schema"] => D::excluded(A::DocsRead, Quiet, true),
+        ["docs", "validate"] => D::excluded(A::DocsRead, Quiet, true),
+        ["docs", "units"] => D::excluded(A::DocsRead, Quiet, true)
+            .repository_local()
+            .untraced(),
+        ["docs", "budget"] => D::excluded(A::DocsRead, Quiet, true)
+            .repository_local()
+            .untraced(),
+        ["docs", "render"] => D::excluded(A::DocsWrite, Quiet, false)
+            .repository_local()
+            .untraced(),
+        ["docs", "fold"] => D::write(A::DocsWrite, G::DocsFold),
+        ["docs", "skills"] => D::write(A::DocsWrite, G::DocsSkills)
+            .opening(Read)
+            .repository_local()
+            .untraced(),
+        ["workspace", "list"] => D::read(A::WorkspaceRead, G::WorkspaceList)
+            .opening(Quiet)
+            .untraced(),
+        ["workspace", "show"] => D::read(A::WorkspaceRead, G::WorkspaceShow)
+            .opening(Quiet)
+            .untraced(),
+        ["workspace", "init"] => D::write(A::WorkspaceWrite, G::WorkspaceInit)
+            .opening(Quiet)
+            .untraced(),
+        ["workspace", "update"] => D::write(A::WorkspaceWrite, G::WorkspaceUpdate)
+            .opening(Quiet)
+            .untraced(),
+        ["workspace", "record"] => D::write(A::WorkspaceWrite, G::WorkspaceRecord)
+            .opening(Quiet)
+            .untraced(),
+        ["workspace", "rm"] => D::write(A::WorkspaceWrite, G::WorkspaceRm)
+            .opening(Quiet)
+            .untraced(),
+        ["workspace", "restore"] => D::write(A::WorkspaceWrite, G::WorkspaceRestore)
+            .opening(Quiet)
+            .untraced(),
+        ["todo", "list"] => D::read(A::TodoRead, G::TodoList).named_project(),
+        ["todo", "show"] => D::read(A::TodoRead, G::TodoShow),
+        ["todo", "create"] => D::write(A::TodoWrite, G::TodoCreate),
+        ["todo", "update"] => D::write(A::TodoWrite, G::TodoUpdate),
+        ["todo", "freeze"] => D::write(A::TodoWrite, G::TodoFreeze),
+        ["todo", "unfreeze"] => D::write(A::TodoWrite, G::TodoUnfreeze),
+        ["todo", "remove"] => D::write(A::TodoWrite, G::TodoRemove),
+        ["todo", "reactivate"] => D::write(A::TodoWrite, G::TodoReactivate),
+        ["todo", "stamp"] => D::write(A::Stamp, G::TodoStamp),
+        ["todo", "work"] => D::write(A::TodoOrchestration, G::TodoWork),
+        ["todo", "reply"] => D::write(A::TodoOrchestration, G::TodoReply),
+        ["todo", "attempt"] => D::write(A::AssignmentWrite, G::TodoAttempt),
+        ["todo", "bind"] => D::write(A::AssignmentWrite, G::TodoBind),
+        ["todo", "deliver"] => D::write(A::Integration, G::TodoDeliver),
+        ["todo", "artifacts", "list"] => D::read(A::ArtifactRead, G::TodoArtifactsList),
+        ["todo", "artifacts", "read"] => D::read(A::ArtifactRead, G::TodoArtifactsRead),
+        ["todo", "artifacts", "diff"] => D::read(A::ArtifactRead, G::TodoArtifactsDiff),
+        ["todo", "artifacts", "write"] => D::write(A::ArtifactWrite, G::TodoArtifactsWrite),
+        ["company", "list"] => D::excluded(A::ConfigRead, Quiet, true).untraced(),
+        ["company", "reply"] => D::write(A::CompanyReply, G::CompanyReply).opening(Quiet),
+        ["company", "status"] => D::write(A::CompanyReply, G::CompanyStatus).opening(Quiet),
+        ["company", "message"] => D::write(A::CompanyReply, G::CompanyMessage).opening(Quiet),
+        ["company", "scheduled", "list"] => {
+            D::write(A::CompanyReply, G::CompanyScheduledList).opening(Quiet)
         }
-        ["install"] | ["backup", "run" | "restore"] => InstallationWrite,
-        ["run"] | ["tick"] | ["hooks", "worker"] | ["blueprint", "worker"] | ["webhooks", ..] => {
-            RunnerExecute
+        ["company", "scheduled", "cancel"] => {
+            D::write(A::CompanyReply, G::CompanyScheduledCancel).opening(Quiet)
         }
+        ["company", "members"] => D::write(A::CompanyReply, G::CompanyMembers).opening(Quiet),
+        ["company", "channels"] => D::write(A::CompanyReply, G::CompanyChannels).opening(Quiet),
+        ["sessions", "list"] => D::read(A::SessionObserve, G::SessionsList),
+        ["history", "search"] => D::excluded(A::HistoryRead, Quiet, true),
+        ["history", "show"] => D::excluded(A::HistoryRead, Quiet, true),
+        ["history", "maintain"] => D::excluded(A::HistoryRead, Quiet, false),
+        ["history", "extract"] => D::write(A::HistoryRead, G::HistoryExtract).opening(Quiet),
+        ["events", "bind"] => D::write(A::StandingBind, G::EventsBind),
+        ["events", "alert"] => D::write(A::OperatorAlert, G::EventsAlert),
+        ["events", "raise"] => D::write(A::AttentionRaise, G::EventsRaise),
+        ["events", "list"] => D::read(A::EventsRead, G::EventsList),
+        ["events", "schema"] => D::read(A::EventsRead, G::EventsSchema),
+        ["events", "status"] => D::excluded(A::EventsRead, Diagnostic, true).strict_inspection(),
+        ["events", "dead-letters"] => D::excluded(A::EventsRead, Quiet, true).strict_inspection(),
+        ["agents", "list"] => D::read(A::AgentsRead, G::AgentsList),
+        ["agents", "availability"] => D::read(A::AgentsRead, G::AgentsAvailability),
+        ["agents", "status"] => D::write(A::AgentsWrite, G::AgentsStatus),
+        ["config", "get"] => D::read(A::ConfigRead, G::ConfigGet),
+        ["config", "show"] => D::read(A::ConfigRead, G::ConfigShow),
+        ["config", "schema"] => D::read(A::ConfigRead, G::ConfigSchema),
+        ["config", "validate"] => D::excluded(A::ConfigRead, Diagnostic, true),
+        ["config", "init"] => D::write(A::ConfigWrite, G::ConfigInit),
+        ["config", "patch"] => D::write(A::ConfigWrite, G::ConfigPatch).opening(Quiet),
+        ["secrets", "set"] => D::write(A::SecretsWrite, G::SecretsSet),
+        ["secrets", "generate"] => D::write(A::SecretsWrite, G::SecretsGenerate),
+        ["hooks", "status"] => D::read(A::RepositoryRead, G::HooksStatus).repository_local(),
+        ["hooks", "install"] => D::write(A::RepositoryWrite, G::HooksInstall),
+        ["hooks", "remove"] => D::write(A::RepositoryWrite, G::HooksRemove),
+        ["hooks", "run"] => D::write(A::CodeCommit, G::HooksRun)
+            .opening(Read)
+            .repository_local(),
+        ["hooks", "worker"] => D::excluded(A::RunnerExecute, Read, false).repository_local(),
+        ["init"] => D::write(A::RepositoryWrite, G::Init),
+        ["dev-seed"] => D::excluded(A::RepositoryWrite, Write, false),
+        ["repo", "commit"] => D::write(A::CodeCommit, G::RepoCommit),
+        ["repo", "reclaim"] => D::write(A::CodeCommit, G::RepoReclaim),
+        ["repo", "submit"] => D::write(A::CodeCommit, G::RepoSubmit),
+        ["sync"] => D::write(A::Publication, G::Sync),
+        ["specs", "coverage"] => D::write(A::CodeCheck, G::SpecsCoverage),
+        ["specs", "reserve"] => D::read(A::CodeCheck, G::SpecsReserve),
+        ["specs", "trace"] => D::read(A::CodeCheck, G::SpecsTrace),
+        ["blueprint", "affected"] => D::read(A::CodeCheck, G::BlueprintAffected),
+        ["blueprint", "path"] => D::read(A::CodeCheck, G::BlueprintPath),
+        ["blueprint", "query"] => D::read(A::CodeCheck, G::BlueprintQuery),
+        ["blueprint", "explain"] => D::read(A::CodeCheck, G::BlueprintExplain),
+        ["blueprint", "status"] => D::read(A::CodeCheck, G::BlueprintStatus),
+        ["blueprint", "worker"] => D::excluded(A::RunnerExecute, Write, false),
+        ["eval", "report"] => D::write(A::EvalRead, G::EvalReport),
+        ["eval", "query"] => D::read(A::EvalRead, G::EvalQuery),
+        ["review", "record"] => D::write(A::Stamp, G::ReviewRecord),
+        ["review", "exempt"] => D::write(A::Stamp, G::ReviewExempt),
+        ["review", "reply"] => D::write(A::Stamp, G::ReviewReply),
+        ["review", "owner-approve"] => D::write(A::Stamp, G::ReviewOwnerApprove),
+        ["review", "show"] => D::read(A::ArtifactRead, G::ReviewShow),
+        ["review", "read"] => D::read(A::ArtifactRead, G::ReviewRead),
+        ["review", "export"] => D::write(A::InstallationWrite, G::ReviewExport),
+        ["review", "import"] => D::write(A::InstallationWrite, G::ReviewImport),
+        ["mcp", "list"] => D::read(A::McpAccess, G::McpList),
+        ["mcp", "list-tools"] => D::read(A::McpAccess, G::McpListTools),
+        ["mcp", "call"] => D::read(A::McpAccess, G::McpCall),
+        ["mcp", "discover"] => D::read(A::McpAccess, G::McpDiscover),
+        ["mcp", "check-ingress"] => D::read(A::McpAccess, G::McpCheckIngress),
+        ["mcp", "clients"] => D::write(A::McpAccess, G::McpClients),
+        ["mcp", "sign-out"] => D::write(A::McpAccess, G::McpSignOut),
+        ["is-safe"] => D::excluded(A::SafetyCheck, Quiet, true),
+        ["feedback"] => D::write(A::FeedbackSubmit, G::Feedback),
+        ["ticks", "status"] => {
+            D::excluded(A::InstallationRead, Diagnostic, true).strict_inspection()
+        }
+        ["backup", "list"] => D::read(A::InstallationRead, G::BackupList).opening(Quiet),
+        ["backup", "run"] => D::write(A::InstallationWrite, G::BackupRun).opening(Quiet),
+        ["backup", "restore"] => D::write(A::InstallationWrite, G::BackupRestore).opening(Boundary),
+        ["fleet", "members"] => D::excluded(A::InstallationRead, Read, true).strict_inspection(),
+        ["fleet", "check-removal"] => {
+            D::excluded(A::InstallationRead, Read, true).strict_inspection()
+        }
+        ["install"] => D::write(A::InstallationWrite, G::Install).opening(Boundary),
+        ["install-self"] => D::excluded(A::InstallationWrite, Write, false),
+        ["run"] => D::excluded(A::RunnerExecute, Write, false),
+        ["tick"] => D::excluded(A::RunnerExecute, Write, false),
+        ["webhooks", "serve"] => D::excluded(A::RunnerExecute, Read, true),
         _ => return None,
     })
+}
+
+pub fn action(path: &[&str]) -> Option<Action> {
+    base_descriptor(path).map(|spec| spec.action)
 }
 
 /// The command path `matches` selects, and its leaf's matches.
@@ -178,71 +374,45 @@ fn command_path(matches: &ArgMatches) -> (Vec<&str>, &ArgMatches) {
     (path, leaf)
 }
 
-/// Whether the command is `instrukt init --company`: adding a company,
-/// which addresses a machine-wide object and reads no working directory.
-pub fn company_init(matches: &ArgMatches) -> bool {
+/// Resolves the command's complete admission, opening, tracing, and activity
+/// descriptor once from its leaf path and leaf-dependent flags. Unknown paths
+/// fail as catalog defects rather than receiving defaults.
+pub fn describe(matches: &ArgMatches) -> anyhow::Result<CommandDescriptor> {
     let (path, leaf) = command_path(matches);
-    path == ["init"] && leaf.try_get_raw("company").ok().flatten().is_some()
-}
-
-/// Commands that operate on checkout facts without admitting live
-/// configuration or emitting layer notices. Each owns its checkout inputs,
-/// which may include project-layer bytes.
-pub fn repository_local(matches: &ArgMatches) -> bool {
-    matches!(
-        command_path(matches).0.as_slice(),
-        ["docs", "render" | "skills" | "units" | "budget"] | ["hooks", "run" | "worker" | "status"]
-    )
-}
-
-/// How each command opens the home (`instrukt_core::home::Opening`),
-/// decided here once from the catalog: the diagnostic reads read older
-/// configuration converted in memory; the upgrade boundary reaches admission
-/// before anything writes or refuses; quiet reads leave stores and their
-/// side files as found; other reads refuse older state; everything else
-/// writes. A path without an action mapping is a catalog defect, refused
-/// rather than given a default.
-pub fn opening(matches: &ArgMatches) -> anyhow::Result<Opening> {
-    use Opening::*;
-    let (path, leaf) = command_path(matches);
-    if action(&path).is_none() {
-        anyhow::bail!(
+    let mut spec = base_descriptor(&path).ok_or_else(|| {
+        anyhow::anyhow!(
             "command `{}` has no action mapping; report this catalog defect",
             path.join(" ")
-        );
-    }
-    Ok(match path.as_slice() {
-        ["status"] | ["events", "status"] | ["ticks", "status"] | ["config", "validate"] => {
-            Diagnostic
+        )
+    })?;
+    match path.as_slice() {
+        ["install"] if leaf.get_flag("check") => {
+            spec.action = Action::InstallationRead;
+            spec.activity = Activity::Excluded;
+            spec.opening = Opening::Diagnostic;
+            spec.read_only = true;
+            spec.strict_inspection = true;
         }
-        ["install"] if leaf.get_flag("check") => Diagnostic,
-        ["install"] | ["backup", "restore"] => Boundary,
-        ["events", "dead-letters"]
-        | ["config", "patch"]
-        | ["backup", "list" | "run"]
-        | ["company", ..]
-        | ["history", "search" | "show" | "extract" | "maintain"]
-        | ["is-safe"]
-        | ["workspace", ..]
-        | [
-            "docs",
-            "render" | "plugin" | "units" | "budget" | "index" | "get" | "schema" | "validate",
-        ] => Quiet,
-        ["init"] if company_init(matches) => Quiet,
-        _ if read_only(matches) || repository_local(matches) => Read,
-        _ => Write,
-    })
-}
-
-/// Commands entering without a file logger. Workspace mutations initialize it
-/// after admission; workspace reads and documentation checks stay file-free.
-pub fn untraced(matches: &ArgMatches) -> bool {
-    matches!(
-        command_path(matches).0.as_slice(),
-        ["docs", "render" | "skills" | "units" | "budget"]
-            | ["workspace", ..]
-            | ["company", "list"]
-    )
+        ["docs", "render"] if leaf.get_flag("check") => {
+            spec.action = Action::DocsRead;
+        }
+        ["init"] if leaf.try_get_raw("company").ok().flatten().is_some() => {
+            spec.company_init = true;
+            spec.opening = Opening::Quiet;
+        }
+        // A report that is not approved files nothing: it reads, as a listing does.
+        ["bugs", "report"] if !leaf.get_flag("approved") => {
+            spec.read_only = true;
+            spec.opening = Opening::Read;
+        }
+        // A coverage measurement reads; updating its baseline writes.
+        ["specs", "coverage"] if !leaf.get_flag("update_baseline") => {
+            spec.read_only = true;
+            spec.opening = Opening::Read;
+        }
+        _ => {}
+    }
+    Ok(spec)
 }
 
 /// Whether the caller's working tree's root document is a project layer,
@@ -264,78 +434,13 @@ fn root_project(ctx: &Ctx) -> anyhow::Result<Option<instrukt_core::ids::ProjectS
     )
 }
 
-pub fn strict_inspection(matches: &ArgMatches) -> bool {
-    let (path, leaf) = command_path(matches);
-    matches!(
-        path.as_slice(),
-        ["events", "status" | "dead-letters"]
-            | ["ticks", "status"]
-            | ["status"]
-            | ["fleet", "members" | "check-removal"]
-    ) || (path == ["install"] && leaf.get_flag("check"))
-}
 /// The owning project a work read names with `--project`: the project whose
 /// layer it reads, wherever the caller stands.
-pub fn named_project(matches: &ArgMatches) -> Option<ProjectSlug> {
-    let (path, leaf) = command_path(matches);
-    matches!(
-        path.as_slice(),
-        ["todo", "list"] | ["bugs", "list" | "suppressions" | "report"]
-    )
-    .then(|| leaf.get_one::<ProjectSlug>("project").cloned())
-    .flatten()
-}
-pub fn read_only(matches: &ArgMatches) -> bool {
-    let (path, leaf) = command_path(matches);
-    if path == ["webhooks", "serve"] {
-        return true;
-    }
-    if path == ["install"] {
-        return leaf.get_flag("check");
-    }
-    // A report that is not approved files nothing: it reads, as a listing
-    // does.
-    if path == ["bugs", "report"] {
-        return !leaf.get_flag("approved");
-    }
-    // A coverage measurement reads; updating its baseline writes.
-    if path == ["specs", "coverage"] {
-        return !leaf.get_flag("update_baseline");
-    }
-    matches!(
-        path.as_slice(),
-        ["status"]
-            | ["company", "list"]
-            | ["workspace", "show" | "list"]
-            | ["bugs", "suppressions" | "list"]
-            | ["config", "get" | "show" | "validate" | "schema"]
-            | [
-                "docs",
-                "get" | "index" | "schema" | "validate" | "units" | "budget"
-            ]
-            | ["events", "list" | "schema" | "status" | "dead-letters"]
-            | ["agents", "list" | "availability"]
-            | ["hooks", "status"]
-            | ["ticks", "status"]
-            | ["backup", "list"]
-            | ["fleet", "members" | "check-removal"]
-            | ["is-safe"]
-            | ["sessions", "list"]
-            | ["history", "search" | "show"]
-            | ["todo", "list" | "show"]
-            | ["review", "show" | "read"]
-            | ["todo", "artifacts", "list" | "read" | "diff"]
-            | ["eval", "query"]
-            | ["specs", "trace" | "reserve"]
-            | [
-                "mcp",
-                "list" | "list-tools" | "call" | "discover" | "check-ingress"
-            ]
-            | [
-                "blueprint",
-                "status" | "query" | "path" | "explain" | "affected"
-            ]
-    )
+pub fn named_project(spec: &CommandDescriptor, matches: &ArgMatches) -> Option<ProjectSlug> {
+    let (_, leaf) = command_path(matches);
+    spec.named_project
+        .then(|| leaf.get_one::<ProjectSlug>("project").cloned())
+        .flatten()
 }
 
 pub fn check(ctx: &Ctx, matches: &ArgMatches) -> anyhow::Result<()> {
@@ -348,20 +453,8 @@ pub fn check_with_caller(
     matches: &ArgMatches,
     recorded: Option<&Recorded>,
 ) -> anyhow::Result<()> {
+    let spec = describe(matches)?;
     let (path, leaf) = command_path(matches);
-    let action = if path == ["install"] && leaf.get_flag("check") {
-        Some(Action::InstallationRead)
-    } else if path == ["docs", "render"] && leaf.get_flag("check") {
-        Some(Action::DocsRead)
-    } else {
-        action(&path)
-    }
-    .ok_or_else(|| {
-        anyhow::anyhow!(
-            "command `{}` has no action mapping; report this catalog defect",
-            path.join(" ")
-        )
-    })?;
     let raw = |name: &str| {
         leaf.try_get_raw(name)
             .ok()
@@ -371,12 +464,16 @@ pub fn check_with_caller(
     };
     let address = raw("todo").or_else(|| raw("slug"));
     let target = match (path.as_slice(), address) {
-        (["init"], _) if company_init(matches) => TargetAddress::CompanyInit,
+        (["init"], _) if spec.company_init => TargetAddress::CompanyInit,
         (["backup", ..], _) => TargetAddress::Backup,
         (["repo", "reclaim"], _) => TargetAddress::Reclaim,
         (["review", ..], _) => TargetAddress::Review,
         (["bugs", "report"], _) => TargetAddress::Report(leaf.get_one("project")),
         (["mcp", ..], _) => TargetAddress::Mcp(raw("company")),
+        (["company", "members" | "channels" | "message"], _)
+        | (["company", "scheduled", "list" | "cancel"], _) => {
+            TargetAddress::CompanyOutreach(leaf.get_one("company"))
+        }
         (["events", "bind"], _) => TargetAddress::Bind(BindingRequest {
             procedure: leaf
                 .get_one("procedure")
@@ -384,6 +481,9 @@ pub fn check_with_caller(
             reservation: raw("reservation"),
             company: leaf.get_one("company"),
         }),
+        (["events", "alert"], _) => TargetAddress::Alert {
+            feedback_digest: leaf.get_flag("feedback_digest"),
+        },
         (["todo", ..], Some(address)) => {
             let operation = match path.as_slice() {
                 ["todo", "create"] => TodoOperation::Create,
@@ -398,43 +498,16 @@ pub fn check_with_caller(
             };
             TargetAddress::Todo(address, operation)
         }
-        _ if repository_local(matches) => TargetAddress::RepositoryLocal,
+        _ if spec.repository_local => TargetAddress::RepositoryLocal,
         _ => TargetAddress::Checkout,
     };
-    check_target(ctx, recorded, action, target, || match target {
+    check_target(ctx, recorded, spec.action, target, || match target {
         TargetAddress::CompanyInit => "init --company".into(),
         _ => match address {
             Some(name) => format!("{} ({name})", path.join(" ")),
             None => path.join(" "),
         },
-    })?;
-    if is_refused_curator_free_form_alert(&path, leaf, recorded) {
-        return Err(PermissionRefused::new(
-            OutcomeCode::RoleScopeRefused,
-            standing::FOCUSED_CURATOR_ALERT_REFUSAL,
-        )
-        .into());
-    }
-    Ok(())
-}
-
-fn is_refused_curator_free_form_alert(
-    path: &[&str],
-    leaf: &ArgMatches,
-    recorded: Option<&Recorded>,
-) -> bool {
-    path == ["events", "alert"]
-        && !leaf.get_flag("feedback_digest")
-        && recorded.is_some_and(|(assignment, caps)| {
-            standing::is_focused_feedback_curator(assignment, caps)
-        })
-}
-
-/// Whether `matches` carries a free-form `--episode` operand from a focused
-/// feedback curator that must be discarded before activity recording.
-pub fn discard_curator_alert_subject(matches: &ArgMatches, recorded: Option<&Recorded>) -> bool {
-    let (path, leaf) = command_path(matches);
-    is_refused_curator_free_form_alert(&path, leaf, recorded)
+    })
 }
 
 /// Workspace admission consumes the exact address execution will use.
@@ -444,13 +517,12 @@ pub fn check_workspace_with_caller(
     scope: &instrukt_core::workspace::Scope,
     recorded: Option<&Recorded>,
 ) -> anyhow::Result<()> {
+    let spec = describe(matches)?;
     let (path, _) = command_path(matches);
-    let action =
-        action(&path).ok_or_else(|| anyhow::anyhow!("workspace command has no action mapping"))?;
     check_target(
         ctx,
         recorded,
-        action,
+        spec.action,
         TargetAddress::Workspace(scope),
         || format!("{} ({scope})", path.join(" ")),
     )
@@ -499,9 +571,16 @@ fn check_target(
     else {
         return Ok(());
     };
+    if reason == Refusal::FocusedCuratorAlert {
+        return Err(PermissionRefused::new(
+            OutcomeCode::RoleScopeRefused,
+            instrukt_core::capabilities::FOCUSED_CURATOR_ALERT_REFUSAL,
+        )
+        .into());
+    }
     let code = match reason {
-        Refusal::RoleScope => OutcomeCode::RoleScopeRefused,
         Refusal::ObjectClaim => OutcomeCode::ObjectClaimRefused,
+        Refusal::RoleScope | Refusal::FocusedCuratorAlert => OutcomeCode::RoleScopeRefused,
     };
     let mut refusal = grants.refusal(action, &label());
     if reclaim_door {
@@ -560,8 +639,9 @@ mod tests {
         let read_matches = crate::Cli::command()
             .try_get_matches_from(["instrukt", "review", "read", "--pull", "7"])
             .unwrap();
-        assert!(read_only(&read_matches));
-        assert_eq!(opening(&read_matches).unwrap(), Opening::Read);
+        let read_spec = describe(&read_matches).unwrap();
+        assert!(read_spec.read_only);
+        assert_eq!(read_spec.opening, Opening::Read);
 
         let reply_matches = crate::Cli::command()
             .try_get_matches_from([
@@ -575,8 +655,9 @@ mod tests {
                 "--ask-owner",
             ])
             .unwrap();
-        assert!(!read_only(&reply_matches));
-        assert_eq!(opening(&reply_matches).unwrap(), Opening::Write);
+        let reply_spec = describe(&reply_matches).unwrap();
+        assert!(!reply_spec.read_only);
+        assert_eq!(reply_spec.opening, Opening::Write);
 
         let approve_matches = crate::Cli::command()
             .try_get_matches_from([
@@ -591,8 +672,9 @@ mod tests {
                 "issue-comment:1",
             ])
             .unwrap();
-        assert!(!read_only(&approve_matches));
-        assert_eq!(opening(&approve_matches).unwrap(), Opening::Write);
+        let approve_spec = describe(&approve_matches).unwrap();
+        assert!(!approve_spec.read_only);
+        assert_eq!(approve_spec.opening, Opening::Write);
     }
 
     #[test]
@@ -609,16 +691,24 @@ mod tests {
                 "Host binary upgrade required",
             ])
             .unwrap();
-        assert!(!read_only(&matches));
-        assert_eq!(opening(&matches).unwrap(), Opening::Write);
+        let spec = describe(&matches).unwrap();
+        assert!(!spec.read_only);
+        assert_eq!(spec.opening, Opening::Write);
+        // Free-form alert starts without a subject so caller-resolution errors
+        // never leak an unverified focused-curator operand.
+        let mut cmd = governed_classification(&spec, &matches).unwrap();
+        assert_eq!(cmd.subject, None);
+        populate_alert_subject(&mut cmd, &matches, None);
+        assert_eq!(cmd.subject.as_deref(), Some("host-upgrade:0.2.0"));
 
         let digest_matches = crate::Cli::command()
             .try_get_matches_from(["instrukt", "events", "alert", "--feedback-digest"])
             .unwrap();
-        assert!(!read_only(&digest_matches));
-        assert_eq!(opening(&digest_matches).unwrap(), Opening::Write);
+        let digest_spec = describe(&digest_matches).unwrap();
+        assert!(!digest_spec.read_only);
+        assert_eq!(digest_spec.opening, Opening::Write);
         assert_eq!(
-            governed_classification(&digest_matches)
+            governed_classification(&digest_spec, &digest_matches)
                 .and_then(|cmd| cmd.subject)
                 .as_deref(),
             Some(instrukt_runner::standing::FEEDBACK_DIGEST_EPISODE)
@@ -652,5 +742,91 @@ mod tests {
                 .try_get_matches_from(["instrukt", "events", "alert"])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn flag_dependent_descriptors_override_expected_properties() {
+        let install = describe(
+            &crate::Cli::command()
+                .try_get_matches_from(["instrukt", "install"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(install.action, Action::InstallationWrite);
+        assert_eq!(
+            install.activity,
+            Activity::Governed(GovernedAction::Install)
+        );
+        assert_eq!(install.opening, Opening::Boundary);
+        assert!(!install.read_only);
+        assert!(!install.strict_inspection);
+
+        let install_check = describe(
+            &crate::Cli::command()
+                .try_get_matches_from(["instrukt", "install", "--check"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(install_check.action, Action::InstallationRead);
+        assert_eq!(install_check.activity, Activity::Excluded);
+        assert_eq!(install_check.opening, Opening::Diagnostic);
+        assert!(install_check.read_only);
+        assert!(install_check.strict_inspection);
+
+        let render_check = describe(
+            &crate::Cli::command()
+                .try_get_matches_from(["instrukt", "docs", "render", "--check"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(render_check.action, Action::DocsRead);
+        assert_eq!(render_check.opening, Opening::Quiet);
+        assert!(render_check.repository_local);
+        assert!(render_check.untraced);
+
+        let init_company = describe(
+            &crate::Cli::command()
+                .try_get_matches_from(["instrukt", "init", "--company", "acme"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(init_company.company_init);
+        assert_eq!(init_company.opening, Opening::Quiet);
+
+        let unapproved_bug = describe(
+            &crate::Cli::command()
+                .try_get_matches_from(["instrukt", "bugs", "report", "broken"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(unapproved_bug.read_only);
+        assert_eq!(unapproved_bug.opening, Opening::Read);
+
+        let approved_bug = describe(
+            &crate::Cli::command()
+                .try_get_matches_from(["instrukt", "bugs", "report", "broken", "--approved"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!approved_bug.read_only);
+        assert_eq!(approved_bug.opening, Opening::Write);
+
+        let coverage_read = describe(
+            &crate::Cli::command()
+                .try_get_matches_from(["instrukt", "specs", "coverage"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(coverage_read.read_only);
+        assert_eq!(coverage_read.opening, Opening::Read);
+
+        let coverage_write = describe(
+            &crate::Cli::command()
+                .try_get_matches_from(["instrukt", "specs", "coverage", "--update-baseline"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!coverage_write.read_only);
+        assert_eq!(coverage_write.opening, Opening::Write);
     }
 }

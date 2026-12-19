@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use assert_cmd::assert::Assert;
+use instrukt_core::config::{GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -18,7 +19,9 @@ const HAND_WRITTEN_TEXT: &str =
 
 /// The machine's own configuration: a runtime mapping whose session values a
 /// local read would resolve.
-const MACHINE: &str = "schema_version: 18\nrunner: {runtime: t3}\nagents: {}\n";
+fn machine_config() -> String {
+    format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nagents: {{}}\n")
+}
 
 /// The taxonomies these documents are written in.
 #[derive(Clone, Copy)]
@@ -63,7 +66,7 @@ fn repository(env: &TestEnv) -> Repo {
     let repo = env.git_repo("demo");
     repo.write(
         "instrukt.yaml",
-        "schema_version: 1\nproject: demo\ngithub:\n  repository: acme/demo\n",
+        &format!("schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ngithub:\n  repository: acme/demo\n"),
     )
     .write(HAND_WRITTEN, HAND_WRITTEN_TEXT);
     repo
@@ -188,7 +191,7 @@ fn an_operator_receives_the_shipped_generic_text_in_every_skill() {
     // local read would resolve.
     let config = env.instrukt_home().join("instrukt.yaml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    std::fs::write(config, MACHINE).unwrap();
+    std::fs::write(config, machine_config()).unwrap();
     let repo = repository(&env);
     repo.write(
         "docs/domain/crew/index.yaml",

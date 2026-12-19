@@ -22,6 +22,7 @@ mod _intake;
 mod _migration;
 mod _outbound;
 mod _ports;
+mod _scheduled;
 mod _speaker;
 mod _status;
 mod _store;
@@ -41,26 +42,28 @@ pub use _availability::{
     INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
     notices, unfinished,
 };
-pub(crate) use _binding::{
-    current_push_registration, provider_conversation, resolve_personal_reply_reference,
-};
+pub(crate) use _binding::{current_push_registration, provider_conversation};
 pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATTEMPTS};
 pub use _ephemeral::EphemeralTracker;
 pub(crate) use _intake::retain_incoming;
 pub use _intake::{InboundConversationMessage, admitted_demand, demand, message_id};
 pub use _migration::company_migration;
 pub use _outbound::{
-    ExplicitReply, OutreachRequest, PostedOutreach, PostedReply, list_channels, list_members,
-    send_explicit_reply, send_outreach, split,
+    ExplicitReply, OutreachContext, OutreachRequest, OutreachTarget, PostedOutreach, PostedReply,
+    SignInDirectMessageRequest, list_channels, list_members, send_explicit_reply, send_outreach,
+    send_sign_in_direct_message, split,
 };
 pub use _ports::{CompanyConversationIntake, Ports, conversation_intake};
+pub use _scheduled::{
+    CancelScheduledRequest, CancelledScheduledMessage, ScheduleOutreachRequest, ScheduledOutreach,
+    cancel_scheduled_message, list_scheduled_messages, schedule_outreach,
+};
 pub use _speaker::{
     ConversationBinding, SpeakerError, conversation_assignment, conversation_binding, speaker,
     speaker_within,
 };
 pub use _status::{
-    ConnectionState, ConnectorStatus, ConversationStatus, FailureStatus, Status, connector_state,
-    status, status_at,
+    ConnectionState, ConnectorStatus, ConversationStatus, FailureStatus, Status, status, status_at,
 };
 pub use _store::{
     AttemptStatus, COMPANY_SCOPE_CONVERSATION, MAX_SETTLED_TURNS_PER_BINDING,

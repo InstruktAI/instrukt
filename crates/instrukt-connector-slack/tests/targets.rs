@@ -6,28 +6,18 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Instant;
 
-use instrukt_connector::{
-    Connector, ConnectorError, Declared, Kind, SecretResolver, TargetKind, TargetSpec,
-};
+#[path = "support/secrets.rs"]
+mod secrets;
+
+use instrukt_connector::{Connector, ConnectorError, Declared, Kind, TargetKind, TargetSpec};
 use instrukt_connector_slack::{API_URL_SETTING, SlackEndpoint, SlackKind};
 use instrukt_outside::{CallMeter, Gate, Report};
 use jiff::Timestamp;
+use secrets::StaticSecrets;
 use serde_json::json;
 use tiny_http::{Header, Response, Server};
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-struct StaticSecrets;
-
-impl SecretResolver for StaticSecrets {
-    fn resolve(&self, reference: &str) -> Result<String, ConnectorError> {
-        match reference {
-            "${APP}" => Ok("xapp-test".into()),
-            "${BOT}" => Ok("xoxb-test".into()),
-            _ => Err(ConnectorError::new("unknown secret")),
-        }
-    }
-}
 
 fn spawn_slack_stub() -> Result<(String, std::thread::JoinHandle<()>), Box<dyn Error>> {
     let server = Server::http("127.0.0.1:0").map_err(|err| -> Box<dyn Error> { err })?;

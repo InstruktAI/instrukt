@@ -11,7 +11,7 @@ fn native_pull_author_reviewer_and_project_maintenance_use_distinct_apps() {
     let project = &crew.project;
     common::agent_profiles(
         &project.env,
-        "roles: {todo-lead: {class: agent, can: [all], github_app: author}, todo-orchestrator: {github_app: author}, builder: {github_app: author}, build-reviewer: {github_app: reviewer}}",
+        "roles: {todo-lead: {class: agent, can: [all], github_app: author}, todo-owner: {github_app: author}, builder: {github_app: author}, build-reviewer: {github_app: reviewer}}",
     );
     let workspace = crew.prepare_for_build(
         "app-record",

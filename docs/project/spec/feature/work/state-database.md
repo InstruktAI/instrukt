@@ -47,16 +47,18 @@ meaning and the writes of the conversation tables.
   `project/instrukt/spec/feature/runner/pull-request-review`).
 
 - **Pull-request co-review state lives inside it:** Work-owned `review_gates`,
-  `review_owner_approvals`, `review_pull_heads`, and `review_input_cursors`
+  `review_owner_approvals`, `review_pull_heads`, and shared
+  `github_surface_cursors` (`review:…` scopes alongside `mention:…` scopes)
   live in `state/instrukt.db` under `state/writer.lock` in short WAL
   transactions (no satellite SQLite store, no extra lock file, and no local
   pre-effect outbox; `project/instrukt/adr/0003-two-store-sqlite-ceiling`,
   `sdlc/policy/state-storage`). None carries a foreign key to `todos` or
   `reflections`, keeping todo and automatic pull-request co-review
   forge-agnostic and decoupled from optional GitHub reflection. Conditional
-  ETag validators for co-review surface reads reuse Runner-owned
-  `request_validators` under the disjoint `coreview:` prefix
-  (`coreview:<pull_request>:<surface_kind>`) via `RequestValidators`.
+  ETag validators for both mention and co-review surface reads reuse
+  Runner-owned `request_validators` under the unified `surface:` prefix
+  (`surface:mention:<todo_id>:<surface_kind>:<target_number>` and
+  `surface:review:<pull_request>:<surface_kind>`) via `RequestValidators`.
 
 
 
@@ -94,7 +96,7 @@ meaning and the writes of the conversation tables.
   consumer holds no unrelated local write hostage. SQLite's own locking is not
   the serialization contract.
 - The state directory is resolved to its canonical location once, and the database,
-  its sidecars and every lock — writer, reflection, withdrawal, runner,
+  its sidecars and every lock — writer, reflection, worktree-release, runner,
   runtime-dispatch, history and conversation locks — derive from it, so a home or a state directory reached
   through a symbolic link keeps one authority. A symbolic link at the database file
   or one of its sidecars is refused, naming the door (link the home or `state/`
@@ -111,22 +113,21 @@ meaning and the writes of the conversation tables.
   return without touching GitHub or the reflection lock. Lock order is always
   reflection → writer. Local readers take neither lock and never
   migrate.
-- A withdrawal holds the per-computer withdrawal lock
-  `~/.instrukt/state/withdrawal.lock` from before it records its intent
-  (`withdrawal_intents`) until it has committed or abandoned it, or returned
-  with the intent kept by a refusal. The lock tells a withdrawal in progress
-  from a recorded intent no command is acting on; it is never requested
-  while the writer lock is held, and it is released once the withdrawal ends;
-  the runner's next reflection pass reflects the withdrawal to GitHub. A
-  withdrawal's git and filesystem work runs under it and outside the writer
-  lock.
-- Background merged ad-hoc worktree release holds the non-blocking
-  per-computer lock `~/.instrukt/state/ad-hoc-release.lock` (parallel to
-  `state/delivered-release.lock`) across its git, runtime, and remote steps
-  outside the writer lock, taking the writer lock only briefly to delete a
-  settled `worktree_submissions` row by `(project, worktree, submission_id)`.
-  Interactive commands never acquire it; lock order is always
-  `ad-hoc-release` → `writer`.
+- Worktree and branch releases across todo withdrawal (`instrukt todo remove`),
+  background delivered-todo release (`project/instrukt/spec/feature/work/todos`),
+  and background merged ad-hoc worktree release
+  (`project/instrukt/spec/feature/runner/worktree-reclamation`) share one
+  per-computer lock `~/.instrukt/state/worktree-release.lock` across their git,
+  filesystem, runtime, and remote steps outside the writer lock, taking
+  `state/writer.lock` only briefly for the local state transaction (blocking
+  for interactive withdrawal, non-blocking for background delivered and ad-hoc
+  release). Lock order is always `worktree-release` → `writer`. Withdrawal
+  records no `withdrawal_intents` row or git marker ref: after releasing clean
+  worktrees and an empty workspace, it commits the withdrawn todo record
+  (including the local branch head as its durable recovery commit) in
+  `state/instrukt.db` before deleting the local work branch compare-and-delete
+  against that head; the runner's next reflection pass reflects the withdrawal
+  to GitHub.
 - A change to a todo is computed from the record its command read and is
   written only while that record is unchanged. When another command changed it
   in between, the later write is refused whole, naming the todo and its door:
@@ -191,15 +192,17 @@ adapter; an actor as JSON text, one of
   refusal names the file and its version.
 - A database at or above the baseline and older than the current version is
   refused for reading and writing, before a writer waits for the writer lock,
-  except for the caller resolution below; nothing in it or beside it changes,
-  and the refusal names both versions and directs to `instrukt install`.
+  except for the caller resolution below; the database and its WAL stay
+  unchanged, and the refusal names both versions and directs to
+  `instrukt install`.
   When such a database also holds the rollback journal of an interrupted
-  write, its version is read only after SQLite has rolled the journal back
-  to the last committed state: a writer takes the writer lock and opens it
-  through SQLite, a live reader opens it through SQLite without the lock,
-  and the database is refused after that.
-  Readers take no lock, permit queries only and never migrate, on disk or in
-  memory.
+  write, diagnostic and quiet reads (`StoreAccess::ReadOnly`) refuse it with
+  the `instrukt install` door (`SQLITE_READONLY_ROLLBACK`), while ordinary
+  reads (`StoreAccess::RecoverRollback`) and writers let SQLite roll the
+  journal back to the last committed state before admitting the schema version.
+  Readers take no writer lock, open through SQLite with
+  `SQLITE_OPEN_READ_ONLY`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, and
+  `PRAGMA query_only = ON`, and never migrate or checkpoint.
 - Migrating such a database belongs to the upgrade boundary alone:
   `instrukt install`, and `instrukt backup restore` into the live home
   (`project/instrukt/spec/feature/runner/module-installation`, which owns the
@@ -208,10 +211,9 @@ adapter; an actor as JSON text, one of
 - Every command resolves its caller's recorded assignment from such a
   database as found, before it does anything else
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`):
-  with the store access its command reads stores with, permitting queries
-  only, taking no lock and migrating nothing, on disk or in memory.
-  Assignment resolution reads only what every version from the baseline on
-  holds unchanged.
+  using SQLite's read-only connection without taking the writer lock or
+  migrating. Assignment resolution reads only what every version from the
+  baseline on holds unchanged.
 - A database whose version is newer than the running instrukt knows is
   refused for reading and writing; the refusal names both versions and prints
   the command that installs the current instrukt.
@@ -219,43 +221,17 @@ adapter; an actor as JSON text, one of
   report an older database with the `instrukt install` door, a newer one with
   the installer command, and one below the baseline naming its file and
   version, while still reporting the sections other stores answer. None of
-  them takes the writer lock or changes the database, WAL or shared-memory
-  files. `instrukt ticks status`, a diagnostic read of the machine's
+  them takes the writer lock, migrates, checkpoints, or alters durable
+  database or WAL data (SQLite manages its own transient WAL shared-memory
+  index and empty `-wal` sidecar when opening a WAL-mode database read-only).
+  `instrukt ticks status`, a diagnostic read of the machine's
   configuration (`project/instrukt/spec/feature/configuration/owned-files`),
   reports no store: it refuses an older database as every other read does.
 - Documentation reads — `instrukt docs validate`, `docs get`, `docs index`
   and `docs schema`, with their caller's admission, the todo-existence lookup
-  and a `--target` lookup — take no writer lock and leave the database and its
-  sidecars as found; an older database is refused for them as for every read.
-- A reader that must learn a store's version, or take an image of it, without
-  opening the store through SQLite reads the store's files itself within this
-  subset of SQLite's file format (<https://www.sqlite.org/fileformat2.html>)
-  and refuses everything outside it:
-  - **Database file.** Empty, which is an empty store, or beginning with a
-    100-byte header whose first 16 bytes are `SQLite format 3\0`. The schema
-    version is the big-endian `user_version` at offset 60 of page 1.
-  - **Write-ahead log.** Absent or empty, or a 32-byte header with magic
-    `0x377f0682` or `0x377f0683`, format version `3007000`, a power-of-two page
-    size from 512 to 65536 and a valid header checksum. Frames count in order
-    while their salts match the header's and their checksums chain; the first
-    frame that does not ends the log. Only the frames up to the last commit
-    frame are committed, and the last committed image of page 1 carries the
-    version.
-  - **Rollback journal.** Absent or all zero. Any other journal is waited for
-    while its writer holds the database's lock. A journal an interrupted write
-    left is refused, naming the store and the `instrukt install` door: only
-    an open through SQLite rolls it back, and `instrukt install`, a writer and
-    a live read each open the store that way.
-  - **Shared memory.** Never read; only probed for a writer's lock.
-
-  A file that changes while it is read is read again, for a bounded time. A
-  header or frame outside the subset, a read error other than the end of a
-  file, or files that do not settle within that time refuse the read, naming
-  the store and the retry door. Everything beyond the version is read
-  by SQLite itself, from the image in memory.
-- A process that has opened the database through SQLite, such as the runner,
-  reads it through SQLite from then on, also where another reader takes an
-  image of the store.
+  and a `--target` lookup — take no writer lock and leave durable database
+  and WAL data unchanged; an older database is refused for them as for every
+  read.
 
 ### Work tables
 
@@ -400,7 +376,7 @@ to `project/instrukt/spec/feature/work/github-record`.
 | `pull_number` | The linked pull request. |
 | `published_head` | The work-branch commit the last publication left on the remote; `NULL` before the first. |
 | `publication_outstanding` | Why the work branch's local head is not on the remote — the remote branch moved where the local one cannot fast-forward it, or no remote is tracked — as the last publication found it; `NULL` once a publication leaves the local head there or none is owed. |
-| `etag` | The issue's `ETag` at its last read, for conditional `/issues/{number}` metadata and `/issues/{number}/events` label-action reads only (never gating comment or pull-request reads). Schema migration v49 drops the retired `comments_since` column; per-surface comment and review conditional validators (`issue_comments`, `pr_issue_comments`, `pr_reviews`, `pr_review_comments`) live in runner's `request_validators` table (`mentions:<todo_id>:<surface_kind>:<target_number>`) via `RequestValidators`, and their monotonic polling watermarks live in `github_mention_cursors` in this database. |
+| `etag` | The issue's `ETag` at its last read, for conditional `/issues/{number}` metadata and `/issues/{number}/events` label-action reads only (never gating comment or pull-request reads). Schema migration v49 drops the retired `comments_since` column; per-surface comment and review conditional validators (`issue_comments`, `pr_issue_comments`, `pr_reviews`, `pr_review_comments`) live in runner's `request_validators` table (`surface:mention:<todo_id>:<surface_kind>:<target_number>`) via `RequestValidators`, and their monotonic polling watermarks live in `github_surface_cursors` in this database. |
 | `events_page`, `events_last` | The page of the issue's events holding the last event read before the first bidirectional-label action still outstanding (the last event read when none is), and that event's identity: the next read starts at that page. When that page no longer holds that event the events are read once in full. |
 | `reviews` | The build verdicts whose review is on the pull request, by their stamps' record order, as JSON. Each verdict is reflected on its own: one not yet reflected, or refused, holds back no other. |
 | `sign_off_reflected` | Whether the last accepted issue update reflected an active irreversibility sign-off wait (`0` or `1`, added with default `0` by schema migration v52), so mid-flight `workflow.irreversible_sign_off` changes flush the issue body and `needs-sign-off` label independently of board state and without bypassing `If-None-Match` conditional reads. |
@@ -411,36 +387,51 @@ to `project/instrukt/spec/feature/work/github-record`.
 command tracking completely under `sdlc/policy/backward-compatibility-hygiene`,
 preserving `schema-v45.sql` baseline and shipped migrations v46–v48).
 
-GitHub mention observation keeps a single compact `work`-owned cursor table in
-`state/instrukt.db` added by schema migration v49 (`sdlc/policy/state-storage`,
-Persistence is earned, not default; `project/instrukt/adr/0003-two-store-sqlite-ceiling`),
-with no satellite database, no extra lock file, no per-comment receipt table,
-no notice dedupe table, and no pre-effect intent table or local outbox.
-Conditional HTTP `ETag` validators reuse runner's existing `request_validators`
-table through runner's published `RequestValidators` contract (`mentions:%`
-namespace isolated from CI polling), and waking mention delivery deduplication
-and earlier-cited handover admission reuse runner's existing `runtime_inputs`
-table (`kind = 'github_mention'`, indexed by `runtime_inputs_github_mention_id`).
+GitHub mention and pull-request co-review observation share one compact
+`work`-owned cursor table in `state/instrukt.db` unified by schema migration
+v63 (`sdlc/policy/state-storage`, Persistence is earned, not default;
+`project/instrukt/adr/0003-two-store-sqlite-ceiling`), with no satellite
+database, no extra lock file, no per-comment receipt table, no notice dedupe
+table, and no pre-effect intent table or local outbox. Conditional HTTP `ETag`
+validators reuse runner's existing `request_validators` table through runner's
+published `RequestValidators` contract (`surface:` namespace isolated from CI
+polling, with disjoint `surface:mention:…` and `surface:review:…` consumer
+scopes), and waking mention delivery deduplication and earlier-cited handover
+admission reuse runner's existing `runtime_inputs` table
+(`kind = 'github_mention'`, indexed by `runtime_inputs_github_mention_id`).
 Every reflection read runs lock-free via WAL snapshot, and every write runs in
 a short local transaction under `state/writer.lock` that never spans GitHub
 REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
 
-- **`github_mention_cursors`** — Nature: `External bookkeeping` (compact
+- **`github_surface_cursors`** — Nature: `External bookkeeping` (compact
   correlation bookmark); Owner: `work`; Loss cost: `a conditional cold re-read`
   (re-scans comments once; thread context falls back to the bounded recent
-  window on the next mention). Key: `(todo_id, scope_key)` where `todo_id`
-  references `todos (id) ON DELETE CASCADE` and `scope_key` belongs to one of
-  two disjoint families:
-  - Per-surface monotonic polling watermarks: `surface:issue_comments`,
-    `surface:pr_issue_comments`, `surface:pr_reviews`, or
-    `surface:pr_review_comments`.
-  - Per-thread waking context boundaries: `thread:issue:<number>`,
-    `thread:pr:<number>`, or `thread:pr-thread:<number>:<top_level_comment_id>`.
-  Columns: `todo_id`, `scope_key`, `target_number`, `last_comment_key`,
+  window on the next mention; duplicate co-review wake events are deduplicated
+  by deterministic occurrence ID in `events` and NATS JetStream). Key:
+  `(project, number, scope_key)` with no foreign key to `todos` or
+  `reflections` so both todo and automatic pull requests share one cursor home
+  while keeping independent consumer progress across three disjoint `scope_key`
+  families:
+  - Per-todo mention surface polling watermarks:
+    `mention:<todo_id>:surface:issue_comments`,
+    `mention:<todo_id>:surface:pr_issue_comments`,
+    `mention:<todo_id>:surface:pr_reviews`, or
+    `mention:<todo_id>:surface:pr_review_comments`.
+  - Per-todo waking thread context boundaries:
+    `mention:<todo_id>:thread:issue:<number>`,
+    `mention:<todo_id>:thread:pr:<number>`, or
+    `mention:<todo_id>:thread:pr-thread:<number>:<top_level_comment_id>`.
+  - Per-pull-request co-review surface polling watermarks:
+    `review:surface:pr_issue_comments`, `review:surface:pr_reviews`, or
+    `review:surface:pr_review_comments`.
+  Columns: `project`, `number`, `scope_key`, `last_comment_key`,
   `last_comment_at` (zero non-essential metadata columns). Scope: per home
-  (`INSTRUKT_HOME`); bounded to at most 4 `surface:*` rows plus active
-  `thread:*` rows per live reflected todo, pruned atomically on todo delivery
-  and withdrawal completion, and cascaded on todo deletion. Project-App replies
+  (`INSTRUKT_HOME`); bounded to at most 4 mention surface rows plus active
+  thread rows per live reflected todo (pruned atomically on todo delivery,
+  withdrawal completion, and purge, and replaced when a todo's target number
+  changes) and at most 3 review surface rows per observed active pull request
+  (pruned when the pull request closes or its head reaches the canonical
+  branch without touching `mention:` rows). Project-App replies
   and notices post directly through the GitHub SDK (`octocrab`) outside
   `state/writer.lock` without local receipt or dedupe tables (relying on
   authenticated project-App comment checks on GitHub for once-per-person
@@ -492,17 +483,8 @@ satellite database, no extra lock file, and no local pre-effect outbox;
   canonical branch per project, pruned once commits reach the canonical branch.
   Key: `(project, pull_request, head_commit)`. Columns: `todo_id` (nullable
   correlation id, no FK), `observed_at`.
-- **`review_input_cursors`** — Nature: `External bookkeeping` (per-pull-request
-  monotonic surface watermarks for co-review observation across both todo and
-  automatic pull requests, decoupled from `github_mention_cursors`'s `todos.id`
-  FK); Owner: `work`; Loss cost: `a conditional cold re-read` (duplicate wake
-  events are deduplicated by deterministic occurrence ID in `events` and NATS
-  JetStream); Scope: per home (`INSTRUKT_HOME`); Bound and retirement: at most
-  3 `surface:*` rows (`surface:pr_issue_comments`, `surface:pr_reviews`,
-  `surface:pr_review_comments`) per observed active pull request, pruned when
-  the pull request closes or its head reaches the canonical branch. Key:
-  `(project, pull_request, scope_key)`. Columns: `last_comment_key`,
-  `last_comment_at`.
+  Co-review surface watermarks share `github_surface_cursors` under the
+  disjoint `review:surface:*` scope family described above.
 
 Every co-review write commits in a short local WAL transaction under
 `state/writer.lock` strictly outside GitHub, Git, screening, and runtime I/O.
@@ -519,235 +501,47 @@ together in one transaction under `state/writer.lock`. Reflection-originated out
 are recognized separately and do not become inbound commands. A snapshot alone
 supplies no new action identity or attribution.
 
-**`provider_deferrals`** — per project, the time until which GitHub deferred
-requests (rate limiting). Key: `project`.
+**`provider_deferrals`** (along with dead tables `standing_bindings`,
+`standing_starts`, `conversation_links`, `conversation_relay_positions`, and
+dead column `runtime_generations.legacy_evidence`) is dropped by schema
+migration v63; GitHub rate-limit waits live in the shared host-lifetime
+`instrukt_outside::Gate` (`project/instrukt/design/architecture/outside-gate`)
+rather than a work-local SQLite table (which resets across separate CLI
+invocations or daemon restarts by design).
 
 **`project_boards`** — per project, the GitHub project board
 (`<owner>/<number>`) reflection set up or found when the project layer names
 none, or the named board once its setup has succeeded
 (`project/instrukt/spec/feature/work/github-record`). Key: `project`.
 
-
-**`withdrawal_intents`** — a withdrawal of a local item whose working
-resources are being released (`project/instrukt/spec/feature/work/todos`,
-"Parking, withdrawal and delivery"). Key: `todo_id`. Local-only operational
-intent: it is never reflected to GitHub and never copied to another computer.
-
-| Column | Meaning |
-| --- | --- |
-| `todo_id` | The withdrawn todo (`todos.id`); removed with it. |
-| `branch` | The work branch the withdrawal releases, or `NULL` when there is none. |
-| `branch_head` | The commit that branch pointed at when the withdrawal last read it, or `NULL`. It is recorded before the branch is deleted, against that commit, and kept as the deleted branch's recovery commit. |
-| `worktrees` | The worktrees the withdrawal releases, as JSON: each with why it belongs to the todo (`bound`, named by a session binding, or `on_branch`, with the work branch checked out), the checkout it had when the withdrawal checked it (its branch, or the commit it was detached at), whether it is released yet, its git directory (its administrative directory in the repository, which a move keeps), and its stage: how far the withdrawal's own moves of it have come, each recorded before the `git worktree move` it names — not moved by the withdrawal (left out of the JSON), `moving_to` its staging location, `staged` at the place that move put it, or `restoring_from` that place back to its path. The staging location is a sibling of its path in the same directory, of bounded length whatever the worktree is called and distinct for each worktree; the place a move put it is its destination or, when a directory took that destination meanwhile, the worktree's directory name inside it. |
-| `workspace_path` | Where the todo's workspace is in the checkout the withdrawal was admitted from (`<checkout>/.instrukt/workspace/<slug>`): the one workspace the withdrawal checks and releases, whichever checkout of the project runs it again. |
-| `workspace` | The workspace at `workspace_path`: `absent` when there was none to release when the withdrawal checked, `present` while it is there, empty, to release, `released` once removed or found gone. |
-| `branch_state` | How far the work branch's release has come: `pending` while it is not deleted; `partial_marker` once a failed deletion is known to have left only the withdrawal's marker beside the branch it did not delete; `deleted` once it is deleted by this withdrawal, or found gone or recreated at a commit that does not descend from `branch_head`. |
-| `started_at` | When the withdrawal began. |
-
-The row is written, after the todo's record and its working resources were
-checked, before any resource is released. While it exists the todo stays live,
-with its claim as it was, or unclaimed when it had none. A change of the todo's
-record committed while the row exists is refused, naming its doors:
-`instrukt todo remove <slug>`, which completes the withdrawal, or the command
-run again once it has ended. What reflection learns of its own receipts is
-still kept while the row exists. A runner reflection read of the issue or pull
-request while the row exists hands over no GitHub mention, posts no fixed reply
-or escalation notice, and applies no label action it finds there: each stays
-outstanding. Because `todos`, `withdrawal_intents`, `github_label_actions`,
-`runtime_inputs`, `request_validators`, and `github_mention_cursors` all live
-in `state/instrukt.db`, each reflection boundary enforces the guard matching
-its effect: state-mutating label-action commits under `state/writer.lock`
-verify atomically that the todo's live record is still the one it was decided
-on and that no `withdrawal_intents` row exists (one decided on a record that
-changed meanwhile, such as an active record the withdrawal committed over, is
-not applied and stays outstanding); waking-handover eligibility checks verify
-live non-retired todo status and absence of a `withdrawal_intents` row before
+Because `todos`, `github_label_actions`, `runtime_inputs`,
+`request_validators`, and `github_surface_cursors` all live in
+`state/instrukt.db`, each reflection boundary enforces the guard matching its
+effect: state-mutating label-action commits under `state/writer.lock` verify
+atomically that the todo's live record is still the one it was decided on;
+waking-handover eligibility checks verify live non-retired todo status before
 handing a mention to `runtime_inputs`; surface validator updates in
 `request_validators` (via runner's `RequestValidators`) verify atomically that
-the owning `todos` row exists and has no `withdrawal_intents` row; and
-monotonic cursor advances in `github_mention_cursors` (`surface:*` after
-completed non-waking or confirmed waking items, and `thread:*` strictly after
-confirmed waking handovers) check only live `todos` row existence (surviving
-unrelated concurrent `todos.revision` changes so already-processed comments
-and confirmed handovers are not processed again).
-Read positions (`events_page`/`events_last` in `reflections` and `surface:*`
-rows in `github_mention_cursors`) never move past a mention or label action
-left outstanding. Whenever one is left outstanding this way, and when the
-`withdrawal_intents` row is removed or a withdrawn todo is reactivated,
-`reflections.etag` and the todo's `mentions:<todo_id>:%` entries in
-`request_validators` (via `RequestValidators::delete_prefix_in_tx`) are cleared
-together in the same `state/instrukt.db` transaction. Once the withdrawal
-commits, the todo is withdrawn and the runner stops reading its issue and pull
-request (`project/instrukt/spec/feature/work/github-record`, Reading GitHub),
-so actions or mentions that arrived meanwhile do not change the withdrawn
-record; if a refusal removes the row and leaves the todo live, or if the todo
-is later reactivated, the cleared `reflections.etag` and
-`request_validators` (`mentions:<todo_id>:%`) entries ensure the runner's next
-reflection read finds every outstanding label action and mention rather than
-receiving `304 Not Modified`, even when the issue or pull request has not
-changed again since. Delivery, withdrawal completion, and withdrawal purge
-likewise prune the todo's `mentions:<todo_id>:%` rows from `request_validators`
-(via `RequestValidators::delete_prefix_in_tx`) and its rows from
-`github_mention_cursors` (and `ON DELETE CASCADE` on purge) in the same
-`state/instrukt.db` transaction.
-Dispatch admission refuses while the row exists, in the same read that
-confirms the reservation, claim and status. The row is updated as each step
-whose outcome must be recognized
-afterwards happens: the branch's commit before the branch is deleted, a
-worktree's stage before each move of it, and each worktree, the
-workspace and the branch once released; recording a partial marker is
-attempted before the marker is taken back, which goes ahead whether or not
-that write succeeded (see the marker-only outcome below). It is removed in the
-transaction that commits the withdrawn record, with `removal` naming exactly
-what was released, or on its own only when a refusal rests on what git or the
-filesystem positively shows — a resource that must be kept, or an attempted
-release proven to have changed nothing or taken back — while the command
-attempted no other release and the row records nothing released and nothing
-under way: no worktree the withdrawal is moving, has moved or is moving back,
-and no `partial_marker`. Then the
-todo is left as it was.
-Otherwise a refusal keeps the row with everything it records, `branch_head`,
-worktree stages and `partial_marker` included, whatever refused the command,
-such as files that appeared in the workspace before a partial marker was taken
-back. The refusal names what the row records as released and what it records
-under way; one that rests on an observation git or the filesystem could not
-make, or on a release that returned a failure without its outcome proven, says
-that the rest could not be established, claiming nothing beyond it.
-
-The work branch is deleted by one `git update-ref --stdin` call, against the
-commit the row holds, that first creates the withdrawal's marker ref
-`refs/instrukt/withdrawals/<todo_id>` in the project's repository at that commit
-and then deletes the branch. The call ends in one of four ways:
-
-- **Confirmed deletion.** The call succeeds. The row records the branch deleted
-  at that commit, then the marker is removed. A marker found while the row
-  records the branch `pending` shows the branch was deleted at the marker's
-  commit by a call whose success was not recorded.
-- **Attempt proven ineffective.** The call returns a failure, and the refs read
-  back show no marker and the branch still at that commit, or moved on from it:
-  nothing changed, and the attempt does not count as one.
-- **Marker only.** The call returns a failure, and the refs read back show the
-  marker and the branch both still at that commit. Recording `partial_marker`
-  in the row is attempted before the marker is removed, and the marker is
-  removed whether or not that write succeeded: once it is gone there is nothing
-  to misread. Once it is removed the row records `pending` again. A marker
-  removal that fails leaves `partial_marker` recorded, written again with the
-  refusal when the first write failed. While the row records `partial_marker`
-  the marker shows nothing: the withdrawal run again removes it, records
-  `pending`, and only then looks at the branch and deletes it.
-- **Unsettled failure.** The call returns a failure and the refs read back show
-  anything else; the marker is left.
-
-The branch is never recorded deleted on a returned failure: the command
-refuses with git's failure. An attempt proven ineffective counts as no attempt:
-when the command attempted no other release and the row records nothing
-released and nothing under way, the row is removed and the todo left as it
-was. After any other returned failure — a marker left, an unsettled outcome, or
-an ineffective attempt following another release — the row keeps what it
-records, for the withdrawal run again to recognize what happened.
-
-A withdrawal interrupted while the row exists is completed by running
-`instrukt todo remove <slug>` again, which continues from the row without
-touching GitHub: any action that arrived on the issue meanwhile, such as a hold
-label, does not block or change the withdrawal; once the withdrawal commits the
-runner stops reading the withdrawn todo's issue, and if a refusal leaves the
-todo live or the todo is later reactivated, the runner's next reflection read
-picks up what stayed outstanding. It first records
-what the interrupted command did without recording it, and what became of the
-resources since: while the row records the branch `pending`, a marker records
-the branch deleted at the marker's commit, and whatever branch carries its name
-now is left as it is; each worktree is recognized by its git directory, never
-at the project's primary checkout nor where git reports it prunable, and acted
-on only at its path or where its stage says the withdrawal's own moves can have
-put it: being moved, its staging location or inside a directory that took that
-location; staged, where it was staged; being moved back, where it was staged or
-inside a directory that took its path. Found at its path, its stage records it
-not moved, even when it was staged and someone moved it back there, and it is
-read and checked there as a worktree the withdrawal has not moved; found
-anywhere else there, its stage records it staged at that place, and it is never
-taken for released. Until the withdrawal tries to remove a worktree, that is in
-every stage but staged, git keeps its git directory for it alone, so the
-withdrawal also reads every other worktree git lists: one listed elsewhere with
-its git directory was moved there by someone else, even while the withdrawal was
-moving it or moving it back, and is left where it is, never moved back, and
-leaves the withdrawal. One not staged that git lists nowhere is released only
-once git no longer keeps its git directory; a staged one is released once git
-lists it neither where it was staged nor at its path and nothing is where it
-was staged, whatever git lists elsewhere. Removing a worktree lets git give its
-git directory, which git names after the worktree's directory name, to the next
-worktree added under that name, wherever it is, so a checkout git lists with
-that git directory anywhere but its path or where it was staged, even of the
-same commit, is never taken for a staged worktree. The workspace at `workspace_path` is released when
-the row records it present and it is gone. A workspace at `workspace_path` holding
-files refuses the withdrawal and is named, whatever the row records of it. Without a marker, a branch absent, or recreated at a commit that does
-not descend from `branch_head`, is recorded as deleted with the commit the row
-holds and a recreated branch is left as it is; a branch that moved on to a
-descendant of `branch_head` is recorded at, and deleted against, the commit it
-moved to. What the row names as released stays released.
-
-Each worktree is released through git's own worktree commands. It is read
-again and checked at its path; a clean worktree still the todo's is moved with
-`git worktree move` to its staging location, its stage recording that move
-first, and read and checked again where the move put it. Still the todo's and
-clean, it is removed there with `git worktree remove`; otherwise it is moved
-back to its path, its stage recording that move first. One that holds
-uncommitted changes or is locked by then refuses the withdrawal, naming its
-path. One whose checkout is no longer the one the row records, or that has the
-work branch checked out once that branch is recorded deleted, is no longer the
-todo's: it is left at its path and leaves the withdrawal.
-Whatever a move returns, git's worktree list is read back and the worktree
-recognized by its git directory where that move can have put it, as when a
-withdrawal is run again. Listed at its path, the move did not happen: its stage
-records it not moved, and a move that returned a failure refuses the
-withdrawal with git's reason, having changed nothing. Listed at its staging
-location, or inside a directory that appeared there meanwhile, its stage
-records it staged at that place before anything else is done there, and it is
-released from there, even when the move returned a failure. Otherwise the row
-keeps the move recorded and the refusal says where it is could not be
-established. A worktree git lists where it is looked for whose git directory
-cannot be read, when none listed there is recognized as this one, establishes
-nothing: the refusal names where git lists it and git's diagnostic, and the
-row keeps what it records. So does a worktree not staged that no worktree git
-lists, apart from those it reports prunable, holds while git still keeps its
-git directory: its directory is gone, or was moved without git recording
-where, and the refusal names
-`git worktree repair` and `git worktree prune` as its doors; and a staged one
-git no longer lists where it was staged while something is still there, whose
-refusal names that place.
-A worktree is moved back only to a path nothing occupies: when git lists
-another worktree there, or any file or directory is there, such as a checkout
-created at the vacated path meanwhile, it is not moved back — git would move it
-inside that directory. It stays staged where it is, and the refusal names that
-place and says its path is taken; when that place is inside its path, the
-refusal names moving it out with `git worktree move` before its path is freed,
-rather than freeing the path. After a move back, the worktree is recognized by
-its git directory in the same way: listed at its path, it is back and no
-longer moved; listed where it was staged, the move back did not happen and it
-stays staged there; listed inside a directory that took its path between the
-look and the move, its stage records it staged there and the refusal names it;
-listed anywhere else with its git directory, someone else moved it there: the
-refusal names that place, and the withdrawal run again leaves it there;
-when where it is cannot be established, the move back stays recorded and the
-refusal says so, with git's diagnostic. A
-`git worktree remove` that returns a failure keeps the row, and the refusal
-says only what git's list and the filesystem show afterwards: git still listing
-it where it was staged, or no longer listing it with the directory still
-there or gone, or that this could not be established.
-Once a worktree is moved, a git command started afterwards and addressed to its
-path, such as `git -C <path> switch`, does not reach it: while the path is
-vacant, it finds no worktree there and changes nothing; once a replacement
-checkout occupies the path, it acts on that checkout and leaves the moved
-worktree untouched. A process whose working directory was already inside it
-is not stopped by the move (see Known caveats). A
-withdrawal interrupted while it is moving a worktree, has staged it or is
-moving it back continues from where it finds it when run again, removing it or
-moving it back, with nothing to clean up
-by hand unless its path is taken or git stopped inside its own move (see Known
-caveats). This holds whatever ref storage the repository uses. A git
-observation that fails decides nothing, and neither does a negative answer git
-gives together with a diagnostic, such as for an object store it could not
-read: the command refuses and the row keeps what it recorded, for the
-withdrawal to be run again.
+the owning `todos` row exists; and monotonic cursor advances in
+`github_surface_cursors` (`mention:<todo_id>:surface:*` after completed
+non-waking or confirmed waking items, and `mention:<todo_id>:thread:*` strictly
+after confirmed waking handovers) check live `todos` row existence (surviving
+unrelated concurrent `todos.revision` changes so already-processed comments and
+confirmed handovers are not processed again).
+Read positions (`events_page`/`events_last` in `reflections` and
+`mention:<todo_id>:surface:*` rows in `github_surface_cursors`) never move past
+a mention or label action left outstanding. Whenever a withdrawn todo is
+reactivated, `reflections.etag` and the todo's `surface:mention:<todo_id>:%`
+entries in `request_validators` (via `RequestValidators::delete_prefix_in_tx`)
+are cleared together in the same `state/instrukt.db` transaction so the
+runner's next reflection read finds every outstanding label action and mention
+rather than receiving `304 Not Modified`. Once withdrawal commits, the todo is
+withdrawn and the runner stops reading its issue and pull request
+(`project/instrukt/spec/feature/work/github-record`, Reading GitHub). Delivery,
+withdrawal completion, and withdrawal purge likewise prune the todo's
+`surface:mention:<todo_id>:%` rows from `request_validators` (via
+`RequestValidators::delete_prefix_in_tx`) and its `mention:<todo_id>:%` rows
+from `github_surface_cursors` in the same `state/instrukt.db` transaction.
 
 **Review evidence tables** (added in version 50, logically owned by Work,
 written in short WAL transactions under `state/writer.lock` with no Git/GitHub
@@ -1062,10 +856,8 @@ the state. At most one row per company, person and server is `open` or
 | `issuer_proof`, `issuer` | How a return of the sign-in must show the authorization server that issued its code, decided when it started (`project/instrukt/spec/feature/runner/mcp-access`, The return path and the issuer): `named_return` (`iss` on the return, the query), `accepted` (the operator's acceptance, the query) or `signed_return` (the signed return, the fragment); and that authorization server's issuer. Set on every sign-in that is open or being exchanged. |
 | `key_set`, `id_token_algorithms` | For a sign-in that takes a signed return, the address of the key set its issuer's metadata named when it started and the space-separated algorithms that metadata listed for ID tokens that qualify under `project/instrukt/spec/feature/runner/mcp-access` (The signed return); `NULL` otherwise. |
 | `code_verifier`, `nonce` | The PKCE verifier encrypted at rest (`enc:v1:...`, AAD bound to `state_digest`) and, for an OpenID Connect sign-in or one that takes a signed return, the nonce; `NULL` once it is closed. |
-| `link` | The company link until the connector accepts it. Always `NULL` for the machine operator. |
 | `created_at`, `expires_at` | When it was made, and ten minutes after. |
 | `state` | `open`; `exchanging`, its return claimed; or closed: `completed`, `declined`, `refused`, `failed`, `undelivered`, `expired` or `cancelled`. |
-| `link_sent_at`, `told_at` | When the connector accepted the link and closing message respectively. `NULL` while outstanding and for all machine sign-ins. |
 | `closed_at` | When it closed; `NULL` while `open` or `exchanging`. |
 | `failure` | The cause of its last failed step, without any value of the sign-in; `NULL` once that step succeeds. |
 
@@ -1092,24 +884,24 @@ key in one transaction.
 reuses for CI polling and review observation/recognition reads — and that
 review recognition reuses on any non-sweep round for eligible heads that no
 GitHub change names, without issuing a GitHub request — or `''` for ETag-only
-GitHub-mention and co-review surface reads). GitHub-mention surface validators use the `mentions:` key prefix
-(`MENTIONS_PREFIX`, `mentions:<todo_id>:<surface_kind>:<target_number>`),
-co-review surface validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
-`coreview:<pull_request>:<surface_kind>`), and review observation/recognition
+GitHub-mention and co-review surface reads). Both GitHub-mention and co-review
+surface validators use the unified `surface:` key prefix (`SURFACE_PREFIX`),
+with disjoint consumer scopes underneath (`surface:mention:<todo_id>:<surface_kind>:<target_number>`
+for mentions and `surface:review:<pull_request>:<surface_kind>` under
+`SURFACE_REVIEW_PREFIX` for co-review), and review observation/recognition
 validators use the `review:` key prefix (`REVIEW_PREFIX`), all accessed
 exclusively through runner's unified `RequestValidators` contract, while CI
-polling excludes `mentions:`, `coreview:`, and `review:` prefixes via literal
-prefix checks. Mention validator entries are pruned transactionally with todo
-delivery, withdrawal completion, purge, `forget_etag`, reactivation, and
-target-number changes; co-review and review validator entries are pruned by
-prefix as active pull requests and heads change.
+polling excludes `surface:` and `review:` prefixes via literal prefix checks.
+Mention validator entries are pruned transactionally with todo delivery,
+withdrawal completion, purge, `forget_etag`, reactivation, and target-number
+changes; co-review, review, and CI validator entries are read per URL, written
+only for touched entries, and pruned by prefix or active-head set as pull
+requests, branch rules, and active heads change.
 
-**`poll_deferrals`** — per project, the earliest time the next poll of a
-source may run, from `X-Poll-Interval` or an App-issuance retry boundary. Key:
-`project`. Nullable `cause` retains an issuance failure independently of cached
-CI responses; successful observation clears it. Credential failure never selects
-an anonymous observation path. Database migration 14 adds this column while
-preserving existing validator bodies and retry deadlines.
+Source-level poll pacing (`X-Poll-Interval`, `Retry-After`, and App-issuance
+rate-limit retry boundaries) lives in the runner process's `instrukt-outside`
+gate rather than in `state/instrukt.db`; credential failure never selects an
+anonymous observation path.
 
 **`watched_refs`** — the last observation of each watched ref. Key:
 `(project, remote, ref)`. Columns: `project`, `remote`, `ref`, `revision`,
@@ -1148,7 +940,9 @@ The adapter is always selected by `runner.runtime`.
 scoped to computer/runtime/endpoint and keyed by `(runtime, semantic_key)`.
 The row retains generation, fixed native start key/thread ID, native project,
 captured request (including resolved model/modes and resolution source), checkout,
-worktree/branch/base, display title and acceptance. Identity/request are durable
+worktree/branch/base, display title, acceptance, and (for feedback curator
+starts) nullable `last_start_attempt_at` refreshed on genuine start attempts for
+obsolete-start retirement age. Identity/request are durable
 before native mutation. Retry replays them; acceptance commits with owner-local
 work facts and opening receipt. Titles neither establish identity nor rebuild rows. A legacy binding whose
 original request is unknown keeps that request unknown and stores its observed
@@ -1180,22 +974,12 @@ observation after native verification. Binding clears it when the session is
 recorded. Explicit replacement retires the reservation in the same transaction
 that stages the successor.
 
-**`runtime_key_locks`** — one starter/deliverer per runtime and exact key.
-Key: `(runtime, semantic_key)`.
-
-| Column | Meaning |
-| --- | --- |
-| `runtime`, `semantic_key`, `project` | Adapter, semantic key and execution scope; project is nullable for platform, whose registered checkout is retained with the standing assignment. |
-| `owner` | Owning invocation token, including operational start resolution; `NULL` when released. |
-| `acquired_at` | Acquisition time for diagnosis; elapsed time permits no new start. |
-
-Acquisition writes the row under the writer lock after acquiring an OS lock
-for this exact runtime and key. Only that owner performs the list/start/send
-sequence and releases the row. No transaction spans a runtime command. A
-successor holding the same key's OS lock can recover its ownership row while
-preserving captured current-generation identity and request. Every instrukt-owned start and wake,
-including lane orchestrators and task occurrences, uses this table. Native
-worker attempts do not enter this keyed-discovery table.
+Mutual exclusion per runtime and exact semantic key uses only a per-key OS lock
+file rather than a database lock table. Only the holder of that OS lock
+performs the list/start/send sequence, and no database transaction spans a
+runtime command. Every instrukt-owned start and wake, including lane
+orchestrators and task occurrences, takes this per-key OS lock; native worker
+attempts do not.
 
 The old active start journal is removed after migration 29 accounts for its effect
 evidence in current bindings and immutable generation history.
@@ -1290,7 +1074,7 @@ active row in place with a fresh `submission_id`) and appends the corresponding
 under `state/writer.lock` (`project/instrukt/design/architecture/homes`).
 Background worktree reclamation reads active rows lock-free, executes all git,
 runtime, filesystem, and remote operations outside `state/writer.lock` under
-`state/ad-hoc-release.lock`, and retires a settled post-merge submission via a
+`state/worktree-release.lock`, and retires a settled post-merge submission via a
 single conditional `DELETE` matching `(project, worktree, submission_id)` so a
 concurrent newer re-submission is never clobbered.
 
@@ -1320,7 +1104,6 @@ standing session of a `session_scope: company` connector).
 | `semantic_key` | The key its one session is started and woken by (`instrukt:conversation:<company>:<connector>:<conversation>` for `conversation` scope; `instrukt:conversation:<company>:<connector>` for `company` scope). |
 | `role` | The role recorded from the connector declaration when the binding was created (default `'company-agent'`); caller assignment lookup reads this column to grant the connector's role. |
 | `session_scope` | `'conversation'` (default) or `'company'`. |
-| `needs_explicit_rollover` | Boolean (`0` or `1`, default `0`). Set to `1` by migration 45 for live pre-upgrade `turn_output` bindings; cleared to `0` atomically once a successor generation carrying the freshly rendered explicit-frontstage opening brief is adopted (either via present-idle rollover or via terminal-presence `Absent`/`Archived` succession). |
 | `turns_pruned` | Boolean (`0` or `1`, default `0`, added by schema migration 51). Set to `1` once retention prunes any settled `conversation_turns` row for this binding so `ColdMembership` returns `Unavailable` rather than falsely returning `NotMember` for a pruned earlier turn. |
 | `opening`, `opening_conversation`, `request` | The addressed message (and its originating conversation when `session_scope = 'company'`) whose delivery starts the session, and the captured opening `RuntimeStart` request (which embeds the framed opening brief/message for idempotent keyed start replay and opening-turn `ColdMembership` attribution). |
 | `session` | The bound session; `NULL` until a start is bound. |
@@ -1375,15 +1158,42 @@ seven-day `duplicate_window`; scope: per-home, strictly one row per declared
 | `failure` | Optional cause of the connector's most recent failed reconnect scan, surfaced on `instrukt events status` and cleared once a scan succeeds. |
 | `updated_at` | Last update timestamp on the operator clock. |
 
-**`connector_states`** — cross-process connector connection status projection
-(nature: operational status projection; loss cost: low — rewritten by the live
-runner on connect/transition; scope: per-home, strictly one row per declared
-`(company, connector)`, pruned when a connector is removed). Key:
-`(company, connector)`. Columns: `state` (`connecting`, `connected`, `failed`,
-or `stopped`), `failure`, and `updated_at`. Read by `instrukt events status`
-alongside live `state/runner-hosts.json` so hosted connectors report
-`unavailable` with the state-database finding when `state/instrukt.db` is
-unreadable while unhosted connectors remain `stopped`.
+**Live connector diagnostics (`state/runner-hosts.json`):** Cross-process
+connector connection status (`connecting`, `connected`, `failed`, or `stopped`)
+and live failure cause are published atomically by the running runner into
+`state/runner-hosts.json` (single-writer publication from the connector host,
+gated on the live runner lock; tracked in `project/instrukt/design/architecture/homes`
+under Known Divergences) rather than stored in SQLite (`connector_states` was
+retired at schema migration 65). `instrukt events status` reads
+`state/runner-hosts.json` so hosted connectors still report their live
+connection state even when `state/instrukt.db` is unreadable, while unhosted
+connectors remain `stopped`.
+
+**Schema migration 65 (intent-free withdrawal, direct sign-in DMs, rollover retirement, and `connector_states` drop):**
+Brings the schema from version 64 to version 65 in one atomic transaction under
+`state/writer.lock`:
+
+1. Forward-migrates any legacy `withdrawal_intents` rows before dropping
+   `withdrawal_intents`: rows with `branch_state = 'deleted'` finalize the
+   still-live todo as `removed` preserving its `ReleasedBranch` recovery commit
+   and released worktrees, mark `reflections.pending = 1`, clear
+   `reflections.etag`, and prune mention validators/cursors; rows with
+   `branch_state IN ('pending', 'partial_marker')` leave the todo live and
+   clear `reflections.etag` and mention validators so `instrukt todo remove`
+   can re-run cleanly after upgrade without blocking `instrukt install` or
+   automatic self-update.
+2. Drops `connector_states` (live connector diagnostics move to
+   `state/runner-hosts.json`).
+3. Forward-migrates any remaining `connected_conversations` rows with
+   `needs_explicit_rollover != 0` by failing pending/selected/accepted
+   `runtime_inputs` for those bindings, archiving matching `runtime_bindings`
+   rows into `runtime_generations`, removing them from `runtime_bindings`,
+   clearing `connected_conversations.{session, request, opening, opening_conversation}`,
+   and dropping `connected_conversations.needs_explicit_rollover`.
+4. Closes legacy unsent open company `mcp_sign_ins` (`state = 'open'`,
+   `connector != ''`, `link_sent_at IS NULL`, `link IS NOT NULL`) as
+   `undelivered` with secrets cleared (preserving already-sent open company
+   sign-ins and open operator sign-ins), then drops `mcp_sign_ins.{link, link_sent_at, told_at}`.
 
 **Schema migration 51 (retirement of SQLite inbound queue and read-back store):**
 At the backup-first upgrade boundary
@@ -1436,7 +1246,7 @@ already at version 51, does not touch `connector_watermarks`, and finishes
 unlinking the retired file. Private connector notices (such as MCP sign-in DMs)
 are excluded via the connector's native private message metadata
 (`instrukt_private`) without a SQLite table. No conversation table holds any
-credential; `conversation_turns`, `connector_watermarks`, and `connector_states`
+credential; `conversation_turns` and `connector_watermarks`
 hold zero raw conversation message text (only `connected_conversations.request`
 retains the captured opening `RuntimeStart` brief for keyed start replay and
 opening-turn `ColdMembership`).
@@ -1526,12 +1336,12 @@ eligible settled rows older than that horizon or exceeding that cap in batches
 of at most 100 rows oldest `settled_at` first, setting
 `connected_conversations.turns_pruned = 1` on affected bindings so
 `ColdMembership` stays fail-safe (`Unavailable`, never false `NotMember`).
-Removing a connector or company retires its settled `conversation_turns`,
-`connector_watermarks`, and `connector_states` rows. `connector_watermarks` and
-`connector_states` are replaced in place per declared connector. A `failure`
+Removing a connector or company retires its settled `conversation_turns` and
+`connector_watermarks` rows. `connector_watermarks` is replaced in place per
+declared connector. A `failure`
 cause is cleared when its operation recovers. A signed-in login is kept until
 it is signed out, removed by the operator, refused at renewal or unusable. A
-closed sign-in loses its code verifier, nonce and link at once and its row a
+closed sign-in loses its code verifier and nonce at once and its row a
 day after `closed_at`. A retired registration is kept while a login or a
 sign-in uses it.
 An active `worktree_submissions` row stays only while that ad-hoc worktree
@@ -1541,8 +1351,8 @@ submissions remain in `events` as operational accounting.
 
 ### Agent capacity
 
-The internal `todo_aliases` table retains prior slugs by immutable todo id for renamed pending-document lenses; aliases are kept with the todo in this computer's record. The internal `agent_availability` table holds profile/model subjects, typed
-available/unavailable/degraded status, optional absolute expiry and reason.
+The internal `todo_aliases` table retains prior slugs by immutable todo id for renamed pending-document lenses; aliases are kept with the todo in this computer's record. The internal `agent_availability` table holds profile/model/source (`manual` or `quota`) subjects, typed
+available/unavailable/degraded status, optional absolute expiry and reason, with manual marks taking precedence over quota marks and explicit `available` clearing both sources.
 Absence of capacity marks means available;
 expired marks lapse at the command clock. These are internal storage details;
 agents use `instrukt agents availability|status`, never direct database queries.
@@ -1655,47 +1465,14 @@ And a subsequent home backup archive contains no plaintext credential inside its
   start, the adapter discovers its semantic key through the adapter selected by `runner.runtime`; existing keyed
   threads are rebound rather than duplicated. A lost ambiguous start marker
   cannot be reconstructed when the runtime has no discoverable matching thread.
-- A git process stopped between creating a withdrawal's marker and deleting
-  the work branch leaves both. The withdrawal run again records the branch
-  deleted at the marker's commit and leaves the branch, which still points
-  there, as it is: nothing is lost, but the branch outlives the withdrawal.
-- Without a marker, a work branch deleted and recreated at a descendant of the
-  commit the withdrawal recorded is indistinguishable from the branch moving
-  on; the withdrawal deletes it against the commit it points at.
-- Moving a worktree to its staging location changes where it is addressed,
-  not what a process already inside it can do. A process whose working
-  directory was inside the worktree before the move, such as an open shell,
-  still reaches it at the staging location and can change its checkout between
-  the withdrawal's last look and its removal. Uncommitted work it leaves there
-  is kept, because `git worktree remove` refuses a worktree holding it; a
-  branch it switched to keeps its commits.
-- A staged worktree that someone else moves away from where it was staged,
-  to anywhere but its path, before the withdrawal runs again is recorded
-  released, as a removal whose receipt was lost would be, and is left where
-  they put it, once git lists nothing where it was staged and nothing is
-  there. Anything still at the place where it was staged, listed or not,
-  keeps the row open and the refusal names that place; one moved back to its
-  path is read and checked there as one the withdrawal has not moved: still
-  the todo's, it refuses the withdrawal naming its path when it holds
-  uncommitted changes, and one no longer the todo's is left there and leaves
-  the withdrawal.
-- A worktree the withdrawal has not moved, removed by someone else, whose git
-  directory git gave to a new checkout added elsewhere under the same name, is
-  taken for one moved by someone else: the new checkout is left as it is and
-  the worktree leaves the withdrawal without being recorded released.
-- A git process stopped inside its own `git worktree move`, after renaming the
-  directory and before recording its new location, leaves git listing the
-  worktree where it was, as prunable, while the directory is at its
-  destination. The withdrawal run again
-  refuses, naming the worktree and its git directory, until
-  `git worktree repair <where it is>` records where it is.
-- A failed branch deletion that left only its marker, where recording the
-  partial marker fails both before the marker removal and again with the
-  refusal, and removing the marker fails too, leaves the row `pending` with the
-  marker present. The withdrawal run again then reads the
-  marker as the deletion and leaves the branch, which still points at the
-  marker's commit, as it is: nothing is lost, but the branch outlives the
-  withdrawal.
+- Moving a worktree aside before `git worktree remove` changes where it is
+  addressed, not what a process already inside it can do; uncommitted work a
+  process leaves there is still protected because `git worktree remove` refuses
+  a dirty worktree.
+- If a withdrawal process stops after committing `TodoStatus::Removed` (with
+  the branch's recovery commit) and before `git update-ref -d` finishes, the
+  local branch may outlive the withdrawal until deleted manually; nothing is
+  lost because the recovery commit is already recorded.
 
 ## See Also
 

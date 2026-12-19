@@ -1,9 +1,9 @@
 ---
-source_sha256: ce18661e49290f3a6d8f78b3e268d53e8822603bc2a1047271e58c796fbcdc98
+source_sha256: 40736ccc7a555d47e9ba2f2788818db5e8d5591014ad067e87d695d6f8061296
 model: gemini-4-neon
 ---
 - MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.
-- reader = todo's `todo-orchestrator`, intake own work: MUST author PRD and pending feature-spec material itself in the conversation the human reaches it in -- PO's words reach PRD author without a second session; independent `prd-reviewer` = check on what it writes.
+- reader = todo's `todo-owner`, intake own work: MUST author PRD and pending feature-spec material itself in the conversation the human reaches it in -- PO's words reach PRD author without a second session; independent `prd-reviewer` = check on what it writes.
 - MUST situate premise against observable product behavior, credible intended state, todo landscape; internal shapes only for avoiding duplicates/later reconciliation, never veto betterment.
 - scope = `kind=feature` only; MUST on first entry before eliciting/authoring check need for product decisions; input + contracts already settle bounded outcome | no observable behavior change -> evidence for `change`: decide route under kind correction of `sdlc/procedure/lifecycle/overview` before writing feature artifacts.
 - `prd` workflow.artifact = ephemeral delivery guidance (MoSCoW scope, Why, actors, risks, brownfield context), stays `workflow.artifacts`, retires after delivery; required every confirmed feature.

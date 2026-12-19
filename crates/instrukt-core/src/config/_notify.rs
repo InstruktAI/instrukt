@@ -3,15 +3,45 @@
 //! `{company, connector, target}` reusing the company home's declared connector
 //! credentials and target resolution (`project/instrukt/principle/one-home-per-concern`).
 
-use serde_json::json;
 use serde_yaml_ng::Value;
 
 use super::_error::{ConfigError, FindingKind};
 use super::_interpolate::{join, key_text};
-use super::_schema::{KeyFinding, non_blank_pattern};
+use super::_schema::{KeyFinding, NON_BLANK_PATTERN};
 use crate::ids::ProjectSlug;
 
 const REQUIRED_KEYS: [&str; 3] = ["company", "connector", "target"];
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum NotifyOff {
+    Off,
+}
+
+/// Company-connector alert destination reusing that company home's declared connector credentials and target resolution.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ConnectorNotifyWire {
+    /// Company home key (`~/.instrukt/companies/<company>/`).
+    company: String,
+    /// Declared connector name in that company's `company.yaml` (for example `slack`).
+    connector: String,
+    /// Connector target (`<email>`, `#<channel>`, or raw conversation id).
+    #[schemars(regex(pattern = NON_BLANK_PATTERN))]
+    target: String,
+}
+
+/// How the runner reports unattended anomalies and standing-agent human waits: `off`, a shell command string, or a `{company, connector, target}` mapping reusing a company home's declared connector.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+enum NotifyWire {
+    /// Disable runner anomaly and operator-alert notifications.
+    Off(NotifyOff),
+    /// Shell command receiving the alert reference and optional deep link as positional arguments.
+    Command(#[schemars(regex(pattern = NON_BLANK_PATTERN))] String),
+    /// Company-connector alert destination reusing that company home's declared connector credentials and target resolution.
+    Connector(ConnectorNotifyWire),
+}
 
 /// A company-connector operator alert destination configured under `runner.notify`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,95 +163,46 @@ pub(super) fn parse_notify(value: Option<&Value>) -> Result<Notify, ConfigError>
         key: key.to_owned(),
         message: message.to_owned(),
     };
-    match value {
-        None | Some(Value::Null) => Ok(Notify::RuntimeDefault),
-        Some(Value::String(text)) => {
-            if text == "off" {
-                Ok(Notify::Off)
-            } else if text.trim().is_empty() {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
+        return Ok(Notify::RuntimeDefault);
+    };
+    let wire: NotifyWire = serde_yaml_ng::from_value(value.clone()).map_err(|_| {
+        invalid(
+            "runner.notify",
+            "expected `off`, a nonempty shell command, or a `{company, connector, target}` mapping",
+        )
+    })?;
+    match wire {
+        NotifyWire::Off(NotifyOff::Off) => Ok(Notify::Off),
+        NotifyWire::Command(text) => {
+            if text.trim().is_empty() {
                 Err(invalid(
                     "runner.notify",
                     "expected `off`, a nonempty shell command, or a `{company, connector, target}` mapping",
                 ))
             } else {
-                Ok(Notify::Command(text.clone()))
+                Ok(Notify::Command(text))
             }
         }
-        Some(Value::Mapping(map)) => {
-            for (key, _) in map {
-                let Some(name) = key.as_str() else {
-                    return Err(invalid("runner.notify", "keys must be strings"));
-                };
-                if !REQUIRED_KEYS.contains(&name) {
-                    return Err(invalid(&join("runner.notify", name), "unknown key"));
-                }
-            }
-            let parse_slug = |field: &str| -> Result<ProjectSlug, ConfigError> {
-                let path = join("runner.notify", field);
-                let raw = map
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| invalid(&path, "expected a slug string"))?;
-                ProjectSlug::parse(raw).map_err(|err| invalid(&path, &err.to_string()))
-            };
-            let company = parse_slug("company")?;
-            let connector = parse_slug("connector")?;
-            let target_raw = map.get("target").and_then(Value::as_str).ok_or_else(|| {
-                invalid("runner.notify.target", "expected a nonempty target string")
-            })?;
-            let target =
-                validate_target(target_raw).map_err(|msg| invalid("runner.notify.target", &msg))?;
+        NotifyWire::Connector(wire) => {
+            let company = ProjectSlug::parse(&wire.company)
+                .map_err(|err| invalid("runner.notify.company", &err.to_string()))?;
+            let connector = ProjectSlug::parse(&wire.connector)
+                .map_err(|err| invalid("runner.notify.connector", &err.to_string()))?;
+            let target = validate_target(&wire.target)
+                .map_err(|msg| invalid("runner.notify.target", &msg))?;
             Ok(Notify::Connector(ConnectorNotify {
                 company,
                 connector,
                 target,
             }))
         }
-        Some(_) => Err(invalid(
-            "runner.notify",
-            "expected `off`, a nonempty shell command, or a `{company, connector, target}` mapping",
-        )),
     }
 }
 
 /// JSON Schema for global-only `runner.notify`.
 pub(super) fn json_schema() -> serde_json::Value {
-    let non_blank = non_blank_pattern();
-    json!({
-        "description": "How the runner reports unattended anomalies and standing-agent human waits: `off`, a shell command string, or a `{company, connector, target}` mapping reusing a company home's declared connector.",
-        "anyOf": [
-            {
-                "const": "off",
-                "description": "Disable runner anomaly and operator-alert notifications."
-            },
-            {
-                "type": "string",
-                "pattern": non_blank,
-                "description": "Shell command receiving the alert reference and optional deep link as positional arguments."
-            },
-            {
-                "type": "object",
-                "description": "Company-connector alert destination reusing that company home's declared connector credentials and target resolution.",
-                "properties": {
-                    "company": {
-                        "type": "string",
-                        "description": "Company home key (`~/.instrukt/companies/<company>/`)."
-                    },
-                    "connector": {
-                        "type": "string",
-                        "description": "Declared connector name in that company's `company.yaml` (for example `slack`)."
-                    },
-                    "target": {
-                        "type": "string",
-                        "pattern": non_blank,
-                        "description": "Connector target (`<email>`, `#<channel>`, or raw conversation id)."
-                    }
-                },
-                "required": ["company", "connector", "target"],
-                "additionalProperties": false
-            }
-        ]
-    })
+    super::_schema::schema_for::<NotifyWire>()
 }
 
 #[cfg(test)]

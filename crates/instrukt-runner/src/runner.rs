@@ -41,18 +41,30 @@ pub(crate) use _github_pass::RoundTrigger;
 mod _holder;
 mod _readiness;
 
+/// Live connection diagnostic published per hosted connector inside
+/// `state/runner-hosts.json` (replacing the retired `connector_states` SQLite
+/// table).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HostedConnector {
+    pub company: String,
+    pub connector: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+
 /// What a running `instrukt run` publishes about the connectors it hosts.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Hosting {
     pid: u32,
     started: String,
-    /// Each hosted connector, as its company and connector key.
-    connectors: Vec<(String, String)>,
+    /// Each hosted connector, with its live connection state and failure.
+    connectors: Vec<HostedConnector>,
 }
 
-/// Publishes the connectors this `instrukt run` hosts, with this process's
-/// incarnation, for `instrukt events status`.
-pub fn publish_hosted(home: &Home, connectors: &[(String, String)]) -> std::io::Result<()> {
+/// Publishes the connectors this `instrukt run` hosts (with live connection
+/// state and failure) and this process's incarnation for `instrukt events status`.
+pub fn publish_hosted(home: &Home, connectors: &[HostedConnector]) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     let record = Hosting {
         pid: std::process::id(),
@@ -72,7 +84,7 @@ pub fn publish_hosted(home: &Home, connectors: &[(String, String)]) -> std::io::
 /// believed only while that same process incarnation holds the runner lock
 /// as a run, the service's or one started by hand. Nothing is hosted
 /// otherwise.
-pub fn hosted(home: &Home) -> Vec<(String, String)> {
+pub fn hosted(home: &Home) -> Vec<HostedConnector> {
     let Some((holder, pid, started)) = _holder::live_holder(&home.runner_lock_file()) else {
         return Vec::new();
     };
@@ -274,6 +286,9 @@ pub(super) fn tick_phase(
         cx.wiring.company.as_deref(),
         now,
     );
+    if let Some(company) = cx.wiring.company.as_deref() {
+        crate::mcp::complete_pending_company_sign_ins(cx.home, cx.env, company, cx.meter, now);
+    }
     crate::outside_calls::notify_nearing_allowances(
         cx.home,
         admitted.global(),
@@ -314,7 +329,7 @@ pub(super) fn tick_phase(
     if let Some(readiness) = readiness.as_mut() {
         _readiness::refresh(cx.home, readiness.as_mut(), clock, &mut true);
     }
-    let git_gate = instrukt_outside::Gate::new(
+    let outside_gate = instrukt_outside::Gate::new(
         Arc::new(move || now),
         Arc::new(std::time::Instant::now),
         instrukt_outside::Report::log(),
@@ -328,7 +343,7 @@ pub(super) fn tick_phase(
             clock,
             &admitted,
             &considered,
-            &git_gate,
+            &outside_gate,
             platform.as_ref(),
             WakeMode {
                 drain: true,
@@ -448,20 +463,6 @@ fn run(
     service: bool,
 ) -> Result<(), RunnerError> {
     let state = RunnerState::new(cx.home);
-    if service {
-        // An earlier release's service identity record: nothing reads it.
-        let record = cx.home.runner_service_file();
-        match instrukt_core::fsx::remove_file(&record) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => tracing::warn!(
-                event = "runner_service_record_kept",
-                path = %record.display(),
-                %error,
-                "the earlier release's runner service record could not be removed; startup continues, since nothing reads it"
-            ),
-        }
-    }
     let _runner = _holder::run(cx.home, service)?;
     // Initialize the shared schema before independent workers open connections.
     drop(instrukt_core::state_db::StateDb::open(cx.home).map_err(StateError::from)?);
@@ -514,10 +515,18 @@ fn run(
     let (supervise, mut supervision) = tokio::sync::mpsc::channel::<()>(8);
     let company = cx.wiring.company.as_ref();
     let initial = current.get();
-    if let Some(company) = company
-        && let Err(error) = company.maintain_conversations(cx.home, &initial, clock())
-    {
-        tracing::warn!(event = "conversation_maintenance_failed", %error);
+    if let Some(company) = company {
+        let now = clock();
+        if let Err(error) = company.maintain_conversations(cx.home, &initial, now) {
+            tracing::warn!(event = "conversation_maintenance_failed", %error);
+        }
+        crate::mcp::complete_pending_company_sign_ins(
+            cx.home,
+            cx.env,
+            company.as_ref(),
+            cx.meter,
+            now,
+        );
     }
     let publisher: Arc<dyn crate::interfaces::ConversationPublisher> =
         Arc::new(consumers::LiveConversationPublisher::new(current.clone()));
@@ -564,7 +573,7 @@ fn run(
     let _stop_feedback_on_drop = StopOnDrop(Arc::clone(&feedback_stop));
     // Self-update: periodic GitHub Releases polling and verified binary updates.
     let self_update_gate = crate::self_update::make_gate(Arc::clone(&clock));
-    let git_gate = instrukt_outside::Gate::new(
+    let outside_gate = instrukt_outside::Gate::new(
         Arc::clone(&clock),
         Arc::new(std::time::Instant::now),
         instrukt_outside::Report::log(),
@@ -641,6 +650,13 @@ fn run(
             if let Err(error) = company.maintain_conversations(cx.home, &admitted, woke_at) {
                 tracing::warn!(event = "conversation_maintenance_failed", %error);
             }
+            crate::mcp::complete_pending_company_sign_ins(
+                cx.home,
+                cx.env,
+                company.as_ref(),
+                cx.meter,
+                woke_at,
+            );
             conv_consumer.reconcile(cx, &state, &current, &admitted, &clock);
             conv_consumer.check_connectors(&admitted, connections.as_mut());
         }
@@ -730,7 +746,7 @@ fn run(
                     &*clock,
                     &admitted,
                     &considered,
-                    &git_gate,
+                    &outside_gate,
                     enabled_platform,
                     WakeMode {
                         drain: false,
@@ -1365,7 +1381,7 @@ fn wake(
     clock: &(dyn Fn() -> Timestamp + Sync),
     admitted: &Admitted,
     considered: &[Considered],
-    git_gate: &instrukt_outside::Gate,
+    outside_gate: &instrukt_outside::Gate,
     platform: Option<&EventPlatform>,
     mode: WakeMode<'_>,
     invocation: &crate::keyed::RuntimeInvocation,
@@ -1406,7 +1422,7 @@ fn wake(
     let mut mains = std::collections::BTreeMap::new();
     for considered in considered {
         let project = &considered.project;
-        match sources::observe_main_gated(&project.root, git_gate) {
+        match sources::observe_main_gated(&project.root, outside_gate) {
             sources::MainObserveOutcome::Observed(observed) => {
                 match sources::synchronize_main(&project.root, &observed) {
                     Ok(sync) => {
@@ -1525,6 +1541,7 @@ fn wake(
                 now,
                 considered,
                 mains: &mains,
+                outside_gate,
                 platform,
                 drain,
                 sweep,
@@ -1671,6 +1688,7 @@ struct EventWake<'a, 'cx> {
     considered: &'a [Considered],
     mains:
         &'a std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, sources::MainObservation>,
+    outside_gate: &'a instrukt_outside::Gate,
     platform: Option<&'a EventPlatform>,
     drain: bool,
     sweep: bool,
@@ -1727,15 +1745,18 @@ impl EventWake<'_, '_> {
             };
             let completed = _github_pass::github_pass(
                 self.cx,
-                self.state,
-                log,
+                &_github_pass::PassRuntime {
+                    state: self.state,
+                    log,
+                    gate: self.outside_gate,
+                    clock: self.clock,
+                },
                 considered,
                 _github_pass::CandidateObservation {
                     observed,
                     gate_hold,
                 },
                 &mut trigger,
-                self.clock,
             );
             if effective_sweep && !completed {
                 owed.sweep = true;

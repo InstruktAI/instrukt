@@ -5,7 +5,7 @@
 //! Code owns facts, the three integrity invariants (no interference,
 //! independent exact-SHA review gate at integrate, human-owned approval
 //! gates), and runner dispatch. All activity routing lives in prose
-//! procedures for the unified `todo-orchestrator`.
+//! procedures for the unified `todo-owner`.
 
 mod _coverage;
 mod _finding;
@@ -33,9 +33,9 @@ pub use _provider::{
     ApprovalStatus, ArtifactFact, AttemptFact, BuildReviewBinding, BuildReviewFact, DriftStatus,
     GatesFact, IntegrateGateStatus, IrreversibilityFact, PrerequisiteFact, PrerequisiteStanding,
     ReviewFact, TodoLedger, VerificationBinding, VerificationFact, WorkspaceFact,
-    authorized_task_plan, current_irreversibility_sign_off, irreversibility_sign_off_owed,
-    prd_approval_satisfied, task_approval_satisfied, waiting_for_human_approval,
-    waiting_for_irreversibility_sign_off,
+    authorized_task_plan, current_irreversibility_sign_off, dispatch_phase,
+    irreversibility_sign_off_owed, prd_approval_satisfied, task_approval_satisfied,
+    waiting_for_human_approval, waiting_for_irreversibility_sign_off,
 };
 pub use _schema::WorkflowSchema;
 pub use _service::{

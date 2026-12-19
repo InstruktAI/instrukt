@@ -546,6 +546,12 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
         "--reason",
         "permanently drops audit table",
     ]);
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", "gh-ap5", "--build-started"])
+        .assert()
+        .failure();
 
     // First tick reflects issue, uploads preparation artifacts, applies needs-sign-off, does not dispatch.
     tracked.tick();
@@ -686,7 +692,7 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
     identity: <id 1>
     record status: active
     created: <time> by Test Developer
-    revision: 9
+    revision: 10
     intent:
       Drop legacy audit table.
     reflection: reflected to GitHub
@@ -694,8 +700,8 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
     claim: held since <time> by session t3:<orch-session>
     hold: none
     sessions:
-      todo-orchestrator/1: t3:<orch-session>
-        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+      todo-owner/1: t3:<orch-session>
+        key: instrukt:todo:demo/<id 1>:todo-owner:1
         branch: gh-ap5/work; base: <commit 1>
         worktree: [TMP]/t3-state/worktrees/<orch-session>
     artifacts:
@@ -708,7 +714,8 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
     stamps:
       #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:plan-reviewer, model unknown, eval <digest 4>
       #5 <time> irreversible: true — permanently drops audit table — by Test Developer, eval <digest 4>
-      #6 <time> irreversibility approved by a human — <digest 5>, action #1#1018 (needs-sign-off unlabeled) — by @alice, eval <digest 4>
+      #6 <time> irreversibility wait — preparation <digest 5> — by Test Developer, eval <digest 4>
+      #7 <time> irreversibility approved by a human — <digest 5>, action #1#1018 (needs-sign-off unlabeled) — by @alice, eval <digest 4>
     workspace:
       branch: gh-ap5/work
       worktree: [TMP]/t3-state/worktrees/<orch-session> (clean)
@@ -778,6 +785,12 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
         "--reason",
         "in-place token re-keying cannot be reverted",
     ]);
+    tracked
+        .env
+        .instrukt(tracked.repo.path())
+        .args(["todo", "stamp", "gh-irr-mention", "--build-started"])
+        .assert()
+        .failure();
 
     tracked.tick();
     assert_eq!(tracked.rt.started_count(), 0);
@@ -884,7 +897,7 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
     identity: <id 1>
     record status: active
     created: <time> by Test Developer
-    revision: 10
+    revision: 11
     intent:
       Migrate payment tokens.
     reflection: pending: not yet reflected
@@ -892,8 +905,8 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
     claim: held since <time> by session t3:<orch-session>
     hold: none
     sessions:
-      todo-orchestrator/1: t3:<orch-session>
-        key: instrukt:todo:demo/<id 1>:todo-orchestrator:1
+      todo-owner/1: t3:<orch-session>
+        key: instrukt:todo:demo/<id 1>:todo-owner:1
         branch: gh-irr-mention/work; base: <commit 1>
         worktree: [TMP]/t3-state/worktrees/<orch-session>
     artifacts:
@@ -906,8 +919,9 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
     stamps:
       #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:plan-reviewer, model unknown, eval <digest 4>
       #5 <time> irreversible: true — in-place token re-keying cannot be reverted — by Test Developer, eval <digest 4>
-      #6 <time> changes requested on irreversibility: @instruktai-author Please add a backup export step before re-keying. — <digest 5>, source https://github.test/acme/demo/issues/1#issuecomment-1016, writers alice — by @alice (issue-comment:1016), eval <digest 4>
-      #7 <time> irreversibility approved by a human — <digest 5>, source https://github.test/acme/demo/issues/1#issuecomment-1018, writers alice — words: @instruktai-author Backup export verified externally — signed off to proceed. — by @alice (issue-comment:1018), eval <digest 4>
+      #6 <time> irreversibility wait — preparation <digest 5> — by Test Developer, eval <digest 4>
+      #7 <time> changes requested on irreversibility: @instruktai-author Please add a backup export step before re-keying. — <digest 5>, source https://github.test/acme/demo/issues/1#issuecomment-1016, writers alice — by @alice (issue-comment:1016), eval <digest 4>
+      #8 <time> irreversibility approved by a human — <digest 5>, source https://github.test/acme/demo/issues/1#issuecomment-1018, writers alice — words: @instruktai-author Backup export verified externally — signed off to proceed. — by @alice (issue-comment:1018), eval <digest 4>
     workspace:
       branch: gh-irr-mention/work
       worktree: [TMP]/t3-state/worktrees/<orch-session> (clean)

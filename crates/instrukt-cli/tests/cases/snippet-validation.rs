@@ -115,10 +115,6 @@ fn valid_tree(repo: &Repo) {
         ),
     )
     .write(
-        "docs/domain/acme/baseline.md",
-        "@~/.instrukt/docs/acme/policy/rules.md\n@~/.instrukt/docs/acme/procedure/listen.md\n",
-    )
-    .write(
         "docs/domain/acme/index.yaml",
         "description: The acme way of working.\nskill: false\nexpanded: [acme/policy/rules]\n",
     )
@@ -155,10 +151,6 @@ fn valid_tree(repo: &Repo) {
     )
     .write("docs/project/design/retired.md", &snippet("design", "", ""))
     .write("docs/project/design/retired.drop-it.md", "")
-    .write(
-        "docs/project/baseline.md",
-        "@docs/project/design/shape.md\n",
-    )
     .write(
         "docs/project/adr/0049-choice.md",
         "---\ndescription: A choice.\ndate: 2026-01-02\nnumber: 0049\n---\n\n# Choice — ADR\n\n\
@@ -219,15 +211,6 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
             ),
         )
         .write(
-            "docs/domain/acme/procedure/ghostly.md",
-            &snippet(
-                "procedure",
-                "role: haunter\nactivation_trigger: At night.\n\
-                 dispatch:\n  agent: [claude, ghost]\n  tier: strong\n",
-                "",
-            ),
-        )
-        .write(
             "docs/project/adr/0001-choice.md",
             "---\ndescription: A choice.\n---\n\n# Choice — ADR\n\n## Context\n\n## Decision\n\n## Consequences\n",
         )
@@ -269,16 +252,6 @@ fn every_broken_snippet_is_reported_in_one_run_with_its_file_and_what_is_wrong()
             ),
         )
         .write("docs/project/spec/pending.Not_A_Slug.md", &snippet("spec", "", ""))
-        // Baselines
-        .write(
-            "docs/domain/acme/baseline-progressive.md",
-            "@~/.instrukt/docs/acme/policy/rules.md\n@~/.instrukt/docs/acme/principle/shape.md\nnot a reference\n",
-        )
-        .write(
-            "docs/project/baseline.md",
-            "@~/.instrukt/docs/acme/bundle.md\n@docs/project/design/shape.md\n\
-             @~/.instrukt/docs/acme/principle/care.md\n",
-        )
         // Workflow flavor
         .write("docs/domain/acme/workflow/workflow.yaml", "roles: not-a-list\n")
         // Directives

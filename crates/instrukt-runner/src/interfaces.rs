@@ -156,9 +156,7 @@ pub struct PickupCandidate {
 pub struct ActiveTodoSummary {
     pub id: String,
     pub slug: TodoSlug,
-    pub kind: TodoKind,
     pub claimed_session: Option<SessionRef>,
-    pub has_claim: bool,
 }
 
 /// Which todos work offers for pickup.
@@ -420,10 +418,7 @@ pub struct ReflectionReport {
 pub enum MentionStanding {
     /// Active, unheld, and in its orchestrator's hands (claimed, waiting for
     /// human approval, or eligible for automatic pickup on this tick).
-    OrchestratorAvailable {
-        waiting_for_human_approval: bool,
-        live_session: Option<SessionRef>,
-    },
+    OrchestratorAvailable,
     /// Blocked on one or more undelivered prerequisites.
     WaitingOnPrerequisites(Vec<TodoSlug>),
     /// Active and unheld, but withheld from automatic pickup by
@@ -902,15 +897,10 @@ pub enum WorkflowInterfaceError {
 }
 
 /// The dispatch lane for a todo (`work-dispatch`, "Todo pickup").
-///
-/// `Prepare` is retained for deserializing legacy bindings and envelopes;
-/// all new todo orchestrator dispatches use `Work`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Lane {
-    /// Legacy preparation lane (deserialization compatibility only).
-    Prepare,
-    /// Unified todo orchestrator lane (`todo-orchestrator`).
+    /// Unified todo driver lane (`todo-owner`).
     Work,
     /// An authorized task ready to wake its preparing session when due
     /// (`task-timing`, "Task and schedule").
@@ -1463,6 +1453,19 @@ pub trait CompanyPorts: Send + Sync {
             "hosted company history catalog is unavailable".into(),
         ))
     }
+    /// Delivers a private MCP sign-in direct message directly through a company
+    /// connector outside any SQLite lock.
+    fn send_sign_in_direct_message(
+        &self,
+        _home: &instrukt_core::home::Home,
+        _env: &instrukt_core::config::Env,
+        _message: crate::mcp::SignInDirectMessage<'_>,
+        _now: jiff::Timestamp,
+    ) -> Result<(), CompanyError> {
+        Err(CompanyError(
+            "sign-in direct message delivery is unavailable".into(),
+        ))
+    }
     /// Runs bounded periodic conversation maintenance (settled
     /// `conversation_turns` retention pruning and removed-connector cleanup).
     fn maintain_conversations(
@@ -1472,15 +1475,6 @@ pub trait CompanyPorts: Send + Sync {
         _now: jiff::Timestamp,
     ) -> Result<(), CompanyError> {
         Ok(())
-    }
-    /// Pre-reads `MAX(retained_until)` per `(company, connector)` read-only
-    /// from legacy `state/connector-read-back.sqlite` (refusing symlinks;
-    /// empty map when absent) for atomic schema v51 watermark reconciliation.
-    fn legacy_read_back_watermarks(
-        &self,
-        _home: &instrukt_core::home::Home,
-    ) -> Result<std::collections::BTreeMap<(String, String), i64>, CompanyError> {
-        Ok(std::collections::BTreeMap::new())
     }
     /// Computes the compact masked `packet_ref` digest from `(source, boundary)`
     /// for cold-history membership and v51 backfill.
@@ -1533,24 +1527,6 @@ pub trait CompanyPorts: Send + Sync {
         home: &instrukt_core::home::Home,
         root: &std::path::Path,
     ) -> Result<ProposalStoreCondition, CompanyError>;
-    /// Legacy per-company `knowledge-proposals.db` / sidecar / lock files
-    /// waiting for backup-first migration and cleanup at the upgrade boundary.
-    fn pending_legacy_proposal_stores(
-        &self,
-        _home: &instrukt_core::home::Home,
-    ) -> Result<Vec<LegacyProposalStore>, CompanyError> {
-        Ok(Vec::new())
-    }
-    /// Migrates every pending row of `company`'s legacy `knowledge-proposals.db`
-    /// into lock-free per-commit JSON files and removes the legacy DB, sidecar,
-    /// and lock files. Returns the number of rows migrated.
-    fn migrate_legacy_proposal_store(
-        &self,
-        _home: &instrukt_core::home::Home,
-        _company: &instrukt_core::ids::ProjectSlug,
-    ) -> Result<usize, CompanyError> {
-        Ok(0)
-    }
     /// Deliver an operator alert directly through the referenced company home's
     /// declared connector (`anomaly-notification`). Executes outside any SQLite
     /// lock.
@@ -1587,15 +1563,6 @@ pub enum ProposalSource {
     /// trusted human GitHub author, admitted on its canonical diff and strict
     /// company-knowledge path guard without local proposal records.
     TrustedHumanPullRequest,
-}
-
-/// A legacy per-company SQLite knowledge-proposal store waiting for upgrade
-/// migration into per-commit JSON files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegacyProposalStore {
-    pub company: instrukt_core::ids::ProjectSlug,
-    pub db_path: Option<std::path::PathBuf>,
-    pub legacy_files: Vec<std::path::PathBuf>,
 }
 
 /// A recorded commit whose speaker could not be established.

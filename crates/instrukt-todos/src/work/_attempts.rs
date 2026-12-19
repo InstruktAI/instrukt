@@ -123,14 +123,9 @@ fn dispatch_admitted(
             assignment.attempt, assignment.role
         ))
     };
-    let Some((live, withdrawing)) = s.confirmed(index)? else {
+    let Some(live) = s.confirmed(index)? else {
         return Err(not_admitted("the todo is gone from this computer's record"));
     };
-    if withdrawing {
-        return Err(not_admitted(
-            "the todo's withdrawal is releasing its working resources",
-        ));
-    }
     let record = &live.record;
     let caller = s.caller_session()?;
     let machine = s.machine()?;
@@ -505,10 +500,7 @@ impl Work {
             role: role.clone(),
             attempt: number,
             semantic_key: key.clone(),
-            title: instrukt_runner::runtime::thread_title(
-                &format!("{role} · {}", record.slug),
-                &key,
-            ),
+            title: format!("{role} · {}", record.slug),
             worktree: worktree.clone(),
             branch: branch.clone(),
             base: base.clone(),
@@ -894,7 +886,7 @@ fn claimed_elsewhere() -> WorkError {
 /// unbound runner reservation, supersedes an earlier session's.
 fn recorded_driver<'a>(record: &'a TodoRecord, role: &RoleName) -> Option<&'a Binding> {
     record.bindings.iter().rev().find(|b| {
-        super::_ports::matches_driver_role(&b.role, role)
+        &b.role == role
             && b.attempt.assignment == AssignmentKind::Driver
             && b.attempt.failed_at.is_none()
     })
@@ -969,7 +961,7 @@ fn driver_claim<'a>(
         Some(_) => return Err(claimed_elsewhere()),
     };
     let existing = record.bindings.iter().rev().find(|b| {
-        super::_ports::matches_driver_role(&b.role, role)
+        &b.role == role
             && b.attempt.assignment == AssignmentKind::Driver
             && b.attempt.released_at.is_none()
     });
@@ -1212,9 +1204,7 @@ impl Work {
             .driver
             .and_then(|b| b.attempt.native_placement.as_ref())
             .map(|p| p.title.clone())
-            .unwrap_or_else(|| {
-                instrukt_runner::runtime::thread_title(&format!("{role} · {todo}"), &entry.key)
-            });
+            .unwrap_or_else(|| format!("{role} · {todo}"));
         let EntryAdmission {
             admission,
             number,
@@ -1265,22 +1255,8 @@ impl Work {
             })?;
         }
         if admission == Admission::Place {
-            let now = s.now;
             s.commit("todo workspace placement", |s| {
-                let record = &mut s.items[index].record;
-                // Retire any unreleased legacy prepare-orchestrator driver binding
-                // (and any unbound legacy work-orchestrator reservation) now that
-                // the unified todo-orchestrator owns `<slug>/work`.
-                for b in &mut record.bindings {
-                    if b.attempt.assignment == AssignmentKind::Driver
-                        && b.attempt.released_at.is_none()
-                        && (b.role.as_str() == "prepare-orchestrator"
-                            || (b.role.as_str() == "work-orchestrator" && b.session.is_none()))
-                    {
-                        b.attempt.released_at = Some(now);
-                    }
-                }
-                record.bindings.push(Binding {
+                s.items[index].record.bindings.push(Binding {
                     role: role.clone(),
                     session: caller.clone(),
                     worktree: path.clone(),
@@ -1534,10 +1510,10 @@ mod tests {
     }
 
     fn orchestrator_role() -> RoleName {
-        RoleName::parse("todo-orchestrator").unwrap()
+        RoleName::parse("todo-owner").unwrap()
     }
 
-    /// A todo-orchestrator driver attempt bound to `bound` in `tree` on
+    /// A todo-owner driver attempt bound to `bound` in `tree` on
     /// branch `work`, recorded under the T3 runtime.
     fn driver_binding(bound: &str, tree: &Path, released: bool) -> Binding {
         Binding {
@@ -1548,7 +1524,7 @@ mod tests {
                 runtime: Some(t3_runtime()),
                 assignment: AssignmentKind::Driver,
                 number: 1,
-                semantic_key: "demo/bug-fix:todo-orchestrator:1".into(),
+                semantic_key: "demo/bug-fix:todo-owner:1".into(),
                 branch: Some("work".into()),
                 released_at: released.then(|| jiff::Timestamp::from_second(4).unwrap()),
                 ..Default::default()
@@ -1680,7 +1656,7 @@ mod tests {
         assert_eq!(entry.number, 1);
         assert_eq!(
             entry.key,
-            keyed::todo_key("demo", record.id.as_str(), "todo-orchestrator", 1)
+            keyed::todo_key("demo", record.id.as_str(), "todo-owner", 1)
         );
     }
 
@@ -1720,7 +1696,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(entry.admission, Admission::Bound { reopen: false });
-        assert_eq!(entry.key, "demo/bug-fix:todo-orchestrator:1");
+        assert_eq!(entry.key, "demo/bug-fix:todo-owner:1");
     }
 
     #[test]
@@ -1742,7 +1718,7 @@ mod tests {
         .unwrap();
         assert_eq!(entry.admission, Admission::Bound { reopen: true });
         assert_eq!(entry.number, 1);
-        assert_eq!(entry.key, "demo/bug-fix:todo-orchestrator:1");
+        assert_eq!(entry.key, "demo/bug-fix:todo-owner:1");
     }
 
     #[test]
@@ -1809,11 +1785,11 @@ mod tests {
     }
 
     /// Native placement evidence for `caller` in `tree` at its head, for
-    /// the record's first new todo-orchestrator attempt.
+    /// the record's first new todo-owner attempt.
     fn placement_evidence(record: &TodoRecord, caller: &str, tree: &Path) -> DriverPlacement {
-        let key = keyed::todo_key("demo", record.id.as_str(), "todo-orchestrator", 1);
+        let key = keyed::todo_key("demo", record.id.as_str(), "todo-owner", 1);
         DriverPlacement {
-            title: "todo-orchestrator · bug-fix".into(),
+            title: "todo-owner · bug-fix".into(),
             session: session(caller),
             key,
             worktree: tree.to_path_buf(),
@@ -1849,7 +1825,7 @@ mod tests {
         let role = orchestrator_role();
         let caller = session("driver-1");
         let mut proof = placement_evidence(&record, "driver-1", repo.path());
-        proof.key = "demo/bug-fix:todo-orchestrator:9".into();
+        proof.key = "demo/bug-fix:todo-owner:9".into();
         assert!(matches!(
             decide(
                 &record,
@@ -1872,7 +1848,7 @@ mod tests {
         let role = orchestrator_role();
         let caller = session("driver-1");
         let mut proof = placement_evidence(&record, "driver-1", repo.path());
-        proof.key = "demo/bug-fix:todo-orchestrator:1".into();
+        proof.key = "demo/bug-fix:todo-owner:1".into();
         assert!(matches!(
             decide(
                 &record,
@@ -1883,58 +1859,6 @@ mod tests {
             ),
             Err(WorkError::Refused(_))
         ));
-    }
-
-    /// The released driver binding of the retired `work-orchestrator` role,
-    /// bound to `bound` in `tree`.
-    fn retired_driver_binding(bound: &str, tree: &Path) -> Binding {
-        let mut binding = driver_binding(bound, tree, true);
-        binding.role = RoleName::parse("work-orchestrator").unwrap();
-        binding.attempt.semantic_key = "demo/bug-fix:work-orchestrator:1".into();
-        binding
-    }
-
-    #[test]
-    fn admission_refuses_evidence_from_the_retired_role_recorded_orchestrator() {
-        let (repo, _, _) = shared_worktree();
-        let mut record = base_record();
-        record
-            .bindings
-            .push(retired_driver_binding("driver-1", repo.path()));
-        let role = orchestrator_role();
-        let caller = session("driver-1");
-        let proof = placement_evidence(&record, "driver-1", repo.path());
-        assert!(matches!(
-            decide(
-                &record,
-                &role,
-                Some(&caller),
-                &in_workspace(repo.path()),
-                Some(&proof)
-            ),
-            Err(WorkError::Refused(_))
-        ));
-    }
-
-    #[test]
-    fn admission_reopens_the_retired_role_recorded_orchestrator_without_evidence() {
-        let (repo, _, _) = shared_worktree();
-        let mut record = base_record();
-        record
-            .bindings
-            .push(retired_driver_binding("driver-1", repo.path()));
-        let role = orchestrator_role();
-        let caller = session("driver-1");
-        let entry = decide(
-            &record,
-            &role,
-            Some(&caller),
-            &in_workspace(repo.path()),
-            None,
-        )
-        .unwrap();
-        assert_eq!(entry.admission, Admission::Bound { reopen: true });
-        assert_eq!(entry.key, "demo/bug-fix:work-orchestrator:1");
     }
 
     #[test]

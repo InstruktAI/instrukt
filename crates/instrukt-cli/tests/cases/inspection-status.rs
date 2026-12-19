@@ -329,8 +329,10 @@ fn strict_inspection_creates_no_files_in_home_or_log_destinations() {
     )
     .unwrap();
     let before = filesystem(&env.path(""));
+    // Without platform docs published yet, `--check` reports them missing
+    // while still creating zero files, locks, or logs.
     env.run(env.home(), ["install", "--check", "--json"])
-        .success();
+        .failure();
     assert_eq!(before, filesystem(&env.path("")));
     status(&env, env.home());
     assert_eq!(before, filesystem(&env.path("")));
@@ -353,22 +355,32 @@ fn admission_reads_existing_database_and_live_wal_without_creating_or_changing_f
     )
     .unwrap();
     env.set_env("T3CODE_THREAD_ID", "caller");
-    let before = filesystem(env.home());
+    let before = common::Snapshot::over(vec![], vec![env.home().into()]);
+    let db_bytes = std::fs::read(home.state_db_file()).unwrap();
     status(&env, env.home());
-    assert_eq!(before, filesystem(env.home()));
+    let changed = before.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "status changed {changed:?}");
+    assert_eq!(std::fs::read(home.state_db_file()).unwrap(), db_bytes);
     let writer = Connection::open(home.state_db_file()).unwrap();
     writer
         .execute_batch("PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;")
         .unwrap();
     writer.execute("INSERT INTO runtime_bindings(runtime,semantic_key,kind,subject,session,checkout,accepted) VALUES('t3','inspection-live-key','standing','subject','t3:caller',?1,1)",[env.home().to_str().unwrap()]).unwrap();
-    let before = filesystem(env.home());
+    let wal_path = home.state_db_file().with_file_name("instrukt.db-wal");
+    let before = common::Snapshot::over(vec![], vec![env.home().into()]);
+    let db_bytes = std::fs::read(home.state_db_file()).unwrap();
+    let wal_bytes = std::fs::read(&wal_path).unwrap();
+    assert!(!wal_bytes.is_empty());
     let result = env.run(env.home(), ["status", "--json"]).failure();
     let report: serde_json::Value = serde_json::from_slice(&result.get_output().stdout).unwrap();
     let errors = serde_json::to_string_pretty(&report["runtime"]["errors"])
         .unwrap()
         .replace(env.path("").to_str().unwrap(), "[TMP]");
     insta::assert_snapshot!("live_wal_admission_errors", errors);
-    assert_eq!(before, filesystem(env.home()));
+    let changed = before.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "live WAL status changed {changed:?}");
+    assert_eq!(std::fs::read(home.state_db_file()).unwrap(), db_bytes);
+    assert_eq!(std::fs::read(&wal_path).unwrap(), wal_bytes);
 }
 #[test]
 fn foreign_checkout_edits_cannot_change_machine_status_or_its_exit_status() {

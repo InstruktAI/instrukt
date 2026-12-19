@@ -1,10 +1,11 @@
-//! Loopback HTTP S3-compatible mock server for real-binary `TestEnv` home
-//! backup and restore integration tests (`home-backup`).
+//! Shared loopback HTTP S3-compatible mock server for backup/restore
+//! integration tests across `instrukt-runner` and `instrukt-cli`.
 //!
 //! Strictly verifies SigV4 `Authorization` headers and forbids `aws-chunked` /
 //! streaming-trailer checksum headers on every `PutObject` and `UploadPart`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
@@ -28,9 +29,17 @@ pub struct FakeS3State {
     pub next_upload_id: u64,
     pub missing_auth_requests: Vec<String>,
     pub forbidden_headers: Vec<String>,
+    pub upload_part_count: usize,
+    pub upload_part_copy_ranges: Vec<String>,
     pub head_size_override: Option<usize>,
+    pub fail_copy: bool,
     pub fail_copy_once: bool,
+    /// `(key_prefix, status_code, body)` fault rules evaluated on single `PUT`.
+    pub fail_put_prefixes: Vec<(String, u16, String)>,
+    /// `(key_prefix, status_code)` fault rules evaluated on `DELETE`.
+    pub fail_delete_prefixes: Vec<(String, u16)>,
     pub aborted_uploads: Vec<(String, String)>,
+    pub deleted_keys: Vec<String>,
 }
 
 pub struct FakeS3 {
@@ -41,15 +50,15 @@ pub struct FakeS3 {
 }
 
 impl FakeS3 {
-    pub fn start() -> anyhow::Result<Self> {
+    pub fn start() -> io::Result<Self> {
         let server = Arc::new(
             tiny_http::Server::http("127.0.0.1:0")
-                .map_err(|err| anyhow::anyhow!("bind fake S3 server: {err}"))?,
+                .map_err(|err| io::Error::other(format!("bind fake S3 server: {err}")))?,
         );
         let addr = server
             .server_addr()
             .to_ip()
-            .ok_or_else(|| anyhow::anyhow!("fake S3 server bound without IP address"))?;
+            .ok_or_else(|| io::Error::other("fake S3 server bound without IP address"))?;
         let endpoint = format!("http://127.0.0.1:{}", addr.port());
         let state = Arc::new(Mutex::new(FakeS3State::default()));
         let srv = Arc::clone(&server);
@@ -334,6 +343,7 @@ fn handle_request(mut req: tiny_http::Request, state: &Arc<Mutex<FakeS3State>>) 
                 .get("x-amz-copy-source-range")
                 .cloned()
                 .unwrap_or_default();
+            st.upload_part_copy_ranges.push(range.clone());
             let Some((start, end)) = parse_byte_range(&range) else {
                 let _ = req.respond(tiny_http::Response::empty(400));
                 return;
@@ -358,7 +368,7 @@ fn handle_request(mut req: tiny_http::Request, state: &Arc<Mutex<FakeS3State>>) 
             }
         }
         "PUT" if headers.contains_key("x-amz-copy-source") => {
-            if st.fail_copy_once {
+            if st.fail_copy || st.fail_copy_once {
                 st.fail_copy_once = false;
                 let _ = req.respond(tiny_http::Response::empty(403));
                 return;
@@ -382,6 +392,7 @@ fn handle_request(mut req: tiny_http::Request, state: &Arc<Mutex<FakeS3State>>) 
                 .get("partNumber")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0);
+            st.upload_part_count += 1;
             if let Some(upload) = st.uploads.get_mut(&upload_id) {
                 upload.parts.insert(part_num, body);
                 let mut resp = tiny_http::Response::empty(200);
@@ -395,6 +406,16 @@ fn handle_request(mut req: tiny_http::Request, state: &Arc<Mutex<FakeS3State>>) 
             }
         }
         "PUT" => {
+            if let Some((_, status, fault_body)) = st
+                .fail_put_prefixes
+                .iter()
+                .find(|(prefix, _, _)| key.starts_with(prefix))
+                .cloned()
+            {
+                let _ = req
+                    .respond(tiny_http::Response::from_string(fault_body).with_status_code(status));
+                return;
+            }
             st.objects.insert(
                 key,
                 StoredObject {
@@ -415,6 +436,16 @@ fn handle_request(mut req: tiny_http::Request, state: &Arc<Mutex<FakeS3State>>) 
             let _ = req.respond(tiny_http::Response::empty(204));
         }
         "DELETE" => {
+            st.deleted_keys.push(key.clone());
+            if let Some(status) = st
+                .fail_delete_prefixes
+                .iter()
+                .find(|(prefix, _)| key.starts_with(prefix))
+                .map(|(_, status)| *status)
+            {
+                let _ = req.respond(tiny_http::Response::empty(status));
+                return;
+            }
             st.objects.remove(&key);
             let _ = req.respond(tiny_http::Response::empty(204));
         }

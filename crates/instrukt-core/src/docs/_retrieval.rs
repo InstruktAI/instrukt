@@ -31,7 +31,7 @@ use crate::git;
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug, SnippetId, TodoSlug};
 use crate::index::{DroppedEntry, GlobalIndex, IndexEntry, IndexScope};
-use crate::publication::{PublishedRecord, position_owners};
+use crate::publication::{PublishedRecord, ReleaseRecord, position_owners};
 
 /// Caller relationship governing snippet visibility admission across
 /// retrieval (`project/instrukt/spec/feature/docs/progressive-retrieval`).
@@ -81,7 +81,7 @@ impl ReadAccess {
 
 /// What `docs index` lists. Every filter only narrows; an empty list is no
 /// filter.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct IndexRequest<'a> {
     pub home: &'a Home,
     /// The caller's working directory: the project it stands in.
@@ -91,12 +91,13 @@ pub struct IndexRequest<'a> {
     pub domains: &'a [String],
     pub areas: &'a [Taxonomy],
     pub target: Option<&'a TodoSlug>,
+    pub target_workspace: Option<&'a dyn crate::interfaces::TodoTargetWorkspace>,
     pub project: Option<&'a ProjectSlug>,
     pub access: ReadAccess,
 }
 
 /// What `docs get` reads.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GetRequest<'a> {
     pub env: &'a crate::config::Env,
     pub home: &'a Home,
@@ -106,6 +107,7 @@ pub struct GetRequest<'a> {
     pub ids: &'a [String],
     pub closure: bool,
     pub target: Option<&'a TodoSlug>,
+    pub target_workspace: Option<&'a dyn crate::interfaces::TodoTargetWorkspace>,
     pub access: ReadAccess,
 }
 
@@ -160,14 +162,10 @@ impl TargetWorkspace {
 }
 
 fn target_workspace(
-    home: &Home,
     caller: &Caller,
     target: Option<&TodoSlug>,
+    lookup: Option<&dyn crate::interfaces::TodoTargetWorkspace>,
 ) -> Result<Option<TargetWorkspace>, DocsError> {
-    use crate::state_db::{
-        StateDbError, StateRead,
-        rusqlite::{OptionalExtension, params},
-    };
     let Some(target) = target else {
         return Ok(None);
     };
@@ -178,35 +176,17 @@ fn target_workspace(
             path: "--target".into(),
             reason: "target documentation needs its project".into(),
         })?;
-    // A documentation read inspects the work record; it never migrates it.
-    let state = StateRead::open(&home.opened(crate::home::Opening::Quiet))?.ok_or_else(|| {
-        DocsError::ConfigUnresolved {
-            path: target.to_string(),
-            reason: "target todo has no work record".into(),
-        }
+    let lookup = lookup.ok_or_else(|| DocsError::ConfigUnresolved {
+        path: target.to_string(),
+        reason: "target todo has no work record".into(),
     })?;
-    let recorded: bool = state
-        .conn()
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM todos WHERE project=?1 AND slug=?2)",
-            params![project.as_str(), target.as_str()],
-            |r| r.get(0),
-        )
-        .map_err(StateDbError::sqlite(state.path()))?;
-    if !recorded {
+    let Some(record) = lookup.target_workspace(project, target)? else {
         return Err(DocsError::ConfigUnresolved {
             path: target.to_string(),
             reason: "target todo has no work record".into(),
         });
-    }
-    let branch: Option<String> = state.conn().query_row(
-        "SELECT json_extract(b.evidence,'$.branch') FROM session_bindings b JOIN todos t ON t.id=b.todo_id WHERE t.project=?1 AND t.slug=?2 AND json_extract(b.evidence,'$.assignment')='driver' AND json_extract(b.evidence,'$.lane') IN ('work','prepare') ORDER BY CASE WHEN json_extract(b.evidence,'$.lane')='work' THEN 0 ELSE 1 END, b.attempt DESC LIMIT 1",
-        params![project.as_str(),target.as_str()], |r|r.get(0)
-    ).optional().map_err(StateDbError::sqlite(state.path()))?.flatten();
-    let candidates = match branch {
-        Some(branch) => vec![branch],
-        None => vec![format!("{target}/work"), format!("{target}/prepare")],
     };
+    let branch = record.branch.unwrap_or_else(|| format!("{target}/work"));
     let root = caller
         .repo_root
         .as_ref()
@@ -215,27 +195,17 @@ fn target_workspace(
             reason: "target needs a registered checkout".into(),
         })?;
     let listing = git::run(root, ["worktree", "list", "--porcelain"])?;
-    let found = candidates.iter().find_map(|branch| {
-        listing
-            .split("\n\n")
-            .find(|entry| {
-                entry
-                    .lines()
-                    .any(|l| l == format!("branch refs/heads/{branch}"))
-            })
-            .and_then(|entry| entry.lines().find_map(|l| l.strip_prefix("worktree ")))
-            .map(|p| (branch.clone(), PathBuf::from(p)))
-    });
-    let Some((branch, path)) = found else {
-        let approved: Option<String> = state.conn().query_row(
-            "SELECT COALESCE(
-                (SELECT delivered_commit FROM todos WHERE project=?1 AND slug=?2 AND delivered_commit IS NOT NULL),
-                (SELECT json_extract(s.evidence,'$.head') FROM stamps s JOIN todos t ON t.id=s.todo_id WHERE t.project=?1 AND t.slug=?2 AND s.fact='preparation_head_reviewed' AND json_extract(s.evidence,'$.verdict')='approve' ORDER BY s.sequence DESC LIMIT 1)
-            )",
-            params![project.as_str(), target.as_str()],
-            |r| r.get(0),
-        ).optional().map_err(StateDbError::sqlite(state.path()))?.flatten();
-        if let Some(head) = approved {
+    let found = listing
+        .split("\n\n")
+        .find(|entry| {
+            entry
+                .lines()
+                .any(|l| l == format!("branch refs/heads/{branch}"))
+        })
+        .and_then(|entry| entry.lines().find_map(|l| l.strip_prefix("worktree ")))
+        .map(PathBuf::from);
+    let Some(path) = found else {
+        if let Some(head) = record.delivered_commit {
             let main = crate::github::default_branch(root)?;
             let remote = format!("refs/remotes/origin/{main}");
             let reference = if git::succeeds(root, ["show-ref", "--verify", "--quiet", &remote])? {
@@ -247,12 +217,14 @@ fn target_workspace(
                 return Ok(None);
             }
         }
-        return Err(DocsError::ConfigUnresolved{path:target.to_string(),reason:"todo worktree is missing and its integration is unconfirmed; no main-checkout fallback".into()});
+        return Err(DocsError::ConfigUnresolved {
+            path: target.to_string(),
+            reason: "todo worktree is missing and its integration is unconfirmed; no main-checkout fallback".into(),
+        });
     };
-    let mut prior_slugs=state.conn().prepare("SELECT a.slug FROM todo_aliases a JOIN todos t ON t.id=a.todo_id WHERE t.project=?1 AND t.slug=?2 ORDER BY a.rowid").map_err(StateDbError::sqlite(state.path()))?.query_map(params![project.as_str(),target.as_str()],|r|r.get::<_,String>(0)).map_err(StateDbError::sqlite(state.path()))?.collect::<Result<Vec<_>,_>>().map_err(StateDbError::sqlite(state.path()))?.into_iter().map(|slug|TodoSlug::parse(&slug).map_err(|error|DocsError::ConfigUnresolved {path:target.to_string(),reason:error.to_string()})).collect::<Result<Vec<_>,_>>()?;
+    let mut prior_slugs = record.prior_slugs;
     if let Some(original) = branch
         .strip_suffix("/work")
-        .or_else(|| branch.strip_suffix("/prepare"))
         .and_then(|slug| TodoSlug::parse(slug).ok())
         && !prior_slugs.contains(&original)
     {
@@ -312,7 +284,7 @@ const AREAS: &str = "principle|concept|policy|procedure|design|spec|adr";
 pub fn index(req: &IndexRequest<'_>) -> Result<String, DocsError> {
     let started = Instant::now();
     let caller = Caller::of(req.cwd)?;
-    let target = target_workspace(req.home, &caller, req.target)?;
+    let target = target_workspace(&caller, req.target, req.target_workspace)?;
     let (index, dropped) = readable_index(req.home)?;
     let Some(mut index) = index.or_else(|| target.as_ref().map(|_| GlobalIndex::default())) else {
         return Ok(nothing_published());
@@ -491,6 +463,19 @@ fn source_line(
     owner: &ProjectSlug,
     folder: &str,
 ) -> Result<Option<String>, DocsError> {
+    if owner.is_release_owner() {
+        let Some(record) = ReleaseRecord::load(home)? else {
+            return Ok(None);
+        };
+        return Ok(Some(match record.commit {
+            Some(commit) => format!(
+                "# Source of {name}: instrukt release {} — commit {}",
+                record.version,
+                commit.as_str()
+            ),
+            None => format!("# Source of {name}: instrukt release {}", record.version),
+        }));
+    }
     let Some(record) = PublishedRecord::load(home, owner)? else {
         return Ok(None);
     };
@@ -545,7 +530,7 @@ fn slugs<'a>(slugs: impl IntoIterator<Item = &'a TodoSlug>) -> String {
 pub fn get(req: &GetRequest<'_>) -> Result<Reading, DocsError> {
     let started = Instant::now();
     let caller = Caller::of(req.cwd)?;
-    let target = target_workspace(req.home, &caller, req.target)?;
+    let target = target_workspace(&caller, req.target, req.target_workspace)?;
     let (index, dropped) = readable_index(req.home)?;
     let Some(mut index) = index.or_else(|| target.as_ref().map(|_| GlobalIndex::default())) else {
         return Err(DocsError::UnknownIds {
@@ -1195,7 +1180,7 @@ impl<'i> Reader<'i> {
                 }
                 // A path reference or a malformed entry is validation's
                 // finding; it names nothing a read can follow.
-                Some(RefTarget::Bundle(_) | RefTarget::LocalFile(_)) | None => {
+                None => {
                     cannot("names no snippet or domain", items)?;
                 }
             }
@@ -1256,7 +1241,7 @@ impl<'i> Reader<'i> {
                             None => into.left_out.push(format!("{domain} (no {INDEX_FILE})")),
                         }
                     }
-                    Some(RefTarget::Bundle(_) | RefTarget::LocalFile(_)) | None => {
+                    None => {
                         into.left_out
                             .push(format!("{} (names no snippet or domain)", read.raw));
                     }
@@ -1288,6 +1273,17 @@ impl<'i> Reader<'i> {
         {
             let root = &target.root;
             return Ok(root.join(entry_rel(entry)?).display().to_string());
+        }
+        if entry.source_project.is_release_owner() {
+            return Ok(match ReleaseRecord::load(self.home)? {
+                Some(record) => match record.commit {
+                    Some(commit) => {
+                        format!("instrukt release {} ({})", record.version, commit.as_str())
+                    }
+                    None => format!("instrukt release {}", record.version),
+                },
+                None => NOT_RECORDED.to_owned(),
+            });
         }
         let record = PublishedRecord::load(self.home, &entry.source_project)?;
         Ok(match (record, published_source(&entry.id)) {

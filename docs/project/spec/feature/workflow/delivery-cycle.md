@@ -58,13 +58,13 @@ ledger. The ledger and write commands expose three integrity checks.
   and avoids false input-wait stall alerts without using `approval_attention`;
   non-owner-gated todos remain autonomous with `waiting_for_human_approval:
   false`. Once owner approval lands on that head, `waiting_for_human_approval`
-  clears and runner pickup resumes `todo-orchestrator` to run
+  clears and runner pickup resumes `todo-owner` to run
   `--finalize-ready`.
 - **Return from integration on revised verdict:** a `build_review`
   `changes_requested` revision recorded after `--finalize-ready` clears
   recorded finalize readiness (flipping `finalize_handoff_pending` back to
   `false` and `open_findings` to `true`, without invalidating `plan_review`),
-  so runner pickup wakes `todo-orchestrator` with the converged findings and
+  so runner pickup wakes `todo-owner` with the converged findings and
   the integration gate holds any candidate containing the commit
   (`project/instrukt/spec/feature/work/stamps`).
 

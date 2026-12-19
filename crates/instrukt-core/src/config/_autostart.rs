@@ -3,16 +3,18 @@
 //! (`project/instrukt/spec/feature/configuration/layered-configuration`,
 //! `project/instrukt/spec/feature/runner/work-dispatch`).
 
-use serde_json::json;
 use serde_yaml_ng::{Mapping, Value};
 
 use super::_error::{ConfigError, FindingKind};
 use super::_interpolate::{join, key_text};
 use super::_schema::KeyFinding;
 
-const TOP_KEYS: [&str; 3] = ["enabled", "prep", "work"];
 const PHASE_KEYS: [&str; 5] = ["enabled", "feature", "change", "bug", "task"];
 const KIND_KEYS: [&str; 4] = ["feature", "change", "bug", "task"];
+
+fn default_true() -> bool {
+    true
+}
 
 /// The lifecycle phase gated by `runner.autostart`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,12 +38,28 @@ impl AutostartPhase {
 /// Per-phase autostart controls (`runner.autostart.prep` or `runner.autostart.work`).
 ///
 /// `enabled` hard-gates the phase; omitted kind booleans default to `true`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutostartPhaseConfig {
+    /// Hard gate for this phase; false disables all kinds in this phase.
+    #[serde(default = "default_true")]
+    #[schemars(extend("default" = true))]
     pub enabled: bool,
+    /// Whether `feature` todos are permitted in this phase.
+    #[serde(default = "default_true")]
+    #[schemars(extend("default" = true))]
     pub feature: bool,
+    /// Whether `change` todos are permitted in this phase.
+    #[serde(default = "default_true")]
+    #[schemars(extend("default" = true))]
     pub change: bool,
+    /// Whether `bug` todos are permitted in this phase.
+    #[serde(default = "default_true")]
+    #[schemars(extend("default" = true))]
     pub bug: bool,
+    /// Whether `task` todos are permitted in this phase.
+    #[serde(default = "default_true")]
+    #[schemars(extend("default" = true))]
     pub task: bool,
 }
 
@@ -76,12 +94,19 @@ impl AutostartPhaseConfig {
     }
 }
 
-/// Effective `runner.autostart` configuration: master kill-switch plus
-/// separate `prep` and `work` phase controls.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Automatic todo pickup controls with a master kill-switch and separate preparation (`prep`) and build/work (`work`) phase gates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AutostartConfig {
+    /// Master kill-switch for automatic todo pickup; false stops all automatic pickup across both prep and work.
+    #[serde(default)]
+    #[schemars(extend("default" = false))]
     pub enabled: bool,
+    /// Automatic pickup controls for entering preparation; omitted kind booleans default to true under this phase gate.
+    #[serde(default)]
     pub prep: AutostartPhaseConfig,
+    /// Automatic pickup and continuing-orchestrator entry controls for build/implementation and approved task execution; omitted kind booleans default to true under this phase gate.
+    #[serde(default)]
     pub work: AutostartPhaseConfig,
 }
 
@@ -203,70 +228,15 @@ fn check_phase(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
 /// Parses the effective (defaults + global + project) `runner.autostart` value
 /// with zero legacy dual-shape branching.
 pub(super) fn from_effective(value: Option<&Value>) -> Result<AutostartConfig, ConfigError> {
-    let Some(value) = value else {
+    let Some(value) = value.filter(|v| !v.is_null()) else {
         return Ok(AutostartConfig::default());
     };
-    if value.is_null() {
-        return Ok(AutostartConfig::default());
-    }
-    let Some(map) = value.as_mapping() else {
-        return Err(invalid(
+    serde_yaml_ng::from_value(value.clone()).map_err(|_| {
+        invalid(
             "runner.autostart",
             "expected a mapping with optional keys `enabled`, `prep`, and `work`",
-        ));
-    };
-    let mut cfg = AutostartConfig::default();
-    for (key, child) in map {
-        let Some(name) = key.as_str() else {
-            return Err(invalid("runner.autostart", "keys must be strings"));
-        };
-        if !TOP_KEYS.contains(&name) {
-            return Err(invalid(&join("runner.autostart", name), "unknown key"));
-        }
-        match name {
-            "enabled" => {
-                cfg.enabled = child
-                    .as_bool()
-                    .ok_or_else(|| invalid("runner.autostart.enabled", "expected true or false"))?;
-            }
-            "prep" => {
-                cfg.prep = parse_phase(child, "runner.autostart.prep")?;
-            }
-            "work" => {
-                cfg.work = parse_phase(child, "runner.autostart.work")?;
-            }
-            _ => unreachable!("TOP_KEYS checked above"),
-        }
-    }
-    Ok(cfg)
-}
-
-fn parse_phase(value: &Value, path: &str) -> Result<AutostartPhaseConfig, ConfigError> {
-    let Some(map) = value.as_mapping() else {
-        return Err(invalid(
-            path,
-            "expected a mapping with optional boolean keys `enabled`, `feature`, `change`, `bug`, and `task`",
-        ));
-    };
-    let mut cfg = AutostartPhaseConfig::default();
-    for (key, child) in map {
-        let Some(name) = key.as_str() else {
-            return Err(invalid(path, "keys must be strings"));
-        };
-        let child_path = join(path, name);
-        let on = child
-            .as_bool()
-            .ok_or_else(|| invalid(&child_path, "expected true or false"))?;
-        match name {
-            "enabled" => cfg.enabled = on,
-            "feature" => cfg.feature = on,
-            "change" => cfg.change = on,
-            "bug" => cfg.bug = on,
-            "task" => cfg.task = on,
-            _ => return Err(invalid(&child_path, "unknown key")),
-        }
-    }
-    Ok(cfg)
+        )
+    })
 }
 
 fn invalid(key: &str, message: &str) -> ConfigError {
@@ -399,62 +369,9 @@ fn global_has_explicit_phase_kind(global: &Value, phase: &str) -> bool {
         .any(|work_kind| global_defines_phase_kind(global, phase, work_kind))
 }
 
-/// Strict JSON Schema for `runner.autostart`: explicit object with boolean
-/// leaves and `additionalProperties: false` at every level for editor completion.
+/// Strict JSON Schema for `runner.autostart`: derived from [`AutostartConfig`].
 pub(super) fn json_schema() -> serde_json::Value {
-    json!({
-        "type": "object",
-        "description": "Automatic todo pickup controls with a master kill-switch and separate preparation (`prep`) and build/work (`work`) phase gates.",
-        "properties": {
-            "enabled": {
-                "type": "boolean",
-                "default": false,
-                "description": "Master kill-switch for automatic todo pickup; false stops all automatic pickup across both prep and work."
-            },
-            "prep": phase_json_schema(
-                "Automatic pickup controls for entering preparation; omitted kind booleans default to true under this phase gate."
-            ),
-            "work": phase_json_schema(
-                "Automatic pickup and continuing-orchestrator entry controls for build/implementation and approved task execution; omitted kind booleans default to true under this phase gate."
-            )
-        },
-        "additionalProperties": false
-    })
-}
-
-fn phase_json_schema(description: &str) -> serde_json::Value {
-    json!({
-        "type": "object",
-        "description": description,
-        "properties": {
-            "enabled": {
-                "type": "boolean",
-                "default": true,
-                "description": "Hard gate for this phase; false disables all kinds in this phase."
-            },
-            "feature": {
-                "type": "boolean",
-                "default": true,
-                "description": "Whether `feature` todos are permitted in this phase."
-            },
-            "change": {
-                "type": "boolean",
-                "default": true,
-                "description": "Whether `change` todos are permitted in this phase."
-            },
-            "bug": {
-                "type": "boolean",
-                "default": true,
-                "description": "Whether `bug` todos are permitted in this phase."
-            },
-            "task": {
-                "type": "boolean",
-                "default": true,
-                "description": "Whether `task` todos are permitted in this phase."
-            }
-        },
-        "additionalProperties": false
-    })
+    super::_schema::schema_for::<AutostartConfig>()
 }
 
 #[cfg(test)]

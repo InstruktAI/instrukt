@@ -105,8 +105,8 @@ to existing comments or review bodies are never hidden behind a parent
 When any comment or review surface reports changes, reading sorts fetched items
 ascending by `(effective_at, CommentKey)` (chronological instant tie-broken by
 numeric GitHub ID), skips items at or below the surface's monotonic cursor in
-`github_mention_cursors` (`scope_key = 'surface:<surface_kind>'`, resetting
-when `target_number` changes), fetches complete paginated GraphQL
+`github_surface_cursors` (`scope_key = 'mention:<todo_id>:surface:<surface_kind>'`,
+resetting when `target_number` changes), fetches complete paginated GraphQL
 `userContentEdits` edit histories for every addressed candidate comment, and
 caches repository collaborator permissions and admin role per pass via
 `GET /repos/{owner}/{repo}/collaborators/{login}/permission` (failing closed on
@@ -119,7 +119,7 @@ or claiming the todo. Per-surface `ETag` validators in runner's
 `request_validators` (via `RequestValidators`, cleared whenever `last_comment_at`
 advances on a `since`-capable surface so the next steady-state query
 establishes a matching `ETag`, or whenever a read is multi-page, incomplete, or
-held back) and surface cursors in `github_mention_cursors` never advance past
+held back) and surface cursors in `github_surface_cursors` never advance past
 an incomplete page-limit read or an unscreened, waiting, unposted, or
 unhanded-over mention; `reflections.etag` and `events_page`/`events_last` never
 advance past an unapplied hold-label action. A lost position costs one complete
@@ -145,7 +145,7 @@ rules:
 - **Conforming CommonMark/GFM mention matching**: parses the HTML-stripped body
   with the same conforming CommonMark/GFM parser and matches `@<author_slug>`
   (case-insensitive, with the author App's slug read from configuration via
-  `roles.todo-orchestrator.github_app` -> `github.apps.<profile>.slug`, never
+  `roles.todo-owner.github_app` -> `github.apps.<profile>.slug`, never
   hardcoded) only inside visible non-escaped text spans outside fenced and
   4-space indented code blocks, inline code spans, raw HTML, link URLs, and
   blockquotes (including nested and lazy blockquote continuations), at
@@ -153,7 +153,7 @@ rules:
 - **Bounded context assembly**: for each admitted waking mention, selects prior
   comments from that thread (`thread:issue:<number>`, `thread:pr:<number>`, or
   `thread:pr-thread:<number>:<top_level_comment_id>`) strictly after the
-  thread's previous handed-over mention cursor in `github_mention_cursors`,
+  thread's previous handed-over mention cursor in `github_surface_cursors`,
   fetching the full thread listing on demand only when an admitted mention
   arrives, or up to the most recent `GITHUB_CONTEXT_MAX_COMMENTS` (20) comments
   on a first mention, capped to `GITHUB_CONTEXT_MAX_BYTES` (32 KiB, shrinking
@@ -165,7 +165,7 @@ rules:
 - **Lock-free screening & direct GitHub SDK writes**: all GitHub REST/GraphQL
   calls (`octocrab`) and per-comment safety screening calls
   (`instrukt_screening::is_safe` with no pause between attempts via
-  `CallerWait::Within(Duration::ZERO)` through the host-supplied outside gate)
+  `OrderedBudget::SinglePass` through the host-supplied outside gate)
   run outside `state/writer.lock`; `reflection.lock` is also released before
   invoking `instrukt_screening::is_safe`. All outside comments in a candidate's
   context window are screened before any escalation notice is posted: `Waiting`
@@ -187,18 +187,18 @@ rules:
   project App (`GitHub::bot()` / `Bot::matches`), holding back cleanly on a
   transient read error; thus ordinary non-crash runner handover deferrals never
   repeat public escalation notices across ticks. Non-waking completions advance
-  only `surface:*` cursors in `github_mention_cursors` and `request_validators`
-  (via `RequestValidators::*_in_tx`) in a short local transaction under
-  `state/writer.lock`; per-thread `thread:*` cursors in
-  `github_mention_cursors` are never written by non-waking fixed replies,
-  collaborators-only refusals, escalation notices, or deduplicated typo edits
-  and advance exclusively inside the handover-confirmation transaction
-  (`confirm_handovers`) after a waking mention is retained in `runtime_inputs`,
-  alongside its contiguous `surface:*` cursor and `request_validators` update.
-  When a todo reaches `delivered`, completes withdrawal, or is purged, its
-  `mentions:<todo_id>:%` entries in `request_validators` (via
-  `RequestValidators::delete_prefix_in_tx`) and its rows in
-  `github_mention_cursors` (and `ON DELETE CASCADE` on purge) are pruned in the
+  only `mention:<todo_id>:surface:*` cursors in `github_surface_cursors` and
+  `request_validators` (via `RequestValidators::*_in_tx`) in a short local
+  transaction under `state/writer.lock`; per-thread
+  `mention:<todo_id>:thread:*` cursors in `github_surface_cursors` are never
+  written by non-waking fixed replies, collaborators-only refusals, escalation
+  notices, or deduplicated typo edits and advance exclusively inside the
+  handover-confirmation transaction (`confirm_handovers`) after a waking
+  mention is retained in `runtime_inputs`, alongside its contiguous surface
+  cursor and `request_validators` update. When a todo reaches `delivered`,
+  completes withdrawal, or is purged, its `surface:mention:<todo_id>:%` entries
+  in `request_validators` (via `RequestValidators::delete_prefix_in_tx`) and
+  its `mention:<todo_id>:%` rows in `github_surface_cursors` are pruned in the
   same `state/instrukt.db` transaction.
 
 Work-record reflection remains tick-only under `reflection.lock`: ordinary

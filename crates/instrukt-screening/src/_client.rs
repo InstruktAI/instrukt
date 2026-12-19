@@ -8,11 +8,11 @@ use std::fmt;
 use std::time::Instant;
 
 use instrukt_core::config::{
-    Finding, LLM_SCREENING_KEY, LlmAdmission, LlmEndpointConfig, LlmEndpoints,
+    Finding, FindingDoor, LLM_SCREENING_KEY, LlmAdmission, LlmEndpointConfig, LlmEndpoints,
 };
 use instrukt_outside::{
-    CallMeter, CallerWait, Gate, Key, Ordered, OrderedBudget, OrderedDecision, OrderedFailure,
-    Settings, Tried, Wait,
+    CallMeter, Gate, Key, Ordered, OrderedBudget, OrderedDecision, OrderedFailure, Settings, Tried,
+    Wait,
 };
 
 use self::attempt::{AttemptCompletion, AttemptTarget, PostCallRefusal};
@@ -27,10 +27,7 @@ pub const MIN_MAX_TOKENS: u32 = 1;
 pub const MAX_MAX_TOKENS: u32 = 4096;
 
 /// Maximum `200 OK` response body size buffered while streaming.
-pub const MAX_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
-
-/// TCP/TLS connect timeout for each HTTP try.
-pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const MAX_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
 
 const CUT_OFF_MESSAGE: &str = "model did not finish its answer";
 const MULTIPLE_MALFORMED_DETAIL: &str = "endpoint returned a malformed answer";
@@ -87,7 +84,7 @@ impl fmt::Display for EntryRefusal {
                 let joined = details.join("; ");
                 let needs_validate_door = findings
                     .iter()
-                    .any(|finding| !finding.message.contains("instrukt secrets set"));
+                    .any(|finding| finding.door == FindingDoor::ConfigValidate);
                 if needs_validate_door {
                     write!(
                         f,
@@ -108,7 +105,7 @@ impl fmt::Display for EntryRefusal {
 
 /// Non-defect refusal returned by a capability-free call.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CallRefusal {
+pub(crate) enum CallRefusal {
     /// Prerequisite or input check failed before any HTTP call.
     Entry(EntryRefusal),
     /// The model did not finish its answer with `finish_reason == "stop"`
@@ -146,7 +143,7 @@ impl fmt::Display for CallRefusal {
 
 /// Outcome of one capability-free call.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CallOutcome {
+pub(crate) enum CallOutcome {
     /// Complete bounded text answer (`finish_reason == "stop"`).
     Answered(String),
     /// Refused at entry, or every configured endpoint ended in a post-call refusal.
@@ -173,54 +170,6 @@ pub enum CallDefect {
     Runtime(String),
     #[error("cryptographic random source unavailable")]
     RandomSource,
-}
-
-/// Synchronous wrapper around [`call_async`] using the workspace-shared Tokio
-/// runtime bridge.
-pub fn call(
-    admission: &LlmAdmission<LlmEndpoints>,
-    prompt: &str,
-    max_tokens: Option<u32>,
-    gate: &Gate,
-    caller_wait: CallerWait,
-    stop: &(dyn Fn() -> bool + Sync),
-) -> Result<CallOutcome, CallDefect> {
-    instrukt_outside::runtime::block_on(call_async(
-        admission,
-        prompt,
-        max_tokens,
-        gate,
-        caller_wait,
-        stop,
-    ))
-    .map_err(|error| CallDefect::Runtime(error.to_string()))?
-}
-
-/// Sends one single-message, tool-less OpenAI-compatible chat-completions call
-/// across the admitted endpoints in declared failover order through `gate`.
-pub async fn call_async(
-    admission: &LlmAdmission<LlmEndpoints>,
-    prompt: &str,
-    max_tokens: Option<u32>,
-    gate: &Gate,
-    caller_wait: CallerWait,
-    stop: &(dyn Fn() -> bool + Sync),
-) -> Result<CallOutcome, CallDefect> {
-    call_async_metered(admission, prompt, max_tokens, gate, None, caller_wait, stop).await
-}
-
-/// Like [`call_async`], recording every HTTP request into `meter` under `caller`.
-pub async fn call_async_metered(
-    admission: &LlmAdmission<LlmEndpoints>,
-    prompt: &str,
-    max_tokens: Option<u32>,
-    gate: &Gate,
-    meter: Option<(&CallMeter, &str)>,
-    caller_wait: CallerWait,
-    stop: &(dyn Fn() -> bool + Sync),
-) -> Result<CallOutcome, CallDefect> {
-    let budget = OrderedBudget::from_caller_wait(gate, caller_wait);
-    call_with_budget(admission, prompt, max_tokens, gate, meter, budget, stop).await
 }
 
 pub(crate) async fn call_with_budget(

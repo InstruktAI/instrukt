@@ -110,6 +110,7 @@ fn migrates_review_only_home_backs_up_remaps_ids_merges_withdrawals_and_unlinks(
         github: &GitHubAccess::new(home.clone()),
         now: "2026-12-05T12:00:00Z".parse()?,
         company: None,
+        release_docs: None,
         migrations: MigrationSources {
             review: Some(review::review_migration),
             ..Default::default()

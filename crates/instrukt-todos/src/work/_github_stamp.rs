@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use instrukt_core::config::{Configuration, TODO_ORCHESTRATOR_ROLE};
+use instrukt_core::config::{Configuration, TODO_OWNER_ROLE};
 use instrukt_core::ids::{SessionRef, TodoSlug};
 use instrukt_core::publication::EvalFingerprint;
 use instrukt_runner::github_mention::{
@@ -104,7 +104,7 @@ impl Work {
         })?;
         let caller = config.caller(&self.env)?.ok_or_else(|| {
             WorkError::refused(
-                "`instrukt todo reply` requires an active bound `todo-orchestrator` session",
+                "`instrukt todo reply` requires an active bound `todo-owner` session",
             )
         })?;
 
@@ -158,7 +158,7 @@ impl Work {
 
     /// Fail-closed turn-origin guard blocking `--by human` and `--carry-from`
     /// while the caller's session (or, for a child binding on `slug`, `slug`'s
-    /// active bound `todo-orchestrator` session) is executing or has an
+    /// active bound `todo-owner` session) is executing or has an
     /// unobservable live GitHub-mention turn (`approvals`, `L-ARCH-1`).
     ///
     /// Runs outside `state/writer.lock`.
@@ -187,9 +187,11 @@ impl Work {
         else {
             return Ok(());
         };
-        let is_child_binding = item.record.bindings.iter().any(|b| {
-            b.session.as_ref() == Some(&caller) && b.role.as_str() != TODO_ORCHESTRATOR_ROLE
-        });
+        let is_child_binding = item
+            .record
+            .bindings
+            .iter()
+            .any(|b| b.session.as_ref() == Some(&caller) && !is_driver_role(b.role.as_str()));
         if !is_child_binding {
             return Ok(());
         }
@@ -208,7 +210,7 @@ impl Work {
                 &self.env,
                 &self.runtimes,
                 &orch,
-                "this todo's bound todo-orchestrator session",
+                "this todo's bound todo-owner session",
             )?;
         }
         Ok(())
@@ -257,7 +259,7 @@ impl Work {
             .collect();
         let caller = config.caller(&self.env)?.ok_or_else(|| {
             WorkError::refused(
-                "`--github-comment` requires an active `todo-orchestrator` session handling a GitHub mention for this todo",
+                "`--github-comment` requires an active `todo-owner` session handling a GitHub mention for this todo",
             )
         })?;
 
@@ -271,7 +273,7 @@ impl Work {
                 .ok_or_else(|| WorkError::refused(format!("unknown todo `{slug}`")))?;
             if !is_active_orchestrator(&item.record, &caller) {
                 return Err(WorkError::refused(format!(
-                    "`--github-comment` may only be run by the active bound `{TODO_ORCHESTRATOR_ROLE}` session for `{slug}`"
+                    "`--github-comment` may only be run by the active bound `{TODO_OWNER_ROLE}` session for `{slug}`"
                 )));
             }
             if item
@@ -507,7 +509,7 @@ impl Work {
             recorded_stamp = Some(stamp.clone());
             record.stamps.push(stamp);
             if is_irreversibility_approval {
-                super::_ops::maybe_place_work_gate_hold(
+                super::_ops::place_work_gate_hold_after_sign_off(
                     record,
                     &autostart,
                     irreversible_sign_off,
@@ -689,7 +691,7 @@ impl Work {
             .ok_or_else(|| WorkError::refused(format!("unknown todo `{slug}`")))?;
         if !is_active_orchestrator(&item.record, caller) {
             return Err(WorkError::refused(format!(
-                "`instrukt todo reply` may only be run by the active bound `{TODO_ORCHESTRATOR_ROLE}` session for `{slug}`"
+                "`instrukt todo reply` may only be run by the active bound `{TODO_OWNER_ROLE}` session for `{slug}`"
             )));
         }
         let issue = item.reflection.issue.map(|i| i.number);
@@ -703,9 +705,13 @@ impl Work {
     }
 }
 
+fn is_driver_role(role: &str) -> bool {
+    role == TODO_OWNER_ROLE
+}
+
 fn is_active_orchestrator(record: &TodoRecord, caller: &SessionRef) -> bool {
     record.bindings.iter().any(|b| {
-        b.role.as_str() == TODO_ORCHESTRATOR_ROLE
+        is_driver_role(b.role.as_str())
             && b.attempt.released_at.is_none()
             && b.session.as_ref() == Some(caller)
     })
@@ -717,7 +723,7 @@ fn active_orchestrator_session(record: &TodoRecord) -> Option<SessionRef> {
         .iter()
         .rev()
         .find(|b| {
-            b.role.as_str() == TODO_ORCHESTRATOR_ROLE
+            is_driver_role(b.role.as_str())
                 && b.attempt.released_at.is_none()
                 && b.session.is_some()
         })

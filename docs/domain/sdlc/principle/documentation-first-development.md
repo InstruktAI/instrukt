@@ -115,7 +115,7 @@ The intake and architecture phases of the prepare lifecycle write DIRECTLY to do
 
 Ephemeral workflow.artifacts (PRD, implementation plan, review findings, drift analysis, deferrals) remain in `workflow.artifacts` because they're process scaffolding, not behavioral contract.
 
-`todo-orchestrator` routes preparation primitives in prose inside `<slug>/work`; each primitive's output lands in pending docs (or `workflow.artifacts` for scaffolding). A primitive with nothing to author (e.g., architecture on a Gherkin-only feature enrichment) is skipped or produces no doc change cleanly.
+`todo-owner` routes preparation primitives in prose inside `<slug>/work`; each primitive's output lands in pending docs (or `workflow.artifacts` for scaffolding). A primitive with nothing to author (e.g., architecture on a Gherkin-only feature enrichment) is skipped or produces no doc change cleanly.
 
 ### 5. Multi-pillar features group at intake
 

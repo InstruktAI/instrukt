@@ -47,9 +47,9 @@ space (`general/policy/shared-machine-resources`).
 `verification-findings`, or an `integrate` kickback, follow
 `sdlc/procedure/lifecycle/fix-review-findings` in place of the steps below —
 **first confirming build-entry standing whenever a `--kickback` or substantive
-drift invalidated active-build standing** (`todo-orchestrator` re-establishes
+drift invalidated active-build standing** (`todo-owner` re-establishes
 `--build-started` before executable edits; a delegated `builder` pauses and
-reports missing build-entry standing to `todo-orchestrator`).
+reports missing build-entry standing to `todo-owner`).
 (If running as a delegated `builder` attempt, release with
 `instrukt todo stamp {slug} --build-complete`, including on an evidence-only
 rejection pass.)
@@ -67,7 +67,7 @@ rejection pass.)
      feature leakage, targeted tests, migration fixtures, and any pinned
      external adapter contracts).
 2. **Design, cross build entry, and prove risky seams early.**
-   - **Continuing engineering owner (`todo-orchestrator`) only:**
+   - **Continuing engineering owner (`todo-owner`) only:**
      - For substantial, cross-cutting, or external-boundary work, write a
        concise design note in `log`: the nearest existing end-to-end operation,
        the precise missing capability, any new durable state or contracts, and
@@ -94,7 +94,7 @@ rejection pass.)
        `implementation-plan` or other upstream preparation artifacts; it
        confirms from `instrukt todo show {slug}` that active build-entry
        standing (`--build-started`, no active hold or missing sign-off) holds
-       and reports back to `todo-orchestrator` if missing.
+       and reports back to `todo-owner` if missing.
    - Before writing scenario-bound tests (including on a thin slice that binds
      a scenario), apply `sdlc/policy/testing`: on continuing-owner `change` or
      `bug` work (without a separate specialist planner pass), author any
@@ -126,7 +126,7 @@ rejection pass.)
        obtain fresh human irreversibility sign-off, and re-cross
        `--build-started` before continuing executable edits. A delegated
        `builder` pauses and
-       surfaces any design contradiction to `todo-orchestrator`.
+       surfaces any design contradiction to `todo-owner`.
 3. **Implement cleanly inside `<slug>/work`.**
    - Resolve the active worktree root with `git rev-parse --show-toplevel` and
      target every edit strictly inside that root (`sdlc/policy/version-control-safety`).
@@ -182,7 +182,7 @@ rejection pass.)
 
 - If stuck after two attempts on the same mechanism, stop patching and
   reconsider the design against a smaller working extension (consulting a peer
-  when consequential, or reporting the blocker to `todo-orchestrator` if
+  when consequential, or reporting the blocker to `todo-owner` if
   delegated).
 - Resolve upstream merge conflicts, failed checks, or dirty worktree state
   inside `<slug>/work` before requesting review. If required facts or

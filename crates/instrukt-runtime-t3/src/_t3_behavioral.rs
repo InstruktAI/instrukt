@@ -2,7 +2,6 @@
 //! (`project/instrukt/spec/feature/runtime/t3`, Behavioral activity;
 //! `project/instrukt/spec/feature/work/runtime-activity`).
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -110,14 +109,6 @@ fn table_exists(db: &Connection, table: &str) -> Result<bool, SourceError> {
     Ok(exists)
 }
 
-fn table_columns(db: &Connection, table: &str) -> Result<BTreeSet<String>, SourceError> {
-    let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
-    let cols = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    Ok(cols)
-}
-
 fn read_batch_in_tx(
     db: &Connection,
     path: &Path,
@@ -135,37 +126,15 @@ fn read_batch_in_tx(
         });
     }
 
-    let has_projects = table_exists(db, "projection_projects")?;
-    let has_turn_items = table_exists(db, "orchestration_v2_projection_turn_items")?;
-    let has_runs = table_exists(db, "orchestration_v2_projection_runs")?;
-    let turn_item_cols = if has_turn_items {
-        table_columns(db, "orchestration_v2_projection_turn_items")?
-    } else {
-        BTreeSet::new()
-    };
-    let run_cols = if has_runs {
-        table_columns(db, "orchestration_v2_projection_runs")?
-    } else {
-        BTreeSet::new()
-    };
-
     // Query ALL threads (including deleted_at IS NOT NULL for deleted fork-source
     // ancestors that retention includes as ReleasedContent members) ordered
     // deterministically by (updated_at, thread_id).
-    let sql = if has_projects {
-        "SELECT t.thread_id, COALESCE(t.updated_at, ''), COALESCE(t.payload_json, '{}'), p.workspace_root
+    let sql = "SELECT t.thread_id, COALESCE(t.updated_at, ''), COALESCE(t.payload_json, '{}'), p.workspace_root
          FROM orchestration_v2_projection_threads t
          LEFT JOIN projection_projects p ON p.project_id = t.project_id
          WHERE (COALESCE(t.updated_at, '') > ?1)
             OR (COALESCE(t.updated_at, '') = ?1 AND t.thread_id > ?2)
-         ORDER BY COALESCE(t.updated_at, '') ASC, t.thread_id ASC"
-    } else {
-        "SELECT t.thread_id, COALESCE(t.updated_at, ''), COALESCE(t.payload_json, '{}'), NULL
-         FROM orchestration_v2_projection_threads t
-         WHERE (COALESCE(t.updated_at, '') > ?1)
-            OR (COALESCE(t.updated_at, '') = ?1 AND t.thread_id > ?2)
-         ORDER BY COALESCE(t.updated_at, '') ASC, t.thread_id ASC"
-    };
+         ORDER BY COALESCE(t.updated_at, '') ASC, t.thread_id ASC";
 
     let mut stmt = db.prepare(sql)?;
     let mut rows = stmt.query(params![cursor.updated_at, cursor.thread_id])?;
@@ -219,12 +188,8 @@ fn read_batch_in_tx(
 
         let (execution_revision, _) = _t3_purge::execution(db, &thread_id, deadline)?;
         let (provider, model, model_version) = extract_thread_model(&payload);
-        let (mut settled, acts) = if has_turn_items {
-            read_thread_turn_items(db, &thread_id, &updated_at, &turn_item_cols)?
-        } else {
-            (true, Vec::new())
-        };
-        if settled && has_runs && has_active_run(db, &thread_id, &run_cols)? {
+        let (mut settled, acts) = read_thread_turn_items(db, &thread_id, &updated_at)?;
+        if settled && has_active_run(db, &thread_id)? {
             settled = false;
         }
 
@@ -255,30 +220,16 @@ fn read_batch_in_tx(
     })
 }
 
-fn has_active_run(
-    db: &Connection,
-    thread_id: &str,
-    run_cols: &BTreeSet<String>,
-) -> Result<bool, SourceError> {
-    let sql = if run_cols.contains("status") {
+fn has_active_run(db: &Connection, thread_id: &str) -> Result<bool, SourceError> {
+    let active: bool = db.query_row(
         "SELECT EXISTS(
              SELECT 1 FROM orchestration_v2_projection_runs
              WHERE thread_id = ?1
                AND (status IS NULL OR status IN ('preparing', 'queued', 'starting', 'running', 'waiting'))
-         )"
-    } else if run_cols.contains("payload_json") {
-        "SELECT EXISTS(
-             SELECT 1 FROM orchestration_v2_projection_runs
-             WHERE thread_id = ?1
-               AND (
-                   json_extract(payload_json, '$.status') IS NULL
-                   OR json_extract(payload_json, '$.status') IN ('preparing', 'queued', 'starting', 'running', 'waiting')
-               )
-         )"
-    } else {
-        return Ok(false);
-    };
-    let active: bool = db.query_row(sql, [thread_id], |row| row.get(0))?;
+         )",
+        [thread_id],
+        |row| row.get(0),
+    )?;
     Ok(active)
 }
 
@@ -286,72 +237,24 @@ fn read_thread_turn_items(
     db: &Connection,
     thread_id: &str,
     thread_updated_at: &str,
-    cols: &BTreeSet<String>,
 ) -> Result<(bool, Vec<RuntimeAct>), SourceError> {
-    let has_full_cols = cols.contains("turn_item_id")
-        && cols.contains("type")
-        && cols.contains("status")
-        && cols.contains("updated_at");
-    let sql = if has_full_cols {
-        if cols.contains("ordinal") {
-            "SELECT turn_item_id, type, status, updated_at, payload_json
-             FROM orchestration_v2_projection_turn_items
-             WHERE thread_id = ?1
-             ORDER BY ordinal ASC, turn_item_id ASC"
-        } else {
-            "SELECT turn_item_id, type, status, updated_at, payload_json
-             FROM orchestration_v2_projection_turn_items
-             WHERE thread_id = ?1
-             ORDER BY rowid ASC"
-        }
-    } else {
-        "SELECT CAST(rowid AS TEXT), '', '', '', payload_json
+    let mut stmt = db.prepare(
+        "SELECT turn_item_id, type, status, updated_at, payload_json
          FROM orchestration_v2_projection_turn_items
          WHERE thread_id = ?1
-         ORDER BY rowid ASC"
-    };
-
-    let mut stmt = db.prepare(sql)?;
+         ORDER BY ordinal ASC, turn_item_id ASC",
+    )?;
     let mut rows = stmt.query([thread_id])?;
     let mut settled = true;
     let mut acts = Vec::new();
 
     while let Some(row) = rows.next()? {
-        let col_id: String = row.get(0)?;
-        let col_type: String = row.get(1)?;
-        let col_status: String = row.get(2)?;
+        let item_id: String = row.get(0)?;
+        let item_type: String = row.get(1)?;
+        let status_str: String = row.get(2)?;
         let col_updated_at: String = row.get(3)?;
         let payload_raw: String = row.get::<_, Option<String>>(4)?.unwrap_or_default();
         let payload: Value = serde_json::from_str(&payload_raw).unwrap_or(Value::Null);
-
-        let item_id = if has_full_cols && !col_id.is_empty() {
-            col_id
-        } else {
-            payload
-                .get("turnItemId")
-                .or_else(|| payload.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or(col_id)
-        };
-        let item_type = if !col_type.is_empty() {
-            col_type
-        } else {
-            payload
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let status_str = if !col_status.is_empty() {
-            col_status
-        } else {
-            payload
-                .get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("completed")
-                .to_owned()
-        };
 
         let Some(status) = map_terminal_status(&status_str) else {
             settled = false;

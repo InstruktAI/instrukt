@@ -367,6 +367,7 @@ struct OAuthState {
     refresh_exchanges: usize,
     userinfo_calls: usize,
     discovery_calls: usize,
+    discovery_error: bool,
     dcr_calls: usize,
     dcr_requests: Vec<Value>,
     dcr_grant_signed_return: bool,
@@ -438,6 +439,7 @@ impl FakeOAuthMcp {
             refresh_exchanges: 0,
             userinfo_calls: 0,
             discovery_calls: 0,
+            discovery_error: false,
             dcr_calls: 0,
             dcr_requests: Vec::new(),
             dcr_grant_signed_return: opts.signed_return_supported,
@@ -528,6 +530,10 @@ impl FakeOAuthMcp {
                     if method == tiny_http::Method::Get
                         && path == "/.well-known/oauth-protected-resource"
                     {
+                        if state.lock().unwrap().discovery_error {
+                            request.respond(tiny_http::Response::empty(503)).unwrap();
+                            continue;
+                        }
                         let body = json!({
                             "resource": mcp,
                             "authorization_servers": [base],
@@ -547,7 +553,15 @@ impl FakeOAuthMcp {
                         && (path == "/.well-known/oauth-authorization-server"
                             || path == "/.well-known/openid-configuration")
                     {
-                        state.lock().unwrap().discovery_calls += 1;
+                        let fail_discovery = {
+                            let mut s = state.lock().unwrap();
+                            s.discovery_calls += 1;
+                            s.discovery_error
+                        };
+                        if fail_discovery {
+                            request.respond(tiny_http::Response::empty(503)).unwrap();
+                            continue;
+                        }
                         let mut doc = json!({
                             "issuer": base,
                             "authorization_endpoint": authorize.as_str(),
@@ -1210,6 +1224,10 @@ impl FakeOAuthMcp {
 
     pub fn discovery_calls(&self) -> usize {
         self.state.lock().unwrap().discovery_calls
+    }
+
+    pub fn set_discovery_error(&self, fail: bool) {
+        self.state.lock().unwrap().discovery_error = fail;
     }
 
     pub fn dcr_calls(&self) -> usize {

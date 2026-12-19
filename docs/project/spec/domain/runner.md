@@ -37,7 +37,7 @@ authorization and derived workflow state.
   Only its screened safe members can enter a curation assignment.
 
 **Local edge build**
-: A host's own tested binary of an observed canonical `InstruktAI/instrukt`
+: A host's own build of a Linux CI verified canonical `InstruktAI/instrukt`
   `main` commit. Its identity is `<version>+local.<sha40>` with the workspace
   version and the full lowercase hexadecimal commit ID. A published edge
   build uses `project/instrukt/spec/domain/distribution`'s identity.
@@ -294,7 +294,7 @@ authorization and derived workflow state.
   Agents use configured native operations in their own conversation and
   record native child attempts through work. The adapter starts only without
   an agent or for an explicit native-capability gap. Native delegation returns
-  shared workspace evidence. The unified `todo-orchestrator` and its native shared children
+  shared workspace evidence. The unified `todo-owner` and its native shared children
   use one `<slug>/work` worktree and branch, with one workspace role admitted at a time
   and atomic completion/release through the work and workflow contracts. Events include
   `runner.upstream_changed`,
@@ -402,7 +402,7 @@ atomically with `runner.worktree_submitted` in `events` under
 commit to the local NATS JetStream endpoint (`INSTRUKT_LOCAL`), reclaiming
 declared regenerable output from waiting clean idle submitted ad-hoc
 worktrees, releasing merged ad-hoc worktrees and their branches under
-non-blocking `state/ad-hoc-release.lock` via `instrukt-core::git` primitives,
+non-blocking `state/worktree-release.lock` via `instrukt-core::git` primitives,
 and retiring settled post-merge submissions via conditional deletion in
 `state/instrukt.db` (`project/instrukt/spec/feature/runner/worktree-submission`,
 `project/instrukt/spec/feature/runner/worktree-reclamation`). Its published
@@ -573,16 +573,19 @@ History commands and hosted-home reads classify their home opening under the
 CLI opening contract (`project/instrukt/spec/feature/configuration/owned-files`):
 `search`, `show` and hosted company handles open with `Opening::Quiet`
 (refusing older machine-owned configuration and behind stores, reading stores
-through sidecar-free snapshots with no locks or sidecars); `extract` and
-private `maintain` enter with `Opening::Quiet` so a disabled module refuses
-without touching files or locks, and transition to `Opening::Write` only once
-admitted with `modules.history` on. None of these commands suppresses the
-history tracing destination (outside `strict_inspection`), so extraction and
-private maintenance emit contracted operation summaries and failure diagnostics
-without conversation content while read-only store and home inspection remains
-sidecar-free. Retention execution reads likewise use `Opening::Quiet`, whereas
-diagnostic `events status` keeps its caller's `Opening::Diagnostic`. This
-writer and opening separation follows `sdlc/policy/state-storage`.
+via native SQLite `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON` without
+taking writer locks or migrating); `extract` and private `maintain` enter with
+`Opening::Quiet` so a disabled module refuses without touching files or locks,
+and transition to `Opening::Write` only once admitted with `modules.history`
+on. None of these commands suppresses the history tracing destination (outside
+`strict_inspection`), so extraction and private maintenance emit contracted
+operation summaries and failure diagnostics without conversation content while
+read-only store and home inspection performs no writes or migrations (SQLite
+may create or reuse its transient `-shm`/`-wal` sidecar files when opening a
+WAL database read-only). Retention execution reads likewise use
+`Opening::Quiet`, whereas diagnostic `events status` keeps its caller's
+`Opening::Diagnostic`. This writer and opening separation follows
+`sdlc/policy/state-storage`.
 
 ### Capture confirmation
 
@@ -710,20 +713,22 @@ compaction holds only the history unit and runs in maintenance, outside caller
 waits. No history path opens the state database or uses work's writer lock.
 
 Host search obtains company-scoped locations opened with `Opening::Quiet`
-through company's host catalog and uses the sidecar-free snapshot reader from
-the state-store infrastructure (`Store::read(StoreAccess::Snapshot)` under
-bounded memory, concurrency and time budgets). It applies the store's uniform
-schema admission rules before querying — reporting an older schema or snapshot
-rollback journal with the owner-side `instrukt install` door, a newer or
-below-baseline schema with its upgrade/unsupported door, and a current-schema
-store with unfinished dialogue-selection pruning or pending reclamation with
-the owner-maintenance door — performs no in-memory or on-disk migration, and
-opens no writing history path. It processes companies individually under a
-bounded resource and caller budget, reporting unavailable, incompatible or
-over-budget stores separately. Snapshot acquisition reads the database and
-committed WAL; it does not use immutable mode on a changing live database.
-Snapshot cost is proportional to that store's database and WAL, not only to the
-returned matches.
+through company's host catalog and opens each store via native SQLite
+read-only access from the state-store infrastructure
+(`Store::read(StoreAccess::ReadOnly)` under bounded concurrency and time
+budgets, wrapping compound reads in a read transaction). It applies the
+store's uniform schema admission rules before querying — reporting an older
+schema or pending rollback journal (`SQLITE_READONLY_ROLLBACK`) with the
+owner-side `instrukt install` door, a newer or below-baseline schema with its
+upgrade/unsupported door, and a current-schema store with unfinished
+dialogue-selection pruning or pending reclamation with the owner-maintenance
+door — performs no in-memory or on-disk migration, and opens no writing
+history path. It processes companies individually under a bounded resource and
+caller budget, reporting unavailable, incompatible or over-budget stores
+separately. Read-only access uses `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only
+= ON` (never immutable mode on a changing live database), so SQLite may create
+or reuse transient `-shm`/`-wal` sidecar files without modifying durable
+database state.
 
 ### Role-bearing assignments
 
@@ -877,7 +882,7 @@ Samples and the decision expire with the wake (`sdlc/policy/state-storage`).
   background runner reclamation once post-merge worktree, local-branch, and
   `origin`-branch cleanup has no owed retry remaining by deleting the matching
   `(project, worktree, submission_id)` row in `state/instrukt.db` under
-  `ad-hoc-release` → `writer` lock order. Historical submissions remain in
+  `worktree-release` → `writer` lock order. Historical submissions remain in
   `events` as operational accounting.
 
 `worktree_submissions` in `state/instrukt.db` is durable state
@@ -888,8 +893,8 @@ Samples and the decision expire with the wake (`sdlc/policy/state-storage`).
 | Nature | Authoritative computer-local record of active submitted ad-hoc worktrees awaiting integration or post-merge reclamation. |
 | Owner | The runner (runner table in `state/instrukt.db`, schema migration 48). |
 | Loss cost | Pending submitted ad-hoc worktrees lose automatic waiting-output reclamation and post-merge cleanup until re-submitted with `instrukt repo submit`; no git history, commit, work record, or already-published event is lost. |
-| Medium | Table `worktree_submissions` in `state/instrukt.db` (SQLite WAL, `synchronous = FULL`), inheriting the backup-first upgrade boundary (`instrukt install`, `instrukt backup restore`), home backup, and sidecar-free non-migrating reader contract without a separate SQLite store. |
-| Write isolation | Shares `state/writer.lock` with `events` so `instrukt repo submit` commits the submission fact and `runner.worktree_submitted` in one atomic transaction (`project/instrukt/design/architecture/homes`). Both reclamation passes use non-blocking `state/ad-hoc-release.lock` outside `state/writer.lock`. The pressure pass may reclaim waiting output under the invocation’s `state/runner.lock` before taking the runtime dispatch lock. Deferred release stays outside `state/runner.lock`. Only its conditional retirement takes `state/writer.lock` briefly in `ad-hoc-release` → `writer` order (`project/instrukt/spec/feature/work/state-database`). |
+| Medium | Table `worktree_submissions` in `state/instrukt.db` (SQLite WAL, `synchronous = FULL`), inheriting the backup-first upgrade boundary (`instrukt install`, `instrukt backup restore`), home backup, and native read-only non-migrating reader contract without a separate SQLite store. |
+| Write isolation | Shares `state/writer.lock` with `events` so `instrukt repo submit` commits the submission fact and `runner.worktree_submitted` in one atomic transaction (`project/instrukt/design/architecture/homes`). Both reclamation passes use non-blocking `state/worktree-release.lock` outside `state/writer.lock`. The pressure pass may reclaim waiting output under the invocation’s `state/runner.lock` before taking the runtime dispatch lock. Deferred release stays outside `state/runner.lock`. Only its conditional retirement takes `state/writer.lock` briefly in `worktree-release` → `writer` order (`project/instrukt/spec/feature/work/state-database`). |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across invocations, crashes, and restarts until superseded or retired on post-merge settlement. |
 | Bound and retirement | Strictly bounded to currently active submitted ad-hoc worktrees on this computer (one row per `(project, worktree)`); re-submissions replace in place and settled post-merge rows are deleted conditionally on `(project, worktree, submission_id)`, keeping current state apart from history in `events`. |
@@ -1139,8 +1144,8 @@ cannot clear is a maintenance obstruction of the reclamation area
   - **Merged ad-hoc worktree and branch release:** Runs in deferred work for
     every considered project (regardless of `regenerable` or todo enablement),
     outside `state/runner.lock` and `state/writer.lock`, serialized across
-    concurrent runner invocations by non-blocking `state/ad-hoc-release.lock`
-    (parallel to `state/delivered-release.lock`) and reusing shared mechanical
+    concurrent runner invocations by non-blocking `state/worktree-release.lock`
+    (shared with todo withdrawal and delivered-todo release) and reusing shared mechanical
     Git release operations in strict staged-output sweep → worktree → local
     branch → `origin` remote branch → retirement order. No pre-effect durable
     intent record or git ref marker is written: git state and the filesystem
@@ -1206,7 +1211,7 @@ cannot clear is a maintenance obstruction of the reclamation area
     5. **Retirement:** Once no staged-output sweep, worktree, local-branch, or
        `origin`-branch cleanup remains owed, delete the matching `(project,
        worktree, submission_id)` row from `worktree_submissions` in
-       `state/instrukt.db` under `ad-hoc-release` → `writer` lock order.
+       `state/instrukt.db` under `worktree-release` → `writer` lock order.
 
 ### Maintenance attention
 
@@ -1715,8 +1720,26 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     the commit from canonical remote `refs/heads/main` independently of the
     checkout's branch, index, working files, tracking refs and Git settings.
     Checkout maintenance stays separate.
+  - Checkout eligibility distinguishes an absent or unrelated registration
+    (published-only), a present matching checkout whose required hooks are
+    absent, outdated, damaged, or non-executable (hooks blocked), and an
+    unreadable matching checkout. Scanning scans every admitted project: any
+    eligible matching checkout wins; otherwise a known hook obstruction takes
+    precedence over an unreadable secondary checkout. When a host has no Rust
+    toolchain, a hook-blocked checkout still remains cleanly published-only.
+    When Rust is present, the hook obstruction is recorded as a local `install`
+    failure naming the affected hooks, their condition, and the repair remedy
+    (including `instrukt hooks install`, marker repair, execute permission, or
+    reviewing and committing version-controlled `core.hooksPath` hooks as
+    applicable, without absolute paths or hook file contents), performing zero
+    canonical Git calls, keeping published `edge` fallback eligible, preserving
+    any existing failed-local-revision bookmark without adding a hook bookmark,
+    and preserving any active `converge` or `assessment` failure in standing.
+    Post-build revalidation also persists the local `install` obstruction when
+    discarding a staged candidate whose checkout lost hook eligibility during
+    the build.
   - With an isolated home and an explicit isolated install directory
-    admitted by the deployment guard, the same pass can build, test and
+    admitted by the deployment guard, the same pass can build and
     replace a development binary there. It compares against the installed
     target's reported identity when present. The running binary still
     reports its own compiled version. A development build or isolated home
@@ -1725,7 +1748,7 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     (`project/instrukt/spec/feature/runner/task-timing`). After dispatch and
     runner lock release, a tick that may build hands the whole due update
     pass to one finite maintenance process. The tick waits only for bounded
-    startup, never for Git acquisition, tests, compilation or convergence
+    startup, never for Git acquisition, compilation or convergence
     in that process. The process survives the wake job's exit on launchd,
     systemd and cron. It has no schedule and runs no other wake work.
     `instrukt run` keeps its existing deferred pass. A running maintenance
@@ -1742,31 +1765,31 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   - The next pass samples the newest tip. New descendants do not invalidate
     work in progress. A candidate that leaves canonical history, loses
     eligibility or ceases to be newer before replacement is discarded.
-  - Source, dependencies, tests and build outputs use a private temporary
+  - Source, dependencies and build outputs use a private temporary
     directory outside the live home, install directory and developer
     checkout. Runner owns this scratch for one attempt. Loss costs a fresh
     build. Reserve room above the machine floor and monitor it throughout.
     Refuse or stop work on insufficient or unknown headroom. Reap children
     and remove scratch on exit. After interruption reclaim only abandoned
     runner staging under the self-update lock.
-  - Before checkout preparation, resolve Git, Python 3 and the host Rust
-    toolchain in the runner's execution environment. Supply the test suite
-    with a usable `nats-server` through installation's executable selection
-    (`project/instrukt/spec/feature/runner/module-installation`), including
-    its home pin when absent from the service path. Tests receive only the
-    executable and run their own servers. Verification never installs
-    machine tools or changes a live service.
+  - Resolve Git, Cargo, rustc and the linker on the trusted host path.
+    Before fetching source for a new build, confirm the latest `ci.yml`
+    push run on canonical `main` completed successfully for the exact tip.
+    Missing, incomplete or non-green evidence defers local work to a later
+    due pass without bookmarking a build failure. Keep published fallback
+    eligible. A malformed CI response surfaces as a local install
+    obstruction when no published update applies. If the fetched tip
+    differs, defer it for its own CI check.
   - A missing Rust toolchain leaves the host on published updates. If
     another required tool is unavailable, report the unmet prerequisite
     as a local preflight refusal, keep the active binary and continue
     published admission. Recheck availability on subsequent due passes.
-  - Run the host workspace tests and doctests with development identity
-    and isolated application roots. Build the installable binary only from
-    the same clean committed sources with locked dependencies. Keep live
+  - Build the installable binary from the clean pinned sources with locked
+    dependencies. Run no local test suite or doctests. Keep live
     credentials, hooks, user build overrides and checkout outputs out of
     the build. Verify the resulting regular executable against the expected
     local identity before the shared atomic replacement and convergence.
-  - A disk skip, failed build or failed test is an `install` obstruction
+  - A disk skip or failed build is an `install` obstruction
     with a bounded, redacted reason identifying the failed step. An
     unchanged publication alone cannot clear an outstanding local failure.
     A healthy replacement or a pass establishing that no update is owed
@@ -1775,8 +1798,9 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   - Runner records one failed local revision and obstruction kind with
     the existing per-home install result in `state/self-update.json`.
     This is external bookkeeping under `sdlc/policy/state-storage`. Losing
-    it permits one cold attempt. An unchanged failed build or test waits
-    for a different canonical tip. A preflight refusal is reconsidered
+    it permits one cold attempt. Reading an older record drops a retired
+    host-test bookmark and preserves build failures. An unchanged failed
+    build waits for a different canonical tip. A preflight refusal is reconsidered
     through cheap local checks, with no source or dependency fetch while
     blocked. A disk stop during a build requires additional headroom
     beyond that attempt's starting budget before trying the same tip.
@@ -1804,6 +1828,8 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     comparison. Cost grows with publications needing proof, independent
     of the distance between commits. Incomplete evidence can incur this
     cost again on a later due poll.
+  - **Linux CI.** At most one metered workflow-runs read per due pass
+    evaluating a new tip. No pagination or per-project requests.
   - **Canonical Git.** At most one tip query per eligible due pass, zero
     extra when shared. At idle this is at most *n* queries per hour. One
     admitted attempt adds one main fetch, at most one stable tag fetch,
@@ -1813,13 +1839,13 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     negotiation round to those two. Transfer grows with history and
     missing objects. Superseded intermediate tips add no attempts.
   - **Host dependencies.** Zero while idle or skipping a failed tip.
-    One cold acquisition per attempted revision shares its private Cargo
-    home across tests and build. For the sparse registry budget one
+    One cold acquisition per attempted revision uses a private Cargo
+    home for dependency fetch and offline compilation. For the sparse registry budget one
     configuration read per index opened, one read per requested crate
     index entry and one download per missing package version. Count
     repeats and failed sends as well. Cost grows with the locked
     dependencies fetched for the host, independent of adopted projects.
-    A second build phase uses the acquired dependencies offline.
+    Compilation uses the acquired dependencies offline.
 - **Native verified atomic binary installation:** Rather than downloading or
   executing an unverified remote shell script, the runner executes the
   verification contract of
@@ -2603,7 +2629,8 @@ For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
 local state so reflection and dispatch distinguish non-waking states from
 todos in their orchestrator's hands; runner publishes its unified
 conditional-request validator contract (`RequestValidators` over
-`request_validators`, isolating both `mentions:` (`MENTIONS_PREFIX`) and
+`request_validators`, isolating both `surface:` (`SURFACE_PREFIX`, covering
+both mention and co-review surface reads under disjoint consumer scopes) and
 `review:` (`REVIEW_PREFIX`) namespaces from CI polling via literal prefix
 exclusion) for work's per-surface mention ETags, lifecycle pruning, and review
 observation/recognition conditional responses; work hands

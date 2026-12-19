@@ -17,12 +17,17 @@ read converted in memory, and the machine's older documents are converted by
 
 ### Machine-local secrets
 
-`<selected INSTRUKT_HOME>/secrets.env` (normally `~/.instrukt/secrets.env`) is the one machine-local file for every secret
-instrukt uses, including webhook signing material, the NATS key's seed, GitHub
-App private keys, the API keys of configured capability-free model endpoints
+`<selected INSTRUKT_HOME>/secrets.env` (normally `~/.instrukt/secrets.env`) is
+the one machine-local file for every configured and state secret instrukt uses
+and includes in encrypted home backups, including webhook signing material, the
+NATS key's seed, GitHub App private keys, the API keys of configured
+capability-free model endpoints
 (`project/instrukt/spec/feature/screening/capability-free-calls`), and the
 256-bit `INSTRUKT_STATE_KEY` that encrypts stored credentials in
-`state/instrukt.db` at rest (`project/instrukt/spec/feature/work/state-database`). App
+`state/instrukt.db` at rest (`project/instrukt/spec/feature/work/state-database`).
+It does not hold the non-exportable macOS code-signing credentials described
+below.
+App
 profiles carry protected references; installation tokens are issued in memory
 under `project/instrukt/spec/feature/work/github-apps`, not saved as
 long-lived secrets.
@@ -37,6 +42,24 @@ under the same protection, write and disclosure rules. References in that
 home's settings resolve only from it
 (`project/instrukt/spec/feature/configuration/company-homes`), and
 `instrukt secrets set|generate --company <name>` write it.
+
+On macOS, live release installations keep a separate non-exportable
+code-signing store under `~/.instrukt/signing/` (`0700`): the dedicated signing
+keychain (`code-signing.keychain-db`), its machine-generated `0600` unlock
+secret (`unlock-secret`), the creation-time encrypted backup
+(`authority-backup.p12` and `authority-backup.passphrase`, both `0600`), and
+`signing.lock` (`project/instrukt/spec/feature/distribution/release-installer`,
+`project/instrukt/design/architecture/homes`). These signing credentials are
+kept outside `secrets.env` for two structural reasons: `secrets.env` is
+exported by `instrukt backup` and restored across computers (whereas macOS
+signing authorities are strictly host-bound and must never be exported or
+shared under `sdlc/procedure/macos-stable-code-signing`), and `install.sh`
+signs binaries on fresh computers before `~/.instrukt` or `secrets.env` exists
+and during breaking upgrades before home migration, without creating or
+mutating `secrets.env`. Accordingly, `signing/` is excluded from
+`instrukt backup` and cross-machine restore
+(`project/instrukt/spec/feature/runner/home-backup`), and is never accessed or
+mutated by development builds or isolated homes.
 
 The file is owner-only and permissions are checked on read. Missing, blank,
 unreadable or insufficiently protected required material refuses the dependent
@@ -122,19 +145,16 @@ silently replacing it. `agents.yaml` holds the user's overrides of the shipped
 defaults (`project/instrukt/spec/feature/configuration/agent-selection`);
 a mandatory shape conversion is distinct from the defaults.
 
-Hook-run records carry a shape version and an optional checkout or staging
-outcome. Older records convert in memory with no invented checkout or staging
-result; a record in a shape this binary does not know, a newer one included,
-reads as no record and is never refused, and the
-next recorded hook run persists the versioned shape
-(derived hook-run records rebuild on the next run, `sdlc/policy/state-storage`). Inspection never rewrites these records. A record belongs to
-the repository, keyed by a digest of its git common directory and naming the
-repository's path, so it is found without reading the repository's
-configuration. Records kept under the project-keyed folder
-`state/hooks/` are not converted: the first hook run that finds that folder
-removes it, and the next run of each hook writes its outcome under the
-repository's key (`sdlc/policy/state-storage`: a growing store defines its
-retirement).
+Hook-run records carry the current shape version (`schema_version: 3`), the
+repository path (its git common directory), hook/run metadata (`hook`, `run`,
+`started_at_ms`), and optional `sync`, `graph_generation`, and `staging`
+outcomes. A record with a newer `schema_version` is reported as an unsupported
+newer version, and the next recorded hook run writes the current versioned
+shape (derived hook-run records rebuild on the next run,
+`sdlc/policy/state-storage`). Inspection never rewrites these records. A record
+belongs to the repository, keyed by a digest of its git common directory and
+naming the repository's path, so it is found without reading the repository's
+configuration.
 
 Publication keeps no record of the files a sync wrote outside the home. The
 record an earlier release kept under `state/publication/outputs/` is not

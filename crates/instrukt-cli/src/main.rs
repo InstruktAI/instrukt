@@ -40,10 +40,19 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Debug, clap::Args)]
+struct InstallSelfArgs {
+    /// Absolute destination path for the installed `instrukt` executable.
+    #[arg(long)]
+    destination: std::path::PathBuf,
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     #[command(hide = true)]
     DevSeed,
+    #[command(hide = true)]
+    InstallSelf(InstallSelfArgs),
     /// Read computer/repository setup, adoption and publication before changing instrukt.
     Status(commands::status::StatusArgs),
     /// Park, inspect and remove known-issue dispositions for the log bug hunter.
@@ -158,6 +167,12 @@ fn run() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
+    // Narrow release-only self-installation bootstrap used by `scripts/install.sh`
+    // on macOS: runs before home/schema/logging admission so fresh machines and
+    // breaking upgrades can stage, sign, verify, and replace the binary cleanly.
+    if let Command::InstallSelf(args) = &cli.command {
+        return run_install_self(args);
+    }
     if matches!(&cli.command, Command::Workspace(_))
         || matches!(&cli.command, Command::Company(args) if args.is_list())
     {
@@ -168,10 +183,11 @@ fn run() -> ExitCode {
     if let Some(code) = unloadable_machine_layer(&matches) {
         return code;
     }
-    let opening = match authorization::opening(&matches) {
-        Ok(opening) => opening,
+    let command_spec = match authorization::describe(&matches) {
+        Ok(spec) => spec,
         Err(error) => return report(&error),
     };
+    let opening = command_spec.opening;
     if opening.older_documents() == instrukt_core::home::OlderDocuments::Refuse {
         let home = match instrukt_core::home::Home::from_env() {
             Ok(home) => home,
@@ -221,8 +237,8 @@ fn run() -> ExitCode {
     } else {
         None
     };
-    if !authorization::strict_inspection(&matches)
-        && !authorization::untraced(&matches)
+    if !command_spec.strict_inspection
+        && !command_spec.untraced
         && let Err(err) = init_tracing(&cli.command)
     {
         return report(&err);
@@ -239,7 +255,7 @@ fn run() -> ExitCode {
     // Adding a company reads no working directory and converges nothing
     // before its caller is admitted (`project-initialization`, Adding a
     // company).
-    let company_init = authorization::company_init(&matches);
+    let company_init = command_spec.company_init;
     let mut ctx = match activated.take().map_or_else(|| Ctx::open(opening), Ok) {
         Ok(ctx) => ctx,
         Err(err) => return report(&err),
@@ -256,7 +272,7 @@ fn run() -> ExitCode {
     // the agents file report a recognised copy of earlier shipped defaults,
     // which the next writing command removes.
     let diagnostic = opening == Opening::Diagnostic && !matches!(&cli.command, Command::Install(_));
-    let shows_agents = authorization::read_only(&matches)
+    let shows_agents = command_spec.read_only
         && matches.subcommand().is_some_and(|(name, args)| {
             name == "agents"
                 || (name == "config"
@@ -279,7 +295,7 @@ fn run() -> ExitCode {
             // A read naming its owning project reads that project's layer,
             // wherever the caller stands; one this computer does not record is
             // refused by the command itself.
-            let root = match authorization::named_project(&matches) {
+            let root = match authorization::named_project(&command_spec, &matches) {
                 Some(named) => {
                     instrukt_core::publication::PublishedRecord::load(&ctx.home, &named)?
                         .map(|record| record.checkout)
@@ -310,7 +326,7 @@ fn run() -> ExitCode {
         match notice_result {
             Ok(()) => {}
             Err(error)
-                if authorization::strict_inspection(&matches)
+                if command_spec.strict_inspection
                     || matches.subcommand_name() == Some("company") =>
             {
                 tracing::debug!(event = "inspection_notice_unavailable", %error);
@@ -318,12 +334,12 @@ fn run() -> ExitCode {
             Err(error) => return report(&error),
         }
     }
-    let mut governed = authorization::governed_classification(&matches);
+    let mut governed = authorization::governed_classification(&command_spec, &matches);
     // As for `instrukt status`: an inspection whose caller cannot be
     // determined still runs, and a refused permission still refuses it.
     let (caller_session, caller_recorded) = match authorization::caller_identity(&ctx) {
         Ok(identity) => identity,
-        Err(error) if authorization::strict_inspection(&matches) => {
+        Err(error) if command_spec.strict_inspection => {
             tracing::debug!(event = "inspection_caller_undetermined", %error);
             (None, None)
         }
@@ -344,10 +360,8 @@ fn run() -> ExitCode {
             return report(&error);
         }
     };
-    if let Some(cmd) = governed.as_mut()
-        && authorization::discard_curator_alert_subject(&matches, caller_recorded.as_ref())
-    {
-        cmd.subject = None;
+    if let Some(cmd) = governed.as_mut() {
+        authorization::populate_alert_subject(cmd, &matches, caller_recorded.as_ref());
     }
     let admission = match &workspace_scope {
         Some(scope) => authorization::check_workspace_with_caller(
@@ -361,7 +375,7 @@ fn run() -> ExitCode {
     match admission {
         Ok(()) => {}
         Err(error)
-            if authorization::strict_inspection(&matches)
+            if command_spec.strict_inspection
                 && !error.is::<authorization::PermissionRefused>() =>
         {
             tracing::debug!(event = "inspection_caller_undetermined", %error);
@@ -410,6 +424,7 @@ fn run() -> ExitCode {
         Command::Bugs(args) => bugs::run(args, &mut ctx),
         Command::Status(args) => commands::status::run(&args, &mut ctx, None),
         Command::DevSeed => seed_development(&mut ctx),
+        Command::InstallSelf(_) => unreachable!("install-self returns before context admission"),
         Command::Company(args) => company::run(args, &mut ctx),
         Command::Mcp(args) => mcp::run(
             args,
@@ -633,6 +648,7 @@ fn unloadable_machine_layer(matches: &clap::ArgMatches) -> Option<ExitCode> {
 fn init_tracing(command: &Command) -> anyhow::Result<()> {
     let source = match command {
         Command::DevSeed => "dev-seed",
+        Command::InstallSelf(_) => "install-self",
         Command::Status(_) => "status",
         Command::Bugs(_) => "bugs",
         Command::Company(_) => "company",
@@ -691,4 +707,30 @@ fn seed_development(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     }
     instrukt_core::fsx::atomic_write(&ctx.home.root().join(".seeded-v1"), b"1\n")?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn run_install_self(args: &InstallSelfArgs) -> ExitCode {
+    let home = match instrukt_core::home::Home::from_env() {
+        Ok(home) => home,
+        Err(error) => {
+            eprintln!("instrukt: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match instrukt_runner::self_update::install_self_executable(&home, &args.destination) {
+        Ok(outcome) => {
+            if let Some(signing) = outcome.signing {
+                let mut out = output::Output::stdout();
+                if let Err(err) = out.line(&signing.summary_line()).and_then(|()| out.flush()) {
+                    eprintln!("instrukt: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("instrukt: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }

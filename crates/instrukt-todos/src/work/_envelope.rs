@@ -449,7 +449,24 @@ mod tests {
             human_involved: None,
             source_comment_key: None,
         });
-        record.sequence = 4;
+        let prep_digest =
+            crate::evidence::preparation_digest(&super::super::_ops::artifact_histories(&record))
+                .unwrap();
+        record.stamps.push(StampRecord {
+            sequence: 5,
+            fact: StampFact::IrreversibilityWait {
+                target: prep_digest,
+            },
+            at: "2026-11-03T10:04:00Z".parse().unwrap(),
+            actor: Actor::Person { name: "dev".into() },
+            role: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+            eval_fingerprint: None,
+            human_involved: None,
+            source_comment_key: None,
+        });
+        record.sequence = 5;
 
         let fallback = NativePresentation {
             emit_kind_label: true,

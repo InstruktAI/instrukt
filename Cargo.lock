@@ -2234,6 +2234,7 @@ dependencies = [
  "instrukt-connector-teams",
  "instrukt-core",
  "instrukt-outside",
+ "instrukt-platform-docs",
  "instrukt-runner",
  "instrukt-runtime",
  "instrukt-runtime-t3",
@@ -2282,6 +2283,7 @@ dependencies = [
  "instrukt-outside",
  "instrukt-runner",
  "instrukt-runtime",
+ "instrukt-test-support",
  "jiff 0.2.39",
  "reqwest",
  "serde",
@@ -2368,7 +2370,6 @@ name = "instrukt-core"
 version = "0.1.0"
 dependencies = [
  "age",
- "backon",
  "base64 0.23.1",
  "dotenvy",
  "hex",
@@ -2404,13 +2405,20 @@ dependencies = [
  "httpdate",
  "hyper-util",
  "jiff 0.2.39",
- "octocrab",
  "reqwest",
  "rustls",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "instrukt-platform-docs"
+version = "0.1.0"
+dependencies = [
+ "include_dir",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -2523,6 +2531,7 @@ dependencies = [
 name = "instrukt-test-support"
 version = "0.1.0"
 dependencies = [
+ "form_urlencoded",
  "instrukt-core",
  "jiff 0.2.39",
  "jsonwebtoken 9.3.1",

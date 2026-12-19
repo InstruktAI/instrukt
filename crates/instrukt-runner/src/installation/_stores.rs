@@ -1,6 +1,6 @@
 //! Admission, backup protection and progress for the active SQLite stores.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use instrukt_core::home::{Home, StoreAccess};
@@ -20,6 +20,7 @@ pub(super) struct Stores<'a> {
     primary: Store,
     state: Option<StateUpgrade>,
     company: Option<&'a dyn CompanyPorts>,
+    legacy_read_back_watermarks: BTreeMap<(String, String), i64>,
     live: CredentialInventory,
     key: Option<StateCredentialKey>,
 }
@@ -72,9 +73,17 @@ impl<'a> Stores<'a> {
             refused,
             primary,
             company,
+            legacy_read_back_watermarks: BTreeMap::new(),
             live: CredentialInventory::default(),
             key: None,
         })
+    }
+
+    pub(super) fn set_legacy_read_back_watermarks(
+        &mut self,
+        watermarks: BTreeMap<(String, String), i64>,
+    ) {
+        self.legacy_read_back_watermarks = watermarks;
     }
 
     pub(super) fn read_back(&self) -> ReadBack {
@@ -91,7 +100,7 @@ impl<'a> Stores<'a> {
         earlier: &EarlierCopies,
     ) -> Result<(), MigrationError> {
         if self.state.is_some_and(StateUpgrade::needs_credentials)
-            && let Some(conn) = self.primary.read_as_found(StoreAccess::Live)?
+            && let Some(conn) = self.primary.read_as_found(StoreAccess::RecoverRollback)?
         {
             self.live = state_db::inspect_stored_credentials(&conn, &self.primary.file)?;
         }
@@ -180,13 +189,9 @@ impl MigrationParticipant for Stores<'_> {
                 && let Some(state) = self.state
             {
                 let legacy_read_back_watermarks = if state.needs_read_back() {
-                    // Read after backup and before acquiring the state writer.
-                    match company {
-                        Some(company) => company.legacy_read_back_watermarks(home)?,
-                        None => std::collections::BTreeMap::new(),
-                    }
+                    self.legacy_read_back_watermarks.clone()
                 } else {
-                    std::collections::BTreeMap::new()
+                    BTreeMap::new()
                 };
                 let packet_ref_cb = |source: &str, boundary: &str| {
                     company.and_then(|c| c.packet_ref(source, boundary))
@@ -238,7 +243,7 @@ impl MigrationParticipant for Stores<'_> {
 /// Opens `store` through SQLite, which rolls back the journal an
 /// interrupted write left; its version is read again afterwards.
 fn recover_journal(store: &Store) -> Result<(), MigrationError> {
-    match store.read_as_found(StoreAccess::Live) {
+    match store.read_as_found(StoreAccess::RecoverRollback) {
         Ok(_) | Err(StoreError::Newer { .. } | StoreError::Older { .. }) => Ok(()),
         Err(error) => Err(error.into()),
     }

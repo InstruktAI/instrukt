@@ -14,154 +14,19 @@ use instrukt_todos::{
     work::WorkError,
 };
 
-use super::{GovernedCommand, PermissionRefused, Recorded, command_path, root_project};
+use super::{
+    CommandDescriptor, GovernedCommand, PermissionRefused, Recorded, command_path, root_project,
+};
 use crate::context::Ctx;
-
-/// Explicit non-governed command paths that stay write-free and record nothing
-/// (`project/instrukt/spec/feature/work/governed-activity`, Governed actions).
-pub(super) fn is_excluded_path(path: &[&str], install_check: bool) -> bool {
-    if path == ["install"] && install_check {
-        return true;
-    }
-    matches!(
-        path,
-        ["status"]
-            | ["events", "status" | "dead-letters"]
-            | ["ticks", "status"]
-            | ["config", "validate"]
-            | ["fleet", "members" | "check-removal"]
-            | [
-                "docs",
-                "validate" | "schema" | "units" | "budget" | "render"
-            ]
-            | ["company", "list"]
-            | ["history", "search" | "show" | "maintain"]
-            | ["is-safe"]
-            | ["dev-seed"]
-            | ["run"]
-            | ["tick"]
-            | ["hooks", "worker"]
-            | ["blueprint", "worker"]
-            | ["webhooks", ..]
-    )
-}
-
-/// Maps every non-excluded cataloged leaf command path to its closed
-/// [`GovernedAction`].
-pub(super) fn governed_action_for_path(
-    path: &[&str],
-    install_check: bool,
-) -> Option<GovernedAction> {
-    if is_excluded_path(path, install_check) {
-        return None;
-    }
-    use GovernedAction::*;
-    Some(match path {
-        ["bugs", "list"] => BugsList,
-        ["bugs", "suppressions"] => BugsSuppressions,
-        ["bugs", "report"] => BugsReport,
-        ["bugs", "suppress"] => BugsSuppress,
-        ["bugs", "unsuppress"] => BugsUnsuppress,
-        ["docs", "index"] => DocsIndex,
-        ["docs", "get"] => DocsGet,
-        ["docs", "fold"] => DocsFold,
-        ["docs", "skills"] => DocsSkills,
-        ["workspace", "list"] => WorkspaceList,
-        ["workspace", "show"] => WorkspaceShow,
-        ["workspace", "init"] => WorkspaceInit,
-        ["workspace", "update"] => WorkspaceUpdate,
-        ["workspace", "record"] => WorkspaceRecord,
-        ["workspace", "rm"] => WorkspaceRm,
-        ["workspace", "restore"] => WorkspaceRestore,
-        ["todo", "list"] => TodoList,
-        ["todo", "show"] => TodoShow,
-        ["todo", "create"] => TodoCreate,
-        ["todo", "update"] => TodoUpdate,
-        ["todo", "freeze"] => TodoFreeze,
-        ["todo", "unfreeze"] => TodoUnfreeze,
-        ["todo", "remove"] => TodoRemove,
-        ["todo", "reactivate"] => TodoReactivate,
-        ["todo", "stamp"] => TodoStamp,
-        ["todo", "work"] => TodoWork,
-        ["todo", "reply"] => TodoReply,
-        ["todo", "attempt"] => TodoAttempt,
-        ["todo", "bind"] => TodoBind,
-        ["todo", "deliver"] => TodoDeliver,
-        ["todo", "artifacts", "list"] => TodoArtifactsList,
-        ["todo", "artifacts", "read"] => TodoArtifactsRead,
-        ["todo", "artifacts", "diff"] => TodoArtifactsDiff,
-        ["todo", "artifacts", "write"] => TodoArtifactsWrite,
-        ["company", "reply"] => CompanyReply,
-        ["company", "status"] => CompanyStatus,
-        ["company", "message"] => CompanyMessage,
-        ["company", "members"] => CompanyMembers,
-        ["company", "channels"] => CompanyChannels,
-        ["sessions", "list"] => SessionsList,
-        ["history", "extract"] => HistoryExtract,
-        ["events", "bind"] => EventsBind,
-        ["events", "raise"] => EventsRaise,
-        ["events", "alert"] => EventsAlert,
-        ["events", "list"] => EventsList,
-        ["events", "schema"] => EventsSchema,
-        ["agents", "list"] => AgentsList,
-        ["agents", "availability"] => AgentsAvailability,
-        ["agents", "status"] => AgentsStatus,
-        ["config", "get"] => ConfigGet,
-        ["config", "show"] => ConfigShow,
-        ["config", "schema"] => ConfigSchema,
-        ["config", "init"] => ConfigInit,
-        ["config", "patch"] => ConfigPatch,
-        ["secrets", "set"] => SecretsSet,
-        ["secrets", "generate"] => SecretsGenerate,
-        ["hooks", "status"] => HooksStatus,
-        ["hooks", "install"] => HooksInstall,
-        ["hooks", "remove"] => HooksRemove,
-        ["hooks", "run"] => HooksRun,
-        ["init"] => Init,
-        ["repo", "commit"] => RepoCommit,
-        ["repo", "reclaim"] => RepoReclaim,
-        ["repo", "submit"] => RepoSubmit,
-        ["sync"] => Sync,
-        ["specs", "coverage"] => SpecsCoverage,
-        ["specs", "reserve"] => SpecsReserve,
-        ["specs", "trace"] => SpecsTrace,
-        ["blueprint", "affected"] => BlueprintAffected,
-        ["blueprint", "path"] => BlueprintPath,
-        ["blueprint", "query"] => BlueprintQuery,
-        ["blueprint", "explain"] => BlueprintExplain,
-        ["blueprint", "status"] => BlueprintStatus,
-        ["eval", "report"] => EvalReport,
-        ["eval", "query"] => EvalQuery,
-        ["review", "record"] => ReviewRecord,
-        ["review", "exempt"] => ReviewExempt,
-        ["review", "reply"] => ReviewReply,
-        ["review", "owner-approve"] => ReviewOwnerApprove,
-        ["review", "show"] => ReviewShow,
-        ["review", "read"] => ReviewRead,
-        ["review", "export"] => ReviewExport,
-        ["review", "import"] => ReviewImport,
-        ["mcp", "list"] => McpList,
-        ["mcp", "list-tools"] => McpListTools,
-        ["mcp", "call"] => McpCall,
-        ["mcp", "clients"] => McpClients,
-        ["mcp", "discover"] => McpDiscover,
-        ["mcp", "check-ingress"] => McpCheckIngress,
-        ["mcp", "sign-out"] => McpSignOut,
-        ["backup", "list"] => BackupList,
-        ["backup", "run"] => BackupRun,
-        ["backup", "restore"] => BackupRestore,
-        ["install"] => Install,
-        ["feedback"] => Feedback,
-        _ => return None,
-    })
-}
 
 /// Classifies a parsed CLI invocation as governed (`Some`) or write-free /
 /// excluded (`None`), extracting only pointer-only identity fields.
-pub fn governed_classification(matches: &ArgMatches) -> Option<GovernedCommand> {
-    let (path, leaf) = command_path(matches);
-    let install_check = path == ["install"] && leaf.get_flag("check");
-    let action = governed_action_for_path(&path, install_check)?;
+pub fn governed_classification(
+    spec: &CommandDescriptor,
+    matches: &ArgMatches,
+) -> Option<GovernedCommand> {
+    let action = spec.governed_action()?;
+    let (_, leaf) = command_path(matches);
     let subject = extract_subject(action, matches, leaf);
     let human_involved = extract_human_involved(leaf);
     Some(GovernedCommand {
@@ -169,6 +34,23 @@ pub fn governed_classification(matches: &ArgMatches) -> Option<GovernedCommand> 
         subject,
         human_involved,
     })
+}
+
+/// Populates a free-form `events alert --episode` subject only after caller
+/// resolution has confirmed the caller is not a focused feedback curator.
+pub fn populate_alert_subject(
+    cmd: &mut GovernedCommand,
+    matches: &ArgMatches,
+    recorded: Option<&Recorded>,
+) {
+    if cmd.action != GovernedAction::EventsAlert || cmd.subject.is_some() {
+        return;
+    }
+    if recorded.is_some_and(|(assignment, caps)| assignment.is_focused_feedback_curator(caps)) {
+        return;
+    }
+    let (_, leaf) = command_path(matches);
+    cmd.subject = raw_first(leaf, "episode");
 }
 
 fn raw_first(leaf: &ArgMatches, name: &str) -> Option<String> {
@@ -252,9 +134,9 @@ fn extract_subject(
             }
         }
         McpListTools | McpSignOut => raw_first(leaf, "name"),
-        CompanyReply | CompanyStatus | CompanyMessage | CompanyMembers | CompanyChannels => {
-            raw_first(leaf, "company").or_else(|| parent_arg(matches, "company"))
-        }
+        CompanyReply | CompanyStatus | CompanyMessage | CompanyScheduledList | CompanyMembers
+        | CompanyChannels => raw_first(leaf, "company").or_else(|| parent_arg(matches, "company")),
+        CompanyScheduledCancel => raw_first(leaf, "id"),
         ConfigGet => raw_first(leaf, "key"),
         SecretsSet | SecretsGenerate => raw_first(leaf, "key").or_else(|| raw_first(leaf, "name")),
         EvalQuery => raw_first(leaf, "lens"),
@@ -268,7 +150,10 @@ fn extract_subject(
             if leaf.try_get_one::<bool>("feedback_digest").ok().flatten() == Some(&true) {
                 Some(instrukt_runner::standing::FEEDBACK_DIGEST_EPISODE.to_owned())
             } else {
-                raw_first(leaf, "episode")
+                // Free-form alert subjects are attached only after caller
+                // resolution confirms the caller is not a focused feedback
+                // curator (`populate_alert_subject`).
+                None
             }
         }
         EventsSchema => raw_first(leaf, "event_type").or_else(|| raw_first(leaf, "name")),
@@ -438,7 +323,7 @@ mod tests {
     use instrukt_core::state_db::{StateDbError, StoreError};
 
     use super::*;
-    use crate::authorization::{action, opening, read_only};
+    use crate::authorization::{Activity, action, base_descriptor, describe};
     use crate::output;
 
     fn collect_leaf_paths(cmd: &Command, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
@@ -468,24 +353,28 @@ mod tests {
 
         for leaf in leaves {
             let path: Vec<&str> = leaf.iter().map(String::as_str).collect();
+            let spec = base_descriptor(&path).unwrap_or_else(|| {
+                panic!(
+                    "CLI leaf `{}` is missing from authorization::base_descriptor",
+                    path.join(" ")
+                )
+            });
             assert!(
-                action(&path).is_some(),
-                "CLI leaf `{}` is missing from authorization::action",
-                path.join(" ")
-            );
-            let excluded = is_excluded_path(&path, false);
-            let governed = governed_action_for_path(&path, false).is_some();
-            assert!(
-                excluded ^ governed,
-                "CLI leaf `{}` must be either governed or excluded (excluded={excluded}, governed={governed})",
+                matches!(spec.activity, Activity::Governed(_) | Activity::Excluded),
+                "CLI leaf `{}` must declare governed or excluded activity",
                 path.join(" ")
             );
         }
         // `install --check` is explicitly excluded while `install` is governed.
-        assert!(is_excluded_path(&["install"], true));
-        assert!(governed_action_for_path(&["install"], true).is_none());
+        let install_check = describe(
+            &crate::Cli::command()
+                .try_get_matches_from(["instrukt", "install", "--check"])
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(install_check.activity, Activity::Excluded);
         assert_eq!(
-            governed_action_for_path(&["install"], false),
+            base_descriptor(&["install"]).unwrap().governed_action(),
             Some(GovernedAction::Install)
         );
     }
@@ -561,7 +450,7 @@ mod tests {
             assert_eq!(line, err.to_string(), "error_line altered stderr: {line}");
         }
 
-        // Wrapped inside WorkError::StateDb, DocsError::StateDb, DocsError::Config, and anyhow::Context.
+        // Wrapped inside WorkError::StateDb, DocsError::Config, and anyhow::Context.
         let wrapped_work: anyhow::Error =
             anyhow::Error::from(WorkError::StateDb(StateDbError::Behind {
                 path: path.clone(),
@@ -570,15 +459,6 @@ mod tests {
             }))
             .context("loading todos");
         assert!(is_version_refusal(&wrapped_work));
-
-        let wrapped_docs_db: anyhow::Error =
-            anyhow::Error::from(DocsError::StateDb(StateDbError::Newer {
-                path: path.clone(),
-                found: 99,
-                known: 53,
-            }))
-            .context("resolving docs");
-        assert!(is_version_refusal(&wrapped_docs_db));
 
         let wrapped_docs_cfg: anyhow::Error =
             anyhow::Error::from(DocsError::Config(ConfigError::OlderSchema {
@@ -626,10 +506,8 @@ mod tests {
         let query_own = eval_cmd
             .try_get_matches_from(["instrukt", "eval", "query", "activity", "--company", "acme"])
             .unwrap();
-        assert!(read_only(&query_own));
-        assert_eq!(
-            opening(&query_own).unwrap(),
-            instrukt_core::home::Opening::Read
-        );
+        let spec = describe(&query_own).unwrap();
+        assert!(spec.read_only);
+        assert_eq!(spec.opening, instrukt_core::home::Opening::Read);
     }
 }

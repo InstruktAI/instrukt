@@ -25,7 +25,6 @@ use super::_intake::{InboundConversationMessage, admitted_demand, encode_incomin
 use super::_status::status_at;
 use super::_store::{prune_removed_connectors, prune_settled_turns};
 use super::_transcribe::OpenAiTranscriber;
-use super::read_back;
 
 struct HostedState {
     connectors: Arc<dyn Connectors>,
@@ -462,19 +461,31 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         crate::proposals::condition(home, root)
     }
 
-    fn pending_legacy_proposal_stores(
+    fn send_sign_in_direct_message(
         &self,
         home: &Home,
-    ) -> Result<Vec<instrukt_runner::interfaces::LegacyProposalStore>, CompanyError> {
-        crate::proposals::pending_legacy_stores(home)
-    }
-
-    fn migrate_legacy_proposal_store(
-        &self,
-        home: &Home,
-        company: &instrukt_core::ids::ProjectSlug,
-    ) -> Result<usize, CompanyError> {
-        crate::proposals::migrate_legacy_store(home, company)
+        env: &Env,
+        message: instrukt_runner::mcp::SignInDirectMessage<'_>,
+        now: Timestamp,
+    ) -> Result<(), CompanyError> {
+        let hosted_gate = self.hosted().map(|(_, _, gate)| gate);
+        let env_lookup = |name: &str| env.get(name).map(str::to_owned);
+        super::_outbound::send_sign_in_direct_message(
+            super::_outbound::SignInDirectMessageRequest {
+                home,
+                company: message.company,
+                connector: message.connector,
+                conversation: message.conversation,
+                recipient: message.recipient,
+                text: message.text,
+                builders: &self.builders,
+                env_lookup: &env_lookup,
+                meter: &self.meter,
+                gate: hosted_gate,
+                now,
+            },
+        )
+        .map_err(CompanyError)
     }
 
     fn maintain_conversations(
@@ -486,13 +497,6 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         prune_settled_turns(home, now).map_err(company_error)?;
         prune_removed_connectors(home).map_err(company_error)?;
         Ok(())
-    }
-
-    fn legacy_read_back_watermarks(
-        &self,
-        home: &Home,
-    ) -> Result<BTreeMap<(String, String), i64>, CompanyError> {
-        read_back::legacy_retained_until(home).map_err(company_error)
     }
 
     fn packet_ref(&self, content: &str, boundary: &str) -> Option<String> {

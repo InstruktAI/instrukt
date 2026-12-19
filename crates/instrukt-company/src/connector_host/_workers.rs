@@ -1,9 +1,7 @@
 //! Per-connection supervision workers of the connector host: listener,
-//! watermark read-back scanning, working status, in-memory unavailable
-//! notices, and private MCP sign-in DM delivery, together with outside-gate
-//! pacing for status updates.
+//! watermark read-back scanning, working status, and in-memory unavailable
+//! notices, together with outside-gate pacing for status updates.
 mod _read_back;
-mod _sign_in;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -108,13 +106,6 @@ pub(super) async fn supervise(
         async move {
             notice_worker(&connection, stopping).await;
             "notice"
-        }
-    });
-    workers.spawn({
-        let (connection, stopping) = (Arc::clone(&connection), stopping.clone());
-        async move {
-            _sign_in::worker(&connection, stopping).await;
-            "sign-in"
         }
     });
     if let AdmittedPermission::Degraded(initial_wait) = admitted_permission {

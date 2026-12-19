@@ -930,7 +930,7 @@ fn user_content_edits_graphql(state: &State, vars: &Value) -> Reply {
     };
     let mut found: Option<(String, Vec<Option<String>>, usize)> = None;
     for repo in state.repos.values() {
-        let page_size = repo.comment_edits_page_size.unwrap_or(100).max(1);
+        let page_size = 100;
         let edits = repo.comment_edits.get(node_id).cloned().unwrap_or_default();
         if let Some(id) = node_id
             .strip_prefix("IC_")

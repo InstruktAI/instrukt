@@ -21,6 +21,9 @@ pub enum ClaimStatus {
     Free,
     /// This project owns it already.
     Ours,
+    /// Release-carried platform documentation holds it: a checkout sync
+    /// supersedes the release copy cleanly.
+    Release { version: Option<String> },
     /// Another project owns it: the sync would be refused.
     OwnedBy(ProjectSlug),
 }
@@ -84,9 +87,13 @@ pub fn preview_claims(
     runtimes: Option<&dyn ConfiguredAgentRuntimes>,
 ) -> Result<ClaimsPreview, PublicationError> {
     let owners = _tree::claims(home)?;
+    let release_version = super::ReleaseRecord::load(home)?.map(|r| r.version);
     let status = |domain: &DomainName| match owners.get(domain) {
         None => ClaimStatus::Free,
         Some(owner) if owner == project => ClaimStatus::Ours,
+        Some(owner) if owner.is_release_owner() => ClaimStatus::Release {
+            version: release_version.clone(),
+        },
         Some(owner) => ClaimStatus::OwnedBy(owner.clone()),
     };
     let mut positions = Vec::new();
@@ -129,7 +136,20 @@ pub fn preview_claims(
             positions.push((Position::Domain(domain), claim));
         }
     }
+    let mut release_owns_system = false;
+    if !home.is_development() && !positions.is_empty() {
+        for (domain, owner) in &owners {
+            if Position::of_domain(domain) == Position::System
+                && owner.is_release_owner()
+                && super::home_position_index(home, domain)?.is_some()
+            {
+                release_owns_system = true;
+                break;
+            }
+        }
+    }
     let global_files = match positions.iter().find(|(p, _)| *p == Position::System) {
+        None if release_owns_system => rendered_global_files(home, runtimes)?,
         None => GlobalFiles::NotHeld,
         Some((_, ClaimStatus::OwnedBy(owner))) => GlobalFiles::OwnedElsewhere(owner.clone()),
         Some(_) => rendered_global_files(home, runtimes)?,

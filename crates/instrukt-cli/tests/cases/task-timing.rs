@@ -286,20 +286,43 @@ fn the_installed_wake_up_runs_due_work_under_its_missed_run_policy() {
     let mut settings: serde_yaml_ng::Value = serde_yaml_ng::from_str(&config).unwrap();
     settings["modules"]["history"] = false.into();
     std::fs::write(&config_file, serde_yaml_ng::to_string(&settings).unwrap()).unwrap();
+    crate::common::t3_readiness::update(&project.env, |snapshot| {
+        if let Some(providers) = snapshot.get_mut("providers").and_then(|v| v.as_array_mut()) {
+            providers.retain(|p| {
+                !matches!(
+                    p.get("driver").and_then(|d| d.as_str()),
+                    Some("antigravity" | "cursor" | "grok")
+                )
+            });
+        }
+    });
     project.env.run(project.env.home(), ["install"]).success();
     let calls = std::fs::read_to_string(stubs.join("calls")).unwrap();
     let registered = registered(&project.env, &calls);
 
     // The scheduler fires the registered wake-up with nobody at a runner:
-    // at 09:05 nothing is due; the computer is then off until 11:05, past
-    // several occurrences, and one catch-up run wakes the preparer in place.
+    // at 09:05 nothing is due (only the standing `integrator` published by
+    // `instrukt install` may start once for the todos project); the computer
+    // is then off until 11:05, past several occurrences, and one catch-up run
+    // wakes the preparer in place without starting another session.
     run_registered(
         &project.env,
         &registered,
         project.env.home(),
         "2030-01-06T09:05:00Z",
     );
-    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    let started_after_early = project.rt.started_count();
+    assert!(
+        project
+            .rt
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("thread start "))
+            .all(|call| call.contains("A developer conversation.")
+                || call.contains("--title integrator")),
+        "unexpected thread start at 09:05: {:?}",
+        project.rt.calls()
+    );
     assert_eq!(project.rt.sent_count(&preparer), 0);
     run_registered(
         &project.env,
@@ -307,7 +330,12 @@ fn the_installed_wake_up_runs_due_work_under_its_missed_run_policy() {
         project.env.home(),
         "2030-01-06T11:05:00Z",
     );
-    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert_eq!(
+        project.rt.started_count(),
+        started_after_early,
+        "{:?}",
+        project.rt.calls()
+    );
     assert_eq!(project.rt.sent_count(&preparer), 1);
     insta::assert_snapshot!(
         "installed-catch-up",
@@ -670,7 +698,7 @@ fn an_approved_unscheduled_task_wakes_its_settled_preparer_once() {
         "task",
         "--approved",
     ]);
-    // Preparation pickup binds the todo-orchestrator driver before a plan exists;
+    // Preparation pickup binds the todo-owner driver before a plan exists;
     // unclaiming releases that Driver binding so the authorized Task occurrence
     // later continues the same session in place.
     project.tick_at("2030-01-06T08:00:00Z");
@@ -1150,8 +1178,24 @@ fn seed_v59_completed_prior_executor_and_upgrade(project: &Tracked, slug: &str, 
     .unwrap();
     insert_prior_executor_rows(&db, slug, occ, Some("success"));
     db.execute_batch(
-        "ALTER TABLE conversation_turns DROP COLUMN reply_reference;
-         ALTER TABLE reflections DROP COLUMN native_issue;",
+        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+         CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
+         ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+         ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+         DROP TABLE agent_availability;
+         CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
+         ALTER TABLE reflections DROP COLUMN native_issue;
+         ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
+         DROP TABLE IF EXISTS github_surface_cursors;
+         CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
+         CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));",
     )
     .unwrap();
     db.pragma_update(None, "user_version", 59).unwrap();

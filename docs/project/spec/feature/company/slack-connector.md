@@ -288,18 +288,29 @@ After every connection is established, the connector reads back what was written
 while it was not connected:
 
 - For each conversation the app is in (`users.conversations`, types
-  `public_channel`, `private_channel` and `im`), it reads every parent message
-  Slack serves (`conversations.history`, no time filter on parents), the replies
-  after the read window's start of each parent whose `latest_reply` is after it
-  (`conversations.replies`), and the top-level and direct messages after it.
-  If Slack reports replies without a latest reply time, the connector reads
-  those replies within the window. A connection still delivers live messages
-  while read-back pages through Slack.
-- A thread Slack reports missing ends its listing. An unavailable channel or
-  other listing error is reported visibly to the operator and leaves the
-  connector's reconnect watermark unadvanced so a later reconnect scan retries
-  it (with no per-channel gap-repair tables, retired-gap ledgers, or mid-scan
-  page-cursor persistence).
+  `public_channel`, `private_channel` and `im`), it reads recent parent
+  messages (`conversations.history`, `limit=200`, newest first, no `oldest`
+  cutoff on parents so recent replies to older parent threads remain
+  recoverable, bounded to at most `MAX_HISTORY_PAGES_PER_CHANNEL` = 50 API
+  calls — the 10,000 most recent top-level messages — per channel, counting
+  `invalid_cursor` fallback retries against the cap), the replies after the
+  read window's start of each parent whose `latest_reply` is after it
+  (`conversations.replies`), and the top-level and direct messages after it. If
+  Slack reports replies without a latest reply time, the connector reads those
+  replies within the window. A connection still delivers live messages while
+  read-back pages through Slack.
+- A thread Slack reports missing ends its listing. When a large channel holds
+  older history beyond the 50-page (10,000-parent) per-channel bound, the
+  connector logs a warning and stops paginating older parents in that channel
+  while still recovering all addressed messages and thread replies found within
+  its 50 pages and completing the rest of the workspace cleanly so the
+  connector's reconnect watermark advances (replies to parent threads older
+  than a channel's 10,000 most recent top-level messages fall outside reconnect
+  lookback while live Socket Mode still delivers them in real time). An
+  unavailable channel or other listing error is reported visibly to the
+  operator and leaves the connector's reconnect watermark unadvanced so a later
+  reconnect scan retries it (with no per-channel gap-repair tables, retired-gap
+  ledgers, or mid-scan page-cursor persistence).
 - A broadcast reply uses its own timestamp and its parent thread, wherever
   Slack lists it. A request the outside gate answers with a wait — Slack's
   retry time, or the pause after Slack could not be reached — waits until the
@@ -325,8 +336,17 @@ while it was not connected:
   maintaining a 30-day persistent missed-message ledger in
   `instrukt events status`
   (`project/instrukt/spec/feature/company/conversations`).
-- Slack's retention, the app's access and Slack's rate limits are its only
-  limits; in a large workspace it runs long, in the background.
+- **Outside-call cost and scaling (`sdlc/policy/outside-call-cost`):** A
+  reconnect read-back issues `L + C * P + R` Web API reads per reconnect, where
+  `L` is `users.conversations` pages, `C` is joined channels/DMs, `P <= 50` is
+  bounded `conversations.history` pages per channel (at 200 parents/page, the
+  10,000 most recent top-level messages per channel, newest first — omitting
+  `oldest` on parents so replies to months-old parent threads stay recoverable
+  while strictly capping per-channel scan cost and allowing workspaces with
+  large historical channels to complete recovery cleanly), and `R` is
+  `conversations.replies` pages for threads with `latest_reply >= from`. Zero
+  idle calls occur while Socket Mode stays connected; every call passes through
+  the outside gate and is counted under the connector's outside-call meter.
 
 ### Direct messages from instrukt
 
@@ -419,6 +439,64 @@ lookup, so the total grows linearly with requests for the same pages.
   `conversations.open`. The app's outreach remains available as context
   to the other session receiving a member's response
   (`project/instrukt/spec/feature/company/conversations`).
+
+### Scheduled messages
+
+The Slack connector implements native zero-token scheduled chat messages
+(`project/instrukt/spec/feature/company/conversations`) strictly under the
+existing bot scopes declared in `### The Slack app` (`chat:write`, `im:read`,
+`channels:read`, `groups:read`, `users:read`, `users:read.email`) — requiring
+no additional OAuth scope (`im:write` is not added) and no reinstall of
+existing Slack apps:
+
+- **Scheduling (`chat.scheduleMessage`):** Sends `markdown_text` (capped at
+  12,000 characters, mutually exclusive with `text` and `blocks`), `post_at`
+  (Unix epoch seconds), and optional `thread_ts` (when targeting a raw
+  `<channel>/<thread_ts>` thread) under `chat:write`. As with immediate
+  outreach, passing a verified Slack user ID (`U...`) from email resolution
+  routes directly to that member's DM without calling `conversations.open`;
+  Slack returns the resolved channel ID, `scheduled_message_id`, and `post_at`.
+  Slack's `metadata` parameter is intentionally omitted on
+  `chat.scheduleMessage` because Slack does not deliver scheduled messages that
+  carry `metadata`. Slack enforces its 120-day maximum scheduling horizon
+  (`time_too_far`) and per-channel 5-minute rate limit (`restricted_too_many`),
+  whose errors surface directly without local retry queues.
+- **Listing (`chat.scheduledMessages.list`):** Paginates pending messages
+  scheduled by this bot token (`limit=200`, hard page bound of 25 pages),
+  returning each message's `id`, destination `channel_id`, `post_at`,
+  `date_created`, and `text`. When filtered by `--to`: a `#channel` or raw
+  conversation ID passes its channel ID directly; an email target resolves the
+  member's user ID and locates their existing DM channel ID via bounded
+  `users.conversations(types=im)` under `im:read` (returning empty when no DM
+  channel exists yet).
+- **Cancelling (`chat.deleteScheduledMessage`):** Deletes a pending scheduled
+  message under `chat:write` using `(channel, scheduled_message_id)`. When the
+  caller supplies `--conversation`, deletion calls
+  `chat.deleteScheduledMessage` directly in one request; when omitted, the
+  connector locates the entry's `channel_id` through bounded
+  `chat.scheduledMessages.list` pagination first and refuses cleanly if not
+  found. Slack refuses cancellation for messages already sent, already
+  cancelled, or within 60 seconds of `post_at` (`invalid_scheduled_message_id`).
+
+#### Slack scheduled-message call cost
+
+Scheduled-message operations make zero idle calls (`sdlc/policy/outside-call-cost`);
+every outside request is counted under its CLI caller on `instrukt-outside::CallMeter`:
+
+- `company.message` with `--at`: target resolution (`auth.test` +
+  `users.lookupByEmail` for email, up to 25 `users.conversations` pages for
+  `#channel`, or `conversations.info` plus optional `auth.test` and `users.info`
+  for raw conversation ID) plus 1 `chat.scheduleMessage` call; zero
+  `conversations.open` calls.
+- `company.scheduled.list`: without `--to`, 1 `chat.scheduledMessages.list`
+  call per page up to 25 charged calls; with `--to`, target resolution (plus up
+  to 25 `users.conversations(types=im)` pages for an email filter, returning
+  with 0 list calls when no DM channel exists) plus 1 to 25
+  `chat.scheduledMessages.list` page calls.
+- `company.scheduled.cancel`: with `--conversation`, 1
+  `chat.deleteScheduledMessage` call; without `--conversation`, 1 to 25
+  `chat.scheduledMessages.list` page calls (stopping on match) plus 1
+  `chat.deleteScheduledMessage` call when found (0 delete calls when absent).
 
 
 ## Use cases
@@ -535,6 +613,12 @@ fallback label. Missing optional scope permits normal delivery.
 - Slack can deliver messages out of order. Each addressed message still
   gets its own turn. The context window follows writing order
   (`project/instrukt/spec/feature/company/conversations`).
+- Messages scheduled via `chat.scheduleMessage` omit Slack `metadata` (Slack
+  drops scheduled messages carrying `metadata`), so a delivered scheduled
+  message carries no session-authorship marker and can appear as ordinary app
+  context in later turns.
+- Slack limits scheduled messages to 120 days ahead and rejects cancellation
+  within 60 seconds of `post_at`.
 
 ## See Also
 
@@ -556,3 +640,6 @@ fallback label. Missing optional scope permits normal delivery.
 - https://docs.slack.dev/reference/methods/assistant.threads.setStatus/ — the status line: its text, its two-minute limit and its removal when the app replies.
 - https://docs.slack.dev/reference/methods/users.list/ — paginated workspace user listing with `users:read` and `users:read.email`.
 - https://docs.slack.dev/reference/methods/users.lookupByEmail/ — email-to-user lookup under `users:read.email` (`users_not_found` when absent or deactivated).
+- https://docs.slack.dev/reference/methods/chat.scheduleMessage/ — native scheduled message delivery with `markdown_text`, `post_at` (up to 120 days), optional `thread_ts`, DM delivery by user ID, and documented `metadata` drop bug.
+- https://docs.slack.dev/reference/methods/chat.scheduledMessages.list/ — paginated pending scheduled message listing for the app's bot token.
+- https://docs.slack.dev/reference/methods/chat.deleteScheduledMessage/ — cancelling a pending scheduled message under `chat:write` (refused within 60 seconds of delivery).

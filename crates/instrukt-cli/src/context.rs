@@ -16,6 +16,8 @@ pub struct Ctx {
     pub screening_gate: instrukt_outside::Gate,
     /// Host-made outside-call meter shared across the invocation.
     pub meter: instrukt_outside::CallMeter,
+    /// Process-invocation runtime registry sharing instance-scoped readiness state.
+    pub runtimes: instrukt_runtime::RuntimeRegistry,
     /// The home (`$HOME/.instrukt`) of this invocation.
     pub home: Home,
     /// The caller's working directory.
@@ -57,10 +59,12 @@ impl Ctx {
             home.clone(),
             meter.clone(),
         ));
+        let runtimes = crate::runtimes::registry();
         Ok(Self {
             github,
             screening_gate,
             meter,
+            runtimes,
             home,
             cwd,
             out: Output::stdout(),

@@ -180,8 +180,9 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
     )?;
 
     // 1. Cold local build on commit B: 3 git ops (ls-remote + fetch + recheck ls-remote),
-    //    1 opaque cargo fetch (0 offline metadata/test/build calls), 2 release reads.
+    //    1 opaque cargo fetch (0 offline metadata/build calls), 2 release reads and 1 CI read.
     let sha_b = fixture.commit_package("0.1.0", "canonical", None, "cost commit B")?;
+    super::main_ci(&fake, &sha_b, "success")?;
     let expected_b = format!("0.1.0+local.{sha_b}");
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
@@ -208,7 +209,8 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
     );
     assert_eq!(caller_totals(&st_b, "runner.self_update.cargo"), (1, 0));
     let (rc_b, ru_b) = caller_totals(&st_b, "runner.self_update");
-    assert_eq!(rc_b + ru_b, rel_after_b);
+    assert_eq!(caller_totals(&st_b, "runner.self_update.ci"), (1, 0));
+    assert_eq!(rc_b + ru_b + 1, rel_after_b);
 
     // 2. Register a second unrelated project and run an idle wake at 12:06:00Z.
     //    Project count must NOT multiply git tip queries or trigger fetches/cargo.
@@ -297,7 +299,8 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
 
     // 3. Advance to failing commit X -> builds/fails once, then unchanged failed-tip wake
     //    spends 1 charged 304 + 1 git tip query and ZERO ancestry, fetch, or cargo calls.
-    let _sha_x = fixture.commit_package("0.1.0", "broken", None, "cost failing X")?;
+    let sha_x = fixture.commit_package("0.1.0", "broken", None, "cost failing X")?;
+    super::main_ci(&fake, &sha_x, "success")?;
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:12:00Z");
     env.run(env.home(), ["tick"]).success();
     common::wait_until("failing commit X settles", Duration::from_secs(120), || {

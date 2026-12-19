@@ -53,6 +53,12 @@ If the source explicitly names both `roles.coordinator` and
 leaves the source intact until one is removed. A role supplied by the
 shipped defaults does not count as a second source entry.
 
+Only `todo-owner` identifies the continuing todo driver role. Existing
+`agents.yaml` overrides targeting the retired `roles.todo-orchestrator` key
+(including during schema 4 conversion) normalize onto `roles.todo-owner`; a
+file explicitly naming both `roles.todo-orchestrator` and `roles.todo-owner`
+is refused, naming both keys.
+
 The standing breaking-release maintenance role is `installation-inspector`
 (`project/instrukt/spec/feature/runner/self-update`). Its shipped class and
 capability grants live in the shipped agents file and may be overridden in
@@ -92,7 +98,7 @@ Standing, general and unassigned callers can signal without either binding
 | Inspection | `code-check`, `eval-read` | `specs coverage|reserve|trace`, `blueprint affected|path|query|explain|status`, `eval report` and `eval query`. Engine queries remain subject to their own interface. |
 | Events | `events-read`, `attention-raise`, `operator-alert` | `events list|schema|status`; `attention-raise` is `events raise`, addressing the project the raise belongs to, at `own` the assignment's project (`project/instrukt/spec/feature/runner/fleet-attention`); `operator-alert` is `events alert`, addressing the caller's own standing procedure session (`project/instrukt/spec/feature/runner/anomaly-notification`). Subscription declarations retain their documentation/configuration write boundary. |
 | Tool servers | `mcp-access` | `mcp list|list-tools|call|clients|discover|check-ingress|sign-out`: the servers the caller's scope shows and calls to their tools, under `project/instrukt/spec/feature/runner/mcp-access`. Which login a call carries is decided there, never by this grant. `own` reaches the servers of the assignment's own company (plus machine-wide open servers that company's sessions see) when bound to a company, or machine-wide servers (without naming any company) when bound to the platform; focused project-only assignments do not own authenticated machine-wide servers. `any` lifts that restriction and changes nothing in which servers the caller sees, which company it may name or which login a call carries. |
-| Company conversations | `company-reply` | `company reply`, `company status`, `company message`, `company members`, and `company channels`: send an explicit reply, set curated working status, send direct outreach, or list full workspace members or reachable joined channels for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, full workspace members of that `(company, connector)` for `company members`, reachable joined channels of that `(company, connector)` for `company channels`, and either for `company message`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
+| Company conversations | `company-reply` | `company reply`, `company status`, `company message`, `company scheduled list`, `company scheduled cancel`, `company members`, and `company channels`: send an explicit reply, set curated working status, send or schedule direct outreach, list or cancel native scheduled messages, or list full workspace members or reachable joined channels for the caller's active company connector binding (`project/instrukt/spec/feature/company/conversations`). `own` reaches the caller's own bound company and connector (its bound conversation for `company reply` under `session_scope: conversation`, any admitted conversation on that `(company, connector)` for `company reply` under `session_scope: company`, strictly the active addressed turn's admitted conversation for `company status`, full workspace members of that `(company, connector)` for `company members`, reachable joined channels of that `(company, connector)` for `company channels`, and scheduled or immediate outreach on that `(company, connector)` for `company message` and `company scheduled list|cancel`); object checks always require an active company conversation binding (and an active addressed turn for `company status`) and never cross companies or connectors. |
 | Screening | `safety-check` | `is-safe`: stateless untrusted-text safety check using global `llm.screening` (`project/instrukt/spec/domain/screening`). |
 | Installation and runner | `installation-read`, `installation-write`, `runner-execute` | `ticks status`, `install --check`, `fleet members`, `fleet check-removal`; `install` convergence/withdrawal; `run`, `tick`, hook workers, blueprint workers and the internal webhook receiver execute their declared work. Internal entry paths retain object checks and receive no caller-selected role bypass. |
 
@@ -221,7 +227,7 @@ among them — can screen untrusted text before reading it
 orchestration family as `todo-orchestration` (`Action::TodoOrchestration`),
 addressing the caller's own bound todo (the `orchestrate` bundle carries it;
 focused workers without `orchestrate` are refused it, and work's command
-boundary further restricts posting to an active bound `todo-orchestrator`
+boundary further restricts posting to an active bound `todo-owner`
 answering a comment on that todo's reflected issue or pull request as the
 author App). `instrukt todo stamp <slug> --prd-approved|--task-approved|--request-changes <gate> --github-comment <comment-key>`
 uses the existing `stamp` action (`Action::Stamp`), subject to work's

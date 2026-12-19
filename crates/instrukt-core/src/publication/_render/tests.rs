@@ -39,9 +39,9 @@ fn rendered(tree: Committed) -> RenderPlan {
     render_tree(&tree, tree.file(OVERRIDE_FILE).is_some()).unwrap()
 }
 
-/// An earlier release's rendering, opening with the line it wrote.
+/// A prior rendering opening with [`GENERATED_LINE`].
 fn earlier_rendering() -> String {
-    format!("{EARLIER_GENERATED_LINE}\n# Old\n")
+    format!("{GENERATED_LINE}\n# Old\n")
 }
 
 fn root(plan: &RenderPlan) -> &PlannedFile {
@@ -221,24 +221,11 @@ fn the_commit_the_index_and_the_working_tree_render_the_same_units() {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(target, text).unwrap();
     }
-    crate::git::run(root_dir, ["init", "-q", "--initial-branch=main"]).unwrap();
-    crate::git::run(root_dir, ["add", "--all"]).unwrap();
-    crate::git::run(
-        root_dir,
-        [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "-q",
-            "-m",
-            "docs",
-        ],
-    )
-    .unwrap();
+    crate::git::run_test_isolated(root_dir, ["init", "-q", "--initial-branch=main"]).unwrap();
+    crate::git::run_test_isolated(root_dir, ["add", "--all"]).unwrap();
+    crate::git::run_test_isolated(root_dir, ["commit", "-q", "-m", "docs"]).unwrap();
     let head = crate::ids::CommitSha::parse(
-        crate::git::run(root_dir, ["rev-parse", "HEAD"])
+        crate::git::run_test_isolated(root_dir, ["rev-parse", "HEAD"])
             .unwrap()
             .trim(),
     )
@@ -431,12 +418,14 @@ fn a_unit_keeping_a_reference_for_an_agent_program_fails_closed_as_a_unit_findin
 }
 
 #[test]
-fn a_rendering_is_recognised_by_either_generated_line_exactly() {
-    for line in [GENERATED_LINE, EARLIER_GENERATED_LINE] {
-        assert!(is_rendering(format!("{line}\n# Body\n").as_bytes()));
-        assert!(is_rendering(format!("{line}\r\n# Body\r\n").as_bytes()));
-        assert!(is_rendering(line.as_bytes()));
-    }
+fn a_rendering_is_recognised_by_the_generated_line_exactly() {
+    assert!(is_rendering(
+        format!("{GENERATED_LINE}\n# Body\n").as_bytes()
+    ));
+    assert!(is_rendering(
+        format!("{GENERATED_LINE}\r\n# Body\r\n").as_bytes()
+    ));
+    assert!(is_rendering(GENERATED_LINE.as_bytes()));
     let near_match = GENERATED_LINE.replacen("instrukt", "instrukt-example", 1);
     let one_character_off = GENERATED_LINE.replacen("index", "indeX", 1);
     for other in [

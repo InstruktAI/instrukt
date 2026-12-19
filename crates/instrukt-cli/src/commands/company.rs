@@ -1,17 +1,20 @@
-//! `instrukt company list|reply|status|members|channels|message`: local company
-//! listing for the platform operator, and direct explicit replies, active-turn
-//! progress updates, workspace member and reachable channel discovery, and
-//! direct outreach for company conversation sessions.
+//! `instrukt company list|reply|status|members|channels|message|scheduled`:
+//! local company listing for the platform operator, and direct explicit
+//! replies, active-turn progress updates, workspace member and reachable
+//! channel discovery, direct outreach, and native scheduled chat messages for
+//! company conversation sessions.
 use std::io::Read as _;
 use std::process::ExitCode;
 
 use crate::{context::Ctx, wiring};
 use instrukt_company::conversations::{
-    ExplicitReply, OutreachRequest, list_channels, list_members, send_explicit_reply,
-    send_outreach, set_turn_status,
+    CancelScheduledRequest, ExplicitReply, OutreachContext, OutreachRequest, OutreachTarget,
+    ScheduleOutreachRequest, cancel_scheduled_message, list_channels, list_members,
+    list_scheduled_messages, schedule_outreach, send_explicit_reply, send_outreach,
+    set_turn_status,
 };
 use instrukt_core::config::{Configuration, Env, RuntimeDeclaration, list_companies};
-use instrukt_core::ids::SessionRef;
+use instrukt_core::ids::{ProjectSlug, SessionRef};
 
 #[derive(Debug, clap::Args)]
 pub struct CompanyArgs {
@@ -64,24 +67,51 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// List full workspace members for the active company conversation
-    /// session's connector.
+    /// List full workspace members for a company connector (defaults to the
+    /// active bound conversation's company and connector, or takes explicit
+    /// `--company` + `--connector`).
     Members {
+        /// Target company slug (optional when bound; required with `--connector`
+        /// when unbound).
+        #[arg(long, value_name = "COMPANY")]
+        company: Option<ProjectSlug>,
+        /// Target connector key (optional when bound; required with `--company`
+        /// when unbound).
+        #[arg(long, value_name = "CONNECTOR")]
+        connector: Option<String>,
         /// Emit the workspace members as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// List reachable joined channels for the active company conversation
-    /// session's connector.
+    /// List reachable joined channels for a company connector (defaults to the
+    /// active bound conversation's company and connector, or takes explicit
+    /// `--company` + `--connector`).
     Channels {
+        /// Target company slug (optional when bound; required with `--connector`
+        /// when unbound).
+        #[arg(long, value_name = "COMPANY")]
+        company: Option<ProjectSlug>,
+        /// Target connector key (optional when bound; required with `--company`
+        /// when unbound).
+        #[arg(long, value_name = "CONNECTOR")]
+        connector: Option<String>,
         /// Emit the reachable channels as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Send a direct outreach message to a workspace member (`<email>`),
-    /// reachable channel (`#<channel>`), or raw conversation ID within the
-    /// calling session's bound company and connector.
+    /// Send a direct outreach message (or schedule one with `--at`) to a
+    /// workspace member (`<email>`), reachable channel (`#<channel>`), or raw
+    /// conversation ID. Defaults to the bound company and connector, or takes
+    /// explicit `--company` + `--connector`.
     Message {
+        /// Target company slug (optional when bound; required with `--connector`
+        /// when unbound).
+        #[arg(long, value_name = "COMPANY")]
+        company: Option<ProjectSlug>,
+        /// Target connector key (optional when bound; required with `--company`
+        /// when unbound).
+        #[arg(long, value_name = "CONNECTOR")]
+        connector: Option<String>,
         /// Destination address: canonical member email, `#channel`, or raw
         /// conversation ID.
         #[arg(long, value_name = "TARGET")]
@@ -89,7 +119,61 @@ enum Command {
         /// Outreach message body. Pass `-` to read the message from stdin.
         #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
         text: String,
-        /// Emit the posted outreach summary as JSON.
+        /// Schedule native provider delivery at an explicit-offset future
+        /// ISO-8601 timestamp (for example `2026-12-20T09:00:00Z` or
+        /// `2026-12-20T09:00:00+01:00`).
+        #[arg(long, value_name = "ISO-8601")]
+        at: Option<String>,
+        /// Emit the posted or scheduled outreach summary as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List or cancel native scheduled chat messages on a company connector.
+    Scheduled {
+        #[command(subcommand)]
+        command: ScheduledCommand,
+    },
+}
+
+#[derive(Debug, clap::Subcommand)]
+enum ScheduledCommand {
+    /// List pending native scheduled chat messages on a company connector.
+    List {
+        /// Target company slug (optional when bound; required with `--connector`
+        /// when unbound).
+        #[arg(long, value_name = "COMPANY")]
+        company: Option<ProjectSlug>,
+        /// Target connector key (optional when bound; required with `--company`
+        /// when unbound).
+        #[arg(long, value_name = "CONNECTOR")]
+        connector: Option<String>,
+        /// Optional destination filter: canonical member email, `#channel`, or
+        /// raw conversation ID.
+        #[arg(long, value_name = "TARGET")]
+        to: Option<String>,
+        /// Emit the scheduled messages as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel a pending native scheduled chat message on a company connector.
+    Cancel {
+        /// Target company slug (optional when bound; required with `--connector`
+        /// when unbound).
+        #[arg(long, value_name = "COMPANY")]
+        company: Option<ProjectSlug>,
+        /// Target connector key (optional when bound; required with `--company`
+        /// when unbound).
+        #[arg(long, value_name = "CONNECTOR")]
+        connector: Option<String>,
+        /// Provider scheduled-message identifier (from `company message --at`
+        /// or `company scheduled list`).
+        #[arg(long, value_name = "ID")]
+        id: String,
+        /// Optional provider conversation/channel identifier to cancel directly
+        /// without scanning the scheduled list.
+        #[arg(long, value_name = "CONVERSATION")]
+        conversation: Option<String>,
+        /// Emit the cancellation summary as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -103,6 +187,13 @@ fn read_text_arg(text: String) -> anyhow::Result<String> {
     } else {
         Ok(text)
     }
+}
+
+fn optional_session(ctx: &Ctx) -> anyhow::Result<(Env, Option<SessionRef>)> {
+    let env = wiring::environment(ctx)?;
+    let config = Configuration::load_global(&ctx.home)?;
+    let session = config.caller(&env)?;
+    Ok((env, session))
 }
 
 fn active_session(
@@ -191,17 +282,27 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Members { json } => {
-            let (env, _runtime, session) = active_session(ctx, "members")?;
+        Command::Members {
+            company,
+            connector,
+            json,
+        } => {
+            let (env, session) = optional_session(ctx)?;
             let builders = crate::connectors::builders();
-            let members = list_members(
-                &ctx.home,
-                &session,
-                &builders,
-                &|key| env.get(key).map(str::to_owned),
-                &ctx.meter,
-                ctx.clock.now(),
-            )?;
+            let env_lookup = |key: &str| env.get(key).map(str::to_owned);
+            let outreach = OutreachContext {
+                home: &ctx.home,
+                caller: session.as_ref(),
+                target: OutreachTarget {
+                    company: company.as_ref(),
+                    connector: connector.as_deref(),
+                },
+                builders: &builders,
+                env_lookup: &env_lookup,
+                meter: &ctx.meter,
+                now: ctx.clock.now(),
+            };
+            let members = list_members(&outreach)?;
             if json {
                 ctx.out.json(&members)?;
             } else if members.is_empty() {
@@ -219,17 +320,27 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Channels { json } => {
-            let (env, _runtime, session) = active_session(ctx, "channels")?;
+        Command::Channels {
+            company,
+            connector,
+            json,
+        } => {
+            let (env, session) = optional_session(ctx)?;
             let builders = crate::connectors::builders();
-            let channels = list_channels(
-                &ctx.home,
-                &session,
-                &builders,
-                &|key| env.get(key).map(str::to_owned),
-                &ctx.meter,
-                ctx.clock.now(),
-            )?;
+            let env_lookup = |key: &str| env.get(key).map(str::to_owned);
+            let outreach = OutreachContext {
+                home: &ctx.home,
+                caller: session.as_ref(),
+                target: OutreachTarget {
+                    company: company.as_ref(),
+                    connector: connector.as_deref(),
+                },
+                builders: &builders,
+                env_lookup: &env_lookup,
+                meter: &ctx.meter,
+                now: ctx.clock.now(),
+            };
+            let channels = list_channels(&outreach)?;
             if json {
                 ctx.out.json(&channels)?;
             } else if channels.is_empty() {
@@ -243,31 +354,158 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Message { to, text, json } => {
-            let (env, _runtime, session) = active_session(ctx, "message")?;
+        Command::Message {
+            company,
+            connector,
+            to,
+            text,
+            at,
+            json,
+        } => {
+            let (env, session) = optional_session(ctx)?;
             let body = read_text_arg(text)?;
             let builders = crate::connectors::builders();
-            let posted = send_outreach(
-                &ctx.home,
-                &session,
-                &builders,
-                &|key| env.get(key).map(str::to_owned),
-                &ctx.meter,
-                OutreachRequest {
-                    to: &to,
-                    text: &body,
+            let env_lookup = |key: &str| env.get(key).map(str::to_owned);
+            let outreach = OutreachContext {
+                home: &ctx.home,
+                caller: session.as_ref(),
+                target: OutreachTarget {
+                    company: company.as_ref(),
+                    connector: connector.as_deref(),
                 },
-                ctx.clock.now(),
-            )?;
-            if json {
-                ctx.out.json(&posted)?;
+                builders: &builders,
+                env_lookup: &env_lookup,
+                meter: &ctx.meter,
+                now: ctx.clock.now(),
+            };
+            if let Some(at) = at {
+                let scheduled = schedule_outreach(
+                    &outreach,
+                    ScheduleOutreachRequest {
+                        to: &to,
+                        text: &body,
+                        at: &at,
+                    },
+                )?;
+                if json {
+                    ctx.out.json(&scheduled)?;
+                } else {
+                    ctx.out.line(&format!(
+                        "Scheduled message {} for {} ({}, conversation {}, at {}).",
+                        scheduled.id,
+                        scheduled.display,
+                        scheduled.connector,
+                        scheduled.conversation,
+                        scheduled.post_at
+                    ))?;
+                }
             } else {
-                ctx.out.line(&format!(
-                    "Posted message for {} ({}, {} piece(s), turn {}).",
-                    posted.display, posted.connector, posted.pieces, posted.turn
-                ))?;
+                let posted = send_outreach(
+                    &outreach,
+                    OutreachRequest {
+                        to: &to,
+                        text: &body,
+                    },
+                )?;
+                if json {
+                    ctx.out.json(&posted)?;
+                } else {
+                    ctx.out.line(&format!(
+                        "Posted message for {} ({}, {} piece(s), turn {}).",
+                        posted.display, posted.connector, posted.pieces, posted.turn
+                    ))?;
+                }
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::Scheduled { command } => match command {
+            ScheduledCommand::List {
+                company,
+                connector,
+                to,
+                json,
+            } => {
+                let (env, session) = optional_session(ctx)?;
+                let builders = crate::connectors::builders();
+                let env_lookup = |key: &str| env.get(key).map(str::to_owned);
+                let outreach = OutreachContext {
+                    home: &ctx.home,
+                    caller: session.as_ref(),
+                    target: OutreachTarget {
+                        company: company.as_ref(),
+                        connector: connector.as_deref(),
+                    },
+                    builders: &builders,
+                    env_lookup: &env_lookup,
+                    meter: &ctx.meter,
+                    now: ctx.clock.now(),
+                };
+                let scheduled = list_scheduled_messages(&outreach, to.as_deref())?;
+                if json {
+                    ctx.out.json(&scheduled)?;
+                } else if scheduled.is_empty() {
+                    ctx.out.line("(none)")?;
+                } else {
+                    for item in &scheduled {
+                        let preview = item
+                            .text
+                            .as_deref()
+                            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+                            .unwrap_or_default();
+                        if preview.is_empty() {
+                            ctx.out.line(&format!(
+                                "{}\t{}\t{}",
+                                item.id, item.post_at, item.conversation
+                            ))?;
+                        } else {
+                            ctx.out.line(&format!(
+                                "{}\t{}\t{}\t{}",
+                                item.id, item.post_at, item.conversation, preview
+                            ))?;
+                        }
+                    }
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+            ScheduledCommand::Cancel {
+                company,
+                connector,
+                id,
+                conversation,
+                json,
+            } => {
+                let (env, session) = optional_session(ctx)?;
+                let builders = crate::connectors::builders();
+                let env_lookup = |key: &str| env.get(key).map(str::to_owned);
+                let outreach = OutreachContext {
+                    home: &ctx.home,
+                    caller: session.as_ref(),
+                    target: OutreachTarget {
+                        company: company.as_ref(),
+                        connector: connector.as_deref(),
+                    },
+                    builders: &builders,
+                    env_lookup: &env_lookup,
+                    meter: &ctx.meter,
+                    now: ctx.clock.now(),
+                };
+                let cancelled = cancel_scheduled_message(
+                    &outreach,
+                    CancelScheduledRequest {
+                        id: &id,
+                        conversation: conversation.as_deref(),
+                    },
+                )?;
+                if json {
+                    ctx.out.json(&cancelled)?;
+                } else {
+                    ctx.out.line(&format!(
+                        "Cancelled scheduled message {} ({}, conversation {}).",
+                        cancelled.id, cancelled.connector, cancelled.conversation
+                    ))?;
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        },
     }
 }

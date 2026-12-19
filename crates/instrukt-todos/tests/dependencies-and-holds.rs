@@ -11,7 +11,6 @@ use instrukt_core::config::{
     RuntimeDeclaration, install_runtime_declarations,
 };
 use instrukt_core::fsx;
-use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
@@ -23,10 +22,11 @@ use instrukt_runner::interfaces::{
     TodoWorkspaceOwnership as _, TodoWorktree, WorktreeReclamation as _, WorktreeStanding,
 };
 use instrukt_runtime::{
-    Capability, Conversation, DeliveryRealization, DispatchError, ExecutionRootMode,
-    ExecutionRootStatus, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory,
-    RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, Thread, TurnFile,
+    Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+    ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory, RuntimeRegistry, RuntimeStart,
+    SelectionOperation, SendEvidence, Thread, TurnFile,
 };
+use instrukt_test_support::repo;
 use instrukt_todos::evidence::{
     ApprovalGate, ListedResources, TaskResult, TodoStatus, WorkEvidence as _, artifact_names,
 };
@@ -173,10 +173,6 @@ impl RuntimeAdapter for InterleavingAdapter {
         }
         Err(RuntimeError::UnknownRuntime("stub".into()))
     }
-
-    fn read_conversation(&self, _session: &SessionRef) -> Result<Conversation, RuntimeError> {
-        Err(RuntimeError::UnknownRuntime("stub".into()))
-    }
 }
 
 struct InterleavingFactory {
@@ -255,26 +251,27 @@ impl Fixture {
 
         let root = dir.path().join("project");
         fsx::create_dir_all(&root)?;
-        git::run(&root, ["init", "-q", "-b", "main"])?;
-        git::run(&root, ["config", "user.name", "Developer"])?;
-        git::run(&root, ["config", "user.email", "dev@example.test"])?;
+        repo::git(&root, ["init", "-q", "-b", "main"])?;
+        // Production `Work` resolves the human actor from the repo's local Git identity when no agent session is active.
+        repo::git(&root, ["config", "user.name", "Developer"])?;
+        repo::git(&root, ["config", "user.email", "dev@example.test"])?;
         fsx::write(
             root.join("instrukt.yaml"),
             format!(
                 "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: true}}\ngithub: {{repository: demo/repo}}\n"
             ),
         )?;
-        git::run(&root, ["add", "instrukt.yaml"])?;
-        git::run(&root, ["commit", "-qm", "initial project"])?;
+        repo::git(&root, ["add", "instrukt.yaml"])?;
+        repo::git(&root, ["commit", "-qm", "initial project"])?;
         let origin = dir.path().join("origin.git");
         fsx::create_dir_all(&origin)?;
-        git::run(&origin, ["init", "--bare", "-q", "-b", "main"])?;
-        git::run(
+        repo::git(&origin, ["init", "--bare", "-q", "-b", "main"])?;
+        repo::git(
             &root,
             ["remote", "add", "origin", origin.to_string_lossy().as_ref()],
         )?;
-        git::run(&root, ["push", "-qu", "origin", "main"])?;
-        let head = CommitSha::parse(git::run(&root, ["rev-parse", "HEAD"])?.trim())?;
+        repo::git(&root, ["push", "-qu", "origin", "main"])?;
+        let head = CommitSha::parse(repo::git(&root, ["rev-parse", "HEAD"])?.trim())?;
         let project = ProjectRef {
             slug: ProjectSlug::parse("demo")?,
             root,
@@ -488,7 +485,7 @@ impl Fixture {
         session_id: &str,
         worktree: &Path,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let orch_role = RoleName::parse("todo-orchestrator")?;
+        let orch_role = RoleName::parse("todo-owner")?;
         work.record_claim(&self.project, slug, &Claimant::Runner)?;
         let key = match work.reserve_dispatch(&self.project, slug, &orch_role, &Lane::Work)? {
             DispatchReservation::Start { key, .. } => key,

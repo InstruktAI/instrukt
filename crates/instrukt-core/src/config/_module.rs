@@ -2,7 +2,10 @@
 
 /// A switchable module. Core has no switch; events follow `runner.runtime`
 /// (or receive-only ingress) and blueprint follows `modules.todos`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Module {
     Todos,
     History,

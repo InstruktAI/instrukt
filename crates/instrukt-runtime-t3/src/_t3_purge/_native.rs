@@ -466,76 +466,38 @@ pub(crate) fn execution(
 }
 
 /// Tombstones need attribution, not the live family used to observe a loss set.
-fn observe_deleted(
+pub(super) fn observe(
     home: &Home,
     env: &Env,
+    lease: Option<&crate::_t3_readiness::ReadTokenLease>,
     target: &SessionRef,
-    realization: &RealizationId,
-) -> Result<Option<PurgeObservation>, RuntimeError> {
+    now: Timestamp,
+    realization: RealizationId,
+) -> Result<PurgeObservation, RuntimeError> {
     let location = T3Home::discover(home, env);
     let before = _t3_conversations::incarnation(&location.database()).map_err(failed)?;
     let mut db = _t3_conversations::open(&location.database()).map_err(failed)?;
     let snapshot = db.transaction().map_err(failed)?;
-    let present: Option<bool> = snapshot
-        .query_row(
-            "SELECT deleted_at IS NULL FROM orchestration_v2_projection_threads WHERE thread_id=?1",
-            [target.id.as_str()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(failed)?;
-    if present == Some(true) {
-        return Ok(None);
-    }
+    let threads = inventory(&snapshot).map_err(failed)?;
     let source = PurgeSource {
         source: _t3_conversations::T3Conversations::new(home, env)
             .identity()
             .to_owned(),
         incarnation: before.clone(),
-        realization: realization.clone(),
-    };
-    let observation = deleted_target(&snapshot, target, &source).map_err(failed)?;
-    if _t3_conversations::incarnation(&location.database()).map_err(failed)? != before {
-        return Ok(Some(PurgeObservation::Unsupported(
-            PurgeUnsupported::IncompleteLossSet,
-        )));
-    }
-    Ok(Some(observation))
-}
-
-pub(super) fn observe(
-    home: &Home,
-    env: &Env,
-    target: &SessionRef,
-    now: Timestamp,
-    realization: RealizationId,
-) -> Result<PurgeObservation, RuntimeError> {
-    if let Some(observation) = observe_deleted(home, env, target, &realization)? {
-        return Ok(observation);
-    }
-    let family = _t3_readiness::get_thread_family(
-        home,
-        env,
-        None,
-        target.id.as_str(),
-        _t3_readiness::TIMEOUT,
-    )?;
-    let location = T3Home::discover(home, env);
-    let before = _t3_conversations::incarnation(&location.database()).map_err(failed)?;
-    let mut db = _t3_conversations::open(&location.database()).map_err(failed)?;
-    let snapshot = db.transaction().map_err(failed)?;
-    let result = observe_snapshot(
-        &snapshot,
-        target,
-        now,
-        before.clone(),
         realization,
-        _t3_conversations::T3Conversations::new(home, env)
-            .identity()
-            .to_owned(),
-        &family,
-    )
-    .map_err(failed)?;
+    };
+    let result = if threads.get(target.id.as_str()).is_none_or(|t| t.deleted) {
+        deleted_target(&snapshot, target, &source).map_err(failed)?
+    } else {
+        let family = _t3_readiness::get_thread_family(
+            home,
+            env,
+            lease,
+            target.id.as_str(),
+            _t3_readiness::TIMEOUT,
+        )?;
+        observe_live_snapshot(&snapshot, &threads, target, now, source, &family).map_err(failed)?
+    };
     if _t3_conversations::incarnation(&location.database()).map_err(failed)? != before {
         return Ok(PurgeObservation::Unsupported(
             PurgeUnsupported::IncompleteLossSet,
@@ -544,29 +506,21 @@ pub(super) fn observe(
     Ok(result)
 }
 
-fn observe_snapshot(
+fn observe_live_snapshot(
     db: &Connection,
+    threads: &BTreeMap<String, Thread>,
     target: &SessionRef,
     now: Timestamp,
-    incarnation: instrukt_runtime::cold_text::SourceIncarnation,
-    realization: RealizationId,
-    source: String,
+    purge_source: PurgeSource,
     family: &Value,
 ) -> Result<PurgeObservation, SourceError> {
+    let PurgeSource {
+        source,
+        incarnation,
+        realization,
+    } = purge_source;
     let deadline = Instant::now() + READ_BOUND;
-    let threads = inventory(db)?;
-    if threads.get(target.id.as_str()).is_none_or(|t| t.deleted) {
-        return deleted_target(
-            db,
-            target,
-            &PurgeSource {
-                source,
-                incarnation,
-                realization,
-            },
-        );
-    }
-    let affected = loss_set(target.id.as_str(), &threads, &transfers(db)?)?;
+    let affected = loss_set(target.id.as_str(), threads, &transfers(db)?)?;
     let mut members = Vec::with_capacity(affected.len());
     for (id, kind) in affected {
         if Instant::now() >= deadline {

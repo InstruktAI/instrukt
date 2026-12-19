@@ -2,10 +2,6 @@
 eval: true
 description: 'Drift analysis phase. Classify each pending prepare-artifact drift across every applicable drift class as cosmetic or substantive and stamp the verdict so the lifecycle can continue or re-derive the affected layer.'
 visibility: local
-role: drift-analyzer
-parameters:
-  - name: slug
-    required: true
 ---
 
 # Drift Analyze — Procedure
@@ -15,10 +11,9 @@ parameters:
 Classify each pending prepare-artifact drift across every applicable drift
 class. Stamp `cosmetic` when the artifact remains valid despite the
 evidence change. Stamp `substantive` when the artifact must be re-derived
-to match current reality. The same procedure handles drift dispatched from
-a preparation hold AND drift dispatched from the work-entry return
-to preparation — the procedure does not care which entry point routed the
-worker; it reads the pending classes per artifact and stamps verdicts.
+to match current reality. The same procedure handles drift from a preparation
+hold AND drift encountered when returning to preparation from work — read the
+pending classes per artifact and stamp verdicts before continuing.
 
 ## Preconditions
 
@@ -32,11 +27,10 @@ Use `instrukt <command> -h` for individual commands.
 
 ### 1. Identify pending artifacts and pending classes
 
-Read the factual ledger (`instrukt todo show {slug} --json`) and the
-dispatching `todo-orchestrator`'s brief to enumerate which artifacts have
-pending drift and, for each, which classes changed. The collapsed per-artifact
-status is the most-blocking class status; the analyzer must consider every
-pending class, not only the one that drove the collapse.
+Read the factual ledger (`instrukt todo show {slug} --json`) to enumerate which
+artifacts have pending drift and, for each, which classes changed. The collapsed
+per-artifact status is the most-blocking class status; consider every pending
+class, not only the one that drove the collapse.
 
 The drift classes:
 
@@ -133,20 +127,22 @@ class is cosmetic does the artifact get a `cosmetic` stamp.
 The record captures the **evidence anchor** at stamp time: the reviewed
 artifact and current code, upstream artifacts, snippets and dependency
 evidence, including any unavailable provenance or unresolved reference.
-The analyzer records the judgment and reason; provenance is captured by the
+Record the judgment and reason; provenance is captured by the
 record-writing boundary rather than supplied as invented flags.
 A cosmetic verdict at this anchor expires lazily on a future derivation
-if evidence has moved past the anchor on any anchored dimension; the
-analyzer is re-dispatched at that point. A substantive verdict does not
+if evidence has moved past the anchor on any anchored dimension, requiring
+re-assessment at that point. A substantive verdict does not
 need lazy expiry — re-derivation produces a fresh artifact whose write
 clears the drift stamps.
 
-### 4. Go idle
+### 4. Continue from the updated ledger
 
-After every pending artifact has a stamp, end the worker turn. The turn
-ends at the stamp — do not prescribe the next step. The dispatching
-`todo-orchestrator` reads the updated factual ledger (`instrukt todo show {slug} --json`)
-and routes the next primitive in prose.
+After every pending artifact carries a `--drift-reviewed` stamp, re-read
+`instrukt todo show {slug} --json` and continue under
+`sdlc/procedure/lifecycle/overview`: proceed when every pending artifact was
+stamped `cosmetic`, or re-derive the invalidated preparation layer(s) (and
+re-engage human approval on substantive `prd` drift) before crossing build
+entry.
 
 ## Outputs
 
@@ -156,13 +152,11 @@ and routes the next primitive in prose.
 
 ## Discipline
 
-Classify drift only. Do not rewrite prepare artifacts, do not approve
-gates, do not start build work. The record must carry the assessed artifact
-and its drift stamp; an ended worker turn alone completes nothing. The
-dispatching `todo-orchestrator` reads the updated factual ledger to choose
-the next step.
-Substantive drift is re-derived by the owning layer (intake, architecture,
-diagnosis, plan), never on this worker's prompting.
+Finish classifying and stamping every pending artifact before rewriting any
+prepare artifact or crossing build entry. The record must carry the assessed
+artifact and its drift stamp so the ledger reflects the adjudicated state;
+substantive drift is re-derived by the owning layer (intake, architecture,
+diagnosis, plan) with human approval re-engaged when `prd` is invalidated.
 
 A `cosmetic` verdict must be grounded in the actual evidence change for
 EVERY pending class, not assumed. Missing historical provenance or an
@@ -173,11 +167,10 @@ unchanged evidence, including the unresolved condition; a later evidence
 change requires assessment again. Evidence that invalidates the artifact
 requires substantive re-derivation. Age alone is not a drift trigger.
 
-The same per-class evaluation discipline applies whether the analyzer
-was dispatched from a preparation hold or from a work-entry
-bounce. The work-entry path produces no separate verdict semantics — it
-is the same stamp on the same artifact, evaluated against the same
-evidence.
+The same per-class evaluation discipline applies whether drift is adjudicated
+from a preparation hold or from a work-entry return. The work-entry path
+produces no separate verdict semantics — it is the same stamp on the same
+artifact, evaluated against the same evidence.
 
 ## Recovery
 

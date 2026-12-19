@@ -469,19 +469,10 @@ fn a_commit_carries_the_agent_instructions_its_content_yields() {
     insta::assert_snapshot!("check-names-the-override", env.normalized_stdout(&check));
     std::fs::remove_file(repo.path().join("AGENTS.override.md")).unwrap();
 
-    // The project-keyed records an earlier release kept are removed by the
-    // next run; status names the repository its runs belong to.
-    let old = env.instrukt_home().join("state/hooks/demo/pre-commit.yaml");
-    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
-    std::fs::write(
-        &old,
-        "schema_version: 2\nhook: pre-commit\nrun: old\nstarted_at_ms: 1\n",
-    )
-    .unwrap();
+    // Status names the repository its hook runs belong to.
     repo.write("other.txt", "third\n");
     repo.commit("third");
     env.finished_hook_run(repo.path(), Hook::PostCommit);
-    assert!(!env.instrukt_home().join("state/hooks").exists());
     insta::assert_snapshot!("status-names-the-repository", hooks_status(&env, &repo));
     // Each run the hooks recorded names the repository it belongs to.
     let repository =

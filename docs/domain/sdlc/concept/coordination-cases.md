@@ -84,7 +84,7 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
 - **Evidence available:** todo creation record, current input, orchestrator transcript and
   derived artifacts, and the in-context boundary in
   `sdlc/policy/todo-creation-discipline`.
-- **Ownership:** The live claimant — the owning `todo-orchestrator` session named by the todo/session
+- **Ownership:** The live claimant — the owning `todo-owner` session named by the todo/session
   record — judges the creation audit and executes repair or retirement. The todo lifecycle mechanism is state authority.
 - **Coordinator:** intervene only on positive evidence that the claimant derived
   without holding the required check, or when its stated basis materially contradicts
@@ -176,7 +176,7 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
 
 - **Ownership:** Human owns only a consequence on the closed list of
   `general/policy/human-contract` that the process delta carries
-  (`sdlc/policy/process-change-authority`); `todo-orchestrator` presents that
+  (`sdlc/policy/process-change-authority`); `todo-owner` presents that
   question and later executes the decision; the todo work record records
   progression.
 - **Coordinator:** leave a correctly delivered beacon alone. If the human-owned need
@@ -219,13 +219,13 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
   Settle when the association resolves to its project, is repaired, or disappears
   with a valid terminal session.
 
-##### NC-07 — Idle `todo-orchestrator` on unfinished work
+##### NC-07 — Idle `todo-owner` on unfinished work
 
-- **Evidence available:** live `todo-orchestrator`, nonterminal slug, current
+- **Evidence available:** live `todo-owner`, nonterminal slug, current
   factual ledger, relevant artifacts/child state, and terminal-handoff/recovery
   contracts in `sdlc/procedure/lifecycle/overview`.
 
-- **Ownership:** `todo-orchestrator` judges and executes its next work/recovery
+- **Ownership:** `todo-owner` judges and executes its next work/recovery
   act; the todo work record owns governed state.
 - **Coordinator:** idle is positive evidence of unfinished work, not by itself of
   failure. Point only when evidence shows a contractually due act was skipped and is
@@ -238,7 +238,7 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
 - **Evidence available:** child error/finding, child and orchestrator transcripts,
   worktree and factual-ledger evidence, and orchestration recovery contract.
 - **Ownership:** the existing child recovers from its own brief; the todo work
-  record owns governed state; `todo-orchestrator` escalates blockers that are
+  record owns governed state; `todo-owner` escalates blockers that are
   human-owned, architectural, or beyond the child's brief.
 - **Coordinator:** point the orchestrator to the child evidence only after positive
   evidence that a contractually due escalation was skipped.
@@ -249,9 +249,9 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
 ##### NC-09 — Review threshold crossed
 
 - **Evidence available:** configured round threshold, round counter, current review
-  findings/verdict, `todo-orchestrator`'s recorded continuation ground or stop
+  findings/verdict, `todo-owner`'s recorded continuation ground or stop
   cause, and review convergence contract.
-- **Ownership:** `todo-orchestrator` owns continuation and routing the next
+- **Ownership:** `todo-owner` owns continuation and routing the next
   contribution under the shared convergence contract
   (`sdlc/procedure/lifecycle/review`); reviewer and producer retain verdict,
   finding-disposition, and remediation authority; the todo work record owns
@@ -391,12 +391,11 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
 - **Evidence available:** grounding stamps, artifact path references, current path
   fingerprints, and factual-ledger drift facts
   (`sdlc/procedure/lifecycle/overview`).
-- **Ownership:** the continuing engineering owner (`todo-orchestrator`) — or an
-  optional dispatched `drift-analyzer` — judges and stamps impact
-  (`--drift-reviewed`) from the factual ledger; the todo work record owns
-  invalidation and drift stamps.
+- **Ownership:** the continuing engineering owner (`todo-owner`) judges and
+  stamps impact (`--drift-reviewed`) from the factual ledger; the todo work
+  record owns invalidation and drift stamps.
 - **Coordinator:** do not classify drift or dispatch the analyzer independently. Point
-  a live `todo-orchestrator` only after the ledger reports pending or substantive
+  a live `todo-owner` only after the ledger reports pending or substantive
   drift. If no owner or recovery path exists, preserve the missing path as a
   mechanism finding.
 - **Stop and settlement:** stop after pointer or unresolved finding. Settle on the
@@ -440,10 +439,10 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
   outcome and dependency rationale
   (`sdlc/procedure/lifecycle/work/deferrals` and todo creation
   discipline).
-- **Ownership:** the continuing engineering owner (`todo-orchestrator`) or
-  optional dispatched `deferrer` performs the mandatory minimal overlap judgment
-  and executes creation/no-op (and records `--deferrals-processed` once every
-  entry is disposed); the todo creation mechanism is state authority.
+- **Ownership:** the continuing engineering owner (`todo-owner`) performs the
+  mandatory minimal overlap judgment and executes creation/no-op (and records
+  `--deferrals-processed` once every entry is disposed); the todo creation
+  mechanism is state authority.
 - **Coordinator:** if the deferral owner is live and positive evidence shows the
   creation check was skipped, point it to the deferral and existing-todo addresses.
 - **Stop and settlement:** stop after one pointer. Settle when the owner records its
@@ -517,22 +516,22 @@ under `NC-51`, and each hold's statement of whether it waits on a person under
 ##### NC-27 — Human PRD approval gate
 
 - **Evidence available:** reviewed PRD, the PRD approval gate's state in the factual
-  ledger, approval absence, current delivery record, and `todo-orchestrator`
+  ledger, approval absence, current delivery record, and `todo-owner`
   session (`sdlc/procedure/lifecycle/overview`).
-- **Ownership:** Human judges approval; `todo-orchestrator` executes the recorded
+- **Ownership:** Human judges approval; `todo-owner` executes the recorded
   decision; the todo work record owns approval state and enforces the human approval.
 - **Coordinator:** none. An approval gate produces no attention event; it waits
   with its orchestrator. Never approve or refine it.
 - **Stop and settlement:** nothing to settle for the Coordinator; the gate settles
-  when the human decision is durably recorded and `todo-orchestrator` produces
+  when the human decision is durably recorded and `todo-owner` produces
   resulting state/artifact evidence.
 
 ##### NC-28 — Kickback
 
 - **Evidence available:** builder's unbuildable-plan reason or red CI failure,
-  `todo-orchestrator`'s read, reviewed plan, current factual ledger and delivery
+  `todo-owner`'s read, reviewed plan, current factual ledger and delivery
   record (`sdlc/procedure/lifecycle/overview`).
-- **Ownership:** `todo-orchestrator` (or `integrator` on red CI) owns the
+- **Ownership:** `todo-owner` (or `integrator` on red CI) owns the
   technical kickback decision and executes `--kickback --reason ...`; the todo
   work record mutates governed state.
 - **Coordinator:** never stamp, recommend kickback from plausibility, or bypass the
@@ -942,7 +941,7 @@ a recommended resolution, never what a person said in another conversation
 ## Why
 
 The loaded lifecycle contracts describe how each role _executes_; they do not
-say how an outsider reads its session states. That a `todo-orchestrator` alive
+say how an outsider reads its session states. That a `todo-owner` alive
 and idle means unfinished work, or that one parked at the PRD
 gate is waiting correctly, is observer knowledge and is not derivable from
 those contracts — so it is recorded here, once, instead of being re-derived

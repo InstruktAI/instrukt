@@ -6,8 +6,8 @@
 //! of instrukt, so every crate reaches it.
 //!
 //! - [`Gate`] — made once by the host of the parts and handed down;
-//!   [`Gate::attempt`] tries at most once and never pauses, [`Gate::call`]
-//!   pauses within the caller's wait.
+//!   [`Gate::attempt`] / [`Gate::attempt_async`] try at most once and never
+//!   pause, [`Gate::call_ordered_async`] coordinates ordered alternatives.
 //! - [`Key`] — what a call reaches: a service, a scope and optionally an item
 //!   within it.
 //! - [`Tried`] — what a part's try returns; [`Attempted`] — what the gate
@@ -23,8 +23,8 @@ mod _report;
 mod _runtime;
 
 pub use _gate::{
-    Backoff, BackoffError, CallerWait, Clock, Gate, Monotonic, Ordered, OrderedBudget,
-    OrderedDecision, OrderedFailure, Settings, Wait,
+    Backoff, BackoffError, Clock, Gate, Monotonic, Ordered, OrderedBudget, OrderedDecision,
+    OrderedFailure, Settings, Wait,
 };
 pub use _judgment::{Attempted, Extent, Named, Reason, Tried, Unavailable};
 pub use _key::Key;
@@ -39,8 +39,9 @@ pub mod http {
         BodyReadError, ClientConfig, HttpAnswer, Judgment, Rule, TransportFailure, build_client,
         build_direct_single_send_client, build_single_send_client, ensure_crypto_provider,
         error_chain_reached_wire, execute_metered, judge, judge_reqwest_error, judge_response,
-        octocrab_error_reached_wire, origin_scope, read_bounded_body, redact_text, redact_url,
-        reqwest_error_reached_wire, retry_after, send_metered, shared_no_redirect_client,
+        origin_scope, read_bounded_body, redact_text, redact_url, reqwest_error_reached_wire,
+        retry_after, send_metered, shared_no_redirect_client,
+        shared_single_send_no_redirect_client,
     };
 }
 

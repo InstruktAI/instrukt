@@ -6,7 +6,7 @@ use crate::fixtures::runtime;
 use crate::fixtures::work as support;
 use crate::fixtures::workflow;
 use flavor::{Tracked, change};
-use instrukt_core::config::TODO_ORCHESTRATOR_ROLE;
+use instrukt_core::config::TODO_OWNER_ROLE;
 use instrukt_runner::keyed::todo_key;
 use runtime::FakeT3;
 /// The state database of `project`'s instrukt home, opened directly.
@@ -101,7 +101,7 @@ fn runner_pickup_attaches_one_claim_and_role_attempt_to_the_managed_worktree() {
             "SELECT t.claim_session,b.session,b.worktree,b.branch,r.accepted,r.worktree,r.branch
          FROM todos t JOIN session_bindings b ON b.todo_id=t.id
          JOIN runtime_bindings r ON r.semantic_key=b.semantic_key
-         WHERE t.slug='parser' AND b.released_at IS NULL AND b.role='todo-orchestrator'",
+         WHERE t.slug='parser' AND b.released_at IS NULL AND b.role='todo-owner'",
             [],
             |row| {
                 Ok((
@@ -155,15 +155,31 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     assert!(!accepted);
     // A migrated unresolved launch keeps its original options, identity and
     // storage-only evidence through same-generation reconciliation.
-    db.execute_batch("ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+    db.execute_batch("CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+        CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
+        ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+        ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+        ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+        ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+        CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+        CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+        DROP TABLE agent_availability;
+        CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+        CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+        ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
         UPDATE runtime_bindings SET request=json_set(request,'$.preferences',json('[{\"agent\":\"claude\"}]'));
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
         ALTER TABLE reflections DROP COLUMN native_issue;
+        ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
+        DROP TABLE IF EXISTS github_surface_cursors;
+        CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
+        CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
         PRAGMA user_version=56;").unwrap();
     drop(db);
     p.env.upgrade().success();
-    std::fs::write(p.env.instrukt_home().join("agents.yaml"),"schema_version: 5\nroles: {todo-orchestrator: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}").unwrap();
+    std::fs::write(p.env.instrukt_home().join("agents.yaml"),"schema_version: 5\nroles: {todo-owner: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}").unwrap();
     let db = state_db(&p);
     let call = |cwd: &std::path::Path, args: &[&str]| {
         p.env
@@ -229,7 +245,7 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
             .unwrap_or_else(|_| instrukt_core::config::SHIPPED_AGENTS.to_owned()),
     )
     .unwrap();
-    agents["roles"]["todo-orchestrator"]["class"] = "focused".into();
+    agents["roles"]["todo-owner"]["class"] = "focused".into();
     std::fs::write(&file, serde_yaml_ng::to_string(&agents).unwrap()).unwrap();
     let recorded: String = db
         .query_row(
@@ -299,6 +315,54 @@ fn a_deleted_preparer_leaves_its_task_visibly_stalled() {
         stalled_events, 1,
         "deleted preparer must raise stalled attention once without replacement"
     );
+}
+
+/// `execution_stalled` events raised for `todo` with `cause`.
+fn stalled_events(project: &Tracked, todo: &str, cause: &str) -> usize {
+    let db = state_db(project);
+    let mut stmt = db
+        .prepare("SELECT payload FROM events WHERE name='runner.attention.execution_stalled'")
+        .unwrap();
+    stmt.query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|row| serde_json::from_str::<serde_json::Value>(&row.unwrap()).unwrap())
+        .filter(|payload| payload["todo"] == todo && payload["cause"] == cause)
+        .count()
+}
+
+// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS31
+#[test]
+fn a_preparer_waiting_on_a_live_delegate_is_neither_recovered_nor_reported() {
+    let mut p = Tracked::new(true);
+    let preparer = p.authorized_task("weekly-status", "2030-01-06T09:00:00Z", &[]);
+    p.tick_at("2030-01-06T09:00:20Z");
+    let fake = FakeT3::create(&p.env);
+    let briefed = fake.message_count(&preparer);
+    // Its turn is complete; T3's live shell reports `waiting` with the delegate's background task.
+    fake.park_on_delegate(&preparer, "design peer");
+
+    p.tick_at("2030-01-06T09:01:20Z");
+    p.tick_at("2030-01-06T09:02:20Z");
+    p.tick_at("2030-01-06T09:03:20Z");
+    assert_eq!(fake.message_count(&preparer), briefed);
+    assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 0);
+
+    // Even if shell status is `completed`, `blockedOnThreadWait: true` keeps the runner waiting.
+    fake.set_status(&preparer, "completed");
+    fake.change(&preparer, "pendingBackgroundTasks", serde_json::json!([]));
+    fake.change(&preparer, "blockedOnThreadWait", serde_json::json!(true));
+    p.tick_at("2030-01-06T09:04:20Z");
+    assert_eq!(fake.message_count(&preparer), briefed);
+    assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 0);
+
+    // Once the wait clears, the finished turn is recovered normally, and if the
+    // recovery turn also ends without evidence it is reported stalled once.
+    fake.change(&preparer, "blockedOnThreadWait", serde_json::json!(false));
+    p.tick_at("2030-01-06T09:05:20Z");
+    assert_eq!(fake.message_count(&preparer), briefed + 1);
+    fake.set_status(&preparer, "completed");
+    p.tick_at("2030-01-06T09:06:20Z");
+    assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS1
@@ -519,13 +583,10 @@ fn a_later_todo_reusing_a_slug_dispatches_under_its_own_identity() {
     assert_ne!(later_session, earlier_session);
     assert_eq!(fake.title("s2"), earlier_title);
     let later_key = fake.key("s2");
-    assert_eq!(
-        later_key,
-        todo_key("demo", &later_id, TODO_ORCHESTRATOR_ROLE, 1)
-    );
+    assert_eq!(later_key, todo_key("demo", &later_id, TODO_OWNER_ROLE, 1));
     assert_eq!(
         earlier_key,
-        todo_key("demo", &earlier_id, TODO_ORCHESTRATOR_ROLE, 1)
+        todo_key("demo", &earlier_id, TODO_OWNER_ROLE, 1)
     );
     assert_ne!(later_key, earlier_key);
     let later_binding = (later_key.clone(), format!("t3:{later_session}"));
@@ -702,7 +763,7 @@ fn a_released_orchestrator_stays_settled_after_another_session_takes_its_todo_up
             "thread",
             "start",
             "--title",
-            "todo-orchestrator · parser",
+            "todo-owner · parser",
             "--",
             p.repo.path().to_str().unwrap(),
             "Developer picks the parser up.",
@@ -721,7 +782,7 @@ fn a_released_orchestrator_stays_settled_after_another_session_takes_its_todo_up
         &runtime::NativePlacement {
             cwd: &worktree,
             slug: "parser",
-            role: "todo-orchestrator",
+            role: "todo-owner",
             session: &second,
         },
     );
@@ -1163,7 +1224,7 @@ fn a_kickback_round_trip_resumes_the_retained_work_driver_without_resetting_its_
         .args(["todo", "update", slug, "--unclaim"])
         .assert()
         .success();
-    // Single unified todo-orchestrator resumes the retained driver s1 in place without spawning a second prepare thread.
+    // Single unified todo-owner resumes the retained driver s1 in place without spawning a second prepare thread.
     p.tick();
     assert_eq!(fake.threads().len(), 1, "{}", p.todo(["show", slug]));
     assert_eq!(fake.message_count("s1"), 2);
@@ -1216,7 +1277,7 @@ fn deliberate_preparation() -> (Tracked, FakeT3, String, std::path::PathBuf, Str
             "start",
             "--title",
             &format!(
-                "todo-orchestrator · native-parser · {}",
+                "todo-owner · native-parser · {}",
                 placement["key"].as_str().unwrap()
             ),
             "--worktree",
@@ -1238,7 +1299,7 @@ fn deliberate_preparation() -> (Tracked, FakeT3, String, std::path::PathBuf, Str
         &runtime::NativePlacement {
             cwd: &tree,
             slug: "native-parser",
-            role: "todo-orchestrator",
+            role: "todo-owner",
             session: &id,
         },
     );
@@ -1337,7 +1398,7 @@ fn a_pickup_whose_launch_answers_before_its_worktree_is_prepared_is_accepted_in_
         .as_array()
         .unwrap()
         .iter()
-        .find(|attempt| attempt["role"] == "todo-orchestrator")
+        .find(|attempt| attempt["role"] == "todo-owner")
         .unwrap();
     assert_eq!(orchestrator["session"], native.as_str());
     let workspace = &shown["ledger"]["workspace"];
@@ -1531,7 +1592,7 @@ fn an_unaccepted_pickup_idle_in_another_runtime_project_rolls_over_to_the_checko
         .as_array()
         .unwrap()
         .iter()
-        .find(|attempt| attempt["role"] == "todo-orchestrator")
+        .find(|attempt| attempt["role"] == "todo-owner")
         .unwrap();
     assert_eq!(orchestrator["session"], format!("t3:{successor}"));
     // The misplaced thread is left as it is and receives nothing more, and

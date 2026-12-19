@@ -32,7 +32,9 @@ use serde_json::Value;
 pub use _client::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSIONS, Tool};
 pub use _discover::{DiscoveryReport, JWT_BEARER_GRANT_TYPE, discover, discover_metered};
 pub use _issuer_proof::sanitize_oauth_error_code;
-pub use _oauth::{IngressCheckReport, SignOut, check_ingress, sign_out};
+pub use _oauth::{
+    IngressCheckReport, SignOut, check_ingress, complete_pending_company_sign_ins, sign_out,
+};
 pub use _registrations::{
     HostClientView, ServerRegistrationHint, list_company_clients, list_host_clients,
     server_registration_hint,
@@ -115,6 +117,17 @@ pub struct Caller {
     pub session: Option<SessionRef>,
     /// The company home the session's recorded assignment names.
     pub company: Option<ProjectSlug>,
+}
+
+/// Target and message body for a private MCP sign-in direct message sent
+/// directly through a company connector (replacing the retired DB outbox).
+#[derive(Debug, Clone, Copy)]
+pub struct SignInDirectMessage<'a> {
+    pub company: &'a ProjectSlug,
+    pub connector: &'a str,
+    pub conversation: &'a str,
+    pub recipient: &'a str,
+    pub text: &'a str,
 }
 
 /// The person whose addressed message started the calling session's
@@ -403,6 +416,7 @@ impl View {
         home: &Home,
         visible: &Visible,
         rejected_authorization: Option<&ReadyLogin>,
+        sign_in_dm: &dyn Fn(SignInDirectMessage<'_>) -> Result<(), String>,
         now: Timestamp,
     ) -> Result<CallLogin, McpError> {
         if visible.server.is_open() {
@@ -430,6 +444,7 @@ impl View {
                 now,
                 meter: self.meter.as_ref(),
                 caller: self.caller.as_str(),
+                sign_in_dm,
             });
         }
         let login = self.login(visible, &StoredLogins::new(home))?;

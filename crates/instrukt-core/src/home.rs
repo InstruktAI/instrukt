@@ -39,12 +39,13 @@ pub enum Opening {
     Write,
     /// A command that only reads, live: refuses what is behind, writes nothing.
     Read,
-    /// A read that leaves stores and their side files as found: refuses what
-    /// is behind and reads stores from a sidecar-free image. A command that
+    /// A read that performs no writes or migrations: refuses what is behind
+    /// and reads stores via native read-only SQLite access. A command that
     /// learns after admission that it writes turns writing then.
     Quiet,
     /// The diagnostic reads: older machine-owned documents read converted in
-    /// memory, stores from a sidecar-free image; nothing is ever migrated.
+    /// memory, stores via native read-only SQLite access; nothing is ever
+    /// migrated.
     Diagnostic,
     /// The upgrade boundary (`instrukt install`, `instrukt backup restore`):
     /// reads older documents converted in memory until it has migrated them,
@@ -61,14 +62,18 @@ pub enum OlderDocuments {
     ConvertInMemory,
 }
 
-/// How a lock-free read reaches an owned store's file.
+/// How a lock-free read handles an interrupted write's rollback journal on an
+/// owned SQLite store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreAccess {
-    /// Through SQLite on disk, seeing later commits.
-    Live,
-    /// Through an in-memory image that leaves the file and its side files as
-    /// found.
-    Snapshot,
+    /// Strict read-only SQLite open (`SQLITE_OPEN_READ_ONLY`,
+    /// `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, `PRAGMA query_only = ON`).
+    /// Refuses a hot rollback journal with `RollbackPending`.
+    ReadOnly,
+    /// Read-only SQLite open that recovers an interrupted write's hot rollback
+    /// journal when SQLite reports `SQLITE_READONLY_ROLLBACK`, then reopens
+    /// read-only.
+    RecoverRollback,
 }
 
 impl Opening {
@@ -81,8 +86,8 @@ impl Opening {
 
     pub fn store_access(self) -> StoreAccess {
         match self {
-            Self::Quiet | Self::Diagnostic => StoreAccess::Snapshot,
-            Self::Write | Self::Read | Self::Boundary => StoreAccess::Live,
+            Self::Quiet | Self::Diagnostic => StoreAccess::ReadOnly,
+            Self::Write | Self::Read | Self::Boundary => StoreAccess::RecoverRollback,
         }
     }
 }
@@ -119,6 +124,17 @@ impl Home {
             std::env::var_os("HOME").map(PathBuf::from),
             std::env::var_os("INSTRUKT_HOME").map(PathBuf::from),
             std::env::var_os("INSTRUKT_DEVELOPMENT").as_deref() == Some(std::ffi::OsStr::new("1")),
+        )
+    }
+
+    /// The home resolved from a captured [`crate::config::Env`] snapshot
+    /// rather than ambient process environment variables.
+    pub fn from_config_env(env: &crate::config::Env) -> Result<Self, HomeError> {
+        Self::from_env_with(
+            crate::BUILD,
+            env.get("HOME").map(PathBuf::from),
+            env.get("INSTRUKT_HOME").map(PathBuf::from),
+            env.get("INSTRUKT_DEVELOPMENT") == Some("1"),
         )
     }
 
@@ -293,16 +309,20 @@ impl Home {
         self.publication_state_dir().join("claims")
     }
 
+    /// `~/.instrukt/state/publication/release/record.yaml` — provenance of the
+    /// release-carried platform documentation published into this home. Stored
+    /// in a subfolder so [`crate::publication::PublishedRecord::load_all`]
+    /// treats only local checkout records as adopted projects.
+    pub fn release_publication_record(&self) -> PathBuf {
+        self.publication_state_dir()
+            .join("release")
+            .join("record.yaml")
+    }
+
     /// `~/.instrukt/state/hook-runs/<key>/` — each hook section's last run
     /// in one repository, keyed by its git common directory.
     pub fn hook_runs_dir(&self, key: &str) -> PathBuf {
         self.state_dir().join("hook-runs").join(key)
-    }
-
-    /// `~/.instrukt/state/hooks/` — where an earlier release kept hook runs
-    /// per project; the first hook run that finds it removes it.
-    pub fn retired_hook_records_dir(&self) -> PathBuf {
-        self.state_dir().join("hooks")
     }
 
     /// `~/.instrukt/state/instrukt.db` — the state database: the local
@@ -325,28 +345,12 @@ impl Home {
         self.state_dir().join("reflection.lock")
     }
 
-    /// `~/.instrukt/state/withdrawal.lock` — held by a withdrawal while its
-    /// recorded intent is open, so a withdrawal in progress is told apart
-    /// from an interrupted one; taken before the writer lock and never while
-    /// it is held.
-    pub fn withdrawal_lock_file(&self) -> PathBuf {
-        self.state_dir().join("withdrawal.lock")
-    }
-
-    /// `~/.instrukt/state/delivered-release.lock` — held by work for the
-    /// length of one release of a delivered todo's worktree and work branch,
-    /// across its git and network steps, outside the writer lock; taken
-    /// without waiting, so one such release runs at a time.
-    pub fn delivered_release_lock_file(&self) -> PathBuf {
-        self.state_dir().join("delivered-release.lock")
-    }
-
-    /// `~/.instrukt/state/ad-hoc-release.lock` — held by runner deferred
-    /// reclamation across ad-hoc waiting and post-merge git, runtime,
-    /// filesystem, and remote steps, outside the runner and writer locks;
-    /// taken without waiting and ordered strictly before `writer.lock`.
-    pub fn ad_hoc_release_lock_file(&self) -> PathBuf {
-        self.state_dir().join("ad-hoc-release.lock")
+    /// `~/.instrukt/state/worktree-release.lock` — unified per-computer lock
+    /// serializing worktree and branch release across interactive withdrawal
+    /// (blocking), delivered-todo reclamation (non-blocking), and ad-hoc
+    /// reclamation (non-blocking); ordered strictly before `writer.lock`.
+    pub fn worktree_release_lock_file(&self) -> PathBuf {
+        self.state_dir().join("worktree-release.lock")
     }
 
     /// `~/.instrukt/state/runner.lock` — serializes runner invocations; it
@@ -480,6 +484,44 @@ impl Home {
         self.state_dir().join("self-update.lock")
     }
 
+    /// `~/.instrukt/signing/` — macOS-only `0700` machine-local code-signing
+    /// store (`project/instrukt/spec/feature/distribution/release-installer`),
+    /// excluded from home backup and cross-machine restore.
+    pub fn signing_dir(&self) -> PathBuf {
+        self.root.join("signing")
+    }
+
+    /// `~/.instrukt/signing/code-signing.keychain-db` — dedicated macOS
+    /// code-signing keychain holding the machine-local signing authority.
+    pub fn signing_keychain_file(&self) -> PathBuf {
+        self.signing_dir().join("code-signing.keychain-db")
+    }
+
+    /// `~/.instrukt/signing/unlock-secret` — `0600` machine-generated secret
+    /// opening the dedicated macOS signing keychain for bounded signing runs.
+    pub fn signing_unlock_secret_file(&self) -> PathBuf {
+        self.signing_dir().join("unlock-secret")
+    }
+
+    /// `~/.instrukt/signing/authority-backup.p12` — `0600` creation-time
+    /// encrypted PKCS#12 backup of the machine-local signing authority.
+    pub fn signing_backup_p12_file(&self) -> PathBuf {
+        self.signing_dir().join("authority-backup.p12")
+    }
+
+    /// `~/.instrukt/signing/authority-backup.passphrase` — `0600` machine-local
+    /// passphrase for `authority-backup.p12`.
+    pub fn signing_backup_passphrase_file(&self) -> PathBuf {
+        self.signing_dir().join("authority-backup.passphrase")
+    }
+
+    /// `~/.instrukt/signing/signing.lock` — cross-process lock serializing
+    /// access to the macOS signing store (lock order: `self-update.lock` ->
+    /// `signing.lock`).
+    pub fn signing_lock_file(&self) -> PathBuf {
+        self.signing_dir().join("signing.lock")
+    }
+
     /// `~/.instrukt/platform/` — machine-local execution root for platform-home
     /// standing procedures (`SubscriptionHome::Platform`).
     pub fn platform_dir(&self) -> PathBuf {
@@ -529,13 +571,10 @@ mod tests {
             home.publication_outputs_dir(),
             home.claims_dir(),
             home.hook_runs_dir("0123456789abcdef"),
-            home.retired_hook_records_dir(),
             home.state_db_file(),
             home.writer_lock_file(),
             home.reflection_lock_file(),
-            home.withdrawal_lock_file(),
-            home.delivered_release_lock_file(),
-            home.ad_hoc_release_lock_file(),
+            home.worktree_release_lock_file(),
             home.runner_lock_file(),
             home.runner_workers_dir(),
             home.computer_fleet_file(),
@@ -550,6 +589,12 @@ mod tests {
             home.backup_staleness_notified_file(),
             home.self_update_state_file(),
             home.self_update_lock_file(),
+            home.signing_dir(),
+            home.signing_keychain_file(),
+            home.signing_unlock_secret_file(),
+            home.signing_backup_p12_file(),
+            home.signing_backup_passphrase_file(),
+            home.signing_lock_file(),
             home.platform_dir(),
             home.locks_dir(),
         ] {

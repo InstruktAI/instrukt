@@ -28,7 +28,7 @@ Legacy todos may still reference `requirements-review-findings` → `requirement
 current feature preparation reviews the PRD under
 `sdlc/procedure/lifecycle/overview`.
 
-The continuing engineering owner (`todo-orchestrator`) normally handles
+The continuing engineering owner (`todo-owner`) normally handles
 remediation directly in `<slug>/work`, or routes it to the delegated producer
 when a worker produced the artifact. When a finding exposes a flawed design
 premise or disproportionate machinery, reconsider the design itself (comparing
@@ -73,7 +73,7 @@ procedure is ever dispatched.
    it with the earlier finding, its disposition, and the change that answered it;
    a repeated failure on the same invariant re-derives the affected unit rather
    than patching it again (`sdlc/procedure/lifecycle/review`). A grounded defect
-   in continuing the loop is raised to `todo-orchestrator`, which owns
+   in continuing the loop is raised to `todo-owner`, which owns
    continuation under the same contract.
 
 2. **Dispose of every finding, then remediate the fixes.** Each finding

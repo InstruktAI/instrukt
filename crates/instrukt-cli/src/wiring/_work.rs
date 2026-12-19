@@ -8,12 +8,21 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use instrukt_core::config::{self, Module};
 use instrukt_core::git;
-use instrukt_core::interfaces::{CommitExemption, InterfaceError, TodoExistence};
+use instrukt_core::interfaces::{
+    CommitExemption, InterfaceError, TodoExistence, TodoTargetWorkspace,
+};
 use instrukt_runner::interfaces::WorkPorts;
 use instrukt_todos::evidence::WorkEvidence;
 use instrukt_todos::work::{Work, WorkError, WorkExistence};
 
 use crate::context::Ctx;
+
+/// Core's target-todo workspace lookup for targeted documentation reads.
+pub(super) fn todo_target_workspace(
+    ctx: &Ctx,
+) -> anyhow::Result<Option<Arc<dyn TodoTargetWorkspace>>> {
+    Ok(Some(Arc::new(work(ctx)?)))
+}
 
 /// Core's todo-existence question (docs pending slugs, repository
 /// `Todo:` trailers), for the project the caller stands in.
@@ -96,9 +105,9 @@ impl CommitExemption for ReviewExemption {
 /// switch: a scheduled tick runs from `$HOME`, and the runner considers
 /// each project by its own effective `modules.todos` (`work-dispatch`,
 /// "Execution contract"). The `todo` namespace keeps its own refusal.
-pub(super) fn ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {
+pub(super) fn ports(ctx: &Ctx) -> anyhow::Result<WorkPorts> {
     let work = Arc::new(work(ctx)?);
-    Ok(Some(WorkPorts {
+    Ok(WorkPorts {
         pickup: work.clone(),
         claims: work.clone(),
         bindings: work.clone(),
@@ -109,7 +118,7 @@ pub(super) fn ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {
         reclamation: work.clone(),
         fleet: work.clone(),
         open_sessions: work,
-    }))
+    })
 }
 
 /// Work's lock-free todo workspace/branch ownership lookup, wired
@@ -128,7 +137,7 @@ pub(super) fn review(
     Ok(Arc::new(instrukt_todos::work::review::ReviewWork::new(
         ctx.home.clone(),
         ctx.github.clone(),
-        evidence(ctx)?,
+        Some(evidence(ctx)?),
     )))
 }
 
@@ -151,7 +160,7 @@ pub(super) fn behavioral_extraction(
             ctx.home.clone(),
             super::environment(ctx)?,
             ctx.clock.shared(),
-            crate::runtimes::registry(),
+            ctx.runtimes.clone(),
         ),
     ))
 }
@@ -165,14 +174,14 @@ pub(super) fn evaluation(
         ctx.home.clone(),
         super::environment(ctx)?,
         ctx.clock.shared(),
-        crate::runtimes::registry(),
+        ctx.runtimes.clone(),
     )))
 }
 
 /// Work's evidence read contract for workflow, wired as the ports are: the
 /// runner's workflow reads it per project.
-pub(super) fn evidence(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn WorkEvidence>>> {
-    Ok(Some(Arc::new(work(ctx)?)))
+pub(super) fn evidence(ctx: &Ctx) -> anyhow::Result<Arc<dyn WorkEvidence>> {
+    Ok(Arc::new(work(ctx)?))
 }
 
 /// The work record of this invocation: the process environment supplies
@@ -182,7 +191,7 @@ pub(crate) fn work(ctx: &Ctx) -> anyhow::Result<Work> {
         ctx.home.clone(),
         super::environment(ctx)?,
         ctx.clock.shared(),
-        crate::runtimes::registry(),
+        ctx.runtimes.clone(),
     )
     .with_github(ctx.github.clone())
     .with_screening_gate(ctx.screening_gate.clone()))

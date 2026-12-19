@@ -117,6 +117,7 @@ pub fn core_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
         github_actors: Some(ctx.github.clone()),
         session_role: Some(Arc::new(RecordedRole(ctx.home.clone()))),
         todo_existence: _work::todo_existence(ctx)?,
+        todo_target_workspace: _work::todo_target_workspace(ctx)?,
         commit_exemption: _work::commit_exemption(ctx)?,
         flavor_roles: _workflow::flavor_roles(ctx)?,
         flavor_schema: Some(Arc::new(WorkflowSchema)),
@@ -124,7 +125,7 @@ pub fn core_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
         configured_runtimes: None,
         proposal_recording: Some(Arc::new(instrukt_company::proposals::Recording::new(
             ctx.clock.shared(),
-            crate::runtimes::registry(),
+            ctx.runtimes.clone(),
         ))),
     })
 }
@@ -139,6 +140,7 @@ pub fn commit_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
         github_actors: Some(ctx.github.clone()),
         session_role: Some(Arc::new(RecordedRole(ctx.home.clone()))),
         todo_existence: _work::available_todo_existence(ctx)?,
+        todo_target_workspace: None,
         commit_exemption: _work::commit_exemption(ctx)?,
         flavor_roles: Some(_workflow::available_flavor_roles(ctx)),
         flavor_schema: Some(Arc::new(WorkflowSchema)),
@@ -157,6 +159,7 @@ pub fn publication_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
         github_actors: Some(ctx.github.clone()),
         session_role: Some(Arc::new(RecordedRole(ctx.home.clone()))),
         todo_existence: _work::available_todo_existence(ctx)?,
+        todo_target_workspace: None,
         commit_exemption: None,
         flavor_roles: Some(_workflow::available_flavor_roles(ctx)),
         flavor_schema: Some(Arc::new(WorkflowSchema)),
@@ -171,18 +174,19 @@ pub fn publication_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
 /// an empty slot means the implementation is not available in this build.
 pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
     let evidence = _work::evidence(ctx)?;
+    let workflow = _workflow::runner_workflow(ctx, evidence)?;
     Ok(RunnerWiring {
         behavioral_extraction: instrukt_runner::interfaces::BehavioralExtractionPort::Owner(
             _work::behavioral_extraction(ctx)?,
         ),
         session_attribution: Some(_work::session_attribution(ctx)),
-        runtimes: crate::runtimes::registry(),
+        runtimes: ctx.runtimes.clone(),
         github_credentials: Some(ctx.github.clone()),
         review: Some(_work::review(ctx)?),
-        work: _work::ports(ctx)?,
+        work: Some(_work::ports(ctx)?),
         todo_ownership: Some(_work::todo_ownership(ctx)?),
-        workflow: _workflow::assignments(ctx, evidence.clone())?,
-        standings: _workflow::standings(ctx, evidence)?,
+        workflow: Some(workflow.clone()),
+        standings: Some(workflow),
         company: Some(company(&ctx.meter)),
         evaluation: Some(_work::evaluation(ctx)?),
         screening: Some(_runner::text_screening()),
@@ -236,7 +240,7 @@ pub fn todo_ownership(
 
 /// Work's command contract, for `instrukt todo work`'s deliberate
 /// pickup claim (workflow) and for work's own commands.
-pub fn work_ports(ctx: &Ctx) -> anyhow::Result<Option<WorkPorts>> {
+pub fn work_ports(ctx: &Ctx) -> anyhow::Result<WorkPorts> {
     _work::ports(ctx)
 }
 
@@ -254,12 +258,12 @@ pub fn fleet_record(
 }
 
 /// Work's evidence read contract, for workflow's fact provider.
-pub fn work_evidence(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn WorkEvidence>>> {
+pub fn work_evidence(ctx: &Ctx) -> anyhow::Result<Arc<dyn WorkEvidence>> {
     _work::evidence(ctx)
 }
 
 /// The runner's event log, for work's finalize-ready stamp.
-pub fn event_log(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn EventLog>>> {
+pub fn event_log(ctx: &Ctx) -> Arc<dyn EventLog> {
     _runner::event_log(ctx)
 }
 
@@ -339,12 +343,29 @@ where
         }
         Err(error) => return Err(error),
     };
-    let runtimes = crate::runtimes::registry();
+    let release_docs = CompiledReleaseDocs {
+        caller_identity: match caller_lookup(ctx) {
+            Ok(identity) => identity,
+            Err(error) if check => {
+                tracing::debug!(event = "release_docs_inspection_without_caller", %error);
+                None
+            }
+            Err(error) => return Err(error),
+        },
+        configured_runtimes: match configured_runtimes(ctx) {
+            Ok(configured) => configured,
+            Err(error) if check => {
+                tracing::debug!(event = "release_docs_inspection_without_runtimes", %error);
+                None
+            }
+            Err(error) => return Err(error),
+        },
+    };
     action(&installation::Request {
         home: &ctx.home,
         cwd: &ctx.cwd,
         env: &env,
-        runtimes: &runtimes,
+        runtimes: &ctx.runtimes,
         scheduler: Scheduler::detect(Some(&path_env)),
         wake: WakeUp {
             home: &ctx.home,
@@ -361,8 +382,67 @@ where
         migrated: false,
         defer_runner_restart: false,
         meter: &ctx.meter,
+        release_docs: Some(&release_docs),
     })
     .map_err(Into::into)
+}
+
+struct CompiledReleaseDocs {
+    caller_identity: Option<Arc<dyn instrukt_core::interfaces::CallerIdentityLookup>>,
+    configured_runtimes: Option<Arc<dyn instrukt_core::interfaces::ConfiguredAgentRuntimes>>,
+}
+
+impl instrukt_core::interfaces::ReleaseDocs for CompiledReleaseDocs {
+    fn converge(
+        &self,
+        home: &instrukt_core::home::Home,
+        now: jiff::Timestamp,
+    ) -> Result<instrukt_core::publication::ReleaseDocsReport, instrukt_core::publication::SyncError>
+    {
+        let manifest = instrukt_core::publication::ReleaseDocsManifest::from_metadata(
+            instrukt_platform_docs::positions(),
+            instrukt_core::BUILD_VERSION,
+            instrukt_core::BUILD_SOURCE_COMMIT,
+            instrukt_platform_docs::INVENTORY_DIGEST,
+        )?;
+        let wiring = CoreWiring {
+            caller_identity: self.caller_identity.clone(),
+            configured_runtimes: self.configured_runtimes.clone(),
+            ..CoreWiring::default()
+        };
+        instrukt_core::publication::converge_release_docs_lazy(
+            home,
+            &manifest,
+            || {
+                instrukt_core::publication::ReleaseDocsSource::from_entries_with_digest(
+                    instrukt_platform_docs::files()
+                        .iter()
+                        .map(|(path, bytes)| (path.as_str(), *bytes)),
+                    instrukt_core::BUILD_VERSION,
+                    instrukt_core::BUILD_SOURCE_COMMIT,
+                    instrukt_platform_docs::INVENTORY_DIGEST,
+                )
+            },
+            &wiring,
+            now,
+        )
+    }
+
+    fn inspect(
+        &self,
+        home: &instrukt_core::home::Home,
+    ) -> Result<
+        instrukt_core::publication::ReleaseDocsInspection,
+        instrukt_core::publication::PublicationError,
+    > {
+        let manifest = instrukt_core::publication::ReleaseDocsManifest::from_metadata(
+            instrukt_platform_docs::positions(),
+            instrukt_core::BUILD_VERSION,
+            instrukt_core::BUILD_SOURCE_COMMIT,
+            instrukt_platform_docs::INVENTORY_DIGEST,
+        )?;
+        instrukt_core::publication::inspect_release_docs(home, &manifest)
+    }
 }
 
 /// This `instrukt` binary.
@@ -498,6 +578,32 @@ pub fn active_speaker(
         .map_err(|error| McpError::Operation(error.to_string()))?;
     instrukt_company::conversations::speaker(&ctx.home, session, adapter.as_ref())
         .map_err(map_speaker_error)
+}
+
+/// Delivers a private MCP sign-in link or outcome direct message directly
+/// through the company's declared connector outside any SQLite lock.
+pub fn send_sign_in_dm(
+    ctx: &Ctx,
+    message: instrukt_runner::mcp::SignInDirectMessage<'_>,
+) -> Result<(), String> {
+    let env = environment(ctx).map_err(|error| error.to_string())?;
+    let builders = crate::connectors::builders();
+    let env_lookup = |key: &str| env.get(key).map(str::to_owned);
+    instrukt_company::conversations::send_sign_in_direct_message(
+        instrukt_company::conversations::SignInDirectMessageRequest {
+            home: &ctx.home,
+            company: message.company,
+            connector: message.connector,
+            conversation: message.conversation,
+            recipient: message.recipient,
+            text: message.text,
+            builders: &builders,
+            env_lookup: &env_lookup,
+            meter: &ctx.meter,
+            gate: None,
+            now: ctx.clock.now(),
+        },
+    )
 }
 
 fn map_speaker_error(error: instrukt_company::conversations::SpeakerError) -> McpError {

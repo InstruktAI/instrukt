@@ -178,6 +178,9 @@ pub(super) const SCHEMA: Schema = Schema {
         Migration::Sql("ALTER TABLE conversation_turns ADD COLUMN reply_reference TEXT;"),
         Migration::Step(migrate_v61_release_completed_prior_executor_task_bindings),
         Migration::Sql("ALTER TABLE reflections ADD COLUMN native_issue TEXT;"),
+        Migration::Step(migrate_v63_subtract_drift),
+        Migration::Step(migrate_v64_subtract_runner_drift),
+        Migration::Step(migrate_v65_simplify_withdrawal_and_company_outbox),
     ],
 };
 
@@ -979,5 +982,462 @@ fn migrate_v58_hold_needs_human(tx: &rusqlite::Transaction<'_>) -> rusqlite::Res
          ALTER TABLE holds_v58 RENAME TO holds;
          CREATE UNIQUE INDEX holds_current ON holds (todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);",
+    )
+}
+
+/// Version 63: drop retired dead tables (`standing_bindings`, `standing_starts`,
+/// `conversation_relay_positions`, `conversation_links`, `provider_deferrals`)
+/// and `runtime_generations.legacy_evidence`; unify `github_mention_cursors`
+/// and `review_input_cursors` into one `github_surface_cursors` table and clear
+/// obsolete `mentions:` / `coreview:` validator rows; normalize retired driver
+/// roles (`prepare-orchestrator`, `todo-orchestrator`, `work-orchestrator`) and
+/// `lane = 'prepare'` in `session_bindings` and `executions` so domain code
+/// knows only `todo-owner` and `Lane::Work`.
+fn migrate_v63_subtract_drift(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS standing_bindings;
+         DROP TABLE IF EXISTS standing_starts;
+         DROP TABLE IF EXISTS conversation_relay_positions;
+         DROP TABLE IF EXISTS conversation_links;
+         DROP TABLE IF EXISTS provider_deferrals;
+         ALTER TABLE runtime_generations DROP COLUMN legacy_evidence;
+
+         CREATE TABLE github_surface_cursors (
+             project          TEXT NOT NULL,
+             number           INTEGER NOT NULL,
+             scope_key        TEXT NOT NULL,
+             last_comment_key TEXT NOT NULL,
+             last_comment_at  TEXT NOT NULL,
+             PRIMARY KEY (project, number, scope_key)
+         );
+         INSERT INTO github_surface_cursors (project, number, scope_key, last_comment_key, last_comment_at)
+         SELECT t.project, c.target_number, 'mention:' || c.todo_id || ':' || c.scope_key, c.last_comment_key, c.last_comment_at
+         FROM github_mention_cursors c
+         JOIN todos t ON t.id = c.todo_id;
+         INSERT INTO github_surface_cursors (project, number, scope_key, last_comment_key, last_comment_at)
+         SELECT project, pull_request, 'review:' || scope_key, last_comment_key, last_comment_at
+         FROM review_input_cursors;
+         DROP TABLE github_mention_cursors;
+         DROP TABLE review_input_cursors;
+         DELETE FROM request_validators
+         WHERE substr(request, 1, 9) = 'mentions:'
+            OR substr(request, 1, 9) = 'coreview:';
+
+         UPDATE session_bindings
+         SET evidence = json_set(evidence, '$.lane', 'work')
+         WHERE json_extract(evidence, '$.lane') = 'prepare';",
+    )?;
+
+    let now = jiff::Timestamp::now().to_string();
+
+    // Release any unreleased retired `prepare-orchestrator` driver bindings
+    // in place (preserving historical evidence without converting them to
+    // `todo-owner`, since they ran on the retired `<slug>/prepare` lane).
+    tx.execute(
+        "UPDATE session_bindings
+         SET released_at = ?1,
+             evidence = json_set(evidence, '$.released_at', ?1)
+         WHERE role = 'prepare-orchestrator'
+           AND json_extract(evidence, '$.assignment') = 'driver'
+           AND released_at IS NULL",
+        params![now],
+    )?;
+
+    // Normalize retired `todo-orchestrator` / `work-orchestrator` driver rows
+    // per todo in exact `rowid` order.
+    let affected_todos: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT todo_id
+             FROM session_bindings
+             WHERE role IN ('todo-orchestrator', 'work-orchestrator')
+               AND json_extract(evidence, '$.assignment') = 'driver'
+             ORDER BY todo_id",
+        )?;
+        stmt.query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
+
+    for todo_id in affected_todos {
+        struct BindingRow {
+            rowid: i64,
+            role: String,
+            attempt: i64,
+            session: Option<String>,
+            released_at: Option<String>,
+            semantic_key: String,
+            assignment: Option<String>,
+        }
+        let rows: Vec<BindingRow> = {
+            let mut stmt = tx.prepare(
+                "SELECT rowid, role, attempt, session, released_at, semantic_key,
+                        json_extract(evidence, '$.assignment')
+                 FROM session_bindings
+                 WHERE todo_id = ?1
+                   AND role IN ('todo-owner', 'todo-orchestrator', 'work-orchestrator')
+                 ORDER BY rowid ASC",
+            )?;
+            stmt.query_map(params![todo_id], |row| {
+                Ok(BindingRow {
+                    rowid: row.get(0)?,
+                    role: row.get(1)?,
+                    attempt: row.get(2)?,
+                    session: row.get(3)?,
+                    released_at: row.get(4)?,
+                    semantic_key: row.get(5)?,
+                    assignment: row.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?
+        };
+
+        let mut to_own: Vec<(i64, String, i64)> = Vec::new();
+        for row in rows {
+            if row.role == "todo-owner" {
+                to_own.push((row.rowid, row.role, row.attempt));
+                continue;
+            }
+            if row.assignment.as_deref() != Some("driver") {
+                continue;
+            }
+            if row.session.is_none() {
+                if row.released_at.is_none() {
+                    let has_runtime_start: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM runtime_bindings WHERE semantic_key = ?1)",
+                        params![row.semantic_key],
+                        |r| r.get(0),
+                    )?;
+                    if has_runtime_start {
+                        // Preserve unresolved runtime start as `todo-owner` so
+                        // dispatch refuses double-start until reconciled.
+                        to_own.push((row.rowid, row.role, row.attempt));
+                    } else {
+                        tx.execute(
+                            "UPDATE session_bindings
+                             SET released_at = ?1,
+                                 evidence = json_set(evidence, '$.released_at', ?1)
+                             WHERE rowid = ?2",
+                            params![now, row.rowid],
+                        )?;
+                    }
+                }
+                continue;
+            }
+            to_own.push((row.rowid, row.role, row.attempt));
+        }
+
+        // Compute deterministic strictly increasing attempt numbers in `rowid`
+        // order, preserving existing numbers where compatible and staging any
+        // rewritten rows through temporary negative attempts to avoid PK
+        // collisions without deleting/reinserting rows.
+        let mut updates: Vec<(i64, i64)> = Vec::new();
+        let mut last_attempt = 0i64;
+        for (rowid, role, attempt) in to_own {
+            let final_attempt = if attempt > last_attempt {
+                attempt
+            } else {
+                last_attempt + 1
+            };
+            last_attempt = final_attempt;
+            if role != "todo-owner" || final_attempt != attempt {
+                updates.push((rowid, final_attempt));
+            }
+        }
+        for &(rowid, _) in &updates {
+            tx.execute(
+                "UPDATE session_bindings
+                 SET role = 'todo-owner', attempt = ?1
+                 WHERE rowid = ?2",
+                params![-rowid, rowid],
+            )?;
+        }
+        for (rowid, final_attempt) in updates {
+            tx.execute(
+                "UPDATE session_bindings
+                 SET attempt = ?1,
+                     evidence = json_set(evidence, '$.role', 'todo-owner', '$.attempt', ?1)
+                 WHERE rowid = ?2",
+                params![final_attempt, rowid],
+            )?;
+        }
+    }
+
+    // Migrate live `executions` rows for retired driver roles.
+    tx.execute(
+        "DELETE FROM executions WHERE role = 'prepare-orchestrator'",
+        [],
+    )?;
+    let retired_executions: Vec<(i64, String, String, i64, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT rowid, project, todo_id, recovery_sent, anomaly_raised
+             FROM executions
+             WHERE role IN ('todo-orchestrator', 'work-orchestrator')
+             ORDER BY rowid ASC",
+        )?;
+        stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    for (rowid, project, todo_id, recovery_sent, anomaly_raised) in retired_executions {
+        let owner_exists: bool = tx.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM executions
+                 WHERE project = ?1 AND todo_id = ?2 AND role = 'todo-owner'
+             )",
+            params![project, todo_id],
+            |r| r.get(0),
+        )?;
+        if owner_exists {
+            tx.execute(
+                "UPDATE executions
+                 SET recovery_sent = MAX(recovery_sent, ?1),
+                     anomaly_raised = MAX(anomaly_raised, ?2)
+                 WHERE project = ?3 AND todo_id = ?4 AND role = 'todo-owner'",
+                params![recovery_sent, anomaly_raised, project, todo_id],
+            )?;
+            tx.execute("DELETE FROM executions WHERE rowid = ?1", params![rowid])?;
+        } else {
+            tx.execute(
+                "UPDATE executions SET role = 'todo-owner' WHERE rowid = ?1",
+                params![rowid],
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Version 64: drop `poll_deferrals` (in-process `instrukt-outside::Gate` owns
+/// CI/review source pacing), move feedback retirement attempt timestamps onto
+/// `runtime_bindings.last_start_attempt_at` and drop `runtime_key_locks` (the
+/// per-key OS lock is the exclusion mechanism), and merge `agent_quota` into
+/// `agent_availability` under a closed `source` column (`manual` | `quota`).
+fn migrate_v64_subtract_runner_drift(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS poll_deferrals;
+
+         ALTER TABLE runtime_bindings ADD COLUMN last_start_attempt_at TEXT;
+         UPDATE runtime_bindings
+         SET last_start_attempt_at = (
+             SELECT acquired_at
+             FROM runtime_key_locks
+             WHERE runtime_key_locks.runtime = runtime_bindings.runtime
+               AND runtime_key_locks.semantic_key = runtime_bindings.semantic_key
+         )
+         WHERE kind = 'feedback';
+         DROP TABLE IF EXISTS runtime_key_locks;
+
+         CREATE TABLE agent_availability_v64 (
+             agent        TEXT NOT NULL,
+             model        TEXT NOT NULL DEFAULT '',
+             source       TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'quota')),
+             status       TEXT NOT NULL,
+             status_until TEXT,
+             reason       TEXT,
+             PRIMARY KEY (agent, model, source)
+         );
+         INSERT INTO agent_availability_v64 (agent, model, source, status, status_until, reason)
+         SELECT agent, model, 'manual', status, status_until, reason
+         FROM agent_availability;
+         INSERT INTO agent_availability_v64 (agent, model, source, status, status_until, reason)
+         SELECT agent, model, 'quota', status, status_until, reason
+         FROM agent_quota;
+         DROP TABLE agent_availability;
+         ALTER TABLE agent_availability_v64 RENAME TO agent_availability;
+         DROP TABLE agent_quota;",
+    )
+}
+
+/// Version 65: forward-migrate any legacy `withdrawal_intents` rows before
+/// dropping `withdrawal_intents` (`branch_state = 'deleted'` finalizes the todo
+/// as `removed` preserving its `ReleasedBranch` recovery commit and released
+/// worktrees; `'pending'`/`'partial_marker'` leaves the todo live with cleared
+/// reflection validators so `instrukt todo remove` can re-run cleanly); drop
+/// `connector_states` (live connector diagnostics moved to
+/// `state/runner-hosts.json`); forward-migrate any remaining pre-v45
+/// `connected_conversations.needs_explicit_rollover != 0` rows by archiving
+/// their `runtime_bindings` into `runtime_generations`, failing pending
+/// `runtime_inputs`, clearing their conversation session/request/opening
+/// columns, and dropping `needs_explicit_rollover`; close legacy unsent open
+/// company `mcp_sign_ins` as `undelivered` before dropping the retired outbox
+/// columns (`link`, `link_sent_at`, `told_at`).
+fn migrate_v65_simplify_withdrawal_and_company_outbox(
+    tx: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<()> {
+    struct LegacyWithdrawalIntent {
+        todo_id: String,
+        branch: Option<String>,
+        branch_head: Option<String>,
+        worktrees: String,
+        branch_state: String,
+        started_at: String,
+    }
+    let legacy_intents: Vec<LegacyWithdrawalIntent> = {
+        let mut stmt = tx.prepare(
+            "SELECT todo_id, branch, branch_head, worktrees, branch_state, started_at
+             FROM withdrawal_intents
+             ORDER BY rowid ASC",
+        )?;
+        stmt.query_map([], |row| {
+            Ok(LegacyWithdrawalIntent {
+                todo_id: row.get(0)?,
+                branch: row.get(1)?,
+                branch_head: row.get(2)?,
+                worktrees: row.get(3)?,
+                branch_state: row.get(4)?,
+                started_at: row.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+
+    for intent in legacy_intents {
+        let surface_prefix = format!("surface:mention:{}:%", intent.todo_id);
+        tx.execute(
+            "DELETE FROM request_validators WHERE request LIKE ?1",
+            params![surface_prefix],
+        )?;
+        tx.execute(
+            "UPDATE reflections SET etag = NULL WHERE todo_id = ?1",
+            params![intent.todo_id],
+        )?;
+        if intent.branch_state == "deleted" {
+            let released_worktrees: Vec<String> =
+                serde_json::from_str::<serde_json::Value>(&intent.worktrees)
+                    .ok()
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|entry| entry.get("released").and_then(|r| r.as_bool()) == Some(true))
+                    .filter_map(|entry| {
+                        entry
+                            .get("path")
+                            .and_then(|p| p.as_str())
+                            .map(str::to_owned)
+                    })
+                    .collect();
+            let mut removal_obj = serde_json::Map::new();
+            if let (Some(name), Some(head)) = (
+                intent.branch.as_deref().filter(|s| !s.is_empty()),
+                intent.branch_head.as_deref().filter(|s| !s.is_empty()),
+            ) {
+                removal_obj.insert(
+                    "branch".to_owned(),
+                    serde_json::json!({ "name": name, "head": head }),
+                );
+            }
+            if !released_worktrees.is_empty() {
+                removal_obj.insert(
+                    "worktrees".to_owned(),
+                    serde_json::json!(released_worktrees),
+                );
+            }
+            let removal_json = (!removal_obj.is_empty())
+                .then(|| serde_json::Value::Object(removal_obj).to_string());
+            tx.execute(
+                "UPDATE todos
+                 SET status = 'removed',
+                     removed_at = ?1,
+                     removed_from = status,
+                     removal = ?2,
+                     claim_machine = NULL,
+                     claim_session = NULL,
+                     claim_at = NULL,
+                     revision = revision + 1
+                 WHERE id = ?3
+                   AND status IN ('active', 'iceboxed')",
+                params![intent.started_at, removal_json, intent.todo_id],
+            )?;
+            tx.execute(
+                "UPDATE reflections SET pending = 1, etag = NULL WHERE todo_id = ?1",
+                params![intent.todo_id],
+            )?;
+            let cursor_prefix = format!("mention:{}:%", intent.todo_id);
+            tx.execute(
+                "DELETE FROM github_surface_cursors WHERE scope_key LIKE ?1",
+                params![cursor_prefix],
+            )?;
+        }
+    }
+
+    let now = jiff::Timestamp::now().to_string();
+    tx.execute(
+        "UPDATE mcp_sign_ins
+         SET state = 'undelivered',
+             closed_at = COALESCE(closed_at, ?1),
+             failure = COALESCE(failure, 'sign-in link was never delivered before schema v65 migration'),
+             code_verifier = NULL,
+             nonce = NULL,
+             link = NULL
+         WHERE state = 'open'
+           AND connector != ''
+           AND link_sent_at IS NULL
+           AND link IS NOT NULL",
+        params![now],
+    )?;
+
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS withdrawal_intents;
+         DROP TABLE IF EXISTS connector_states;
+
+         UPDATE runtime_inputs
+         SET state = 'failed',
+             waiting = 0,
+             failure = 'retired during schema v65 explicit rollover migration'
+         WHERE state IN ('pending', 'selected', 'accepted')
+           AND (
+               (runtime || ':' || session) IN (
+                   SELECT b.session
+                   FROM runtime_bindings b
+                   JOIN connected_conversations c ON c.semantic_key = b.semantic_key
+                   WHERE c.needs_explicit_rollover != 0
+               )
+               OR (runtime || ':' || session) IN (
+                   SELECT session
+                   FROM connected_conversations
+                   WHERE needs_explicit_rollover != 0
+                     AND session IS NOT NULL
+               )
+           );
+
+         INSERT OR IGNORE INTO runtime_generations (
+             runtime, semantic_key, generation, session, request, project_id, checkout,
+             worktree, branch, base_head, accepted, display_title, start_key,
+             replaced_session, legacy_modes
+         )
+         SELECT runtime, semantic_key, generation, session, request, project_id, checkout,
+                worktree, branch, base_head, accepted, display_title, start_key,
+                replaced_session, legacy_modes
+         FROM runtime_bindings
+         WHERE semantic_key IN (
+             SELECT semantic_key
+             FROM connected_conversations
+             WHERE needs_explicit_rollover != 0
+         );
+
+         DELETE FROM runtime_bindings
+         WHERE semantic_key IN (
+             SELECT semantic_key
+             FROM connected_conversations
+             WHERE needs_explicit_rollover != 0
+         );
+
+         UPDATE connected_conversations
+         SET session = NULL,
+             request = NULL,
+             opening = NULL,
+             opening_conversation = NULL
+         WHERE needs_explicit_rollover != 0;
+
+         ALTER TABLE connected_conversations DROP COLUMN needs_explicit_rollover;
+         ALTER TABLE mcp_sign_ins DROP COLUMN link;
+         ALTER TABLE mcp_sign_ins DROP COLUMN link_sent_at;
+         ALTER TABLE mcp_sign_ins DROP COLUMN told_at;",
     )
 }

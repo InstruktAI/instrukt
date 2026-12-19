@@ -22,14 +22,13 @@ use instrukt_runner::interfaces::{
     ConfirmedCoreviewWake, ConfirmedMentionHandover, GitHubReach, InboundPull, MentionStandingMap,
     PendingCoreviewWake, ProjectRef, ReflectionReport,
 };
-use jiff::Timestamp;
 
 use super::_apps::Clock;
 use super::_error::WorkError;
 use super::_github::{GitHub, GitHubError};
 use super::_reflect;
 use super::_session::{PendingReason, ReflectionStatus, Session, describe, status_of};
-use super::_store::{self, ProviderState, ReflectionLock};
+use super::_store::{self, ReflectionLock};
 use super::Work;
 use crate::evidence::TodoStatus;
 
@@ -128,11 +127,11 @@ impl<'w> ReflectionSession<'w> {
     /// - Phase 2 runs stateless safety screening (`is_safe`) with zero locks
     ///   held (neither `reflection.lock` nor `state/writer.lock`).
     /// - Phase 2b & Phase 3 re-acquire `reflection.lock` (still outside
-    ///   `state/writer.lock` during `octocrab` reads/POSTs), re-check
-    ///   `withdrawal_intents` and live todo status lock-free, check verified
-    ///   project-App comments on GitHub (`Bot::matches`) before posting owed
-    ///   escalation notices, and return ready waking mentions for runner
-    ///   handover and post-handover cursor/ETag finalization.
+    ///   `state/writer.lock` during `octocrab` reads/POSTs), re-check live todo
+    ///   status lock-free, check verified project-App comments on GitHub
+    ///   (`Bot::matches`) before posting owed escalation notices, and return
+    ///   ready waking mentions for runner handover and post-handover cursor/ETag
+    ///   finalization.
     pub(super) fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
@@ -505,8 +504,7 @@ impl<'w> ReflectionSession<'w> {
         if self.remote.is_some() {
             return Ok(());
         }
-        let provider = self.session.store.provider()?;
-        let remote = match unavailable(self.session.work, &provider, self.session.now) {
+        let remote = match unavailable(self.session.work) {
             Some(reason) => Remote::Unavailable(reason),
             None => match GitHub::for_app(
                 self.session.work.github.clone(),
@@ -855,11 +853,9 @@ impl<'w> ReflectionSession<'w> {
         let remote = github::tracked_remote(&self.session.project.root, &self.session.base)?;
         for index in 0..self.session.items.len() {
             let item = &self.session.items[index];
-            let id = item.record.id.clone();
             let owed = super::_envelope::is_repository_work(item.record.kind)
                 && item.record.delivery.is_none()
-                && item.record.status != TodoStatus::Removed
-                && self.session.store.withdrawal_intent(&id)?.is_none();
+                && item.record.status != TodoStatus::Removed;
             let Some(branch) = item.record.branch.clone().filter(|_| owed) else {
                 if item.reflection.publication_outstanding.is_some() {
                     self.session
@@ -964,20 +960,9 @@ impl<'w> ReflectionSession<'w> {
         Ok(())
     }
 
-    /// Records that GitHub stopped answering; a rate limit is remembered
-    /// across ticks until the provider permits requests again.
+    /// Records that GitHub stopped answering during this pass; host-lifetime
+    /// rate-limit waits live in the shared `instrukt_outside::Gate`.
     pub(super) fn note(&mut self, err: GitHubError) {
-        if let GitHubError::RateLimited { until: Some(until) }
-        | GitHubError::App(github::AppError::RateLimited { until: Some(until) }) = &err
-        {
-            let saved = self.session.store.provider().and_then(|mut state| {
-                state.deferred_until = Some(*until);
-                self.session.store.save_provider(&state)
-            });
-            if let Err(save) = saved {
-                tracing::warn!(event = "work_rate_limit_unsaved", error = %save, "cannot remember GitHub's rate limit");
-            }
-        }
         if err.is_reach() {
             tracing::warn!(
                 event = "work_github_unavailable",
@@ -999,18 +984,14 @@ impl<'w> ReflectionSession<'w> {
     }
 }
 
-/// Why GitHub cannot be reached for `work` at `now`, read from this
-/// computer alone: a rate limit GitHub set, or App credentials that cannot
-/// be used. `None` when a client can be built.
-fn unavailable(work: &Work, provider: &ProviderState, now: Timestamp) -> Option<PendingReason> {
-    match provider.deferred_until {
-        Some(until) if until > now => Some(PendingReason::RateLimited { until: Some(until) }),
-        _ => work
-            .github
-            .validate()
-            .err()
-            .map(|err| reason_of(&GitHubError::from(err))),
-    }
+/// Why GitHub cannot be reached for `work`, read from this computer alone
+/// (App credentials that cannot be used). `None` when a client can be built;
+/// runtime rate-limit waits are enforced by `instrukt_outside::Gate`.
+fn unavailable(work: &Work) -> Option<PendingReason> {
+    work.github
+        .validate()
+        .err()
+        .map(|err| reason_of(&GitHubError::from(err)))
 }
 
 fn reason_of(err: &GitHubError) -> PendingReason {

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use instrukt_core::ids::ProjectSlug;
 use serde_json::Value;
 
-use crate::ci::{Cached, CiError, Fetched, conditional_get};
+use crate::ci::{CiError, Fetched, conditional_get};
 use crate::state::RunnerState;
 use crate::validators::{CachedValidator, RequestValidators};
 
@@ -54,6 +54,16 @@ pub(crate) fn load_cached_open_pulls(
     Ok(pulls)
 }
 
+pub(crate) struct OpenPullsRequest<'a> {
+    pub(crate) state: &'a RunnerState,
+    pub(crate) project: &'a ProjectSlug,
+    pub(crate) api_url: &'a str,
+    pub(crate) repository: &'a str,
+    pub(crate) token: &'a str,
+    pub(crate) gate: &'a instrukt_outside::Gate,
+    pub(crate) meter: &'a instrukt_outside::CallMeter,
+}
+
 /// Every open pull request of `repository`, oldest first, read page by
 /// page until a short page ends the listing. `interval` takes any poll
 /// interval GitHub sent.
@@ -62,14 +72,18 @@ pub(crate) fn load_cached_open_pulls(
 /// GitHub reads outside any database transaction, and saves updated entries
 /// while pruning stale trailing pages in one short WAL transaction afterwards.
 pub(crate) fn open_pulls(
-    state: &RunnerState,
-    project: &ProjectSlug,
-    api_url: &str,
-    repository: &str,
-    token: &str,
+    req: &OpenPullsRequest<'_>,
     interval: &mut Option<i64>,
-    meter: &instrukt_outside::CallMeter,
 ) -> Result<Vec<Value>, CiError> {
+    let OpenPullsRequest {
+        state,
+        project,
+        api_url,
+        repository,
+        token,
+        gate,
+        meter,
+    } = *req;
     let validators = RequestValidators::new(state.clone());
     let cached_pages = validators
         .load_prefix(project, PULLS_PREFIX)
@@ -89,14 +103,12 @@ pub(crate) fn open_pulls(
             "{}/repos/{repository}/pulls?state=open&sort=created&direction=asc&per_page={PAGE_SIZE}&page={page}",
             api_url.trim_end_matches('/')
         );
-        let cached = cached_pages.get(&key).map(|entry| Cached {
-            etag: entry.etag.clone(),
-            body: entry.body.clone(),
-        });
+        let cached = cached_pages.get(&key);
         let body = match conditional_get(
             &url,
             token,
-            cached.as_ref(),
+            cached,
+            gate,
             interval,
             Some(meter),
             "runner.review.observe",

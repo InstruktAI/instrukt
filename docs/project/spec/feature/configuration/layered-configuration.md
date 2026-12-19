@@ -647,7 +647,7 @@ agent-facing consumers retrieve the value through its alias.
 
 | Value | T3 entry instruction |
 | --- | --- |
-| `dispatch` | Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. A repository todo shares one `<slug>/work` worktree; all repository children inherit `todo-orchestrator`'s workspace (`kind: task` creates no git worktree). Use the supplied brief, semantic key, title and role-attempt facts. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id and matching workspace/branch/head evidence for instrukt binding. Follow native completion delivery. |
+| `dispatch` | Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. A repository todo shares one `<slug>/work` worktree; all repository children inherit `todo-owner`'s workspace (`kind: task` creates no git worktree). Use the supplied brief, semantic key, title and role-attempt facts. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id and matching workspace/branch/head evidence for instrukt binding. Follow native completion delivery. |
 | `message_child` | Message or continue the identified child natively, as the `message_child` contract above requires: a follow-up within an outstanding attempt stays under that role/attempt, and a newly reserved attempt is bound to the child through instrukt before its brief is sent. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
 | `message_peer` | Use native thread messaging for the supplied peer/coordinator thread id and text. Preserve its identity and the message's attribution. |
 | `read_thread` | Read the identified thread with native thread-read operations, including the relevant message range and attribution. Report pagination or unavailable evidence; read no archive/history service. |
@@ -749,11 +749,9 @@ with `--global` answers from the global layer alone. Writes address one layer
   declaration lacks guarded purge support, naming the runtime and missing
   capability (`project/instrukt/spec/domain/runtime`). A write enabling that
   setting, or selecting such a runtime while enabled, is refused with the same
-  finding;
+  finding; or
 - a malformed purge window, naming the setting and expected grammar, or a
-  span outside the representable range, naming the setting and range failure; or
-- the retired `runner.archive_finished_after` key in a current-shape document,
-  directing the operator to the explicit destructive-retention setting.
+  span outside the representable range, naming the setting and range failure.
 
 The compiled-capability finding withholds only thread retention: wherever the
 machine layer is admitted, a layer whose only findings are that capability

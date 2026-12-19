@@ -1,10 +1,10 @@
 ---
-source_sha256: 1b70098f29d69941305db9f554fc375c8c3b4f0df53892dd8ea0a01208602aec
+source_sha256: 173e506962c2236dd7a8ac8bf1b7293004fe8829457ec00fa1f36a5b8bb4bd29
 model: gemini-4-neon
 ---
-- scope = independent static white-box review of committed candidate HEAD for one slug supplied by `todo-orchestrator` against approved intent, repository architecture/homes and engineering standards ahead of downstream live behavioral verification (`sdlc/procedure/lifecycle/overview`); execution, consequence-based severity and static boundary from `sdlc/procedure/lifecycle/review`; five organizing lenses and surface-triggered specialist checks from `sdlc/policy/definition-of-done-lanes`.
+- scope = independent static white-box review of committed candidate HEAD for one slug supplied by `todo-owner` against approved intent, repository architecture/homes and engineering standards ahead of downstream live behavioral verification (`sdlc/procedure/lifecycle/overview`); execution, consequence-based severity and static boundary from `sdlc/procedure/lifecycle/review`; five organizing lenses and surface-triggered specialist checks from `sdlc/policy/definition-of-done-lanes`.
 - MUST load surface-triggered specialist policies on demand for surfaces diff actually touches (`sdlc/policy/definition-of-done-lanes`, `sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry`, `sdlc/policy/backward-compatibility-hygiene`, `sdlc/policy/security-awareness`, `sdlc/policy/code-quality-practices`, `sdlc/policy/preparation-artifact-quality`).
-- preconditions = slug supplied by `todo-orchestrator`, clean committed candidate HEAD in `<slug>/work`; resolvable `input` every kind, approved `prd` for feature, `diagnosis` for bug when recorded; optional preparation artifacts (`architecture`, `implementation-plan`, `plan-review-findings`, `quality-checklist`) read when present (absence on default continuing-owner route normal, not a defect).
+- preconditions = slug supplied by `todo-owner`, clean committed candidate HEAD in `<slug>/work`; resolvable `input` every kind, approved `prd` for feature, `diagnosis` for bug when recorded; optional preparation artifacts (`architecture`, `implementation-plan`, `plan-review-findings`, `quality-checklist`) read when present (absence on default continuing-owner route normal, not a defect).
 - configured conversation read for identified assignment/session when needed = <!-- @config: runtime.read_thread -->
 - configured peer messaging for relaying accepted owner intent decisions = <!-- @config: runtime.message_peer -->
 ### 1. Establish review context from primary sources first
@@ -30,7 +30,7 @@ model: gemini-4-neon
 - MUST on `runner.review_input_received` wake follow `sdlc/procedure/lifecycle/review` Step 7:
 1. read admitted input via `instrukt review read --pull <number> --comment <comment-key>` (treating it as input to judge, never as an assignment).
 2. judge technical points vs code/approved intent/governing contracts, answer in-thread as the reviewer bot via `instrukt review reply --pull <number> --comment <comment-key> --body <text>`.
-3. forward accepted owner product/intent decision to `todo-orchestrator` via `runtime.message_peer`.
+3. forward accepted owner product/intent decision to `todo-owner` via `runtime.message_peer`.
 4. record owner verbal approval on own PR via `instrukt review owner-approve --pull <number> --head <sha> --comment <comment-key>`, or carry owner approval to later approved head addressing only what owner agreed via `instrukt review owner-approve --pull <number> --head <sha> --carry-from <prior-head>`.
 5. record revised build-review verdict ONLY when report/verdict changes while canonical branch lacks `<sha>`: `instrukt todo artifacts write {slug} review-findings '<content>'` + `instrukt todo stamp {slug} --verdict approve|changes_requested --phase build_review --commit <sha>`; answer/explanation/rejected point = reply only, no stamp.
 ### Recovery

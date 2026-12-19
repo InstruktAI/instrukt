@@ -18,7 +18,7 @@ use super::_checkout::{
 };
 use super::_host::{DiskHeadroomError, HostToolchain, check_volume_headroom};
 use super::_install::{self, InstallDestination, TargetSnapshot, verify_and_install_staged_binary};
-use super::_local_pass::{EdgePassContext, log_local_git_error};
+use super::_local_pass::{EdgePassContext, log_local_git_error, record_local_obstruction};
 use super::_poll;
 use super::_state::{
     ConvergenceStage, FailedLocalBuild, InstallFailureSource, LocalFailureCause,
@@ -127,9 +127,14 @@ pub(super) fn apply_published_target(
         return false;
     }
 
-    if let Err(reason) =
-        _install::download_and_install_binary(home, &api_url, target_binary, &target, meter)
-    {
+    if let Err(reason) = _install::download_and_install_binary(
+        home,
+        &api_url,
+        destination,
+        &target,
+        initial_snapshot,
+        meter,
+    ) {
         let redacted = redact_error(&reason);
         record_install_failure(
             cx,
@@ -283,6 +288,21 @@ pub(super) fn revalidate_and_install_local(
             );
             return false;
         }
+        CheckoutEligibility::HooksBlocked(reason) => {
+            let redacted = redact_error(&reason);
+            tracing::warn!(
+                event = "self_update_local_discarded_checkout_hooks_blocked",
+                target = %staged.expected_identity,
+                reason = %redacted,
+            );
+            let cx_now = PassContext {
+                now: (opts.clock)(),
+                ..*cx
+            };
+            record_local_obstruction(&cx_now, state, &redacted, &staged.expected_identity);
+            record_state(home, state, "local_revalidation_hooks_blocked");
+            return false;
+        }
         CheckoutEligibility::Unreadable(reason) => {
             tracing::warn!(
                 event = "self_update_local_revalidation_checkout_unreadable",
@@ -402,9 +422,12 @@ pub(super) fn revalidate_and_install_local(
 
     // 10. Hand verified regular executable to the shared atomic swap boundary.
     if let Err(reason) = verify_and_install_staged_binary(
+        home,
         &staged.binary_path,
-        target_binary,
+        rv.epx.destination,
         &staged.expected_identity,
+        rv.epx.target_snapshot,
+        Some(rv.limit),
     ) {
         let redacted = redact_error(&reason);
         record_install_failure(

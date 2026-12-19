@@ -174,6 +174,13 @@ And their other hook files are installed as usual
 
 - An existing non-executable hook is left non-executable and install reports it.
 - The pre-push section is installed only while `modules.todos` is on (which enables blueprint automatically); `hooks install` removes it when `modules.todos` is `false`.
+- When `core.hooksPath` points to a version-controlled directory inside the
+  working tree, hook files that `instrukt hooks install` creates or updates are
+  authored repository content: review and commit them through the repository's
+  normal workflow so mechanical canonical checkout synchronization stays clean.
+  If a local untracked or excluded hook file later collides with a newly
+  committed file on canonical `main`, preserve any unique local lines before
+  removing the duplicate so fast-forward synchronization can advance.
 
 ## See Also
 

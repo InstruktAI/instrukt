@@ -8,17 +8,24 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[path = "support/microsoft.rs"]
+mod microsoft;
+#[path = "support/secrets.rs"]
+mod secrets;
+
 use instrukt_connector::{
-    CallMode, Connector, ConnectorError, ContextDecision, ContextSelector, Declared,
-    DirectMessageError, EarlierFact, Kind, OriginEvidence, PostOrigin, REPLY_REFERENCE_VERSION,
-    ReplyReferenceEnvelope, RequestContext, SecretResolver, TargetSpec, canonical_registration,
+    CallMode, Connector, ContextDecision, ContextSelector, Declared, DirectMessageError,
+    EarlierFact, Kind, OriginEvidence, PostOrigin, REPLY_REFERENCE_VERSION, ReplyReferenceEnvelope,
+    RequestContext, TargetSpec, canonical_registration,
 };
 use instrukt_connector_teams::{
-    API_URL_SETTING, LOOPBACK_TARGET_HOST_HEADER, TEAMS, TeamsDestination, TeamsEndpoint,
-    TeamsKind, TeamsTarget, decode_post_origin_id,
+    API_URL_SETTING, TEAMS, TeamsDestination, TeamsEndpoint, TeamsKind, TeamsTarget,
+    decode_post_origin_id,
 };
 use instrukt_outside::{CallMeter, Gate, Report};
 use jiff::Timestamp;
+use microsoft::MockMicrosoftServer;
+use secrets::MapSecrets;
 use serde_json::{Value, json};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -29,16 +36,8 @@ const TEAM_AAD_ID: &str = "44444444-4444-4444-8444-444444444444";
 const USER_ADA: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const USER_BRAM: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
-struct StaticSecrets;
-
-impl SecretResolver for StaticSecrets {
-    fn resolve(&self, reference: &str) -> Result<String, ConnectorError> {
-        if reference == "${TEAMS_APP_SECRET}" {
-            Ok("outbound-secret".to_owned())
-        } else {
-            Err(ConnectorError::new("unknown secret"))
-        }
-    }
+fn outbound_secrets() -> MapSecrets {
+    MapSecrets::from_pairs([("${TEAMS_APP_SECRET}", "outbound-secret")])
 }
 
 #[derive(Clone, Debug)]
@@ -134,22 +133,11 @@ fn channel_destination() -> TeamsDestination {
 }
 
 struct OutboundHarness {
-    base_url: String,
     posts: Arc<Mutex<Vec<RecordedPost>>>,
     fail_channel_send: Arc<AtomicBool>,
     drop_connection_on_send: Arc<AtomicBool>,
     send_hits: Arc<AtomicUsize>,
-    server: Arc<tiny_http::Server>,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Drop for OutboundHarness {
-    fn drop(&mut self) {
-        self.server.unblock();
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
+    server: MockMicrosoftServer,
 }
 
 impl OutboundHarness {
@@ -166,59 +154,41 @@ impl OutboundHarness {
         let bg_send_hits = Arc::clone(&send_hits);
         let bg_card = Arc::clone(&posted_card_for_roundtrip);
 
-        let server = Arc::new(
-            tiny_http::Server::http("127.0.0.1:0")
-                .map_err(|e| std::io::Error::other(e.to_string()))?,
-        );
-        let base_url = format!("http://{}", server.server_addr());
-        let bg_server = Arc::clone(&server);
-
-        let handle = std::thread::spawn(move || {
-            for mut req in bg_server.incoming_requests() {
-                let host = req
-                    .headers()
-                    .iter()
-                    .find(|h| h.field.equiv(LOOPBACK_TARGET_HOST_HEADER))
-                    .map(|h| h.value.as_str().to_owned())
-                    .unwrap_or_default();
-                let url = req.url().to_owned();
-                let mut body_str = String::new();
-                let _ = req.as_reader().read_to_string(&mut body_str);
+        let (server, _hits) = MockMicrosoftServer::start(Arc::new(
+            move |host, url, _headers, body| {
+                let body_str = String::from_utf8_lossy(body);
+                let json_hdr = vec![("Content-Type".into(), "application/json".into())];
 
                 if host == "login.microsoftonline.com" && url.contains("/oauth2/v2.0/token") {
-                    let mut resp = tiny_http::Response::from_string(
-                        json!({"token_type": "Bearer", "expires_in": 3600, "access_token": "tok-out"})
-                            .to_string(),
-                    )
-                    .with_status_code(200);
-                    if let Ok(h) = tiny_http::Header::from_bytes("Content-Type", "application/json")
-                    {
-                        resp = resp.with_header(h);
-                    }
-                    let _ = req.respond(resp);
-                    continue;
+                    return Some((
+                    200,
+                    json_hdr,
+                    json!({"token_type": "Bearer", "expires_in": 3600, "access_token": "tok-out"})
+                        .to_string()
+                        .into_bytes(),
+                ));
                 }
 
                 if host == "smba.trafficmanager.net" && url.starts_with("/emea/v3/conversations/") {
                     bg_send_hits.fetch_add(1, Ordering::SeqCst);
                     if bg_drop.load(Ordering::SeqCst) {
-                        drop(req);
-                        continue;
+                        return None;
                     }
                     let parsed: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
                     if let Ok(mut list) = bg_posts.lock() {
                         list.push(RecordedPost {
-                            url: url.clone(),
+                            url: url.to_owned(),
                             body: parsed.clone(),
                         });
                     }
                     if bg_fail.load(Ordering::SeqCst) && url.contains("19%3Achan%40thread.tacv2") {
-                        let resp = tiny_http::Response::from_string(
-                            json!({"error": "thread unavailable"}).to_string(),
-                        )
-                        .with_status_code(500);
-                        let _ = req.respond(resp);
-                        continue;
+                        return Some((
+                            500,
+                            json_hdr,
+                            json!({"error": "thread unavailable"})
+                                .to_string()
+                                .into_bytes(),
+                        ));
                     }
                     if let Some(card_content) = parsed
                         .get("attachments")
@@ -228,13 +198,13 @@ impl OutboundHarness {
                     {
                         *slot = Some(card_content.clone());
                     }
-                    let resp = tiny_http::Response::from_string(
+                    return Some((
+                        201,
+                        json_hdr,
                         json!({"id": format!("post-{}", bg_send_hits.load(Ordering::SeqCst))})
-                            .to_string(),
-                    )
-                    .with_status_code(201);
-                    let _ = req.respond(resp);
-                    continue;
+                            .to_string()
+                            .into_bytes(),
+                    ));
                 }
 
                 if host == "graph.microsoft.com"
@@ -245,58 +215,56 @@ impl OutboundHarness {
                         .ok()
                         .and_then(|g| g.clone())
                         .unwrap_or(Value::Null);
-                    let resp = tiny_http::Response::from_string(
-                        json!({
-                            "value": [
-                                {
-                                    "id": "g-followup",
-                                    "chatId": "19:group@thread.v2",
-                                    "messageType": "message",
-                                    "createdDateTime": "2026-12-10T10:02:00Z",
-                                    "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
-                                    "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> thanks</p>"},
-                                    "mentions": [{
-                                        "id": 0,
-                                        "mentionText": "Office",
-                                        "mentioned": {"application": {"id": APP_ID, "applicationIdentityType": "bot"}}
-                                    }],
-                                    "attachments": []
-                                },
-                                {
-                                    "id": "g-bot-reply",
-                                    "chatId": "19:group@thread.v2",
-                                    "messageType": "message",
-                                    "createdDateTime": "2026-12-10T10:01:00Z",
-                                    "from": {"application": {"id": APP_ID, "displayName": "Office", "applicationIdentityType": "bot"}},
-                                    "body": {"contentType": "html", "content": "<attachment id=\"card-0\"></attachment>"},
-                                    "mentions": [],
-                                    "attachments": [{
-                                        "id": "card-0",
-                                        "contentType": "application/vnd.microsoft.card.adaptive",
-                                        "content": serde_json::to_string(&card_json).unwrap_or_default()
-                                    }]
-                                }
-                            ]
-                        })
-                        .to_string(),
-                    )
-                    .with_status_code(200);
-                    let _ = req.respond(resp);
-                    continue;
+                    return Some((
+                    200,
+                    json_hdr,
+                    json!({
+                        "value": [
+                            {
+                                "id": "g-followup",
+                                "chatId": "19:group@thread.v2",
+                                "messageType": "message",
+                                "createdDateTime": "2026-12-10T10:02:00Z",
+                                "from": {"user": {"id": USER_ADA, "displayName": "Ada"}},
+                                "body": {"contentType": "html", "content": "<p><at id=\"0\">Office</at> thanks</p>"},
+                                "mentions": [{
+                                    "id": 0,
+                                    "mentionText": "Office",
+                                    "mentioned": {"application": {"id": APP_ID, "applicationIdentityType": "bot"}}
+                                }],
+                                "attachments": []
+                            },
+                            {
+                                "id": "g-bot-reply",
+                                "chatId": "19:group@thread.v2",
+                                "messageType": "message",
+                                "createdDateTime": "2026-12-10T10:01:00Z",
+                                "from": {"application": {"id": APP_ID, "displayName": "Office", "applicationIdentityType": "bot"}},
+                                "body": {"contentType": "html", "content": "<attachment id=\"card-0\"></attachment>"},
+                                "mentions": [],
+                                "attachments": [{
+                                    "id": "card-0",
+                                    "contentType": "application/vnd.microsoft.card.adaptive",
+                                    "content": serde_json::to_string(&card_json).unwrap_or_default()
+                                }]
+                            }
+                        ]
+                    })
+                    .to_string()
+                    .into_bytes(),
+                ));
                 }
 
-                let _ = req.respond(tiny_http::Response::from_string("{}").with_status_code(404));
-            }
-        });
+                Some((404, vec![], b"{}".to_vec()))
+            },
+        ))?;
 
         Ok(Self {
-            base_url,
             posts,
             fail_channel_send,
             drop_connection_on_send,
             send_hits,
             server,
-            handle: Some(handle),
         })
     }
 
@@ -306,7 +274,7 @@ impl OutboundHarness {
             Arc::new(std::time::Instant::now),
             Report::to(|_| {}),
         );
-        let base_url = self.base_url.clone();
+        let base_url = self.server.base_url.clone();
         let lookup = move |k: &str| (k == API_URL_SETTING).then(|| base_url.clone());
         let endpoint = TeamsEndpoint::from_lookup_metered(
             &lookup,
@@ -320,7 +288,7 @@ impl OutboundHarness {
         declared.insert_text("tenant_id", TENANT_ID);
         declared.insert_text("app_id", APP_ID);
         declared.insert_text("app_secret", "${TEAMS_APP_SECRET}");
-        Ok(kind.open("acme", "teams", &declared, &StaticSecrets)?)
+        Ok(kind.open("acme", "teams", &declared, &outbound_secrets())?)
     }
 }
 

@@ -140,10 +140,29 @@ esac
 test_filter="${CI_MACOS_TEST_FILTER:-}"
 
 timings_dir=""
+hostile_git_config=""
 cleanup() {
     if [ -n "$timings_dir" ] && [ -d "$timings_dir" ]; then
         rm -rf "$timings_dir"
     fi
+    if [ -n "$hostile_git_config" ]; then
+        rm -f "$hostile_git_config"
+    fi
+}
+
+setup_hostile_git_config() {
+    tmp_base=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
+    tmp_base=${tmp_base%/}
+    hostile_git_config=$(mktemp "${tmp_base:-/tmp}/instrukt-ci-gitconfig.XXXXXX")
+    cat > "$hostile_git_config" <<'EOF'
+[commit]
+	gpgsign = true
+[tag]
+	gpgsign = true
+[gpg]
+	program = /nonexistent/gpg
+EOF
+    unset GIT_CONFIG_SYSTEM
 }
 
 emit_stt_timings() {
@@ -201,12 +220,18 @@ run_nextest() {
     if [ -n "$test_filter" ]; then
         set -- "$@" -E "$test_filter"
     fi
-    "$@"
+    GIT_CONFIG_GLOBAL="$hostile_git_config" GIT_CONFIG_NOSYSTEM=1 "$@"
 }
+
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+setup_hostile_git_config
 
 if [ "$stt_timings" = true ]; then
     timings_dir=$(mktemp -d "${TMPDIR:-/tmp}/instrukt-stt-timings.XXXXXX")
-    trap cleanup EXIT
     export INSTRUKT_STT_TIMINGS_DIR="$timings_dir"
 fi
 
@@ -226,4 +251,4 @@ if [ "$stt_timings" = true ]; then
     publish_stt_timings
 fi
 [ "$status" -eq 0 ] || exit "$status"
-cargo test --workspace --locked --doc
+GIT_CONFIG_GLOBAL="$hostile_git_config" GIT_CONFIG_NOSYSTEM=1 cargo test --workspace --locked --doc

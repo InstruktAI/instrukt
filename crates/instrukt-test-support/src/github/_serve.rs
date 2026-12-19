@@ -164,6 +164,7 @@ pub(super) fn serve(
             || (path.starts_with("/repos/")
                 && (path.ends_with("/releases")
                     || path.contains("/releases/tags/")
+                    || path.ends_with("/actions/workflows/ci.yml/runs")
                     || path.contains("/git/ref/")
                     || path.contains("/git/tags/")
                     || path.contains("/compare/"))));
@@ -240,11 +241,6 @@ pub(super) fn serve(
         }
     };
 
-    if let Some(seconds) = guard.poll_interval {
-        reply
-            .headers
-            .push(("X-Poll-Interval".into(), seconds.to_string()));
-    }
     let payload: Option<(Vec<u8>, &'static str)> = reply.body.as_ref().map(|body| match body {
         ReplyBody::Json(value) => (
             value.to_string().into_bytes(),

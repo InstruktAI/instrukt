@@ -170,36 +170,6 @@ fn an_interrupted_mapping_is_reported_and_answers_stay_on_the_last_complete_map(
 }
 
 #[test]
-fn an_engine_left_running_by_an_interrupted_worker_is_never_joined_by_a_second() {
-    let env = machine();
-    let gate = Gate::new(&env);
-    let repo = project(&env, Some(&gate.engine));
-    let one = revision(&repo, "one", Some(&first_map()));
-    push(&env, &repo);
-    gate.wait_started("one");
-    gate.kill_worker("one");
-
-    // The next revision waits for the engine its interrupted worker left:
-    // the gated engine fails any run started while another is running.
-    let two = revision(&repo, "two", Some(&second_map()));
-    push(&env, &repo);
-    let names = [(one.as_str(), "one"), (two.as_str(), "two")];
-    insta::assert_snapshot!(answer(&env, &repo, &["blueprint", "status"], &names), @r"
-    no blueprint graph of this project yet
-    last generation: <one> is running without its worker; its engine is ended once past its time limit and a newer revision waits
-    ");
-
-    gate.open();
-    assert_eq!(wait_generated(&env, &two).state, GenerationState::Mapped);
-    insta::assert_snapshot!(answer(&env, &repo, &["blueprint", "affected", "src/a.rs"], &names), @r"
-    blueprint graph of <two>
-    dependents of 1 changed file:
-      src/b.rs b::call
-      src/c.rs c::main
-    ");
-}
-
-#[test]
 fn a_runner_fast_forward_hands_the_fetched_main_revision_to_blueprint() {
     let env = machine();
     let command = engine(&env);

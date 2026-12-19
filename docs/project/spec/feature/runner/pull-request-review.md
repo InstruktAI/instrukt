@@ -313,8 +313,9 @@ the sweep (automatic pull requests on projects admitted for
 `review.automatic`, and active reflected todo pull requests in work's todo
 reflection pass), work's shared co-review observation reads pull-request
 conversation comments, native pull-request reviews and inline diff comments
-using conditional requests backed by `request_validators` under the `coreview:`
-prefix (`coreview:<pull_request>:<surface_kind>`) and `review_input_cursors`
+using conditional requests backed by `request_validators` under the
+`surface:review:` prefix (`surface:review:<pull_request>:<surface_kind>`) and
+`review:…` scopes in `github_surface_cursors`
 (`project/instrukt/spec/feature/work/review-conversation`,
 `project/instrukt/spec/feature/work/state-database`). Its cost:
 
@@ -357,9 +358,10 @@ From what it reads:
     `sdlc/procedure/lifecycle/work/review-commits` (`commit-reviewer`, keyed by
     subject under `session-continuity`).
   - `CannotSay` -> fails closed without emitting or advancing
-    `review_input_cursors`; retries on the next tick.
+    `github_surface_cursors`; retries on the next tick.
 - **Pre-verdict arrival:** while no reviewer session exists yet for a pull
-  request's head, `review_input_cursors` stays before unhandled co-review
+  request's head, `github_surface_cursors` (`review:…`) stays before unhandled
+  co-review
   comments so they reach the reviewer as soon as it binds or reads the pull
   request (`instrukt review read --pull <n>`).
 

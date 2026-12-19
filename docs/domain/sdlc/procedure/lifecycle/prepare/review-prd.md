@@ -44,7 +44,7 @@ implementation mechanism, and concrete proof to downstream phases.
    (`sdlc/policy/todo-creation-discipline`), and surface any concrete
    contradiction or unresolved human-owned choice as a publishable finding
    (keeping conversation content in the runtime per
-   `sdlc/policy/todo-creation-discipline`) so `todo-orchestrator` returns it to
+   `sdlc/policy/todo-creation-discipline`) so `todo-owner` returns it to
    the originating conversation (`general/policy/human-contract`). Fidelity to
    recorded intent establishes neither the soundness of factual or quantitative
    claims nor exemption from standing principles (`general/policy/human-contract`,
@@ -123,7 +123,7 @@ implementation mechanism, and concrete proof to downstream phases.
    shared review procedure defines, and derive the verdict arithmetically from
    the unresolved findings in those tiers. Then stamp
    `needs_work` or `approve` for `prd_review`. The stamp binds the current PRD
-   digest and the current report digest. `todo-orchestrator` reads the updated
+   digest and the current report digest. `todo-owner` reads the updated
    factual ledger, handles `needs_work` as the PRD's author, and presents a current
    approved PRD for the human's approval.
 

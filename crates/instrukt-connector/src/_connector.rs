@@ -12,8 +12,8 @@ use crate::_values::{
     ConnectorError, ContextDecision, DirectMessageError, DirectMessageReceipt, Earlier,
     EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, IngressOutcome, IngressRoute,
     IngressVerifyError, Limits, PermissionCheck, Place, PostOrigin, ReachableChannel,
-    ReachableMember, ReadBackError, ReadBackPage, RequestContext, ResolvedTarget, TargetError,
-    TargetSpec,
+    ReachableMember, ReadBackError, ReadBackPage, RequestContext, ResolvedTarget, ScheduledMessage,
+    ScheduledReceipt, TargetError, TargetSpec,
 };
 
 /// Core-owned context selection sink driven newest-first by
@@ -174,6 +174,44 @@ pub trait Connector: Send + Sync {
         Err(TargetError::Provider(ConnectorError::new(
             "this connector does not support direct outreach",
         )))
+    }
+    /// Whether this connector supports native scheduled chat messages.
+    fn supports_scheduled_messages(&self) -> bool {
+        false
+    }
+    /// Schedule one message for future delivery at `post_at` directly on the
+    /// provider without local queuing or outbox persistence.
+    async fn schedule_message(
+        &self,
+        _conversation: &str,
+        _text: &str,
+        _post_at: Timestamp,
+    ) -> Result<ScheduledReceipt, ConnectorError> {
+        Err(ConnectorError::new(
+            "this connector does not support scheduled messages",
+        ))
+    }
+    /// List pending scheduled messages created by this connector, optionally
+    /// filtered to a resolved target.
+    async fn list_scheduled_messages(
+        &self,
+        _target: Option<&ResolvedTarget>,
+    ) -> Result<Vec<ScheduledMessage>, ConnectorError> {
+        Err(ConnectorError::new(
+            "this connector does not support scheduled messages",
+        ))
+    }
+    /// Cancel a pending scheduled message by provider identifier, using
+    /// `conversation` directly when given or locating it on the provider when
+    /// omitted; returns the cancelled destination conversation identifier.
+    async fn cancel_scheduled_message(
+        &self,
+        _id: &str,
+        _conversation: Option<&str>,
+    ) -> Result<String, ConnectorError> {
+        Err(ConnectorError::new(
+            "this connector does not support scheduled messages",
+        ))
     }
 }
 

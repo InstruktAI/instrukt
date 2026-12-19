@@ -11,8 +11,7 @@
 //! longer available", as T3 says.
 #![allow(
     clippy::unwrap_used,
-    dead_code,
-    reason = "test setup: a failed step fails the test; each test crate uses what it needs"
+    reason = "test setup: a failed step fails the test"
 )]
 
 use std::os::unix::fs::PermissionsExt as _;
@@ -192,7 +191,8 @@ def sync_inputs(updated: Thread | None = None) -> None:
         connection.execute('CREATE TABLE IF NOT EXISTS projection_projects(project_id TEXT PRIMARY KEY,workspace_root TEXT NOT NULL,deleted_at TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_command_receipts (command_id TEXT PRIMARY KEY, aggregate_kind TEXT, aggregate_id TEXT, command_type TEXT, status TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,payload_json TEXT)')
-        connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs (run_id TEXT,thread_id TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id))')
+        connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs (run_id TEXT,thread_id TEXT,status TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id))')
+        connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,ordinal INTEGER NOT NULL DEFAULT 0,type TEXT NOT NULL DEFAULT \'\',status TEXT NOT NULL DEFAULT \'completed\',updated_at TEXT NOT NULL DEFAULT \'\',payload_json TEXT NOT NULL)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,project_id TEXT,title TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT)')
         def upsert(table, values):
             columns=[row[1] for row in connection.execute('PRAGMA table_info('+table+')') if row[1] in values]
@@ -566,11 +566,6 @@ impl FakeT3 {
         );
     }
 
-    /// Deletes the project rooted exactly at `root`, as `t3 project remove`.
-    pub fn remove_project(&self, root: &Path) {
-        crate::common::t3_readiness::withdraw_project(self.root(), root);
-    }
-
     /// The id of the live project containing `checkout` most deeply; the
     /// fixture places one at `checkout` when none does.
     pub fn containing_project_id(&self, checkout: &Path) -> String {
@@ -782,15 +777,11 @@ impl FakeT3 {
         let id = resolved.as_str();
         self.read(id)["activeRunId"].as_str().unwrap().to_owned()
     }
-    /// Thread `id`'s inputs leave T3's projection and stay out until
-    /// [`FakeT3::show_inputs`].
+    /// Thread `id`'s inputs leave T3's projection.
     pub fn hide_inputs(&self, id: &str) {
         let resolved = self.native_id(id);
         let id = resolved.as_str();
         std::fs::write(self.state.join("hide-inputs"), id).unwrap();
-    }
-    pub fn show_inputs(&self) {
-        self.flag("hide-inputs", false);
     }
     pub fn set_status(&self, id: &str, value: &str) {
         let resolved = self.native_id(id);
@@ -976,7 +967,7 @@ impl FakeT3 {
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,project_id TEXT,title TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,ordinal INTEGER NOT NULL DEFAULT 0,type TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'completed',updated_at TEXT NOT NULL DEFAULT '',payload_json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages(message_id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,payload_json TEXT);
-             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs(run_id TEXT,thread_id TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id));
+             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs(run_id TEXT,thread_id TEXT,status TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id));
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runtime_requests(runtime_request_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,status TEXT NOT NULL,payload_json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents(subagent_id TEXT PRIMARY KEY,thread_id TEXT,child_thread_id TEXT,status TEXT,updated_at TEXT,payload_json TEXT);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_context_transfers(context_transfer_id TEXT PRIMARY KEY,source_thread_id TEXT,target_thread_id TEXT,type TEXT,status TEXT,payload_json TEXT);
@@ -1267,34 +1258,6 @@ impl FakeT3 {
         self.change(id, "archived", true.into());
         self.change(id, "archivedAt", "2026-11-06T10:05:00Z".into());
     }
-    /// Seeds a delegated subagent child thread in `parent`'s thread family attached
-    /// to `worktree` (omitted from `t3 thread list`, returned by `getThreadFamily`).
-    pub fn spawn_subagent(
-        &self,
-        parent: &str,
-        child: &str,
-        checkout: &Path,
-        worktree: &Path,
-        status: &str,
-    ) {
-        let parent_id = self.native_id(parent);
-        self.seed(child, checkout, "delegated subagent", "subagent task");
-        self.set_status(child, status);
-        self.change(
-            child,
-            "worktreePath",
-            worktree.to_string_lossy().into_owned().into(),
-        );
-        self.change(
-            child,
-            "lineage",
-            serde_json::json!({
-                "parentThreadId": parent_id,
-                "rootThreadId": parent_id,
-                "relationshipToParent": "subagent"
-            }),
-        );
-    }
     /// The sessions issued so far, in order: read under the lock the fake's
     /// issue takes to reserve each number, so the count never goes back.
     pub fn issued(&self) -> usize {
@@ -1336,10 +1299,6 @@ impl FakeT3 {
             .unwrap()
             .success()
     }
-    pub fn held_send_running(&self, session: &str) -> bool {
-        let session = self.native_id(session);
-        self.running(&format!("{session}.send-held"))
-    }
     /// Lose this target's next send acknowledgment and hold its read-back.
     pub fn hold_show_after_send(&self, session: &str) {
         let session = self.native_id(session);
@@ -1366,9 +1325,6 @@ impl FakeT3 {
             .status()
             .unwrap()
             .success()
-    }
-    pub fn server_down(&self) {
-        self.flag("down", true);
     }
     pub fn folder(&self, id: &str) -> PathBuf {
         let resolved = self.native_id(id);
@@ -1440,6 +1396,27 @@ impl FakeT3 {
             .unwrap()
             .into()
     }
+    /// Command id of the most recent non-queued user message recorded on thread `id`.
+    pub fn active_command_id(&self, id: &str) -> Option<String> {
+        let resolved = self.native_id(id);
+        self.read(&resolved)["messages"]
+            .as_array()?
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "user" && m["queued"] != true)
+            .and_then(|m| m["id"].as_str())
+            .map(str::to_owned)
+    }
+    /// Message text recorded on thread `id` under `command_id`, if present.
+    pub fn message_by_command_id(&self, id: &str, command_id: &str) -> Option<String> {
+        let resolved = self.native_id(id);
+        self.read(&resolved)["messages"]
+            .as_array()?
+            .iter()
+            .find(|m| m["id"].as_str() == Some(command_id))
+            .and_then(|m| m["text"].as_str())
+            .map(str::to_owned)
+    }
     pub fn message_attachments(&self, id: &str, n: usize) -> Vec<ClaimedAttachment> {
         let resolved = self.native_id(id);
         let id = resolved.as_str();
@@ -1479,21 +1456,6 @@ impl FakeT3 {
                 "start",
                 checkout.to_str().unwrap(),
                 "A developer conversation.",
-            ])
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        String::from_utf8(out.stdout).unwrap().trim().into()
-    }
-    pub fn developer_starts_thread(&self) -> String {
-        self.developer_folder(&self.state);
-        let out = std::process::Command::new(&self.script)
-            .envs(&self.environment)
-            .args([
-                "thread",
-                "start",
-                self.state.to_str().unwrap(),
-                "Look into the flaky test.",
             ])
             .output()
             .unwrap();
