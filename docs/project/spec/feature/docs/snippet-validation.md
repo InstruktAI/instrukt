@@ -74,21 +74,19 @@ and role-list lookup run only when the project explicitly declares
 `role`. With todos off that lookup does not run.
 
 <!-- planned:company-scheduled-procedures -->
-Scheduled procedures (`schedule` and optional `catch_up: once | skip` in
+Advisory schedule defaults (`default_schedule` and optional `default_catch_up: once | skip` in
 frontmatter, `general/spec/snippet-authoring-schema`) follow the same
 structural validation boundary:
 
-- `schedule` and `catch_up` are accepted only on `procedure` snippets in the
-  project position (`docs/project/procedure/`), never on non-procedure snippet
-  types and never in `docs/system/` or `docs/domain/<x>/`.
-- `schedule` must be a valid five-field cron expression; `catch_up` is
-  permitted only beside `schedule` and accepts only `once` or `skip`.
-- `schedule` is mutually exclusive with `activation_trigger` and
-  `subscriptions`, and subscription-only fields remain rejected without
-  `subscriptions`.
-- Like subscribed procedures, a scheduled procedure's `role` is independent of
-  workflow role lists and its launch-root status exempts it from the
-  unreferenced-snippet notice.
+- `default_schedule` and `default_catch_up` are accepted only on `procedure`
+  snippets under `docs/domain/<x>/procedure/` or `docs/project/procedure/`,
+  never on non-procedure snippet types and never in `docs/system/`.
+- `default_schedule` must be a valid five-field cron expression;
+  `default_catch_up` is permitted only beside `default_schedule` and accepts
+  only `once` or `skip`.
+- Because these fields are strictly advisory catalog metadata (never activating
+  execution on their own), they do not conflict with `activation_trigger` or
+  `subscriptions` and do not change launch-root or index-selection rules.
 <!-- /planned:company-scheduled-procedures -->
 
 Procedure `dispatch` is removed from frontmatter. Selection is validated in
@@ -305,13 +303,13 @@ Then validation reports `frontmatter-visibility-invalid` naming the file and val
 ```
 
 <!-- planned:company-scheduled-procedures -->
-### UC-SV10: Validate scheduled procedure frontmatter and confine it to project and company repositories
+### UC-SV10: Validate advisory schedule defaults on domain and project procedures
 
 ```gherkin
-Given a project or company repository holds a procedure under docs/project/procedure/ with a valid five-field cron schedule and optional catch_up of once or skip
+Given a domain or project repository holds a procedure with a valid five-field cron default_schedule and optional default_catch_up of once or skip
 When a developer validates the repository's documentation
-Then validation accepts the scheduled procedure without requiring workflow membership or an index entry
-But when schedule or catch_up appears in docs/system/ or docs/domain/, on a non-procedure snippet, beside activation_trigger or subscriptions, with catch_up lacking schedule, or with an invalid cron expression or catch_up value
+Then validation accepts the advisory metadata without treating it as an activation conflict
+But when default_schedule or default_catch_up appears in docs/system/, on a non-procedure snippet, with default_catch_up lacking default_schedule, or with an invalid cron expression or catch-up value
 Then validation reports the offending finding and fails non-zero
 ```
 <!-- /planned:company-scheduled-procedures -->

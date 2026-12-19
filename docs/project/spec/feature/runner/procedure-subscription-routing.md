@@ -72,15 +72,16 @@ stall under `project/instrukt/spec/feature/runner/anomaly-notification`.
 When a scheduled-procedure due `state` event emitted by task timing
 (`project/instrukt/spec/feature/runner/task-timing`, Scheduled procedures)
 reaches the consumer, subscribed procedures — including wildcard `*` patterns —
-are excluded from matching it. Instead, the consumer matches it exclusively to
-the delivered published project-position scheduled procedure whose canonical
-identity the event's subject names and whose owning home matches the event's
-origin (`company:<name>` for an admitted company repository, `project:<slug>`
-for an ordinary project repository), recording one durable activation keyed by
-`(event ID, canonical procedure ID, exact home)` with `state` delivery
+are excluded from matching it. Instead, the consumer resolves the delivered
+published procedure named by the event (within domain reach or that company's
+own `project/company-<name>/` position) for the event's company origin
+`company:<name>`, recording one durable activation keyed by
+`(event ID, canonical procedure ID, company:<name>)` with `state` delivery
 semantics so `project/instrukt/spec/feature/runner/procedure-event-delivery`
 owns supersession of any older unselected activation for that procedure and
-home (`project/instrukt/principle/one-home-per-concern`).
+home (`project/instrukt/principle/one-home-per-concern`). If the referenced
+procedure is absent from the published index or pending-only, activation
+records a visible failure without substituting another procedure or home.
 <!-- /planned:company-scheduled-procedures -->
 
 For each event admitted to matching, the consumer checks publication-index

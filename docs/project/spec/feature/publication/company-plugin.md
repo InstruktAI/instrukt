@@ -110,6 +110,16 @@ projection of the repository's committed `company.yaml`:
   OAuth/sign-in plumbing (`sign_in`, `speaker_login`, `credential`, `login`)
   and `${VAR}` secret references are excluded.
 
+<!-- planned:company-scheduled-procedures -->
+- **Scheduled procedures** (from `procedures`): entry key, referenced
+  `procedure` ID, `schedule`, `catch_up` (`once` or `skip`), and enabled or
+  paused state, plus the company's declared `timezone` when present. Internal
+  `role` overrides and runtime plumbing are excluded. Empty capability groups
+  remain omitted, and the Company Capabilities section is emitted whenever
+  committed `company.yaml` declares at least one connector, connected service,
+  or scheduled procedure (`project/instrukt/spec/feature/configuration/company-homes`).
+<!-- /planned:company-scheduled-procedures -->
+
 `members` entries in `company.yaml` exist strictly for `speaker_login: stored`
 MCP credential bindings and are never projected as a people directory (company
 agents discover full workspace members dynamically through their connected

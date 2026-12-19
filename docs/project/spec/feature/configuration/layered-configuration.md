@@ -471,15 +471,19 @@ since prerequisites are checked where they enter
 (`sdlc/principle/design-fundamentals`, Fail Fast).
 
 <!-- planned:company-scheduled-procedures -->
-`timezone` (optional IANA timezone identifier, such as `Europe/Lisbon`) is
-company home only (`company.yaml`); declaring it in the global or project
-layer is a validation finding, and an invalid or blank identifier is rejected
-by configuration validation and refused by `instrukt config patch`
+`timezone` (optional IANA timezone identifier, such as `Europe/Lisbon`) and
+`procedures` (optional map of slug-keyed scheduled procedure entries carrying
+`procedure`, `schedule`, optional `catch_up: once | skip`, optional
+`enabled: true | false`, and optional `role`) are company home only
+(`company.yaml`); declaring either key in the global or project layer is a
+validation finding, and invalid values are rejected by configuration validation
+and refused by `instrukt config patch`
 (`sdlc/principle/design-fundamentals`, Fail Fast). Omitting `timezone` leaves
 the company home on the host computer's local timezone; scheduled procedure
-evaluation consumes the admitted value
-(`project/instrukt/spec/feature/configuration/company-homes`, Timezone;
-`project/instrukt/spec/feature/runner/task-timing`, Scheduled procedures).
+evaluation consumes the admitted values from the committed default branch
+(`project/instrukt/spec/feature/configuration/company-homes`, Timezone and
+Scheduled procedures; `project/instrukt/spec/feature/runner/task-timing`,
+Scheduled procedures).
 <!-- /planned:company-scheduled-procedures -->
 
 Runtime choice is global-only: a cloned repository does not decide which runtime
