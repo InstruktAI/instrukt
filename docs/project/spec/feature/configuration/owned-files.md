@@ -38,6 +38,19 @@ home's settings resolve only from it
 (`project/instrukt/spec/feature/configuration/company-homes`), and
 `instrukt secrets set|generate --company <name>` write it.
 
+<!-- planned:macos-stable-binary-signing -->
+On macOS, live release installations keep a separate machine-local code-signing
+store under `~/.instrukt/signing/` (`0700`): the dedicated signing keychain
+(`code-signing.keychain-db`), its machine-generated `0600` unlock secret
+(`unlock-secret`), the creation-time encrypted backup (`authority-backup.p12`
+and `authority-backup.passphrase`, both `0600`), and `signing.lock`
+(`project/instrukt/spec/feature/distribution/release-installer`). Because macOS
+code-signing grants are strictly machine-local, this store stays outside
+`secrets.env`, is excluded from `instrukt backup` and cross-machine restore
+(`project/instrukt/spec/feature/runner/home-backup`), and is never accessed or
+mutated by development builds or isolated homes.
+<!-- /planned:macos-stable-binary-signing -->
+
 The file is owner-only and permissions are checked on read. Missing, blank,
 unreadable or insufficiently protected required material refuses the dependent
 operation with the reference and cause, never its value. An operation needing

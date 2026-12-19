@@ -94,9 +94,18 @@ command installs.
     a version, is refused before anything is downloaded;
   - the skill name `instrukt` at `skills/instrukt/SKILL.md`; the skill install
     command.
+<!-- planned-change:macos-stable-binary-signing -->
 - **Allowed dependencies:** the binary's `instrukt --version` output, which the
   installer compares with the identity the release names, publication's
   `instrukt status` report and the CLI's `-h`, the configuration, repository
+<!-- change:macos-stable-binary-signing -->
+- **Allowed dependencies:** the binary's `instrukt --version` output, which the
+  installer compares with the identity the release names, the verified release
+  binary's narrow macOS self-installation bootstrap (`install-self`) that
+  applies the stable code-identity contract before atomic replacement,
+  publication's `instrukt status` report and the CLI's `-h`, the configuration,
+  repository
+<!-- /planned-change:macos-stable-binary-signing -->
   and runner commands the cockpit runs, GitHub Actions scheduling, manual
   dispatch and workflow results (`ci` and `macos`), GitHub Releases, the
   Agent Skills format and the `skills` command.
@@ -203,10 +212,20 @@ replacement belongs to `project/instrukt/spec/domain/runner`.
 
 - **Root entity:** `instrukt` in the install directory.
 - **Contains:** the binary of one build for the computer's target.
+<!-- planned-change:macos-stable-binary-signing -->
 - **Invariants:** written only after its archive matched `SHA256SUMS` and the
   unpacked binary reported the identity the release names (its version for
   `stable`, its edge build identity for `edge`); replaced by rename, never in
   place; left as it is when it already reports that identity. The verification
+<!-- change:macos-stable-binary-signing -->
+- **Invariants:** written only after its archive matched `SHA256SUMS` and the
+  unpacked binary reported the identity the release names (its version for
+  `stable`, its edge build identity for `edge`), and on macOS after signing
+  and strict signature verification under the machine-local signing authority
+  (`project/instrukt/spec/feature/distribution/release-installer`); replaced by
+  rename, never in place; left as it is when it already reports that identity
+  (and on macOS already carries that stable signing identity). The verification
+<!-- /planned-change:macos-stable-binary-signing -->
   steps and what the installer writes are
   `project/instrukt/spec/feature/distribution/release-installer`'s.
 - **Identifier:** the install directory.
