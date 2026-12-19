@@ -38,6 +38,7 @@ pub(super) fn is_excluded_path(path: &[&str], install_check: bool) -> bool {
             | ["history", "search" | "show" | "maintain"]
             | ["is-safe"]
             | ["dev-seed"]
+            | ["install-self"]
             | ["run"]
             | ["tick"]
             | ["hooks", "worker"]

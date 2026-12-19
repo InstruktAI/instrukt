@@ -127,9 +127,14 @@ pub(super) fn apply_published_target(
         return false;
     }
 
-    if let Err(reason) =
-        _install::download_and_install_binary(home, &api_url, target_binary, &target, meter)
-    {
+    if let Err(reason) = _install::download_and_install_binary(
+        home,
+        &api_url,
+        destination,
+        &target,
+        initial_snapshot,
+        meter,
+    ) {
         let redacted = redact_error(&reason);
         record_install_failure(
             cx,
@@ -402,9 +407,12 @@ pub(super) fn revalidate_and_install_local(
 
     // 10. Hand verified regular executable to the shared atomic swap boundary.
     if let Err(reason) = verify_and_install_staged_binary(
+        home,
         &staged.binary_path,
-        target_binary,
+        rv.epx.destination,
         &staged.expected_identity,
+        rv.epx.target_snapshot,
+        Some(rv.limit),
     ) {
         let redacted = redact_error(&reason);
         record_install_failure(

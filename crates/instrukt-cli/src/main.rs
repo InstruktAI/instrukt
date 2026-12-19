@@ -40,10 +40,19 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Debug, clap::Args)]
+struct InstallSelfArgs {
+    /// Absolute destination path for the installed `instrukt` executable.
+    #[arg(long)]
+    destination: std::path::PathBuf,
+}
+
 #[derive(Debug, Subcommand)]
 enum Command {
     #[command(hide = true)]
     DevSeed,
+    #[command(hide = true)]
+    InstallSelf(InstallSelfArgs),
     /// Read computer/repository setup, adoption and publication before changing instrukt.
     Status(commands::status::StatusArgs),
     /// Park, inspect and remove known-issue dispositions for the log bug hunter.
@@ -158,6 +167,12 @@ fn run() -> ExitCode {
         Ok(cli) => cli,
         Err(error) => error.exit(),
     };
+    // Narrow release-only self-installation bootstrap used by `scripts/install.sh`
+    // on macOS: runs before home/schema/logging admission so fresh machines and
+    // breaking upgrades can stage, sign, verify, and replace the binary cleanly.
+    if let Command::InstallSelf(args) = &cli.command {
+        return run_install_self(args);
+    }
     if matches!(&cli.command, Command::Workspace(_))
         || matches!(&cli.command, Command::Company(args) if args.is_list())
     {
@@ -410,6 +425,7 @@ fn run() -> ExitCode {
         Command::Bugs(args) => bugs::run(args, &mut ctx),
         Command::Status(args) => commands::status::run(&args, &mut ctx, None),
         Command::DevSeed => seed_development(&mut ctx),
+        Command::InstallSelf(_) => unreachable!("install-self returns before context admission"),
         Command::Company(args) => company::run(args, &mut ctx),
         Command::Mcp(args) => mcp::run(
             args,
@@ -633,6 +649,7 @@ fn unloadable_machine_layer(matches: &clap::ArgMatches) -> Option<ExitCode> {
 fn init_tracing(command: &Command) -> anyhow::Result<()> {
     let source = match command {
         Command::DevSeed => "dev-seed",
+        Command::InstallSelf(_) => "install-self",
         Command::Status(_) => "status",
         Command::Bugs(_) => "bugs",
         Command::Company(_) => "company",
@@ -691,4 +708,30 @@ fn seed_development(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     }
     instrukt_core::fsx::atomic_write(&ctx.home.root().join(".seeded-v1"), b"1\n")?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn run_install_self(args: &InstallSelfArgs) -> ExitCode {
+    let home = match instrukt_core::home::Home::from_env() {
+        Ok(home) => home,
+        Err(error) => {
+            eprintln!("instrukt: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match instrukt_runner::self_update::install_self_executable(&home, &args.destination) {
+        Ok(outcome) => {
+            if let Some(signing) = outcome.signing {
+                let mut out = output::Output::stdout();
+                if let Err(err) = out.line(&signing.summary_line()).and_then(|()| out.flush()) {
+                    eprintln!("instrukt: {err}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("instrukt: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }

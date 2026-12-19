@@ -79,6 +79,11 @@ Excluded unconditionally from every snapshot:
   platform execution root (`state/self-update.json`,
   `state/.self-update-staging-*`, `platform/`, and `state/self-update.lock` via
   `*.lock`; `project/instrukt/spec/feature/runner/self-update`).
+- machine-local macOS code-signing store (`signing/`, holding the dedicated
+  signing keychain, unlock secret, creation-time encrypted backup, and
+  `signing.lock`; `project/instrukt/spec/feature/distribution/release-installer`,
+  `sdlc/procedure/macos-stable-code-signing` — grants are machine-local and
+  authorities must never be copied across machines).
 - retired legacy company SQLite stores (`state/company-replies.db`,
   `state/connector-read-back.sqlite`, and `state/company-replies.lock` via
   `*.lock`) if still present on an un-upgraded legacy home
