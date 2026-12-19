@@ -96,6 +96,17 @@ standing `installation-inspector` agent on that machine.
   installation failure leaves the previously active binary intact and running
   and surfaces the failure visibly in local update standing (and through
   `project/instrukt/spec/feature/runner/anomaly-notification` when unattended).
+- On macOS, every live binary replacement — both locally built canonical `main`
+  candidates and downloaded published `edge` or `stable` releases — satisfies
+  the stable code-identity signing and verification contract in
+  `project/instrukt/spec/feature/distribution/release-installer` before atomic
+  swap. A signing readiness failure on an existing live signing store blocks a
+  local checkout build during cheap host preflight (retried automatically once
+  repaired) and any signing or signature-verification failure preserves the
+  previously active binary and surfaces the installation obstruction in local
+  update standing without suppressing the commit as a code build/test failure.
+  Isolated test destinations and development builds never access or mutate the
+  live signing store.
 - A post-replacement convergence or migration failure in `instrukt install`
   follows the upgrade boundary contract
   (`project/instrukt/spec/feature/runner/module-installation`,

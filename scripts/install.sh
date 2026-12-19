@@ -97,7 +97,18 @@ report() {
     if [ "$channel" = edge ]; then printf 'Next: instrukt -h\n'
     else printf 'Next: instrukt -h\nnpx skills add InstruktAI/instrukt@%s --skill instrukt -g -y\n' "$tag"; fi
 }
-if [ -x "$dir/instrukt" ] && [ "$("$dir/instrukt" --version 2>/dev/null || :)" = "instrukt $version" ]; then
+macos_signed_correctly() {
+    [ "$os" = Darwin ] || return 0
+    /usr/bin/codesign --verify --strict "$1" >/dev/null 2>&1 || return 1
+    details=$(/usr/bin/codesign -dvvv "$1" 2>&1) || return 1
+    printf '%s\n' "$details" | awk '
+        $0 == "Signature=adhoc" { adhoc = 1 }
+        $0 == "Identifier=ai.instrukt.cli" { id = 1 }
+        $0 == "Authority=InstruktAI Local Code Signing" { auth++ }
+        END { exit((!adhoc && id && auth == 1) ? 0 : 1) }
+    '
+}
+if [ -x "$dir/instrukt" ] && [ "$("$dir/instrukt" --version 2>/dev/null || :)" = "instrukt $version" ] && macos_signed_correctly "$dir/instrukt"; then
     printf 'Already installed: instrukt %s\n' "$version"; report; exit 0
 fi
 if [ "$channel" = stable ]; then
@@ -131,8 +142,13 @@ reported=$("$binary" --version) || fail "binary cannot run: $asset"
 [ "$reported" = "instrukt $version" ] || fail "binary version mismatch: $asset (reported $reported)"
 [ ! -d "$dir/instrukt" ] || fail "install destination is a directory: $dir/instrukt"
 mkdir -p "$dir" || fail "cannot create install directory for $asset"
-staged=$(mktemp "$dir/.instrukt.XXXXXX") || fail "cannot stage $asset"
-if ! cp "$binary" "$staged" || ! chmod 755 "$staged"; then fail "cannot stage binary: $asset"; fi
-mv -f "$staged" "$dir/instrukt" || fail "cannot replace binary: $asset"
-staged=
+if [ "$os" = Darwin ]; then
+    abs_dir=$(cd "$dir" && pwd) || fail "cannot resolve install directory: $dir"
+    "$binary" install-self --destination "$abs_dir/instrukt" || fail "cannot sign and install binary: $asset"
+else
+    staged=$(mktemp "$dir/.instrukt.XXXXXX") || fail "cannot stage $asset"
+    if ! cp "$binary" "$staged" || ! chmod 755 "$staged"; then fail "cannot stage binary: $asset"; fi
+    mv -f "$staged" "$dir/instrukt" || fail "cannot replace binary: $asset"
+    staged=
+fi
 report

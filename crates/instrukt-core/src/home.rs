@@ -474,6 +474,44 @@ impl Home {
         self.state_dir().join("self-update.lock")
     }
 
+    /// `~/.instrukt/signing/` — macOS-only `0700` machine-local code-signing
+    /// store (`project/instrukt/spec/feature/distribution/release-installer`),
+    /// excluded from home backup and cross-machine restore.
+    pub fn signing_dir(&self) -> PathBuf {
+        self.root.join("signing")
+    }
+
+    /// `~/.instrukt/signing/code-signing.keychain-db` — dedicated macOS
+    /// code-signing keychain holding the machine-local signing authority.
+    pub fn signing_keychain_file(&self) -> PathBuf {
+        self.signing_dir().join("code-signing.keychain-db")
+    }
+
+    /// `~/.instrukt/signing/unlock-secret` — `0600` machine-generated secret
+    /// opening the dedicated macOS signing keychain for bounded signing runs.
+    pub fn signing_unlock_secret_file(&self) -> PathBuf {
+        self.signing_dir().join("unlock-secret")
+    }
+
+    /// `~/.instrukt/signing/authority-backup.p12` — `0600` creation-time
+    /// encrypted PKCS#12 backup of the machine-local signing authority.
+    pub fn signing_backup_p12_file(&self) -> PathBuf {
+        self.signing_dir().join("authority-backup.p12")
+    }
+
+    /// `~/.instrukt/signing/authority-backup.passphrase` — `0600` machine-local
+    /// passphrase for `authority-backup.p12`.
+    pub fn signing_backup_passphrase_file(&self) -> PathBuf {
+        self.signing_dir().join("authority-backup.passphrase")
+    }
+
+    /// `~/.instrukt/signing/signing.lock` — cross-process lock serializing
+    /// access to the macOS signing store (lock order: `self-update.lock` ->
+    /// `signing.lock`).
+    pub fn signing_lock_file(&self) -> PathBuf {
+        self.signing_dir().join("signing.lock")
+    }
+
     /// `~/.instrukt/platform/` — machine-local execution root for platform-home
     /// standing procedures (`SubscriptionHome::Platform`).
     pub fn platform_dir(&self) -> PathBuf {
@@ -543,6 +581,12 @@ mod tests {
             home.backup_staleness_notified_file(),
             home.self_update_state_file(),
             home.self_update_lock_file(),
+            home.signing_dir(),
+            home.signing_keychain_file(),
+            home.signing_unlock_secret_file(),
+            home.signing_backup_p12_file(),
+            home.signing_backup_passphrase_file(),
+            home.signing_lock_file(),
             home.platform_dir(),
             home.locks_dir(),
         ] {

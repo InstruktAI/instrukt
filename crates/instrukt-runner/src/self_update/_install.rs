@@ -2,6 +2,7 @@
 //! invocation, and deterministic local post-install health assessment
 //! (`project/instrukt/spec/feature/runner/self-update`).
 
+use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,7 +11,7 @@ use instrukt_core::BuildIdentity;
 use instrukt_core::config::{Configuration, Env, ReleaseChannel};
 use instrukt_core::fsx;
 use instrukt_core::home::{HOME_DIR_NAME, Home, Opening};
-use instrukt_core::process::Invocation;
+use instrukt_core::process::{Invocation, Limit};
 use instrukt_outside::http::{
     ClientConfig, build_client, read_bounded_body, redact_url, send_metered,
 };
@@ -19,6 +20,9 @@ use sha2::{Digest as _, Sha256};
 
 use super::_admit::{host_target_triple, parse_checksum_for_target};
 use super::_poll::{MAX_CHECKSUMS_BYTES, check_download_url};
+use super::_signing::{
+    SigningOutcome, SigningStorePaths, SigningTools, sign_and_verify_staged_binary,
+};
 use super::InstallTarget;
 
 /// Maximum release archive size accepted by self-update.
@@ -112,13 +116,13 @@ impl InstallDestination {
 /// Snapshot of the target file's identity at pass entry so a stale process
 /// detects if another writer replaced the binary underneath it before swap.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TargetSnapshot {
+pub enum TargetSnapshot {
     Absent,
     Present { dev: u64, ino: u64, size: u64 },
 }
 
 impl TargetSnapshot {
-    pub(crate) fn capture(target: &Path) -> Result<Self, String> {
+    pub fn capture(target: &Path) -> Result<Self, String> {
         match std::fs::symlink_metadata(target) {
             Ok(meta) if meta.file_type().is_symlink() => Err(format!(
                 "refusing to replace symbolic link target {}",
@@ -376,17 +380,27 @@ pub(crate) fn inspect_tar_members(
     Ok(())
 }
 
+/// Result returned by the narrow release-only self-installation bootstrap
+/// (`scripts/install.sh` on macOS).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfInstallOutcome {
+    pub version: String,
+    pub destination: PathBuf,
+    pub signing: Option<SigningOutcome>,
+}
+
 /// Downloads, verifies (`SHA256SUMS` + tar layout/types + runnable `--version`
-/// identity), and atomically installs `install_target` onto `target_path`.
-/// Private staging under `state/.self-update-staging-*` is removed on every
-/// exit path.
+/// identity), signs on live macOS destinations, and atomically installs
+/// `install_target` onto `destination`. Private staging under
+/// `state/.self-update-staging-*` is removed on every exit path.
 pub(crate) fn download_and_install_binary(
     home: &Home,
     api_url: &str,
-    target_path: &Path,
+    destination: &InstallDestination,
     install_target: &InstallTarget,
+    expected_snapshot: Option<&TargetSnapshot>,
     meter: Option<&CallMeter>,
-) -> Result<(), String> {
+) -> Result<Option<SigningOutcome>, String> {
     let target = host_target_triple().map_err(|err| err.to_string())?;
     let checksums_text = match &install_target.preloaded_checksums {
         Some(text) => text.clone(),
@@ -500,23 +514,138 @@ pub(crate) fn download_and_install_binary(
     }
 
     let staged_binary = staging.path().join(root_name).join("instrukt");
-    verify_and_install_staged_binary(
+    let signing = verify_and_install_staged_binary(
+        home,
         &staged_binary,
-        target_path,
+        destination,
         &install_target.expected_release,
+        expected_snapshot,
+        None,
     )?;
 
     drop(staging);
-    Ok(())
+    Ok(signing)
 }
 
-/// Verifies a staged regular executable against `expected_release` and
-/// atomically installs its verified bytes onto `target_path`.
+/// Verifies a staged regular executable against `expected_release`, signs and
+/// strictly verifies it on live macOS destinations, and atomically installs its
+/// verified bytes onto `destination`.
 pub(crate) fn verify_and_install_staged_binary(
+    home: &Home,
     staged_binary: &Path,
-    target_path: &Path,
+    destination: &InstallDestination,
     expected_release: &str,
-) -> Result<(), String> {
+    expected_snapshot: Option<&TargetSnapshot>,
+    limit: Option<Limit>,
+) -> Result<Option<SigningOutcome>, String> {
+    let require_signing = cfg!(target_os = "macos") && destination.is_live();
+    let paths = SigningStorePaths::from_home(home);
+    let tools = SigningTools::system();
+    let signing = stage_sign_verify_and_replace(&StageInstallRequest {
+        staged_binary,
+        target_path: destination.path(),
+        expected_release,
+        expected_snapshot,
+        signing: require_signing.then_some(SigningStageConfig {
+            paths: &paths,
+            tools: &tools,
+            limit,
+        }),
+    })?;
+    if let Some(ref outcome) = signing {
+        tracing::info!(
+            event = "macos_binary_signed",
+            authority = %outcome.authority,
+            fingerprint = %outcome.fingerprint,
+            identifier = %outcome.identifier,
+            authority_created = outcome.authority_created,
+        );
+    }
+    Ok(signing)
+}
+
+/// Narrow release-only self-installation bootstrap used by `scripts/install.sh`
+/// on macOS. Installs only a verified copy of `std::env::current_exe()`,
+/// refusing development builds and non-absolute or symlink destinations.
+pub fn install_self_executable(
+    home: &Home,
+    destination: &Path,
+) -> Result<SelfInstallOutcome, String> {
+    if instrukt_core::BUILD != BuildIdentity::Release {
+        return Err(
+            "install-self requires a release-authority instrukt binary; development builds cannot install into live destinations"
+                .into(),
+        );
+    }
+    if !destination.is_absolute() {
+        return Err(format!(
+            "install-self destination `{}` must be an absolute path",
+            destination.display()
+        ));
+    }
+    let parent = destination.parent().ok_or_else(|| {
+        format!(
+            "install-self destination `{}` has no parent directory",
+            destination.display()
+        )
+    })?;
+    if !parent.exists() {
+        fsx::create_dir_all(parent).map_err(|err| {
+            format!(
+                "cannot create install directory `{}`: {err}",
+                parent.display()
+            )
+        })?;
+    }
+    verify_target_path(destination)?;
+    let self_exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|err| format!("cannot locate running instrukt executable: {err}"))?;
+    let dest = InstallDestination::Live {
+        path: destination.to_path_buf(),
+    };
+    let signing = verify_and_install_staged_binary(
+        home,
+        &self_exe,
+        &dest,
+        instrukt_core::BUILD_VERSION,
+        None,
+        None,
+    )?;
+    Ok(SelfInstallOutcome {
+        version: instrukt_core::BUILD_VERSION.to_owned(),
+        destination: destination.to_path_buf(),
+        signing,
+    })
+}
+
+/// Signing parameters supplied to [`stage_sign_verify_and_replace`] on live
+/// macOS installations and focused signing-pipeline tests.
+pub struct SigningStageConfig<'a> {
+    pub paths: &'a SigningStorePaths,
+    pub tools: &'a SigningTools,
+    pub limit: Option<Limit>,
+}
+
+/// Parameters for one staged verify -> optional sign -> atomic replace step.
+pub struct StageInstallRequest<'a> {
+    pub staged_binary: &'a Path,
+    pub target_path: &'a Path,
+    pub expected_release: &'a str,
+    pub expected_snapshot: Option<&'a TargetSnapshot>,
+    pub signing: Option<SigningStageConfig<'a>>,
+}
+
+/// Core stage -> optional sign+verify -> runnable version re-check ->
+/// snapshot revalidation -> atomic rename pipeline shared by live installation
+/// and focused integration tests.
+pub fn stage_sign_verify_and_replace(
+    req: &StageInstallRequest<'_>,
+) -> Result<Option<SigningOutcome>, String> {
+    let staged_binary = req.staged_binary;
+    let target_path = req.target_path;
+    let expected_release = req.expected_release;
+    let expected_snapshot = req.expected_snapshot;
     let meta = std::fs::symlink_metadata(staged_binary)
         .map_err(|err| format!("staged binary missing: {err}"))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
@@ -530,13 +659,74 @@ pub(crate) fn verify_and_install_staged_binary(
 
     let binary_bytes = std::fs::read(staged_binary)
         .map_err(|err| format!("cannot read verified staged binary: {err}"))?;
-    fsx::atomic_write_with_permissions(
-        target_path,
-        &binary_bytes,
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .map_err(|err| format!("atomic binary replacement failed: {err}"))?;
 
+    let Some(ref sign_cfg) = req.signing else {
+        recheck_target_snapshot(target_path, expected_snapshot)?;
+        fsx::atomic_write_with_permissions(
+            target_path,
+            &binary_bytes,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .map_err(|err| format!("atomic binary replacement failed: {err}"))?;
+        return Ok(None);
+    };
+
+    let parent = target_path.parent().ok_or_else(|| {
+        format!(
+            "install target `{}` has no parent directory",
+            target_path.display()
+        )
+    })?;
+    let mut temp = fsx::temp_file_in(parent)
+        .map_err(|err| format!("cannot stage candidate beside destination: {err}"))?;
+    temp.write_all(&binary_bytes)
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(|err| format!("cannot write staged binary copy: {err}"))?;
+    fsx::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o755))
+        .map_err(|err| format!("cannot mark staged binary copy executable: {err}"))?;
+    // Close the descriptor before signing so codesign may replace the staged
+    // inode cleanly while `TempPath` still removes the file on any early error.
+    let temp_path = temp.into_temp_path();
+    let staged_path: &Path = temp_path.as_ref();
+
+    let outcome = sign_and_verify_staged_binary(
+        sign_cfg.paths,
+        sign_cfg.tools,
+        staged_path,
+        Some(target_path),
+        sign_cfg.limit,
+    )
+    .map_err(|err| format!("macOS binary signing failed: {err}"))?;
+
+    // Re-verify runnable identity after hardened-runtime signing.
+    verify_binary_version(staged_path, expected_release)?;
+
+    // Sync the final signed file before atomic rename.
+    let signed_file = std::fs::File::open(staged_path)
+        .map_err(|err| format!("cannot reopen signed staged binary: {err}"))?;
+    signed_file
+        .sync_all()
+        .map_err(|err| format!("cannot sync signed staged binary: {err}"))?;
+    drop(signed_file);
+
+    verify_target_path(target_path)?;
+    recheck_target_snapshot(target_path, expected_snapshot)?;
+    fsx::rename(staged_path, target_path)
+        .map_err(|err| format!("atomic signed binary replacement failed: {err}"))?;
+
+    Ok(Some(outcome))
+}
+
+fn recheck_target_snapshot(
+    target_path: &Path,
+    expected_snapshot: Option<&TargetSnapshot>,
+) -> Result<(), String> {
+    if let Some(expected) = expected_snapshot {
+        let current = TargetSnapshot::capture(target_path)?;
+        if &current != expected {
+            return Err("install target changed underneath self-update before replacement".into());
+        }
+    }
     Ok(())
 }
 
