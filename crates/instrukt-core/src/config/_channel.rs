@@ -16,7 +16,16 @@ pub const CHANNEL_KEY: &str = "channel";
 /// The release channel this computer follows for automatic self-update and
 /// fleet membership advertisement.
 #[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
 )]
 #[serde(rename_all = "lowercase")]
 pub enum ReleaseChannel {
@@ -70,13 +79,12 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
 
 /// JSON Schema of top-level global-only `channel`.
 pub(super) fn json_schema() -> serde_json::Value {
-    let values: Vec<&str> = ReleaseChannel::ALL.iter().map(|c| c.as_str()).collect();
-    serde_json::json!({
-        "type": "string",
-        "enum": values,
-        "default": ReleaseChannel::default().as_str(),
-        "description": "Machine release channel (`stable` or `edge`, default `stable`; no third `nightly` channel).",
-    })
+    let mut schema = super::_schema::schema_for::<ReleaseChannel>();
+    schema["default"] = serde_json::json!(ReleaseChannel::default().as_str());
+    schema["description"] = serde_json::json!(
+        "Machine release channel (`stable` or `edge`, default `stable`; no third `nightly` channel)."
+    );
+    schema
 }
 
 #[cfg(test)]

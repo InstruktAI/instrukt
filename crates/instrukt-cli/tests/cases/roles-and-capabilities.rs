@@ -1114,10 +1114,10 @@ fn company_list_admits_company_sessions_and_requires_config_read_any_for_focused
         .args(["company", "list"])
         .assert()
         .success();
+    let changed = before_company.changed_excluding_sqlite_read_sidecars();
     assert!(
-        before_company.changed().is_empty(),
-        "company-session list changed {:?}",
-        before_company.changed()
+        changed.is_empty(),
+        "company-session list changed {changed:?}"
     );
     insta::assert_snapshot!(
         String::from_utf8_lossy(&company_ok.get_output().stdout)
@@ -1137,10 +1137,10 @@ fn company_list_admits_company_sessions_and_requires_config_read_any_for_focused
         .args(["company", "list"])
         .assert()
         .success();
+    let changed = before_admitted.changed_excluding_sqlite_read_sidecars();
     assert!(
-        before_admitted.changed().is_empty(),
-        "focused company list changed {:?}",
-        before_admitted.changed()
+        changed.is_empty(),
+        "focused company list changed {changed:?}"
     );
     insta::assert_snapshot!(
         String::from_utf8_lossy(&focused_ok.get_output().stdout)
@@ -1166,11 +1166,8 @@ fn company_list_admits_company_sessions_and_requires_config_read_any_for_focused
         .args(["company", "list"])
         .assert()
         .failure();
-    assert!(
-        before_denied.changed().is_empty(),
-        "focused refusal changed {:?}",
-        before_denied.changed()
-    );
+    let changed = before_denied.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "focused refusal changed {changed:?}");
     insta::assert_snapshot!(
         "company-list-focused-refusal",
         String::from_utf8_lossy(&focused_denied.get_output().stderr)

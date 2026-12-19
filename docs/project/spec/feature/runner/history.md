@@ -306,10 +306,11 @@ capture queries, maintenance, merged search and host-side company search
    maintenance synchronously under `state/history.lock`.
 
 Search, lookup and capture queries acquire no history writer lock, create no
-history store or sidecars, and perform no migration or reclamation, including
-on a copied image. The same read-only rule applies locally and to host-side
-company search. Work's writes never wait on the history lock. No history read
-or write opens the state database or takes its writer lock.
+history store, open strictly read-only (`SQLITE_OPEN_READ_ONLY`,
+`SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, `PRAGMA query_only = ON`), and perform no
+migration, checkpoint, or reclamation. The same read-only rule applies locally
+and to host-side company search. Work's writes never wait on the history lock.
+No history read or write opens the state database or takes its writer lock.
 
 | Table | Holds | Nature and loss cost |
 | --- | --- | --- |

@@ -195,11 +195,8 @@ fn real_pinned_graphify_contract() {
     let inspection = common::Snapshot::over(vec![], vec![env.home().into()]);
     env.run(repo.path(), ["install", "--check", "--module", "todos"])
         .success();
-    assert!(
-        inspection.changed().is_empty(),
-        "{:?}",
-        inspection.changed()
-    );
+    let changed = inspection.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "{changed:?}");
     push(&env, &repo);
     assert_eq!(wait_generated(&env, &one).state, GenerationState::Mapped);
     let latest = mapped::store(&env).latest().unwrap().unwrap();

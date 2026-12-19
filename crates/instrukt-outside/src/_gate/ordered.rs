@@ -3,20 +3,18 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use jiff::Timestamp;
 
-use super::{CallerWait, Gate, PAUSE_SLICE, Settings, Wait};
+use super::{Gate, PAUSE_SLICE, Settings, Wait};
 use crate::_judgment::{Attempted, Extent, Tried};
 use crate::_key::Key;
 
 /// Wait budget for [`Gate::call_ordered_async`].
 ///
-/// Distinguishes unbounded waiting, a non-pausing single pass over ready
-/// destinations, and an absolute monotonic deadline shared across passes,
-/// pauses, and in-flight tries. `Until(None)` represents an overflowed
-/// positive budget that cannot open another pass.
+/// Distinguishes unbounded waiting from a non-pausing single pass over ready
+/// destinations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrderedBudget {
     /// Wait across passes until one destination is accepted, all retire, or
@@ -25,21 +23,6 @@ pub enum OrderedBudget {
     /// Visit each ready destination at most once without pausing between
     /// passes.
     SinglePass,
-    /// Absolute monotonic deadline (`None` when a positive duration could not
-    /// be represented on the monotonic clock).
-    Until(Option<Instant>),
-}
-
-impl OrderedBudget {
-    /// Captures an ordered wait budget from a [`CallerWait`] against `gate`'s
-    /// monotonic source.
-    pub fn from_caller_wait(gate: &Gate, caller_wait: CallerWait) -> Self {
-        match caller_wait {
-            CallerWait::UntilReturns => Self::UntilReturns,
-            CallerWait::Within(duration) if duration.is_zero() => Self::SinglePass,
-            CallerWait::Within(duration) => Self::Until(gate.monotonic().checked_add(duration)),
-        }
-    }
 }
 
 /// Domain decision on a completed try (`Tried::Done`) during an ordered call.
@@ -91,10 +74,9 @@ impl Gate {
     /// `keys` under one retry authority and one shared `budget`.
     ///
     /// Each pass visits remaining keys at most once in declared order via
-    /// `call_async(..., CallerWait::Within(Duration::ZERO), ...)`. Accepted
-    /// completions end immediately; declined completions and defects retire
-    /// their position for this call; only temporarily unavailable positions
-    /// remain eligible for later passes.
+    /// [`Gate::attempt_async`]. Accepted completions end immediately; declined
+    /// completions and defects retire their position for this call; only
+    /// temporarily unavailable positions remain eligible for later passes.
     pub async fn call_ordered_async<T, A, R, E, Fut>(
         &self,
         keys: &[Key],
@@ -128,18 +110,10 @@ impl Gate {
                 return Ordered::Exhausted(terminal);
             }
 
-            if let OrderedBudget::Until(deadline) = budget {
-                let elapsed = deadline.is_none_or(|bound| self.monotonic() >= bound);
-                if elapsed {
-                    return Ordered::Wait(self.wait_from_scan(keys, &remaining, &call_waits, None));
-                }
-            }
-
             let mut next_remaining = Vec::with_capacity(remaining.len());
             let mut pass_waits: HashMap<usize, Wait> = HashMap::new();
 
-            for pos in 0..remaining.len() {
-                let idx = remaining[pos];
+            for &idx in &remaining {
                 if stop() {
                     return Ordered::Stopped;
                 }
@@ -155,59 +129,9 @@ impl Gate {
                     call_waits.remove(&idx);
                 }
 
-                let attempted = match budget {
-                    OrderedBudget::Until(deadline) => {
-                        if let Some(held) = self.waiting_at(&keys[idx], now, mono) {
-                            pass_waits.insert(idx, held);
-                            next_remaining.push(idx);
-                            continue;
-                        }
-                        let remaining_time = deadline
-                            .map(|bound| bound.saturating_duration_since(self.monotonic()))
-                            .unwrap_or(Duration::ZERO);
-                        if remaining_time.is_zero() {
-                            next_remaining.extend_from_slice(&remaining[pos..]);
-                            return Ordered::Wait(self.wait_from_scan(
-                                keys,
-                                &next_remaining,
-                                &call_waits,
-                                None,
-                            ));
-                        }
-                        let fut = self.call_async(
-                            &keys[idx],
-                            settings,
-                            CallerWait::Within(Duration::ZERO),
-                            stop,
-                            || try_one(idx),
-                        );
-                        match tokio::time::timeout(remaining_time, fut).await {
-                            Ok(attempted) => attempted,
-                            Err(_) => {
-                                if stop() {
-                                    return Ordered::Stopped;
-                                }
-                                next_remaining.extend_from_slice(&remaining[pos..]);
-                                return Ordered::Wait(self.wait_from_scan(
-                                    keys,
-                                    &next_remaining,
-                                    &call_waits,
-                                    None,
-                                ));
-                            }
-                        }
-                    }
-                    OrderedBudget::UntilReturns | OrderedBudget::SinglePass => {
-                        self.call_async(
-                            &keys[idx],
-                            settings,
-                            CallerWait::Within(Duration::ZERO),
-                            stop,
-                            || try_one(idx),
-                        )
-                        .await
-                    }
-                };
+                let attempted = self
+                    .attempt_async(&keys[idx], settings, || try_one(idx))
+                    .await;
 
                 if stop() {
                     return Ordered::Stopped;
@@ -255,27 +179,6 @@ impl Gate {
                         Some(&pass_waits),
                     ));
                 }
-                OrderedBudget::Until(deadline) => {
-                    if stop() {
-                        return Ordered::Stopped;
-                    }
-                    match self.scan_holds(keys, &remaining, &call_waits, None) {
-                        Eligibility::Ready(_) => continue,
-                        Eligibility::Held(wait) => {
-                            let now = self.now();
-                            let mono = self.monotonic();
-                            let target = wait.effective_until(now, mono);
-                            let beyond =
-                                deadline.is_none_or(|bound| target > bound || mono >= bound);
-                            if beyond {
-                                return Ordered::Wait(wait);
-                            }
-                            if !self.pause_until_due(&wait, deadline, stop).await {
-                                return Ordered::Stopped;
-                            }
-                        }
-                    }
-                }
                 OrderedBudget::UntilReturns => {
                     if stop() {
                         return Ordered::Stopped;
@@ -283,7 +186,7 @@ impl Gate {
                     match self.scan_holds(keys, &remaining, &call_waits, None) {
                         Eligibility::Ready(_) => continue,
                         Eligibility::Held(wait) => {
-                            if !self.pause_until_due(&wait, None, stop).await {
+                            if !self.pause_until_due(&wait, stop).await {
                                 return Ordered::Stopped;
                             }
                         }
@@ -379,14 +282,9 @@ impl Gate {
     }
 
     /// Pauses in bounded [`PAUSE_SLICE`] increments until `wait` no longer
-    /// holds, `deadline` is reached, or `stop()` returns true. Returns `false`
-    /// if cancelled via `stop()`.
-    async fn pause_until_due(
-        &self,
-        wait: &Wait,
-        deadline: Option<Instant>,
-        stop: &(dyn Fn() -> bool + Sync),
-    ) -> bool {
+    /// holds or `stop()` returns true. Returns `false` if cancelled via
+    /// `stop()`.
+    async fn pause_until_due(&self, wait: &Wait, stop: &(dyn Fn() -> bool + Sync)) -> bool {
         while wait.holds_at(self.now(), self.monotonic()) {
             if stop() {
                 return false;
@@ -396,19 +294,10 @@ impl Gate {
             if !wait.holds_at(now, mono) {
                 break;
             }
-            if let Some(bound) = deadline
-                && mono >= bound
-            {
-                break;
-            }
             let left = wait
                 .effective_until(now, mono)
                 .saturating_duration_since(mono);
-            let capped = match deadline {
-                Some(bound) => left.min(bound.saturating_duration_since(mono)),
-                None => left,
-            };
-            tokio::time::sleep(capped.min(PAUSE_SLICE)).await;
+            tokio::time::sleep(left.min(PAUSE_SLICE)).await;
         }
         !stop()
     }
@@ -416,17 +305,14 @@ impl Gate {
 
 #[cfg(test)]
 mod tests {
-    use std::future::Future;
-    use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::task::{Context, Poll};
     use std::time::{Duration, Instant};
 
     use jiff::Timestamp;
 
     use super::{Ordered, OrderedBudget, OrderedDecision, OrderedFailure};
-    use crate::_gate::{Backoff, CallerWait, Gate, Settings};
+    use crate::_gate::{Backoff, Gate, Settings};
     use crate::_judgment::{Attempted, Extent, Named, Reason, Tried, Unavailable};
     use crate::_key::Key;
     use crate::_report::{Episode, Record, Report};
@@ -461,10 +347,6 @@ mod tests {
 
         fn wall(&self) -> Timestamp {
             *self.now.lock().unwrap()
-        }
-
-        fn mono(&self) -> Instant {
-            *self.mono.lock().unwrap()
         }
 
         fn advance_mono(&self, by: Duration) {
@@ -638,11 +520,11 @@ mod tests {
             });
         }
 
-        // Budget of 5s is shorter than earliest hold (10s) -> returns `second`'s 10s wait immediately.
+        // Single pass returns `second`'s 10s wait immediately.
         let outcome = crate::runtime::block_on(f.gate.call_ordered_async(
             &keys,
             &settings,
-            OrderedBudget::from_caller_wait(&f.gate, CallerWait::Within(Duration::from_secs(5))),
+            OrderedBudget::SinglePass,
             &|| false,
             |_| async { Tried::<&'static str, &'static str>::Done("unreachable") },
             |_, v| OrderedDecision::<&'static str, &'static str>::Accept(v),
@@ -742,7 +624,7 @@ mod tests {
         let outcome = crate::runtime::block_on(f.gate.call_ordered_async(
             &keys,
             &settings,
-            OrderedBudget::from_caller_wait(&f.gate, CallerWait::Within(Duration::ZERO)),
+            OrderedBudget::SinglePass,
             &|| false,
             |idx| {
                 visited_c.lock().unwrap().push(idx);
@@ -754,184 +636,6 @@ mod tests {
 
         assert!(matches!(outcome, Ordered::Wait(_)));
         assert_eq!(*visited.lock().unwrap(), vec![0, 1]);
-    }
-
-    #[test]
-    fn elapsed_and_unrepresentable_budgets_cannot_open_pass_and_return_detached_or_actual_wait() {
-        let f = Fixture::new();
-        let keys = [key("ready"), key("held")];
-        let settings = Settings {
-            backoff: Backoff::new(Duration::from_secs(30), Duration::from_secs(30)).unwrap(),
-            ..Settings::default()
-        };
-        let _ = f
-            .gate
-            .attempt(&keys[1], &settings, || down(Extent::Scope, None));
-        let tries = Arc::new(AtomicUsize::new(0));
-
-        // 1) Unrepresentable positive budget (`Until(None)`) with one ready key ->
-        //    detached call-only timeout on `ready`, zero tries, entries table untouched.
-        let tries_c = tries.clone();
-        let out = crate::runtime::block_on(f.gate.call_ordered_async(
-            &keys,
-            &settings,
-            OrderedBudget::Until(None),
-            &|| false,
-            |_| {
-                tries_c.fetch_add(1, Ordering::SeqCst);
-                async { Tried::<&'static str, &'static str>::Done("never") }
-            },
-            |_, v| OrderedDecision::<&'static str, &'static str>::Accept(v),
-        ))
-        .unwrap();
-        assert_eq!(tries.load(Ordering::SeqCst), 0);
-        let Ordered::Wait(wait) = out else {
-            panic!("expected wait, got {out:?}");
-        };
-        assert_eq!(wait.reason(), Reason::TimedOut);
-        assert_eq!(wait.extent(), Extent::Call);
-        assert_eq!(wait.until(), f.mono());
-        assert!(f.gate.waiting(&keys[0]).is_none());
-
-        // 2) Elapsed budget when ALL remaining keys are held -> actual earliest wait.
-        let _ = f
-            .gate
-            .attempt(&keys[0], &settings, || down(Extent::Key, None));
-        let elapsed_deadline = f.mono();
-        let tries_c = tries.clone();
-        let out = crate::runtime::block_on(f.gate.call_ordered_async(
-            &keys,
-            &settings,
-            OrderedBudget::Until(Some(elapsed_deadline)),
-            &|| false,
-            |_| {
-                tries_c.fetch_add(1, Ordering::SeqCst);
-                async { Tried::<&'static str, &'static str>::Done("never") }
-            },
-            |_, v| OrderedDecision::<&'static str, &'static str>::Accept(v),
-        ))
-        .unwrap();
-        assert_eq!(tries.load(Ordering::SeqCst), 0);
-        let Ordered::Wait(wait) = out else {
-            panic!("expected wait, got {out:?}");
-        };
-        assert_eq!(wait.reason(), Reason::Unavailable { status: Some(503) });
-        assert_eq!(wait.extent(), Extent::Key);
-    }
-
-    struct ObservablePending {
-        started: Arc<AtomicBool>,
-        dropped: Arc<AtomicBool>,
-    }
-
-    impl Future for ObservablePending {
-        type Output = Tried<&'static str, &'static str>;
-
-        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-            self.started.store(true, Ordering::SeqCst);
-            Poll::Pending
-        }
-    }
-
-    impl Drop for ObservablePending {
-        fn drop(&mut self) {
-            self.dropped.store(true, Ordering::SeqCst);
-        }
-    }
-
-    #[test]
-    fn caller_expiry_cancels_in_flight_future_without_overwriting_concurrent_cooldown() {
-        let f = Fixture::new();
-        let keys = [key("only")];
-        let settings = Settings {
-            backoff: Backoff::new(Duration::from_secs(60), Duration::from_secs(60)).unwrap(),
-            ..Settings::default()
-        };
-        let started = Arc::new(AtomicBool::new(false));
-        let dropped = Arc::new(AtomicBool::new(false));
-        let started_c = started.clone();
-        let dropped_c = dropped.clone();
-        let gate_clone = f.gate.clone();
-        let key_clone = keys[0].clone();
-        let now = f.wall();
-
-        let deadline = f.mono() + Duration::from_millis(10);
-        let outcome = crate::runtime::block_on(f.gate.call_ordered_async(
-            &keys,
-            &settings,
-            OrderedBudget::Until(Some(deadline)),
-            &|| false,
-            |_| {
-                // Simulate a concurrent caller recording a 45s rate-limit cooldown
-                // while this in-flight attempt is pending and about to hit caller expiry.
-                let _ = gate_clone.attempt(&key_clone, &settings, || {
-                    Tried::<(), ()>::Unavailable(
-                        Unavailable {
-                            reason: Reason::RateLimited,
-                            extent: Extent::Key,
-                            named: Some(Named::After {
-                                delay: Duration::from_secs(45),
-                                received_at: now,
-                            }),
-                        },
-                        (),
-                    )
-                });
-                ObservablePending {
-                    started: started_c.clone(),
-                    dropped: dropped_c.clone(),
-                }
-            },
-            |_, v| OrderedDecision::<&'static str, &'static str>::Accept(v),
-        ))
-        .unwrap();
-
-        assert!(started.load(Ordering::SeqCst));
-        assert!(dropped.load(Ordering::SeqCst));
-        // The concurrent 45s rate-limit cooldown stays intact and is surfaced rather
-        // than overwritten with a synthetic TimedOut failure.
-        let Ordered::Wait(wait) = outcome else {
-            panic!("expected wait, got {outcome:?}");
-        };
-        assert_eq!(wait.reason(), Reason::RateLimited);
-        assert_eq!(wait.at(), now + jiff::SignedDuration::from_secs(45));
-        let held = f.gate.waiting(&keys[0]).expect("concurrent cooldown kept");
-        assert_eq!(held.reason(), Reason::RateLimited);
-    }
-
-    #[test]
-    fn caller_expiry_on_unheld_ready_future_returns_detached_timeout_and_leaves_entries_empty() {
-        let f = Fixture::new();
-        let keys = [key("slow")];
-        let started = Arc::new(AtomicBool::new(false));
-        let dropped = Arc::new(AtomicBool::new(false));
-        let started_c = started.clone();
-        let dropped_c = dropped.clone();
-
-        let deadline = f.mono() + Duration::from_millis(10);
-        let outcome = crate::runtime::block_on(f.gate.call_ordered_async(
-            &keys,
-            &Settings::default(),
-            OrderedBudget::Until(Some(deadline)),
-            &|| false,
-            |_| ObservablePending {
-                started: started_c.clone(),
-                dropped: dropped_c.clone(),
-            },
-            |_, v| OrderedDecision::<&'static str, &'static str>::Accept(v),
-        ))
-        .unwrap();
-
-        assert!(started.load(Ordering::SeqCst));
-        assert!(dropped.load(Ordering::SeqCst));
-        let Ordered::Wait(wait) = outcome else {
-            panic!("expected wait, got {outcome:?}");
-        };
-        assert_eq!(wait.reason(), Reason::TimedOut);
-        assert_eq!(wait.extent(), Extent::Call);
-        assert_eq!(wait.until(), f.mono());
-        assert!(f.gate.waiting(&keys[0]).is_none());
-        assert!(f.records.lock().unwrap().is_empty());
     }
 
     #[test]

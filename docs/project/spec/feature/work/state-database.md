@@ -193,15 +193,17 @@ adapter; an actor as JSON text, one of
   refusal names the file and its version.
 - A database at or above the baseline and older than the current version is
   refused for reading and writing, before a writer waits for the writer lock,
-  except for the caller resolution below; nothing in it or beside it changes,
-  and the refusal names both versions and directs to `instrukt install`.
+  except for the caller resolution below; the database and its WAL stay
+  unchanged, and the refusal names both versions and directs to
+  `instrukt install`.
   When such a database also holds the rollback journal of an interrupted
-  write, its version is read only after SQLite has rolled the journal back
-  to the last committed state: a writer takes the writer lock and opens it
-  through SQLite, a live reader opens it through SQLite without the lock,
-  and the database is refused after that.
-  Readers take no lock, permit queries only and never migrate, on disk or in
-  memory.
+  write, diagnostic and quiet reads (`StoreAccess::ReadOnly`) refuse it with
+  the `instrukt install` door (`SQLITE_READONLY_ROLLBACK`), while ordinary
+  reads (`StoreAccess::RecoverRollback`) and writers let SQLite roll the
+  journal back to the last committed state before admitting the schema version.
+  Readers take no writer lock, open through SQLite with
+  `SQLITE_OPEN_READ_ONLY`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, and
+  `PRAGMA query_only = ON`, and never migrate or checkpoint.
 - Migrating such a database belongs to the upgrade boundary alone:
   `instrukt install`, and `instrukt backup restore` into the live home
   (`project/instrukt/spec/feature/runner/module-installation`, which owns the
@@ -210,10 +212,9 @@ adapter; an actor as JSON text, one of
 - Every command resolves its caller's recorded assignment from such a
   database as found, before it does anything else
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`):
-  with the store access its command reads stores with, permitting queries
-  only, taking no lock and migrating nothing, on disk or in memory.
-  Assignment resolution reads only what every version from the baseline on
-  holds unchanged.
+  using SQLite's read-only connection without taking the writer lock or
+  migrating. Assignment resolution reads only what every version from the
+  baseline on holds unchanged.
 - A database whose version is newer than the running instrukt knows is
   refused for reading and writing; the refusal names both versions and prints
   the command that installs the current instrukt.
@@ -221,43 +222,17 @@ adapter; an actor as JSON text, one of
   report an older database with the `instrukt install` door, a newer one with
   the installer command, and one below the baseline naming its file and
   version, while still reporting the sections other stores answer. None of
-  them takes the writer lock or changes the database, WAL or shared-memory
-  files. `instrukt ticks status`, a diagnostic read of the machine's
+  them takes the writer lock, migrates, checkpoints, or alters durable
+  database or WAL data (SQLite manages its own transient WAL shared-memory
+  index and empty `-wal` sidecar when opening a WAL-mode database read-only).
+  `instrukt ticks status`, a diagnostic read of the machine's
   configuration (`project/instrukt/spec/feature/configuration/owned-files`),
   reports no store: it refuses an older database as every other read does.
 - Documentation reads — `instrukt docs validate`, `docs get`, `docs index`
   and `docs schema`, with their caller's admission, the todo-existence lookup
-  and a `--target` lookup — take no writer lock and leave the database and its
-  sidecars as found; an older database is refused for them as for every read.
-- A reader that must learn a store's version, or take an image of it, without
-  opening the store through SQLite reads the store's files itself within this
-  subset of SQLite's file format (<https://www.sqlite.org/fileformat2.html>)
-  and refuses everything outside it:
-  - **Database file.** Empty, which is an empty store, or beginning with a
-    100-byte header whose first 16 bytes are `SQLite format 3\0`. The schema
-    version is the big-endian `user_version` at offset 60 of page 1.
-  - **Write-ahead log.** Absent or empty, or a 32-byte header with magic
-    `0x377f0682` or `0x377f0683`, format version `3007000`, a power-of-two page
-    size from 512 to 65536 and a valid header checksum. Frames count in order
-    while their salts match the header's and their checksums chain; the first
-    frame that does not ends the log. Only the frames up to the last commit
-    frame are committed, and the last committed image of page 1 carries the
-    version.
-  - **Rollback journal.** Absent or all zero. Any other journal is waited for
-    while its writer holds the database's lock. A journal an interrupted write
-    left is refused, naming the store and the `instrukt install` door: only
-    an open through SQLite rolls it back, and `instrukt install`, a writer and
-    a live read each open the store that way.
-  - **Shared memory.** Never read; only probed for a writer's lock.
-
-  A file that changes while it is read is read again, for a bounded time. A
-  header or frame outside the subset, a read error other than the end of a
-  file, or files that do not settle within that time refuse the read, naming
-  the store and the retry door. Everything beyond the version is read
-  by SQLite itself, from the image in memory.
-- A process that has opened the database through SQLite, such as the runner,
-  reads it through SQLite from then on, also where another reader takes an
-  image of the store.
+  and a `--target` lookup — take no writer lock and leave durable database
+  and WAL data unchanged; an older database is refused for them as for every
+  read.
 
 ### Work tables
 

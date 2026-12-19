@@ -26,7 +26,6 @@
 mod _backup;
 mod _crypto;
 mod _schema;
-mod _snapshot;
 mod _upgrade;
 
 use std::collections::{BTreeMap, HashMap};
@@ -473,26 +472,19 @@ impl Store {
         Ok((found != 0 && found < known).then_some((found, known)))
     }
 
-    /// The schema version the store's file holds, read without migrating it,
-    /// taking its lock or copying it; `None` when no file exists yet. A
-    /// process that has not opened the file through SQLite reads the version
-    /// from the file's header and its write-ahead log, within the subset of
-    /// SQLite's file format `project/instrukt/spec/feature/work/state-database`
-    /// declares, creating no side file; one that has reads it from a live
-    /// connection that permits queries only.
+    /// The schema version the store's file holds, read without migrating it or
+    /// taking its writer lock; `None` when no file exists yet. Uses SQLite's
+    /// native read-only open with `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` and
+    /// `PRAGMA query_only = ON`, returning [`StoreError::RollbackPending`] when
+    /// an interrupted write left a hot rollback journal.
     pub fn stored_schema(&self) -> Result<Option<u32>, StoreError> {
         let path = &self.file;
         refuse_database_links(self.name, path)?;
         if !path.exists() {
             return Ok(None);
         }
-        if let Some(found) = _snapshot::user_version(self.name, path)? {
-            return Ok(Some(found));
-        }
-        let conn = open_live(self.name, path)?;
-        conn.pragma_update(None, "query_only", true)
-            .map_err(StoreError::sqlite(self.name, path))?;
-        stored_version(&conn, self.name, path).map(Some)
+        let (_conn, found) = open_readonly(self.name, path)?;
+        Ok(Some(found))
     }
 
     /// Whether a writer could open and write the store, asked of the file
@@ -511,20 +503,12 @@ impl Store {
         self.file.parent().is_some_and(crate::fsx::dir_writable)
     }
 
-    /// Opens the store for reading without its lock; `None` when no file
-    /// (or no schema) exists yet, which is empty state. The connection
-    /// permits queries only and nothing is migrated, on disk or in memory: a
-    /// store older than this build is refused with the `instrukt install`
-    /// door, as are a newer one and one below its baseline. A
-    /// [`StoreAccess::Snapshot`] read takes an in-memory image without
-    /// opening the file on disk or creating side files, unless this process
-    /// has opened it through SQLite, which then reads it live; a
-    /// [`StoreAccess::Live`] read opens it through SQLite. Either refuses a
-    /// store before SQLite opens it, when this process has not opened it,
-    /// except that a Live read of a store holding an interrupted write's
-    /// rollback journal opens it through SQLite first, which rolls the
-    /// journal back, and refuses it after that; a Snapshot read refuses such
-    /// a store with [`StoreError::RollbackPending`].
+    /// Opens the store for reading without its lock; `None` when absent or
+    /// empty. Uses `SQLITE_OPEN_READ_ONLY`, conditional
+    /// `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, and `PRAGMA query_only = ON`, never
+    /// migrating. Under [`StoreAccess::ReadOnly`], a hot rollback journal
+    /// returns [`StoreError::RollbackPending`]; under
+    /// [`StoreAccess::RecoverRollback`], SQLite rolls it back before reopening.
     pub fn read(&self, access: StoreAccess) -> Result<Option<Connection>, StoreError> {
         self.read_with(access, Behind::Refuse)
     }
@@ -547,30 +531,14 @@ impl Store {
         if !path.exists() {
             return Ok(None);
         }
-        let copied = match access {
-            StoreAccess::Snapshot => _snapshot::read(self.name, path)?,
-            StoreAccess::Live => match _snapshot::user_version(self.name, path) {
-                Ok(Some(0)) => return Ok(None),
-                Ok(Some(found)) => {
-                    self.admit(path, found, behind)?;
-                    None
-                }
-                // SQLite's own open below rolls an interrupted write's
-                // journal back; its version is admitted after that.
-                Ok(None) | Err(StoreError::RollbackPending { .. }) => None,
-                Err(error) => return Err(error),
-            },
-        };
-        let conn = match copied {
-            Some(conn) => {
-                configure(&conn, self.name, path)?;
-                conn
+        let (conn, found) = match open_readonly(self.name, path) {
+            Ok(pair) => pair,
+            Err(StoreError::RollbackPending { .. }) if access == StoreAccess::RecoverRollback => {
+                open_recover_rollback(self.name, path)?;
+                open_readonly(self.name, path)?
             }
-            None => open_live(self.name, path)?,
+            Err(error) => return Err(error),
         };
-        conn.pragma_update(None, "query_only", true)
-            .map_err(StoreError::sqlite(self.name, path))?;
-        let found = stored_version(&conn, self.name, path)?;
         if found == 0 {
             return Ok(None);
         }
@@ -579,28 +547,70 @@ impl Store {
     }
 }
 
-/// A live connection to the store at `path`, without its lock. It is
-/// opened for writing, as every holder of the file opens it, so that the
-/// open never reads the file outside SQLite to admit it at the fence. Every
-/// caller permits queries only, and leaves the store's files as it found
-/// them: a write-ahead log it found is left for a writer to checkpoint, and
-/// one SQLite creates for it is removed again when it closes.
-fn open_live(store: &'static str, path: &Path) -> Result<Connection, StoreError> {
-    let found_log = _snapshot::sidecar(path, "-wal").exists();
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    name.into()
+}
+
+fn map_readonly_error(store: &'static str, path: &Path, err: rusqlite::Error) -> StoreError {
+    if matches!(
+        err,
+        rusqlite::Error::SqliteFailure(ffi, _)
+            if ffi.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK
+    ) {
+        return StoreError::RollbackPending {
+            store,
+            path: path.to_path_buf(),
+        };
+    }
+    StoreError::sqlite(store, path)(err)
+}
+
+/// Opens `path` strictly read-only through SQLite without taking `writer.lock`
+/// or checkpointing an existing WAL on close, and reads `PRAGMA user_version`.
+fn open_readonly(store: &'static str, path: &Path) -> Result<(Connection, u32), StoreError> {
+    let map_err = |err| map_readonly_error(store, path, err);
+    let found_log = sidecar(path, "-wal").exists();
     let conn = crate::fsx::open_database(
         path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(StoreError::sqlite(store, path))?;
+    .map_err(map_err)?;
     if found_log {
         conn.set_db_config(
             rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
             true,
         )
-        .map_err(StoreError::sqlite(store, path))?;
+        .map_err(map_err)?;
     }
-    configure(&conn, store, path)?;
-    Ok(conn)
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(map_err)?;
+    conn.pragma_update(None, "query_only", true)
+        .map_err(map_err)?;
+    let found = conn
+        .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+        .map_err(map_err)?;
+    Ok((conn, found))
+}
+
+/// Narrowly scoped recovery open invoked only when a `RecoverRollback` read
+/// encounters `SQLITE_READONLY_ROLLBACK`: opens without creation so SQLite
+/// rolls back the interrupted write's hot journal, then closes immediately.
+fn open_recover_rollback(store: &'static str, path: &Path) -> Result<(), StoreError> {
+    let sql = StoreError::sqlite(store, path);
+    let conn = crate::fsx::open_database(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(&sql)?;
+    conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .map_err(&sql)?;
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(&sql)?;
+    let _ = stored_version(&conn, store, path)?;
+    Ok(())
 }
 
 /// The per-computer writer lock. Re-entrant within one process: a write
@@ -839,7 +849,7 @@ impl StoreDb {
             })
             .map_err(&sql)?;
         if busy != 0 || log != 0 || checkpointed != 0 {
-            let wal = _snapshot::sidecar(&self.path, "-wal");
+            let wal = sidecar(&self.path, "-wal");
             return Err(StoreError::invalid(
                 self.store,
                 &self.path,
@@ -961,10 +971,6 @@ fn protect(path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn configure(conn: &Connection, store: &'static str, path: &Path) -> Result<(), StoreError> {
-    configure_with(conn, store, path, SyncMode::Full, BUSY_TIMEOUT)
-}
-
 fn configure_with(
     conn: &Connection,
     store: &'static str,
@@ -1073,28 +1079,21 @@ fn migrate_with(
     Ok(migrate_store(conn, &store, Behind::Admit, ctx)?)
 }
 
-/// Inspect an existing SQLite store; the connection permits queries only.
-/// A process that has not opened the file through SQLite reads an in-memory
-/// image, without opening a disk connection or creating sidecars; one that
-/// has reads the file live.
+/// Inspect an existing SQLite store strictly read-only through SQLite
+/// (`SQLITE_OPEN_READ_ONLY`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, `query_only`).
 pub fn inspect_file(path: &Path) -> Result<Option<Connection>, StateDbError> {
     refuse_database_links(STATE_DATABASE, path)?;
     if !path.exists() {
         return Ok(None);
     }
-    let conn = match _snapshot::read(STATE_DATABASE, path)? {
-        Some(conn) => conn,
-        None => open_live(STATE_DATABASE, path)?,
-    };
-    conn.pragma_update(None, "query_only", true)
-        .map_err(StateDbError::sqlite(path))?;
+    let (conn, _) = open_readonly(STATE_DATABASE, path)?;
     Ok(Some(conn))
 }
 
 fn refuse_database_links(store: &'static str, path: &Path) -> Result<(), StoreError> {
     refuse_link(store, path)?;
     for suffix in ["-wal", "-shm", "-journal"] {
-        refuse_link(store, &_snapshot::sidecar(path, suffix))?;
+        refuse_link(store, &sidecar(path, suffix))?;
     }
     Ok(())
 }
@@ -2597,7 +2596,7 @@ mod tests {
 
         // Once the reader closes, reclaim_truncate succeeds and empties the WAL.
         db.reclaim_truncate().unwrap();
-        let wal = _snapshot::sidecar(&store.file, "-wal");
+        let wal = sidecar(&store.file, "-wal");
         let wal_len = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
         assert_eq!(wal_len, 0);
     }

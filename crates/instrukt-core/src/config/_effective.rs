@@ -19,9 +19,11 @@ use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug};
 
 /// A ref the runner watches (`events.watch`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WatchedRef {
     pub remote: String,
+    #[serde(rename = "ref")]
     pub git_ref: String,
 }
 
@@ -642,22 +644,11 @@ impl Configuration {
         let Some(list) = self.at(&["events", "watch"]) else {
             return Ok(Vec::new());
         };
-        let items = list
-            .as_sequence()
-            .ok_or_else(|| invalid("events.watch", "is not a list"))?;
-        items
-            .iter()
-            .map(|item| {
-                let field = |name: &str| item.get(name).and_then(Value::as_str).map(str::to_owned);
-                match (field("remote"), field("ref")) {
-                    (Some(remote), Some(git_ref)) => Ok(WatchedRef { remote, git_ref }),
-                    _ => Err(invalid(
-                        "events.watch",
-                        "holds an entry without `remote` and `ref`",
-                    )),
-                }
-            })
-            .collect()
+        if !list.is_sequence() {
+            return Err(invalid("events.watch", "is not a list"));
+        }
+        serde_yaml_ng::from_value(list.clone())
+            .map_err(|_| invalid("events.watch", "holds an entry without `remote` and `ref`"))
     }
 
     /// Whether the project opted in to automatic review (`review.automatic`).
@@ -728,9 +719,9 @@ impl Configuration {
 
     /// `runner.sweep` safety-sweep cadence (defaults to [`super::_sweep::DEFAULT_SWEEP`]).
     pub fn runner_sweep(&self) -> Result<std::time::Duration, ConfigError> {
-        match self.str_at(&["runner", "sweep"])? {
-            None => Ok(super::_sweep::DEFAULT_SWEEP),
-            Some(text) => super::_sweep::parse(text)
+        match self.at(&["runner", "sweep"]) {
+            None | Some(Value::Null) => Ok(super::_sweep::DEFAULT_SWEEP),
+            Some(value) => super::_sweep::parse_value(value)
                 .map_err(|refusal| invalid(super::_sweep::RUNNER_SWEEP_KEY, &refusal.reason())),
         }
     }
@@ -756,10 +747,13 @@ impl Configuration {
 
     /// Whether the machine's wake-up is installed (`ticks`, default on).
     pub fn ticks_enabled(&self) -> Result<bool, ConfigError> {
-        match self.str_at(&["ticks"])? {
-            None | Some("on") => Ok(true),
-            Some("off") => Ok(false),
-            Some(_) => Err(invalid("ticks", "is not `on` or `off`")),
+        match self.at(&["ticks"]) {
+            None | Some(Value::Null) => Ok(true),
+            Some(value) => match serde_yaml_ng::from_value::<_schema::OnOff>(value.clone()) {
+                Ok(_schema::OnOff::On) => Ok(true),
+                Ok(_schema::OnOff::Off) => Ok(false),
+                Err(_) => Err(invalid("ticks", "is not `on` or `off`")),
+            },
         }
     }
 
@@ -767,18 +761,21 @@ impl Configuration {
     /// setup is owed; a reference selects the existing board to reconcile.
     pub fn board(&self) -> Result<Option<BoardRef>, ConfigError> {
         match self.at(&["board"]) {
-            None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(None),
+            None | Some(Value::Null) => Ok(None),
             Some(Value::Bool(true)) => Err(invalid(
                 "board",
                 "names no project; set it to the GitHub project `<owner>/<number>`, or `false`",
             )),
-            Some(Value::String(text)) => board_ref(text)
-                .map(Some)
-                .ok_or_else(|| invalid("board", "is not `<owner>/<number>`")),
-            Some(_) => Err(invalid(
-                "board",
-                "is not `false` or a GitHub project `<owner>/<number>`",
-            )),
+            Some(value) => match serde_yaml_ng::from_value::<_schema::BoardWire>(value.clone()) {
+                Ok(_schema::BoardWire::Disabled(_)) => Ok(None),
+                Ok(_schema::BoardWire::Project(text)) => board_ref(&text)
+                    .map(Some)
+                    .ok_or_else(|| invalid("board", "is not `<owner>/<number>`")),
+                Err(_) => Err(invalid(
+                    "board",
+                    "is not `false` or a GitHub project `<owner>/<number>`",
+                )),
+            },
         }
     }
 
@@ -787,15 +784,11 @@ impl Configuration {
         let Some(list) = self.at(&["requires"]) else {
             return Ok(Vec::new());
         };
-        list.as_sequence()
-            .ok_or_else(|| invalid("requires", "is not a list"))?
-            .iter()
-            .map(|item| {
-                item.as_str()
-                    .and_then(Module::from_key)
-                    .ok_or_else(|| invalid("requires", "names an unknown module"))
-            })
-            .collect()
+        if !list.is_sequence() {
+            return Err(invalid("requires", "is not a list"));
+        }
+        serde_yaml_ng::from_value(list.clone())
+            .map_err(|_| invalid("requires", "names an unknown module"))
     }
 
     fn at(&self, path: &[&str]) -> Option<&Value> {
