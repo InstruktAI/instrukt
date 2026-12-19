@@ -1,6 +1,6 @@
 ---
-description: Route, execute, and manage reminders, follow-ups, and scheduled actions in company conversations using live runtime scheduling while routing company-wide recurring actions through workspace administrator approval.
-activation_trigger: A person asks to set, list, change, or cancel a reminder, follow-up, or scheduled action in a company conversation, or an unattended scheduled task fires in that conversation.
+description: Route, execute, and manage reminders, follow-ups, and scheduled actions in company conversations using native scheduled messages, personal runtime scheduling, and committed company.yaml scheduled procedures.
+activation_trigger: A person asks to set, list, change, pause, or cancel a reminder, follow-up, or scheduled action in a company conversation, or an unattended scheduled task fires in that conversation.
 visibility: local
 ---
 
@@ -16,12 +16,13 @@ Route every reminder, follow-up, and scheduled action raised in a company
 conversation to the right owner — preferring native zero-token scheduled chat
 messages (`instrukt company message --at` and
 `instrukt company scheduled list|cancel`) for one-off no-action reminders when
-supported by the connector and falling back to live runtime scheduling
-primitives otherwise — keep personal schedules inspectable and cancellable per
-member, execute
-unattended scheduled wakeups strictly within the recorded requester's scope and
-unattended authentication boundary, and require workspace administrator
-approval before creating company-wide recurring actions
+supported by the connector, runtime scheduling primitives for personal
+recurring or action schedules, and committed `company.yaml` `procedures`
+configured via `instrukt config patch --company <name>` for company-wide
+recurring routines — keep personal schedules inspectable and cancellable per
+member, execute unattended scheduled wakeups strictly within the recorded
+requester's scope and unattended authentication boundary, and require workspace
+administrator approval before changing company-wide recurring routines
 (`general/principle/agent-boundaries`, `general/principle/origin-routing`,
 `general/policy/snippet-value-contract`).
 
@@ -37,11 +38,16 @@ approval before creating company-wide recurring actions
   - **Scheduled wakeup:** an unattended turn triggered by a previously
     scheduled task created under this procedure, arriving without a platform
     member envelope.
-- Access to native scheduled chat messaging (`instrukt company message --at`,
-  `instrukt company scheduled list`, `instrukt company scheduled cancel`) when
-  supported by the connector, the runtime's native scheduling primitives
-  (scheduling, listing, and deleting scheduled tasks), and the messaging
-  commands in `company/procedure/assistance` (`instrukt company reply`,
+- Access to company configuration and discovery commands
+  (`instrukt config schema --company <name>`,
+  `instrukt docs index --areas procedure`,
+  `instrukt config get --company <name>`,
+  `instrukt config patch --company <name>`), native scheduled chat messaging
+  (`instrukt company message --at`, `instrukt company scheduled list`,
+  `instrukt company scheduled cancel`) when supported by the connector, the
+  runtime's native scheduling primitives (scheduling, listing, and deleting
+  scheduled tasks), and the messaging commands in
+  `company/procedure/assistance` (`instrukt company reply`,
   `instrukt company message`, `instrukt company channels`,
   `instrukt company members`).
 
@@ -95,28 +101,57 @@ approval before creating company-wide recurring actions
      during offboarding.
    - **Company-wide recurring action (reaches others, is business-critical,
      mutates shared company state, or needs shared administrator control):**
-     Surface company ownership plainly. Company-wide recurring actions require
-     verified workspace administrator approval (`admin=true`):
+     Surface company ownership plainly. Company-wide recurring routines live in
+     committed `company.yaml` under `procedures.<key>` (evaluated in the
+     company's committed `timezone` on `instrukt tick` into dedicated
+     unattended standing sessions) and require verified workspace administrator
+     approval (`admin=true`):
+     - **Discover available routines and fields deterministically:** Inspect
+       allowed `company.yaml` fields with
+       `instrukt config schema --company <name> procedures` (and `timezone`)
+       and discover delivered published procedures plus any advisory
+       `default_schedule` / `default_catch_up` suggestions with
+       `instrukt docs index --areas procedure` (narrowing with
+       `--domain <domain>` or `--project company-<name>` as needed). Advisory
+       defaults never activate on their own.
      - **Verified workspace administrator (`admin=true`):** Confirm the
-       cadence, timezone, target channel or recipients, and company-scoped
-       service credentials, then schedule the task via the runtime's native
-       scheduling primitive tagged `[company]` in its title. Keep the active
-       cadence and runtime task state solely in the runtime's scheduled-task
-       registry — never copy runtime-owned schedules into company knowledge
+       procedure, entry slug key, five-field cron cadence, `timezone` (if not
+       already set in `company.yaml`), `catch_up` (`once` default or `skip`),
+       target channel or recipients, and company-scoped service credentials.
+       Apply the change atomically with
+       `instrukt config patch --company <name> --revision <rev> --yaml ...`
+       (never hand-editing `company.yaml`) and commit `company.yaml` to the
+       company repository's default branch so runner admission activates it:
+       - **Turn on a shared domain routine out of the box:** Reference its
+         canonical domain ID directly (for example
+         `erpnext/procedure/overdue-invoice-digest`) with no wrapper file.
+       - **Pause or resume a routine:** Patch `procedures.<key>.enabled` to
+         `false` (or `true`) while preserving its procedure, schedule, and
+         catch-up settings.
+       - **Reschedule:** Patch `procedures.<key>.schedule` (or top-level
+         `timezone`).
+       - **Override a shared domain routine with company-specific behavior:**
+         Author a company-owned procedure under
+         `docs/project/procedure/<slug>.md` with `visibility: local` (so it can
+         require shared domain procedures in `## Required reads` without
+         crossing standalone skill boundaries while staying readable to the
+         company's own sessions), publish/commit it on the default branch, and
+         patch `procedures.<key>.procedure` to
+         `project/company-<name>/procedure/<slug>`.
+       Keep active schedules and pause toggles strictly in `company.yaml` —
+       never duplicate active schedules inside Markdown prose or frontmatter
        (`general/policy/snippet-value-contract`,
-       `general/principle/agent-boundaries`), because administrators inspect
-       and manage live `[company]` tasks directly through Step 6. Company
-       knowledge holds only durable company policies or role responsibilities
-       that remain true independently of any individual runtime task.
-     - **Non-administrator (`admin=false`):** Create no company-wide scheduled
-       task before a workspace administrator approves it. Route the proposal
-       (naming the requester by canonical email, the intended action, cadence,
-       timezone, and target channel or recipients) through the company's
-       designated knowledge-review channel (default `#knowledge`, verified via
-       `instrukt company channels`) or the direct-message administrator
-       fallback, following the exact non-administrator approval and closure
-       flow in `company/procedure/assistance` Step 3. Create the scheduled task
-       only during a verified `admin=true` approval turn.
+       `general/principle/agent-boundaries`).
+     - **Non-administrator (`admin=false`):** Never patch `company.yaml` or
+       create a company-wide recurring routine before a workspace administrator
+       approves it. Route the proposal (naming the requester by canonical
+       email, the intended procedure or action, cadence, timezone, and target
+       channel or recipients) through the company's designated knowledge-review
+       channel (default `#knowledge`, verified via `instrukt company channels`)
+       or the direct-message administrator fallback, following the exact
+       non-administrator approval and closure flow in
+       `company/procedure/assistance` Step 3. Patch `company.yaml` only during
+       a verified `admin=true` approval turn.
 3. **Hold the unattended authentication boundary before scheduling.**
    Unattended scheduled runs execute outside an interactive speaker turn and
    can use team chat (`instrukt company message` and `instrukt company reply`)
@@ -144,23 +179,31 @@ approval before creating company-wide recurring actions
    - Deliver the result solely to the destination recorded in the prompt via
      `instrukt company reply` or `instrukt company message`, keeping reasoning
      and tool details off the channel (`company/procedure/assistance` Step 5).
-6. **List, update, or cancel schedules on request.**
-   - Inspect both native scheduled chat messages (via
+6. **List, update, pause, or cancel schedules on request.**
+   - Inspect company scheduled procedures from `company.yaml` (via
+     `instrukt config get --company <name> procedures` and `timezone`), native
+     scheduled chat messages (via
      `instrukt company scheduled list [--to <target>]`, skipping silently when
-     the connector reports native scheduled messages unsupported) and runtime
+     the connector reports native scheduled messages unsupported), and runtime
      scheduled tasks (via the runtime's native list-scheduled-tasks primitive):
      filter to `--to <canonical-email>` and `[<canonical-email>]` for a
      member's own schedules. A verified workspace administrator (`admin=true`)
-     may inspect channel-scoped native schedules and `[company]` runtime
+     may inspect `company.yaml` scheduled procedures (enabled and paused),
+     channel-scoped native schedules, and any legacy `[company]` runtime
      schedules in any conversation, and may inspect all pending native
      scheduled messages (unfiltered `instrukt company scheduled list`) and all
      members' `[<canonical-email>]` runtime tasks (including for offboarding
      audits) in a direct message (`admin=true` and `direct=true`); if an
      administrator asks for other members' personal schedules in a channel
-     (`direct=false`), list only `[company]` and channel schedules there and
-     invite them to message directly so personal reminders stay private.
-   - Delete or replace only schedules belonging to the requesting member — or
-     any schedule when requested by a verified workspace administrator — via
+     (`direct=false`), list only company and channel schedules there and invite
+     them to message directly so personal reminders stay private.
+   - Update, pause (`enabled: false`), resume (`enabled: true`), override
+     (`procedure`), or remove company scheduled procedures only on a verified
+     workspace administrator request via
+     `instrukt config patch --company <name>` (and commit `company.yaml` to the
+     default branch). Delete or replace personal or legacy runtime schedules
+     belonging to the requesting member — or any schedule when requested by a
+     verified workspace administrator — via
      `instrukt company scheduled cancel --id <id> [--conversation <conversation>]`
      for native scheduled messages and the runtime's native delete and schedule
      primitives for runtime tasks, and confirm the outcome via
@@ -168,15 +211,18 @@ approval before creating company-wide recurring actions
 
 ## Outputs
 
-A native scheduled chat message created, listed, or cancelled via
-`instrukt company message --at` and `instrukt company scheduled list|cancel`;
-a scheduled task created, listed, updated, or deleted via the runtime's native
-scheduling primitives with `[<canonical-email>]` (or `[company]`) ownership
-tagging and explicit requester/action/destination prompt fields; a bounded
-unattended wakeup result delivered solely to its recorded destination; or a
-company-wide routine proposal routed for workspace administrator approval via
-`company/procedure/assistance` Step 3 — confirmed in plain business words via
-`instrukt company reply` or `instrukt company message`.
+A company scheduled procedure configured, paused, resumed, rescheduled,
+overridden, or removed in committed `company.yaml` via
+`instrukt config patch --company <name>`; a native scheduled chat message
+created, listed, or cancelled via `instrukt company message --at` and
+`instrukt company scheduled list|cancel`; a personal scheduled task created,
+listed, updated, or deleted via the runtime's native scheduling primitives with
+`[<canonical-email>]` ownership tagging and explicit requester/action/destination
+prompt fields; a bounded unattended wakeup result delivered solely to its
+recorded destination; or a company-wide routine proposal routed for workspace
+administrator approval via `company/procedure/assistance` Step 3 — confirmed in
+plain business words via `instrukt company reply` or
+`instrukt company message`.
 
 ## Recovery
 

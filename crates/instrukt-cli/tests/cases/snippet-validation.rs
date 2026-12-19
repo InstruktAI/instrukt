@@ -1053,3 +1053,107 @@ fn visibility_levels_and_required_read_closure_are_enforced() {
     assert!(!failed.success, "{}", failed.err);
     insta::assert_snapshot!("visibility_gating_and_closure_findings", failed.out);
 }
+
+// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV10
+#[test]
+fn advisory_default_schedule_and_catch_up_are_validated_on_procedures() {
+    let env = TestEnv::new();
+    let repo = project(&env);
+
+    repo.write(
+        "docs/domain/erpnext/index.yaml",
+        "description: ERPNext routines.\nskill: false\nlisted:\n  - erpnext/procedure/weekly-nudge\n",
+    )
+    .write(
+        "docs/domain/erpnext/procedure/weekly-nudge.md",
+        &snippet(
+            "procedure",
+            "default_schedule: '0 14 * * 5'\ndefault_catch_up: skip\n",
+            "",
+        ),
+    )
+    .write(
+        "docs/project/index.yaml",
+        "listed: []\n",
+    )
+    .write(
+        "docs/project/procedure/triggered-with-default.md",
+        &snippet(
+            "procedure",
+            "activation_trigger: When an admin asks for a check.\ndefault_schedule: '30 9 * * 1'\n",
+            "",
+        ),
+    );
+
+    let clean = validate(&env, &repo, &[]);
+    assert!(clean.success, "{}{}", clean.out, clean.err);
+    assert!(
+        clean.out.lines().all(|line| line.starts_with("notice: ")),
+        "{}",
+        clean.out
+    );
+
+    // Misplaced or malformed advisory schedule defaults all fail validation.
+    repo.write(
+        "docs/system/procedure/sys-bad.md",
+        &snippet("procedure", "default_schedule: '0 9 * * 1'\n", ""),
+    )
+    .write(
+        "docs/domain/erpnext/concept/non-proc-bad.md",
+        &snippet("concept", "default_schedule: '0 9 * * 1'\n", ""),
+    )
+    .write(
+        "docs/domain/erpnext/procedure/orphan-catch-up.md",
+        &snippet("procedure", "default_catch_up: once\n", ""),
+    )
+    .write(
+        "docs/domain/erpnext/procedure/bad-cron.md",
+        &snippet("procedure", "default_schedule: '60 9 * * 1'\n", ""),
+    )
+    .write(
+        "docs/domain/erpnext/procedure/bad-catch-up.md",
+        &snippet(
+            "procedure",
+            "default_schedule: '0 9 * * 1'\ndefault_catch_up: always\n",
+            "",
+        ),
+    );
+
+    let failed = validate(&env, &repo, &[]);
+    assert!(!failed.success, "{}", failed.err);
+    assert!(
+        failed
+            .out
+            .contains("docs/system/procedure/sys-bad.md: frontmatter-default-schedule-misplaced"),
+        "{}",
+        failed.out
+    );
+    assert!(
+        failed.out.contains(
+            "docs/domain/erpnext/concept/non-proc-bad.md: frontmatter-procedure-field-misplaced"
+        ),
+        "{}",
+        failed.out
+    );
+    assert!(
+        failed.out.contains(
+            "docs/domain/erpnext/procedure/orphan-catch-up.md: frontmatter-default-schedule-misplaced"
+        ),
+        "{}",
+        failed.out
+    );
+    assert!(
+        failed.out.contains(
+            "docs/domain/erpnext/procedure/bad-cron.md: frontmatter-default-schedule-invalid"
+        ),
+        "{}",
+        failed.out
+    );
+    assert!(
+        failed.out.contains(
+            "docs/domain/erpnext/procedure/bad-catch-up.md: frontmatter-default-catch-up-invalid"
+        ),
+        "{}",
+        failed.out
+    );
+}

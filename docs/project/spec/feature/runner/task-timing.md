@@ -96,7 +96,6 @@ or preparer to wake. The broker owns pending work across interruptions
 (`project/instrukt/principle/one-home-per-concern`,
 `project/instrukt/spec/domain/runner`).
 
-<!-- planned:company-scheduled-procedures -->
 ### Scheduled procedures
 
 On each runner wake (`instrukt tick` and `instrukt run`'s periodic wake),
@@ -124,18 +123,20 @@ in `company.yaml` run.
   per-procedure occurrence table is introduced. In the wake transaction, the
   runner appends one declared `state` event
   (`project/instrukt/spec/feature/runner/event-envelope`) per due scheduled
-  entry with origin `company:<name>` and deterministic occurrence identity over
+  entry (`runner.company_procedure_due`, subject `job:<company>/<entry_key>`)
+  with origin `company:<name>` and deterministic occurrence identity over
   `(entry key, canonical procedure ID, company:<name>, scheduled UTC occurrence)`,
-  carrying the entry key, canonical procedure ID, effective role (`role` or
-  `event-handler`), scheduled UTC occurrence, resolved timezone, local
-  wall-clock time, and catch-up status. Routing to the matching procedure's
-  standing responsibility and superseding any older still-undelivered state
-  event belong to
+  carrying the company slug, entry key, canonical procedure ID, optional role
+  override, scheduled UTC occurrence, resolved timezone, local wall-clock time,
+  and catch-up status. Keying subject by `job:<company>/<entry_key>` scopes
+  state-event supersession per entry so two entries targeting the same
+  procedure never cancel each other on the same wake. Routing to the matching
+  procedure's standing responsibility and superseding any older still-undelivered
+  state event belong to
   `project/instrukt/spec/feature/runner/procedure-subscription-routing`,
   `project/instrukt/spec/feature/runner/procedure-standing-agent`, and
   `project/instrukt/spec/feature/runner/procedure-event-delivery`
   (`project/instrukt/principle/one-home-per-concern`).
-<!-- /planned:company-scheduled-procedures -->
 
 ### Scheduler locations and active wake-up
 
@@ -227,7 +228,6 @@ Then the first eligible pickup wakes that conversation to run the task
 And after success further wake-ups leave the task delivered without another run
 ```
 
-<!-- planned:company-scheduled-procedures -->
 ### UC-TT8: Evaluate configured company scheduled procedures in the company timezone independently of todos
 
 ```gherkin
@@ -245,7 +245,6 @@ Scenario Outline: Evaluate a company's configured scheduled procedure in its tim
     | enabled  | skip   | after several occurrences passed in the company timezone         | no scheduled due event is emitted for the missed runs                                |
     | disabled | once   | at the scheduled minute in the company timezone                  | no scheduled due event is emitted while paused                                       |
 ```
-<!-- /planned:company-scheduled-procedures -->
 
 ## Known caveats
 

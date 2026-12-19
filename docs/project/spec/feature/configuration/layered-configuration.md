@@ -470,7 +470,6 @@ without withholding its other capabilities
 since prerequisites are checked where they enter
 (`sdlc/principle/design-fundamentals`, Fail Fast).
 
-<!-- planned:company-scheduled-procedures -->
 `timezone` (optional IANA timezone identifier, such as `Europe/Lisbon`) and
 `procedures` (optional map of slug-keyed scheduled procedure entries carrying
 `procedure`, `schedule`, optional `catch_up: once | skip`, optional
@@ -484,7 +483,6 @@ evaluation consumes the admitted values from the committed default branch
 (`project/instrukt/spec/feature/configuration/company-homes`, Timezone and
 Scheduled procedures; `project/instrukt/spec/feature/runner/task-timing`,
 Scheduled procedures).
-<!-- /planned:company-scheduled-procedures -->
 
 Runtime choice is global-only: a cloned repository does not decide which runtime
 executes on the machine. Procedures run checks as the project documents them;

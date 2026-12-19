@@ -309,7 +309,6 @@ profile, provider instance, or credential of its own. A name the machine's
 the profile; an empty list is a finding naming the company. A home without
 `profiles` uses the machine-wide mapping.
 
-<!-- planned:company-scheduled-procedures -->
 ### Timezone
 
 `timezone` is an optional IANA timezone identifier (such as `Europe/Lisbon`) in
@@ -335,7 +334,7 @@ this company home independently of `modules.todos`:
 | `schedule` | Required non-empty five-field cron expression in the grammar owned by `project/instrukt/spec/feature/runner/task-timing`. |
 | `catch_up` | Optional missed-run policy: `once` (default when omitted) or `skip`. |
 | `enabled` | Optional boolean, default `true`. `false` pauses evaluation while preserving the entry's `procedure`, `schedule`, `catch_up`, and `role`. |
-| `role` | Optional non-blank role name overriding the standing default `event-handler` (`project/instrukt/spec/feature/configuration/roles-and-capabilities`). |
+| `role` | Optional non-blank role name overriding the referenced procedure's declared role (if any) and the standing default `event-handler` (`project/instrukt/spec/feature/configuration/roles-and-capabilities`). |
 
 Unknown entry keys, malformed slugs or snippet IDs, out-of-reach procedure IDs
 (`system/...` or another project/company), invalid five-field cron expressions,
@@ -351,7 +350,6 @@ done by pointing `procedures.<key>.procedure` to a company-owned
 upstream procedure through `## Required reads`) without changing the entry key,
 schedule, or pause state. Runner admission reads `procedures` exclusively from
 the committed canonical default branch of the company repository.
-<!-- /planned:company-scheduled-procedures -->
 
 ## Use cases
 
@@ -450,7 +448,6 @@ But when a symbolic link is committed in place of the company's settings documen
 Then runner admission refuses that document without following the link
 ```
 
-<!-- planned:company-scheduled-procedures -->
 ### UC-CH10: Configure a company's timezone in its settings document
 
 ```gherkin
@@ -470,7 +467,6 @@ Then validation and configuration writes accept the declaration and patching ena
 But when an entry references a system procedure, another project's procedure, a missing published procedure, an invalid cron expression, an invalid catch_up, a non-boolean enabled flag, an unknown key, or is declared in a global or project layer
 Then validation reports the offending field and configuration writes refuse it
 ```
-<!-- /planned:company-scheduled-procedures -->
 
 ## Known caveats
 

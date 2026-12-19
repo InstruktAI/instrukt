@@ -73,7 +73,6 @@ and role-list lookup run only when the project explicitly declares
 `workflow.domain` or contains a non-subscribed project procedure declaring a
 `role`. With todos off that lookup does not run.
 
-<!-- planned:company-scheduled-procedures -->
 Advisory schedule defaults (`default_schedule` and optional `default_catch_up: once | skip` in
 frontmatter, `general/spec/snippet-authoring-schema`) follow the same
 structural validation boundary:
@@ -87,7 +86,6 @@ structural validation boundary:
 - Because these fields are strictly advisory catalog metadata (never activating
   execution on their own), they do not conflict with `activation_trigger` or
   `subscriptions` and do not change launch-root or index-selection rules.
-<!-- /planned:company-scheduled-procedures -->
 
 Procedure `dispatch` is removed from frontmatter. Selection is validated in
 `agents.yaml` under `project/instrukt/spec/feature/configuration/agent-selection`;
@@ -302,7 +300,6 @@ When a snippet declares an unrecognized `visibility` value
 Then validation reports `frontmatter-visibility-invalid` naming the file and value and fails non-zero
 ```
 
-<!-- planned:company-scheduled-procedures -->
 ### UC-SV10: Validate advisory schedule defaults on domain and project procedures
 
 ```gherkin
@@ -312,7 +309,6 @@ Then validation accepts the advisory metadata without treating it as an activati
 But when default_schedule or default_catch_up appears in docs/system/, on a non-procedure snippet, with default_catch_up lacking default_schedule, or with an invalid cron expression or catch-up value
 Then validation reports the offending finding and fails non-zero
 ```
-<!-- /planned:company-scheduled-procedures -->
 
 ## Known caveats
 

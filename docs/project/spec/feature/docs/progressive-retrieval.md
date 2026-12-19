@@ -72,7 +72,6 @@ IDs reports each of them.
   pending material. Entries are ordered by taxonomy (principle, concept,
   policy, procedure, design, spec, adr), then scope, then id.
 
-<!-- planned:company-scheduled-procedures -->
 - **Advisory schedule metadata:** a delivered procedure declaring
   `default_schedule` (`general/spec/snippet-authoring-schema`) carries an
   advisory suffix `(default schedule: <expr>, catch_up: <once|skip>)` on its
@@ -80,7 +79,6 @@ IDs reports each of them.
   `instrukt docs index --areas procedure` (optionally narrowed by `--domain` or
   `--project`) deterministically surfaces ready-to-configure recurring
   procedures without activating any schedule on its own.
-<!-- /planned:company-scheduled-procedures -->
 - **Shape:** a header naming the available filters, the entries, a closing
   line directing the caller to `instrukt docs get` with the ids of interest,
   and a note explaining the pending suffixes and the `--target` view.

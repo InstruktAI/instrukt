@@ -52,7 +52,6 @@ assignment. The role's class and grants follow
 responsibility identity alone supplies no extra command grant. A human-lineage
 conversation is not adopted merely because it reads the same procedure in the same checkout.
 
-<!-- planned:company-scheduled-procedures -->
 ### Scheduled standing responsibilities
 
 A scheduled company procedure configured in committed `company.yaml`
@@ -67,7 +66,8 @@ rollover, and input-log delivery pipeline as subscribed responsibilities.
 - **Execution home and role defaults.** Every scheduled company procedure runs
   in `company:<name>` (`~/.instrukt/companies/<name>/`) using `company.yaml`'s
   `profiles`. Its effective role is the `company.yaml` entry's configured
-  `role`, or the standing default `event-handler` when omitted
+  `role`, falling back to the referenced procedure's own declared `role`
+  frontmatter when present, and otherwise the standing default `event-handler`
   (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
   Pointing `procedures.<key>.procedure` from a shared domain procedure to a
   company-owned override (`project/company-<name>/procedure/...`) resolves a
@@ -83,7 +83,6 @@ rollover, and input-log delivery pipeline as subscribed responsibilities.
   local wall-clock time, and catch-up status, and `procedure-event-delivery`'s
   existing state-event supersession governs coalescing of any older unselected
   wake.
-<!-- /planned:company-scheduled-procedures -->
 
 ### Serialized adapter resolution
 
@@ -438,7 +437,6 @@ Then the standing agent starts in the platform's machine-local execution home wi
 And no unrelated project checkout or company home substitutes for it and the agent acquires no company context
 ```
 
-<!-- planned:company-scheduled-procedures -->
 ### UC-PSA32: Wake a scheduled company procedure in its own unattended standing session
 
 ```gherkin
@@ -447,7 +445,6 @@ When a scheduled occurrence becomes due in the company's timezone
 Then the runner starts or wakes one dedicated unattended only-at-entry standing session for that procedure in the company home with its company-scoped assignment and no human speaker identity
 And a subsequent due occurrence wakes that same standing session rather than starting a second session
 ```
-<!-- /planned:company-scheduled-procedures -->
 
 ## Known caveats
 
