@@ -63,17 +63,18 @@ fn maintenance_worker_yields_when_live_run_takes_over_before_swap() -> Result<()
 
     let barrier_entered = env.path("takeover-barrier-entered");
     let barrier_release = env.path("takeover-barrier-release");
-    let _sha_b = fixture.commit_package(
+    let sha_b = fixture.commit_package(
         "0.1.0",
         "canonical",
         Some((&barrier_entered, &barrier_release)),
         "commit B for takeover check",
     )?;
+    super::main_ci(&fake, &sha_b, "success")?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick"]).success();
     common::wait_until(
-        "maintenance worker reaches test barrier",
+        "maintenance worker reaches build barrier",
         Duration::from_secs(60),
         || barrier_entered.exists(),
     );

@@ -1,7 +1,8 @@
 //! Ancestry evidence for ordering local canonical `main` builds against
 //! published `edge` releases (`project/instrukt/spec/domain/runner`).
 //!
-//! Provides both:
+//! Provides:
+//! - Exact Linux CI evidence before acquiring canonical source.
 //! - Remote GitHub ref + compare proofs when no local canonical Git graph is
 //!   fetched (e.g., an active local build after checkout removal).
 //! - Local private-repository Git graph checks used by the host build path.
@@ -11,7 +12,10 @@ use std::time::Duration;
 
 use instrukt_core::git;
 use instrukt_outside::http::{read_bounded_body, redact_url, send_metered};
-use instrukt_outside::{CallKey, CallMeter, ChargeRule};
+use instrukt_outside::{
+    Attempted, CallKey, CallMeter, ChargeRule, Extent, Gate, Key, Named, Reason, Settings, Tried,
+    Unavailable,
+};
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -22,8 +26,8 @@ use super::_poll::{
 };
 use super::_state::Sha1Commit;
 
-/// Maximum JSON response body read for GitHub ref/compare ancestry queries.
-const MAX_ANCESTRY_JSON_BYTES: usize = 256 * 1024;
+/// Maximum JSON response body read for GitHub ancestry and workflow queries.
+const MAX_EVIDENCE_JSON_BYTES: usize = 256 * 1024;
 
 /// Caller identifier recorded in `CallMeter` for remote ref/compare queries.
 pub(crate) const ANCESTRY_CALLER: &str = "runner.self_update.ancestry";
@@ -67,6 +71,119 @@ struct GitRefObject {
 #[derive(Debug, Deserialize)]
 struct GitCompareResponse {
     status: String,
+}
+
+#[derive(Deserialize)]
+struct WorkflowRuns {
+    total_count: usize,
+    workflow_runs: Vec<WorkflowRun>,
+}
+
+#[derive(Clone, Deserialize)]
+struct WorkflowRun {
+    id: u64,
+    run_attempt: u64,
+    repository: Repository,
+    head_repository: Repository,
+    head_branch: String,
+    head_sha: String,
+    event: String,
+    status: String,
+    conclusion: Option<String>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Repository {
+    full_name: String,
+}
+
+impl WorkflowRuns {
+    // Match the exact-revision proof in scripts/ci-evidence.py. A successful
+    // older run must not mask a pending or failed rerun.
+    fn confirms(&self, tip: &Sha1Commit) -> bool {
+        self.total_count == self.workflow_runs.len()
+            && self
+                .workflow_runs
+                .iter()
+                .max_by_key(|run| (run.id, run.run_attempt))
+                .is_some_and(|run| {
+                    run.repository.full_name == RELEASE_REPOSITORY
+                        && run.head_repository.full_name == RELEASE_REPOSITORY
+                        && run.head_branch == "main"
+                        && run.event == "push"
+                        && run.head_sha == tip.as_str()
+                        && run.status == "completed"
+                        && run.conclusion.as_deref() == Some("success")
+                })
+    }
+}
+
+/// One bounded, metered read against the same API as the release poll.
+pub(super) fn confirm_main_ci(
+    api_base: &str,
+    tip: &Sha1Commit,
+    now: Timestamp,
+    gate: Option<&Gate>,
+    meter: Option<&CallMeter>,
+) -> Result<(bool, Timestamp), RemoteAncestryError> {
+    let fetch = || fetch_main_ci(api_base, tip, now, meter);
+    let Some(gate) = gate else {
+        return fetch();
+    };
+    let key = Key::new("github-actions", [RELEASE_REPOSITORY]).item("ci.yml");
+    match gate.attempt(&key, &Settings::default(), || match fetch() {
+        Ok(proof) => Tried::Done(proof),
+        Err(err @ RemoteAncestryError::TemporaryUnavailable { next_poll_at, .. }) => {
+            Tried::Unavailable(
+                Unavailable {
+                    reason: Reason::Unavailable { status: None },
+                    extent: Extent::Scope,
+                    named: Some(Named::At(next_poll_at)),
+                },
+                err,
+            )
+        }
+        Err(err @ RemoteAncestryError::Defect { .. }) => Tried::Defect(err),
+    }) {
+        Attempted::Done(proof) => Ok(proof),
+        Attempted::Defect(err) => Err(err),
+        Attempted::Wait { wait, error } => {
+            Err(
+                error.unwrap_or_else(|| RemoteAncestryError::TemporaryUnavailable {
+                    reason: format!("Linux CI check deferred: {}", wait.reason()),
+                    next_poll_at: now + MIN_POLL_CADENCE,
+                }),
+            )
+        }
+    }
+}
+
+fn fetch_main_ci(
+    api_base: &str,
+    tip: &Sha1Commit,
+    now: Timestamp,
+    meter: Option<&CallMeter>,
+) -> Result<(bool, Timestamp), RemoteAncestryError> {
+    let client = build_releases_client().map_err(|reason| RemoteAncestryError::Defect {
+        reason,
+        next_poll_at: now + MIN_POLL_CADENCE,
+    })?;
+    let key = CallKey::new(
+        "github",
+        redact_url(api_base).trim_end_matches('/').to_owned(),
+        "runner.self_update.ci",
+    );
+    let url = format!(
+        "{api_base}/repos/{RELEASE_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha={tip}&per_page=10"
+    );
+    let (runs, deadline) = instrukt_outside::runtime::block_on(get_json::<WorkflowRuns>(
+        &client, &url, &key, now, meter,
+    ))
+    .map_err(|err| RemoteAncestryError::TemporaryUnavailable {
+        reason: format!("async runtime unavailable for Linux CI check: {err}"),
+        next_poll_at: now + MIN_POLL_CADENCE,
+    })??;
+    Ok((runs.confirms(tip), deadline))
 }
 
 /// Proves whether the published `edge` release (`published_sha12`) sits on
@@ -255,7 +372,7 @@ async fn get_json<T: for<'de> Deserialize<'de>>(
         None => req.send().await,
     }
     .map_err(|err| RemoteAncestryError::TemporaryUnavailable {
-        reason: format!("GitHub ancestry transport failure: {}", err.without_url()),
+        reason: format!("GitHub evidence transport failure: {}", err.without_url()),
         next_poll_at: now + MIN_POLL_CADENCE,
     })?;
 
@@ -269,28 +386,28 @@ async fn get_json<T: for<'de> Deserialize<'de>>(
         || status.is_server_error()
     {
         return Err(RemoteAncestryError::TemporaryUnavailable {
-            reason: format!("GitHub ancestry endpoint returned HTTP {}", status.as_u16()),
+            reason: format!("GitHub evidence endpoint returned HTTP {}", status.as_u16()),
             next_poll_at,
         });
     }
     if !status.is_success() {
         return Err(RemoteAncestryError::Defect {
             reason: format!(
-                "GitHub ancestry endpoint returned unexpected HTTP {}",
+                "GitHub evidence endpoint returned unexpected HTTP {}",
                 status.as_u16()
             ),
             next_poll_at,
         });
     }
 
-    let body = read_bounded_body(response, MAX_ANCESTRY_JSON_BYTES)
+    let body = read_bounded_body(response, MAX_EVIDENCE_JSON_BYTES)
         .await
         .map_err(|err| RemoteAncestryError::TemporaryUnavailable {
-            reason: format!("reading GitHub ancestry body failed: {err}"),
+            reason: format!("reading GitHub evidence body failed: {err}"),
             next_poll_at,
         })?;
     let parsed = serde_json::from_slice::<T>(&body).map_err(|err| RemoteAncestryError::Defect {
-        reason: format!("malformed GitHub ancestry JSON: {err}"),
+        reason: format!("malformed GitHub evidence JSON: {err}"),
         next_poll_at,
     })?;
     Ok((parsed, next_poll_at))
@@ -472,6 +589,45 @@ fn is_ancestor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_complete_latest_success_on_the_exact_main_push_authorizes_a_build() {
+        let tip = Sha1Commit::parse(&"1".repeat(40)).unwrap();
+        let green = WorkflowRun {
+            id: 1,
+            run_attempt: 1,
+            repository: Repository {
+                full_name: RELEASE_REPOSITORY.into(),
+            },
+            head_repository: Repository {
+                full_name: RELEASE_REPOSITORY.into(),
+            },
+            head_branch: "main".into(),
+            head_sha: tip.to_string(),
+            event: "push".into(),
+            status: "completed".into(),
+            conclusion: Some("success".into()),
+        };
+        let mut runs = WorkflowRuns {
+            total_count: 1,
+            workflow_runs: vec![green],
+        };
+        assert!(runs.confirms(&tip));
+        assert!(!runs.confirms(&Sha1Commit::parse(&"2".repeat(40)).unwrap()));
+        runs.total_count = 2;
+        assert!(!runs.confirms(&tip));
+        let mut rerun = runs.workflow_runs[0].clone();
+        rerun.run_attempt = 2;
+        rerun.status = "in_progress".into();
+        rerun.conclusion = None;
+        runs.workflow_runs.insert(0, rerun);
+        assert!(!runs.confirms(&tip));
+        let rerun = &mut runs.workflow_runs[0];
+        rerun.status = "completed".into();
+        rerun.conclusion = Some("success".into());
+        rerun.event = "pull_request".into();
+        assert!(!runs.confirms(&tip));
+    }
 
     #[test]
     fn compare_status_maps_ahead_to_candidate_newer() {

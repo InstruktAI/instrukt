@@ -1,11 +1,5 @@
-//! Supervised host verification and release compilation of a pinned canonical
-//! `main` revision (`project/instrukt/spec/domain/runner`, Host verification
-//! and Build authority).
-//!
-//! External `python3` and `cargo` executables are required here because host
-//! verification runs the repository's isolated test launcher
-//! (`scripts/with-runtime-homes.py`) and compiles the pinned Rust workspace
-//! with locked dependencies and the host's installed toolchain.
+//! Supervised release compilation of a pinned canonical `main` revision.
+//! Cargo acquires locked dependencies once and builds the host binary offline.
 
 use std::io::Read;
 use std::num::NonZeroU64;
@@ -29,14 +23,13 @@ use super::_checkout::PrivateCanonicalRepo;
 use super::_host::{
     DISK_POLL_INTERVAL, DiskHeadroomError, HostToolchain, SAFETY_MARGIN_BYTES, available_bytes_for,
     check_volume_headroom, count_lockfile_packages, estimate_fetch_bytes, estimate_release_bytes,
-    estimate_test_bytes, read_toolchain_pin, retry_required_after_exhaustion,
-    verify_pinned_toolchain,
+    read_toolchain_pin, retry_required_after_exhaustion, verify_pinned_toolchain,
 };
 use super::_install::InstallDestination;
 use super::_state::{LocalFailureCause, PreflightCheck, Sha1Commit};
 use crate::backup::HEADROOM_FLOOR_BYTES;
 
-/// Monotonic wall-clock ceiling spanning local acquisition, verification,
+/// Monotonic wall-clock ceiling spanning local acquisition,
 /// release compilation, and final revalidation.
 pub(crate) const LOCAL_BUILD_LIMIT: Duration = Duration::from_secs(3 * 60 * 60);
 
@@ -51,13 +44,13 @@ pub(crate) const STAGING_PREFIX: &str = "instrukt-self-update-local-";
 const LEGACY_STATE_STAGING_PREFIX: &str = ".self-update-staging-local-";
 
 /// Maximum tail bytes retained from child stderr streams so verbose
-/// build or test logs stay bounded in memory.
+/// build logs stay bounded in memory.
 const MAX_CAPTURED_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// Poll cadence while supervising an active child process group.
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Maximum parallelism granted to host Cargo builds and test runs.
+/// Maximum parallelism granted to host Cargo builds.
 const MAX_LOCAL_PARALLELISM: usize = 4;
 
 fn canonical_or_raw(path: &Path) -> PathBuf {
@@ -207,7 +200,7 @@ pub(crate) struct StagedLocalArtifact {
     pub _staging: LocalStagingGuard,
 }
 
-/// Result of running the pinned host verification suite and release build.
+/// Result of running the pinned release build.
 pub(crate) enum LocalBuildOutcome {
     Ready(Box<StagedLocalArtifact>),
     Failed {
@@ -226,7 +219,7 @@ fn volume_headroom_unreadable(reason: String) -> LocalBuildOutcome {
     }
 }
 
-/// Parameters for one host verification + release compilation pass.
+/// Parameters for one release compilation pass.
 pub(crate) struct LocalBuildRequest<'a> {
     pub commit: &'a Sha1Commit,
     pub active_core: &'a Version,
@@ -237,20 +230,8 @@ pub(crate) struct LocalBuildRequest<'a> {
     pub limit: Limit,
 }
 
-/// Executes the complete pinned local verification and build pipeline:
-/// 1. Clean detached materialization #1 (`src-test`).
-/// 2. Verify pinned host Rust toolchain from `src-test` with auto-install disabled.
-/// 3. Single online `cargo fetch --locked --target <host-triple>` into a fresh
-///    private `CARGO_HOME`.
-/// 4. Offline `cargo metadata` version discovery + SemVer core floor check.
-/// 5. Offline `scripts/with-runtime-homes.py cargo test --locked --offline --workspace`
-///    under development identity with periodic disk headroom monitoring
-///    ([`DISK_POLL_INTERVAL`]).
-/// 6. Reclamation of test target directory.
-/// 7. Fresh clean detached materialization #2 (`src-build`).
-/// 8. Offline `cargo build --locked --offline --release --bin instrukt` with
-///    `INSTRUKT_LOCAL_SHA` and (only for live destinations) `INSTRUKT_RELEASE_BUILD=local`
-///    + `INSTRUKT_LOCAL_SOURCE_ROOT`.
+/// Fetch locked host dependencies, check the version floor, and compile
+/// the same clean source under destination-dependent release authority.
 pub(crate) fn build_and_verify_local(
     repo: &PrivateCanonicalRepo,
     staging: LocalStagingGuard,
@@ -258,20 +239,12 @@ pub(crate) fn build_and_verify_local(
 ) -> LocalBuildOutcome {
     let staging_root = staging.path().to_path_buf();
     let cargo_home = staging_root.join("cargo-home");
-    let target_test = staging_root.join("target-test");
     let target_release = staging_root.join("target-release");
     let tools_bin = staging_root.join("tools-bin");
     let build_tmp = staging_root.join("tmp");
-    let src_test = staging_root.join("src-test");
     let src_build = staging_root.join("src-build");
 
-    for dir in [
-        &cargo_home,
-        &target_test,
-        &target_release,
-        &tools_bin,
-        &build_tmp,
-    ] {
+    for dir in [&cargo_home, &target_release, &tools_bin, &build_tmp] {
         if let Err(err) = fsx::create_dir_all(dir) {
             return LocalBuildOutcome::Failed {
                 cause: LocalFailureCause::Build,
@@ -294,40 +267,45 @@ pub(crate) fn build_and_verify_local(
     }
     let build_path = format!("{}:{}", tools_bin.display(), req.toolchain.trusted_path);
     let jobs = local_parallelism();
-    let clean_test_env = CleanEnv {
+    let clean_build_env = CleanEnv {
         env: req.env,
         path_env: &build_path,
         cargo_home: &cargo_home,
-        target_dir: &target_test,
+        target_dir: &target_release,
         tmp_dir: &build_tmp,
         jobs,
     };
 
-    // 1. Materialize clean detached source #1 for dependency fetch and tests.
-    if let Err(reason) = repo.materialize_detached_checkout(req.commit, &src_test, req.limit) {
+    // 1. Materialize clean detached source for dependency fetch and compilation.
+    if let Err(reason) = repo.materialize_detached_checkout(req.commit, &src_build, req.limit) {
         return LocalBuildOutcome::Failed {
             cause: LocalFailureCause::Build,
             reason: format!("failed to materialize pinned canonical source: {reason}"),
         };
     }
 
-    // 2. Verify the pinned toolchain selected by `src-test` is already installed
+    // 2. Verify the pinned toolchain selected by `src-build` is already installed
     //    (with `RUSTUP_AUTO_INSTALL=0`) before any dependency fetch or build.
-    let pinned_host_triple =
-        match verify_pinned_toolchain(req.toolchain, req.env, &src_test, &cargo_home, &build_tmp) {
-            Ok(triple) => triple,
-            Err(reason) => {
-                let cause = match read_toolchain_pin(&src_test) {
-                    Some((file, content)) => LocalFailureCause::Preflight {
-                        check: PreflightCheck::PinnedToolchain { file, content },
-                    },
-                    None => LocalFailureCause::Build,
-                };
-                return LocalBuildOutcome::Failed { cause, reason };
-            }
-        };
+    let pinned_host_triple = match verify_pinned_toolchain(
+        req.toolchain,
+        req.env,
+        &src_build,
+        &cargo_home,
+        &build_tmp,
+    ) {
+        Ok(triple) => triple,
+        Err(reason) => {
+            let cause = match read_toolchain_pin(&src_build) {
+                Some((file, content)) => LocalFailureCause::Preflight {
+                    check: PreflightCheck::PinnedToolchain { file, content },
+                },
+                None => LocalFailureCause::Build,
+            };
+            return LocalBuildOutcome::Failed { cause, reason };
+        }
+    };
 
-    let pkg_count = match count_lockfile_packages(&src_test) {
+    let pkg_count = match count_lockfile_packages(&src_build) {
         Ok(count) => count,
         Err(reason) => {
             return LocalBuildOutcome::Failed {
@@ -357,7 +335,7 @@ pub(crate) fn build_and_verify_local(
         let key = CallKey::new("cargo", "crates-io", CARGO_CALLER);
         meter.record_call(&key, "", true, meter.now());
     }
-    let mut fetch_cmd = clean_test_env.command(&req.toolchain.cargo, &src_test);
+    let mut fetch_cmd = clean_build_env.command(&req.toolchain.cargo, &src_build);
     fetch_cmd.args(["fetch", "--locked", "--target", pinned_host_triple.as_str()]);
     match run_monitored_command(
         &mut fetch_cmd,
@@ -403,7 +381,7 @@ pub(crate) fn build_and_verify_local(
 
     // 4. Offline workspace version discovery on pinned source.
     let workspace_version =
-        match discover_workspace_version(req.toolchain, &src_test, &clean_test_env, req.limit) {
+        match discover_workspace_version(req.toolchain, &src_build, &clean_build_env, req.limit) {
             Ok(ver) => ver,
             Err(reason) => {
                 return LocalBuildOutcome::Failed {
@@ -429,95 +407,7 @@ pub(crate) fn build_and_verify_local(
         }
     }
 
-    // 5. Offline host workspace test suite via `scripts/with-runtime-homes.py`.
-    let launcher_script = src_test.join("scripts/with-runtime-homes.py");
-    if !launcher_script.is_file() {
-        return LocalBuildOutcome::Failed {
-            cause: LocalFailureCause::Test,
-            reason: "pinned canonical source is missing scripts/with-runtime-homes.py".into(),
-        };
-    }
-    let test_starting_free =
-        match check_volume_headroom(&staging_root, estimate_test_bytes(pkg_count)) {
-            Ok(avail) => avail,
-            Err(DiskHeadroomError::Insufficient { required_bytes, .. }) => {
-                return LocalBuildOutcome::Failed {
-                    cause: LocalFailureCause::Disk {
-                        required_free_bytes: required_bytes,
-                    },
-                    reason: "insufficient free disk space before local workspace tests".into(),
-                };
-            }
-            Err(DiskHeadroomError::Unreadable(reason)) => {
-                return volume_headroom_unreadable(reason);
-            }
-        };
-    let mut test_cmd = clean_test_env.test_command(&req.toolchain.python3, &src_test);
-    test_cmd
-        .arg("scripts/with-runtime-homes.py")
-        .arg(&req.toolchain.cargo)
-        .args(["test", "--locked", "--offline", "--workspace"]);
-    match run_monitored_command(
-        &mut test_cmd,
-        req.limit,
-        DiskWatch::new(&staging_root, test_starting_free),
-    ) {
-        Ok(out) if out.status.success() => {}
-        Ok(out) => {
-            return LocalBuildOutcome::Failed {
-                cause: LocalFailureCause::Test,
-                reason: format!(
-                    "local host workspace tests failed (exit {:?}); active binary preserved",
-                    out.status.code()
-                ),
-            };
-        }
-        Err(MonitoredError::DiskExhausted { required_for_retry }) => {
-            return LocalBuildOutcome::Failed {
-                cause: LocalFailureCause::Disk {
-                    required_free_bytes: required_for_retry,
-                },
-                reason: "local host workspace tests stopped to preserve disk headroom floor".into(),
-            };
-        }
-        Err(MonitoredError::DiskUnreadable(reason)) => {
-            return volume_headroom_unreadable(reason);
-        }
-        Err(MonitoredError::TimedOut) => {
-            return LocalBuildOutcome::Failed {
-                cause: LocalFailureCause::Test,
-                reason: "local host workspace tests exceeded the local build time limit".into(),
-            };
-        }
-        Err(MonitoredError::Io(reason)) => {
-            return LocalBuildOutcome::Failed {
-                cause: LocalFailureCause::Test,
-                reason: format!("local host workspace tests failed to execute: {reason}"),
-            };
-        }
-    }
-
-    // 6. Reclaim test artifacts before assembling the release binary.
-    for path in [&target_test, &src_test] {
-        if let Err(err) = fsx::remove_dir_all(path) {
-            return LocalBuildOutcome::Failed {
-                cause: LocalFailureCause::Build,
-                reason: format!(
-                    "failed to reclaim local test artifacts before release build: {err}"
-                ),
-            };
-        }
-    }
-
-    // 7. Fresh clean detached source materialization #2 for release build.
-    if let Err(reason) = repo.materialize_detached_checkout(req.commit, &src_build, req.limit) {
-        return LocalBuildOutcome::Failed {
-            cause: LocalFailureCause::Build,
-            reason: format!("failed to rematerialize clean source for release build: {reason}"),
-        };
-    }
-
-    // 8. Offline release build under explicit destination-dependent authority.
+    // 5. Offline release build under explicit destination-dependent authority.
     let build_starting_free =
         match check_volume_headroom(&staging_root, estimate_release_bytes(pkg_count)) {
             Ok(avail) => avail,
@@ -533,10 +423,6 @@ pub(crate) fn build_and_verify_local(
                 return volume_headroom_unreadable(reason);
             }
         };
-    let clean_build_env = CleanEnv {
-        target_dir: &target_release,
-        ..clean_test_env
-    };
     let mut build_cmd = clean_build_env.command(&req.toolchain.cargo, &src_build);
     build_cmd
         .env("INSTRUKT_LOCAL_SHA", req.commit.as_str())
@@ -652,12 +538,9 @@ fn local_parallelism() -> usize {
 
 fn populate_tools_bin(tools_bin: &Path, tc: &HostToolchain) -> Result<(), String> {
     for (name, target) in [
-        ("nats-server", &tc.nats_server),
         ("git", &tc.git),
-        ("python3", &tc.python3),
         ("cargo", &tc.cargo),
         ("rustc", &tc.rustc),
-        ("rustdoc", &tc.rustdoc),
         ("cc", &tc.linker),
     ] {
         let link = tools_bin.join(name);
@@ -689,41 +572,6 @@ impl CleanEnv<'_> {
             .env("TMPDIR", self.tmp_dir)
             .env("LC_ALL", "C");
         for key in ["HOME", "USER", "LOGNAME", "RUSTUP_HOME"] {
-            if let Some(val) = self.env.get(key) {
-                cmd.env(key, val);
-            }
-        }
-        cmd
-    }
-
-    /// Host test-check environment (`project/instrukt/policy/testing`): inherits
-    /// `HOME`, broad XDG base directories, and `TMPDIR` unchanged while isolating
-    /// build state through narrow application-root variables.
-    fn test_command(&self, program: &Path, cwd: &Path) -> Command {
-        let mut cmd = Command::new(program);
-        cmd.current_dir(cwd)
-            .env_clear()
-            .env("PATH", self.path_env)
-            .env("CARGO_HOME", self.cargo_home)
-            .env("CARGO_TARGET_DIR", self.target_dir)
-            .env("CARGO_BUILD_JOBS", self.jobs.to_string())
-            .env("RUSTUP_AUTO_INSTALL", "0")
-            .env("LANG", "C.UTF-8")
-            .env("PYTHONUTF8", "1")
-            .env("RUST_TEST_THREADS", self.jobs.to_string());
-        for key in [
-            "HOME",
-            "USER",
-            "LOGNAME",
-            "RUSTUP_HOME",
-            "TMPDIR",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
-            "XDG_CACHE_HOME",
-            "XDG_STATE_HOME",
-            "XDG_RUNTIME_DIR",
-            "INSTRUKT_WRITE_FENCE",
-        ] {
             if let Some(val) = self.env.get(key) {
                 cmd.env(key, val);
             }

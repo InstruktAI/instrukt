@@ -1,5 +1,5 @@
 ---
-source_sha256: 08c03b844fb9e07a6e223d9343020d6770760949e8d7c9d54e65863fa06752b9
+source_sha256: a85a0cf0e9fd90ad18a22542aa4d2658455f22d9dbdcd687f19bc0d208203922
 model: gpt-6.3-astra
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -9,7 +9,7 @@ model: gpt-6.3-astra
 - inbound webhooks and company Slack connector -> local loopback webhook receiver + ephemeral local NATS server as event transport -> Tier 1/2 (isolated-root smoke with candidate binary + ephemeral local NATS server + signed webhook payloads, or org sandbox Slack credential pool for live Slack delivery).
 - CI macOS-runner-only behavior (defects or checks reproducing only on GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) -> GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at pushed candidate commit -> Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep): trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs.
 ### Local self-update
-- MUST use isolated runner slot, explicit private install dir, adopted temp checkout and separate bare Git repo; route canonical remote at Git process boundary, release and ancestry answers over loopback; small locked workspace with real host tests and development executable keeps run finite; supply native toolchain, linker, Python and test server (`project/instrukt/spec/domain/runner`); keep disk floor (`general/policy/shared-machine-resources`).
+- MUST use isolated runner slot, explicit private install dir, adopted temp checkout and separate bare Git repo; route canonical remote at Git process boundary, release, Linux CI and ancestry answers over loopback; small locked workspace with failing test and development executable shows build without tests; supply native toolchain and linker (`project/instrukt/spec/domain/runner`); keep disk floor (`general/policy/shared-machine-resources`).
 - MUST keep slot alive past launching tick, hold host work at controlled barrier for second wake to advance during update, observe terminal worker effect and reap slot processes before teardown; systemd user timer -> isolate `systemd-run` with scheduler commands; recording substitute shows requested handoff, only disposable native manager establishes survival after wake job exits.
 - loopback Git HTTP and sparse registry fixtures expose requests inside tool operations for comparison with `instrukt status` caller totals (`project/instrukt/design/architecture/outside-gate`); NEVER include traffic or credentials in evidence.
 - shows replacement, assessment and standing across wakes; blind spots = live release authority, production service restart, hosted schedule delivery, peak full-product compilation cost.

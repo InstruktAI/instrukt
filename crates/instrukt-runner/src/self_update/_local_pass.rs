@@ -1,5 +1,5 @@
 //! Combined `edge` self-update pass uniting published `edge` release evidence
-//! with canonical `main` local build, test, and post-build revalidation
+//! with canonical `main` local build and post-build revalidation
 //! (`project/instrukt/spec/domain/runner`).
 
 use instrukt_core::config::{Admitted, ReleaseChannel};
@@ -10,7 +10,10 @@ use super::_admit::{
     Ancestry, BuildIdentityVersion, EdgeAdmissionInput, EdgeSourceDecision, decide_edge_update,
     parse_build_identity,
 };
-use super::_ancestry::{compare_local_commits, peel_tag_commit, resolve_unique_short_commit};
+use super::_ancestry::{
+    RemoteAncestryError, compare_local_commits, confirm_main_ci, peel_tag_commit,
+    resolve_unique_short_commit,
+};
 use super::_build::{
     LOCAL_BUILD_LIMIT, LocalBuildOutcome, LocalBuildRequest, LocalStagingGuard,
     build_and_verify_local, resolve_staging_parent,
@@ -115,7 +118,7 @@ pub(super) fn execute_combined_edge_pass(
             state.failed_local_build = None;
             None
         }
-        CheckoutEligibility::HooksBlocked(reason) => match probe_host_tools(home, env, admitted) {
+        CheckoutEligibility::HooksBlocked(reason) => match probe_host_tools(env, admitted) {
             HostToolsOutcome::NoRustToolchain => {
                 // Missing Rust toolchain keeps published-only operation cleanly even
                 // when a matching checkout has ineligible hook sections.
@@ -131,7 +134,7 @@ pub(super) fn execute_combined_edge_pass(
             local_blocked_reason = Some(redact_error(&reason));
             None
         }
-        CheckoutEligibility::Eligible => match probe_host_tools(home, env, admitted) {
+        CheckoutEligibility::Eligible => match probe_host_tools(env, admitted) {
             HostToolsOutcome::NoRustToolchain => {
                 // Missing Rust toolchain keeps published-only operation cleanly.
                 state.failed_local_build = None;
@@ -293,6 +296,30 @@ pub(super) fn execute_combined_edge_pass(
         return false;
     };
 
+    // Check before the expensive fetch. A pending run is not a failed build,
+    // and must not keep an eligible published release from being installed.
+    let (green, deadline) = match confirm_main_ci(&api_base, &tip, now, opts.gate, meter) {
+        Ok(result) => result,
+        Err(
+            RemoteAncestryError::TemporaryUnavailable {
+                reason,
+                next_poll_at,
+            }
+            | RemoteAncestryError::Defect {
+                reason,
+                next_poll_at,
+            },
+        ) => {
+            tracing::warn!(event = "self_update_ci_unavailable", reason = %redact_error(&reason));
+            (false, next_poll_at)
+        }
+    };
+    state.next_poll_at = Some(state.next_poll_at.map_or(deadline, |at| at.max(deadline)));
+    if !green {
+        tracing::info!(event = "self_update_waiting_for_ci", commit = %tip);
+        return settle_without_local_fetch(epx, state, &api_base, obs, None);
+    }
+
     // Resolve private scratch parent outside home, install dir, and checkouts,
     // and check source-acquisition headroom before allocating private repo scratch.
     let staging_parent = match resolve_staging_parent(home, env, destination, admitted) {
@@ -386,12 +413,9 @@ pub(super) fn execute_combined_edge_pass(
         }
     };
 
-    if state
-        .failed_local_build
-        .as_ref()
-        .is_some_and(|failed| failed.commit != fetched_main)
-    {
-        state.failed_local_build = None;
+    // A racing push cannot inherit the observed revision's successful run.
+    if fetched_main != tip {
+        return settle_without_local_fetch(epx, state, &api_base, obs, None);
     }
 
     let observed_edge: Option<ObservedEdgeRelease> = match obs {

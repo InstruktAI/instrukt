@@ -12,9 +12,6 @@ use instrukt_runner::self_update::RELEASE_REPOSITORY;
 
 use crate::common::{self, TestEnv};
 
-/// Pinned `nats-server` version declared by `installation/_package.rs`.
-pub const NATS_PIN: &str = "2.15.3";
-
 /// Canonical HTTPS remote URL that runner self-update fetches from.
 pub const CANONICAL_REMOTE_URL: &str = "https://github.com/InstruktAI/instrukt.git";
 
@@ -33,9 +30,7 @@ impl CheckoutFixture {
     /// 2. A fixture `git` wrapper on private `PATH` that rewrites ONLY the
     ///    exact canonical HTTPS URL (`https://github.com/InstruktAI/instrukt.git`)
     ///    to the bare remote and refuses any other outbound remote URL.
-    /// 3. Real host toolchain executables (`cargo`, `rustc`, `rustdoc`, linker
-    ///    `cc`) resolved outside the developer checkout, plus a fixture
-    ///    `nats-server` at the pinned version.
+    /// 3. Real host Cargo, rustc and linker outside the developer checkout.
     /// 4. An adopted local checkout cloned from the bare remote and registered
     ///    through `instrukt init`.
     pub fn setup(env: &mut TestEnv, adopt: bool) -> Result<Self> {
@@ -105,7 +100,6 @@ impl CheckoutFixture {
     ) -> Result<String> {
         let root = self.author.path();
         std::fs::create_dir_all(root.join("src"))?;
-        std::fs::create_dir_all(root.join("scripts"))?;
 
         // Pad package metadata past 64 KiB so `cargo metadata --no-deps`
         // matches the >100 KiB JSON size of the real workspace and catches any
@@ -153,10 +147,23 @@ impl CheckoutFixture {
             .join("\n"),
         )?;
         std::fs::write(root.join("marker.txt"), format!("{marker}\n"))?;
+        let barrier = barrier_paths.map_or_else(String::new, |(entered, release)| {
+            format!(
+                r#"
+    std::fs::write({entered:?}, "entered").unwrap();
+    let start = std::time::Instant::now();
+    while !std::path::Path::new({release:?}).exists() {{
+        assert!(start.elapsed().as_secs() < 90, "build barrier timed out");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }}
+"#
+            )
+        });
         std::fs::write(
             root.join("build.rs"),
             r#"use std::env;
 fn main() {
+    // BUILD_BARRIER
     println!("cargo::rerun-if-env-changed=INSTRUKT_LOCAL_SHA");
     println!("cargo::rerun-if-env-changed=INSTRUKT_RELEASE_BUILD");
     if env::var("INSTRUKT_RELEASE_BUILD").is_ok_and(|v| !v.is_empty()) {
@@ -169,7 +176,8 @@ fn main() {
     };
     println!("cargo::rustc-env=INSTRUKT_BUILD_VERSION={reported}");
 }
-"#,
+"#
+            .replace("// BUILD_BARRIER", &barrier),
         )?;
         std::fs::write(
             root.join("src/main.rs"),
@@ -209,50 +217,15 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::MARKER;
-
-    #[test]
-    fn canonical_pinned_source_passes() {
-        assert_eq!(MARKER.trim(), "canonical");
-    }
-}
+compile_error!("self-update must not compile tests");
 "#,
         )?;
-
-        let barrier_block = match barrier_paths {
-            Some((entered, release)) => [
-                format!(
-                    "Path({:?}).write_text('entered\\n')",
-                    entered.display().to_string()
-                ),
-                format!(
-                    "while not Path({:?}).exists():",
-                    release.display().to_string()
-                ),
-                "    time.sleep(0.05)".to_owned(),
-            ]
-            .join("\n"),
-            None => String::new(),
-        };
-        let launcher_path = root.join("scripts/with-runtime-homes.py");
-        std::fs::write(
-            &launcher_path,
-            [
-                "#!/usr/bin/env python3".to_owned(),
-                "import os, subprocess, sys, tempfile, time".to_owned(),
-                "from pathlib import Path".to_owned(),
-                barrier_block,
-                "with tempfile.TemporaryDirectory(prefix='synthetic-check-') as d:".to_owned(),
-                "    env = os.environ.copy()".to_owned(),
-                "    env['INSTRUKT_HOME'] = str(Path(d) / 'instrukt')".to_owned(),
-                "    res = subprocess.run(sys.argv[1:], env=env, check=False)".to_owned(),
-                "    raise SystemExit(res.returncode)".to_owned(),
-                String::new(),
-            ]
-            .join("\n"),
-        )?;
-        std::fs::set_permissions(&launcher_path, std::fs::Permissions::from_mode(0o755))?;
+        if marker == "broken" {
+            std::fs::write(
+                root.join("src/main.rs"),
+                r#"compile_error!("broken release build");"#,
+            )?;
+        }
 
         std::fs::write(root.join("commit-note.txt"), format!("{message}\n"))?;
         let sha = self.author.commit(message);
@@ -271,8 +244,7 @@ mod tests {
     }
 }
 
-/// Resolves real `cargo`, `rustc`, `rustdoc`, `cc`, and a pinned `nats-server`
-/// executable into `bin_dir` without relying on rustup overrides inside the
+/// Resolves real `cargo`, `rustc`, and `cc` executables into `bin_dir` without relying on rustup overrides inside the
 /// developer checkout.
 pub fn provision_host_tools(bin_dir: &Path) -> Result<()> {
     let sysroot_out = Command::new("rustc")
@@ -288,7 +260,7 @@ pub fn provision_host_tools(bin_dir: &Path) -> Result<()> {
     );
     let sysroot = PathBuf::from(String::from_utf8(sysroot_out.stdout)?.trim());
     let toolchain_bin = sysroot.join("bin");
-    for tool in ["cargo", "rustc", "rustdoc"] {
+    for tool in ["cargo", "rustc"] {
         let source = toolchain_bin.join(tool);
         anyhow::ensure!(
             source.is_file(),
@@ -297,21 +269,11 @@ pub fn provision_host_tools(bin_dir: &Path) -> Result<()> {
         );
         symlink_replace(&source, &bin_dir.join(tool))?;
     }
-    for tool in ["cc", "ld", "ar", "python3"] {
+    for tool in ["cc", "ld", "ar"] {
         if let Some(found) = find_on_system_or_ambient(tool) {
             symlink_replace(&found, &bin_dir.join(tool))?;
         }
     }
-    // Provide a runnable `nats-server` reporting the pinned version so preflight
-    // succeeds on hosts without system-wide `nats-server` installed.
-    let nats_stub = bin_dir.join("nats-server");
-    std::fs::write(
-        &nats_stub,
-        format!(
-            "#!/bin/sh\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  echo 'nats-server: v{NATS_PIN}'\n  exit 0\nfi\nexit 0\n"
-        ),
-    )?;
-    std::fs::set_permissions(&nats_stub, std::fs::Permissions::from_mode(0o755))?;
     Ok(())
 }
 

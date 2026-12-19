@@ -241,7 +241,7 @@ pub enum LocalFailureCause {
     /// Host release compilation or source-tree validation failed on this exact
     /// canonical commit.
     Build,
-    /// Host workspace test suite failed on this exact canonical commit.
+    /// Legacy bookmark written by versions that ran host tests.
     Test,
 }
 
@@ -255,7 +255,7 @@ pub struct FailedLocalBuild {
 
 impl FailedLocalBuild {
     /// Whether this failed revision suppresses rebuilding `tip` without a
-    /// changed canonical commit (for `Build`/`Test`) or without meeting the
+    /// changed canonical commit (for `Build`) or without meeting the
     /// recorded headroom threshold (for `Disk`). `Preflight` is evaluated
     /// through its local [`PreflightCheck`] before any source fetch.
     pub fn blocks_same_tip(&self, tip: &Sha1Commit, available_bytes: Option<u64>) -> bool {
@@ -263,11 +263,11 @@ impl FailedLocalBuild {
             return false;
         }
         match self.cause {
-            LocalFailureCause::Build | LocalFailureCause::Test => true,
+            LocalFailureCause::Build => true,
             LocalFailureCause::Disk {
                 required_free_bytes,
             } => available_bytes.is_none_or(|avail| avail < required_free_bytes.get()),
-            LocalFailureCause::Preflight { .. } => false,
+            LocalFailureCause::Preflight { .. } | LocalFailureCause::Test => false,
         }
     }
 }
@@ -598,6 +598,16 @@ pub(crate) fn redact_error(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_test_failure_does_not_block_compilation() {
+        let commit = Sha1Commit::parse(&"1".repeat(40)).unwrap();
+        let failed: FailedLocalBuild = serde_json::from_value(serde_json::json!({
+            "commit": commit.as_str(), "cause": {"kind": "test"}
+        }))
+        .unwrap();
+        assert!(!failed.blocks_same_tip(&commit, None));
+    }
 
     #[test]
     fn state_round_trips_0600_refuses_symlinks_and_newer_schema_and_bounds_edge_history() {
