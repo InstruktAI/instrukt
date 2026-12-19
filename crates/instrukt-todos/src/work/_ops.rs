@@ -2989,12 +2989,10 @@ mod tests {
             ),
         )
         .unwrap();
-        git::run(&repo_dir, ["init", "-q", "-b", "main"]).unwrap();
-        git::run(&repo_dir, ["config", "user.email", "dev@example.test"]).unwrap();
-        git::run(&repo_dir, ["config", "user.name", "Dev"]).unwrap();
+        instrukt_test_support::repo::git(&repo_dir, ["init", "-q", "-b", "main"]).unwrap();
         std::fs::write(repo_dir.join("README.md"), "hi\n").unwrap();
-        git::run(&repo_dir, ["add", "README.md"]).unwrap();
-        git::run(&repo_dir, ["commit", "-q", "-m", "init"]).unwrap();
+        instrukt_test_support::repo::git(&repo_dir, ["add", "README.md"]).unwrap();
+        instrukt_test_support::repo::git(&repo_dir, ["commit", "-q", "-m", "init"]).unwrap();
         let home = instrukt_core::home::Home::at_user_home(home_dir);
         let env = instrukt_core::config::Env::from_pairs([
             ("T3CODE_THREAD_ID", "orch-1"),

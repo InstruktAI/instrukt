@@ -1,6 +1,8 @@
 //! Integration tests for committed default-branch config admission and
 //! linked company worktree layer resolution.
 
+mod common;
+
 use std::path::Path;
 
 use instrukt_core::config::{
@@ -8,7 +10,6 @@ use instrukt_core::config::{
     FindingKind, Layer, PROJECT_SCHEMA_VERSION, committed_root_document,
 };
 use instrukt_core::fsx;
-use instrukt_core::git;
 use instrukt_core::home::{Home, Opening};
 use instrukt_core::ids::{CommitSha, ProjectSlug};
 use instrukt_core::publication::PublishedRecord;
@@ -19,15 +20,13 @@ fn commit_files(
     message: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if !dir.join(".git").exists() {
-        git::run(dir, ["init", "--quiet", "--initial-branch=main"])?;
-        git::run(dir, ["config", "user.email", "test@example.com"])?;
-        git::run(dir, ["config", "user.name", "Test"])?;
+        common::git(dir, ["init", "--quiet", "--initial-branch=main"])?;
     }
     for (name, content) in files {
         fsx::write(dir.join(name), content)?;
-        git::run(dir, ["add", *name])?;
+        common::git(dir, ["add", *name])?;
     }
-    git::run(dir, ["commit", "--quiet", "-m", message])?;
+    common::git(dir, ["commit", "--quiet", "-m", message])?;
     Ok(())
 }
 
@@ -53,7 +52,7 @@ fn admitted_load_ignores_dirty_working_tree_configs_and_refuses_committed_symlin
         )],
         "init proj",
     )?;
-    let head = git::run(&project_checkout, ["rev-parse", "HEAD"])?;
+    let head = common::git(&project_checkout, ["rev-parse", "HEAD"])?;
     let record = PublishedRecord {
         project: ProjectSlug::parse("proj")?,
         checkout: project_checkout.clone(),
@@ -152,14 +151,14 @@ fn admitted_load_ignores_dirty_working_tree_configs_and_refuses_committed_symlin
         let proj_yaml = project_checkout.join(CONFIG_FILE_NAME);
         let _ = fsx::remove_file(&proj_yaml);
         fsx::symlink(&target, &proj_yaml)?;
-        git::run(&project_checkout, ["add", CONFIG_FILE_NAME])?;
-        git::run(&project_checkout, ["commit", "--quiet", "-m", "symlink"])?;
+        common::git(&project_checkout, ["add", CONFIG_FILE_NAME])?;
+        common::git(&project_checkout, ["commit", "--quiet", "-m", "symlink"])?;
 
         let comp_yaml = company_dir.join(COMPANY_DOCUMENT);
         let _ = fsx::remove_file(&comp_yaml);
         fsx::symlink(&target, &comp_yaml)?;
-        git::run(&company_dir, ["add", COMPANY_DOCUMENT])?;
-        git::run(&company_dir, ["commit", "--quiet", "-m", "symlink"])?;
+        common::git(&company_dir, ["add", COMPANY_DOCUMENT])?;
+        common::git(&company_dir, ["commit", "--quiet", "-m", "symlink"])?;
 
         assert!(matches!(
             committed_root_document(&project_checkout, CONFIG_FILE_NAME),
@@ -212,7 +211,7 @@ fn committed_root_document_returns_none_when_absent_and_company_at_resolves_link
     );
 
     let worktree = dir.path().join("acme-wt");
-    git::run(
+    common::git(
         &company_home,
         [
             "worktree",

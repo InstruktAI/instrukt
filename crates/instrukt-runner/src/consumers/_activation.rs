@@ -394,27 +394,21 @@ mod tests {
 
         // Seed a published company repository missing its company identity so
         // admission withholds events for `demo` alone (`NoCompanyIdentity`).
-        let checkout = dir.path().join("demo");
-        std::fs::create_dir_all(&checkout).unwrap();
+        let checkout = instrukt_test_support::repo::TestRepo::new().unwrap();
         std::fs::write(
-            checkout.join(instrukt_core::config::CONFIG_FILE_NAME),
+            checkout.path().join(instrukt_core::config::CONFIG_FILE_NAME),
             format!(
                 "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ncompany_repository: true\nmodules: {{todos: false}}\n"
             ),
         )
         .unwrap();
-        instrukt_core::git::run(&checkout, ["init", "--quiet", "--initial-branch=main"]).unwrap();
-        instrukt_core::git::run(&checkout, ["config", "user.email", "test@example.com"]).unwrap();
-        instrukt_core::git::run(&checkout, ["config", "user.name", "Test"]).unwrap();
-        instrukt_core::git::run(&checkout, ["add", instrukt_core::config::CONFIG_FILE_NAME])
-            .unwrap();
-        instrukt_core::git::run(&checkout, ["commit", "--quiet", "-m", "init demo"]).unwrap();
+        checkout.commit("init demo").unwrap();
         std::fs::write(
             home.publication_state_dir().join("demo.yaml"),
             format!(
                 "project: demo\ncommit: {}\ncheckout: {}\n",
                 "a".repeat(40),
-                checkout.display()
+                checkout.path().display()
             ),
         )
         .unwrap();

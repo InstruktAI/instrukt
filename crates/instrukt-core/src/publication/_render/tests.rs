@@ -221,24 +221,11 @@ fn the_commit_the_index_and_the_working_tree_render_the_same_units() {
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(target, text).unwrap();
     }
-    crate::git::run(root_dir, ["init", "-q", "--initial-branch=main"]).unwrap();
-    crate::git::run(root_dir, ["add", "--all"]).unwrap();
-    crate::git::run(
-        root_dir,
-        [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "-q",
-            "-m",
-            "docs",
-        ],
-    )
-    .unwrap();
+    crate::git::run_test_isolated(root_dir, ["init", "-q", "--initial-branch=main"]).unwrap();
+    crate::git::run_test_isolated(root_dir, ["add", "--all"]).unwrap();
+    crate::git::run_test_isolated(root_dir, ["commit", "-q", "-m", "docs"]).unwrap();
     let head = crate::ids::CommitSha::parse(
-        crate::git::run(root_dir, ["rev-parse", "HEAD"])
+        crate::git::run_test_isolated(root_dir, ["rev-parse", "HEAD"])
             .unwrap()
             .trim(),
     )

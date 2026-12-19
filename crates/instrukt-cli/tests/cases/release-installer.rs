@@ -3412,6 +3412,187 @@ fn ci_macos_with_edge_verified_sha_runs_full_workspace_and_rejects_head_mismatch
     assert!(!mismatched.status.success());
 }
 
+#[test]
+fn ci_test_runners_inject_signing_hostile_global_git_config_and_clean_up() {
+    let f = CiFixture::new();
+    let head = f.edge.commit_main("README.md");
+    let bin = f.edge.env.path("bin");
+    let probe_log = f.edge.env.path("probe-log");
+    let probe_repo = f.edge.env.path("probe-repo");
+    std::fs::create_dir_all(&probe_repo).unwrap();
+    let archive = f.edge.env.path("nextest-archive.tar.zst");
+    std::fs::write(&archive, "synthetic-archive").unwrap();
+    let runner_temp = f.edge.env.path("runner-temp");
+    std::fs::create_dir_all(&runner_temp).unwrap();
+
+    let probe_body = concat!(
+        "#!/bin/sh\nset -eu\n",
+        "if [ \"${1:-}\" = metadata ]; then\n",
+        "  cat \"$SYNTH_CARGO_METADATA\"\n",
+        "  exit 0\n",
+        "fi\n",
+        "cfg=${GIT_CONFIG_GLOBAL:-}\n",
+        "nosys=${GIT_CONFIG_NOSYSTEM:-}\n",
+        "sys=${GIT_CONFIG_SYSTEM:-}\n",
+        "if [ -n \"$cfg\" ] && [ -f \"$cfg\" ]; then\n",
+        "  list=$(git config --global --list | tr '\\n' ',')\n",
+        "  rm -rf \"$PROBE_REPO/.git\"\n",
+        "  git -C \"$PROBE_REPO\" init -q --initial-branch=main\n",
+        "  if git -C \"$PROBE_REPO\" -c user.name=Probe -c user.email=probe@example.invalid commit -q --allow-empty -m probe >/dev/null 2>&1; then\n",
+        "    sign_commit=allowed\n",
+        "  else\n",
+        "    sign_commit=rejected\n",
+        "  fi\n",
+        "  if git -C \"$PROBE_REPO\" commit -q --allow-empty -m probe >/dev/null 2>&1; then\n",
+        "    anon_commit=allowed\n",
+        "  else\n",
+        "    anon_commit=rejected\n",
+        "  fi\n",
+        "else\n",
+        "  list=missing\n",
+        "  sign_commit=skipped\n",
+        "  anon_commit=skipped\n",
+        "fi\n",
+        "printf '%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$1\" \"$HOME\" \"$nosys\" \"$sys\" \"$cfg\" \"$list\" \"$sign_commit\" \"$anon_commit\" >> \"$PROBE_LOG\"\n",
+        "[ \"${PROBE_FAIL:-0}\" != 1 ] || exit 1\n",
+    );
+    script(&bin.join("cargo"), probe_body);
+    script(&bin.join("cargo-nextest"), probe_body);
+
+    let inherited_home = f.edge.env.injected("HOME").unwrap().to_owned();
+    let original_global = f.edge.env.injected("GIT_CONFIG_GLOBAL").unwrap().to_owned();
+    let base_env = [
+        ("PROBE_LOG", probe_log.to_str().unwrap()),
+        ("PROBE_REPO", probe_repo.to_str().unwrap()),
+        ("RUNNER_TEMP", runner_temp.to_str().unwrap()),
+        ("GIT_CONFIG_SYSTEM", "/etc/gitconfig"),
+    ];
+
+    // 1. Linux shard runner (pass + failure cleanup).
+    let shard_out = f.stdout_of(
+        "ci-ubuntu-shard.sh",
+        &["0", "2", archive.to_str().unwrap()],
+        &base_env,
+        None,
+    );
+    assert_eq!(shard_out.trim(), "shard_1=1/2");
+    let shard_fail = f.run_script(
+        "ci-ubuntu-shard.sh",
+        &["0", "2", archive.to_str().unwrap()],
+        &[
+            ("PROBE_LOG", probe_log.to_str().unwrap()),
+            ("PROBE_REPO", probe_repo.to_str().unwrap()),
+            ("RUNNER_TEMP", runner_temp.to_str().unwrap()),
+            ("GIT_CONFIG_SYSTEM", "/etc/gitconfig"),
+            ("PROBE_FAIL", "1"),
+        ],
+        None,
+    );
+    assert!(!shard_fail.status.success());
+
+    // 2. Linux package adapter: clippy/archive keep caller config; doctest/nextest-run get hostile config.
+    f.stdout_of("ci-packages.sh", &["clippy"], &base_env, None);
+    f.stdout_of(
+        "ci-packages.sh",
+        &["nextest-archive", "out.tar.zst"],
+        &base_env,
+        None,
+    );
+    f.stdout_of("ci-packages.sh", &["doctest"], &base_env, None);
+    f.stdout_of("ci-packages.sh", &["nextest-run"], &base_env, None);
+
+    // 3. Staged standalone macOS runner (normal + failing filtered run).
+    let staged = f.edge.env.path("staged-dir/ci-macos-trusted.sh");
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::copy(repo_script("ci-macos.sh"), &staged).unwrap();
+    let macos_ok = f
+        .edge
+        .env
+        .command(Path::new("/bin/sh"), f.edge.repo.path())
+        .arg(&staged)
+        .envs([
+            ("CI_MACOS_CANDIDATE_SHA", head.as_str()),
+            ("PROBE_LOG", probe_log.to_str().unwrap()),
+            ("PROBE_REPO", probe_repo.to_str().unwrap()),
+            ("RUNNER_TEMP", runner_temp.to_str().unwrap()),
+            ("GIT_CONFIG_SYSTEM", "/etc/gitconfig"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        macos_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&macos_ok.stderr)
+    );
+    let macos_fail = f
+        .edge
+        .env
+        .command(Path::new("/bin/sh"), f.edge.repo.path())
+        .arg(&staged)
+        .envs([
+            ("CI_MACOS_CANDIDATE_SHA", head.as_str()),
+            ("CI_MACOS_TEST_FILTER", "test(foo)"),
+            ("PROBE_LOG", probe_log.to_str().unwrap()),
+            ("PROBE_REPO", probe_repo.to_str().unwrap()),
+            ("RUNNER_TEMP", runner_temp.to_str().unwrap()),
+            ("GIT_CONFIG_SYSTEM", "/etc/gitconfig"),
+            ("PROBE_FAIL", "1"),
+        ])
+        .output()
+        .unwrap();
+    assert!(!macos_fail.status.success());
+
+    let log = std::fs::read_to_string(&probe_log).unwrap();
+    let rows: Vec<Vec<&str>> = log
+        .lines()
+        .map(|line| line.split('|').collect::<Vec<_>>())
+        .collect();
+    assert_eq!(rows.len(), 10, "unexpected probe rows:\n{log}");
+
+    let expected_hostile = "commit.gpgsign=true,tag.gpgsign=true,gpg.program=/nonexistent/gpg,";
+    for (idx, expect_hostile) in [
+        (0, true),  // ci-ubuntu-shard pass
+        (1, true),  // ci-ubuntu-shard fail
+        (2, false), // ci-packages clippy
+        (3, false), // ci-packages nextest-archive
+        (4, true),  // ci-packages doctest
+        (5, true),  // ci-packages nextest-run
+        (6, false), // ci-macos clippy
+        (7, true),  // ci-macos nextest
+        (8, true),  // ci-macos doctest
+        (9, true),  // ci-macos filtered fail
+    ] {
+        let row = &rows[idx];
+        assert_eq!(row[1], inherited_home, "row {idx} altered HOME: {row:?}");
+        if expect_hostile {
+            assert_eq!(row[2], "1", "row {idx} missing GIT_CONFIG_NOSYSTEM=1");
+            assert_eq!(row[3], "", "row {idx} leaked GIT_CONFIG_SYSTEM");
+            assert_ne!(
+                row[4], original_global,
+                "row {idx} kept caller GIT_CONFIG_GLOBAL"
+            );
+            assert!(
+                row[4].starts_with(runner_temp.to_str().unwrap()),
+                "row {idx} config not in RUNNER_TEMP: {}",
+                row[4]
+            );
+            assert!(
+                !Path::new(row[4]).exists(),
+                "row {idx} leaked temp hostile git config file: {}",
+                row[4]
+            );
+            assert_eq!(row[5], expected_hostile, "row {idx} unexpected git config");
+            assert_eq!(row[6], "rejected", "row {idx} allowed unsigned commit");
+            assert_eq!(row[7], "rejected", "row {idx} allowed anonymous commit");
+        } else {
+            assert_eq!(
+                row[4], original_global,
+                "row {idx} overrode build git config"
+            );
+        }
+    }
+}
+
 fn compile_version_executable(dir: &Path, name: &str, reported_version: &str) -> PathBuf {
     let src = dir.join(format!("{name}.c"));
     let out = dir.join(name);

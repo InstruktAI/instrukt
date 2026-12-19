@@ -331,9 +331,7 @@ mod tests {
     #[test]
     fn local_material_flags_untracked_or_ignored_company_yaml_and_tracked_secrets() {
         let (_root, home, dir) = home_with(&[]);
-        crate::git::run(&dir, ["init", "-q"]).unwrap();
-        crate::git::run(&dir, ["config", "user.email", "test@example.com"]).unwrap();
-        crate::git::run(&dir, ["config", "user.name", "Test"]).unwrap();
+        crate::git::run_test_isolated(&dir, ["init", "-q"]).unwrap();
         write_company_settings(&dir, &acme()).unwrap();
 
         // Untracked company.yaml is a finding.
@@ -345,8 +343,8 @@ mod tests {
         );
 
         // Tracking company.yaml clears the finding.
-        crate::git::run(&dir, ["add", ".gitignore", COMPANY_DOCUMENT]).unwrap();
-        crate::git::run(&dir, ["commit", "-q", "-m", "initial"]).unwrap();
+        crate::git::run_test_isolated(&dir, ["add", ".gitignore", COMPANY_DOCUMENT]).unwrap();
+        crate::git::run_test_isolated(&dir, ["commit", "-q", "-m", "initial"]).unwrap();
         assert!(super::local_material(&home, &acme()).unwrap().is_empty());
 
         // Adding /company.yaml back to .gitignore while tracked still reports it (--no-index).

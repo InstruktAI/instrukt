@@ -149,12 +149,27 @@ Git configuration and supplies a synthetic commit identity.
 
 For CLI harness projects, use `TestEnv::git_repo` so the checkout has the
 harness’s Git environment and its T3 runtime project. Tests in
-`instrukt-core` use core’s own Git helpers (`crate::git` in colocated
-tests) to keep core independent of the test-support crate.
+`instrukt-core` use core’s own isolated test Git helpers
+(`crate::git::run_test_isolated` in colocated tests and `tests/common::git`
+in integration tests) rather than raw `crate::git::run` to keep core
+independent of the test-support crate without inheriting host Git
+configuration.
 
-For an existing fixture such as a bare remote or linked worktree, use the
-owning harness’s Git operations, the shared fixture or `instrukt_core::git`
-against the fixture path.
+For an existing fixture such as a bare remote, company home repository or
+linked worktree, use the owning harness’s Git operations or
+`instrukt_test_support::repo::git` (or `instrukt-core`’s isolated test Git
+helpers inside `instrukt-core`) so disposable fixture operations stay
+isolated from host Git configuration.
+
+CI workspace test runners (`scripts/ci-ubuntu-shard.sh`,
+`scripts/ci-packages.sh` for `doctest` and `nextest-run`, and
+`scripts/ci-macos.sh`) run tests with `GIT_CONFIG_NOSYSTEM=1`,
+`GIT_CONFIG_SYSTEM` unset, and `GIT_CONFIG_GLOBAL` pointed at a temporary
+signing-hostile, identity-less configuration (`commit.gpgsign=true`,
+`tag.gpgsign=true`, `gpg.program=/nonexistent/gpg`, no
+`user.name`/`user.email`), removed on exit while keeping `HOME` inherited
+unchanged — so any unisolated disposable test repository fails pre-merge on
+hosted runners rather than only on signing-enabled hosts.
 
 Checks inherit `HOME`, broad XDG bases and `TMPDIR` unchanged for signing,
 SSH and caches. `INSTRUKT_LOG_DIR` selects the isolated app log directory
