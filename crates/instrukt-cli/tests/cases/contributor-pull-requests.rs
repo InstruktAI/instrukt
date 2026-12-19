@@ -214,15 +214,8 @@ impl IntakeFixture {
         repo.git(["push", "--quiet", "-u", "origin", "main"]);
         github.set_branch(REPOSITORY, "main", &repo.head())?;
 
-        // Grant required permissions to project, author, and reviewer Apps.
-        github.set_installation_permissions(
-            1,
-            json!({"contents":"read","pull_requests":"read","issues":"write","checks":"read"}),
-        )?;
-        github.set_installation_permissions(
-            2,
-            json!({"contents":"write","pull_requests":"write","issues":"write","checks":"read"}),
-        )?;
+        // Grant required permissions to the reviewer App (project/author Apps
+        // use FakeGitHub's full default installation permissions).
         github.set_installation_permissions(
             REVIEWER_APP,
             json!({"contents":"read","pull_requests":"write","statuses":"write","issues":"write","checks":"read"}),
@@ -249,13 +242,16 @@ impl IntakeFixture {
         );
     }
 
-    fn tick_at(&self, when: jiff::Timestamp) {
-        self.env
-            .instrukt(self.env.home())
-            .env("INSTRUKT_NOW", when.to_string())
-            .args(["tick"])
-            .assert()
-            .success();
+    fn tick_at(&mut self, when: jiff::Timestamp) {
+        self.env.set_env("INSTRUKT_NOW", &when.to_string());
+        let run = self.env.run(self.env.home(), ["tick"]);
+        self.env.remove_env("INSTRUKT_NOW");
+        let output = run.get_output();
+        assert!(
+            output.status.success(),
+            "tick_at({when}) failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     fn seed_outside_pr(
@@ -419,7 +415,7 @@ fn outside_pr_failing_mechanical_bar_fails_required_check_and_reaches_no_model()
 // spec: project/instrukt/spec/feature/runner/contributor-pull-requests UC-CPR2
 #[test]
 fn outside_pr_passing_mechanical_bar_is_screened_assessed_and_put_to_owner() -> Result<()> {
-    let fx = IntakeFixture::opted_in(false)?;
+    let mut fx = IntakeFixture::opted_in(false)?;
     let head = "2".repeat(40);
     let pr = fx.seed_outside_pr(
         "fork-good",
@@ -459,9 +455,26 @@ fn outside_pr_passing_mechanical_bar_is_screened_assessed_and_put_to_owner() -> 
         );
     }
 
-    // Owner alert fired with reference (and zero raw prose).
+    // Owner alert delivered via retained `operator-alert` consumer with reference
+    // carrying exact head SHA (zero raw prose) and `notified_at` recorded only
+    // after confirmed delivery.
     let notify = std::fs::read_to_string(&fx.notify_log)?;
-    assert!(notify.contains(&format!("outside-pr:demo/{pr}:")));
+    assert!(
+        notify.contains(&format!("outside-pr:demo/{pr}:{head}:")),
+        "expected retained operator-alert delivery for exact head, got: {notify}"
+    );
+    let db_path = fx.env.instrukt_home().join("state/instrukt.db");
+    let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_path)?;
+    let notified_at: Option<String> = conn.query_row(
+        "SELECT notified_at FROM outside_pull_requests
+         WHERE project = 'demo' AND pr_number = ?1 AND head_sha = ?2",
+        instrukt_core::state_db::rusqlite::params![pr as i64, head],
+        |r| r.get(0),
+    )?;
+    assert!(
+        notified_at.is_some(),
+        "notified_at must be set after confirmed operator-alert delivery"
+    );
 
     // Private assessment is NOT leaked onto public PR comments.
     assert!(
@@ -483,7 +496,43 @@ fn outside_pr_passing_mechanical_bar_is_screened_assessed_and_put_to_owner() -> 
     assert!(stdout.contains("Recommendation: adopt"));
     assert!(stdout.contains("advisory only, never a safety guarantee"));
 
-    // Idempotent across another tick: zero extra model calls.
+    // Idle round between sweeps (nothing changed): ZERO GitHub API calls and
+    // ZERO model calls.
+    let idle_before = fx.github.requests()?.len();
+    let idle_time = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(60);
+    fx.tick_at(idle_time);
+    let all_after_idle = fx.github.requests()?;
+    let idle_delta = &all_after_idle[idle_before..];
+    assert!(
+        idle_delta.is_empty(),
+        "idle round with assessed open outside PR must make zero GitHub calls, got: {idle_delta:#?}"
+    );
+    assert_eq!(
+        fx.llm.requests()?.len(),
+        3,
+        "idle round must make zero model calls"
+    );
+
+    // A superseded historical head whose assessment was deferred must NOT keep
+    // GitHub work owed on subsequent idle rounds.
+    let stale_head = "9".repeat(40);
+    conn.execute(
+        "INSERT INTO outside_pull_requests (
+             project, pr_number, head_sha, proposal_digest, stage1_status,
+             status_published_digest, updated_at
+         ) VALUES ('demo', ?1, ?2, 'stale-digest', 'passed', 'stale-digest', '2026-12-19T00:00:00Z')",
+        instrukt_core::state_db::rusqlite::params![pr as i64, stale_head],
+    )?;
+    drop(conn);
+    let after_stale_before = fx.github.requests()?.len();
+    fx.tick_at(idle_time + jiff::SignedDuration::from_secs(60));
+    assert_eq!(
+        fx.github.requests()?.len(),
+        after_stale_before,
+        "superseded deferred head must not keep GitHub work owed on idle rounds"
+    );
+
+    // Idempotent across a periodic sweep: zero extra model calls.
     let later = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(35);
     fx.tick_at(later);
     assert_eq!(
@@ -498,7 +547,7 @@ fn outside_pr_passing_mechanical_bar_is_screened_assessed_and_put_to_owner() -> 
 #[test]
 fn owner_adopts_exact_outside_pr_head_into_todo_ignores_later_fork_pushes_and_closes_on_delivery()
 -> Result<()> {
-    let fx = IntakeFixture::opted_in(false)?;
+    let mut fx = IntakeFixture::opted_in(false)?;
     // Reserve PR #1 first with a placeholder SHA, then push 2 real contributor commits
     // to refs/pull/1/head on the bare origin remote and point FakeGitHub to the exact SHA.
     let pr = 1u64;
@@ -533,28 +582,49 @@ fn owner_adopts_exact_outside_pr_head_into_todo_ignores_later_fork_pushes_and_cl
     fx.tick();
     assert_eq!(fx.llm.requests()?.len(), 3);
 
-    // Adopt exact decided_head into a tracked `change` todo.
+    // Adopt exact decided_head into a tracked `change` todo WITHOUT `--actor`
+    // while USER is set to a machine-local username: verify neither `$USER` nor
+    // private tool-less assessment prose leaks into the todo `input` or GitHub.
     let adopt_out = fx
         .env
-        .run(
-            fx.repo.path(),
-            [
-                "review",
-                "outside",
-                "adopt",
-                &pr.to_string(),
-                "--head",
-                &decided_head,
-                "--slug",
-                "pr-fix-help-typo",
-                "--actor",
-                "owner-alice",
-            ],
-        )
+        .instrukt(fx.repo.path())
+        .env("USER", "secret-machine-user")
+        .args([
+            "review",
+            "outside",
+            "adopt",
+            &pr.to_string(),
+            "--head",
+            &decided_head,
+            "--slug",
+            "pr-fix-help-typo",
+        ])
+        .assert()
         .success();
     let adopt_stdout = String::from_utf8(adopt_out.get_output().stdout.clone())?;
     assert!(adopt_stdout.contains("pr-fix-help-typo"));
     assert!(adopt_stdout.contains(&canonical_base));
+
+    let todo_input_out = fx
+        .env
+        .run(
+            fx.repo.path(),
+            ["todo", "artifacts", "read", "pr-fix-help-typo", "input"],
+        )
+        .success();
+    let todo_input = String::from_utf8(todo_input_out.get_output().stdout.clone())?;
+    assert!(
+        !todo_input.contains("secret-machine-user"),
+        "adopted todo input must never leak OS username from $USER: {todo_input}"
+    );
+    assert!(
+        !todo_input.contains("Fixes a concrete typo in CLI help output."),
+        "adopted todo input must never embed private tool-less assessment prose: {todo_input}"
+    );
+    assert!(
+        !todo_input.contains("Advisory summary"),
+        "adopted todo input must omit advisory summary section: {todo_input}"
+    );
 
     // Outside PR stays open with continuation link noting later fork pushes reach nothing.
     let issue_after_adopt = fx
@@ -696,22 +766,22 @@ fn owner_declines_outside_pr_without_local_execution() -> Result<()> {
 
     fx.tick();
 
+    // Declining without `--actor` while `$USER` is set must never publish the
+    // machine-local OS username on GitHub or locally.
     fx.env
-        .run(
-            fx.repo.path(),
-            [
-                "review",
-                "outside",
-                "decline",
-                &pr.to_string(),
-                "--head",
-                &head,
-                "--reason",
-                "Out of project scope",
-                "--actor",
-                "owner-alice",
-            ],
-        )
+        .instrukt(fx.repo.path())
+        .env("USER", "secret-machine-user")
+        .args([
+            "review",
+            "outside",
+            "decline",
+            &pr.to_string(),
+            "--head",
+            &head,
+            "--reason",
+            "Out of project scope",
+        ])
+        .assert()
         .success();
 
     let issue = fx
@@ -722,7 +792,8 @@ fn owner_declines_outside_pr_without_local_execution() -> Result<()> {
     let comments = fx.github.comments(REPOSITORY, pr)?;
     assert!(comments.iter().any(|c| {
         let b = c["body"].as_str().unwrap_or_default();
-        b.contains("Declined by project owner `owner-alice`") && b.contains("Out of project scope")
+        b.contains("Declined by a project owner: Out of project scope")
+            && !b.contains("secret-machine-user")
     }));
 
     // Zero todos created and zero local git ref fetched.
@@ -747,5 +818,452 @@ fn owner_declines_outside_pr_without_local_execution() -> Result<()> {
         !ref_check.success(),
         "declining an outside PR must never fetch its commits locally"
     );
+    Ok(())
+}
+
+#[test]
+fn owner_alert_retries_on_failure_and_surfaces_in_events_status_when_notify_unset() -> Result<()> {
+    let mut fx = IntakeFixture::opted_in(false)?;
+    let global_path = fx.env.instrukt_home().join("instrukt.yaml");
+    let original_global = std::fs::read_to_string(&global_path)?;
+    // Strip the `notify:` block so `runner.notify` is unset (`RuntimeDefault`).
+    let unset_global: String = original_global
+        .lines()
+        .filter(|line| !line.contains("notify:") && !line.contains("sh -c 'printf"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(&global_path, &unset_global)?;
+
+    let head = "5".repeat(40);
+    let pr = fx.seed_outside_pr(
+        "fork-alert-retry",
+        &head,
+        "Fix alert retry path",
+        VALID_PR_BODY,
+        vec![json!({
+            "filename": "src/help.txt",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "patch": "@@ -1 +1 @@\n-stauts\n+status\n"
+        })],
+    )?;
+
+    // 1. With `runner.notify` unset: assessed PR is NOT marked notified and
+    //    surfaces in `instrukt events status --json` with its inspection door.
+    fx.tick();
+    let db_path = fx.env.instrukt_home().join("state/instrukt.db");
+    let read_notified = || -> Result<Option<String>> {
+        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_path)?;
+        let val: Option<String> = conn.query_row(
+            "SELECT notified_at FROM outside_pull_requests
+             WHERE project = 'demo' AND pr_number = ?1 AND head_sha = ?2",
+            instrukt_core::state_db::rusqlite::params![pr as i64, head],
+            |r| r.get(0),
+        )?;
+        Ok(val)
+    };
+    assert!(
+        read_notified()?.is_none(),
+        "unconfigured runner.notify must not mark outside PR as notified"
+    );
+    let status_out = fx
+        .env
+        .run(fx.env.home(), ["events", "status", "--json"])
+        .success();
+    let status_json: Value = serde_json::from_slice(&status_out.get_output().stdout)?;
+    let pending = status_json["outside_pull_requests"]
+        .as_array()
+        .ok_or_else(|| anyhow!("missing outside_pull_requests in events status"))?;
+    assert!(
+        pending.iter().any(|row| {
+            row["pr_number"] == pr
+                && row["head_sha"] == head
+                && row["notified"] == false
+                && row["door"] == format!("instrukt review outside show {pr}")
+        }),
+        "events status must surface pending assessed outside PR: {status_json}"
+    );
+
+    // 2. Configure a failing `runner.notify` command (`false`): delivery fails,
+    //    so `notified_at` MUST stay NULL and the alert is NOT silently dropped.
+    let failing_global = unset_global.replace("runner:\n", "runner:\n  notify: \"false\"\n");
+    std::fs::write(&global_path, &failing_global)?;
+    let t1 = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(30);
+    fx.tick_at(t1);
+    assert!(
+        read_notified()?.is_none(),
+        "failed runner.notify delivery must not mark outside PR as notified"
+    );
+
+    // 3. Restore working `runner.notify`: retained `operator-alert` consumer
+    //    retries the pending occurrence, delivers it, and records `notified_at`.
+    std::fs::write(&global_path, &original_global)?;
+    let t2 = t1 + jiff::SignedDuration::from_secs(60);
+    fx.tick_at(t2);
+    assert!(
+        read_notified()?.is_some(),
+        "successful retry through operator-alert must record notified_at"
+    );
+    let notify = std::fs::read_to_string(&fx.notify_log)?;
+    assert!(
+        notify.contains(&format!("outside-pr:demo/{pr}:{head}:")),
+        "retried delivery must reach configured runner.notify: {notify}"
+    );
+
+    // 4. Superseded head B drops old head A from `events status`, and declining
+    //    or closing PR drops it completely so stale heads never accumulate.
+    let head_b = "8".repeat(40);
+    fx.github
+        .set_branch(REPOSITORY, "fork-alert-retry", &head_b)?;
+    let t3 = t2 + jiff::SignedDuration::from_mins(35);
+    fx.tick_at(t3);
+    let status_b_out = fx
+        .env
+        .run(fx.env.home(), ["events", "status", "--json"])
+        .success();
+    let status_b: Value = serde_json::from_slice(&status_b_out.get_output().stdout)?;
+    let pending_b = status_b["outside_pull_requests"]
+        .as_array()
+        .ok_or_else(|| anyhow!("missing outside_pull_requests after head B"))?;
+    assert_eq!(
+        pending_b.len(),
+        1,
+        "events status must list only current head B, not superseded head A: {pending_b:?}"
+    );
+    assert_eq!(pending_b[0]["head_sha"], head_b);
+
+    // Declining PR at head B removes it completely from `events status`.
+    fx.env
+        .run(
+            fx.repo.path(),
+            [
+                "review",
+                "outside",
+                "decline",
+                &pr.to_string(),
+                "--head",
+                &head_b,
+            ],
+        )
+        .success();
+    let status_closed_out = fx
+        .env
+        .run(fx.env.home(), ["events", "status", "--json"])
+        .success();
+    let status_closed: Value = serde_json::from_slice(&status_closed_out.get_output().stdout)?;
+    let pending_closed = status_closed["outside_pull_requests"]
+        .as_array()
+        .ok_or_else(|| anyhow!("missing outside_pull_requests after decline"))?;
+    assert!(
+        pending_closed.is_empty(),
+        "declined PR must not remain pending in events status: {pending_closed:?}"
+    );
+
+    // 5. A PR closed by the contributor without an owner decision must also
+    //    disappear from `events status` once observed closed.
+    let head_c = "c".repeat(40);
+    let pr2 = fx.seed_outside_pr(
+        "fork-contributor-closed",
+        &head_c,
+        "Contributor closes this PR",
+        VALID_PR_BODY,
+        vec![json!({
+            "filename": "src/help.txt",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "patch": "@@ -1 +1 @@\n-stauts\n+status\n"
+        })],
+    )?;
+    let t4 = t3 + jiff::SignedDuration::from_mins(35);
+    fx.tick_at(t4);
+    fx.github
+        .edit_issue(REPOSITORY, pr2, |issue| issue.closed = true)?;
+    let t5 = t4 + jiff::SignedDuration::from_mins(35);
+    fx.tick_at(t5);
+    let status_after_close_out = fx
+        .env
+        .run(fx.env.home(), ["events", "status", "--json"])
+        .success();
+    let status_after_close: Value =
+        serde_json::from_slice(&status_after_close_out.get_output().stdout)?;
+    let pending_after_close = status_after_close["outside_pull_requests"]
+        .as_array()
+        .ok_or_else(|| anyhow!("missing outside_pull_requests after contributor close"))?;
+    assert!(
+        pending_after_close.is_empty(),
+        "contributor-closed PR must not remain pending in events status: {pending_after_close:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn contributor_intake_withheld_when_todos_module_not_admitted() -> Result<()> {
+    let fx = IntakeFixture::opted_in(false)?;
+    // Rewrite project layer so `review.automatic: true` and
+    // `review.contributor_intake: true` are set while `modules.todos: false`.
+    fx.repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nmodules: {{todos: false}}\ngithub: {{repository: {REPOSITORY}}}\nreview: {{automatic: true, contributor_intake: true}}\n"
+        ),
+    );
+    fx.repo
+        .commit("config: disable modules.todos while contributor_intake is true");
+
+    // Configuration validation must report the missing prerequisite.
+    let validate = fx.env.run(fx.repo.path(), ["config", "validate"]).failure();
+    let validate_err = String::from_utf8(validate.get_output().stderr.clone())?;
+    let validate_out = String::from_utf8(validate.get_output().stdout.clone())?;
+    let combined = format!("{validate_out}\n{validate_err}");
+    assert!(
+        combined.contains("review.contributor_intake"),
+        "config validate must report finding at review.contributor_intake: {combined}"
+    );
+
+    // Runner tick must withhold intake: zero statuses, zero comments, zero model calls.
+    let head = "6".repeat(40);
+    let pr = fx.seed_outside_pr(
+        "fork-withheld",
+        &head,
+        "Withheld intake test",
+        VALID_PR_BODY,
+        vec![json!({
+            "filename": "src/help.txt",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "patch": "@@ -1 +1 @@\n-stauts\n+status\n"
+        })],
+    )?;
+    fx.tick();
+    assert!(
+        fx.github.statuses(REPOSITORY, &head)?.is_empty(),
+        "withheld contributor_intake must post zero commit statuses"
+    );
+    assert!(
+        fx.github.comments(REPOSITORY, pr)?.is_empty(),
+        "withheld contributor_intake must post zero PR comments"
+    );
+    assert!(
+        fx.llm.requests()?.is_empty(),
+        "withheld contributor_intake must make zero model calls"
+    );
+    Ok(())
+}
+
+#[test]
+fn github_comment_owner_commands_enforce_standing_history_head_and_timestamp() -> Result<()> {
+    let mut fx = IntakeFixture::opted_in(false)?;
+    fx.github
+        .set_collaborator_permission(REPOSITORY, "owner-alice", "admin")?;
+    fx.github
+        .set_collaborator_permission(REPOSITORY, "stranger", "none")?;
+    fx.github
+        .set_collaborator_permission(REPOSITORY, "dependabot[bot]", "none")?;
+
+    let pr = 1u64;
+    let (_canonical_base, decided_head, _later_head) =
+        push_fork_commits(&fx.env, &fx.origin, pr, "comment-adopt")?;
+    let seeded = fx.seed_outside_pr(
+        "comment-adopt",
+        &decided_head,
+        "Fix help via comment adopt",
+        VALID_PR_BODY,
+        vec![
+            json!({
+                "filename": "src/help.txt",
+                "status": "modified",
+                "additions": 1,
+                "deletions": 1,
+                "patch": "@@ -1 +1 @@\n-stauts\n+status\n"
+            }),
+            json!({
+                "filename": "src/extra.txt",
+                "status": "added",
+                "additions": 1,
+                "deletions": 0,
+                "patch": "@@ -0,0 +1 @@\n+details\n"
+            }),
+        ],
+    )?;
+    assert_eq!(seeded, pr);
+
+    // Seed a PRE-ASSESSMENT owner command (created at wall-clock `now`) before
+    // running Stage 1–3 at `now + 120s`, so `assessed_at` is strictly later.
+    fx.github.seed_comment(
+        REPOSITORY,
+        pr,
+        "owner-alice",
+        "OWNER",
+        &format!("@instruktai-author adopt {decided_head}"),
+    )?;
+    let assess_time = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(120);
+    fx.tick_at(assess_time);
+    let list_after_pre = String::from_utf8(
+        fx.env
+            .run(fx.repo.path(), ["todo", "list"])
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )?;
+    assert!(
+        !list_after_pre.contains("pr-"),
+        "pre-assessment owner comment must be refused"
+    );
+
+    // Move `assessed_at` into the past so newly seeded comments are strictly
+    // post-assessment, then test every remaining security refusal:
+    let db_path = fx.env.instrukt_home().join("state/instrukt.db");
+    let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_path)?;
+    conn.execute(
+        "UPDATE outside_pull_requests SET assessed_at = '2020-01-01T00:00:00Z'
+         WHERE project = 'demo' AND pr_number = ?1 AND head_sha = ?2",
+        instrukt_core::state_db::rusqlite::params![pr as i64, decided_head],
+    )?;
+    drop(conn);
+    // Delete the pre-assessment comment so only the post-assessment refusal
+    // comments below are under test.
+    let initial_comments = fx.github.comments(REPOSITORY, pr)?;
+    for c in initial_comments {
+        if let Some(id) = c["id"].as_u64() {
+            fx.github.delete_comment(REPOSITORY, id)?;
+        }
+    }
+
+    // Refusal 1: non-owner author.
+    fx.github.seed_comment(
+        REPOSITORY,
+        pr,
+        "stranger",
+        "FIRST_TIME_CONTRIBUTOR",
+        &format!("@instruktai-author adopt {decided_head}"),
+    )?;
+    // Refusal 2: owner comment subsequently edited by a non-owner.
+    let edited_id = fx.github.seed_comment(
+        REPOSITORY,
+        pr,
+        "owner-alice",
+        "OWNER",
+        "Looks interesting, checking...",
+    )?;
+    fx.github.edit_comment_as(
+        REPOSITORY,
+        edited_id,
+        Some("stranger"),
+        &format!("@instruktai-author adopt {decided_head}"),
+    )?;
+    // Refusal 3: bot author.
+    fx.github.seed_comment(
+        REPOSITORY,
+        pr,
+        "dependabot[bot]",
+        "NONE",
+        &format!("@instruktai-author adopt {decided_head}"),
+    )?;
+    // Refusal 4: owner comment naming a different head SHA.
+    let wrong_sha = "f".repeat(40);
+    fx.github.seed_comment(
+        REPOSITORY,
+        pr,
+        "owner-alice",
+        "OWNER",
+        &format!("@instruktai-author adopt {wrong_sha}"),
+    )?;
+
+    // Sweep to scan comments: ALL four invalid commands must be refused!
+    let sweep1 = assess_time + jiff::SignedDuration::from_mins(35);
+    fx.tick_at(sweep1);
+    let list_after_refusals = String::from_utf8(
+        fx.env
+            .run(fx.repo.path(), ["todo", "list"])
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )?;
+    assert!(
+        !list_after_refusals.contains("pr-"),
+        "non-owner, non-owner-edited, bot, and wrong-SHA commands must all be refused"
+    );
+
+    // Positive A: verified owner posts exact-head adopt command after assessment
+    // (including a mention-only first line to verify multi-line parsing).
+    fx.github.seed_comment(
+        REPOSITORY,
+        pr,
+        "owner-alice",
+        "OWNER",
+        &format!("cc @instruktai-author\n@instruktai-author adopt {decided_head}"),
+    )?;
+    let sweep2 = sweep1 + jiff::SignedDuration::from_mins(35);
+    fx.tick_at(sweep2);
+    let list_after_adopt = String::from_utf8(
+        fx.env
+            .run(fx.repo.path(), ["todo", "list"])
+            .success()
+            .get_output()
+            .stdout
+            .clone(),
+    )?;
+    assert!(
+        list_after_adopt.contains("pr-1-"),
+        "owner-verified GitHub comment adopt must create tracked change todo: {list_after_adopt}"
+    );
+    let ref_tip = fx
+        .repo
+        .git(["rev-parse", &format!("refs/instrukt/adopted-pr/{pr}")]);
+    assert_eq!(ref_tip.trim(), decided_head);
+
+    // Positive B: on a second outside PR, owner-verified GitHub comment decline
+    // closes the PR with reason and creates zero todo or local git ref.
+    let head2 = "7".repeat(40);
+    let pr2 = fx.seed_outside_pr(
+        "comment-decline",
+        &head2,
+        "Unwanted proposal",
+        VALID_PR_BODY,
+        vec![json!({
+            "filename": "src/help.txt",
+            "status": "modified",
+            "additions": 1,
+            "deletions": 1,
+            "patch": "@@ -1 +1 @@\n-stauts\n+status\n"
+        })],
+    )?;
+    let sweep3 = sweep2 + jiff::SignedDuration::from_mins(35);
+    fx.tick_at(sweep3);
+    let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_path)?;
+    conn.execute(
+        "UPDATE outside_pull_requests SET assessed_at = '2020-01-01T00:00:00Z'
+         WHERE project = 'demo' AND pr_number = ?1 AND head_sha = ?2",
+        instrukt_core::state_db::rusqlite::params![pr2 as i64, head2],
+    )?;
+    drop(conn);
+    fx.github.seed_comment(
+        REPOSITORY,
+        pr2,
+        "owner-alice",
+        "OWNER",
+        &format!("@instruktai-author decline {head2} Out of scope"),
+    )?;
+    let sweep4 = sweep3 + jiff::SignedDuration::from_mins(35);
+    fx.tick_at(sweep4);
+    let issue2 = fx
+        .github
+        .issue(REPOSITORY, pr2)?
+        .ok_or_else(|| anyhow!("missing declined PR #2"))?;
+    assert_eq!(
+        issue2["state"], "closed",
+        "owner-verified GitHub comment decline must close outside PR"
+    );
+    let comments2 = fx.github.comments(REPOSITORY, pr2)?;
+    assert!(comments2.iter().any(|c| {
+        let b = c["body"].as_str().unwrap_or_default();
+        b.contains("Declined by project owner `owner-alice`: Out of scope")
+    }));
     Ok(())
 }

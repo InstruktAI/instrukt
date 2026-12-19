@@ -105,12 +105,12 @@ pub(crate) fn findings(
                     .to_owned(),
             ));
         }
-        let todos_off = value
+        let todos_on = effective_value(global, Some(value))?
             .get("modules")
             .and_then(|m| m.get("todos"))
             .and_then(Value::as_bool)
-            == Some(false);
-        if todos_off {
+            .unwrap_or(false);
+        if !todos_on {
             found.push(KeyFinding::new(
                 REVIEW_CONTRIBUTOR_INTAKE_KEY,
                 FindingKind::AutomaticReviewNotReady,

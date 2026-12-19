@@ -57,7 +57,7 @@ struct OutsideAdoptArgs {
     /// Optional custom todo slug (defaults to `pr-<N>-<title>`).
     #[arg(long)]
     slug: Option<String>,
-    /// Owner identifier recorded with the decision (defaults to local user).
+    /// Optional non-machine owner identifier recorded on public surfaces.
     #[arg(long)]
     actor: Option<String>,
 }
@@ -72,7 +72,7 @@ struct OutsideDeclineArgs {
     /// Optional concise decline reason posted on the pull request.
     #[arg(long)]
     reason: Option<String>,
-    /// Owner identifier recorded with the decision (defaults to local user).
+    /// Optional non-machine owner identifier recorded on public surfaces.
     #[arg(long)]
     actor: Option<String>,
 }
@@ -124,14 +124,14 @@ pub fn run(args: OutsideArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 ),
                 None => None,
             };
-            let actor = resolve_actor(adopt.actor);
+            let actor = sanitize_explicit_actor(adopt.actor.as_deref());
             let outcome = intake::adopt_via_cli(
                 &work,
                 &project,
                 adopt.pull,
                 &head,
                 slug,
-                &actor,
+                actor,
                 ctx.clock.now(),
             )?;
             ctx.activity_ref = Some(format!("outside-pr:{}:{}", adopt.pull, outcome.todo_slug));
@@ -143,13 +143,13 @@ pub fn run(args: OutsideArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         }
         OutsideCommand::Decline(decline) => {
             let head = parse_head(&decline.head)?;
-            let actor = resolve_actor(decline.actor);
+            let actor = sanitize_explicit_actor(decline.actor.as_deref());
             intake::decline_via_cli(
                 &work,
                 &project,
                 decline.pull,
                 &head,
-                &actor,
+                actor,
                 decline.reason.as_deref(),
                 ctx.clock.now(),
             )?;
@@ -168,14 +168,10 @@ fn parse_head(raw: &str) -> anyhow::Result<CommitSha> {
         .map_err(|err| anyhow::anyhow!("invalid 40-character head SHA `{raw}`: {err}"))
 }
 
-fn resolve_actor(explicit: Option<String>) -> String {
-    if let Some(actor) = explicit.filter(|s| !s.trim().is_empty()) {
-        return actor;
-    }
-    std::env::var("USER")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "owner".to_owned())
+/// Returns the explicitly provided owner identifier when non-empty; never reads
+/// `$USER` or other environment-derived machine-local operational identity.
+fn sanitize_explicit_actor(explicit: Option<&str>) -> Option<&str> {
+    explicit.map(str::trim).filter(|s| !s.is_empty())
 }
 
 fn format_list_row(row: &OutsidePrRecord) -> String {

@@ -227,8 +227,12 @@ pub fn parse_owner_command(
         }
         let after = line[pos + mention.len()..].trim();
         let mut parts = after.split_whitespace();
-        let verb = parts.next()?.to_ascii_lowercase();
-        let sha_raw = parts.next()?;
+        let Some(verb) = parts.next().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        let Some(sha_raw) = parts.next() else {
+            continue;
+        };
         let Ok(head_sha) = CommitSha::parse(sha_raw) else {
             continue;
         };
@@ -360,14 +364,16 @@ pub fn post_adoption_comment(
 pub fn post_decline_and_close(
     gh: &GitHub,
     pr_number: u64,
-    owner_actor: &str,
+    owner_actor: Option<&str>,
     reason: Option<&str>,
 ) -> Result<(), GitHubError> {
+    let who = match owner_actor.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(actor) => format!("project owner `{actor}`"),
+        None => "a project owner".to_owned(),
+    };
     let body = match reason.map(str::trim).filter(|r| !r.is_empty()) {
-        Some(reason) => format!(
-            "Declined by project owner `{owner_actor}`: {reason}\n\nClosing this pull request."
-        ),
-        None => format!("Declined by project owner `{owner_actor}`. Closing this pull request."),
+        Some(reason) => format!("Declined by {who}: {reason}\n\nClosing this pull request."),
+        None => format!("Declined by {who}. Closing this pull request."),
     };
     gh.post(
         &format!("/issues/{pr_number}/comments"),
@@ -385,12 +391,18 @@ pub fn post_decline_and_close(
 pub fn post_delivery_and_close(
     gh: &GitHub,
     pr_number: u64,
+    pr_url: &str,
     repository: &str,
     todo_slug: &str,
     delivered_commit: &str,
 ) -> Result<(), GitHubError> {
     let short = &delivered_commit[..delivered_commit.len().min(12)];
-    let commit_url = format!("https://github.com/{repository}/commit/{delivered_commit}");
+    let repo_web_base = pr_url
+        .split_once("/pull/")
+        .map(|(prefix, _)| prefix.trim_end_matches('/').to_owned())
+        .filter(|prefix| !prefix.is_empty())
+        .unwrap_or_else(|| format!("https://github.com/{repository}"));
+    let commit_url = format!("{repo_web_base}/commit/{delivered_commit}");
     let body = format!(
         "Delivered via adopted todo `{todo_slug}` at [`{short}`]({commit_url}). Closing this pull request."
     );
@@ -450,5 +462,15 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn parses_command_on_later_line_after_mention_without_verb() {
+        let sha = "b".repeat(40);
+        let body = format!("cc @instruktai-author\n@instruktai-author adopt {sha}");
+        let (dec, parsed_sha, reason) = parse_owner_command(&body, "instruktai-author").unwrap();
+        assert_eq!(dec, DecisionKind::Adopted);
+        assert_eq!(parsed_sha.as_str(), sha);
+        assert_eq!(reason, None);
     }
 }

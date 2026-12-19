@@ -167,7 +167,7 @@ pub(crate) fn prepare(
             BTreeSet::new()
         }
     };
-    let (heads, _) = partition_pulls(
+    let (heads, outside_pulls) = partition_pulls(
         &project.slug,
         &cached_pulls,
         repository,
@@ -192,12 +192,8 @@ pub(crate) fn prepare(
             true
         }
     };
-    let intake_enabled = considered
-        .config
-        .review_contributor_intake()
-        .unwrap_or(false);
-    let intake_owed = intake_enabled
-        && match port.has_owed_intake(&project.slug) {
+    let intake_owed = considered.contributor_intake
+        && match port.has_owed_intake(&project.slug, &outside_pulls) {
             Ok(owed) => owed,
             Err(error) => {
                 tracing::warn!(event = "review_owed_intake_unreadable", project = %project.slug, error = %error);

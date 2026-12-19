@@ -1525,4 +1525,85 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn contributor_intake_without_todos_reports_finding_and_withholds_intake() {
+        crate::config::_runtime::install_fixture();
+        let dir = scratch("intake-no-todos");
+        let home = Home::at_user_home(dir.join("home"));
+        let checkout = dir.join("demo");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let global: Value = serde_yaml_ng::from_str(&format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nnats:\n  url: nats://127.0.0.1:4222\nllm:\n  screening:\n    - url: http://127.0.0.1:8080/v1\n      model: plain-model\n",
+            super::super::GLOBAL_SCHEMA_VERSION
+        ))
+        .unwrap();
+        let project_no_todos: Value = serde_yaml_ng::from_str(&format!(
+            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\ngithub: {{repository: acme/demo}}\nreview: {{automatic: true, contributor_intake: true}}\n",
+            super::super::PROJECT_SCHEMA_VERSION
+        ))
+        .unwrap();
+        let agents = Arc::new(Agents::from_documents(None).unwrap());
+        let record = PublishedRecord {
+            project: ProjectSlug::parse("demo").unwrap(),
+            checkout,
+            commit: crate::ids::CommitSha::parse("0123456789abcdef0123456789abcdef01234567")
+                .unwrap(),
+            remote: None,
+        };
+        let given = Given {
+            global: Some(Some(&global)),
+            agents: Some(&agents),
+            projects: None,
+            secrets: None,
+            admit_routes_separately: false,
+        };
+        let (admitted_no_todos, findings) = admit_project(
+            &home,
+            &record,
+            Some(project_no_todos),
+            &agents,
+            given,
+            ProjectGates {
+                todos_withheld: false,
+                events_active: true,
+                events_withheld: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.key == "review.contributor_intake"),
+            "missing modules.todos must report finding at review.contributor_intake; got: {findings:?}"
+        );
+        assert!(
+            !admitted_no_todos.contributor_intake,
+            "contributor_intake must be withheld when modules.todos is omitted/off"
+        );
+
+        let project_with_todos: Value = serde_yaml_ng::from_str(&format!(
+            "schema_version: {}\nproject: demo\nmodules: {{todos: true}}\ngithub: {{repository: acme/demo}}\nreview: {{automatic: true, contributor_intake: true}}\n",
+            super::super::PROJECT_SCHEMA_VERSION
+        ))
+        .unwrap();
+        let (admitted_withheld_todos, _) = admit_project(
+            &home,
+            &record,
+            Some(project_with_todos),
+            &agents,
+            given,
+            ProjectGates {
+                todos_withheld: true,
+                events_active: true,
+                events_withheld: false,
+            },
+        )
+        .unwrap();
+        assert!(
+            !admitted_withheld_todos.contributor_intake,
+            "contributor_intake must be withheld when todos gate is withheld"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

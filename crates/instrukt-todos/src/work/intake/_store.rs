@@ -84,6 +84,7 @@ pub struct OutsidePrRecord {
     pub findings_comment_id: Option<u64>,
     pub screening_flagged: Option<bool>,
     pub assessment: Option<Assessment>,
+    pub assessed_at: Option<String>,
     pub notified_at: Option<String>,
     pub decision: Option<DecisionKind>,
     pub decision_actor: Option<String>,
@@ -275,30 +276,93 @@ impl<'a> IntakeStore<'a> {
         Ok(rows)
     }
 
-    /// Returns whether any tracked outside PR owes GitHub status/comment
-    /// publication or assessment work for `project`.
-    pub fn has_owed_work(&self, project: &ProjectSlug) -> Result<bool, WorkError> {
+    /// Returns whether any currently open outside PR owes GitHub status/comment
+    /// publication or Stage 2/3 assessment work for `project`, or an adopted PR
+    /// owes its continuation comment retry. Superseded/closed heads and
+    /// un-notified local rows never keep GitHub work owed.
+    pub fn has_owed_work(
+        &self,
+        project: &ProjectSlug,
+        outside_pulls: &[(u64, CommitSha)],
+    ) -> Result<bool, WorkError> {
         let Some(db) = StateRead::open(self.home)? else {
-            return Ok(false);
+            return Ok(!outside_pulls.is_empty());
         };
-        let count: i64 = db
+        let pending_adoption_comments: i64 = db
             .conn()
             .query_row(
                 "SELECT COUNT(1) FROM outside_pull_requests
-                 WHERE project = ?1
-                   AND (
-                       (decision IS NULL AND (
-                           status_published_digest IS NULL
-                           OR status_published_digest != proposal_digest
-                           OR (stage1_status = 'passed' AND (assessment_json IS NULL OR notified_at IS NULL))
-                       ))
-                       OR (decision = 'adopted' AND adoption_comment_posted = 0)
-                   )",
+                 WHERE project = ?1 AND decision = 'adopted' AND adoption_comment_posted = 0",
                 [project.as_str()],
                 |row| row.get(0),
             )
             .map_err(StateDbError::sqlite(db.path()))?;
-        Ok(count > 0)
+        if pending_adoption_comments > 0 {
+            return Ok(true);
+        }
+        for (pr_number, head_sha) in outside_pulls {
+            let adopted: Option<i64> = db
+                .conn()
+                .query_row(
+                    "SELECT 1 FROM outside_pull_requests
+                     WHERE project = ?1 AND pr_number = ?2 AND decision = 'adopted'
+                     LIMIT 1",
+                    params![project.as_str(), *pr_number as i64],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(StateDbError::sqlite(db.path()))?;
+            if adopted.is_some() {
+                continue;
+            }
+            struct OwedRow {
+                digest: String,
+                published_digest: Option<String>,
+                stage1_status: String,
+                assessment_json: Option<String>,
+                decision: Option<String>,
+            }
+            let row = db
+                .conn()
+                .query_row(
+                    "SELECT proposal_digest, status_published_digest, stage1_status,
+                            assessment_json, decision
+                     FROM outside_pull_requests
+                     WHERE project = ?1 AND pr_number = ?2 AND head_sha = ?3",
+                    params![project.as_str(), *pr_number as i64, head_sha.as_str()],
+                    |r| {
+                        Ok(OwedRow {
+                            digest: r.get(0)?,
+                            published_digest: r.get(1)?,
+                            stage1_status: r.get(2)?,
+                            assessment_json: r.get(3)?,
+                            decision: r.get(4)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(StateDbError::sqlite(db.path()))?;
+            match row {
+                None => return Ok(true),
+                Some(OwedRow {
+                    decision: Some(_), ..
+                }) => continue,
+                Some(OwedRow {
+                    digest,
+                    published_digest,
+                    stage1_status,
+                    assessment_json,
+                    decision: None,
+                }) => {
+                    if published_digest.as_deref() != Some(digest.as_str())
+                        || (stage1_status == "passed" && assessment_json.is_none())
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Looks up the adopted outside PR source linked to `todo_id`, if any.
@@ -427,7 +491,7 @@ impl<'a> IntakeStore<'a> {
                              pr_author = ?7, pr_url = ?8, stage1_status = ?9,
                              stage1_findings_json = ?10, status_published_digest = NULL,
                              screening_flagged = NULL, assessment_json = NULL,
-                             notified_at = NULL, updated_at = ?11
+                             assessed_at = NULL, notified_at = NULL, updated_at = ?11
                          WHERE project = ?1 AND pr_number = ?2 AND head_sha = ?3",
                         params![
                             project.as_str(),
@@ -445,6 +509,20 @@ impl<'a> IntakeStore<'a> {
                     )?;
                 }
                 None => {
+                    // A newer head arrived for this PR: prune stale private
+                    // assessment prose from any earlier undecided heads.
+                    tx.execute(
+                        "UPDATE outside_pull_requests
+                         SET assessment_json = NULL, updated_at = ?4
+                         WHERE project = ?1 AND pr_number = ?2 AND head_sha != ?3
+                           AND decision IS NULL AND assessment_json IS NOT NULL",
+                        params![
+                            project.as_str(),
+                            pr_number as i64,
+                            head_sha.as_str(),
+                            now_str
+                        ],
+                    )?;
                     tx.execute(
                         "INSERT INTO outside_pull_requests (
                              project, pr_number, head_sha, proposal_digest, base_sha,
@@ -522,7 +600,8 @@ impl<'a> IntakeStore<'a> {
         self.write_tx(|tx| {
             tx.execute(
                 "UPDATE outside_pull_requests
-                 SET screening_flagged = ?5, assessment_json = ?6, updated_at = ?7
+                 SET screening_flagged = ?5, assessment_json = ?6,
+                     assessed_at = ?7, updated_at = ?7
                  WHERE project = ?1 AND pr_number = ?2 AND head_sha = ?3
                    AND proposal_digest = ?4 AND decision IS NULL",
                 params![
@@ -608,6 +687,20 @@ impl<'a> IntakeStore<'a> {
             if changed == 0 {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
             }
+            // Prune stale private assessment prose from any earlier heads of
+            // the same PR so superseded rows never appear pending.
+            tx.execute(
+                "UPDATE outside_pull_requests
+                 SET assessment_json = NULL, updated_at = ?4
+                 WHERE project = ?1 AND pr_number = ?2 AND head_sha != ?3
+                   AND assessment_json IS NOT NULL",
+                params![
+                    project.as_str(),
+                    pr_number as i64,
+                    head_sha.as_str(),
+                    now_str
+                ],
+            )?;
             Ok(())
         })
         .map_err(|err| {
@@ -651,6 +744,20 @@ impl<'a> IntakeStore<'a> {
             if changed == 0 {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
             }
+            // Prune stale private assessment prose from any earlier heads of
+            // the same PR so superseded rows never appear pending.
+            tx.execute(
+                "UPDATE outside_pull_requests
+                 SET assessment_json = NULL, updated_at = ?4
+                 WHERE project = ?1 AND pr_number = ?2 AND head_sha != ?3
+                   AND assessment_json IS NOT NULL",
+                params![
+                    project.as_str(),
+                    pr_number as i64,
+                    head_sha.as_str(),
+                    now_str
+                ],
+            )?;
             Ok(())
         })
         .map_err(|err| {
@@ -709,7 +816,7 @@ const SELECT_COLUMNS_SQL_WHERE_PK: &str = "SELECT
     project, pr_number, head_sha, proposal_digest, base_sha,
     pr_title, pr_author, pr_url, stage1_status, stage1_findings_json,
     status_published_digest, findings_comment_id, screening_flagged,
-    assessment_json, notified_at, decision, decision_actor, decision_source,
+    assessment_json, assessed_at, notified_at, decision, decision_actor, decision_source,
     decided_at, adopted_todo_id, adopted_todo_slug, adopted_base_sha,
     adoption_comment_posted, delivery_closed_at, updated_at
 FROM outside_pull_requests
@@ -719,7 +826,7 @@ const SELECT_COLUMNS_SQL_LATEST_PR: &str = "SELECT
     project, pr_number, head_sha, proposal_digest, base_sha,
     pr_title, pr_author, pr_url, stage1_status, stage1_findings_json,
     status_published_digest, findings_comment_id, screening_flagged,
-    assessment_json, notified_at, decision, decision_actor, decision_source,
+    assessment_json, assessed_at, notified_at, decision, decision_actor, decision_source,
     decided_at, adopted_todo_id, adopted_todo_slug, adopted_base_sha,
     adoption_comment_posted, delivery_closed_at, updated_at
 FROM outside_pull_requests
@@ -731,7 +838,7 @@ const SELECT_COLUMNS_SQL_PROJECT: &str = "SELECT
     project, pr_number, head_sha, proposal_digest, base_sha,
     pr_title, pr_author, pr_url, stage1_status, stage1_findings_json,
     status_published_digest, findings_comment_id, screening_flagged,
-    assessment_json, notified_at, decision, decision_actor, decision_source,
+    assessment_json, assessed_at, notified_at, decision, decision_actor, decision_source,
     decided_at, adopted_todo_id, adopted_todo_slug, adopted_base_sha,
     adoption_comment_posted, delivery_closed_at, updated_at
 FROM outside_pull_requests
@@ -745,10 +852,10 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutsidePrRecord> {
     let stage1_raw: String = row.get(8)?;
     let findings_raw: String = row.get(9)?;
     let assessment_raw: Option<String> = row.get(13)?;
-    let decision_raw: Option<String> = row.get(15)?;
-    let todo_id_raw: Option<String> = row.get(19)?;
-    let todo_slug_raw: Option<String> = row.get(20)?;
-    let base_sha_raw: Option<String> = row.get(21)?;
+    let decision_raw: Option<String> = row.get(16)?;
+    let todo_id_raw: Option<String> = row.get(20)?;
+    let todo_slug_raw: Option<String> = row.get(21)?;
+    let base_sha_raw: Option<String> = row.get(22)?;
 
     let project = ProjectSlug::parse(&project_raw).map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
@@ -785,16 +892,17 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutsidePrRecord> {
         findings_comment_id: row.get::<_, Option<i64>>(11)?.map(|v| v as u64),
         screening_flagged: row.get::<_, Option<i64>>(12)?.map(|v| v != 0),
         assessment,
-        notified_at: row.get(14)?,
+        assessed_at: row.get(14)?,
+        notified_at: row.get(15)?,
         decision,
-        decision_actor: row.get(16)?,
-        decision_source: row.get(17)?,
-        decided_at: row.get(18)?,
+        decision_actor: row.get(17)?,
+        decision_source: row.get(18)?,
+        decided_at: row.get(19)?,
         adopted_todo_id,
         adopted_todo_slug,
         adopted_base_sha,
-        adoption_comment_posted: row.get::<_, i64>(22)? != 0,
-        delivery_closed_at: row.get(23)?,
-        updated_at: row.get(24)?,
+        adoption_comment_posted: row.get::<_, i64>(23)? != 0,
+        delivery_closed_at: row.get(24)?,
+        updated_at: row.get(25)?,
     })
 }

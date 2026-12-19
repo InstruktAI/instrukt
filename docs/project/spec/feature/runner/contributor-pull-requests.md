@@ -140,20 +140,27 @@ never posted publicly on GitHub or carried inside alert summaries.
 ### Stage 4 — Owner decision
 
 Every assessed outside pull request head triggers one private, reference-only
-owner alert through the existing notification home
-(`project/instrukt/spec/feature/runner/anomaly-notification`) carrying the pull
+owner escalation through the retained operator-attention home
+(`OperatorAttentionRequested` consumed by `operator-alert`,
+`project/instrukt/spec/feature/runner/anomaly-notification`) carrying the pull
 request reference, exact head commit identity, screening flag boolean,
-recommendation, and direct link to the original pull request. The owner
-inspects the private assessment through `instrukt review outside show <number>`
-(and lists tracked proposals via `instrukt review outside list`, both gated
-behind `installation-write` so focused worker roles cannot read pre-adoption
+recommendation, and direct link to the original pull request. The head is
+marked notified only after delivery succeeds; delivery failures retry through
+the retained consumer rather than dropping the alert. Pending assessed outside
+pull requests also surface in `instrukt events status` with their inspection
+door whether or not `runner.notify` is configured, and deliver automatically
+once a notification route is configured. The owner inspects the private
+assessment through `instrukt review outside show <number>` (and lists tracked
+proposals via `instrukt review outside list`, both gated behind
+`installation-write` so focused worker roles cannot read pre-adoption
 proposals) and decides by reading the original pull request.
 
 An owner records their decision either locally via `instrukt review outside
-adopt|decline <number> --head <40-hex-sha>` (gated behind `installation-write`)
-or on GitHub via an owner-verified comment `@<author-app> adopt|decline
-<40-hex-sha>` whose author and every editor hold verified project-owner
-standing (`project/instrukt/spec/feature/work/github-record`).
+adopt|decline <number> --head <40-hex-sha>` (gated behind `installation-write`;
+when `--actor` is omitted, no environment-derived OS username is recorded on
+public surfaces) or on GitHub via an owner-verified comment `@<author-app>
+adopt|decline <40-hex-sha>` whose author and every editor hold verified
+project-owner standing (`project/instrukt/spec/feature/work/github-record`).
 
 Until an owner explicitly adopts a head, nothing outside-authored runs locally,
 accesses project secrets, or enters a tool-capable agent session; any CI runs
@@ -185,8 +192,27 @@ idempotently.
 Outside pull-request observation reuses the runner's existing conditional
 pull-request listing (`project/instrukt/spec/feature/runner/pull-request-review`,
 Observation) and outside gate (`project/instrukt/design/architecture/outside-gate`,
-`sdlc/policy/outside-call-cost`). Durable intake records live in one compact
-Work-owned table `outside_pull_requests` inside `state/instrukt.db`
+`sdlc/policy/outside-call-cost`):
+
+- **Idle cost:** zero GitHub API calls and zero model calls per round when
+  nothing changed (no periodic sweep, no webhook notice naming an outside PR,
+  no newly observed head or owed Stage 1–3 publication/assessment work, and no
+  unposted adoption comment retry). Superseded heads and closed PRs never keep
+  work owed.
+- **Per-change cost:** bounded per noticed or newly observed outside PR head —
+  one `GET /pulls/<N>` plus paginated `/pulls/<N>/files` (at most 2 pages,
+  stopping as soon as the 20-file limit is exceeded), one commit status write
+  (plus one idempotent findings comment on Stage 1 failure), and — only when
+  Stage 1 passes — two screening calls plus one capability-free assessment call
+  per unique `(head_sha, proposal_digest)`, plus comment/edit-history lookup
+  only when a sweep or notice names an assessed undecided PR.
+- **Growth cost:** `O(k)` in the number `k` of currently open, undecided outside
+  PRs that changed or were noticed (bounded per periodic sweep by open
+  undecided outside PRs only; adopted PRs exit intake permanently and cost zero
+  subsequent calls).
+
+Durable intake records live in one compact Work-owned table
+`outside_pull_requests` inside `state/instrukt.db`
 (`project/instrukt/spec/feature/work/state-database`) with a unique partial
 index enforcing at most one adoption per `(project, pr_number)`. Pre-adoption
 stages consume no orchestrator session and no local worktree. Ordinary runner

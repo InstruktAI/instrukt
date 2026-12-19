@@ -970,9 +970,17 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
             .map_err(|error| error.to_string())
     }
 
-    fn has_owed_intake(&self, project: &ProjectSlug) -> Result<bool, String> {
+    fn has_owed_intake(
+        &self,
+        project: &ProjectSlug,
+        outside_pulls: &[instrukt_runner::interfaces::IntakePull],
+    ) -> Result<bool, String> {
+        let pairs: Vec<(u64, CommitSha)> = outside_pulls
+            .iter()
+            .map(|p| (p.number, p.head.clone()))
+            .collect();
         super::intake::IntakeStore::new(&self.home)
-            .has_owed_work(project)
+            .has_owed_work(project, &pairs)
             .map_err(|error| error.to_string())
     }
 
@@ -994,10 +1002,14 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
             .collect();
         let report = super::intake::run_pass(
             work,
-            pass.project,
-            pass.api_url,
-            pass.repository,
-            &pulls,
+            &super::intake::IntakeRunInput {
+                project: pass.project,
+                api_url: pass.api_url,
+                repository: pass.repository,
+                outside_pulls: &pulls,
+                sweep: pass.sweep,
+                notice_pulls: pass.notice_pulls,
+            },
             now,
         )
         .map_err(|error| error.to_string())?;
@@ -1007,6 +1019,7 @@ impl instrukt_runner::interfaces::AutomaticReview for ReviewWork {
             .map(|e| instrukt_runner::interfaces::OutsidePrEscalation {
                 pr_number: e.pr_number,
                 head_sha: e.head_sha,
+                proposal_digest: e.proposal_digest,
                 pr_url: e.pr_url,
                 screening_flagged: e.screening_flagged,
                 recommendation: e.recommendation.as_str().to_owned(),

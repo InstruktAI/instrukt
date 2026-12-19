@@ -59,9 +59,20 @@ pub struct ObservedOutsidePull {
 pub struct OwnerEscalation {
     pub pr_number: u64,
     pub head_sha: CommitSha,
+    pub proposal_digest: String,
     pub pr_url: String,
     pub screening_flagged: bool,
     pub recommendation: Recommendation,
+}
+
+/// Inputs to one Work-owned contributor intake pass.
+pub struct IntakeRunInput<'a> {
+    pub project: &'a ProjectRef,
+    pub api_url: &'a str,
+    pub repository: &'a str,
+    pub outside_pulls: &'a [ObservedOutsidePull],
+    pub sweep: bool,
+    pub notice_pulls: &'a BTreeSet<u64>,
 }
 
 /// Summary returned by one contributor intake pass.
@@ -86,9 +97,14 @@ pub fn adopted_pulls(work: &Work, project: &ProjectSlug) -> Result<BTreeSet<u64>
     IntakeStore::new(work.home()).adopted_pulls(project)
 }
 
-/// Returns whether any tracked outside PR owes GitHub or assessment work.
-pub fn has_owed_intake(work: &Work, project: &ProjectSlug) -> Result<bool, WorkError> {
-    IntakeStore::new(work.home()).has_owed_work(project)
+/// Returns whether any currently open outside PR owes GitHub or assessment
+/// work, or an adopted PR owes its continuation comment retry.
+pub fn has_owed_intake(
+    work: &Work,
+    project: &ProjectSlug,
+    outside_pulls: &[(u64, CommitSha)],
+) -> Result<bool, WorkError> {
+    IntakeStore::new(work.home()).has_owed_work(project, outside_pulls)
 }
 
 /// Looks up the adopted source PR for `todo_id`, if any.
@@ -122,17 +138,72 @@ pub fn show(
 
 /// Runs one contributor intake pass for an opted-in project over the outside
 /// PRs observed in the runner's shared conditional open-PR listing.
+///
+/// Makes zero GitHub API calls on idle rounds when nothing changed (no sweep,
+/// no webhook notice naming the PR, no newly observed head or owed Stage 1–3
+/// work, and no pending adoption comment retry).
 pub fn run_pass(
     work: &Work,
-    project: &ProjectRef,
-    api_url: &str,
-    repository: &str,
-    outside_pulls: &[ObservedOutsidePull],
+    input: &IntakeRunInput<'_>,
     now: Timestamp,
 ) -> Result<IntakePassReport, WorkError> {
+    let project = input.project;
+    let api_url = input.api_url;
+    let repository = input.repository;
+    let outside_pulls = input.outside_pulls;
+    let sweep = input.sweep;
+    let notice_pulls = input.notice_pulls;
+
     let store = IntakeStore::new(work.home());
     let mut report = IntakePassReport::default();
-    if outside_pulls.is_empty() && !store.has_owed_work(&project.slug)? {
+
+    // Pure local classification first (zero GitHub calls): decide which open
+    // outside PRs actually owe GitHub reads/writes on this round and collect
+    // any assessed, un-notified heads whose escalation can be emitted locally.
+    let mut github_targets: Vec<&ObservedOutsidePull> = Vec::new();
+    for outside in outside_pulls {
+        if store.is_pr_adopted(&project.slug, outside.number)? {
+            continue;
+        }
+        let existing = store.get(&project.slug, outside.number, &outside.head)?;
+        if existing.as_ref().is_some_and(|r| r.decision.is_some()) {
+            continue;
+        }
+        let owes_pipeline = match &existing {
+            None => true,
+            Some(r) => {
+                r.status_published_digest.as_deref() != Some(r.proposal_digest.as_str())
+                    || (r.stage1_status == Stage1Status::Passed && r.assessment.is_none())
+            }
+        };
+        if sweep || notice_pulls.contains(&outside.number) || owes_pipeline {
+            github_targets.push(outside);
+        } else if let Some(record) = existing
+            && record.notified_at.is_none()
+            && let Some(assessment) = &record.assessment
+        {
+            report.escalations.push(OwnerEscalation {
+                pr_number: outside.number,
+                head_sha: outside.head.clone(),
+                proposal_digest: record.proposal_digest,
+                pr_url: record.pr_url,
+                screening_flagged: record.screening_flagged.unwrap_or(false),
+                recommendation: assessment.recommendation,
+            });
+        }
+    }
+
+    let pending_adoption_comments: Vec<OutsidePrRecord> = store
+        .list(&project.slug)?
+        .into_iter()
+        .filter(|row| {
+            row.decision == Some(DecisionKind::Adopted)
+                && !row.adoption_comment_posted
+                && row.adopted_todo_slug.is_some()
+        })
+        .collect();
+
+    if github_targets.is_empty() && pending_adoption_comments.is_empty() {
         return Ok(report);
     }
 
@@ -163,17 +234,16 @@ pub fn run_pass(
         Operation::Author,
         clock,
     )?;
-    let author_handle = work
-        .github_access()
-        .author_app_slug(None)
-        .unwrap_or_else(|_| "instruktai-author".to_owned());
+    // Fail closed on GitHub comment command scanning if the configured author
+    // App slug cannot be resolved (never guess a hard-coded handle).
+    let author_handle = work.github_access().author_app_slug(None).ok();
     let approvers: Vec<String> = config
         .github_approvers()?
         .into_iter()
         .map(str::to_owned)
         .collect();
 
-    for outside in outside_pulls {
+    for outside in github_targets {
         if store.is_pr_adopted(&project.slug, outside.number)? {
             continue;
         }
@@ -273,32 +343,35 @@ pub fn run_pass(
             record
         };
 
-        // Stage 4: emit private reference-only owner escalation once per
-        // assessed `(head_sha, proposal_digest)`.
+        // Stage 4: report private reference-only owner escalation for any
+        // assessed head not yet confirmed delivered by the retained
+        // `operator-alert` consumer (never mark `notified_at` before delivery).
         if record.notified_at.is_none()
             && let Some(assessment) = &record.assessment
         {
             report.escalations.push(OwnerEscalation {
                 pr_number: outside.number,
                 head_sha: outside.head.clone(),
+                proposal_digest: record.proposal_digest.clone(),
                 pr_url: record.pr_url.clone(),
                 screening_flagged: record.screening_flagged.unwrap_or(false),
                 recommendation: assessment.recommendation,
             });
-            store.mark_notified(&project.slug, outside.number, &outside.head, now)?;
         }
 
         // Stage 5: scan for an owner-verified GitHub comment command on this
         // assessed, undecided PR (`@<author-handle> adopt|decline <40-hex-sha>`).
-        let assessed_at = record.notified_at.as_deref().unwrap_or(&record.updated_at);
-        if let Some(cmd) = _github::find_verified_owner_command(
-            &read_gh,
-            outside.number,
-            &outside.head,
-            &author_handle,
-            &approvers,
-            assessed_at,
-        )? {
+        let assessed_at = record.assessed_at.as_deref().unwrap_or(&record.updated_at);
+        if let Some(handle) = author_handle.as_deref()
+            && let Some(cmd) = _github::find_verified_owner_command(
+                &read_gh,
+                outside.number,
+                &outside.head,
+                handle,
+                &approvers,
+                assessed_at,
+            )?
+        {
             let source = format!("github:{}", cmd.comment_key);
             match cmd.decision {
                 DecisionKind::Adopted => {
@@ -307,7 +380,7 @@ pub fn run_pass(
                         project,
                         &record,
                         None,
-                        &cmd.owner_login,
+                        Some(&cmd.owner_login),
                         &source,
                         now,
                     )?;
@@ -332,7 +405,7 @@ pub fn run_pass(
                     _github::post_decline_and_close(
                         &author_gh,
                         outside.number,
-                        &cmd.owner_login,
+                        Some(&cmd.owner_login),
                         cmd.reason.as_deref(),
                     )?;
                     store.record_decline(
@@ -349,10 +422,8 @@ pub fn run_pass(
     }
 
     // Retry any adoption comment that failed after local adoption committed.
-    for row in store.list(&project.slug)? {
-        if row.decision == Some(DecisionKind::Adopted)
-            && !row.adoption_comment_posted
-            && let Some(slug) = &row.adopted_todo_slug
+    for row in pending_adoption_comments {
+        if let Some(slug) = &row.adopted_todo_slug
             && _github::post_adoption_comment(
                 &author_gh,
                 row.pr_number,
@@ -378,7 +449,7 @@ pub fn adopt_via_cli(
     pr_number: u64,
     head_sha: &CommitSha,
     slug_override: Option<TodoSlug>,
-    actor: &str,
+    actor: Option<&str>,
     now: Timestamp,
 ) -> Result<AdoptionOutcome, WorkError> {
     let store = IntakeStore::new(work.home());
@@ -450,7 +521,7 @@ pub fn decline_via_cli(
     project: &ProjectRef,
     pr_number: u64,
     head_sha: &CommitSha,
-    actor: &str,
+    actor: Option<&str>,
     reason: Option<&str>,
     now: Timestamp,
 ) -> Result<(), WorkError> {
@@ -478,7 +549,14 @@ pub fn decline_via_cli(
         clock,
     )?;
     _github::post_decline_and_close(&author_gh, pr_number, actor, reason)?;
-    store.record_decline(&project.slug, pr_number, head_sha, actor, "cli", now)?;
+    store.record_decline(
+        &project.slug,
+        pr_number,
+        head_sha,
+        actor.unwrap_or("cli-owner"),
+        "cli",
+        now,
+    )?;
     Ok(())
 }
 
@@ -504,6 +582,7 @@ pub(crate) fn close_delivered_source_pr(
     _github::post_delivery_and_close(
         author_gh,
         source.pr_number,
+        &source.pr_url,
         repository,
         todo.slug.as_str(),
         delivered_commit,

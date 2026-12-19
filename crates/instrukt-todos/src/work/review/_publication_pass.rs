@@ -340,9 +340,7 @@ pub(super) fn publish(
     let owner_approval_required = project_cfg
         .review_owner_approval()
         .map_err(|error| refused(error.to_string()))?;
-    let contributor_intake = project_cfg
-        .review_contributor_intake()
-        .map_err(|error| refused(error.to_string()))?;
+    let contributor_intake = pass.contributor_intake;
     let reviewer = access
         .review_identities()
         .map_err(|error| refused(error.to_string()))?

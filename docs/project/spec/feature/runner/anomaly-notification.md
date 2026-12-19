@@ -25,6 +25,7 @@ thread, where the runtime shows that input is needed.
 | An automatic self-update download, verification, binary install, convergence, or post-install health assessment fails | An anomaly eligible for runner notification (deduplicated per failure episode and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
 | A breaking `stable` release is held when no local standing procedure activates (`runner.runtime` unconfigured, receive-only ingress, or no active published platform subscriber for `instrukt.installation.release_held`) | An anomaly eligible for runner notification (deduplicated per `(active_release, held_release)` pair and surfaced on `instrukt status` and `instrukt events status`, `project/instrukt/spec/feature/runner/self-update`). |
 | A caller explicitly requests operator attention, or the runner observes a bound standing procedure waiting for input | The runner records a local occurrence. Delivery to the configured route requires admitted event transport and a retained operator notification reader processing that occurrence. |
+| An outside pull request passes mechanical checks, screening, and tool-less assessment and awaits an owner decision (`project/instrukt/spec/feature/runner/contributor-pull-requests`) | The runner records a local `OperatorAttentionRequested` occurrence (`outside-pr:<project>/<pr>:<40-hex-head>:<digest8>`) delivered by the retained `operator-alert` consumer with retry, and lists open, undecided assessed heads in `instrukt events status` under `outside_pull_requests` whether or not `runner.notify` is configured. |
 | An outside service says an allowance instrukt spends from is nearly spent (`project/instrukt/design/architecture/outside-gate`, Counting calls) | An anomaly eligible for runner notification (notified on runner wakes once per allowance and window, naming the service, the caller that spent it and the top spenders, and surfaced on `instrukt status`, `project/instrukt/spec/domain/runner`). |
 
 ### Disk pressure
@@ -59,10 +60,41 @@ working notification route
 
 On one computer a repeated episode from the same session produces one
 record. Calls without a session share a separate episode space on that
-computer. The notification identifies the real session when present and
-otherwise references the computer. Only a real session can supply a link.
-The caller supplies a printable, whitespace-free episode key and a concise
-single-line summary within the command's limits.
+computer. For caller-supplied `events alert` requests, the notification
+identifies the real session when present and otherwise references the computer,
+and only a real session can supply a link. The caller supplies a printable,
+whitespace-free episode key and a concise single-line summary within the
+command's limits.
+
+<!-- planned:external-pr-intake -->
+### Outside pull-request attention (planned)
+
+When contributor pull-request intake finishes Stages 1–3 for an open, undecided
+outside pull request (`project/instrukt/spec/feature/runner/contributor-pull-requests`),
+the runner itself records a session-less `OperatorAttentionRequested`
+occurrence on the local stream with `home` set to the project, `episode` set to
+`outside-pr:<project>/<pr>:<40-hex-head>:<digest8>`, a bounded reference-only
+summary (never raw model prose), and `deep_link` set to the pull request's URL.
+
+Unlike caller-supplied session-less `events alert` requests, the retained
+`operator-alert` consumer recognizes `outside-pr:` episodes and:
+
+1. checks `outside_pull_requests` and the cached open-pull listing before
+   sending, skipping occurrences that are already decided, already notified,
+   superseded by a newer head, or closed (`{"delivered": false, "stale": true}`);
+2. uses the episode as the bounded reference and forwards the validated pull
+   request URL as the link;
+3. writes `notified_at` back to `outside_pull_requests` only when
+   `runner.notify` returns `Delivered`, and returns a consumer reaction error
+   for automatic retry when delivery fails.
+
+While `runner.notify` is unset (`RuntimeDefault`) or `'off'`, the runner leaves
+`notified_at` unset without consuming the episode and surfaces currently open,
+undecided, assessed outside pull-request heads in `instrukt events status`
+under `outside_pull_requests` with their inspection door (`instrukt review
+outside show <N>`). Once a notification route is configured, the next local
+wake records the occurrence for delivery.
+<!-- /planned:external-pr-intake -->
 
 Automatic observation covers bound standing procedures waiting for input.
 An explicit alert in the same session and run suppresses the automatic

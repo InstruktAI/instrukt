@@ -11,11 +11,13 @@ tool-capable agent session before explicit owner adoption.
 
 Every outside pull request is checked in two stages before an owner decides:
 
-### 1. Mechanical checks (required check: `instrukt/contributor-bar`)
+### 1. Mechanical checks (`instrukt/contributor-bar`)
 
-Automated, model-free checks run first on each pushed head. A pull request that
-fails any check fails `instrukt/contributor-bar` with a comment naming every
-unmet item and reaches no model:
+On repositories opted in to contributor intake, automated model-free checks run
+first on each pushed head and report status under `instrukt/contributor-bar`
+(enforced as a required check where repository branch protection requires it).
+A pull request that fails any check fails `instrukt/contributor-bar` with a
+comment naming every unmet item and reaches no model:
 
 - **Completed pull-request template:** Every required heading from
   [`.github/pull_request_template.md`](.github/pull_request_template.md) must

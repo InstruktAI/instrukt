@@ -186,6 +186,9 @@ pub struct Considered {
     /// Admitted for automatic review here, as far as nothing but GitHub
     /// decides; readiness is asked once per pass.
     pub review: bool,
+    /// Admitted for contributor pull-request intake here (`review` and `todos`
+    /// admitted, `review.contributor_intake: true`, and no prerequisite finding).
+    pub contributor_intake: bool,
     /// Worktree reclamation of the declared regenerable output admitted.
     pub reclamation: bool,
     /// The regenerable output the project declares, as admitted.
@@ -215,6 +218,7 @@ pub fn considered(admitted: &Admitted) -> Vec<Considered> {
                 todos: project.todos,
                 events: project.events,
                 review: project.review,
+                contributor_intake: project.contributor_intake,
                 reclamation: regenerable.is_some(),
                 regenerable: regenerable.unwrap_or_default(),
             }

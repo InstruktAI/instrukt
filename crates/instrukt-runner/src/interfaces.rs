@@ -1652,6 +1652,9 @@ pub struct PublishPass<'a> {
     pub eligible: &'a [(u64, instrukt_core::ids::CommitSha)],
     pub candidate: Option<&'a instrukt_core::ids::CommitSha>,
     pub trigger: &'a PublishTrigger,
+    /// Whether configuration admitted contributor pull-request intake for this
+    /// project (`AdmittedProject.contributor_intake`).
+    pub contributor_intake: bool,
 }
 
 /// An eligible pull-request head and project state work needs to derive
@@ -1738,6 +1741,10 @@ pub struct IntakePass<'a> {
     pub api_url: &'a str,
     pub repository: &'a str,
     pub outside_pulls: &'a [IntakePull],
+    /// True on periodic safety-net sweeps where GitHub re-reads are owed.
+    pub sweep: bool,
+    /// Pull-request / issue numbers explicitly named by incoming webhook notices.
+    pub notice_pulls: &'a std::collections::BTreeSet<u64>,
 }
 
 /// Structured, reference-only private owner escalation returned when an outside
@@ -1746,6 +1753,7 @@ pub struct IntakePass<'a> {
 pub struct OutsidePrEscalation {
     pub pr_number: u64,
     pub head_sha: instrukt_core::ids::CommitSha,
+    pub proposal_digest: String,
     pub pr_url: String,
     pub screening_flagged: bool,
     pub recommendation: String,
@@ -1868,9 +1876,14 @@ pub trait AutomaticReview: Send + Sync {
     ) -> Result<std::collections::BTreeSet<u64>, String> {
         Ok(std::collections::BTreeSet::new())
     }
-    /// Pure local check (zero GitHub calls): whether any tracked outside pull
-    /// request owes GitHub status/comment publication or assessment work.
-    fn has_owed_intake(&self, _project: &instrukt_core::ids::ProjectSlug) -> Result<bool, String> {
+    /// Pure local check (zero GitHub calls): whether any currently open outside
+    /// pull request owes GitHub status/comment publication or assessment work,
+    /// or an adopted PR owes its continuation comment retry.
+    fn has_owed_intake(
+        &self,
+        _project: &instrukt_core::ids::ProjectSlug,
+        _outside_pulls: &[IntakePull],
+    ) -> Result<bool, String> {
         Ok(false)
     }
     /// Runs one contributor pull-request intake pass over `pass.outside_pulls`

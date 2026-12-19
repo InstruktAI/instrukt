@@ -197,6 +197,7 @@ pub(super) const SCHEMA: Schema = Schema {
                  findings_comment_id     INTEGER,
                  screening_flagged       INTEGER,
                  assessment_json         TEXT,
+                 assessed_at             TEXT,
                  notified_at             TEXT,
                  decision                TEXT CHECK (decision IS NULL OR decision IN ('adopted', 'declined')),
                  decision_actor          TEXT,
