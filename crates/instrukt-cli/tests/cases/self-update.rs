@@ -1592,20 +1592,58 @@ fn unrelated_registered_checkout_stays_on_published_updates() -> Result<()> {
     Ok(())
 }
 
+// spec: project/instrukt/spec/feature/runner/self-update UC-SU8
 #[test]
-fn canonical_checkout_without_hooks_stays_on_published_updates() -> Result<()> {
+fn missing_pre_push_hook_surfaces_local_obstruction_keeps_fallback_and_recovers_after_install()
+-> Result<()> {
     let mut env = TestEnv::new();
     let fake = crate::common::github::start();
     let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
     let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
+    let adopted = fixture.adopted()?;
 
-    // Remove installed hooks from the adopted canonical checkout.
-    let hooks_dir = fixture.adopted()?.path().join(".git/hooks");
-    std::fs::remove_dir_all(&hooks_dir)?;
+    // Enable `modules.todos: true` so `pre-push` is required, and point
+    // `core.hooksPath` at a committed `.githooks/` directory holding the five
+    // non-pre-push hook files while omitting `pre-push` (reproducing the real
+    // edge-channel incident).
+    adopted.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: instrukt\nmodules:\n  todos: true\ngithub:\n  repository: {RELEASE_REPOSITORY}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    let githooks = adopted.path().join(".githooks");
+    std::fs::create_dir_all(&githooks)?;
+    for hook in [
+        "pre-commit",
+        "post-commit",
+        "post-merge",
+        "post-rewrite",
+        "post-checkout",
+    ] {
+        let path = githooks.join(hook);
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\n# >>> instrukt >>>\ninstrukt hooks run {hook} \"$@\" || true\n# <<< instrukt <<<\n"
+            ),
+        )?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    adopted.commit("enable todos and commit five tracked hooks without pre-push");
+    adopted.git(["config", "core.hooksPath", ".githooks"]);
+    assert!(
+        adopted
+            .git(["status", "--porcelain=v1", "--untracked-files=all"])
+            .trim()
+            .is_empty(),
+        "adopted checkout must start clean"
+    );
 
     let sha_a = fixture.author.head();
     let sha_a12 = &sha_a[..12];
-    let baseline_log = env.path("baseline-no-hooks.log");
+    let baseline_log = env.path("baseline-uc-su8.log");
     let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
     std::fs::write(&target_bin, &baseline_stub)?;
     std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
@@ -1616,13 +1654,237 @@ fn canonical_checkout_without_hooks_stays_on_published_updates() -> Result<()> {
         &baseline_stub,
         "2030-01-01T11:00:00Z",
     )?;
-    let _sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
+    let sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main to B")?;
+    let sha_b12 = &sha_b[..12];
 
+    // Pass 1: missing `pre-push` must NOT be silently treated as checkout-less.
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick", "--self-update"]).success();
     assert!(
         fixture.remote_git_calls()?.is_empty(),
-        "canonical checkout missing hooks must stay published-only with zero canonical git calls"
+        "hook-blocked checkout must make zero canonical git calls"
+    );
+    assert!(
+        adopted
+            .git(["status", "--porcelain=v1", "--untracked-files=all"])
+            .trim()
+            .is_empty(),
+        "self-update must leave checkout working tree untouched"
+    );
+    let st1 = status_json(&env)?;
+    assert_eq!(
+        st1["self_update"]["standing"],
+        UpdateStandingStatus::Failed.as_str()
+    );
+    assert_eq!(
+        st1["self_update"]["failure_stage"],
+        UpdateFailureStage::Install.as_str()
+    );
+    let err1 = st1["self_update"]["last_error"]
+        .as_str()
+        .context("expected last_error for missing pre-push hook")?;
+    assert!(err1.contains("pre-push: absent"), "got: {err1}");
+    assert!(err1.contains("instrukt hooks install"), "got: {err1}");
+    assert!(err1.contains("core.hooksPath"), "got: {err1}");
+    let events_out = env
+        .run(env.home(), ["events", "status", "--json"])
+        .success();
+    let events_status: serde_json::Value = serde_json::from_slice(&events_out.get_output().stdout)?;
+    assert!(
+        events_status["self_update"]["repair_door"]
+            .as_str()
+            .is_some(),
+        "events status must surface a repair_door for the hook obstruction"
+    );
+
+    // Pass 2: newer published edge release still installs cleanly as fallback
+    // while `pre-push` remains missing.
+    let fallback_log = env.path("fallback-uc-su8.log");
+    let fallback_stub = stub_binary(&format!("0.1.0+edge.{sha_b12}"), &fallback_log);
+    publish_edge_release(
+        &fake,
+        "0.1.0",
+        sha_b12,
+        &fallback_stub,
+        "2030-01-01T12:10:00Z",
+    )?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:15:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    assert_eq!(
+        run_version(&target_bin)?,
+        format!("instrukt 0.1.0+edge.{sha_b12}")
+    );
+    assert!(
+        fixture.remote_git_calls()?.is_empty(),
+        "published fallback while hooks remain missing must make zero canonical git calls"
+    );
+
+    // Pass 3: restore `pre-push` via `instrukt hooks install` and advance canonical
+    // main to C; the next due pass admits the checkout, builds C locally, and clears
+    // the obstruction.
+    env.run(adopted.path(), ["hooks", "install"]).success();
+    let sha_c = fixture.commit_package("0.1.0", "canonical", None, "advance main to C")?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:30:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    assert_eq!(
+        run_version(&target_bin)?,
+        format!("instrukt 0.1.0+local.{sha_c}")
+    );
+    let st3 = status_json(&env)?;
+    assert_eq!(
+        st3["self_update"]["standing"],
+        UpdateStandingStatus::Ok.as_str()
+    );
+    assert_eq!(
+        st3["self_update"]["assessment"],
+        UpdateAssessment::Healthy.as_str()
+    );
+    assert!(st3["self_update"]["failure_stage"].is_null());
+    assert!(st3["self_update"]["last_error"].is_null());
+    Ok(())
+}
+
+#[test]
+fn canonical_checkout_without_hooks_surfaces_obstruction_with_rust_and_stays_ok_without_rust()
+-> Result<()> {
+    // Part 1: host WITH Rust toolchain surfaces missing hooks as a local install
+    // obstruction while making zero canonical git calls.
+    {
+        let mut env = TestEnv::new();
+        let fake = crate::common::github::start();
+        let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
+        let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
+
+        let hooks_dir = fixture.adopted()?.path().join(".git/hooks");
+        std::fs::remove_dir_all(&hooks_dir)?;
+
+        let sha_a = fixture.author.head();
+        let sha_a12 = &sha_a[..12];
+        let baseline_log = env.path("baseline-no-hooks.log");
+        let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
+        std::fs::write(&target_bin, &baseline_stub)?;
+        std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
+        publish_edge_release(
+            &fake,
+            "0.1.0",
+            sha_a12,
+            &baseline_stub,
+            "2030-01-01T11:00:00Z",
+        )?;
+        let _sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
+
+        env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+        env.run(env.home(), ["tick", "--self-update"]).success();
+        assert!(
+            fixture.remote_git_calls()?.is_empty(),
+            "canonical checkout missing hooks must make zero canonical git calls"
+        );
+        let st = status_json(&env)?;
+        assert_eq!(
+            st["self_update"]["standing"],
+            UpdateStandingStatus::Failed.as_str()
+        );
+        assert_eq!(
+            st["self_update"]["failure_stage"],
+            UpdateFailureStage::Install.as_str()
+        );
+        let err = st["self_update"]["last_error"]
+            .as_str()
+            .context("expected last_error for missing hooks")?;
+        assert!(err.contains("instrukt hooks install"), "got: {err}");
+    }
+
+    // Part 2: host WITHOUT a Rust toolchain stays cleanly published-only (standing Ok)
+    // even when its registered checkout is missing hooks.
+    {
+        let mut env = TestEnv::new();
+        let fake = crate::common::github::start();
+        let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
+        let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
+
+        let hooks_dir = fixture.adopted()?.path().join(".git/hooks");
+        std::fs::remove_dir_all(&hooks_dir)?;
+
+        let no_rust_bin = env.path("no-rust-bin");
+        std::fs::create_dir_all(&no_rust_bin)?;
+        std::os::unix::fs::symlink(env.path("fixture-bin").join("git"), no_rust_bin.join("git"))?;
+        env.set_env("PATH", no_rust_bin.to_str().context("no_rust_bin utf-8")?);
+
+        let sha_a = fixture.author.head();
+        let sha_a12 = &sha_a[..12];
+        let baseline_log = env.path("baseline-no-hooks-no-rust.log");
+        let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
+        std::fs::write(&target_bin, &baseline_stub)?;
+        std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
+        publish_edge_release(
+            &fake,
+            "0.1.0",
+            sha_a12,
+            &baseline_stub,
+            "2030-01-01T11:00:00Z",
+        )?;
+        let _sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
+
+        env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+        env.run(env.home(), ["tick", "--self-update"]).success();
+        assert!(
+            fixture.remote_git_calls()?.is_empty(),
+            "Rust-less host missing hooks must make zero canonical git calls"
+        );
+        let st = status_json(&env)?;
+        assert_eq!(
+            st["self_update"]["standing"],
+            UpdateStandingStatus::Ok.as_str()
+        );
+        assert!(st["self_update"]["failure_stage"].is_null());
+    }
+    Ok(())
+}
+
+#[test]
+fn eligible_matching_checkout_wins_over_hook_blocked_sibling() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
+    let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
+
+    // Break hooks on the first registered checkout (`instrukt`), then register a
+    // second matching `InstruktAI/instrukt` checkout (`instrukt-second`) with
+    // current executable hooks.
+    std::fs::remove_dir_all(fixture.adopted()?.path().join(".git/hooks"))?;
+
+    let second = env.clone_repo(&fixture.bare_remote, "adopted-checkout-second");
+    second.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: instrukt-second\nmodules:\n  todos: false\ngithub:\n  repository: {RELEASE_REPOSITORY}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    second.commit("configure second matching checkout");
+    env.run(second.path(), ["init"]).success();
+    env.run(second.path(), ["sync"]).success();
+
+    let sha_a = fixture.author.head();
+    let sha_a12 = &sha_a[..12];
+    let baseline_log = env.path("baseline-multi.log");
+    let baseline_stub = stub_binary(&format!("0.1.0+edge.{sha_a12}"), &baseline_log);
+    std::fs::write(&target_bin, &baseline_stub)?;
+    std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
+    publish_edge_release(
+        &fake,
+        "0.1.0",
+        sha_a12,
+        &baseline_stub,
+        "2030-01-01T11:00:00Z",
+    )?;
+    let sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main for multi")?;
+
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    assert_eq!(
+        run_version(&target_bin)?,
+        format!("instrukt 0.1.0+local.{sha_b}")
     );
     let st = status_json(&env)?;
     assert_eq!(

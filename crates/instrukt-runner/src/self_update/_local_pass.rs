@@ -30,8 +30,8 @@ use super::_install::{InstallDestination, TargetSnapshot};
 use super::_poll;
 use super::_signing::check_signing_preflight;
 use super::_state::{
-    FailedLocalBuild, InstallFailureSource, LocalFailureCause, PreflightCheck, SelfUpdateState,
-    Sha1Commit, redact_error,
+    FailedLocalBuild, InstallFailureSource, LocalFailureCause, PreflightCheck,
+    RecordedFailureStage, SelfUpdateState, Sha1Commit, UpdateOutcome, redact_error,
 };
 use super::{
     EdgeObservation, ObservedEdgeRelease, PassContext, PassOptions, PollAction,
@@ -115,6 +115,18 @@ pub(super) fn execute_combined_edge_pass(
             state.failed_local_build = None;
             None
         }
+        CheckoutEligibility::HooksBlocked(reason) => match probe_host_tools(home, env, admitted) {
+            HostToolsOutcome::NoRustToolchain => {
+                // Missing Rust toolchain keeps published-only operation cleanly even
+                // when a matching checkout has ineligible hook sections.
+                state.failed_local_build = None;
+                None
+            }
+            HostToolsOutcome::Ready(_) | HostToolsOutcome::BlockedPrerequisite(_) => {
+                local_blocked_reason = Some(redact_error(&reason));
+                None
+            }
+        },
         CheckoutEligibility::Unreadable(reason) => {
             local_blocked_reason = Some(redact_error(&reason));
             None
@@ -249,13 +261,7 @@ pub(super) fn execute_combined_edge_pass(
         }
         EdgeObservation::TemporaryUnavailable(_) => {
             if let Some(reason) = local_blocked_reason {
-                record_install_failure(
-                    cx,
-                    state,
-                    InstallFailureSource::Local,
-                    &reason,
-                    active_release,
-                );
+                record_local_obstruction(cx, state, &reason, active_release);
             }
             record_state(home, state, "poll_unavailable");
             return false;
@@ -584,13 +590,7 @@ pub(super) fn execute_combined_edge_pass(
                         now: (opts.clock)(),
                         ..*cx
                     };
-                    record_install_failure(
-                        &cx_now,
-                        state,
-                        InstallFailureSource::Local,
-                        &redacted,
-                        commit.as_str(),
-                    );
+                    record_local_obstruction(&cx_now, state, &redacted, commit.as_str());
                     record_state(home, state, "local_build_failed");
                     false
                 }
@@ -617,6 +617,37 @@ pub(super) fn execute_combined_edge_pass(
             }
         }
     }
+}
+
+/// Records a local `Install` obstruction without overwriting an active
+/// post-install `Converge` or `Assessment` failure in the single standing
+/// failure slot (`project/instrukt/spec/feature/runner/self-update`).
+pub(super) fn record_local_obstruction(
+    cx: &PassContext<'_>,
+    state: &mut SelfUpdateState,
+    redacted: &str,
+    target_release: &str,
+) {
+    if state.last_outcome == Some(UpdateOutcome::Failed)
+        && matches!(
+            state.failure_stage,
+            Some(RecordedFailureStage::Converge | RecordedFailureStage::Assessment)
+        )
+    {
+        tracing::warn!(
+            event = "self_update_local_obstruction_deferred_behind_post_install_failure",
+            target = %target_release,
+            reason = %redacted,
+        );
+        return;
+    }
+    record_install_failure(
+        cx,
+        state,
+        InstallFailureSource::Local,
+        redacted,
+        target_release,
+    );
 }
 
 /// Without a fetched local canonical Git graph, a published fallback retires
@@ -667,13 +698,7 @@ fn settle_without_local_fetch(
         }
         PollAction::UpToDate => {
             if let Some(reason) = local_blocked_reason {
-                record_install_failure(
-                    cx,
-                    state,
-                    InstallFailureSource::Local,
-                    reason,
-                    epx.active_release,
-                );
+                record_local_obstruction(cx, state, reason, epx.active_release);
             } else {
                 settle_failure_after_poll(
                     state,
@@ -686,13 +711,7 @@ fn settle_without_local_fetch(
         }
         PollAction::TemporaryUnavailable(_) => {
             if let Some(reason) = local_blocked_reason {
-                record_install_failure(
-                    cx,
-                    state,
-                    InstallFailureSource::Local,
-                    reason,
-                    epx.active_release,
-                );
+                record_local_obstruction(cx, state, reason, epx.active_release);
             }
             record_state(cx.home, state, "edge_unavailable");
             false

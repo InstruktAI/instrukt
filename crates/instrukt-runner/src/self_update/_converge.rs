@@ -18,7 +18,7 @@ use super::_checkout::{
 };
 use super::_host::{DiskHeadroomError, HostToolchain, check_volume_headroom};
 use super::_install::{self, InstallDestination, TargetSnapshot, verify_and_install_staged_binary};
-use super::_local_pass::{EdgePassContext, log_local_git_error};
+use super::_local_pass::{EdgePassContext, log_local_git_error, record_local_obstruction};
 use super::_poll;
 use super::_state::{
     ConvergenceStage, FailedLocalBuild, InstallFailureSource, LocalFailureCause,
@@ -286,6 +286,21 @@ pub(super) fn revalidate_and_install_local(
                 event = "self_update_local_discarded_checkout_ineligible",
                 target = %staged.expected_identity,
             );
+            return false;
+        }
+        CheckoutEligibility::HooksBlocked(reason) => {
+            let redacted = redact_error(&reason);
+            tracing::warn!(
+                event = "self_update_local_discarded_checkout_hooks_blocked",
+                target = %staged.expected_identity,
+                reason = %redacted,
+            );
+            let cx_now = PassContext {
+                now: (opts.clock)(),
+                ..*cx
+            };
+            record_local_obstruction(&cx_now, state, &redacted, &staged.expected_identity);
+            record_state(home, state, "local_revalidation_hooks_blocked");
             return false;
         }
         CheckoutEligibility::Unreadable(reason) => {

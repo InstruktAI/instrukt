@@ -66,6 +66,18 @@ standing `installation-inspector` agent on that machine.
   running, the failure is surfaced in local update standing, and newer
   published `edge` releases (not older than the active binary) remain eligible
   as fallback.
+- **Present checkout with ineligible hooks:** on an `edge` host with a Rust
+  toolchain and a present registered local `instrukt` checkout that fails
+  local-build eligibility solely because one or more required hook sections
+  are absent, outdated, damaged, or non-executable, self-update does not
+  silently treat the host as checkout-less. It makes no canonical Git fetch,
+  leaves the checkout working tree untouched, surfaces the condition as a
+  local `install` obstruction in local update standing (naming the affected
+  hooks, their state, and the repair remedy including `instrukt hooks install`),
+  and keeps newer published `edge` releases eligible as fallback. Hosts without
+  a Rust toolchain or without a present matching checkout remain cleanly
+  published-only. Once the hooks are current and executable again, a later due
+  pass admits the checkout normally and clears the obstruction.
 - **`stable` channel (default):** every published SemVer release strictly newer
   than the active release within the active release's compatibility series —
   patch releases within `0.x.*` while the active release is below `1.0`, and
@@ -218,6 +230,19 @@ When self-update attempts the local checkout build
 Then the previously active binary remains intact and running
 And the local build failure is surfaced visibly in local update standing
 And newer published edge releases remain eligible as fallback
+```
+
+### UC-SU8: Surface local-build hook ineligibility without silently staying published-only
+
+```gherkin
+Given an operator's computer on the edge channel has a Rust toolchain and a present registered local instrukt checkout whose required instrukt hook section is absent
+And canonical main is ahead of the active binary
+When periodic self-update evaluates local-build eligibility
+Then no canonical git fetch or local build runs and the checkout working tree remains unchanged
+And local update standing records a local install obstruction naming the missing hook section and the `instrukt hooks install` remedy
+And newer published edge releases remain eligible as fallback
+When the missing hook section is restored and a later due pass runs
+Then the checkout regains local-build eligibility and the obstruction clears
 ```
 
 ## Known caveats
