@@ -190,12 +190,17 @@ fn checkout_supersedes_release_docs_and_retraction_restores_on_install() {
     repo.write("docs/domain/marketing/policy/custom.md", &policy("Custom"));
     repo.commit("custom marketing");
 
-    // `instrukt init` preview shows marketing supersedes the release copy (not refused).
+    // `instrukt init` preview shows marketing supersedes the release copy (not refused)
+    // and does not falsely claim global agent files are skipped while release owns `system`.
     let init = env.run(repo.path(), ["init"]).success();
     let init_out = String::from_utf8_lossy(&init.get_output().stdout);
     assert!(
         init_out.contains("supersedes it"),
         "expected init claims preview to report release supersession, got:\n{init_out}"
+    );
+    assert!(
+        !init_out.contains("not written; the repository holds no docs/system/"),
+        "expected init claims preview not to report NotHeld while release owns system, got:\n{init_out}"
     );
 
     // Status inside repo before sync reports conflict: false and supersedes_release: true.
@@ -454,6 +459,20 @@ fn non_system_checkout_sync_rerenders_global_agent_files_when_release_owns_syste
     );
     repo.write("docs/domain/customops/policy/rule.md", &policy("Rule"));
     repo.commit("add customops domain");
+
+    // `instrukt init` previews the global agent files that `instrukt sync` will
+    // re-render because `instrukt-release` owns `system`.
+    let init = env.run(repo.path(), ["init"]).success();
+    let init_out = String::from_utf8_lossy(&init.get_output().stdout);
+    assert!(
+        !init_out.contains("not written; the repository holds no docs/system/"),
+        "expected init claims preview to reflect release-owned system global rendering, got:\n{init_out}"
+    );
+    assert!(
+        init_out.contains("global agent file of claude")
+            && init_out.contains(&claude_md.display().to_string()),
+        "expected init claims preview to list CLAUDE.md, got:\n{init_out}"
+    );
 
     env.run(repo.path(), ["sync"]).success();
     let after = std::fs::read_to_string(&claude_md).unwrap();
