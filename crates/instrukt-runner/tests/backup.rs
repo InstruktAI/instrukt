@@ -630,7 +630,7 @@ fn full_round_trip_live_home_guard_and_alternate_restore() {
         from: None,
         machine: None,
         into: Some(alt.clone()),
-        identity: IdentityInput::Path(id_file),
+        identity: IdentityInput::Path(id_file.clone()),
         yes: true,
     };
     let alt_report = restore(
@@ -645,5 +645,71 @@ fn full_round_trip_live_home_guard_and_alternate_restore() {
     assert_eq!(
         std::fs::read_to_string(alt.join("secrets.env")).unwrap(),
         original_secrets
+    );
+    assert_eq!(
+        std::fs::metadata(alt.join("secrets.env"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    // 4. Restoring an archive whose `secrets.env` tar entry is 0644 over a pre-existing 0644 file
+    //    must still normalize the restored file to 0600.
+    let mut permissive_tar = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut permissive_tar);
+        let data = b"RESTORED_SECRET=value\n";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "secrets.env", &data[..])
+            .unwrap();
+        builder.finish().unwrap();
+    }
+    let key_644 = "0123456789abcdef/instrukt-home.20300108T030000Z.tar.zst.age";
+    s3.put_object(
+        key_644,
+        encrypt_tar_bytes(&permissive_tar, &identity.to_public()).unwrap(),
+        "2030-01-08T03:00:00Z",
+    );
+    let mode_dest = dir.path().join("mode-check");
+    fsx::create_dir_all(&mode_dest).unwrap();
+    fsx::write(mode_dest.join("secrets.env"), b"OLD=1\n").unwrap();
+    fsx::set_permissions(
+        mode_dest.join("secrets.env"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let opts_mode = RestoreOptions {
+        from: Some(key_644.into()),
+        machine: None,
+        into: Some(mode_dest.clone()),
+        identity: IdentityInput::Path(id_file),
+        yes: true,
+    };
+    restore(
+        &home,
+        &opts_mode,
+        &|_| Ok(MigrationSources::default()),
+        None,
+        &meter,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(mode_dest.join("secrets.env")).unwrap(),
+        "RESTORED_SECRET=value\n"
+    );
+    assert_eq!(
+        std::fs::metadata(mode_dest.join("secrets.env"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600,
+        "restore must force 0600 on secrets.env even when archive header and prior file are 0644"
     );
 }
