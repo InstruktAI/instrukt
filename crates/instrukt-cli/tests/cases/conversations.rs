@@ -2754,8 +2754,9 @@ fn a_company_without_matching_choices_keeps_the_opening_pending() {
     let mut c = Company::prepared_for_recovery(common::TestEnv::new());
     std::fs::write(
         c.env.instrukt_home().join("agents.yaml"),
-        "schema_version: 5\nroles: {company-agent: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}\n",
-    ).unwrap();
+        "schema_version: 5\ndefault: {candidates: [{profile: codex, model: gpt-6.1-sol}]}\nroles: {company-agent: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}\n",
+    )
+    .unwrap();
     patch_company(&c.env, COMPANY, "profiles: [claude]");
     c.run();
     c.slack.direct("D30", "USTEVEN", "When do we ship?");
