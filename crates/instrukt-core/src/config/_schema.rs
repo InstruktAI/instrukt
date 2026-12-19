@@ -665,8 +665,9 @@ fn check_shape(
         },
         Shape::Autostart => super::_autostart::check(value, path, out),
         Shape::BranchPrefixes => {
-            if !serde_yaml_ng::from_value::<Vec<BranchPrefixWire>>(value.clone())
-                .is_ok_and(|items| items.iter().all(|item| !item.0.trim().is_empty()))
+            if !value.is_sequence()
+                || !serde_yaml_ng::from_value::<Vec<BranchPrefixWire>>(value.clone())
+                    .is_ok_and(|items| items.iter().all(|item| !item.0.trim().is_empty()))
             {
                 out.push(invalid("expected a list of nonempty branch prefixes"));
             }
@@ -1649,6 +1650,22 @@ llm:
             let doc = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n{bad}");
             assert!(!check(&yaml(&doc), LayerKind::Global).is_empty(), "{bad}");
         }
+    }
+
+    #[test]
+    fn null_dependency_branch_prefixes_is_refused_in_project_layer() {
+        let doc = yaml(&format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nci:\n  dependency_branch_prefixes: null\n"
+        ));
+        let findings = check(&doc, LayerKind::Project);
+        assert_eq!(
+            judged(&findings),
+            [("ci.dependency_branch_prefixes", FindingKind::InvalidValue)]
+        );
+        assert_eq!(
+            findings[0].message,
+            "expected a list of nonempty branch prefixes"
+        );
     }
 
     #[test]
