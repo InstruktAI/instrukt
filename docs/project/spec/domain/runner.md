@@ -402,7 +402,7 @@ atomically with `runner.worktree_submitted` in `events` under
 commit to the local NATS JetStream endpoint (`INSTRUKT_LOCAL`), reclaiming
 declared regenerable output from waiting clean idle submitted ad-hoc
 worktrees, releasing merged ad-hoc worktrees and their branches under
-non-blocking `state/ad-hoc-release.lock` via `instrukt-core::git` primitives,
+non-blocking `state/worktree-release.lock` via `instrukt-core::git` primitives,
 and retiring settled post-merge submissions via conditional deletion in
 `state/instrukt.db` (`project/instrukt/spec/feature/runner/worktree-submission`,
 `project/instrukt/spec/feature/runner/worktree-reclamation`). Its published
@@ -889,7 +889,7 @@ Samples and the decision expire with the wake (`sdlc/policy/state-storage`).
 | Owner | The runner (runner table in `state/instrukt.db`, schema migration 48). |
 | Loss cost | Pending submitted ad-hoc worktrees lose automatic waiting-output reclamation and post-merge cleanup until re-submitted with `instrukt repo submit`; no git history, commit, work record, or already-published event is lost. |
 | Medium | Table `worktree_submissions` in `state/instrukt.db` (SQLite WAL, `synchronous = FULL`), inheriting the backup-first upgrade boundary (`instrukt install`, `instrukt backup restore`), home backup, and sidecar-free non-migrating reader contract without a separate SQLite store. |
-| Write isolation | Shares `state/writer.lock` with `events` so `instrukt repo submit` commits the submission fact and `runner.worktree_submitted` in one atomic transaction (`project/instrukt/design/architecture/homes`). Both reclamation passes use non-blocking `state/ad-hoc-release.lock` outside `state/writer.lock`. The pressure pass may reclaim waiting output under the invocation’s `state/runner.lock` before taking the runtime dispatch lock. Deferred release stays outside `state/runner.lock`. Only its conditional retirement takes `state/writer.lock` briefly in `ad-hoc-release` → `writer` order (`project/instrukt/spec/feature/work/state-database`). |
+| Write isolation | Shares `state/writer.lock` with `events` so `instrukt repo submit` commits the submission fact and `runner.worktree_submitted` in one atomic transaction (`project/instrukt/design/architecture/homes`). Both reclamation passes use non-blocking `state/worktree-release.lock` outside `state/writer.lock`. The pressure pass may reclaim waiting output under the invocation’s `state/runner.lock` before taking the runtime dispatch lock. Deferred release stays outside `state/runner.lock`. Only its conditional retirement takes `state/writer.lock` briefly in `worktree-release` → `writer` order (`project/instrukt/spec/feature/work/state-database`). |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across invocations, crashes, and restarts until superseded or retired on post-merge settlement. |
 | Bound and retirement | Strictly bounded to currently active submitted ad-hoc worktrees on this computer (one row per `(project, worktree)`); re-submissions replace in place and settled post-merge rows are deleted conditionally on `(project, worktree, submission_id)`, keeping current state apart from history in `events`. |
@@ -1139,8 +1139,8 @@ cannot clear is a maintenance obstruction of the reclamation area
   - **Merged ad-hoc worktree and branch release:** Runs in deferred work for
     every considered project (regardless of `regenerable` or todo enablement),
     outside `state/runner.lock` and `state/writer.lock`, serialized across
-    concurrent runner invocations by non-blocking `state/ad-hoc-release.lock`
-    (parallel to `state/delivered-release.lock`) and reusing shared mechanical
+    concurrent runner invocations by non-blocking `state/worktree-release.lock`
+    (shared with todo withdrawal and delivered-todo release) and reusing shared mechanical
     Git release operations in strict staged-output sweep → worktree → local
     branch → `origin` remote branch → retirement order. No pre-effect durable
     intent record or git ref marker is written: git state and the filesystem

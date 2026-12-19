@@ -2133,8 +2133,23 @@ fn signing_out_revokes_access_token_without_refresh_and_dm_delivery_handles_retr
     let session = c.session();
     wait_for_binding(&c.env, &session);
 
-    // 1. Retryable Slack error (`ratelimited`): delivery worker retries and delivers the link cleanly.
+    // 1. Direct DM delivery failure (`ratelimited`): fails closed immediately as
+    //    `undelivered` without hanging or DB polling; a subsequent call starts a
+    //    fresh sign-in and succeeds cleanly.
     c.slack.fail_next_post("ratelimited");
+    let rate_limited = common::stderr(
+        &mcp_in(
+            &c.env,
+            &home,
+            &session,
+            &["call", "no_refresh", "whoami", "--json", "{}"],
+        )
+        .failure(),
+    );
+    assert!(
+        rate_limited.contains("ratelimited"),
+        "expected ratelimited failure, got: {rate_limited}"
+    );
     let dm_skip = c.slack.posts().len();
     let oauth_ref = &oauth;
     let first = {
@@ -2397,11 +2412,10 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
             algs: Option<String>,
             verifier: Option<String>,
             nonce: Option<String>,
-            link: Option<String>,
         }
         let row = db
             .query_row(
-                "SELECT state, issuer_proof, issuer, key_set, id_token_algorithms, code_verifier, nonce, link
+                "SELECT state, issuer_proof, issuer, key_set, id_token_algorithms, code_verifier, nonce
                  FROM mcp_sign_ins WHERE company = ?1 AND server = 'hybrid' ORDER BY rowid DESC LIMIT 1",
                 [COMPANY],
                 |r| {
@@ -2413,7 +2427,6 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
                         algs: r.get(4)?,
                         verifier: r.get(5)?,
                         nonce: r.get(6)?,
-                        link: r.get(7)?,
                     })
                 },
             )
@@ -2426,7 +2439,7 @@ fn signed_return_completes_non_rfc9207_oidc_sign_in_and_refuses_bad_proofs() {
             Some(format!("{}/jwks.json", oauth.base_url).as_str())
         );
         assert_eq!(row.algs.as_deref(), Some("RS256 ES256"));
-        assert!(row.verifier.is_none() && row.nonce.is_none() && row.link.is_none());
+        assert!(row.verifier.is_none() && row.nonce.is_none());
     }
 
     let remaining = common::nats::client(&cluster.url)
@@ -2960,7 +2973,7 @@ fn expired_company_exchange_releases_the_next_sign_in() {
     let closed: bool = db
         .query_row(
             "SELECT state = 'expired' AND closed_at IS NOT NULL AND code_verifier IS NULL
-                AND nonce IS NULL AND link IS NULL AND NOT EXISTS(SELECT 1 FROM mcp_logins)
+                AND nonce IS NULL AND NOT EXISTS(SELECT 1 FROM mcp_logins)
          FROM mcp_sign_ins WHERE company = ?1",
             [COMPANY],
             |r| r.get(0),
@@ -4510,7 +4523,7 @@ fn rotating_a_host_client_invalidates_only_its_dependent_keys() {
         .computer
         .db()
         .query_row(
-            "SELECT state='cancelled' AND code_verifier IS NULL AND nonce IS NULL AND link IS NULL
+            "SELECT state='cancelled' AND code_verifier IS NULL AND nonce IS NULL
          FROM mcp_sign_ins WHERE server='pending'",
             [],
             |row| row.get(0),

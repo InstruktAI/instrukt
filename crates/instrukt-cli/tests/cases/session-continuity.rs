@@ -155,7 +155,13 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
     assert!(!accepted);
     // A migrated unresolved launch keeps its original options, identity and
     // storage-only evidence through same-generation reconciliation.
-    db.execute_batch("ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+    db.execute_batch("CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+        CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
+        ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+        ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+        ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+        ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
         DROP TABLE agent_availability;

@@ -270,8 +270,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/instrukt.db` | the state database (SQLite, WAL; `-wal` and `-shm` beside it): the local work record — todos and their status, artifacts and their reflection state, approvals, stamps, session bindings, pending and confirmed GitHub revisions, last known copies of the todos held elsewhere — and the runner's state — the event log, conditional-request validators, watched-ref observations, dispatched executions, authoritative object bindings and generation history, pending delivery targets and per-key locks, held task failures and the last wake-up; schema in `project/instrukt/spec/feature/work/state-database` | nothing for the work record (no other copy exists; must be preserved); operational runner state, authoritative object bindings and generation history must be preserved |
 | `state/writer.lock` | the per-computer writer lock (the database's write-isolation unit), held for each local state-database write transaction, including the upgrade boundary's migrations; readers, network waits and reactions run outside it | taken again by the next writer |
 | `state/reflection.lock` | the per-computer lock serializing the runner's GitHub reflection passes; it briefly takes the writer lock for each local commit of what reflection learned, always in reflection → writer order; todo commands and local readers never acquire it | taken again by the next reflection |
-| `state/withdrawal.lock` | the per-computer lock a withdrawal command holds from before it records or resumes its intent (`withdrawal_intents`) until it closes it or returns, across its git and filesystem release and outside the writer lock, so a recorded intent no command holds is told apart from one in progress; an intent a refusal keeps stays recorded after the command releases the lock; taken before the writer lock and released when the withdrawal finishes | taken again by the next withdrawal |
-| `state/delivered-release.lock` | the per-computer lock work holds while it releases a delivered todo's worktree and work branch; taken without waiting and by no command (`project/instrukt/spec/feature/work/todos`) | taken again by the next release |
+| `state/worktree-release.lock` | the single per-computer lock serializing worktree and branch release across todo withdrawals (`instrukt todo remove`), delivered-todo cleanup (`project/instrukt/spec/feature/work/todos`), and background merged ad-hoc worktree reclamation (`project/instrukt/spec/feature/runner/worktree-reclamation`); acquired outside `state/writer.lock` in `worktree-release` → `writer` order (blocking for interactive withdrawal, non-blocking for background delivered and ad-hoc release) | taken again by the next release |
 | `state/company-generation/<key>/` | a company home adoption under way: the creation intent naming the owning organisation, the repository, the company's name and its GitHub administrator, written once its prerequisites are checked and before anything on GitHub is changed; the staging checkouts holding the new repository's root commit and the home's clone before it moves into place (`project/instrukt/spec/domain/repository`) | must be preserved while it exists: the next `instrukt init --company <key>` resumes it, and removes it once the home is in place |
 | `state/company-generation.lock` | the lock under which company home adoptions take turns, held for one run of `instrukt init --company` across its GitHub calls and git transfers | taken again by the next adoption |
 | `state/history.db` | the history store (SQLite, WAL; `-wal` and `-shm` beside it): retained conversations with their documents, their messages and the full-text index over titles and message text, and each source's extraction position and capture confirmations; schema in `project/instrukt/spec/feature/runner/history` | must be preserved: only conversations still held by a source can be extracted again |
@@ -284,6 +283,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/runner-workers/<id>.json` | per-worker current failure records shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next failing pass records the failure again |
 | `state/runner-skipped-wake.json` | the run loop's last skipped wake (`{at, cause}`), written whole atomically on dispatch-lock skip and removed on the next non-skipped wake; shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next skipped wake records it again, and the next non-skipped wake clears it |
 | `state/runner-admission.json` | the run loop's last configuration admission outcome (`{at, outcome}`), written whole atomically on startup and each wake; shown by `instrukt events status` (`project/instrukt/spec/domain/runner`, Runner background state) | nothing: the next wake overwrites it |
+| `state/runner-hosts.json` | the live runner's hosted connectors (`{connectors: [{company, connector, state, failure}]}`), written whole atomically by the connector host and gated on the live runner lock; read by `instrukt events status` (`project/instrukt/spec/feature/company/conversations`) | nothing: the running runner publishes it on connect and transition |
 | `state/eval-fingerprint/current.yaml` | the current eval fingerprint with its prose digest and units digest (`project/instrukt/spec/feature/publication/eval-fingerprint`) | the next `sync` |
 | `state/eval-fingerprint/<commit>.yaml` | one record per published commit: the fingerprint it was published under and its prose and units digests; history that stamps' evaluation windows are attributed against, kept as written, a record that holds no digests holding its fingerprint alone | nothing: a lost record loses that commit's attribution; must be preserved |
 | `rendered/<runtime>.uncompressed.md` | per runtime with a global agent file, that file's rendering with every source in its prose, under a name no agent runtime loads | the `docs/general/` owner's `sync` |
@@ -310,13 +310,10 @@ under `state/writer.lock` (`project/instrukt/design/architecture/homes`,
 `project/instrukt/spec/feature/work/state-database`), automatically inheriting
 the backup-first upgrade boundary and home backup without a private SQLite
 store. Background post-merge release of submitted ad-hoc worktrees and branches
-runs outside `state/writer.lock` and `state/runner.lock`, serialized by one
-non-blocking lock registered in live-home restore's fixed lock set beside
-`state/delivered-release.lock`:
-
-| Path | Holds | Re-created from |
-| --- | --- | --- |
-| `state/ad-hoc-release.lock` | non-blocking per-computer lock serializing background merged ad-hoc worktree and branch release (parallel to `state/delivered-release.lock` for delivered todos); taken by no interactive command, ordered strictly `ad-hoc-release` → `writer` when retiring a settled submission | taken again by the next ad-hoc release |
+runs outside `state/writer.lock` and `state/runner.lock`, serialized by the
+shared non-blocking `state/worktree-release.lock` registered in live-home
+restore's fixed lock set (ordered strictly `worktree-release` → `writer` when
+retiring a settled submission).
 
 Company outbound replies (`instrukt company reply`, `instrukt company message`,
 and terminal error replies) execute directly through the connector without a
@@ -379,9 +376,10 @@ lock above derives from it, so a home reached through a link keeps one authority
 a link at the database file itself is refused
 (`project/instrukt/spec/feature/work/state-database`). The state database holds
 only the minimal restart-surviving conversation state (`connected_conversations`,
-`conversation_turns`, `connector_watermarks`, and `connector_states`); refusal
-dedupe and no-work outage intervals live ephemerally in runner process memory,
-and no `state/connector-read-back.sqlite` store exists. Runner background worker
+`conversation_turns`, and `connector_watermarks`); live connector state lives
+in `state/runner-hosts.json`, refusal dedupe and no-work outage intervals live
+ephemerally in runner process memory, and no `state/connector-read-back.sqlite`
+store exists. Runner background worker
 failures live under
 `state/runner-workers/` beside `state/computer-fleet.json`, and wake-loop admission
 and skipped-wake state live in `state/runner-admission.json` and
@@ -765,7 +763,7 @@ worktree is still on the submitted branch at the submitted `head`, clean, and
 observed `Idle` through `runtime`'s optional `worktree_activity` capability;
 once remote canonical main contains the submitted `head`, deferred reclamation
 (outside `state/runner.lock` and `state/writer.lock`, serialized by
-non-blocking `state/ad-hoc-release.lock`, using shared `instrukt-core::git`
+non-blocking `state/worktree-release.lock`, using shared `instrukt-core::git`
 primitives) sweeps staged output (holding back release and retirement while
 any staged output remains undeleted or its existing parent directory cannot be
 read in full), releases the worktree, local branch, and `origin` remote branch

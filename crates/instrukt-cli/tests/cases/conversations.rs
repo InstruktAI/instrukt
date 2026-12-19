@@ -4777,13 +4777,37 @@ fn company_members_and_channels_list_bound_workspace_and_refuse_unbound_callers(
     #ops-private (private, C_OPS)
     ");
 
-    // Outside any session and from an unbound session are both refused for each command.
+    // Outside any session and from an unbound session without `--company`/`--connector`
+    // (or with partial selectors) are refused; providing both `--company` and `--connector`
+    // succeeds for unbound standing and human callers, while a bound session refuses
+    // conflicting selectors and accepts matching selectors.
     let members_outside = c.members_cmd(None, false).assert().failure();
     let members_unbound = c
         .env
         .instrukt(&c.env.path(""))
         .env("T3CODE_THREAD_ID", "unbound-thread")
         .args(["company", "members"])
+        .assert()
+        .failure();
+    let members_partial = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args(["company", "members", "--company", "acme"])
+        .assert()
+        .failure();
+    let members_conflict = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", session.as_str())
+        .args([
+            "company",
+            "members",
+            "--company",
+            "other",
+            "--connector",
+            "slack",
+        ])
         .assert()
         .failure();
     let channels_outside = c.channels_cmd(None, false).assert().failure();
@@ -4794,6 +4818,93 @@ fn company_members_and_channels_list_bound_workspace_and_refuse_unbound_callers(
         .args(["company", "channels"])
         .assert()
         .failure();
+    assert!(
+        String::from_utf8_lossy(&members_partial.get_output().stderr)
+            .contains("pass both `--company` and `--connector`")
+    );
+    assert!(
+        String::from_utf8_lossy(&members_conflict.get_output().stderr)
+            .contains("explicit `--company`/`--connector` selectors must match")
+    );
+
+    // Unbound standing session and human terminal (no session) succeed with explicit selectors.
+    let members_unbound_explicit = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args([
+            "company",
+            "members",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&members_unbound_explicit.get_output().stdout),
+        members_rendered
+    );
+    let channels_human_explicit = c
+        .env
+        .instrukt(&c.env.path(""))
+        .args([
+            "company",
+            "channels",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&channels_human_explicit.get_output().stdout),
+        channels_rendered
+    );
+    // Bound session with matching selectors succeeds.
+    c.env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", session.as_str())
+        .args([
+            "company",
+            "members",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+        ])
+        .assert()
+        .success();
+    // Unbound direct outreach with explicit `--company` + `--connector` succeeds, while
+    // `company reply` stays strictly turn-bound.
+    c.env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args([
+            "company",
+            "message",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+            "--to",
+            "#general",
+            "--text",
+            "Standing check-in from unbound session.",
+        ])
+        .assert()
+        .success();
+    assert!(c.slack.posts().iter().any(|p| p.channel == "C_GEN"
+        && p.markdown.as_deref() == Some("Standing check-in from unbound session.")));
+    c.env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args(["company", "reply", "--text", "Cannot reply unbound."])
+        .assert()
+        .failure();
+
     insta::assert_snapshot!(
         "members-and-channels-unbound-refusals",
         format!(
@@ -5387,7 +5498,8 @@ fn company_scheduled_messages_schedule_list_cancel_validate_and_refuse_unsupport
         )
     );
 
-    // 6. Unbound and outside-session callers are refused on all scheduled commands.
+    // 6. Unbound and outside-session callers are refused when `--company`/`--connector`
+    //    are omitted, and succeed when both explicit selectors are supplied.
     let outside_at = c
         .message_at_cmd(None, "#general", "Hi", "2026-12-20T10:00:00Z", false)
         .assert()
@@ -5406,6 +5518,62 @@ fn company_scheduled_messages_schedule_list_cancel_validate_and_refuse_unsupport
         .args(["company", "scheduled", "cancel", "--id", "Q1001"])
         .assert()
         .failure();
+    let explicit_sched_out = c
+        .env
+        .instrukt(&c.env.path(""))
+        .args([
+            "company",
+            "message",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+            "--to",
+            "#general",
+            "--text",
+            "Human scheduled reminder.",
+            "--at",
+            "2026-12-22T09:00:00Z",
+            "--json",
+        ])
+        .assert()
+        .success();
+    let explicit_sched: instrukt_company::conversations::ScheduledOutreach =
+        serde_json::from_slice(&explicit_sched_out.get_output().stdout).unwrap();
+    let explicit_list_out = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args([
+            "company",
+            "scheduled",
+            "list",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+            "--json",
+        ])
+        .assert()
+        .success();
+    let explicit_list: Vec<instrukt_connector::ScheduledMessage> =
+        serde_json::from_slice(&explicit_list_out.get_output().stdout).unwrap();
+    assert!(explicit_list.iter().any(|m| m.id == explicit_sched.id));
+    c.env
+        .instrukt(&c.env.path(""))
+        .args([
+            "company",
+            "scheduled",
+            "cancel",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+            "--id",
+            &explicit_sched.id,
+        ])
+        .assert()
+        .success();
     insta::assert_snapshot!(
         "scheduled-message-unbound-refusals",
         format!(

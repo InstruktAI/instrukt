@@ -408,11 +408,14 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
   indication while its no-work interval is open ("The minute", below). The
   indication and the unavailable notice read the same interval.
 - **Operator status surface:** `instrukt events status` shows each connector's
-  connection state, conversations with pending messages, and failures with
-  their real cause, without conversation text or credentials. A connector
-  no running runner hosts is shown as stopped. While the state database cannot
-  be read, the connection state of a connector a running runner hosts, the
-  pending conversations and the failures are shown as unavailable, with the
+  live connection state (from `state/runner-hosts.json`), conversations with
+  pending messages, and failures with their real cause, without conversation
+  text or credentials. A connector no running runner hosts is shown as stopped.
+  While the state database cannot be read, a connector a running runner hosts
+  still reports its live connection state from `state/runner-hosts.json` (with
+  its failure shown as unavailable when no live failure is present because
+  database-backed watermark failures cannot be read), unhosted connectors stay
+  stopped, and the pending conversations are shown as unavailable alongside the
   state database's finding
   (`project/instrukt/spec/feature/work/state-database`). Unresolved conditions — including
   an addressed turn whose retries exhausted or that finished idle without
@@ -421,38 +424,49 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
 
 ### Direct outreach and target discovery
 
-Alongside `instrukt company reply` (which remains dedicated to explicit replies
-into conversations the session's binding already admits), an active company
-conversation session may discover workspace members and reachable channels and
-send direct outreach messages directly through its bound connector within its
-own company and connector with no separate messaging queue or local outbox
+Alongside `instrukt company reply` and `instrukt company status` (which remain
+strictly turn-bound to an active company conversation binding), workspace
+member discovery, reachable channel discovery, direct outreach, and native
+scheduled chat messages work directly through the target company connector with
+no separate messaging queue or local outbox
 (`project/instrukt/principle/one-home-per-concern`,
-`project/instrukt/design/architecture/homes`, `sdlc/policy/state-storage`):
+`project/instrukt/design/architecture/homes`, `sdlc/policy/state-storage`,
+`project/instrukt/policy/standing-agent-freedom`):
 
-- **Workspace members (`instrukt company members`):** Lists on demand the
-  company's full workspace members from the calling session's bound
+- **Target resolution (`--company <company> --connector <connector>`):** When
+  invoked from a bound company conversation session, all discovery, outreach,
+  and scheduled-message commands default to that session's bound
+  `(company, connector)` and refuse explicit selectors that conflict with the
+  bound conversation (preserving the external tenant/connector boundary). When
+  invoked from an unbound standing session or directly by a human operator
+  outside a session, the caller passes both `--company <company>` and
+  `--connector <connector>` to target a declared company connector explicitly
+  (partial or missing selectors are refused before opening any connector).
+  Focused worker roles holding `company-reply: own` remain confined to their
+  assignment's company.
+- **Workspace members (`instrukt company members [--company <company> --connector <connector>]`):**
+  Lists on demand the company's full workspace members from the resolved
   `(company, connector)`, with each member's display name, canonical email
-  address when supplied by the provider, and `is_admin` status. Refused outside
-  an active company conversation binding.
-- **Reachable channels (`instrukt company channels`):** Lists on demand the
-  joined channels reachable by the calling session's bound
+  address when supplied by the provider, and `is_admin` status.
+- **Reachable channels (`instrukt company channels [--company <company> --connector <connector>]`):**
+  Lists on demand the joined channels reachable by the resolved
   `(company, connector)`, with canonical `#channel` addresses, privacy, and
-  provider identifiers. Refused outside an active company conversation binding.
-- **Direct outreach (`instrukt company message --to <email | #channel | conversation-id> --text <text>`):**
+  provider identifiers.
+- **Direct outreach (`instrukt company message [--company <company> --connector <connector>] --to <email | #channel | conversation-id> --text <text>`):**
   Sends a verbatim outreach message (with `--text -` reading from stdin) within
-  the calling session's bound `(company, connector)` to a workspace member
-  addressed by canonical email (resolved to a direct message with that member),
-  a reachable channel addressed by `#channel` name (resolved to that channel),
-  or an optional raw conversation identifier. Refused outside an active company
-  conversation binding, when the text is empty, when a target email does not
-  match a full workspace member of that connector, or when a `#channel` or
-  conversation target is not reachable by that connector; a refused call posts
-  nothing and names the unresolved target.
-- **Native scheduled chat messages (`instrukt company message --to <target> --text <text> --at <ISO-8601>`, `instrukt company scheduled list [--to <target>]`, and `instrukt company scheduled cancel --id <id> [--conversation <conversation>]`):**
+  the resolved `(company, connector)` to a workspace member addressed by
+  canonical email (resolved to a direct message with that member), a reachable
+  channel addressed by `#channel` name (resolved to that channel), or an
+  optional raw conversation identifier. Refused when unbound without both
+  `--company` and `--connector`, when the text is empty, when a target email
+  does not match a full workspace member of that connector, or when a `#channel`
+  or conversation target is not reachable by that connector; a refused call
+  posts nothing and names the unresolved target.
+- **Native scheduled chat messages (`instrukt company message [--company <company> --connector <connector>] --to <target> --text <text> --at <ISO-8601>`, `instrukt company scheduled list [--company <company> --connector <connector>] [--to <target>]`, and `instrukt company scheduled cancel [--company <company> --connector <connector>] --id <id> [--conversation <conversation>]`):**
   When `--at <ISO-8601>` is supplied on `instrukt company message`, the command
-  schedules a single verbatim message directly with the bound connector's native
-  scheduled-message API for delivery at that future timestamp — burning zero
-  agent tokens at delivery time and persisting no local queue, outbox, or
+  schedules a single verbatim message directly with the resolved connector's
+  native scheduled-message API for delivery at that future timestamp — burning
+  zero agent tokens at delivery time and persisting no local queue, outbox, or
   schedule row (`project/instrukt/principle/one-home-per-concern`,
   `sdlc/policy/state-storage`). The timestamp must carry an explicit UTC (`Z`)
   or numeric timezone offset and lie strictly in the future; ambiguous naive
@@ -463,13 +477,12 @@ own company and connector with no separate messaging queue or local outbox
   before any target lookup or provider call with a clear unsupported refusal so
   company agents fall back cleanly to runtime scheduling.
   `instrukt company scheduled list` returns pending scheduled messages created
-  by the calling session's bound `(company, connector)` (optionally filtered to
-  a resolved `--to` target), and `instrukt company scheduled cancel` deletes a
-  pending scheduled message by its provider identifier (using `--conversation`
-  directly when given, or locating the pending entry's conversation from the
-  connector's scheduled list when omitted). All three commands require an
-  active company conversation binding under the `company-reply` capability and
-  stay strictly confined to the calling session's `(company, connector)`.
+  on the resolved `(company, connector)` (optionally filtered to a resolved
+  `--to` target), and `instrukt company scheduled cancel` deletes a pending
+  scheduled message by its provider identifier (using `--conversation` directly
+  when given, or locating the pending entry's conversation from the connector's
+  scheduled list when omitted). All three commands follow the same
+  `company-reply` target resolution rules above.
 - **Ordinary conversation continuity.** When a member addresses the agent
   in response to outreach from another session, the normal turn carries the
   outreach as context. The same selection rules apply when a single session
@@ -797,7 +810,7 @@ And the unresolved failure cause is recorded on the operator status surface with
 ```gherkin
 Given a computer with declared company connectors, one of them hosted by the running runner, and a state database an earlier release left behind
 When the operator checks events status
-Then the hosted connector's connection state, the pending conversations and the failures are shown as unavailable, with the state database's finding
+Then the hosted connector's live connection state is reported from runner diagnostics while the pending conversations and unreadable database failures are shown as unavailable, with the state database's finding
 And a connector that no running runner hosts is still shown as stopped
 ```
 
@@ -818,7 +831,9 @@ When the agent lists workspace members for that connector
 Then it sees the company's full workspace members with their canonical email addresses and administrator status
 When the agent lists reachable channels for that connector
 Then it sees the connector's reachable joined channels with canonical `#channel` addresses and privacy
-But when a session outside an active company conversation binding requests workspace members or reachable channels
+And when an unbound standing or human session supplies explicit `--company` and `--connector` selectors
+Then it lists that connector's workspace members and reachable channels
+But when an unbound caller omits `--company` or `--connector`, or a bound session passes conflicting selectors
 Then each command is refused
 ```
 
@@ -847,7 +862,9 @@ But when the timestamp lacks an explicit timezone offset, lies in the past, or e
 Then the command is refused without scheduling a message
 And when an active company conversation session is bound to a connector without native scheduled-message support
 Then scheduling, listing, and cancelling scheduled messages are refused locally without calling the provider
-And when a session outside an active company conversation binding invokes scheduled-message commands
+And when an unbound standing or human session invokes scheduled-message commands with explicit `--company` and `--connector`
+Then it schedules, lists, and cancels messages on that connector
+But when an unbound caller omits `--company` or `--connector`
 Then each command is refused
 ```
 

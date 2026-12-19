@@ -1,24 +1,25 @@
 ---
 source: crates/instrukt-cli/tests/cases/roles-and-capabilities.rs
+assertion_line: 836
 expression: "outreach_admission.join(\"\\n\")"
 ---
 [members:company-agent]
-instrukt: conversation: this session is not bound to an active company conversation
+instrukt: conversation: this session is not bound to an active company conversation; pass both `--company` and `--connector` to target a company connector explicitly
 [members:builder]
 instrukt: role `builder` (focused) cannot perform company-reply on company members with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact
 [channels:company-agent]
-instrukt: conversation: this session is not bound to an active company conversation
+instrukt: conversation: this session is not bound to an active company conversation; pass both `--company` and `--connector` to target a company connector explicitly
 [channels:builder]
 instrukt: role `builder` (focused) cannot perform company-reply on company channels with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact
 [message:company-agent]
-instrukt: conversation: this session is not bound to an active company conversation
+instrukt: conversation: this session is not bound to an active company conversation; pass both `--company` and `--connector` to target a company connector explicitly
 [message:builder]
 instrukt: role `builder` (focused) cannot perform company-reply on company message with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact
 [scheduled-list:company-agent]
-instrukt: conversation: this session is not bound to an active company conversation
+instrukt: conversation: this session is not bound to an active company conversation; pass both `--company` and `--connector` to target a company connector explicitly
 [scheduled-list:builder]
 instrukt: role `builder` (focused) cannot perform company-reply on company scheduled list with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact
 [scheduled-cancel:company-agent]
-instrukt: conversation: this session is not bound to an active company conversation
+instrukt: conversation: this session is not bound to an active company conversation; pass both `--company` and `--connector` to target a company connector explicitly
 [scheduled-cancel:builder]
 instrukt: role `builder` (focused) cannot perform company-reply on company scheduled cancel with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact

@@ -49,9 +49,9 @@ pub(crate) use _intake::retain_incoming;
 pub use _intake::{InboundConversationMessage, admitted_demand, demand, message_id};
 pub use _migration::company_migration;
 pub use _outbound::{
-    ExplicitReply, OutreachRequest, PostedOutreach, PostedReply, SignInDirectMessageRequest,
-    list_channels, list_members, send_explicit_reply, send_outreach, send_sign_in_direct_message,
-    split,
+    ExplicitReply, OutreachContext, OutreachRequest, OutreachTarget, PostedOutreach, PostedReply,
+    SignInDirectMessageRequest, list_channels, list_members, send_explicit_reply, send_outreach,
+    send_sign_in_direct_message, split,
 };
 pub use _ports::{CompanyConversationIntake, Ports, conversation_intake};
 pub use _scheduled::{
