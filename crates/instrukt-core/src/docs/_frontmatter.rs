@@ -63,6 +63,7 @@ pub struct ProcedureEntry {
     pub interruptible: bool,
     pub default_schedule: Option<String>,
     pub default_catch_up: Option<CatchUp>,
+    pub default_subscriptions: Vec<String>,
 }
 
 impl ProcedureEntry {
@@ -88,7 +89,7 @@ pub struct Frontmatter {
     pub raw: Mapping,
 }
 
-const PROCEDURE_FIELDS: [&str; 10] = [
+const PROCEDURE_FIELDS: [&str; 11] = [
     "activation_trigger",
     "subscriptions",
     "subscription_home",
@@ -99,6 +100,7 @@ const PROCEDURE_FIELDS: [&str; 10] = [
     "interruptible",
     "default_schedule",
     "default_catch_up",
+    "default_subscriptions",
 ];
 const CLASSIFICATION_FIELDS: [&str; 4] = ["id", "type", "scope", "domain"];
 
@@ -194,6 +196,21 @@ fn read_entry(raw: &Mapping) -> ProcedureEntry {
             .and_then(Value::as_str)
             .and_then(CatchUp::parse)
     });
+    let default_subscriptions = match get(raw, "default_subscriptions").and_then(Value::as_sequence)
+    {
+        Some(items)
+            if !items.is_empty()
+                && items
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(is_type_pattern)) =>
+        {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        }
+        _ => Vec::new(),
+    };
     ProcedureEntry {
         role,
         activation_trigger,
@@ -210,6 +227,7 @@ fn read_entry(raw: &Mapping) -> ProcedureEntry {
         interruptible,
         default_schedule,
         default_catch_up,
+        default_subscriptions,
     }
 }
 
@@ -455,6 +473,24 @@ fn check_procedure(raw: &Mapping, issues: &mut Vec<Issue>) {
             .is_some_and(|raw| CatchUp::parse(raw).is_some())
         {
             issues.push((FindingCode::DefaultCatchUpInvalid, Some(yaml_text(value))));
+        }
+    }
+    if let Some(value) = get(raw, "default_subscriptions") {
+        match value.as_sequence() {
+            Some(items) if !items.is_empty() => {
+                for item in items {
+                    if !item.as_str().is_some_and(is_type_pattern) {
+                        issues.push((
+                            FindingCode::DefaultSubscriptionsInvalid,
+                            Some(yaml_text(item)),
+                        ));
+                    }
+                }
+            }
+            _ => issues.push((
+                FindingCode::DefaultSubscriptionsInvalid,
+                Some(yaml_text(value)),
+            )),
         }
     }
 }

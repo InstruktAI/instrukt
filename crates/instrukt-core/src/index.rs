@@ -122,6 +122,9 @@ pub struct IndexEntry {
     /// Optional advisory default missed-run policy (`default_catch_up`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_catch_up: Option<crate::cron::CatchUp>,
+    /// Optional advisory default event type patterns (`default_subscriptions`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_subscriptions: Vec<String>,
     /// The snippet's source digest, from the bytes its owner's sync
     /// published; absent on a pending entry, and on an entry brought forward
     /// whose published file could not be read.

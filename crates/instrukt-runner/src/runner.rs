@@ -1629,10 +1629,12 @@ fn scheduled_company_procedure_envelopes(
     if !admitted.global().runner_runtime_configured()? {
         return Ok(Vec::new());
     }
-    let has_enabled = admitted
-        .companies()
-        .iter()
-        .any(|company| company.procedures.iter().any(|entry| entry.enabled));
+    let has_enabled = admitted.companies().iter().any(|company| {
+        company
+            .procedures
+            .iter()
+            .any(|entry| entry.enabled && entry.schedule.is_some())
+    });
     if !has_enabled {
         return Ok(Vec::new());
     }
@@ -1658,9 +1660,12 @@ fn scheduled_company_procedure_envelopes(
             ),
         };
         for entry in company.procedures.iter().filter(|entry| entry.enabled) {
+            let Some(schedule) = entry.schedule.as_deref() else {
+                continue;
+            };
             let Some((occurrence, catch_up)) = crate::timing::company_procedure_due(
-                &entry.schedule,
-                entry.catch_up,
+                schedule,
+                entry.catch_up.unwrap_or_default(),
                 previous_wake,
                 now,
                 &tz,

@@ -39,14 +39,15 @@ pub struct ProjectedService {
     pub description: String,
 }
 
-/// One recurring scheduled procedure projected from `procedures.<key>`
+/// One configured company procedure projected from `procedures.<key>`
 /// (omitting internal `role` overrides and runtime plumbing).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectedScheduledProcedure {
+pub struct ProjectedCompanyProcedure {
     pub key: ProjectSlug,
     pub procedure: SnippetId,
-    pub schedule: String,
-    pub catch_up: CatchUp,
+    pub schedule: Option<String>,
+    pub catch_up: Option<CatchUp>,
+    pub subscriptions: Vec<String>,
     pub enabled: bool,
 }
 
@@ -57,15 +58,13 @@ pub struct CompanyCapabilities {
     pub timezone: Option<String>,
     pub connectors: Vec<ProjectedConnector>,
     pub services: Vec<ProjectedService>,
-    pub scheduled_procedures: Vec<ProjectedScheduledProcedure>,
+    pub procedures: Vec<ProjectedCompanyProcedure>,
 }
 
 impl CompanyCapabilities {
     /// Whether all projected capability groups are empty.
     pub fn is_empty(&self) -> bool {
-        self.connectors.is_empty()
-            && self.services.is_empty()
-            && self.scheduled_procedures.is_empty()
+        self.connectors.is_empty() && self.services.is_empty() && self.procedures.is_empty()
     }
 }
 
@@ -178,15 +177,16 @@ pub fn committed_company_capabilities(
             .and_then(Value::as_str)
             .and_then(|s| ProjectSlug::parse(s).ok())
     });
-    let scheduled_procedures: Vec<ProjectedScheduledProcedure> =
+    let procedures: Vec<ProjectedCompanyProcedure> =
         super::_company::procedures(value.get("procedures"), resolved_company.as_ref())
             .map_err(|error| CompanyCapabilitiesFinding::Invalid(error.to_string()))?
             .into_iter()
-            .map(|entry| ProjectedScheduledProcedure {
+            .map(|entry| ProjectedCompanyProcedure {
                 key: entry.key,
                 procedure: entry.procedure,
                 schedule: entry.schedule,
                 catch_up: entry.catch_up,
+                subscriptions: entry.subscriptions,
                 enabled: entry.enabled,
             })
             .collect();
@@ -195,7 +195,7 @@ pub fn committed_company_capabilities(
         timezone,
         connectors,
         services,
-        scheduled_procedures,
+        procedures,
     })
 }
 
@@ -304,7 +304,7 @@ members:
                     description: "ERP records",
                 },
             ],
-            scheduled_procedures: [],
+            procedures: [],
         }
         "#);
     }
@@ -325,7 +325,7 @@ members:
             timezone: None,
             connectors: [],
             services: [],
-            scheduled_procedures: [],
+            procedures: [],
         }
         "#);
     }

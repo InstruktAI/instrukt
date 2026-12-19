@@ -11,8 +11,8 @@
 use crate::config::CompanyCapabilities;
 
 /// Renders `capabilities` as a `## Company Capabilities` Markdown section, or
-/// `None` when both capability groups (`Live Agents and Channels`, `Connected
-/// Services`) are empty.
+/// `None` when all capability groups (`Live Agents and Channels`, `Connected
+/// Services`, `Configured Procedures`) are empty.
 pub(super) fn render(capabilities: &CompanyCapabilities) -> Option<String> {
     if capabilities.is_empty() {
         return None;
@@ -53,21 +53,38 @@ pub(super) fn render(capabilities: &CompanyCapabilities) -> Option<String> {
         blocks.push(lines.join("\n"));
     }
 
-    if !capabilities.scheduled_procedures.is_empty() {
-        let mut lines = vec!["### Scheduled Procedures".to_owned(), String::new()];
+    if !capabilities.procedures.is_empty() {
+        let mut lines = vec!["### Configured Procedures".to_owned(), String::new()];
         if let Some(timezone) = &capabilities.timezone {
             lines.push(format!("Timezone: {}", inline_code(timezone)));
             lines.push(String::new());
         }
-        for entry in &capabilities.scheduled_procedures {
+        for entry in &capabilities.procedures {
             let key = inline_code(entry.key.as_str());
             let procedure = inline_code(entry.procedure.as_str());
-            let schedule = inline_code(&entry.schedule);
-            let catch_up = inline_code(entry.catch_up.as_str());
-            let status = if entry.enabled { "enabled" } else { "paused" };
-            lines.push(format!(
-                "- {key} — {procedure} ({schedule}, catch_up {catch_up}, {status})"
-            ));
+            let mut details = Vec::new();
+            if let Some(schedule) = &entry.schedule {
+                details.push(inline_code(schedule));
+                details.push(format!(
+                    "catch_up {}",
+                    inline_code(entry.catch_up.unwrap_or_default().as_str())
+                ));
+            }
+            if !entry.subscriptions.is_empty() {
+                let patterns = entry
+                    .subscriptions
+                    .iter()
+                    .map(|p| inline_code(p))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                details.push(format!("subscriptions {patterns}"));
+            }
+            details.push(if entry.enabled {
+                "enabled".to_owned()
+            } else {
+                "paused".to_owned()
+            });
+            lines.push(format!("- {key} — {procedure} ({})", details.join(", ")));
         }
         blocks.push(lines.join("\n"));
     }
@@ -147,7 +164,7 @@ mod tests {
                 },
             ],
             services: Vec::new(),
-            scheduled_procedures: Vec::new(),
+            procedures: Vec::new(),
         };
 
         let rendered = render(&caps).expect("non-empty capabilities render");
@@ -175,7 +192,7 @@ mod tests {
                 url: "https://erp.acme.test/mcp".to_owned(),
                 description: "ERPNext\nrecords".to_owned(),
             }],
-            scheduled_procedures: Vec::new(),
+            procedures: Vec::new(),
         };
         let rendered = render(&caps).unwrap();
         insta::assert_snapshot!(rendered, @r"
@@ -188,29 +205,52 @@ mod tests {
     }
 
     #[test]
-    fn renders_scheduled_procedures_with_timezone_and_status() {
+    fn renders_configured_procedures_with_timezone_schedules_subscriptions_and_status() {
         let caps = CompanyCapabilities {
             timezone: Some("Europe/Lisbon".to_owned()),
             connectors: Vec::new(),
             services: Vec::new(),
-            scheduled_procedures: vec![
-                crate::config::ProjectedScheduledProcedure {
+            procedures: vec![
+                crate::config::ProjectedCompanyProcedure {
+                    key: ProjectSlug::parse("hybrid").unwrap(),
+                    procedure: crate::ids::SnippetId::parse("erpnext/procedure/sync-orders")
+                        .unwrap(),
+                    schedule: Some("0 8 * * 1-5".to_owned()),
+                    catch_up: Some(crate::cron::CatchUp::Once),
+                    subscriptions: vec!["erpnext.sales_order.*".to_owned()],
+                    enabled: true,
+                },
+                crate::config::ProjectedCompanyProcedure {
                     key: ProjectSlug::parse("overdue").unwrap(),
                     procedure: crate::ids::SnippetId::parse("erpnext/procedure/overdue-digest")
                         .unwrap(),
-                    schedule: "0 9 * * 1".to_owned(),
-                    catch_up: crate::cron::CatchUp::Once,
+                    schedule: Some("0 9 * * 1".to_owned()),
+                    catch_up: Some(crate::cron::CatchUp::Once),
+                    subscriptions: Vec::new(),
                     enabled: true,
                 },
-                crate::config::ProjectedScheduledProcedure {
+                crate::config::ProjectedCompanyProcedure {
                     key: ProjectSlug::parse("timesheet").unwrap(),
                     procedure: crate::ids::SnippetId::parse(
                         "project/company-acme/procedure/timesheet-nudge",
                     )
                     .unwrap(),
-                    schedule: "0 14 * * 5".to_owned(),
-                    catch_up: crate::cron::CatchUp::Skip,
+                    schedule: Some("0 14 * * 5".to_owned()),
+                    catch_up: Some(crate::cron::CatchUp::Skip),
+                    subscriptions: Vec::new(),
                     enabled: false,
+                },
+                crate::config::ProjectedCompanyProcedure {
+                    key: ProjectSlug::parse("webhook-watch").unwrap(),
+                    procedure: crate::ids::SnippetId::parse("erpnext/procedure/invoice-alert")
+                        .unwrap(),
+                    schedule: None,
+                    catch_up: None,
+                    subscriptions: vec![
+                        "erpnext.invoice.overdue".to_owned(),
+                        "erpnext.payment.*".to_owned(),
+                    ],
+                    enabled: true,
                 },
             ],
         };
@@ -218,12 +258,14 @@ mod tests {
         insta::assert_snapshot!(rendered, @r"
         ## Company Capabilities
 
-        ### Scheduled Procedures
+        ### Configured Procedures
 
         Timezone: `Europe/Lisbon`
 
+        - `hybrid` — `erpnext/procedure/sync-orders` (`0 8 * * 1-5`, catch_up `once`, subscriptions `erpnext.sales_order.*`, enabled)
         - `overdue` — `erpnext/procedure/overdue-digest` (`0 9 * * 1`, catch_up `once`, enabled)
         - `timesheet` — `project/company-acme/procedure/timesheet-nudge` (`0 14 * * 5`, catch_up `skip`, paused)
+        - `webhook-watch` — `erpnext/procedure/invoice-alert` (subscriptions `erpnext.invoice.overdue`, `erpnext.payment.*`, enabled)
         ");
     }
 }

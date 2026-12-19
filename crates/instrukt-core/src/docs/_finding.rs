@@ -70,6 +70,10 @@ codes! {
     DefaultScheduleMisplaced => "frontmatter-default-schedule-misplaced",
     /// Advisory `default_catch_up` that is not `once` or `skip`.
     DefaultCatchUpInvalid => "frontmatter-default-catch-up-invalid",
+    /// Advisory `default_subscriptions` that is empty or contains an invalid event type pattern.
+    DefaultSubscriptionsInvalid => "frontmatter-default-subscriptions-invalid",
+    /// Advisory `default_subscriptions` declared in `docs/system/`.
+    DefaultSubscriptionsMisplaced => "frontmatter-default-subscriptions-misplaced",
     /// An `adr` without a well-formed `date`.
     AdrDateInvalid => "frontmatter-adr-date-invalid",
     /// An `adr` without a `number` matching its file name prefix.

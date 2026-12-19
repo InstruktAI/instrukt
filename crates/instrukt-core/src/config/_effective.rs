@@ -418,11 +418,9 @@ impl Configuration {
         super::_company::timezone(self.value.get("timezone"))
     }
 
-    /// The recurring scheduled procedures declared by a company document,
+    /// The configured procedures declared by a company document,
     /// sorted by entry key.
-    pub fn scheduled_procedures(
-        &self,
-    ) -> Result<Vec<super::DeclaredScheduledProcedure>, ConfigError> {
+    pub fn company_procedures(&self) -> Result<Vec<super::DeclaredCompanyProcedure>, ConfigError> {
         let company = self
             .value
             .get("company")

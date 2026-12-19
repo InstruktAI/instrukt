@@ -18,7 +18,7 @@ use std::sync::{Arc, RwLock};
 
 use serde_yaml_ng::Value;
 
-use super::_company::DeclaredScheduledProcedure;
+use super::_company::DeclaredCompanyProcedure;
 use super::_connectors::DeclaredConnector;
 use super::_conversation_routes::AdmittedConversationRoute;
 use super::_error::{ConfigError, Finding, FindingKind};
@@ -94,9 +94,9 @@ pub struct AdmittedCompany {
     pub connectors: Vec<DeclaredConnector>,
     /// Optional committed IANA timezone identifier for scheduled procedures.
     pub timezone: Option<String>,
-    /// Committed recurring scheduled procedures declared in `company.yaml`,
+    /// Committed company procedures declared in `company.yaml`,
     /// sorted by entry key.
-    pub procedures: Vec<DeclaredScheduledProcedure>,
+    pub procedures: Vec<DeclaredCompanyProcedure>,
     /// Each `${NAME}` reference its connectors make, resolved from its own
     /// secrets file by the read admission validated.
     pub secrets: AdmittedSecrets,
@@ -718,7 +718,7 @@ fn admit_company(
         .timezone()
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
     let procedures = config
-        .scheduled_procedures()
+        .company_procedures()
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
     let mut resolved = std::collections::BTreeMap::new();
     for declared in &connectors {

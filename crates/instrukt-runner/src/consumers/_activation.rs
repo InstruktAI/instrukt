@@ -1,9 +1,11 @@
 //! One generic matcher accepts durable responsibilities. Runtime delivery is separate.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use instrukt_core::config::Admitted;
 use instrukt_core::home::Home;
+use instrukt_core::ids::{ProjectSlug, RoleName, SnippetId};
 use instrukt_core::index::{DroppedEntry, GlobalIndex, IndexEntries, IndexEntry, IndexScope};
 use instrukt_core::publication::PublishedRecord;
 use instrukt_core::state_db::rusqlite::params;
@@ -31,33 +33,32 @@ pub(crate) struct Subscriptions {
     pub dropped: Vec<DroppedEntry>,
 }
 
-/// Reload per event rather than retaining a cache: an unreadable generation can
-/// never leave a stale set in memory. An entry that cannot be decoded, or that
-/// is no valid subscription, is dropped and named; every other one stays
-/// active. An index that cannot be read as a whole is a failure, never empty.
-pub(crate) fn subscriptions(home: &Home) -> Result<Subscriptions, ReactionError> {
+fn load_index_entries(home: &Home) -> Result<IndexEntries, ReactionError> {
     let index = GlobalIndex::load_entries(home).map_err(|error| {
         tracing::warn!(event = "subscriptions_cleared", error = %error, "publication index unreadable; active subscriptions cleared");
         failure(&error)
     })?;
-    let index = match index {
-        Some(index) => index,
+    match index {
+        Some(index) => Ok(index),
         None if PublishedRecord::load_all(home)
             .map_err(|error| failure(&error))?
             .is_empty() =>
         {
-            IndexEntries::default()
+            Ok(IndexEntries::default())
         }
         None => {
             tracing::warn!(
                 event = "subscriptions_cleared",
                 "publication index absent; active subscriptions cleared"
             );
-            return Err(failure(
+            Err(failure(
                 &"publication index absent; active subscriptions cleared",
-            ));
+            ))
         }
-    };
+    }
+}
+
+fn select_frontmatter_subscriptions(index: IndexEntries) -> Subscriptions {
     let mut dropped = index.dropped;
     let mut selected = Vec::new();
     for entry in index
@@ -77,7 +78,15 @@ pub(crate) fn subscriptions(home: &Home) -> Result<Subscriptions, ReactionError>
     for entry in &dropped {
         tracing::warn!(event = "subscription_dropped", procedure = ?entry.id, reason = %entry.reason);
     }
-    Ok(Subscriptions { selected, dropped })
+    Subscriptions { selected, dropped }
+}
+
+/// Reload per event rather than retaining a cache: an unreadable generation can
+/// never leave a stale set in memory. An entry that cannot be decoded, or that
+/// is no valid subscription, is dropped and named; every other one stays
+/// active. An index that cannot be read as a whole is a failure, never empty.
+pub(crate) fn subscriptions(home: &Home) -> Result<Subscriptions, ReactionError> {
+    Ok(select_frontmatter_subscriptions(load_index_entries(home)?))
 }
 
 fn exact_home(entry: &IndexEntry, origin: &EventHome) -> Option<String> {
@@ -123,7 +132,9 @@ pub(crate) fn consumer(
             if event.event_type == crate::events::CompanyProcedureDue::EVENT_TYPE {
                 return activate_scheduled_company_procedure(&home, &state, &wakeup, event, now);
             }
-            let subscriptions = subscriptions(&home)?.selected;
+            let index = load_index_entries(&home)?;
+            let all_entries = index.entries.clone();
+            let subscriptions = select_frontmatter_subscriptions(index).selected;
             let admitted = match instrukt_core::config::served(&home) {
                 Some(admitted) => admitted,
                 None => Arc::new(
@@ -137,8 +148,99 @@ pub(crate) fn consumer(
             }
             let envelope = event.encode().map_err(|error| failure(&error))?;
             let mut accepted = 0;
+            let mut failed_activations = 0;
             let mut changed = false;
             let mut failed = None;
+            let mut handled_company_procedures: BTreeSet<SnippetId> = BTreeSet::new();
+
+            // Company-configured `procedures.<key>.subscriptions` entries apply
+            // strictly to events whose origin is that company's own `company:<name>`.
+            // Evaluated before global frontmatter subscriptions so an explicit
+            // company configuration takes deterministic precedence on conflict.
+            if let EventHome::Company(company) = &event.home
+                && let Some(admitted_company) =
+                    admitted.companies().iter().find(|c| &c.name == company)
+            {
+                let exact_home = format!("company:{company}");
+                for entry in admitted_company
+                    .procedures
+                    .iter()
+                    .filter(|entry| entry.enabled && !entry.subscriptions.is_empty())
+                {
+                    let matched = entry.subscriptions.iter().any(|raw| {
+                        TypePattern::parse(raw)
+                            .is_ok_and(|pattern| pattern.matches(&event.event_type))
+                    });
+                    if !matched {
+                        continue;
+                    }
+                    if !handled_company_procedures.insert(entry.procedure.clone()) {
+                        continue;
+                    }
+                    match resolve_company_procedure_entry(
+                        company,
+                        &entry.procedure,
+                        &all_entries,
+                        "company-subscribed procedure",
+                    ) {
+                        Ok(published) => {
+                            let declaration =
+                                company_configured_declaration(published, entry.role.as_ref());
+                            match accept_activation(
+                                &state,
+                                event,
+                                &declaration,
+                                &exact_home,
+                                &envelope,
+                                now,
+                            ) {
+                                Ok(created) => {
+                                    accepted += 1;
+                                    changed |= created;
+                                }
+                                Err(error) => {
+                                    tracing::warn!(
+                                        event = "activation_acceptance_failed",
+                                        procedure = %declaration.id,
+                                        home = %exact_home,
+                                        error = %error,
+                                    );
+                                    failed = Some(failure(&error));
+                                }
+                            }
+                        }
+                        Err(reason) => {
+                            tracing::warn!(
+                                event = "company_procedure_activation_failed",
+                                procedure = %entry.procedure,
+                                home = %exact_home,
+                                reason = %reason,
+                            );
+                            match record_failed_company_activation(
+                                &state,
+                                event,
+                                &entry.procedure,
+                                &exact_home,
+                                &envelope,
+                                &reason,
+                                now,
+                            ) {
+                                Ok(()) => failed_activations += 1,
+                                Err(error) => {
+                                    tracing::warn!(
+                                        event = "activation_acceptance_failed",
+                                        procedure = %entry.procedure,
+                                        home = %exact_home,
+                                        error = %error,
+                                    );
+                                    failed = Some(failure(&error));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             for (procedure, patterns) in &subscriptions {
                 let Some(exact_home) = exact_home(procedure, &event.home) else {
                     continue;
@@ -149,19 +251,12 @@ pub(crate) fn consumer(
                 {
                     continue;
                 }
+                if handled_company_procedures.contains(&procedure.id) {
+                    continue;
+                }
                 // Each keyed acceptance is independently durable. One failure must
                 // not suppress another responsibility, and retries reuse prior keys.
-                let result: Result<bool, StateError> = state.write(|tx| {
-                    let path = state::db_path(tx);
-                    let declaration = serde_json::to_string(procedure).map_err(|error| state::invalid(&path, error))?;
-                    let catalog=crate::events::EventCatalog::builtin().map_err(|e|state::invalid(&path,e))?;
-                    let kind=catalog.get(&event.event_type).map(|d|d.delivery_kind).unwrap_or_else(||if event.extensions.get("inbound_delivery").and_then(serde_json::Value::as_str)==Some("state"){instrukt_core::event_type::DeliveryKind::State}else{instrukt_core::event_type::DeliveryKind::Occurrence});
-                    let inserted=tx.execute("INSERT INTO procedure_activations (event_id, procedure, exact_home, envelope, declaration, accepted_at, state,delivery_kind,subject,event_type) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'accepted',?7,?8,?9) ON CONFLICT(event_id, procedure, exact_home) DO NOTHING", params![event.id, procedure.id.as_str(), exact_home, envelope, declaration, now.to_string(),if kind==instrukt_core::event_type::DeliveryKind::State{"state"}else{"occurrence"},event.subject.to_string(),event.event_type]).map_err(state::sql(&path))?;
-                    if kind==instrukt_core::event_type::DeliveryKind::State {supersede(tx,event,procedure.id.as_str(),&exact_home)?;}
-
-                    Ok(inserted>0)
-                });
-                match result {
+                match accept_activation(&state, event, procedure, &exact_home, &envelope, now) {
                     Ok(created) => {
                         accepted += 1;
                         changed |= created;
@@ -183,10 +278,184 @@ pub(crate) fn consumer(
             }
             match failed {
                 Some(error) => Err(error),
+                None if failed_activations > 0 => {
+                    Ok(json!({"activations": accepted, "failed": failed_activations}))
+                }
                 None => Ok(json!({"activations": accepted})),
             }
         }),
     })
+}
+
+fn delivery_kind_for(
+    path: &std::path::Path,
+    event: &crate::events::EventEnvelope,
+) -> Result<instrukt_core::event_type::DeliveryKind, StateError> {
+    let catalog = crate::events::EventCatalog::builtin().map_err(|e| state::invalid(path, e))?;
+    Ok(catalog
+        .get(&event.event_type)
+        .map(|d| d.delivery_kind)
+        .unwrap_or_else(|| {
+            if event
+                .extensions
+                .get("inbound_delivery")
+                .and_then(serde_json::Value::as_str)
+                == Some("state")
+            {
+                instrukt_core::event_type::DeliveryKind::State
+            } else {
+                instrukt_core::event_type::DeliveryKind::Occurrence
+            }
+        }))
+}
+
+fn accept_activation(
+    state: &RunnerState,
+    event: &crate::events::EventEnvelope,
+    procedure: &IndexEntry,
+    exact_home: &str,
+    envelope: &str,
+    now: jiff::Timestamp,
+) -> Result<bool, StateError> {
+    state.write(|tx| {
+        let path = state::db_path(tx);
+        let declaration =
+            serde_json::to_string(procedure).map_err(|error| state::invalid(&path, error))?;
+        let kind = delivery_kind_for(&path, event)?;
+        let kind_str = if kind == instrukt_core::event_type::DeliveryKind::State {
+            "state"
+        } else {
+            "occurrence"
+        };
+        let inserted = tx
+            .execute(
+                "INSERT INTO procedure_activations (event_id, procedure, exact_home, envelope, declaration, accepted_at, state, delivery_kind, subject, event_type) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'accepted', ?7, ?8, ?9) ON CONFLICT(event_id, procedure, exact_home) DO NOTHING",
+                params![
+                    event.id,
+                    procedure.id.as_str(),
+                    exact_home,
+                    envelope,
+                    declaration,
+                    now.to_string(),
+                    kind_str,
+                    event.subject.to_string(),
+                    event.event_type,
+                ],
+            )
+            .map_err(state::sql(&path))?;
+        if kind == instrukt_core::event_type::DeliveryKind::State {
+            supersede(tx, event, procedure.id.as_str(), exact_home)?;
+        }
+        Ok(inserted > 0)
+    })
+}
+
+fn record_failed_company_activation(
+    state: &RunnerState,
+    event: &crate::events::EventEnvelope,
+    procedure: &SnippetId,
+    exact_home: &str,
+    envelope: &str,
+    reason: &str,
+    now: jiff::Timestamp,
+) -> Result<(), StateError> {
+    state.write(|tx| {
+        let path = state::db_path(tx);
+        let kind = delivery_kind_for(&path, event)?;
+        let kind_str = if kind == instrukt_core::event_type::DeliveryKind::State {
+            "state"
+        } else {
+            "occurrence"
+        };
+        tx.execute(
+            "INSERT INTO procedure_activations (event_id, procedure, exact_home, envelope, declaration, accepted_at, state, failure, delivery_kind, subject, event_type)
+             VALUES (?1, ?2, ?3, ?4, '{}', ?5, 'failed', ?6, ?7, ?8, ?9)
+             ON CONFLICT(event_id, procedure, exact_home) DO UPDATE
+             SET state = 'failed', failure = excluded.failure
+             WHERE procedure_activations.state = 'failed'",
+            params![
+                event.id,
+                procedure.as_str(),
+                exact_home,
+                envelope,
+                now.to_string(),
+                reason,
+                kind_str,
+                event.subject.to_string(),
+                event.event_type,
+            ],
+        )
+        .map_err(state::sql(&path))?;
+        Ok(())
+    })
+}
+
+fn resolve_company_procedure_entry<'a>(
+    company: &ProjectSlug,
+    procedure: &SnippetId,
+    entries: &'a [IndexEntry],
+    label: &str,
+) -> Result<&'a IndexEntry, String> {
+    let exact_home = format!("company:{company}");
+    if procedure.taxonomy() != Some("procedure") {
+        return Err(format!("`{procedure}` is not a procedure snippet ID"));
+    }
+    if procedure.domain().as_ref().map(|d| d.as_str()) == Some("system") {
+        return Err(format!(
+            "system procedure `{procedure}` cannot be configured for `{exact_home}`"
+        ));
+    }
+    if let Some(slug) = procedure.project_slug()
+        && instrukt_core::config::company_key_from_repository(&slug).as_ref() != Some(company)
+    {
+        return Err(format!(
+            "procedure `{procedure}` belongs to project `{slug}`, outside `{exact_home}`"
+        ));
+    }
+    let Some(entry) = entries
+        .iter()
+        .find(|entry| &entry.id == procedure && entry.taxonomy == "procedure")
+    else {
+        return Err(format!(
+            "{label} `{procedure}` is absent from the published documentation index"
+        ));
+    };
+    if !entry.delivered_by.is_empty() {
+        return Err(format!(
+            "{label} `{procedure}` is pending-only and not yet delivered"
+        ));
+    }
+    let in_reach = match entry.scope {
+        IndexScope::Global => entry.domain != "system",
+        IndexScope::Local => {
+            instrukt_core::config::company_key_from_repository(&entry.source_project).as_ref()
+                == Some(company)
+        }
+    };
+    if !in_reach {
+        return Err(format!(
+            "{label} `{procedure}` is outside `{exact_home}` reach"
+        ));
+    }
+    Ok(entry)
+}
+
+fn company_configured_declaration(
+    published: &IndexEntry,
+    configured_role: Option<&RoleName>,
+) -> IndexEntry {
+    let mut declaration = published.clone();
+    declaration.subscription_home = Some(SubscriptionHome::Company);
+    declaration.subscription_identity = SubscriptionIdentity::Home;
+    declaration.subscription_attendance = SubscriptionAttendance::Unattended;
+    declaration.interruptible = false;
+    declaration.role = Some(
+        configured_role
+            .map(|r| r.as_str().to_owned())
+            .or_else(|| declaration.role.take())
+            .unwrap_or_else(|| "event-handler".to_owned()),
+    );
+    declaration
 }
 
 /// Exclusively routes a `runner.company_procedure_due` state event to the
@@ -228,30 +497,16 @@ fn activate_scheduled_company_procedure(
             home = %exact_home,
             reason = %reason,
         );
-        state
-            .write::<_, StateError>(|tx| {
-                let path = state::db_path(tx);
-                tx.execute(
-                    "INSERT INTO procedure_activations (event_id, procedure, exact_home, envelope, declaration, accepted_at, state, failure, delivery_kind, subject, event_type)
-                     VALUES (?1, ?2, ?3, ?4, '{}', ?5, 'failed', ?6, 'state', ?7, ?8)
-                     ON CONFLICT(event_id, procedure, exact_home) DO UPDATE
-                     SET state = 'failed', failure = excluded.failure
-                     WHERE procedure_activations.state = 'failed'",
-                    params![
-                        event.id,
-                        due.procedure.as_str(),
-                        exact_home,
-                        envelope,
-                        now.to_string(),
-                        reason,
-                        event.subject.to_string(),
-                        event.event_type,
-                    ],
-                )
-                .map_err(state::sql(&path))?;
-                Ok(())
-            })
-            .map_err(|error| failure(&error))?;
+        record_failed_company_activation(
+            state,
+            event,
+            &due.procedure,
+            &exact_home,
+            &envelope,
+            &reason,
+            now,
+        )
+        .map_err(|error| failure(&error))?;
         Ok(json!({"activations": 0, "failed": 1}))
     };
 
@@ -259,23 +514,6 @@ fn activate_scheduled_company_procedure(
         return record_failure(format!(
             "scheduled event company `{}` does not match event origin `{exact_home}`",
             due.company
-        ));
-    }
-    if due.procedure.taxonomy() != Some("procedure") {
-        return record_failure(format!("`{}` is not a procedure snippet ID", due.procedure));
-    }
-    if due.procedure.domain().as_ref().map(|d| d.as_str()) == Some("system") {
-        return record_failure(format!(
-            "system procedure `{}` cannot be scheduled for `{exact_home}`",
-            due.procedure
-        ));
-    }
-    if let Some(slug) = due.procedure.project_slug()
-        && instrukt_core::config::company_key_from_repository(&slug).as_ref() != Some(company)
-    {
-        return record_failure(format!(
-            "procedure `{}` belongs to project `{slug}`, outside `{exact_home}`",
-            due.procedure
         ));
     }
 
@@ -286,74 +524,18 @@ fn activate_scheduled_company_procedure(
             due.procedure
         ));
     };
-    let matching: Option<&IndexEntry> = entries
-        .entries
-        .iter()
-        .find(|entry| entry.id == due.procedure && entry.taxonomy == "procedure");
-    let Some(entry) = matching else {
-        return record_failure(format!(
-            "scheduled procedure `{}` is absent from the published documentation index",
-            due.procedure
-        ));
+    let entry = match resolve_company_procedure_entry(
+        company,
+        &due.procedure,
+        &entries.entries,
+        "scheduled procedure",
+    ) {
+        Ok(entry) => entry,
+        Err(reason) => return record_failure(reason),
     };
-    if !entry.delivered_by.is_empty() {
-        return record_failure(format!(
-            "scheduled procedure `{}` is pending-only and not yet delivered",
-            due.procedure
-        ));
-    }
-    let in_reach = match entry.scope {
-        IndexScope::Global => entry.domain != "system",
-        IndexScope::Local => {
-            instrukt_core::config::company_key_from_repository(&entry.source_project).as_ref()
-                == Some(company)
-        }
-    };
-    if !in_reach {
-        return record_failure(format!(
-            "scheduled procedure `{}` is outside `{exact_home}` reach",
-            due.procedure
-        ));
-    }
 
-    let mut declaration = entry.clone();
-    declaration.subscription_home = Some(SubscriptionHome::Company);
-    declaration.subscription_identity = SubscriptionIdentity::Home;
-    declaration.subscription_attendance = SubscriptionAttendance::Unattended;
-    declaration.interruptible = false;
-    declaration.role = Some(
-        due.role
-            .as_ref()
-            .map(|r| r.as_str().to_owned())
-            .or_else(|| declaration.role.take())
-            .unwrap_or_else(|| "event-handler".to_owned()),
-    );
-
-    let created = state
-        .write::<_, StateError>(|tx| {
-            let path = state::db_path(tx);
-            let declaration_json =
-                serde_json::to_string(&declaration).map_err(|error| state::invalid(&path, error))?;
-            let inserted = tx
-                .execute(
-                    "INSERT INTO procedure_activations (event_id, procedure, exact_home, envelope, declaration, accepted_at, state, delivery_kind, subject, event_type)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'accepted', 'state', ?7, ?8)
-                     ON CONFLICT(event_id, procedure, exact_home) DO NOTHING",
-                    params![
-                        event.id,
-                        declaration.id.as_str(),
-                        exact_home,
-                        envelope,
-                        declaration_json,
-                        now.to_string(),
-                        event.subject.to_string(),
-                        event.event_type,
-                    ],
-                )
-                .map_err(state::sql(&path))?;
-            supersede(tx, event, declaration.id.as_str(), &exact_home)?;
-            Ok(inserted > 0)
-        })
+    let declaration = company_configured_declaration(entry, due.role.as_ref());
+    let created = accept_activation(state, event, &declaration, &exact_home, &envelope, now)
         .map_err(|error| failure(&error))?;
 
     if created {

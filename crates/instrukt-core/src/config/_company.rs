@@ -789,15 +789,17 @@ pub(super) fn connectors(raw: Option<&Value>) -> Result<Vec<DeclaredConnector>, 
         .collect()
 }
 
-/// One recurring scheduled procedure declared under `company.yaml`'s
-/// `procedures.<key>` map
-/// (`project/instrukt/spec/feature/configuration/company-homes`, "Scheduled procedures").
+/// One company procedure declared under `company.yaml`'s `procedures.<key>` map
+/// (`project/instrukt/spec/feature/configuration/company-homes`, "Company procedures").
+/// Each entry carries a `procedure` and at least one of `schedule` or
+/// `subscriptions` (both may appear together).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeclaredScheduledProcedure {
+pub struct DeclaredCompanyProcedure {
     pub key: ProjectSlug,
     pub procedure: SnippetId,
-    pub schedule: String,
-    pub catch_up: CatchUp,
+    pub schedule: Option<String>,
+    pub catch_up: Option<CatchUp>,
+    pub subscriptions: Vec<String>,
     pub enabled: bool,
     pub role: Option<RoleName>,
 }
@@ -815,22 +817,29 @@ pub(super) fn timezone_schema() -> serde_json::Value {
 
 /// The editor schema of a company home's optional `procedures` map.
 /// Pure and home-independent; directs callers to `instrukt docs index --areas procedure`
-/// to discover delivered published procedures and any advisory default schedules.
+/// to discover delivered published procedures and any advisory default schedules or
+/// subscriptions.
 pub(super) fn procedures_schema() -> serde_json::Value {
     use super::_schema::NON_BLANK_PATTERN;
     serde_json::json!({
         "type": "object",
-        "description": "Recurring company procedures scheduled independently of `modules.todos`, \
-            keyed by a company-unique slug (`^[a-z0-9][a-z0-9._-]*$`). Discover available \
-            published procedures and any advisory `default_schedule` / `default_catch_up` \
-            metadata with `instrukt docs index --areas procedure` (optionally filtered by \
-            `--domain <domain>`).",
+        "description": "Company procedures configured independently of `modules.todos`, \
+            keyed by a company-unique slug (`^[a-z0-9][a-z0-9._-]*$`). Each entry declares \
+            `procedure` and at least one of `schedule` or `subscriptions` (both may appear \
+            together). Discover available published procedures and any advisory \
+            `default_schedule` / `default_catch_up` / `default_subscriptions` metadata with \
+            `instrukt docs index --areas procedure` (optionally filtered by `--domain <domain>` \
+            or `--project company-<name>`).",
         "propertyNames": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$"},
         "additionalProperties": {
             "type": "object",
-            "description": "One scheduled company procedure entry.",
+            "description": "One company procedure entry (scheduled, company-scoped event-subscribed, or both).",
             "additionalProperties": false,
-            "required": ["procedure", "schedule"],
+            "required": ["procedure"],
+            "anyOf": [
+                {"required": ["schedule"]},
+                {"required": ["subscriptions"]},
+            ],
             "properties": {
                 "procedure": {
                     "type": "string",
@@ -844,23 +853,37 @@ pub(super) fn procedures_schema() -> serde_json::Value {
                 "schedule": {
                     "type": "string",
                     "pattern": NON_BLANK_PATTERN,
-                    "description": "Five-field cron expression (`minute hour day month weekday`) \
-                        evaluated in this company's `timezone` (or the host computer's local \
-                        timezone when `timezone` is omitted).",
+                    "description": "Optional five-field cron expression (`minute hour day month \
+                        weekday`) evaluated in this company's `timezone` (or the host computer's \
+                        local timezone when `timezone` is omitted). At least one of `schedule` \
+                        or `subscriptions` is required.",
+                },
+                "subscriptions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "string",
+                        "pattern": NON_BLANK_PATTERN,
+                    },
+                    "description": "Optional non-empty list of event type patterns (exact dotted \
+                        name, whole-segment prefix `.*`, or `*`) matching admitted domain events \
+                        scoped strictly to this company's own `company:<name>` origin. At least \
+                        one of `schedule` or `subscriptions` is required.",
                 },
                 "catch_up": {
                     "type": "string",
                     "enum": ["once", "skip"],
                     "default": "once",
                     "description": "Missed-run policy when a wake arrives after one or more \
-                        occurrences passed: `once` emits at most one catch-up run; `skip` drops \
-                        missed runs.",
+                        scheduled occurrences passed: `once` emits at most one catch-up run; \
+                        `skip` drops missed runs. Permitted only when `schedule` is present.",
                 },
                 "enabled": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Whether this scheduled procedure is active; `false` pauses \
-                        evaluation while preserving all other fields.",
+                    "description": "Whether this company procedure is active; `false` pauses \
+                        both schedule evaluation and company-scoped event subscription matching \
+                        while preserving all other fields.",
                 },
                 "role": {
                     "type": "string",
@@ -903,15 +926,15 @@ pub(super) fn timezone(raw: Option<&Value>) -> Result<Option<String>, ConfigErro
 }
 
 /// Structural findings of a company document's `procedures` map (keys, types,
-/// cron grammar, catch_up, enabled, role, procedure taxonomy, and `system/...`
-/// refusal). Company-specific reach for `project/<slug>/...` is checked by
-/// [`check_procedures_reach`].
+/// cron grammar, event type patterns, conditional `catch_up`, enabled, role,
+/// procedure taxonomy, and `system/...` refusal). Company-specific reach for
+/// `project/<slug>/...` is checked by [`check_procedures_reach`].
 pub(super) fn check_procedures(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     let Some(procedures) = value.as_mapping() else {
         out.push(finding(
             path,
             FindingKind::InvalidValue,
-            "expected a mapping of slug keys to scheduled procedure entries",
+            "expected a mapping of slug keys to company procedure entries",
         ));
         return;
     };
@@ -922,7 +945,7 @@ pub(super) fn check_procedures(value: &Value, path: &str, out: &mut Vec<KeyFindi
             out.push(finding(
                 &at,
                 FindingKind::InvalidValue,
-                "a scheduled procedure key follows the grammar of a project slug",
+                "a company procedure key follows the grammar of a project slug",
             ));
         }
         let Some(fields) = entry.as_mapping() else {
@@ -940,11 +963,13 @@ pub(super) fn check_procedures(value: &Value, path: &str, out: &mut Vec<KeyFindi
                 "missing; canonical snippet ID of the procedure to run",
             ));
         }
-        if !fields.contains_key("schedule") {
+        let has_schedule = fields.contains_key("schedule");
+        let has_subscriptions = fields.contains_key("subscriptions");
+        if !has_schedule && !has_subscriptions {
             out.push(finding(
-                &join(&at, "schedule"),
+                &at,
                 FindingKind::Missing,
-                "missing; five-field cron expression",
+                "missing trigger; declare `schedule`, `subscriptions`, or both",
             ));
         }
         for (field, value) in fields {
@@ -963,7 +988,7 @@ pub(super) fn check_procedures(value: &Value, path: &str, out: &mut Vec<KeyFindi
                             out.push(finding(
                                 &field_at,
                                 FindingKind::InvalidValue,
-                                "system procedures cannot be scheduled in company.yaml",
+                                "system procedures cannot be configured in company.yaml",
                             ));
                         }
                     }
@@ -985,8 +1010,43 @@ pub(super) fn check_procedures(value: &Value, path: &str, out: &mut Vec<KeyFindi
                         "expected a five-field cron expression string",
                     )),
                 },
+                "subscriptions" => match value.as_sequence() {
+                    Some(items) if !items.is_empty() => {
+                        for (index, item) in items.iter().enumerate() {
+                            match item.as_str() {
+                                Some(pattern) => {
+                                    if let Err(error) =
+                                        crate::event_type::TypePattern::parse(pattern)
+                                    {
+                                        out.push(finding(
+                                            &format!("{field_at}[{index}]"),
+                                            FindingKind::InvalidValue,
+                                            format!("invalid event type pattern `{pattern}`: {error}"),
+                                        ));
+                                    }
+                                }
+                                None => out.push(finding(
+                                    &format!("{field_at}[{index}]"),
+                                    FindingKind::InvalidValue,
+                                    "expected an event type pattern string (exact dotted name, whole-segment `.*`, or `*`)",
+                                )),
+                            }
+                        }
+                    }
+                    _ => out.push(finding(
+                        &field_at,
+                        FindingKind::InvalidValue,
+                        "expected a non-empty list of event type patterns (exact dotted name, whole-segment `.*`, or `*`)",
+                    )),
+                },
                 "catch_up" => {
-                    if !value.as_str().is_some_and(|raw| CatchUp::parse(raw).is_some()) {
+                    if !has_schedule {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "`catch_up` is permitted only when `schedule` is declared on the same entry",
+                        ));
+                    } else if !value.as_str().is_some_and(|raw| CatchUp::parse(raw).is_some()) {
                         out.push(finding(
                             &field_at,
                             FindingKind::InvalidValue,
@@ -1015,7 +1075,7 @@ pub(super) fn check_procedures(value: &Value, path: &str, out: &mut Vec<KeyFindi
                 _ => out.push(finding(
                     &field_at,
                     FindingKind::UnknownKey,
-                    "unknown scheduled procedure field; expected procedure, schedule, catch_up, enabled or role",
+                    "unknown company procedure field; expected procedure, schedule, subscriptions, catch_up, enabled or role",
                 )),
             }
         }
@@ -1060,12 +1120,12 @@ pub(super) fn check_procedures_reach(
     }
 }
 
-/// The scheduled procedures a company document's `procedures` map declares,
+/// The company procedures a company document's `procedures` map declares,
 /// sorted deterministically by entry key.
 pub(super) fn procedures(
     raw: Option<&Value>,
     company: Option<&ProjectSlug>,
-) -> Result<Vec<DeclaredScheduledProcedure>, ConfigError> {
+) -> Result<Vec<DeclaredCompanyProcedure>, ConfigError> {
     let Some(raw) = raw else {
         return Ok(Vec::new());
     };
@@ -1094,24 +1154,48 @@ pub(super) fn procedures(
                 &e.to_string(),
             )
         })?;
-        let sched_raw = entry
-            .get("schedule")
-            .and_then(Value::as_str)
-            .ok_or_else(|| invalid(&join("procedures", &join(&key_str, "schedule")), "missing"))?;
-        let schedule = normalize_cron_expr(sched_raw).map_err(|e| {
-            invalid(
-                &join("procedures", &join(&key_str, "schedule")),
-                &e.to_string(),
-            )
-        })?;
-        let catch_up = match entry.get("catch_up").and_then(Value::as_str) {
-            Some(raw) => CatchUp::parse(raw).ok_or_else(|| {
+        let schedule = match entry.get("schedule").and_then(Value::as_str) {
+            Some(sched_raw) => Some(normalize_cron_expr(sched_raw).map_err(|e| {
                 invalid(
-                    &join("procedures", &join(&key_str, "catch_up")),
-                    "expected `once` or `skip`",
+                    &join("procedures", &join(&key_str, "schedule")),
+                    &e.to_string(),
                 )
-            })?,
-            None => CatchUp::Once,
+            })?),
+            None => None,
+        };
+        let catch_up = if schedule.is_some() {
+            Some(match entry.get("catch_up").and_then(Value::as_str) {
+                Some(raw) => CatchUp::parse(raw).ok_or_else(|| {
+                    invalid(
+                        &join("procedures", &join(&key_str, "catch_up")),
+                        "expected `once` or `skip`",
+                    )
+                })?,
+                None => CatchUp::Once,
+            })
+        } else {
+            None
+        };
+        let subscriptions = match entry.get("subscriptions").and_then(Value::as_sequence) {
+            Some(items) => items
+                .iter()
+                .map(|item| {
+                    let raw = item.as_str().ok_or_else(|| {
+                        invalid(
+                            &join("procedures", &join(&key_str, "subscriptions")),
+                            "expected event type pattern strings",
+                        )
+                    })?;
+                    crate::event_type::TypePattern::parse(raw).map_err(|e| {
+                        invalid(
+                            &join("procedures", &join(&key_str, "subscriptions")),
+                            &e.to_string(),
+                        )
+                    })?;
+                    Ok(raw.to_owned())
+                })
+                .collect::<Result<Vec<_>, ConfigError>>()?,
+            None => Vec::new(),
         };
         let enabled = entry
             .get("enabled")
@@ -1123,11 +1207,12 @@ pub(super) fn procedures(
             })?),
             None => None,
         };
-        entries.push(DeclaredScheduledProcedure {
+        entries.push(DeclaredCompanyProcedure {
             key: slug,
             procedure,
             schedule,
             catch_up,
+            subscriptions,
             enabled,
             role,
         });

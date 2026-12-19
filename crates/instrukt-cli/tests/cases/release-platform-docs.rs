@@ -319,6 +319,7 @@ fn stale_and_retired_release_docs_are_updated_and_retracted_on_install() {
         interruptible: false,
         default_schedule: None,
         default_catch_up: None,
+        default_subscriptions: Vec::new(),
         content_sha256: None,
         compressed_source_sha256: None,
         compressed_content_sha256: None,
