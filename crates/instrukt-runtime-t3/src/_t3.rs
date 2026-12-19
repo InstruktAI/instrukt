@@ -127,19 +127,18 @@ impl T3 {
         )
     }
 
-    fn fetch_family(
+    fn open_read_session(
         &self,
         session: &SessionRef,
         timeout: Duration,
-    ) -> Result<serde_json::Value, RuntimeError> {
+    ) -> Result<crate::_t3_readiness::ReadSession<'_>, RuntimeError> {
         if session.runtime.as_str() != "t3" {
             return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
         }
-        crate::_t3_readiness::get_thread_family(
+        crate::_t3_readiness::ReadSession::open(
             &self.operation_home()?,
             &self.env,
             self.read_lease.as_deref(),
-            session.id.as_str(),
             timeout,
         )
     }
@@ -542,28 +541,40 @@ impl RuntimeAdapter for T3 {
         text: &str,
         command_id: Option<&str>,
     ) -> Result<SendEvidence, RuntimeError> {
-        let timeout = self.default_read_timeout();
-        let started = std::time::Instant::now();
-        let projection = match self.fetch_projection(session, timeout) {
-            Ok(projection) => projection,
-            Err(RuntimeError::ThreadNotFound { .. }) => {
-                return Ok(SendEvidence::Presence(Presence::Absent));
-            }
-            Err(error) => return Err(error),
-        };
-        match _projection::decode_send_from_projection(projection, session, text, command_id)? {
-            _projection::SendRead::Decided(evidence) => Ok(evidence),
-            _projection::SendRead::NeedsShell(pending) => {
-                let remaining = timeout.saturating_sub(started.elapsed());
-                if remaining.is_zero() {
-                    return Err(RuntimeError::Observation(
-                        "timed out before reading T3 thread family shell".into(),
-                    ));
+        const MAX_SPLIT_SNAPSHOT_ATTEMPTS: usize = 3;
+        let reader = self.open_read_session(session, self.default_read_timeout())?;
+        for attempt in 0..MAX_SPLIT_SNAPSHOT_ATTEMPTS {
+            let projection = match reader.get_thread_projection(session.id.as_str()) {
+                Ok(projection) => projection,
+                Err(RuntimeError::ThreadNotFound { .. }) => {
+                    return Ok(SendEvidence::Presence(Presence::Absent));
                 }
-                let family = self.fetch_family(session, remaining)?;
-                pending.into_send_evidence_with_family(family)
+                Err(error) => return Err(error),
+            };
+            match _projection::decode_send_from_projection(projection, session, text, command_id)? {
+                _projection::SendRead::Decided(evidence) => return Ok(evidence),
+                _projection::SendRead::NeedsShell(pending) => {
+                    let family = reader.get_thread_family(session.id.as_str())?;
+                    match pending.into_send_evidence_with_family(family) {
+                        Ok(evidence) => return Ok(evidence),
+                        Err(_projection::FamilyJoinError::SplitSnapshot(err))
+                            if attempt + 1 < MAX_SPLIT_SNAPSHOT_ATTEMPTS && reader.has_budget() =>
+                        {
+                            tracing::debug!(
+                                event = "t3_split_snapshot_reread",
+                                operation = "observe_send",
+                                attempt = attempt + 1,
+                                session = %session,
+                                %err,
+                            );
+                            continue;
+                        }
+                        Err(err) => return Err(err.into_runtime_error()),
+                    }
+                }
             }
         }
+        unreachable!("split-snapshot loop returns on the final attempt")
     }
 
     fn observe_input(
@@ -656,45 +667,58 @@ impl RuntimeAdapter for T3 {
         session: &SessionRef,
         timeout: Duration,
     ) -> Result<Thread, RuntimeError> {
-        let started = std::time::Instant::now();
-        let projection = match self.fetch_projection(session, timeout) {
-            Ok(projection) => projection,
-            Err(RuntimeError::ThreadNotFound { .. }) => {
-                return Ok(Thread {
-                    session: session.clone(),
-                    project_id: None,
-                    title: None,
-                    semantic_key: None,
-                    lifecycle: instrukt_runtime::ThreadLifecycle::Absent,
-                    branch: None,
-                    worktree: None,
-                    provider: None,
-                    model: None,
-                    interrupted: false,
-                    settled: false,
-                    settled_at: None,
-                    native_status: "gone".into(),
-                    run_id: None,
-                    recent_turns: Vec::new(),
-                    activity: None,
-                    native_details: serde_json::Value::Null,
-                });
-            }
-            Err(error) => return Err(error),
-        };
-        match _projection::decode_projection(projection, session)? {
-            _projection::ProjectionRead::NonPresent(thread) => Ok(thread),
-            _projection::ProjectionRead::Present(present) => {
-                let remaining = timeout.saturating_sub(started.elapsed());
-                if remaining.is_zero() {
-                    return Err(RuntimeError::Observation(
-                        "timed out before reading T3 thread family shell".into(),
-                    ));
+        const MAX_SPLIT_SNAPSHOT_ATTEMPTS: usize = 3;
+        let reader = self.open_read_session(session, timeout)?;
+        for attempt in 0..MAX_SPLIT_SNAPSHOT_ATTEMPTS {
+            let projection = match reader.get_thread_projection(session.id.as_str()) {
+                Ok(projection) => projection,
+                Err(RuntimeError::ThreadNotFound { .. }) => {
+                    return Ok(Thread {
+                        session: session.clone(),
+                        project_id: None,
+                        title: None,
+                        semantic_key: None,
+                        lifecycle: instrukt_runtime::ThreadLifecycle::Absent,
+                        branch: None,
+                        worktree: None,
+                        provider: None,
+                        model: None,
+                        interrupted: false,
+                        settled: false,
+                        settled_at: None,
+                        native_status: "gone".into(),
+                        run_id: None,
+                        recent_turns: Vec::new(),
+                        activity: None,
+                        native_details: serde_json::Value::Null,
+                    });
                 }
-                let family = self.fetch_family(session, remaining)?;
-                present.into_thread_with_family(family)
+                Err(error) => return Err(error),
+            };
+            match _projection::decode_projection(projection, session)? {
+                _projection::ProjectionRead::NonPresent(thread) => return Ok(thread),
+                _projection::ProjectionRead::Present(present) => {
+                    let family = reader.get_thread_family(session.id.as_str())?;
+                    match present.into_thread_with_family(family) {
+                        Ok(thread) => return Ok(thread),
+                        Err(_projection::FamilyJoinError::SplitSnapshot(err))
+                            if attempt + 1 < MAX_SPLIT_SNAPSHOT_ATTEMPTS && reader.has_budget() =>
+                        {
+                            tracing::debug!(
+                                event = "t3_split_snapshot_reread",
+                                operation = "read_state",
+                                attempt = attempt + 1,
+                                session = %session,
+                                %err,
+                            );
+                            continue;
+                        }
+                        Err(err) => return Err(err.into_runtime_error()),
+                    }
+                }
             }
         }
+        unreachable!("split-snapshot loop returns on the final attempt")
     }
 
     fn read_conversation(&self, session: &SessionRef) -> Result<Conversation, RuntimeError> {

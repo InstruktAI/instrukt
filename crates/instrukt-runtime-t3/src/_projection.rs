@@ -508,18 +508,48 @@ pub(crate) struct PresentProjection {
     pending_requests: u64,
 }
 
+/// Outcome when joining `orchestration.getThreadProjection` with
+/// `orchestration.getThreadFamily`.
+#[derive(Debug)]
+pub(crate) enum FamilyJoinError {
+    /// Transient split-snapshot disagreement caused by a concurrent state
+    /// transition between the projection and family RPCs (a turn finishing
+    /// between calls, or a thread archived/deleted between calls). Callers
+    /// re-read both RPCs within a small bounded retry budget before failing closed.
+    SplitSnapshot(RuntimeError),
+    /// Structural, schema, or unrecognized-value error: fail closed immediately.
+    Fatal(RuntimeError),
+}
+
+impl FamilyJoinError {
+    pub(crate) fn into_runtime_error(self) -> RuntimeError {
+        match self {
+            Self::SplitSnapshot(err) | Self::Fatal(err) => err,
+        }
+    }
+}
+
 impl PresentProjection {
     /// Finishes decoding a present thread using T3's authoritative
     /// `OrchestrationV2ThreadShell` from `orchestration.getThreadFamily`.
-    pub(crate) fn into_thread_with_family(self, family: Value) -> Result<Thread, RuntimeError> {
-        let shell_row = find_family_shell(&family, self.session.id.as_str())?
-            .ok_or_else(|| obs("T3 thread family omitted live thread shell"))?;
+    pub(crate) fn into_thread_with_family(self, family: Value) -> Result<Thread, FamilyJoinError> {
+        let shell_row = match find_family_shell(&family, self.session.id.as_str()) {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                return Err(FamilyJoinError::SplitSnapshot(obs(
+                    "T3 thread family omitted live thread shell",
+                )));
+            }
+            Err(err) => return Err(FamilyJoinError::Fatal(err)),
+        };
         let branch = match shell_row.get("branch") {
             Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
             Some(Value::Null | Value::String(_)) => None,
             None => self.branch,
             Some(_) => {
-                return Err(obs("malformed `branch` in T3 thread family shell"));
+                return Err(FamilyJoinError::Fatal(obs(
+                    "malformed `branch` in T3 thread family shell",
+                )));
             }
         };
         let worktree = match shell_row.get("worktreePath") {
@@ -527,11 +557,13 @@ impl PresentProjection {
             Some(Value::Null | Value::String(_)) => None,
             None => self.worktree,
             Some(_) => {
-                return Err(obs("malformed `worktreePath` in T3 thread family shell"));
+                return Err(FamilyJoinError::Fatal(obs(
+                    "malformed `worktreePath` in T3 thread family shell",
+                )));
             }
         };
         let (presence, state, native_status, interrupted, active_turn) =
-            if opt_timestamp_present(shell_row, "deletedAt")? {
+            if opt_timestamp_present(shell_row, "deletedAt").map_err(FamilyJoinError::Fatal)? {
                 (
                     Presence::Absent,
                     SessionState::Gone,
@@ -539,7 +571,9 @@ impl PresentProjection {
                     false,
                     None,
                 )
-            } else if opt_timestamp_present(shell_row, "archivedAt")? {
+            } else if opt_timestamp_present(shell_row, "archivedAt")
+                .map_err(FamilyJoinError::Fatal)?
+            {
                 (
                     Presence::Archived,
                     SessionState::Gone,
@@ -548,7 +582,7 @@ impl PresentProjection {
                     None,
                 )
             } else {
-                let shell = parse_live_shell(shell_row)?;
+                let shell = parse_live_shell(shell_row).map_err(FamilyJoinError::Fatal)?;
                 let interrupted = shell.status == ThreadStatus::Interrupted;
                 let (state, native_status) = shell.operational_state(self.pending_requests);
                 (
@@ -559,16 +593,24 @@ impl PresentProjection {
                     self.active_turn,
                 )
             };
+        let split_turn_exit = presence == Presence::Present
+            && active_turn.is_some()
+            && matches!(state, SessionState::InputReady | SessionState::EndedFailed);
+        let lifecycle =
+            instrukt_runtime::ThreadLifecycle::from_observation(state, presence, active_turn)
+                .map_err(|err| {
+                    if split_turn_exit {
+                        FamilyJoinError::SplitSnapshot(err)
+                    } else {
+                        FamilyJoinError::Fatal(err)
+                    }
+                })?;
         Ok(Thread {
             session: self.session,
             project_id: self.project_id,
             title: self.title,
             semantic_key: None,
-            lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
-                state,
-                presence,
-                active_turn,
-            )?,
+            lifecycle,
             branch,
             worktree,
             provider: self.provider,
@@ -744,16 +786,23 @@ impl PendingSendCheck {
     pub(crate) fn into_send_evidence_with_family(
         self,
         family: Value,
-    ) -> Result<SendEvidence, RuntimeError> {
-        let shell_row = find_family_shell(&family, self.session.id.as_str())?
-            .ok_or_else(|| obs("T3 thread family omitted live thread shell"))?;
-        if opt_timestamp_present(shell_row, "deletedAt")? {
+    ) -> Result<SendEvidence, FamilyJoinError> {
+        let shell_row = match find_family_shell(&family, self.session.id.as_str()) {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                return Err(FamilyJoinError::SplitSnapshot(obs(
+                    "T3 thread family omitted live thread shell",
+                )));
+            }
+            Err(err) => return Err(FamilyJoinError::Fatal(err)),
+        };
+        if opt_timestamp_present(shell_row, "deletedAt").map_err(FamilyJoinError::Fatal)? {
             return Ok(SendEvidence::Presence(Presence::Absent));
         }
-        if opt_timestamp_present(shell_row, "archivedAt")? {
+        if opt_timestamp_present(shell_row, "archivedAt").map_err(FamilyJoinError::Fatal)? {
             return Ok(SendEvidence::Presence(Presence::Archived));
         }
-        let shell = parse_live_shell(shell_row)?;
+        let shell = parse_live_shell(shell_row).map_err(FamilyJoinError::Fatal)?;
         let (state, _) = shell.operational_state(self.pending_requests);
         if matches!(state, SessionState::InputReady | SessionState::EndedFailed) {
             Ok(SendEvidence::IdleWithoutInput)
@@ -982,8 +1031,8 @@ mod tests {
         })
     }
 
-    fn decode_pair(projection: Value, family: Value) -> Result<Thread, RuntimeError> {
-        match decode_projection(projection, &session())? {
+    fn decode_pair(projection: Value, family: Value) -> Result<Thread, FamilyJoinError> {
+        match decode_projection(projection, &session()).map_err(FamilyJoinError::Fatal)? {
             ProjectionRead::NonPresent(thread) => Ok(thread),
             ProjectionRead::Present(present) => present.into_thread_with_family(family),
         }
@@ -1205,40 +1254,40 @@ mod tests {
     }
 
     #[test]
-    fn malformed_missing_or_disagreeing_shell_fails_closed_as_observation_error() {
-        // Unknown status on shell
+    fn malformed_missing_or_disagreeing_shell_fails_closed_with_exact_classification() {
+        // Unknown status on shell -> Fatal (never retried)
         assert!(matches!(
             decode_pair(
                 completed_parent_projection(),
                 base_family("brand_new_status")
             ),
-            Err(RuntimeError::Observation(_))
+            Err(FamilyJoinError::Fatal(RuntimeError::Observation(_)))
         ));
-        // Missing shell row (empty threads[])
+        // Missing shell row (valid empty threads[]) -> SplitSnapshot (bounded re-read, then fail closed)
         assert!(matches!(
             decode_pair(
                 completed_parent_projection(),
                 json!({"snapshotSequence": 1, "threads": []})
             ),
-            Err(RuntimeError::Observation(_))
+            Err(FamilyJoinError::SplitSnapshot(RuntimeError::Observation(_)))
         ));
-        // Malformed pendingBackgroundTasks / blockedOnThreadWait
+        // Malformed pendingBackgroundTasks / blockedOnThreadWait -> Fatal
         let mut bad_bg = base_family("completed");
         bad_bg["threads"][0]["pendingBackgroundTasks"] = json!("not-an-array");
         assert!(matches!(
             decode_pair(completed_parent_projection(), bad_bg),
-            Err(RuntimeError::Observation(_))
+            Err(FamilyJoinError::Fatal(RuntimeError::Observation(_)))
         ));
         let mut bad_wait = base_family("completed");
         bad_wait["threads"][0]["blockedOnThreadWait"] = json!("yes");
         assert!(matches!(
             decode_pair(completed_parent_projection(), bad_wait),
-            Err(RuntimeError::Observation(_))
+            Err(FamilyJoinError::Fatal(RuntimeError::Observation(_)))
         ));
-        // Split-snapshot race: projection still has an active run, shell already says completed
+        // Split-snapshot race: projection still has an active run, shell already says completed -> SplitSnapshot
         assert!(matches!(
             decode_pair(base_projection(), base_family("completed")),
-            Err(RuntimeError::Observation(_))
+            Err(FamilyJoinError::SplitSnapshot(RuntimeError::Observation(_)))
         ));
     }
 
