@@ -11,7 +11,6 @@
 mod _admitted;
 mod _agents;
 mod _agents_file;
-mod _agents_v4;
 mod _autostart;
 mod _backup;
 mod _capabilities;

@@ -371,16 +371,7 @@ When either agent reads that snippet directly by name
 Then it receives the snippet's full prose
 ```
 
-### UC-DR13: An agent reads current documentation without a retired collection
-
-```gherkin
-Given a developer's computer previously published a curated third-party collection alongside general, domain and project snippets
-And the supported collection retirement has completed
-When an agent acting for the developer lists documentation and reads the snippets it selects
-Then the listings and reads serve the supported snippets without curated collection entries or bodies
-When the agent requests a former collection identity or its collection-only selector
-Then the request is refused through ordinary unsupported-input handling
-```
+### UC-DR13: An agent reads current documentation without a retired collection (retired)
 
 ### UC-DR14: An agent reads a closure with compressed units and ambient-system deduplication while direct reads return full prose
 

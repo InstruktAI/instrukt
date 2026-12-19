@@ -936,46 +936,6 @@ fn project_reads_keep_published_bodies_and_checkout_provenance_after_checkout_ed
     );
 }
 
-// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR13
-#[test]
-fn an_agent_reads_supported_snippets_after_the_curated_collection_is_retired() {
-    let env = TestEnv::new();
-    let demo = published_demo(&env);
-    let index_path = env.instrukt_home().join("state/index.yaml");
-    let mut legacy: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(&index_path).unwrap()).unwrap();
-    legacy["schema_version"] = 3.into();
-    legacy["third_party"] = serde_yaml_ng::from_str(
-        "- id: third-party/tool/guide\n  description: Tool.\n  path: third-party/tool/guide.md\n  source_project: demo\n",
-    ).unwrap();
-    std::fs::write(&index_path, serde_yaml_ng::to_string(&legacy).unwrap()).unwrap();
-    let generated = env.instrukt_home().join("docs/third-party/tool");
-    std::fs::create_dir_all(&generated).unwrap();
-    std::fs::write(generated.join("guide.md"), "# Tool\n").unwrap();
-    sync(&env, &demo);
-
-    let listing = env.run(demo.path(), ["docs", "index"]).success();
-    let reading = env
-        .run(demo.path(), ["docs", "get", "acme/policy/rules"])
-        .success();
-    let former = env
-        .run(demo.path(), ["docs", "get", "third-party/tool/guide"])
-        .failure();
-    let selector = env
-        .run(demo.path(), ["docs", "index", "--third-party"])
-        .failure();
-    insta::assert_snapshot!(
-        "retired-collection",
-        format!(
-            "{}\n{}\n{}\n{}",
-            common::mask_published_commits(&env.normalized_stdout(&listing)),
-            common::mask_published_commits(&env.normalized_stdout(&reading)),
-            common::mask_published_commits(&env.normalized_stderr(&former)),
-            common::mask_published_commits(&env.normalized_stderr(&selector))
-        )
-    );
-}
-
 // spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR14
 #[test]
 fn closure_renders_compressed_units_and_omits_ambient_system_while_direct_reads_stay_prose() {

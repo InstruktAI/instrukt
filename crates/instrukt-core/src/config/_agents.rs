@@ -79,9 +79,6 @@ pub const COMPANY_AGENT_ROLE: &str = "company-agent";
 /// The focused role the runner gives a nightly product feedback curation session.
 pub const FEEDBACK_CURATOR_ROLE: &str = "feedback-curator";
 
-/// The standing role that attends to a project's fleet of active todos.
-pub const SDLC_COORDINATOR_ROLE: &str = "sdlc-coordinator";
-
 /// The role that drives a todo end-to-end as its continuing engineering owner.
 pub const TODO_OWNER_ROLE: &str = "todo-owner";
 
@@ -687,7 +684,7 @@ mod tests {
             "schema_version: 5\nroles: {builder: {candidates: [{profile: codex, model: test}]}}\n",
         )
         .unwrap();
-        let role = super::SDLC_COORDINATOR_ROLE;
+        let role = "sdlc-coordinator";
         let (kept_grants, shipped_grants) = (
             kept.capabilities(role).unwrap(),
             shipped.capabilities(role).unwrap(),

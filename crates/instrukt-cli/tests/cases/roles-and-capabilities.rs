@@ -868,16 +868,16 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
     let env = TestEnv::new();
     std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
     let global = env.instrukt_home().join("instrukt.yaml");
-    let older = "schema_version: 8\nrunner: {runtime: t3}\n";
+    let older = "schema_version: 17\nrunner: {runtime: t3}\n";
     std::fs::write(&global, older).unwrap();
     let db_file = env.instrukt_home().join("state/instrukt.db");
     {
         let db = Connection::open(&db_file).unwrap();
         db.execute_batch(include_str!(
-            "../../../instrukt-core/src/state_db/schema-v45.sql"
+            "../../../instrukt-core/src/state_db/schema-v62.sql"
         ))
         .unwrap();
-        db.pragma_update(None, "user_version", 45).unwrap();
+        db.pragma_update(None, "user_version", 62).unwrap();
         for (key, home, role, session) in [
             ("author", "platform", "knowledge-author", "t3:author"),
             ("assessor", "platform", "config-assessor", "t3:assessor"),
@@ -912,22 +912,15 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
     let refused = run("author", &["install", "--module", "conversations"]);
     assert!(!refused.status.success());
     insta::assert_snapshot!(shown(&refused.stderr), @"instrukt: role `knowledge-author` (focused) cannot perform installation-write on install with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact");
-    assert_eq!(as_found(), (older.to_owned(), 45));
+    assert_eq!(as_found(), (older.to_owned(), 62));
     assert!(!backups.exists());
 
     // Its help and its validation are what its own role permits.
-    let agents = env.instrukt_home().join("agents.yaml");
-    let previous = "schema_version: 4\nroles: {knowledge-author: {order: [codex]}}";
-    std::fs::write(&agents, previous).unwrap();
     let help_behind = run("author", &["--help"]);
     assert!(help_behind.status.success());
     let validated = run("author", &["config", "validate", "--global"]);
     assert!(validated.status.success());
-    assert_eq!(std::fs::read_to_string(&agents).unwrap(), previous);
-    insta::assert_snapshot!(shown(&validated.stderr).replace(agents.to_str().unwrap(),"[AGENTS]"), @"
-    instrukt: [AGENTS]: schema_version 4 inspected as 5; instrukt install converts it
-    instrukt: [GLOBAL]: schema_version 8 inspected as 18; `instrukt install` converts it
-    ");
+    insta::assert_snapshot!(shown(&validated.stderr), @"instrukt: [GLOBAL]: schema_version 17 inspected as 18; `instrukt install` converts it");
 
     // A focused agent holding installation-write is admitted.
     let admitted = run("assessor", &["install", "--module", "conversations"]);

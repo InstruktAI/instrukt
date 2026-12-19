@@ -1,8 +1,0 @@
----
-source: crates/instrukt-cli/tests/cases/layered-configuration.rs
-expression: migrated_global_text
----
-schema_version: 18
-runner: {runtime: t3}
-modules:
-  history: false

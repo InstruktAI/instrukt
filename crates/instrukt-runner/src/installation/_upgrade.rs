@@ -30,14 +30,13 @@ pub struct Upgraded {
 
 pub(super) fn migrate(
     home: &Home,
-    mut pending: Inspected<'_>,
+    mut pending: Inspected,
     now: Timestamp,
 ) -> Result<Upgraded, MigrationError> {
     let had_earlier_copies = pending.has_earlier_copies();
     let work = pending.prepare(home)?;
     let mut notices = Vec::new();
     if work == Work::None {
-        pending.cleanup(home, &mut notices);
         return Ok(Upgraded {
             migrated: false,
             notices,
@@ -73,7 +72,6 @@ pub(super) fn migrate(
         return Err(source);
     }
     notices.extend(completed);
-    pending.cleanup(home, &mut notices);
     let rotation_snapshot = backup
         .filter(|_| !had_earlier_copies)
         .map(|(generation, _)| generation);
@@ -87,7 +85,7 @@ pub(super) fn migrate(
 fn back_up(
     home: &Home,
     now: Timestamp,
-    pending: &Inspected<'_>,
+    pending: &Inspected,
 ) -> Result<(BackupGeneration, PathBuf), MigrationError> {
     let backups_root = home.root().join("backups");
     ensure_owner_dir(&backups_root)?;
@@ -128,7 +126,6 @@ fn back_up(
         };
         state_db::online_backup(&source, &destination).map_err(failed)?;
         state_db::quick_check(&destination).map_err(failed)?;
-        pending.protect(&source, &destination)?;
         fsx::set_permissions(&destination, Permissions::from_mode(0o600)).map_err(|error| {
             MigrationError::BackupIo {
                 step: BackupStep::Protect,
@@ -256,7 +253,7 @@ fn backup_destination(home: &Home, backup_dir: &Path, source: &Path) -> PathBuf 
 /// the writer's own machine-configuration paths, state directory mapping,
 /// company proposal stores, and workspace envelopes.
 pub(super) struct WriterLayout {
-    machine_docs: [PathBuf; 3],
+    machine_docs: [PathBuf; 2],
     state_root: PathBuf,
     state_db: PathBuf,
 }
@@ -301,7 +298,9 @@ impl WriterLayout {
             return false;
         };
         if rel.starts_with(&self.state_root) {
-            return file_name.ends_with(".db") || file_name.ends_with(".sqlite");
+            return file_name.ends_with(".db")
+                || file_name.ends_with(".sqlite")
+                || file_name == "agents-deployment.json";
         }
         if rel.starts_with("companies") {
             return file_name.ends_with(".db");
