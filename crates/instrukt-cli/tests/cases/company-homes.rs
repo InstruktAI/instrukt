@@ -1428,7 +1428,7 @@ fn company_scheduled_procedures_validate_patch_pause_override_and_project_capabi
     let agents_md = std::fs::read_to_string(company_dir.join("AGENTS.md")).unwrap();
     assert!(agents_md.contains("## Company Capabilities"), "{agents_md}");
     assert!(
-        agents_md.contains("### Scheduled Procedures"),
+        agents_md.contains("### Configured Procedures"),
         "{agents_md}"
     );
     assert!(
@@ -1514,4 +1514,178 @@ fn company_scheduled_procedures_validate_patch_pause_override_and_project_capabi
         ],
     )
     .failure();
+}
+
+// spec: project/instrukt/spec/feature/configuration/company-homes UC-CH12
+#[test]
+fn company_event_subscribed_and_hybrid_procedures_validate_patch_pause_and_override() {
+    let env = TestEnv::new();
+    let here = env.path("");
+
+    // Schema documents subscriptions alongside schedule without reading any home.
+    let schema = crate::common::lossy_stdout(
+        &env.run(
+            &here,
+            ["config", "schema", "--company", "acme", "procedures"],
+        )
+        .success(),
+    );
+    assert!(
+        schema.contains("procedures.<name>.subscriptions"),
+        "{schema}"
+    );
+    assert!(
+        schema.contains("instrukt docs index --areas procedure"),
+        "{schema}"
+    );
+
+    // Publish an upstream domain procedure and a company-owned override procedure.
+    let domain_repo = env.git_repo("erpnext-ops");
+    domain_repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: erpnext-ops\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    domain_repo.write(
+        "docs/domain/erpnext/index.yaml",
+        "description: ERPNext routines.\nskill: false\n",
+    );
+    domain_repo.write(
+        "docs/domain/erpnext/procedure/invoice-alert.md",
+        "---\ndescription: Alert on overdue invoices.\ndefault_subscriptions:\n  - erpnext.invoice.*\n---\n\n# Invoice Alert — Procedure\n\n## Goal\n\nHandle overdue invoice events.\n\n## Preconditions\n\nERPNext is connected.\n\n## Steps\n\n1. Inspect invoice.\n\n## Outputs\n\nAlert posted.\n\n## Recovery\n\nReport errors.\n",
+    );
+    domain_repo.commit("seed erpnext domain");
+    env.run(domain_repo.path(), ["sync"]).success();
+
+    env.run(&here, ["config", "init", "--company", "acme"])
+        .success();
+    let company_dir = env.instrukt_home().join("companies/acme");
+    std::fs::write(
+        company_dir.join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(company_dir.join("docs/project/procedure")).unwrap();
+    std::fs::write(company_dir.join("docs/project/index.yaml"), "listed: []\n").unwrap();
+    std::fs::write(
+        company_dir.join("docs/project/procedure/custom-alert.md"),
+        "---\ndescription: Acme custom invoice alert.\nvisibility: local\n---\n\n# Custom Alert — Procedure\n\n## Required reads\n\n- erpnext/procedure/invoice-alert\n\n## Goal\n\nApply Acme escalation thresholds.\n\n## Preconditions\n\nERPNext is connected.\n\n## Steps\n\n1. Escalate.\n\n## Outputs\n\nAlert posted.\n\n## Recovery\n\nReport errors.\n",
+    )
+    .unwrap();
+    env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+    env.git(&company_dir, ["add", "."]);
+    env.git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
+    env.run(&company_dir, ["sync"]).success();
+
+    // Configure subscription-only and hybrid scheduled+subscribed entries.
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            rev.trim(),
+            "--yaml",
+            "procedures:\n  invoice-events:\n    procedure: erpnext/procedure/invoice-alert\n    subscriptions:\n      - erpnext.invoice.*\n      - erpnext.payment.received\n  hybrid-sync:\n    procedure: erpnext/procedure/invoice-alert\n    schedule: '0 8 * * 1-5'\n    catch_up: skip\n    subscriptions:\n      - erpnext.sales_order.*\n",
+        ],
+    )
+    .success();
+    env.run(&here, ["config", "validate", "--company", "acme"])
+        .success();
+
+    // Patching only `enabled: false`, `subscriptions`, or `procedure` preserves other fields.
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            rev.trim(),
+            "--yaml",
+            "procedures:\n  invoice-events:\n    enabled: false\n",
+        ],
+    )
+    .success();
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            rev.trim(),
+            "--yaml",
+            "procedures:\n  invoice-events:\n    procedure: project/company-acme/procedure/custom-alert\n",
+        ],
+    )
+    .success();
+    let entry = crate::common::lossy_stdout(
+        &env.run(
+            &here,
+            [
+                "config",
+                "get",
+                "--company",
+                "acme",
+                "procedures.invoice-events",
+            ],
+        )
+        .success(),
+    );
+    assert!(
+        entry.contains("project/company-acme/procedure/custom-alert"),
+        "{entry}"
+    );
+    assert!(entry.contains("erpnext.invoice.*"), "{entry}");
+    assert!(entry.contains("enabled: false"), "{entry}");
+
+    // Refuse missing trigger, catch_up without schedule, empty subscriptions, and malformed patterns.
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    for bad in [
+        "procedures:\n  bad:\n    procedure: erpnext/procedure/invoice-alert\n",
+        "procedures:\n  bad:\n    procedure: erpnext/procedure/invoice-alert\n    subscriptions: ['erpnext.*']\n    catch_up: once\n",
+        "procedures:\n  bad:\n    procedure: erpnext/procedure/invoice-alert\n    subscriptions: []\n",
+        "procedures:\n  bad:\n    procedure: erpnext/procedure/invoice-alert\n    subscriptions: ['erpnext*bad']\n",
+        "procedures:\n  bad:\n    procedure: erpnext/procedure/invoice-alert\n    subscriptions: 'erpnext.*'\n",
+    ] {
+        env.run(
+            &here,
+            [
+                "config",
+                "patch",
+                "--company",
+                "acme",
+                "--revision",
+                rev.trim(),
+                "--yaml",
+                bad,
+            ],
+        )
+        .failure();
+    }
 }

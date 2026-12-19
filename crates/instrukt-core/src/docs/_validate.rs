@@ -348,6 +348,18 @@ fn check_version(
                 );
             }
         }
+        if version
+            .frontmatter()
+            .raw
+            .contains_key("default_subscriptions")
+        {
+            push(
+                out,
+                path,
+                FindingCode::DefaultSubscriptionsMisplaced,
+                Some("default_subscriptions is not permitted in docs/system/".to_owned()),
+            );
+        }
     }
     if version.frontmatter_valid()
         && class.scope == Scope::Project

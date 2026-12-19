@@ -100,13 +100,13 @@ or preparer to wake. The broker owns pending work across interruptions
 
 On each runner wake (`instrukt tick` and `instrukt run`'s periodic wake),
 whenever `runner.runtime` is configured, the runner evaluates every enabled
-(`enabled: true` or omitted) entry in each admitted company home's committed
-`company.yaml` `procedures` map
+(`enabled: true` or omitted) entry that declares a `schedule` in each admitted
+company home's committed `company.yaml` `procedures` map
 (`project/instrukt/spec/feature/configuration/company-homes`), independently of
-`modules.todos` and `runner.autostart`. Entries with `enabled: false` are
-skipped without firing. Advisory `default_schedule` frontmatter on procedure
-snippets never triggers evaluation on its own; only explicit committed entries
-in `company.yaml` run.
+`modules.todos` and `runner.autostart`. Entries with `enabled: false` and
+subscription-only entries without `schedule` are skipped without firing.
+Advisory `default_schedule` frontmatter on procedure snippets never triggers
+evaluation on its own; only explicit committed entries in `company.yaml` run.
 
 - **Home and timezone resolution.** Each entry executes in its declaring
   company home `company:<name>` (`~/.instrukt/companies/<name>/`) and evaluates

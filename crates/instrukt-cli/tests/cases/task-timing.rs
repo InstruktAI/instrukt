@@ -1358,7 +1358,7 @@ fn company_scheduled_procedures_evaluate_in_company_timezone_independently_of_to
 
     commit_company_patch(
         &env,
-        "timezone: Europe/Amsterdam\nprocedures:\n  morning:\n    procedure: erpnext/procedure/daily-check\n    schedule: '0 9 * * *'\n    catch_up: once\n    enabled: true\n",
+        "timezone: Europe/Amsterdam\nprocedures:\n  morning:\n    procedure: erpnext/procedure/daily-check\n    schedule: '0 9 * * *'\n    catch_up: once\n    enabled: true\n  event-only:\n    procedure: erpnext/procedure/advisory-only\n    subscriptions:\n      - erpnext.invoice.*\n    enabled: true\n",
     );
 
     let tick_at = |env: &mut TestEnv, instant: &str| {

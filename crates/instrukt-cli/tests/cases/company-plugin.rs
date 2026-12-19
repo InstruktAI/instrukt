@@ -595,3 +595,91 @@ fn company_skill_excludes_local_snippets_and_ships_knowledge_source_of_truth_pri
         format!("REQUIRED_READ\n{req_refused}\nSEE_ALSO\n{see_also_refused}")
     );
 }
+
+// spec: project/instrukt/spec/feature/publication/company-plugin UC-CP7
+#[test]
+fn company_capabilities_projects_scheduled_subscribed_hybrid_and_paused_procedures() {
+    let env = TestEnv::new();
+    let repo = env.git_repo("acme");
+    repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme Bicycles\n"
+        ),
+    )
+    .write(
+        "company.yaml",
+        "schema_version: 8\ncompany: acme\ntimezone: Europe/Lisbon\nprocedures:\n  hybrid:\n    procedure: erpnext/procedure/sync-orders\n    schedule: '0 8 * * 1-5'\n    catch_up: once\n    subscriptions:\n      - erpnext.sales_order.*\n    role: custom-sync-role\n  overdue:\n    procedure: erpnext/procedure/overdue-digest\n    schedule: '0 9 * * 1'\n    catch_up: once\n    enabled: true\n  paused-sub:\n    procedure: project/company-acme/procedure/custom-alert\n    subscriptions:\n      - erpnext.invoice.overdue\n      - erpnext.payment.*\n    enabled: false\n    role: hidden-role\n",
+    )
+    .write("docs/project/index.yaml", "listed: []\n")
+    .write(CATALOG, CATALOG_TEXT);
+
+    skills(&env, &repo, &[]).success();
+    let skill_v1 = repo.read(SKILL);
+    let catalog_v1 = repo.read(CATALOG);
+
+    env.run(repo.path(), ["docs", "render"]).success();
+    let agents_md = repo.read("AGENTS.md");
+
+    for (label, content) in [("SKILL.md", &skill_v1), ("AGENTS.md", &agents_md)] {
+        assert!(
+            content.contains("## Company Capabilities"),
+            "{label}: {content}"
+        );
+        assert!(
+            content.contains("### Configured Procedures"),
+            "{label}: {content}"
+        );
+        assert!(
+            content.contains("Timezone: `Europe/Lisbon`"),
+            "{label}: {content}"
+        );
+        assert!(
+            content.contains(
+                "- `hybrid` — `erpnext/procedure/sync-orders` (`0 8 * * 1-5`, catch_up `once`, subscriptions `erpnext.sales_order.*`, enabled)"
+            ),
+            "{label}: {content}"
+        );
+        assert!(
+            content.contains(
+                "- `overdue` — `erpnext/procedure/overdue-digest` (`0 9 * * 1`, catch_up `once`, enabled)"
+            ),
+            "{label}: {content}"
+        );
+        assert!(
+            content.contains(
+                "- `paused-sub` — `project/company-acme/procedure/custom-alert` (subscriptions `erpnext.invoice.overdue`, `erpnext.payment.*`, paused)"
+            ),
+            "{label}: {content}"
+        );
+        assert!(
+            !content.contains("custom-sync-role") && !content.contains("hidden-role"),
+            "internal role overrides must never appear in {label}: {content}"
+        );
+    }
+
+    // Changing only an excluded `role` override leaves SKILL.md and plugin version unchanged.
+    repo.write(
+        "company.yaml",
+        "schema_version: 8\ncompany: acme\ntimezone: Europe/Lisbon\nprocedures:\n  hybrid:\n    procedure: erpnext/procedure/sync-orders\n    schedule: '0 8 * * 1-5'\n    catch_up: once\n    subscriptions:\n      - erpnext.sales_order.*\n    role: another-internal-role\n  overdue:\n    procedure: erpnext/procedure/overdue-digest\n    schedule: '0 9 * * 1'\n    catch_up: once\n    enabled: true\n  paused-sub:\n    procedure: project/company-acme/procedure/custom-alert\n    subscriptions:\n      - erpnext.invoice.overdue\n      - erpnext.payment.*\n    enabled: false\n    role: different-hidden-role\n",
+    );
+    skills(&env, &repo, &[]).success();
+    assert_eq!(repo.read(SKILL), skill_v1);
+    assert_eq!(repo.read(CATALOG), catalog_v1);
+
+    // Changing a projected field (enabling `paused-sub`) updates SKILL.md and bumps patch version.
+    repo.write(
+        "company.yaml",
+        "schema_version: 8\ncompany: acme\ntimezone: Europe/Lisbon\nprocedures:\n  hybrid:\n    procedure: erpnext/procedure/sync-orders\n    schedule: '0 8 * * 1-5'\n    catch_up: once\n    subscriptions:\n      - erpnext.sales_order.*\n  overdue:\n    procedure: erpnext/procedure/overdue-digest\n    schedule: '0 9 * * 1'\n    catch_up: once\n    enabled: true\n  paused-sub:\n    procedure: project/company-acme/procedure/custom-alert\n    subscriptions:\n      - erpnext.invoice.overdue\n      - erpnext.payment.*\n    enabled: true\n",
+    );
+    skills(&env, &repo, &[]).success();
+    let skill_v2 = repo.read(SKILL);
+    let catalog_v2 = repo.read(CATALOG);
+    assert!(
+        skill_v2.contains(
+            "- `paused-sub` — `project/company-acme/procedure/custom-alert` (subscriptions `erpnext.invoice.overdue`, `erpnext.payment.*`, enabled)"
+        ),
+        "{skill_v2}"
+    );
+    assert_ne!(catalog_v2, catalog_v1);
+}

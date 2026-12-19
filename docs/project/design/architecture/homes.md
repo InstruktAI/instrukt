@@ -22,7 +22,7 @@ changes this map in the same delivery.
 | What travels | How it travels |
 |---|---|
 | Work inside a todo, between an orchestrator and its workers | The runtime. The orchestrator starts a worker, instructs it and receives its end. The worker's stamp in the work record is the evidence of what it did. |
-| A fact for a standing agent, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to — or a committed `company.yaml` scheduled procedure due event (`runner.company_procedure_due`) routed exclusively to its named procedure — delivered by the runner (always active whenever `runner.runtime` is configured). |
+| A fact for a standing agent, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to (via published procedure frontmatter or an enabled committed `company.yaml` `procedures.<key>.subscriptions` entry scoped to `company:<name>`) — or a committed `company.yaml` scheduled procedure due event (`runner.company_procedure_due`) routed exclusively to its named procedure — delivered by the runner (always active whenever `runner.runtime` is configured). |
 | A fact for a todo's orchestrator, from another agent, a person's command or an outside system | An event of a type the procedure subscribed to on a runner-enabled host, or the runner's pickup and input log for `modules.todos`-local inputs (an admitted GitHub mention, an authorized task occurrence wake, or the runner's one recovery input). |
 | An addressed company member message for a company conversation session | Published by the thin protocol connector to the isolated local NATS JetStream conversation stream (`INSTRUKT_CONVERSATIONS`) and delivered by the runner's shared keyed-concurrency consumer (`company-conversations`), structurally separate from domain event streams so `procedure-activation` never receives conversation traffic. |
 
@@ -49,7 +49,7 @@ through existing operator attention
 | Showing instrukt's own state on an outside system | The owning context's reflection: for recurring reflection, it writes where its own record differs from what it last wrote there (or where a source's read shows external change) and reads back only to confirm a write or settle an uncertain write; for rare or one-shot event-driven transitions, bounded live reconciliation is permitted when maintaining a persistent local cache would add disproportionate state or recovery complexity (`sdlc/policy/outside-call-cost`). | `project/instrukt/spec/feature/work/github-record` |
 | Recording that something happened, for others to react to | An event of a declared type, appended to the event log in the transaction that records the fact. | `project/instrukt/spec/feature/runner/event-envelope`, `project/instrukt/spec/feature/runner/event-transport` |
 | Getting an event to whoever wants it, retrying, and setting aside what keeps failing | NATS JetStream on the two messaging endpoints owns delivery: keeping a message until it is acknowledged, offering it again, dropping a repeat of its occurrence ID, counting attempts, setting aside what keeps failing in a dead-letter stream, and each reader's position. instrukt keeps the event log with each fact's publication state, published by the recording command at once and again by the runner's round until accepted, and the retained consumers' one matcher. | `project/instrukt/spec/feature/runner/event-transport`, `project/instrukt/spec/feature/runner/event-consumers` |
-| Saying which procedure reacts to which event | The procedure's frontmatter, or a committed `company.yaml` `procedures.<key>` entry for scheduled company due events (`runner.company_procedure_due`, where subscribed frontmatter is excluded). | `project/instrukt/spec/feature/runner/procedure-subscription-routing`, `project/instrukt/spec/feature/configuration/company-homes` |
+| Saying which procedure reacts to which event | The procedure's frontmatter, or a committed `company.yaml` `procedures.<key>` entry for company-scoped event `subscriptions` (`company:<name>` origin) and scheduled company due events (`runner.company_procedure_due`, where subscribed frontmatter and subscriptions are excluded). | `project/instrukt/spec/feature/runner/procedure-subscription-routing`, `project/instrukt/spec/feature/configuration/company-homes` |
 | Starting a session, and replacing one that is gone | The runner's keyed start and rollover. | `project/instrukt/spec/feature/runner/session-continuity` |
 | Handing an event to a session | The runner's input log. | `project/instrukt/spec/feature/runner/procedure-event-delivery` |
 | Starting a todo's orchestrator and bringing it back | The runner's pickup, read from the work record each round; an admitted GitHub mention on an active, unheld todo waiting at a human approval gate wakes or rolls over its bound orchestrator through the same keyed pickup path and hands the mention over through the runner's input log. | `project/instrukt/spec/feature/runner/work-dispatch`, `project/instrukt/spec/feature/runner/procedure-event-delivery` |
@@ -147,8 +147,10 @@ A change that needs one of these returns it to its dispatcher as an architecture
    same transaction.
 3. The event platform publishes the event and its consumers accept it. The
    procedure matcher records an activation for each procedure whose
-   frontmatter subscribes to that type (or, for a scheduled company due event,
-   exclusively for the delivered procedure named by committed `company.yaml`).
+   frontmatter subscribes to that type, each enabled committed `company.yaml`
+   `procedures.<key>` entry whose `subscriptions` match that type for its own
+   `company:<name>` origin (or, for a scheduled company due event, exclusively
+   for the delivered procedure named by committed `company.yaml`).
 4. The runner starts that procedure's session, or wakes the one that exists,
    and hands it the event through the input log.
 5. The agent acts. What it records is a fact again, and the flow repeats from

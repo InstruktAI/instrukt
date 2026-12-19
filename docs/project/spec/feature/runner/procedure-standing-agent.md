@@ -52,18 +52,23 @@ assignment. The role's class and grants follow
 responsibility identity alone supplies no extra command grant. A human-lineage
 conversation is not adopted merely because it reads the same procedure in the same checkout.
 
-### Scheduled standing responsibilities
+### Company-configured standing responsibilities
 
-A scheduled company procedure configured in committed `company.yaml`
-(`project/instrukt/spec/feature/configuration/company-homes`) activates through
-the event lane when task timing emits its scheduled due `state` event and
+A company procedure configured in committed `company.yaml`
+(`project/instrukt/spec/feature/configuration/company-homes`) — whether
+triggered by a cron `schedule` (`runner.company_procedure_due`), by
+company-scoped `subscriptions` matching a `company:<name>` event, or by both —
+activates through the event lane when
 `project/instrukt/spec/feature/runner/procedure-subscription-routing` accepts
-it into the standing-agent home (`project/instrukt/principle/one-home-per-concern`).
-Its responsibility key is `(canonical procedure ID, company:<name>, subject = none)`,
-using the same serialized adapter resolution, keyed session continuity,
-rollover, and input-log delivery pipeline as subscribed responsibilities.
+it into the standing-agent home
+(`project/instrukt/principle/one-home-per-concern`). Its responsibility key is
+`(canonical procedure ID, company:<name>, subject = none)`, using the same
+serialized adapter resolution, keyed session continuity, rollover, and
+input-log delivery pipeline as frontmatter-subscribed responsibilities. When
+one entry declares both `schedule` and `subscriptions`, both scheduled due
+events and matching company events wake the same standing session.
 
-- **Execution home and role defaults.** Every scheduled company procedure runs
+- **Execution home and role defaults.** Every company-configured procedure runs
   in `company:<name>` (`~/.instrukt/companies/<name>/`) using `company.yaml`'s
   `profiles`. Its effective role is the `company.yaml` entry's configured
   `role`, falling back to the referenced procedure's own declared `role`
@@ -72,17 +77,19 @@ rollover, and input-log delivery pipeline as subscribed responsibilities.
   Pointing `procedures.<key>.procedure` from a shared domain procedure to a
   company-owned override (`project/company-<name>/procedure/...`) resolves a
   clean standing responsibility initialized for the new procedure ID.
-- **Unattended, only-at-entry execution boundary.** Every scheduled procedure
-  assignment initializes as system-origin, `unattended`, and only-at-entry
-  (`interruptible: false`, allowing an active scheduled turn to finish
-  undisturbed). Because a scheduled company procedure runs unattended with no
-  human speaker identity, MCP access uses company-scoped credentials and
-  refuses per-speaker personal browser OAuth
-  (`project/instrukt/spec/feature/runner/mcp-access`). The delivered `state`
-  event supplies the entry key, scheduled UTC occurrence, resolved timezone,
-  local wall-clock time, and catch-up status, and `procedure-event-delivery`'s
-  existing state-event supersession governs coalescing of any older unselected
-  wake.
+- **Unattended, only-at-entry execution boundary.** Every company-configured
+  procedure assignment initializes as system-origin, `unattended`, and
+  only-at-entry (`interruptible: false`, allowing an active turn to finish
+  undisturbed). Because it runs unattended with no human speaker identity, MCP
+  access uses company-scoped credentials and refuses per-speaker personal
+  browser OAuth (`project/instrukt/spec/feature/runner/mcp-access`). For
+  scheduled wakes, the delivered `state` event supplies the entry key,
+  scheduled UTC occurrence, resolved timezone, local wall-clock time, and
+  catch-up status; for company-scoped event subscriptions, the matched domain
+  event envelope is delivered unchanged under its catalog or inbound delivery
+  kind (`occurrence` or `state`), with `procedure-event-delivery`'s existing
+  state-event supersession governing coalescing of any older unselected `state`
+  activation.
 
 ### Serialized adapter resolution
 

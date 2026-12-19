@@ -110,13 +110,15 @@ projection of the repository's committed `company.yaml`:
   OAuth/sign-in plumbing (`sign_in`, `speaker_login`, `credential`, `login`)
   and `${VAR}` secret references are excluded.
 
-- **Scheduled procedures** (from `procedures`): entry key, referenced
-  `procedure` ID, `schedule`, `catch_up` (`once` or `skip`), and enabled or
-  paused state, plus the company's declared `timezone` when present. Internal
-  `role` overrides and runtime plumbing are excluded. Empty capability groups
-  remain omitted, and the Company Capabilities section is emitted whenever
-  committed `company.yaml` declares at least one connector, connected service,
-  or scheduled procedure (`project/instrukt/spec/feature/configuration/company-homes`).
+- **Configured procedures** (from `procedures`): entry key, referenced
+  `procedure` ID, declared `schedule` and `catch_up` (`once` or `skip`) when
+  scheduled, declared `subscriptions` patterns when event-subscribed, and
+  enabled or paused state, plus the company's declared `timezone` when present.
+  Internal `role` overrides and runtime plumbing are excluded. Empty capability
+  groups remain omitted, and the Company Capabilities section is emitted
+  whenever committed `company.yaml` declares at least one connector, connected
+  service, or configured procedure
+  (`project/instrukt/spec/feature/configuration/company-homes`).
 
 `members` entries in `company.yaml` exist strictly for `speaker_login: stored`
 MCP credential bindings and are never projected as a people directory (company
@@ -124,10 +126,11 @@ agents discover full workspace members dynamically through their connected
 messaging workspace). Company webhooks, agent profiles, companion skills, and
 ephemeral live runtime status (online/offline state, OAuth token state) also
 never appear in this section. Empty capability groups are omitted, and the
-section is omitted when a valid committed `company.yaml` declares neither
-connectors nor services. Every company repository carries a committed,
-schema-valid `company.yaml`; an absent, malformed, schema-invalid, or symlinked
-`company.yaml` is a rendering finding leaving existing outputs untouched.
+section is omitted when a valid committed `company.yaml` declares no
+connectors, connected services, or configured procedures. Every company
+repository carries a committed, schema-valid `company.yaml`; an absent,
+malformed, schema-invalid, or symlinked `company.yaml` is a rendering finding
+leaving existing outputs untouched.
 
 ### Company output
 
@@ -285,6 +288,17 @@ Then `SKILL.md` expands `company-base/principle/knowledge-as-source-of-truth` al
 And the published company skill carries only the `internal` and `public` company documents in `SKILL.md` and `references/`, omitting every `visibility: local` document and its reference file
 When an `internal` or `public` company document requires or cites a `visibility: local` document in `See Also`
 Then rendering reports the visibility-closure or reference finding and leaves the existing skill and catalog unchanged
+```
+
+### UC-CP7: Project configured scheduled and event-subscribed company procedures into Company Capabilities
+
+```gherkin
+Given an operator commits a company's configuration declaring a timezone and configured procedures covering scheduled-only, event-subscribed-only, hybrid scheduled-and-subscribed, and paused entries with optional role overrides
+When the operator has the company's plugin or root entrypoint rendered
+Then the Company Capabilities section renders each configured procedure's key, procedure ID, schedule and catch-up policy where scheduled, subscription patterns where event-subscribed, enabled or paused status, and company timezone
+And internal role overrides and runtime plumbing never appear in the rendered output
+When only an excluded role override on a configured procedure changes and the plugin is rendered again
+Then the published company skill and its plugin version stay unchanged
 ```
 ## Known caveats
 

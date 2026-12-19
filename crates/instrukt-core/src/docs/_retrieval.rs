@@ -509,13 +509,19 @@ fn entry_order(e: &IndexEntry) -> (bool, Option<Taxonomy>, u8, &SnippetId) {
 
 fn entry_line(e: &IndexEntry) -> String {
     let mut line = format!("{}: {}", e.id.as_str(), e.description);
-    if e.delivered_by.is_empty()
-        && let Some(schedule) = &e.default_schedule
-    {
-        let catch_up = e.default_catch_up.unwrap_or_default();
-        line.push_str(&format!(
-            " (default schedule: {schedule}, catch_up: {catch_up})"
-        ));
+    if e.delivered_by.is_empty() {
+        if let Some(schedule) = &e.default_schedule {
+            let catch_up = e.default_catch_up.unwrap_or_default();
+            line.push_str(&format!(
+                " (default schedule: {schedule}, catch_up: {catch_up})"
+            ));
+        }
+        if !e.default_subscriptions.is_empty() {
+            line.push_str(&format!(
+                " (default subscriptions: {})",
+                e.default_subscriptions.join(", ")
+            ));
+        }
     }
     if !e.delivered_by.is_empty() {
         line.push_str(&format!(" (delivered by: {})", slugs(&e.delivered_by)));
@@ -1517,6 +1523,7 @@ mod tests {
             interruptible: false,
             default_schedule: None,
             default_catch_up: None,
+            default_subscriptions: Vec::new(),
             content_sha256: None,
             compressed_source_sha256: None,
             compressed_content_sha256: None,

@@ -96,7 +96,7 @@ fn findings_in_scope(
         if value.get("procedures").is_some() {
             super::_company::check_procedures_reach(name, value, &mut found);
             if !given.skip_procedure_publication_check {
-                found.extend(scheduled_procedure_publications(home, name, value));
+                found.extend(company_procedure_publications(home, name, value));
             }
         }
         let read;
@@ -467,8 +467,8 @@ pub(super) fn role_procedure_available(home: &Home, role_name: &str) -> bool {
 
 /// Checks that every structurally valid, in-reach `procedures.<key>.procedure`
 /// in a company home names a delivered published `procedure` snippet on this
-/// computer (`company-homes`, "Scheduled procedures").
-fn scheduled_procedure_publications(
+/// computer (`company-homes`, "Company procedures").
+fn company_procedure_publications(
     home: &Home,
     company: &crate::ids::ProjectSlug,
     value: &Value,
@@ -512,7 +512,7 @@ fn scheduled_procedure_publications(
                 &join("procedures", &join(entry_key, "procedure")),
                 FindingKind::UnresolvedReference,
                 format!(
-                    "company `{company}` scheduled procedure `{entry_key}` references `{id}`, which is not a delivered published procedure on this computer; run `instrukt docs index --areas procedure` to see available procedures"
+                    "company `{company}` procedure `{entry_key}` references `{id}`, which is not a delivered published procedure on this computer; run `instrukt docs index --areas procedure` to see available procedures"
                 ),
             ));
         }

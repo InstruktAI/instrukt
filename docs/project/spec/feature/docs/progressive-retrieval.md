@@ -72,13 +72,17 @@ IDs reports each of them.
   pending material. Entries are ordered by taxonomy (principle, concept,
   policy, procedure, design, spec, adr), then scope, then id.
 
-- **Advisory schedule metadata:** a delivered procedure declaring
+- **Advisory routine metadata:** a delivered procedure declaring
   `default_schedule` (`general/spec/snippet-authoring-schema`) carries an
   advisory suffix `(default schedule: <expr>, catch_up: <once|skip>)` on its
-  index line (omitting `catch_up` or defaulting it to `once` when omitted), so
-  `instrukt docs index --areas procedure` (optionally narrowed by `--domain` or
-  `--project`) deterministically surfaces ready-to-configure recurring
-  procedures without activating any schedule on its own.
+  index line (defaulting `catch_up` to `once` when omitted), and a delivered
+  procedure declaring `default_subscriptions` carries an advisory suffix
+  `(default subscriptions: <pattern1>, <pattern2>)` on its index line (both
+  suffixes appear when both are declared), so `instrukt docs index --areas
+  procedure` (optionally narrowed by `--domain` or `--project`)
+  deterministically surfaces ready-to-configure recurring and event-driven
+  procedures without mutating `company.yaml` or activating any routine on its
+  own.
 - **Shape:** a header naming the available filters, the entries, a closing
   line directing the caller to `instrukt docs get` with the ids of interest,
   and a note explaining the pending suffixes and the `--target` view.
@@ -404,6 +408,15 @@ When a session whose recorded assignment binds it to `company: acme` lists and r
 Then it receives `local`, `internal`, and `public` snippets from `company-acme` and from the global domain (via `index`, `get`, `--closure`, and `get --domain`)
 And it receives only `public` snippets from `company-beta` (with `company-beta`'s checkout path suppressed in `index` and `get`)
 And requesting a `local` or `internal` snippet of `company-beta` directly fails as an unknown id without disclosing its existence
+```
+
+### UC-DR16: An agent discovers ready-to-configure routines with their advisory schedules and subscriptions
+
+```gherkin
+Given a computer publishes delivered domain and company procedures declaring advisory default schedules, advisory default subscriptions, or both alongside ordinary procedures
+When an agent acting for a company administrator or operator lists published procedures filtered by area, domain, or company project
+Then each delivered procedure declaring advisory routine metadata displays its advisory default schedule and catch-up policy and/or its advisory default subscription patterns on its index line
+And listing procedures mutates no company configuration and activates no routine on its own
 ```
 
 ## Known caveats

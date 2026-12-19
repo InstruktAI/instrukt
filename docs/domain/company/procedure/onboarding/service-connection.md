@@ -28,7 +28,8 @@ This procedure serves two caller classes without duplicating playbooks:
   (`admin=true` and `direct=true` in the platform-framed member envelope), or a
   company connector-bound `technical-coordinator` (`admit: admins_only`)
   connecting an adopted or self-hosted Lanes 1–2 service — scoped strictly to
-  that company's `mcp` declarations via `instrukt config --company <name>`,
+  that company's `mcp`, `timezone`, and `procedures` declarations via
+  `instrukt config --company <name>`, `instrukt docs index`,
   `instrukt mcp discover`, `instrukt mcp check-ingress`, and
   `instrukt mcp clients` (names/client IDs). It never reads or writes secrets,
   machine-global or agent-selection configuration (`--global`, `--agents`),
@@ -157,13 +158,15 @@ gitignored, owner-only `secrets.env` on this computer.
 
    **Caller patch boundaries:**
    - **Company-bound admin caller:** keep patches to plain YAML (no YAML tags, no
-     `${NAME}` secret references) under `mcp.<server>` setting only `url`,
+     `${NAME}` secret references) under `mcp.<server>` (setting only `url`,
      `description`, `speaker_login: sign-in`, and
      `sign_in.{mode, scopes, client_ref, accept_return_without_issuer}`, or
-     `null` to remove a server. Never set `login`, `credential`,
-     `speaker_login: stored`, `sign_in.client`, or `sign_in.identity` (even as
-     `null`), and never change `url` on an existing server that carries any of
-     those fields — route those operator-only changes to the platform operator.
+     `null` to remove a server), `timezone`, and `procedures.<key>` (for chosen
+     out-of-the-box or company-owned routines in Step 11). Never set `login`,
+     `credential`, `speaker_login: stored`, `sign_in.client`, or
+     `sign_in.identity` (even as `null`), and never change `url` on an existing
+     server that carries any of those fields — route those operator-only
+     changes to the platform operator.
    - **Platform operator:** where a server is already declared under another
      choice, the patch also removes the keys the new choice does not take with
      a `null`.
@@ -213,20 +216,42 @@ gitignored, owner-only `secrets.env` on this computer.
 
     Call a declaration connected only on a returned catalog or proven tool call
     (`general/principle/grounding`).
-11. **Report.** Give each service with its outcome: connected, with the
+11. **Offer ready-to-enable service routines.** After connecting a service
+    whose domain is published on this computer, query the deterministic
+    published procedure catalog with
+    `instrukt docs index --areas procedure --domain <service-domain>` (or
+    `instrukt docs index --areas procedure` to check available domains). When
+    ready-to-enable routines exist (including any carrying advisory
+    `default_schedule` / `default_catch_up` or `default_subscriptions`
+    metadata), present them in plain business words with their safe default
+    cadences or event triggers and note clearly that unattended automated
+    routines require company-scoped service credentials rather than personal
+    browser sign-in (`speaker_login: sign-in`). Never pre-activate routines
+    automatically; if the operator or verified administrator chooses any
+    routines, inspect `instrukt config schema --company <name> procedures`,
+    patch `timezone` (when needed) and the chosen `procedures.<key>` entries
+    via `instrukt config patch --company <name>` (pointing
+    `procedures.<key>.procedure` directly at the shared domain procedure out of
+    the box, or layering a `visibility: local` override under
+    `docs/project/procedure/` when custom rules are requested), validate, and
+    commit the change through Step 8–9's worktree flow.
+12. **Report.** Give each service with its outcome: connected, with the
     server's name and the number of tools listed; declared and awaiting a
-    person's first request (or awaiting one-time vendor admin trust), with how that person's login is obtained; declared and
-    unproven, with the failure as given; or not connectable, with why. As a
-    company-bound admin caller, keep the reply in the company's words and never
-    disclose host internals or secrets.
+    person's first request (or awaiting one-time vendor admin trust), with how
+    that person's login is obtained; declared and unproven, with the failure as
+    given; or not connectable, with why — along with any out-of-the-box
+    routines offered or enabled in Step 11. As a company-bound admin caller,
+    keep the reply in the company's words and never disclose host internals or
+    secrets.
 
 ## Outputs
 
-- The company's documents and validated service declarations in a separate
-  worktree (with `pre-commit`-rendered `AGENTS.md`), pushed on a branch with a
-  pull request ready for review/exemption and integration onto `main`, and any
-  secret values it references stored locally in the gitignored `secrets.env`.
-- The report of step 11.
+- The company's documents and validated service declarations (plus any chosen
+  `procedures` entries) in a separate worktree (with `pre-commit`-rendered
+  `AGENTS.md`), pushed on a branch with a pull request ready for
+  review/exemption and integration onto `main`, and any secret values it
+  references stored locally in the gitignored `secrets.env`.
+- The report of step 12.
 
 ## Recovery
 
