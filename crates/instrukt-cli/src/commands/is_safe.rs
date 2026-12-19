@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use anyhow::Context as _;
 use clap::Args;
-use instrukt_outside::{CallerWait, Gate, Report};
+use instrukt_outside::{Gate, OrderedBudget, Report};
 use instrukt_screening::{SafeOutcome, is_safe_async};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -57,7 +57,7 @@ pub fn run(args: IsSafeArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             &text,
             &gate,
             Some((&ctx.meter, "is-safe")),
-            CallerWait::UntilReturns,
+            OrderedBudget::UntilReturns,
             &stop_check,
         );
         tokio::pin!(outcome);

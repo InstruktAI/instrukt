@@ -6,13 +6,12 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use instrukt_core::config::{LlmAdmission, LlmEndpoints, inspect_global_screening};
 use instrukt_core::github::Bot;
 use instrukt_core::home::Home;
 use instrukt_core::ids::TodoSlug;
-use instrukt_outside::CallerWait;
+use instrukt_outside::OrderedBudget;
 use instrukt_runner::github_mention::is_mention_already_enqueued;
 use instrukt_runner::interfaces::{
     ConfirmedMentionHandover, GitHubContextEntry, GitHubContextEnvelope, HandoverDisposition,
@@ -1148,7 +1147,7 @@ fn screen_context_window(
                     &comment.stripped_body,
                     gate,
                     Some((meter, "work.github_mentions")),
-                    CallerWait::Within(Duration::ZERO),
+                    OrderedBudget::SinglePass,
                     &|| false,
                 ) {
                     Ok(SafeOutcome::Safe) => {

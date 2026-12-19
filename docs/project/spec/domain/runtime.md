@@ -15,11 +15,25 @@ through which richer runtime features are declared and exercised, and the
 concrete runtime adapter crates that translate those contracts onto each
 runtime's supported public surfaces.
 
+<!-- planned-change:simplify-core-config-and-fs-guards -->
 No live instrukt command, runner tick, or company conversation path reads a
 runtime's internal database. Every live operation crosses the runtime adapter's
 authenticated public interfaces, and compile-time crate boundaries keep every
 concrete runtime adapter behind the CLI composition root so no domain crate
 imports a concrete runtime implementation.
+<!-- change:simplify-core-config-and-fs-guards -->
+No live operational path — work dispatch, standing-agent activation, live
+session observation, or company conversation delivery — reads a runtime's
+internal database; strictly read-only internal-database access inside a
+concrete runtime adapter is confined to declared optional non-live capabilities
+(cold text source, periodic thread retention, and behavioral activity), which
+the runner invokes on its scheduled maintenance passes
+(`project/instrukt/spec/feature/runtime/adapter`,
+`project/instrukt/spec/feature/runtime/t3`). Every live operation crosses the
+runtime adapter's authenticated public interfaces, and compile-time crate
+boundaries keep every concrete runtime adapter behind the CLI composition root
+so no domain crate imports a concrete runtime implementation.
+<!-- /planned-change:simplify-core-config-and-fs-guards -->
 
 ## Canonical fields
 
@@ -86,12 +100,19 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
     deletion under a derived command identity and reconciliation from the
     runtime's own command record, for retention under the cold-source and
     purge contract below.
+<!-- planned-change:simplify-core-config-and-fs-guards -->
   - Multi-account provider isolation (shared-host BYOS isolation).
   - Remote peer-linking (operator and optional technical company-owner dual
     access to isolated company guests).
   - Notification (`notify`).
   - Conversation link (`link`).
   - Worktree activity observation (`worktree_activity`) — live observation of
+<!-- change:simplify-core-config-and-fs-guards -->
+  - Multi-account provider isolation (shared-host BYOS isolation).
+  - Remote peer-linking (operator and optional technical company-owner dual
+    access to isolated company guests).
+  - Worktree activity observation (`worktree_activity`) — live observation of
+<!-- /planned-change:simplify-core-config-and-fs-guards -->
     whether any non-archived, non-absent session of a registered project
     checkout (including delegated subagent children) holds an active turn,
     pending input/approval request, or pending background work in a

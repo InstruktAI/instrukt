@@ -549,7 +549,6 @@ impl RuntimeAdapter for T3 {
             | Capability::ConfiguredRuntimes
             | Capability::WorktreeActivity
             | Capability::BehavioralActivity => true,
-            Capability::Link | Capability::Notify => false,
         }
     }
 
