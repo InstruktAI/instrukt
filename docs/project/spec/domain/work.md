@@ -284,8 +284,9 @@ whether a candidate's content is covered and what follows an uncovered commit
 is workflow's, and how a head is reviewed is its review procedure's.
 
 Work also owns forge-agnostic pull-request co-review state (`review_gates`,
-`review_owner_approvals`, `review_pull_heads`, `review_input_cursors` in
-`state/instrukt.db`, decoupled from `todos.id` and `reflections`), co-review
+`review_owner_approvals`, `review_pull_heads`, and `review:…` scopes in
+`github_surface_cursors` in `state/instrukt.db`, decoupled from `todos.id` and
+`reflections`), co-review
 input observation and admission at its forge boundary, reviewer-bot in-thread
 replies (`instrukt review reply`), live admitted co-review reads (`instrukt
 review read`), owner-approval recording and carry (`instrukt review
@@ -656,13 +657,14 @@ owning design snippet or decision record is declared.
 
 - **Runner → work (GitHub mentions)** — customer-supplier. Runner supplies
   `runner.autostart` and live-orchestrator standing for mention routing, the
-  published `RequestValidators` contract (`request_validators`, `mentions:%`
-  namespace isolated from CI polling) for GitHub-mention surface ETags and
-  lifecycle pruning, and lock-free `runtime_inputs` provenance and
-  handover-existence queries (`read_state_within` + `active_turn.input_id`,
-  `is_mention_handed_over`) for `instrukt todo stamp --github-comment`. Work
-  owns only the single compact `github_mention_cursors` table (per-surface
-  monotonic polling watermarks and per-thread context boundaries) in
+  published `RequestValidators` contract (`request_validators`, `surface:`
+  namespace isolated from CI polling, with `surface:mention:…` for mentions)
+  for GitHub-mention surface ETags and lifecycle pruning, and lock-free
+  `runtime_inputs` provenance and handover-existence queries
+  (`read_state_within` + `active_turn.input_id`, `is_mention_handed_over`) for
+  `instrukt todo stamp --github-comment`. Work owns the shared compact
+  `github_surface_cursors` table (per-surface monotonic polling watermarks and
+  per-thread context boundaries under `mention:<todo_id>:…`) in
   `state/instrukt.db` and never writes runner-owned tables directly
   (`project/instrukt/spec/domain/context-map`).
 

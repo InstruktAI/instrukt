@@ -22,7 +22,7 @@ use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug}
 use instrukt_outside::CallerWait;
 use instrukt_runner::events::CoreviewSurface;
 use instrukt_runner::review::{PresenceAnswer, SessionPresence};
-use instrukt_runner::validators::{COREVIEW_PREFIX, RequestValidators};
+use instrukt_runner::validators::{RequestValidators, surface_review_key};
 use instrukt_screening::{SafeOutcome, is_safe_metered};
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -35,15 +35,15 @@ use crate::evidence::{Actor, BuildVerdict, StampFact};
 use crate::work::_apps::GitHubAccess;
 use crate::work::_github::{GitHub, GitHubError};
 use crate::work::_github_surfaces::{
-    CollaboratorRole, CommentKey, CommentWriter, ConditionalList, FetchedComment, ThreadRef,
-    compare_entry_timestamps, entry_timestamp,
+    CollaboratorRole, CommentKey, FetchedComment, ObservedSurface, ObservedSurfaceItem, ThreadRef,
+    compare_cursor_tuple, compare_entry_timestamps, cursor_at_changed, ensure_roles,
+    entry_timestamp, fetch_surface,
 };
 use crate::work::_mentions::{
     ContextTrust, RawContextComment, SelectedContextWindow, WriterClass, classify_context_trust,
     classify_writers, format_collaborators_only_reply, mentions_handle, select_context_window,
     strip_html_comments,
 };
-use crate::work::_mentions_db::compare_cursor_tuple;
 use crate::work::_store::Store as WorkStore;
 
 /// One open pull request inspected by shared co-review observation.
@@ -194,32 +194,6 @@ pub struct OwnerApproveRequest {
     pub caller_role: Option<RoleName>,
 }
 
-struct SurfaceItem {
-    key: CommentKey,
-    thread_key: String,
-    thread_ref: ThreadRef,
-    in_reply_to_id: Option<u64>,
-    pull_request_review_id: Option<u64>,
-    diff_path: Option<String>,
-    diff_line: Option<u64>,
-    review_state: Option<String>,
-    review_commit_id: Option<String>,
-    node_id: String,
-    html_url: String,
-    body: String,
-    author_login: String,
-    created_at: String,
-    effective_at: String,
-}
-
-struct SurfaceFetch {
-    items: Vec<SurfaceItem>,
-    raw_json: Vec<Value>,
-    etag: Option<String>,
-    multi_page: bool,
-    incomplete: bool,
-}
-
 struct PullMeta {
     head: CommitSha,
     base: CommitSha,
@@ -227,27 +201,14 @@ struct PullMeta {
 }
 
 pub(super) fn coreview_validator_key(pull_request: u64, surface_kind: CoreviewSurface) -> String {
-    format!("{COREVIEW_PREFIX}{pull_request}:{surface_kind}")
+    surface_review_key(pull_request, surface_kind.as_str())
 }
 
 fn coreview_scope_key(surface_kind: CoreviewSurface) -> String {
-    format!("surface:{surface_kind}")
-}
-
-fn max_timestamp(a: &str, b: &str) -> String {
-    if compare_entry_timestamps(a, b) == Ordering::Less {
-        b.to_owned()
-    } else {
-        a.to_owned()
-    }
-}
-
-fn cursor_at_changed(fetched_since: &Option<String>, new_at: Option<&str>) -> bool {
-    match (fetched_since.as_deref(), new_at) {
-        (_, None) => false,
-        (None, Some(_)) => true,
-        (Some(old), Some(new)) => compare_entry_timestamps(new, old) == Ordering::Greater,
-    }
+    format!(
+        "{}surface:{surface_kind}",
+        _coreview_store::REVIEW_SCOPE_PREFIX
+    )
 }
 
 fn owner_actor_json(login: &str) -> String {
@@ -356,176 +317,6 @@ pub(crate) fn fetch_open_pull_commits(
     Ok(parse_pull_commits(&value))
 }
 
-fn decode_surface_item(
-    surface_kind: CoreviewSurface,
-    pull_request: u64,
-    value: &Value,
-) -> Option<SurfaceItem> {
-    let id = value["id"].as_u64()?;
-    let node_id = value["node_id"]
-        .as_str()
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let html_url = value["html_url"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .or_else(|| value["url"].as_str())?
-        .to_owned();
-    let author_login = value["user"]["login"]
-        .as_str()
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let body = value["body"].as_str().unwrap_or_default().to_owned();
-    let created_at = value["created_at"]
-        .as_str()
-        .or_else(|| value["submitted_at"].as_str())
-        .unwrap_or_default()
-        .to_owned();
-    let effective_at = value["updated_at"]
-        .as_str()
-        .or_else(|| value["submitted_at"].as_str())
-        .unwrap_or(&created_at)
-        .to_owned();
-    match surface_kind {
-        CoreviewSurface::PrIssueComments => Some(SurfaceItem {
-            key: CommentKey::IssueComment(id),
-            thread_key: format!("pr:{pull_request}"),
-            thread_ref: ThreadRef::PullConversation(pull_request),
-            in_reply_to_id: None,
-            pull_request_review_id: None,
-            diff_path: None,
-            diff_line: None,
-            review_state: None,
-            review_commit_id: None,
-            node_id,
-            html_url,
-            body,
-            author_login,
-            created_at,
-            effective_at,
-        }),
-        CoreviewSurface::PrReviews => Some(SurfaceItem {
-            key: CommentKey::PrReview(id),
-            thread_key: format!("pr:{pull_request}"),
-            thread_ref: ThreadRef::PullConversation(pull_request),
-            in_reply_to_id: None,
-            pull_request_review_id: None,
-            diff_path: None,
-            diff_line: None,
-            review_state: value["state"].as_str().map(str::to_owned),
-            review_commit_id: value["commit_id"].as_str().map(str::to_owned),
-            node_id,
-            html_url,
-            body,
-            author_login,
-            created_at,
-            effective_at,
-        }),
-        CoreviewSurface::PrReviewComments => {
-            let in_reply_to_id = value["in_reply_to_id"].as_u64();
-            let top_level = in_reply_to_id.unwrap_or(id);
-            Some(SurfaceItem {
-                key: CommentKey::PrReviewComment(id),
-                thread_key: format!("pr-thread:{pull_request}:{top_level}"),
-                thread_ref: ThreadRef::PullReviewThread {
-                    pr_number: pull_request,
-                    top_level_comment_id: top_level,
-                },
-                in_reply_to_id,
-                pull_request_review_id: value["pull_request_review_id"].as_u64(),
-                diff_path: value["path"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned),
-                diff_line: value["line"]
-                    .as_u64()
-                    .or_else(|| value["original_line"].as_u64()),
-                review_state: None,
-                review_commit_id: value["commit_id"].as_str().map(str::to_owned),
-                node_id,
-                html_url,
-                body,
-                author_login,
-                created_at,
-                effective_at,
-            })
-        }
-    }
-}
-
-fn fetch_surface(
-    gh: &GitHub,
-    surface_kind: CoreviewSurface,
-    pull_request: u64,
-    etag: Option<&str>,
-    since: Option<&str>,
-) -> Result<Option<SurfaceFetch>, GitHubError> {
-    let response = match surface_kind {
-        CoreviewSurface::PrIssueComments => {
-            gh.list_issue_comments_conditional(pull_request, etag, since)?
-        }
-        CoreviewSurface::PrReviews => gh.list_pr_reviews_conditional(pull_request, etag)?,
-        CoreviewSurface::PrReviewComments => {
-            gh.list_pr_review_comments_conditional(pull_request, etag, since)?
-        }
-    };
-    let ConditionalList::Fresh {
-        items,
-        etag,
-        multi_page,
-        incomplete,
-    } = response
-    else {
-        return Ok(None);
-    };
-    let mut parsed: Vec<SurfaceItem> = items
-        .iter()
-        .filter_map(|item| decode_surface_item(surface_kind, pull_request, item))
-        .collect();
-    if surface_kind == CoreviewSurface::PrReviews && !parsed.is_empty() {
-        let node_ids: Vec<String> = parsed.iter().map(|r| r.node_id.clone()).collect();
-        let updated_map = gh.fetch_pr_review_updated_at(&node_ids)?;
-        for review in &mut parsed {
-            let Some(updated_at) = updated_map.get(&review.node_id) else {
-                return Err(GitHubError::Decode {
-                    path: "/graphql".to_owned(),
-                    message: format!(
-                        "PullRequestReview GraphQL nodes omitted updatedAt for `{}`",
-                        review.node_id
-                    ),
-                });
-            };
-            review.effective_at = max_timestamp(&review.created_at, updated_at);
-        }
-    }
-    Ok(Some(SurfaceFetch {
-        items: parsed,
-        raw_json: items,
-        etag,
-        multi_page,
-        incomplete,
-    }))
-}
-
-fn ensure_roles(
-    gh: &GitHub,
-    writers: &[CommentWriter],
-    cache: &mut BTreeMap<String, CollaboratorRole>,
-) -> Result<(), GitHubError> {
-    for writer in writers {
-        if writer.is_bot {
-            continue;
-        }
-        let lower = writer.login.to_ascii_lowercase();
-        if cache.contains_key(&lower) {
-            continue;
-        }
-        let role = gh.collaborator_role(&writer.login)?;
-        cache.insert(lower, role);
-    }
-    Ok(())
-}
-
 fn root_authored_by_reviewer(
     gh: &GitHub,
     reviewer_bot: &Bot,
@@ -595,7 +386,7 @@ fn is_addressed_to_reviewer(
     gh: &GitHub,
     reviewer_bot: &Bot,
     reviewer_slug: &str,
-    item: &SurfaceItem,
+    item: &ObservedSurfaceItem,
     stripped_body: &str,
     raw_items: &[Value],
     root_cache: &mut BTreeMap<u64, bool>,
@@ -765,7 +556,7 @@ pub(crate) fn observe_pull_coreview(
 
             let fetched = match fetch_surface(
                 gh,
-                surface_kind,
+                ObservedSurface::from_coreview(surface_kind),
                 pull.pull_number,
                 stored_etag.as_deref(),
                 fetched_since.as_deref(),
@@ -797,7 +588,7 @@ pub(crate) fn observe_pull_coreview(
                 compare_entry_timestamps(&a.effective_at, &b.effective_at)
                     .then_with(|| a.key.cmp(&b.key))
             });
-            let new_items: Vec<SurfaceItem> = match &active_cursor {
+            let new_items: Vec<ObservedSurfaceItem> = match &active_cursor {
                 None => items,
                 Some(cursor) => items
                     .into_iter()
@@ -1479,8 +1270,14 @@ pub fn read_review_inputs(
                 )?,
                 None => None,
             };
-            let Some(mut fetched) = fetch_surface(&gh, surface_kind, pull_request, None, None)
-                .map_err(|err| refused(err.to_string()))?
+            let Some(mut fetched) = fetch_surface(
+                &gh,
+                ObservedSurface::from_coreview(surface_kind),
+                pull_request,
+                None,
+                None,
+            )
+            .map_err(|err| refused(err.to_string()))?
             else {
                 continue;
             };

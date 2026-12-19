@@ -5,10 +5,11 @@
 //! `project/instrukt/spec/feature/work/state-database`).
 //!
 //! Runner owns every SQL read, write, and prune against `request_validators`.
-//! Other contexts — `work`'s GitHub mention polling under [`MENTIONS_PREFIX`]
-//! and review observation/recognition under [`REVIEW_PREFIX`] — read cached
-//! ETags lock-free before HTTP requests and commit updates in short WAL
-//! transactions strictly outside network I/O.
+//! Other contexts — `work`'s GitHub comment/review surface polling (both
+//! mentions and pull-request co-review) under [`SURFACE_PREFIX`] and review
+//! observation/recognition under [`REVIEW_PREFIX`] — read cached ETags
+//! lock-free before HTTP requests and commit updates in short WAL transactions
+//! strictly outside network I/O.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,17 +19,40 @@ use instrukt_core::state_db::rusqlite::{OptionalExtension, Transaction, params};
 
 use crate::state::{self, RunnerState, StateError};
 
-/// Key prefix isolating GitHub mention conditional validators from CI polling
-/// validators in `request_validators`.
-pub const MENTIONS_PREFIX: &str = "mentions:";
+/// Unified key prefix isolating GitHub comment/review surface conditional
+/// validators (mentions and pull-request co-review) from CI polling validators
+/// in `request_validators`. Consumer scopes stay disjoint beneath this prefix
+/// (`surface:mention:…` vs `surface:review:…`) so independent consumers never
+/// mask each other's conditional `304 Not Modified` reads.
+pub const SURFACE_PREFIX: &str = "surface:";
+
+/// Sub-prefix for pull-request co-review surface validators beneath
+/// [`SURFACE_PREFIX`].
+pub const SURFACE_REVIEW_PREFIX: &str = "surface:review:";
 
 /// Key prefix isolating review observation and recognition conditional
 /// validators from CI polling validators in `request_validators`.
 pub const REVIEW_PREFIX: &str = "review:";
 
-/// Key prefix isolating pull-request co-review surface conditional validators
-/// from CI polling validators in `request_validators`.
-pub const COREVIEW_PREFIX: &str = "coreview:";
+/// Validator key for one todo mention surface.
+pub fn surface_mention_key(todo_id: &str, surface_kind: &str, target_number: u64) -> String {
+    format!("{SURFACE_PREFIX}mention:{todo_id}:{surface_kind}:{target_number}")
+}
+
+/// Prefix matching all mention validators of one `(todo_id, surface_kind)`.
+pub fn surface_mention_surface_prefix(todo_id: &str, surface_kind: &str) -> String {
+    format!("{SURFACE_PREFIX}mention:{todo_id}:{surface_kind}:")
+}
+
+/// Prefix matching all mention validators of one `todo_id`.
+pub fn surface_mention_todo_prefix(todo_id: &str) -> String {
+    format!("{SURFACE_PREFIX}mention:{todo_id}:")
+}
+
+/// Validator key for one pull-request co-review surface.
+pub fn surface_review_key(pull_request: u64, surface_kind: &str) -> String {
+    format!("{SURFACE_REVIEW_PREFIX}{pull_request}:{surface_kind}")
+}
 
 /// One cached conditional HTTP response: its `ETag` validator and response body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,29 +385,29 @@ mod tests {
 
         assert_eq!(
             validators
-                .get_etag(&project, "mentions:t_1:issue_comments:1")
+                .get_etag(&project, "surface:mention:t_1:issue_comments:1")
                 .unwrap(),
             None
         );
 
         validators
-            .put_etag(&project, "mentions:t_1:issue_comments:1", "\"e1\"")
+            .put_etag(&project, "surface:mention:t_1:issue_comments:1", "\"e1\"")
             .unwrap();
         validators
-            .put_etag(&project, "mentions:t_1:pr_reviews:2", "\"e2\"")
+            .put_etag(&project, "surface:mention:t_1:pr_reviews:2", "\"e2\"")
             .unwrap();
         // `tX1` must NOT be matched by literal `t_1` prefix!
         validators
-            .put_etag(&project, "mentions:tX1:issue_comments:1", "\"e3\"")
+            .put_etag(&project, "surface:mention:tX1:issue_comments:1", "\"e3\"")
             .unwrap();
         // Same prefix under another project must stay untouched.
         validators
-            .put_etag(&other, "mentions:t_1:issue_comments:1", "\"e4\"")
+            .put_etag(&other, "surface:mention:t_1:issue_comments:1", "\"e4\"")
             .unwrap();
 
         assert_eq!(
             validators
-                .get_etag(&project, "mentions:t_1:issue_comments:1")
+                .get_etag(&project, "surface:mention:t_1:issue_comments:1")
                 .unwrap()
                 .as_deref(),
             Some("\"e1\"")
@@ -391,33 +415,39 @@ mod tests {
 
         // Update existing key in place.
         validators
-            .put_etag(&project, "mentions:t_1:issue_comments:1", "\"e1-v2\"")
+            .put_etag(
+                &project,
+                "surface:mention:t_1:issue_comments:1",
+                "\"e1-v2\"",
+            )
             .unwrap();
         assert_eq!(
             validators
-                .get_etag(&project, "mentions:t_1:issue_comments:1")
+                .get_etag(&project, "surface:mention:t_1:issue_comments:1")
                 .unwrap()
                 .as_deref(),
             Some("\"e1-v2\"")
         );
 
-        // Prefix delete removes only `mentions:t_1:*` for `demo`.
-        validators.delete_prefix(&project, "mentions:t_1:").unwrap();
+        // Prefix delete removes only `surface:mention:t_1:*` for `demo`.
+        validators
+            .delete_prefix(&project, "surface:mention:t_1:")
+            .unwrap();
         assert_eq!(
             validators
-                .get_etag(&project, "mentions:t_1:issue_comments:1")
+                .get_etag(&project, "surface:mention:t_1:issue_comments:1")
                 .unwrap(),
             None
         );
         assert_eq!(
             validators
-                .get_etag(&project, "mentions:t_1:pr_reviews:2")
+                .get_etag(&project, "surface:mention:t_1:pr_reviews:2")
                 .unwrap(),
             None
         );
         assert_eq!(
             validators
-                .get_etag(&project, "mentions:tX1:issue_comments:1")
+                .get_etag(&project, "surface:mention:tX1:issue_comments:1")
                 .unwrap()
                 .as_deref(),
             Some("\"e3\""),
@@ -425,7 +455,7 @@ mod tests {
         );
         assert_eq!(
             validators
-                .get_etag(&other, "mentions:t_1:issue_comments:1")
+                .get_etag(&other, "surface:mention:t_1:issue_comments:1")
                 .unwrap()
                 .as_deref(),
             Some("\"e4\""),
@@ -433,11 +463,11 @@ mod tests {
         );
 
         validators
-            .delete(&project, "mentions:tX1:issue_comments:1")
+            .delete(&project, "surface:mention:tX1:issue_comments:1")
             .unwrap();
         assert_eq!(
             validators
-                .get_etag(&project, "mentions:tX1:issue_comments:1")
+                .get_etag(&project, "surface:mention:tX1:issue_comments:1")
                 .unwrap(),
             None
         );

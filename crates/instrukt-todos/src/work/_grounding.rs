@@ -21,19 +21,17 @@ use crate::evidence::{ContentDigest, Grounding, SnippetDigest};
 const REFERENCED_PATHS: &str = "referenced-paths";
 
 /// Candidate worktree paths for a todo's own pending carriers, newest
-/// work-lane placement first, then newest preparation-lane placement.
+/// work-lane placement first.
 pub(crate) fn candidate_worktrees<'a>(
     placements: impl DoubleEndedIterator<Item = (Option<Lane>, Option<&'a Path>)> + Clone,
 ) -> Vec<&'a Path> {
     let mut out = Vec::new();
-    for target in [Lane::Work, Lane::Prepare] {
-        for (lane, path) in placements.clone().rev() {
-            if lane == Some(target)
-                && let Some(path) = path
-                && !out.contains(&path)
-            {
-                out.push(path);
-            }
+    for (lane, path) in placements.rev() {
+        if lane == Some(Lane::Work)
+            && let Some(path) = path
+            && !out.contains(&path)
+        {
+            out.push(path);
         }
     }
     out
@@ -284,28 +282,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn candidate_worktrees_prefers_newest_work_then_prepare_and_deduplicates() {
-        let prep_old = Path::new("/wt/prep-1");
-        let prep_new = Path::new("/wt/prep-2");
-        let work_tree = Path::new("/wt/work-1");
+    fn candidate_worktrees_prefers_newest_work_and_deduplicates() {
+        let work_old = Path::new("/wt/work-1");
+        let work_new = Path::new("/wt/work-2");
         let placements = [
-            (Some(Lane::Prepare), Some(prep_old)),
-            (Some(Lane::Prepare), Some(prep_new)),
-            (Some(Lane::Work), Some(work_tree)),
-            (Some(Lane::Prepare), Some(prep_new)),
+            (Some(Lane::Work), Some(work_old)),
+            (Some(Lane::Work), Some(work_new)),
+            (Some(Lane::Work), Some(work_old)),
             (None, Some(Path::new("/wt/ignored"))),
         ];
         assert_eq!(
             candidate_worktrees(placements.into_iter()),
-            vec![work_tree, prep_new, prep_old]
+            vec![work_old, work_new]
         );
-    }
-
-    #[test]
-    fn candidate_worktrees_selects_prepare_tree_when_no_work_binding_exists() {
-        let prep = Path::new("/wt/prep-only");
-        let placements = [(Some(Lane::Prepare), Some(prep))];
-        assert_eq!(candidate_worktrees(placements.into_iter()), vec![prep]);
     }
 
     #[test]

@@ -706,7 +706,7 @@ impl Work {
 }
 
 fn is_driver_role(role: &str) -> bool {
-    role == TODO_OWNER_ROLE || role == "todo-orchestrator"
+    role == TODO_OWNER_ROLE
 }
 
 fn is_active_orchestrator(record: &TodoRecord, caller: &SessionRef) -> bool {

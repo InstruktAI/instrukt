@@ -615,7 +615,7 @@ pub(crate) fn selected_workspace(evidence: &TodoEvidence) -> Option<&RoleBinding
         return None;
     }
     if let Some(active) = evidence.bindings.iter().rev().find(|b| {
-        matches!(b.attempt.lane, Some(Lane::Work | Lane::Prepare))
+        b.attempt.lane == Some(Lane::Work)
             && b.attempt.branch.is_some()
             && b.attempt.released_at.is_none()
     }) {
@@ -623,7 +623,7 @@ pub(crate) fn selected_workspace(evidence: &TodoEvidence) -> Option<&RoleBinding
     }
     evidence.bindings.iter().rev().find(|b| {
         b.attempt.assignment == AssignmentKind::Driver
-            && matches!(b.attempt.lane, Some(Lane::Work | Lane::Prepare))
+            && b.attempt.lane == Some(Lane::Work)
             && b.worktree().is_some()
     })
 }

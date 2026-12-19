@@ -18,9 +18,7 @@ pub use instrukt_runtime::{cold_text, purge};
 /// Reconstruct the preceding driver's label from its retained role and phase placement.
 /// This historical format uses the original phase branch, never a current todo slug.
 pub fn legacy_driver_title(role: &str, branch: &str, key: &str) -> Option<String> {
-    let slug = branch
-        .strip_suffix("/prepare")
-        .or_else(|| branch.strip_suffix("/work"))?;
+    let slug = branch.strip_suffix("/work")?;
     if role.is_empty() || slug.is_empty() || key.is_empty() {
         return None;
     }

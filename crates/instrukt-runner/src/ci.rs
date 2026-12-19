@@ -376,17 +376,15 @@ pub(crate) fn load_validators(
                 "SELECT request, etag, body FROM request_validators
                  WHERE project = ?1
                    AND substr(request, 1, length(?2)) != ?2
-                   AND substr(request, 1, length(?3)) != ?3
-                   AND substr(request, 1, length(?4)) != ?4",
+                   AND substr(request, 1, length(?3)) != ?3",
             )
             .map_err(&sql)?;
         let answers = statement
             .query_map(
                 params![
                     project.as_str(),
-                    crate::validators::MENTIONS_PREFIX,
+                    crate::validators::SURFACE_PREFIX,
                     crate::validators::REVIEW_PREFIX,
-                    crate::validators::COREVIEW_PREFIX,
                 ],
                 |row| {
                     Ok((
@@ -1616,10 +1614,14 @@ mod tests {
         let mention_validators = crate::validators::RequestValidators::new(state.clone());
 
         mention_validators
-            .put_etag(&project, "mentions:todo-1:issue_comments:7", "\"m-etag\"")
+            .put_etag(
+                &project,
+                "surface:mention:todo-1:issue_comments:7",
+                "\"m-etag\"",
+            )
             .unwrap();
         mention_validators
-            .put_etag(&project, "coreview:42:pr_reviews", "\"cr-etag\"")
+            .put_etag(&project, "surface:review:42:pr_reviews", "\"cr-etag\"")
             .unwrap();
         mention_validators
             .save(
@@ -1653,16 +1655,16 @@ mod tests {
         assert!(
             !loaded
                 .answers
-                .contains_key("mentions:todo-1:issue_comments:7"),
-            "CI validator reads must ignore mention validators under `mentions:`"
+                .contains_key("surface:mention:todo-1:issue_comments:7"),
+            "CI validator reads must ignore mention validators under `surface:`"
         );
         assert!(
             !loaded.answers.contains_key("review:pulls:page:1"),
             "CI validator reads must ignore review validators under `review:`"
         );
         assert!(
-            !loaded.answers.contains_key("coreview:42:pr_reviews"),
-            "CI validator reads must ignore co-review validators under `coreview:`"
+            !loaded.answers.contains_key("surface:review:42:pr_reviews"),
+            "CI validator reads must ignore co-review validators under `surface:`"
         );
     }
 }

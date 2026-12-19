@@ -119,7 +119,7 @@ pub(super) fn classify_for_gate<T>(error: GitHubError) -> instrukt_outside::Trie
             instrukt_outside::Tried::Unavailable(
                 instrukt_outside::Unavailable {
                     reason: instrukt_outside::Reason::RateLimited,
-                    extent: instrukt_outside::Extent::Key,
+                    extent: instrukt_outside::Extent::Scope,
                     named: until.map(instrukt_outside::Named::At),
                 },
                 error,
@@ -327,7 +327,7 @@ pub(super) fn judge_rate_limit(
         } if Limits::read(headers).refusal_throttles(status) => {
             Some(instrukt_outside::Unavailable {
                 reason: instrukt_outside::Reason::RateLimited,
-                extent: instrukt_outside::Extent::Key,
+                extent: instrukt_outside::Extent::Scope,
                 named: Limits::read(headers)
                     .until(received_at)
                     .map(instrukt_outside::Named::At),

@@ -1419,7 +1419,7 @@ impl Work {
         address: &TodoAddress,
     ) -> Result<TodoRecord, WorkError> {
         let store = self.local_store_checked(project)?;
-        let (items, _) = store.existence()?;
+        let items = store.items()?;
         let now = self.now();
         let items: Vec<LocalItem> = items
             .into_iter()

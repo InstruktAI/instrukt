@@ -131,13 +131,6 @@ pub(crate) struct IssueRef {
     pub id: u64,
 }
 
-/// A project's provider bookkeeping.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ProviderState {
-    /// GitHub deferred requests until then (rate limiting).
-    pub deferred_until: Option<Timestamp>,
-}
-
 /// How long a reflection waits for another process's reflection to let go
 /// of the reflection lock.
 pub(crate) const REFLECTION_LOCK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -745,20 +738,6 @@ impl Store {
         })
     }
 
-    /// Every local item and the provider state of the project, from one
-    /// reader.
-    pub fn existence(&self) -> Result<(Vec<LocalItem>, ProviderState), WorkError> {
-        self.read(
-            (Vec::new(), ProviderState::default()),
-            |conn, path, project| {
-                Ok((
-                    load_items(conn, path, project)?,
-                    load_provider(conn, path, project)?,
-                ))
-            },
-        )
-    }
-
     /// The stored row of `id`, `None` when there is none or it belongs to
     /// another project.
     pub fn item(&self, id: &TodoId) -> Result<Option<LocalItem>, WorkError> {
@@ -824,32 +803,10 @@ impl Store {
         self.write(|tx, path, project| match load_own(tx, path, project, id)? {
             Some(live) if expired(&live) => {
                 delete_in(tx, path, id)?;
-                super::_mentions_db::clear_surface_etags_in_tx(tx, project, id.as_str())?;
+                super::_mentions_db::prune_todo_mentions_in_tx(tx, path, project, id.as_str())?;
                 Ok(true)
             }
             _ => Ok(false),
-        })
-    }
-
-    pub fn provider(&self) -> Result<ProviderState, WorkError> {
-        self.read(ProviderState::default(), load_provider)
-    }
-
-    pub fn save_provider(&self, state: &ProviderState) -> Result<(), WorkError> {
-        self.write(|tx, path, project| {
-            let sql = match state.deferred_until {
-                Some(until) => tx.execute(
-                    "INSERT INTO provider_deferrals (project, until) VALUES (?1, ?2)
-                     ON CONFLICT (project) DO UPDATE SET until = excluded.until",
-                    params![project.as_str(), until.to_string()],
-                ),
-                None => tx.execute(
-                    "DELETE FROM provider_deferrals WHERE project = ?1",
-                    params![project.as_str()],
-                ),
-            };
-            sql.map_err(StateDbError::sqlite(path))?;
-            Ok(())
         })
     }
 
@@ -1773,39 +1730,20 @@ fn load_intent(
     }))
 }
 
-fn load_provider(
-    conn: &Connection,
-    path: &Path,
-    project: &ProjectSlug,
-) -> Result<ProviderState, WorkError> {
-    let until: Option<String> = conn
-        .query_row(
-            "SELECT until FROM provider_deferrals WHERE project = ?1",
-            params![project.as_str()],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(StateDbError::sqlite(path))?;
-    Ok(ProviderState {
-        deferred_until: until.map(|text| time(path, &text)).transpose()?,
-    })
-}
-
 /// Every local item of `project`, read without the writer lock; no
 /// database yet is no items.
 pub(crate) fn read_items(home: &Home, project: &ProjectSlug) -> Result<Vec<LocalItem>, WorkError> {
     Store::new(home, project).items()
 }
 
-/// Local items and provider state of `project`, read
-/// through an inspection snapshot: without the writer lock, and with older
-/// state brought forward in memory only, so the file stays as found; no
-/// database yet is empty state.
-pub(crate) fn read_existence_state(
+/// Local items of `project`, read through an inspection snapshot: without the
+/// writer lock, and with older state brought forward in memory only, so the
+/// file stays as found; no database yet is empty state.
+pub(crate) fn read_items_quiet(
     home: &Home,
     project: &ProjectSlug,
-) -> Result<(Vec<LocalItem>, ProviderState), WorkError> {
-    Store::new(&home.opened(instrukt_core::home::Opening::Quiet), project).existence()
+) -> Result<Vec<LocalItem>, WorkError> {
+    Store::new(&home.opened(instrukt_core::home::Opening::Quiet), project).items()
 }
 
 /// Writes every row of `item` inside `tx`: the `todos` row first, then the
@@ -3076,8 +3014,11 @@ mod tests {
         );
 
         // Verify transactional `forget_etag`, `complete_withdrawal` pruning, and `delete_if`
-        // `ON DELETE CASCADE` + `request_validators` cleanup in `state/instrukt.db`.
+        // `github_surface_cursors` + `request_validators` cleanup in `state/instrukt.db`.
         let todo_id = updated.record.id.clone();
+        let mention_scope =
+            crate::work::_mentions_db::surface_scope_key(todo_id.as_str(), "issue_comments");
+        let mention_prefix = crate::work::_mentions_db::todo_scope_prefix(todo_id.as_str());
         let validator_key =
             crate::work::_mentions_db::mention_validator_key(todo_id.as_str(), "issue_comments", 9);
         let seed_mentions = |store: &Store| {
@@ -3089,10 +3030,10 @@ mod tests {
                     )
                     .map_err(StateDbError::sqlite(path))?;
                     tx.execute(
-                        "INSERT OR REPLACE INTO github_mention_cursors
-                            (todo_id, scope_key, target_number, last_comment_key, last_comment_at)
-                         VALUES (?1, 'surface:issue_comments', 9, 'issue-comment:777', '2026-11-01T00:01:00Z')",
-                        params![todo_id.as_str()],
+                        "INSERT OR REPLACE INTO github_surface_cursors
+                            (project, number, scope_key, last_comment_key, last_comment_at)
+                         VALUES (?1, 9, ?2, 'issue-comment:777', '2026-11-01T00:01:00Z')",
+                        params![project.as_str(), mention_scope.as_str()],
                     )
                     .map_err(StateDbError::sqlite(path))?;
                     instrukt_runner::validators::RequestValidators::put_etag_in_tx(
@@ -3109,8 +3050,9 @@ mod tests {
         let count_cursors = || -> i64 {
             check
                 .query_row(
-                    "SELECT count(*) FROM github_mention_cursors WHERE todo_id = ?1",
-                    params![todo_id.as_str()],
+                    "SELECT count(*) FROM github_surface_cursors
+                     WHERE project = ?1 AND substr(scope_key, 1, length(?2)) = ?2",
+                    params![project.as_str(), mention_prefix.as_str()],
                     |r| r.get(0),
                 )
                 .unwrap()
@@ -3142,12 +3084,12 @@ mod tests {
         assert_eq!(
             count_validators(),
             0,
-            "forget_etag must clear mentions:<todo_id>:% rows in request_validators"
+            "forget_etag must clear surface:mention:<todo_id>:% rows in request_validators"
         );
         assert_eq!(
             count_cursors(),
             1,
-            "forget_etag must preserve github_mention_cursors"
+            "forget_etag must preserve github_surface_cursors"
         );
 
         let completed = store
@@ -3162,7 +3104,7 @@ mod tests {
         assert_eq!(
             count_cursors(),
             0,
-            "complete_withdrawal must prune github_mention_cursors atomically"
+            "complete_withdrawal must prune github_surface_cursors atomically"
         );
         assert_eq!(
             count_validators(),
@@ -3178,12 +3120,12 @@ mod tests {
         assert_eq!(
             count_cursors(),
             0,
-            "Store::delete_if must cascade deletion of github_mention_cursors"
+            "Store::delete_if must prune mention scopes from github_surface_cursors"
         );
         assert_eq!(
             count_validators(),
             0,
-            "Store::delete_if must prune mentions:<todo_id>:% rows in request_validators"
+            "Store::delete_if must prune surface:mention:<todo_id>:% rows in request_validators"
         );
     }
 
@@ -3240,6 +3182,7 @@ mod tests {
         let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
         let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
         let old_evidence = r#"{"role":"task-runner","session":"t3:legacy-task-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
+        rewind_v63_to_v62(&conn);
         conn.execute_batch(&format!(
             "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
              VALUES ('44444444444444444444444444444444', 'demo', 'legacy-task', 'task', 'active',
@@ -3287,6 +3230,7 @@ mod tests {
         let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
         let completed_evidence = r#"{"role":"task-runner","session":"t3:legacy-done-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/55555555555555555555555555555555:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
         let open_evidence = r#"{"role":"task-runner","session":"t3:legacy-open-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T10:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/66666666666666666666666666666666:2030-01-06T10%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
+        rewind_v63_to_v62(&conn);
         conn.execute_batch(&format!(
             "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
              VALUES ('55555555555555555555555555555555', 'demo', 'legacy-done', 'task', 'active',
@@ -3373,6 +3317,7 @@ mod tests {
         // Already at v59: task_run is {"kind":"prior_executor"} while released_at is NULL.
         let v59_done = r#"{"role":"task-runner","session":"t3:legacy-v59-done","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/77777777777777777777777777777777:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null,"task_run":{"kind":"prior_executor"}}"#;
         let v59_open = r#"{"role":"task-runner","session":"t3:legacy-v59-open","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T10:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/88888888888888888888888888888888:2030-01-06T10%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null,"task_run":{"kind":"prior_executor"}}"#;
+        rewind_v63_to_v62(&conn);
         conn.execute_batch(&format!(
             "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
              VALUES ('77777777777777777777777777777777', 'demo', 'v59-done', 'task', 'active',
@@ -3498,6 +3443,25 @@ mod tests {
         assert_eq!(loaded[0].record.hold_history, item.record.hold_history);
     }
 
+    fn rewind_v63_to_v62(conn: &rusqlite::Connection) {
+        conn.execute_batch(
+            "ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
+             DROP TABLE IF EXISTS github_surface_cursors;
+             CREATE TABLE github_mention_cursors (
+                 todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE,
+                 scope_key TEXT NOT NULL, target_number INTEGER NOT NULL,
+                 last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
+                 PRIMARY KEY (todo_id, scope_key)
+             );
+             CREATE TABLE review_input_cursors (
+                 project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL,
+                 last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
+                 PRIMARY KEY (project, pull_request, scope_key)
+             );",
+        )
+        .unwrap();
+    }
+
     #[test]
     fn v61_reflection_migrates_preserving_receipts_and_unknown_native_outcome() {
         use super::super::_native_issue::{
@@ -3520,6 +3484,7 @@ mod tests {
             detail: "body rejected".into(),
         }])
         .unwrap();
+        rewind_v63_to_v62(&conn);
         conn.execute_batch(&format!(
             "ALTER TABLE reflections DROP COLUMN native_issue;
              INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)

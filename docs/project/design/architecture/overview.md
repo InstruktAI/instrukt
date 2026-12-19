@@ -947,7 +947,7 @@ review itself belongs to the procedure that answers the request.
 | --- | --- | --- |
 | repository | The routing choice the commit command takes from the author, and handing a no-review choice to work as the commit's exemption | `project/instrukt/spec/feature/repository/attributed-commit` |
 | runner | Which pull-request heads are owed a review; one `runner.review_needed` per owed commit (with NATS JetStream retry/DLQ); whether the runtime holds a named session (including released todo reviewer bindings); routing coordinates-only co-review wakes (`runner.review_input_received` / `runner.review_successor_needed`); running local candidate gate-hold checks regardless of `review.automatic`; asking a held candidate's authors and telling the integrator | `project/instrukt/spec/feature/runner/pull-request-review` |
-| work | Review evidence, authoritative forge-agnostic co-review state (`review_gates`, `review_owner_approvals`, `review_pull_heads`) and `review_input_cursors`, live co-review reading/replying/owner-approval recording with reviewer-App role and independence admission, revision admission, publication (including idempotent `pending` owner-gate status and gate-held derived-approval withdrawal), transfer, protected reviewer sessions, and aligned App readiness (`ReviewObserve`/`ReviewPublish`/`ReviewReply`/`ReviewRead`) | `project/instrukt/spec/feature/work/github-apps`, `project/instrukt/spec/feature/work/review-conversation` |
+| work | Review evidence, authoritative forge-agnostic co-review state (`review_gates`, `review_owner_approvals`, `review_pull_heads`) and shared `github_surface_cursors`, live co-review reading/replying/owner-approval recording with reviewer-App role and independence admission, revision admission, publication (including idempotent `pending` owner-gate status and gate-held derived-approval withdrawal), transfer, protected reviewer sessions, and aligned App readiness (`ReviewObserve`/`ReviewPublish`/`ReviewReply`/`ReviewRead`) | `project/instrukt/spec/feature/work/github-apps`, `project/instrukt/spec/feature/work/review-conversation` |
 | workflow | Whether a candidate is held by a revised change request or pull-request owner gate (via local PR ancestry on every project regardless of `review.automatic`), whether its remaining content is covered commit by commit, `--finalize-ready` owner-gate refusal, `waiting_for_human_approval` for owner-gated todos awaiting owner approval, and what follows an uncovered commit | `project/instrukt/spec/feature/workflow/integration-gate`, `project/instrukt/spec/feature/workflow/delivery-cycle` |
 | configuration | Per-project `review.automatic` opt-in (with its prerequisites) and forge-agnostic `review.owner_approval` | `project/instrukt/spec/feature/configuration/layered-configuration` |
 
@@ -1047,7 +1047,8 @@ Pull-request co-review, owner gates and pre-delivery verdict revision compose
 over these same homes (`project/instrukt/design/architecture/homes`,
 `project/instrukt/spec/feature/work/review-conversation`): forge-agnostic
 co-review state (`review_gates`, `review_owner_approvals`, `review_pull_heads`,
-`review_input_cursors`) lives in `state/instrukt.db` decoupled from `todos.id`
+and `review:…` scopes in `github_surface_cursors`) lives in `state/instrukt.db`
+decoupled from `todos.id`
 and `reflections`; co-review inputs wake the live reviewer via coordinates-only
 `runner.review_input_received` (`review-delivery`) or a keyed `review-commits`
 successor via `runner.review_successor_needed` (which reads prior transcripts

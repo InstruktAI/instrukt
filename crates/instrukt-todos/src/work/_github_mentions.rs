@@ -1,6 +1,6 @@
 //! Lock-free 3-phase GitHub mention observation, context assembly, stateless
 //! safety screening, direct `octocrab` project-App writes, monotonic cursor
-//! progression in `github_mention_cursors`, and conditional ETag management
+//! progression in `github_surface_cursors`, and conditional ETag management
 //! through Runner's published `RequestValidators` contract
 //! (`project/instrukt/spec/feature/work/github-record`).
 
@@ -25,8 +25,9 @@ use serde_json::{Value, json};
 use super::_error::WorkError;
 use super::_github::{GitHub, GitHubError};
 use super::_github_surfaces::{
-    CollaboratorRole, CommentKey, CommentWriter, ConditionalList, ThreadRef,
-    compare_entry_timestamps, entry_timestamp,
+    CollaboratorRole, CommentKey, ObservedSurface, ObservedSurfaceItem, SurfaceFetch,
+    compare_cursor_tuple, compare_entry_timestamps, cursor_at_changed, ensure_roles,
+    entry_timestamp, fetch_surface,
 };
 use super::_mentions::{
     ContextTrust, NonWakingReason, RawContextComment, SelectedContextWindow, StructuralHolderChild,
@@ -35,8 +36,8 @@ use super::_mentions::{
     select_context_window, strip_html_comments,
 };
 use super::_mentions_db::{
-    self, CursorAdvance, MentionCursor, ValidatorOp, compare_cursor_tuple, mention_surface_prefix,
-    mention_validator_key, surface_scope_key, thread_scope_key,
+    self, CursorAdvance, MentionCursor, ValidatorOp, mention_surface_prefix, mention_validator_key,
+    surface_scope_key, thread_scope_key,
 };
 use super::_reflection_session::{ReflectionSession, Remote};
 use super::_store::{LocalItem, ReflectionLock};
@@ -130,20 +131,6 @@ pub(super) struct ScreenedBatch {
     held_candidates: BTreeSet<(String, &'static str, u64, String)>,
     posted_in_pass: BTreeSet<(u64, String)>,
     issue_comments_cache: BTreeMap<u64, Vec<Value>>,
-}
-
-struct RawSurfaceItem {
-    key: CommentKey,
-    target_label: String,
-    thread_key: String,
-    thread_ref: ThreadRef,
-    top_level_comment_id: Option<u64>,
-    node_id: String,
-    html_url: String,
-    body: String,
-    author_login: String,
-    created_at: String,
-    effective_at: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,22 +229,6 @@ fn has_project_bot_notice(
     }
 }
 
-fn max_timestamp(a: &str, b: &str) -> String {
-    if compare_entry_timestamps(a, b) == Ordering::Less {
-        b.to_owned()
-    } else {
-        a.to_owned()
-    }
-}
-
-fn cursor_at_changed(fetched_since: &Option<String>, new_at: Option<&str>) -> bool {
-    match (fetched_since.as_deref(), new_at) {
-        (_, None) => false,
-        (None, Some(_)) => true,
-        (Some(old), Some(new)) => compare_entry_timestamps(new, old) == Ordering::Greater,
-    }
-}
-
 /// Phase 1 (holding `reflection.lock`, never `state/writer.lock` across
 /// network I/O): fetches conditional per-surface comments/reviews (with
 /// pre-sort batched GraphQL `PullRequestReview.updatedAt`), short-circuits
@@ -325,20 +296,22 @@ pub(super) fn collect_and_handle_phase1(
         let Some(issue) = item.reflection.issue else {
             continue;
         };
-        let mut targets: Vec<(&'static str, u64)> = vec![("issue_comments", issue.number)];
+        let mut targets: Vec<(ObservedSurface, u64)> =
+            vec![(ObservedSurface::IssueComments, issue.number)];
         if let Some(pr) = item.reflection.pull {
-            targets.push(("pr_issue_comments", pr));
-            targets.push(("pr_reviews", pr));
-            targets.push(("pr_review_comments", pr));
+            targets.push((ObservedSurface::PrIssueComments, pr));
+            targets.push((ObservedSurface::PrReviews, pr));
+            targets.push((ObservedSurface::PrReviewComments, pr));
         }
 
-        for (surface_kind, target_number) in targets {
+        for (surface, target_number) in targets {
             if pass.down_reason().is_some() {
                 break;
             }
-            let scope_key = surface_scope_key(surface_kind);
+            let surface_kind = surface.as_str();
+            let scope_key = surface_scope_key(&todo_id, surface_kind);
             let validator_key = mention_validator_key(&todo_id, surface_kind, target_number);
-            let stored_cursor = _mentions_db::load_cursor(&home, &todo_id, &scope_key)?;
+            let stored_cursor = _mentions_db::load_cursor(&home, &project_slug, &scope_key)?;
             let target_changed = stored_cursor
                 .as_ref()
                 .is_some_and(|c| c.target_number != target_number);
@@ -350,7 +323,7 @@ pub(super) fn collect_and_handle_phase1(
             } else {
                 _mentions_db::get_surface_etag(&home, &project_slug, &validator_key)?
             };
-            let fetched_since = if surface_kind == "pr_reviews" {
+            let fetched_since = if !surface.supports_since() {
                 None
             } else {
                 active_cursor.as_ref().map(|c| c.last_comment_at.clone())
@@ -362,7 +335,7 @@ pub(super) fn collect_and_handle_phase1(
                 };
                 fetch_surface(
                     gh,
-                    surface_kind,
+                    surface,
                     target_number,
                     stored_etag.as_deref(),
                     fetched_since.as_deref(),
@@ -391,8 +364,10 @@ pub(super) fn collect_and_handle_phase1(
                 }
             };
 
-            if matches!(surface_kind, "issue_comments" | "pr_issue_comments")
-                && fetched_since.is_none()
+            if matches!(
+                surface,
+                ObservedSurface::IssueComments | ObservedSurface::PrIssueComments
+            ) && fetched_since.is_none()
                 && !incomplete
             {
                 batch.issue_comments_cache.insert(target_number, raw_json);
@@ -403,7 +378,7 @@ pub(super) fn collect_and_handle_phase1(
                 compare_entry_timestamps(&a.effective_at, &b.effective_at)
                     .then_with(|| a.key.cmp(&b.key))
             });
-            let new_items: Vec<RawSurfaceItem> = match &active_cursor {
+            let new_items: Vec<ObservedSurfaceItem> = match &active_cursor {
                 None => items,
                 Some(cursor) => items
                     .into_iter()
@@ -531,9 +506,9 @@ pub(super) fn collect_and_handle_phase1(
                     WriterClass::TrustedCollaborator { owners_only } => {
                         match classify_todo_standing(&item, &pass.session.items, standing) {
                             StandingDecision::Wake => {
-                                let thread_scope = thread_scope_key(&raw.thread_key);
+                                let thread_scope = thread_scope_key(&todo_id, &raw.thread_key);
                                 let cursor =
-                                    _mentions_db::load_cursor(&home, &todo_id, &thread_scope)?
+                                    _mentions_db::load_cursor(&home, &project_slug, &thread_scope)?
                                         .filter(|c| c.target_number == target_number);
                                 let context = {
                                     let Some(Remote::Client { gh, down: None }) =
@@ -886,7 +861,7 @@ fn finalize_pending_surface(
     let last_at = last_completed.as_ref().map(|(_, at)| at.clone());
     let cursor = last_completed.map(|(last_comment_key, last_comment_at)| CursorAdvance {
         todo_id: surface.todo_id.clone(),
-        scope_key: surface_scope_key(surface.surface_kind),
+        scope_key: surface_scope_key(&surface.todo_id, surface.surface_kind),
         target_number: surface.target_number,
         last_comment_key,
         last_comment_at,
@@ -938,7 +913,7 @@ pub(super) fn confirm_mention_handovers(
         if handover.disposition == HandoverDisposition::Enqueued {
             cursors.push(CursorAdvance {
                 todo_id: handover.todo_id.clone(),
-                scope_key: thread_scope_key(&handover.thread_key),
+                scope_key: thread_scope_key(&handover.todo_id, &handover.thread_key),
                 target_number: handover.target_number,
                 last_comment_key: handover.comment_key.clone(),
                 last_comment_at: handover.comment_created_at.clone(),
@@ -1053,187 +1028,9 @@ fn classify_todo_standing(
     }
 }
 
-struct SurfaceFetch {
-    items: Vec<RawSurfaceItem>,
-    raw_json: Vec<Value>,
-    etag: Option<String>,
-    multi_page: bool,
-    incomplete: bool,
-}
-
-fn fetch_surface(
-    gh: &GitHub,
-    surface_kind: &'static str,
-    target_number: u64,
-    etag: Option<&str>,
-    since: Option<&str>,
-) -> Result<Option<SurfaceFetch>, GitHubError> {
-    let response = match surface_kind {
-        "issue_comments" | "pr_issue_comments" => {
-            gh.list_issue_comments_conditional(target_number, etag, since)?
-        }
-        "pr_reviews" => gh.list_pr_reviews_conditional(target_number, etag)?,
-        "pr_review_comments" => {
-            gh.list_pr_review_comments_conditional(target_number, etag, since)?
-        }
-        _ => return Ok(None),
-    };
-    let ConditionalList::Fresh {
-        items,
-        etag,
-        multi_page,
-        incomplete,
-    } = response
-    else {
-        return Ok(None);
-    };
-    let mut parsed: Vec<RawSurfaceItem> = items
-        .iter()
-        .filter_map(|item| decode_surface_item(surface_kind, target_number, item))
-        .collect();
-    // On `surface:pr_reviews` `200 OK`, resolve batched GraphQL `updatedAt`
-    // strictly BEFORE cursor filtering and sorting (`F-3`). Fails closed on
-    // any GraphQL error or omitted review node.
-    if surface_kind == "pr_reviews" && !parsed.is_empty() {
-        let node_ids: Vec<String> = parsed.iter().map(|r| r.node_id.clone()).collect();
-        let updated_map = gh.fetch_pr_review_updated_at(&node_ids)?;
-        for review in &mut parsed {
-            let Some(updated_at) = updated_map.get(&review.node_id) else {
-                return Err(GitHubError::Decode {
-                    path: "/graphql".to_owned(),
-                    message: format!(
-                        "PullRequestReview GraphQL nodes omitted updatedAt for `{}`",
-                        review.node_id
-                    ),
-                });
-            };
-            review.effective_at = max_timestamp(&review.created_at, updated_at);
-        }
-    }
-    Ok(Some(SurfaceFetch {
-        items: parsed,
-        raw_json: items,
-        etag,
-        multi_page,
-        incomplete,
-    }))
-}
-
-fn decode_surface_item(
-    surface_kind: &'static str,
-    target_number: u64,
-    value: &Value,
-) -> Option<RawSurfaceItem> {
-    let id = value["id"].as_u64()?;
-    let node_id = value["node_id"]
-        .as_str()
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let html_url = value["html_url"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .or_else(|| value["url"].as_str())?
-        .to_owned();
-    let author_login = value["user"]["login"]
-        .as_str()
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let body = value["body"].as_str().unwrap_or_default().to_owned();
-    let created_at = value["created_at"]
-        .as_str()
-        .or_else(|| value["submitted_at"].as_str())
-        .unwrap_or_default()
-        .to_owned();
-    let effective_at = value["updated_at"]
-        .as_str()
-        .or_else(|| value["submitted_at"].as_str())
-        .unwrap_or(&created_at)
-        .to_owned();
-    match surface_kind {
-        "issue_comments" => Some(RawSurfaceItem {
-            key: CommentKey::IssueComment(id),
-            target_label: format!("issue #{target_number}"),
-            thread_key: format!("issue:{target_number}"),
-            thread_ref: ThreadRef::Issue(target_number),
-            top_level_comment_id: None,
-            node_id,
-            html_url,
-            body,
-            author_login,
-            created_at,
-            effective_at,
-        }),
-        "pr_issue_comments" => Some(RawSurfaceItem {
-            key: CommentKey::IssueComment(id),
-            target_label: format!("PR #{target_number}"),
-            thread_key: format!("pr:{target_number}"),
-            thread_ref: ThreadRef::PullConversation(target_number),
-            top_level_comment_id: None,
-            node_id,
-            html_url,
-            body,
-            author_login,
-            created_at,
-            effective_at,
-        }),
-        "pr_reviews" => Some(RawSurfaceItem {
-            key: CommentKey::PrReview(id),
-            target_label: format!("PR #{target_number} review"),
-            thread_key: format!("pr:{target_number}"),
-            thread_ref: ThreadRef::PullConversation(target_number),
-            top_level_comment_id: None,
-            node_id,
-            html_url,
-            body,
-            author_login,
-            created_at,
-            effective_at,
-        }),
-        "pr_review_comments" => {
-            let top_level = value["in_reply_to_id"].as_u64().unwrap_or(id);
-            Some(RawSurfaceItem {
-                key: CommentKey::PrReviewComment(id),
-                target_label: format!("PR #{target_number} review thread"),
-                thread_key: format!("pr-thread:{target_number}:{top_level}"),
-                thread_ref: ThreadRef::PullReviewThread {
-                    pr_number: target_number,
-                    top_level_comment_id: top_level,
-                },
-                top_level_comment_id: Some(top_level),
-                node_id,
-                html_url,
-                body,
-                author_login,
-                created_at,
-                effective_at,
-            })
-        }
-        _ => None,
-    }
-}
-
-fn ensure_roles(
-    gh: &GitHub,
-    writers: &[CommentWriter],
-    cache: &mut BTreeMap<String, CollaboratorRole>,
-) -> Result<(), GitHubError> {
-    for writer in writers {
-        if writer.is_bot {
-            continue;
-        }
-        let lower = writer.login.to_ascii_lowercase();
-        if cache.contains_key(&lower) {
-            continue;
-        }
-        let role = gh.collaborator_role(&writer.login)?;
-        cache.insert(lower, role);
-    }
-    Ok(())
-}
-
 fn assemble_thread_context(
     gh: &GitHub,
-    trigger: &RawSurfaceItem,
+    trigger: &ObservedSurfaceItem,
     cursor: Option<&MentionCursor>,
     configured_app_logins: &[String],
     role_cache: &mut BTreeMap<String, CollaboratorRole>,

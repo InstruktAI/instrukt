@@ -244,7 +244,7 @@ impl TodoRecord {
     pub fn orchestrator_session(&self) -> Option<&SessionRef> {
         let orchestrator_role = RoleName::parse(instrukt_core::config::TODO_OWNER_ROLE).ok()?;
         let is_driver = |binding: &&Binding| {
-            super::_ports::matches_driver_role(&binding.role, &orchestrator_role)
+            binding.role == orchestrator_role
                 && binding.attempt.assignment == instrukt_runner::interfaces::AssignmentKind::Driver
                 && binding.attempt.failed_at.is_none()
         };
@@ -668,8 +668,8 @@ mod tests {
         let mut record = reflected(2, None, None);
         record.claim = None;
         record.bindings = vec![
-            binding("work-orchestrator", Driver, Some("s1"), true, false),
-            binding("todo-orchestrator", Driver, Some("s2"), true, false),
+            binding("todo-owner", Driver, Some("s1"), true, false),
+            binding("todo-owner", Driver, Some("s2"), true, false),
             binding("todo-owner", Driver, Some("s3"), true, false),
         ];
         assert_eq!(record.orchestrator_session(), Some(&session("s3")));
@@ -679,10 +679,10 @@ mod tests {
     fn orchestrator_session_skips_later_workers_unbound_reservations_and_failed_starts() {
         use instrukt_runner::interfaces::AssignmentKind::{Child, Driver, Workspace};
         let mut record = reflected(2, None, None);
-        // Unassigned runner claim stays on record; latest bound driver (including legacy todo-orchestrator/work-orchestrator) wins.
+        // Unassigned runner claim stays on record; latest bound driver wins.
         record.bindings = vec![
-            binding("work-orchestrator", Driver, Some("s1"), true, false),
-            binding("todo-orchestrator", Driver, Some("s1b"), true, false),
+            binding("todo-owner", Driver, Some("s1"), true, false),
+            binding("todo-owner", Driver, Some("s1b"), true, false),
             binding("builder", Workspace, Some("w1"), false, false),
             binding("build-reviewer", Child, Some("r1"), false, false),
             binding("todo-owner", Driver, None, false, false),
@@ -693,11 +693,10 @@ mod tests {
 
     #[test]
     fn orchestrator_session_returns_none_without_qualifying_driver() {
-        use instrukt_runner::interfaces::AssignmentKind::{Driver, Task, Workspace};
+        use instrukt_runner::interfaces::AssignmentKind::{Task, Workspace};
         let mut record = reflected(2, None, None);
         record.claim = None;
         record.bindings = vec![
-            binding("prepare-orchestrator", Driver, Some("prep"), true, false),
             binding("task-runner", Task, Some("task"), true, false),
             binding("builder", Workspace, Some("w1"), true, false),
         ];

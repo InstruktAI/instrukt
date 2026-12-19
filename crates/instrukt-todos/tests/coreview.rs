@@ -18,7 +18,7 @@ use instrukt_runner::interfaces::{
     AutomaticReview, OpenWorkSessions, ProjectRef, Reflection, TodoKind,
 };
 use instrukt_runner::review::{PresenceAnswer, SessionPresence};
-use instrukt_runner::validators::{COREVIEW_PREFIX, RequestValidators};
+use instrukt_runner::validators::{RequestValidators, SURFACE_REVIEW_PREFIX, surface_review_key};
 use instrukt_runtime::RuntimeRegistry;
 use instrukt_todos::work::review::{
     self, ExemptRequest, RecordRequest, ReviewError, ReviewWork, Verdict,
@@ -114,7 +114,7 @@ fn sha(c: char) -> TestResult<CommitSha> {
 fn pr_validator_keys(pr: u64) -> BTreeSet<String> {
     CoreviewSurface::ALL
         .into_iter()
-        .map(|surface| format!("{COREVIEW_PREFIX}{pr}:{surface}"))
+        .map(|surface| surface_review_key(pr, surface.as_str()))
         .collect()
 }
 
@@ -152,9 +152,9 @@ fn seed_coreview_rows(
             )?;
         }
         tx.execute(
-            "INSERT INTO review_input_cursors
-                (project, pull_request, scope_key, last_comment_key, last_comment_at)
-             VALUES (?1, ?2, 'surface:pr_reviews', 'pr-review:20', ?3)",
+            "INSERT INTO github_surface_cursors
+                (project, number, scope_key, last_comment_key, last_comment_at)
+             VALUES (?1, ?2, 'review:surface:pr_reviews', 'pr-review:20', ?3)",
             params![project.as_str(), pull_request, ts],
         )?;
         Ok(())
@@ -514,13 +514,13 @@ fn export_and_import_preserve_revised_change_request_hold_and_authoritative_core
 
     let read = StateRead::open(&fixture.home)?.ok_or("missing state db")?;
     let cursor_count: i64 = read.conn().query_row(
-        "SELECT COUNT(*) FROM review_input_cursors WHERE project = ?1",
+        "SELECT COUNT(*) FROM github_surface_cursors WHERE project = ?1",
         params![fixture.slug.as_str()],
         |r| r.get(0),
     )?;
     assert_eq!(
         cursor_count, 0,
-        "review_input_cursors is external bookkeeping and must not be exported or imported"
+        "github_surface_cursors is external bookkeeping and must not be exported or imported"
     );
     let head_count: i64 = read.conn().query_row(
         "SELECT COUNT(*) FROM review_pull_heads WHERE project = ?1",
@@ -568,14 +568,35 @@ fn coreview_retirement_and_pruning_enforce_state_database_bounds() -> TestResult
     }
     validators.save(&fixture.slug, &entries)?;
 
+    // Seed a mention cursor and mention validator on PR #15 to prove review
+    // pruning leaves disjoint `mention:` scopes untouched.
+    {
+        let mut db = StateDb::open(&fixture.home)?;
+        db.write::<_, SeedError>(|tx| {
+            tx.execute(
+                "INSERT INTO github_surface_cursors
+                    (project, number, scope_key, last_comment_key, last_comment_at)
+                 VALUES (?1, 15, 'mention:todo-1:surface:pr_reviews', 'pr-review:20', ?2)",
+                params![fixture.slug.as_str(), now.to_string()],
+            )?;
+            Ok(())
+        })?;
+    }
+    validators.put_etag(
+        &fixture.slug,
+        &instrukt_runner::validators::surface_mention_key("todo-1", "pr_reviews", 15),
+        "\"m-15\"",
+    )?;
+
     // Merge `side` (PR #15) into canonical `main` and delete `dropped` (PR #30).
     merge_to_canonical(&fixture.root, &fixture.side)?;
     git::run(&fixture.root, ["branch", "-qD", "dropped"])?;
 
     // Direct prune pass with only PR #20 open:
     // - PR #15 head reached `main`: pruned from `review_pull_heads`, `review_gates`,
-    //   `review_input_cursors`, and `coreview:*` validators.
-    // - PR #30 closed: pruned from `review_input_cursors` and `coreview:*` validators.
+    //   `review:` rows in `github_surface_cursors`, and `surface:review:*` validators
+    //   while leaving `mention:` rows and validators intact.
+    // - PR #30 closed: pruned from `review:` rows in `github_surface_cursors` and `surface:review:*` validators.
     // - PR #20 still open & unmerged: kept across all tables and validators.
     let open_pulls = BTreeSet::from([20u64]);
     review::prune_coreview_state(&fixture.home, &review_project, &open_pulls)?;
@@ -588,17 +609,47 @@ fn coreview_retirement_and_pruning_enforce_state_database_bounds() -> TestResult
             |r| r.get(0),
         )?)
     };
+    let count_review_cursors = |pr: u64| -> TestResult<i64> {
+        let read = StateRead::open(&fixture.home)?.ok_or("missing state db")?;
+        Ok(read.conn().query_row(
+            "SELECT COUNT(*) FROM github_surface_cursors
+             WHERE project = ?1 AND number = ?2 AND substr(scope_key, 1, 7) = 'review:'",
+            params![fixture.slug.as_str(), pr],
+            |r| r.get(0),
+        )?)
+    };
     assert_eq!(count_in("review_pull_heads", 15)?, 0);
     assert_eq!(count_in("review_gates", 15)?, 0);
-    assert_eq!(count_in("review_input_cursors", 15)?, 0);
-    assert_eq!(count_in("review_input_cursors", 30)?, 0);
+    assert_eq!(count_review_cursors(15)?, 0);
+    assert_eq!(count_review_cursors(30)?, 0);
 
     assert_eq!(count_in("review_pull_heads", 20)?, 1);
     assert_eq!(count_in("review_gates", 20)?, 1);
-    assert_eq!(count_in("review_input_cursors", 20)?, 1);
+    assert_eq!(count_review_cursors(20)?, 1);
+
+    // Mention cursor & validator on PR #15 stayed intact.
+    let mention_cursor_count: i64 = StateRead::open(&fixture.home)?
+        .ok_or("missing state db")?
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM github_surface_cursors
+             WHERE project = ?1 AND number = 15 AND scope_key = 'mention:todo-1:surface:pr_reviews'",
+            params![fixture.slug.as_str()],
+            |r| r.get(0),
+        )?;
+    assert_eq!(mention_cursor_count, 1);
+    assert_eq!(
+        validators
+            .get_etag(
+                &fixture.slug,
+                &instrukt_runner::validators::surface_mention_key("todo-1", "pr_reviews", 15)
+            )?
+            .as_deref(),
+        Some("\"m-15\"")
+    );
 
     let remaining_keys: BTreeSet<String> = validators
-        .load_prefix(&fixture.slug, COREVIEW_PREFIX)?
+        .load_prefix(&fixture.slug, SURFACE_REVIEW_PREFIX)?
         .into_keys()
         .collect();
     assert_eq!(remaining_keys, pr_validator_keys(20));
@@ -861,27 +912,37 @@ fn todo_only_reflection_pass_prunes_and_retires_coreview_state_with_automatic_re
         )?)
     };
 
+    let count_review_cursors = |pr: u64| -> TestResult<i64> {
+        let read = StateRead::open(&fixture.home)?.ok_or("missing state db")?;
+        Ok(read.conn().query_row(
+            "SELECT COUNT(*) FROM github_surface_cursors
+             WHERE project = ?1 AND number = ?2 AND substr(scope_key, 1, 7) = 'review:'",
+            params![fixture.slug.as_str(), pr],
+            |r| r.get(0),
+        )?)
+    };
+
     // Merged PR #15 is pruned across pull heads, gates, cursors, and validators.
     assert_eq!(count_in("review_pull_heads", 15)?, 0);
     assert_eq!(count_in("review_gates", 15)?, 0);
-    assert_eq!(count_in("review_input_cursors", 15)?, 0);
+    assert_eq!(count_review_cursors(15)?, 0);
 
     // Abandoned aged unreached PR #30 is pruned (cursors/validators) AND retired
     // (pull heads, gates, owner approvals) on the todo-only reflection pass.
     assert_eq!(count_in("review_pull_heads", 30)?, 0);
     assert_eq!(count_in("review_gates", 30)?, 0);
     assert_eq!(count_in("review_owner_approvals", 30)?, 0);
-    assert_eq!(count_in("review_input_cursors", 30)?, 0);
+    assert_eq!(count_review_cursors(30)?, 0);
 
     // Active unmerged PR #20 keeps its head, gate, approval (even though aged,
     // its branch is still reached), cursor, and exact validator keys.
     assert_eq!(count_in("review_pull_heads", 20)?, 1);
     assert_eq!(count_in("review_gates", 20)?, 1);
     assert_eq!(count_in("review_owner_approvals", 20)?, 1);
-    assert_eq!(count_in("review_input_cursors", 20)?, 1);
+    assert_eq!(count_review_cursors(20)?, 1);
 
     let remaining_keys: BTreeSet<String> = validators
-        .load_prefix(&fixture.slug, COREVIEW_PREFIX)?
+        .load_prefix(&fixture.slug, SURFACE_REVIEW_PREFIX)?
         .into_keys()
         .collect();
     assert_eq!(remaining_keys, pr_validator_keys(20));

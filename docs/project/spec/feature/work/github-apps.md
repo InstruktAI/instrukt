@@ -560,7 +560,7 @@ or runtime I/O), and readers take no lock
 | `review_exemptions` | Per-commit exemptions recorded by `instrukt review exempt` or `instrukt repo commit`. |
 | `review_derived_approvals` | Derived approvals recorded by the tick or imported, together with any withdrawal (`withdrawn_at`, `uncovered`). |
 | `review_gates`, `review_owner_approvals`, `review_pull_heads` | Authoritative pull-request owner-gate holds (`owner_asked` / `owner_involved`), owner approvals (native review, verbal approval on owner's own PR, or reviewer-carried approval), and unmerged pull-request-to-head associations, all exported and imported with review evidence (`project/instrukt/spec/feature/work/state-database`). |
-| `review_input_cursors` | External bookkeeping for monotonic co-review surface cursors (not exported; rebuilt on conditional cold re-read). |
+| `github_surface_cursors` | External bookkeeping for monotonic GitHub comment/review surface cursors (disjoint `mention:…` and `review:…` scopes; not exported; rebuilt on conditional cold re-read). |
 
 No `state/review.db`, `state/review-publication.db`, or dedicated `.lock` files
 exist. Conditional ETag validators for GitHub publication and recognition reads
