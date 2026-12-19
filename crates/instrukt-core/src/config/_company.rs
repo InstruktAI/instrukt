@@ -129,48 +129,49 @@ impl Members {
     }
 }
 
+fn member_credentials_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut value = schemars::json_schema!({
+        "description": "The person's own login for that tool, never a literal value"
+    });
+    super::_schema::company_secret_field(&mut value);
+    schemars::json_schema!({
+        "type": "object",
+        "additionalProperties": value.to_value()
+    })
+}
+
+/// One person, under a member key unique within the company that follows the grammar of a project slug.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MemberWire {
+    /// The person's display name; the member key when omitted.
+    #[serde(default)]
+    #[schemars(regex(pattern = super::_schema::NON_BLANK_PATTERN))]
+    name: Option<String>,
+    /// The person's email address, by which a speaker's entry is found; two addresses differing only in case are one, and an address is listed by at most one member.
+    #[schemars(regex(pattern = "@"))]
+    email: String,
+    /// The person's own logins for the company's tools, keyed by the name an `mcp.<name>.credential` gives.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(schema_with = "member_credentials_schema")]
+    credentials: BTreeMap<String, String>,
+}
+
 /// The editor schema of a company home's `members`, admitting what
 /// [`check_members`] admits but for an address two members list, which no
 /// JSON Schema can compare across entries.
 pub(super) fn members_schema() -> serde_json::Value {
-    use super::_schema::{non_blank_pattern, secret_reference};
-    serde_json::json!({
-        "type": "object",
-        "description": "The company's people, keyed by member: what a provider cannot supply, \
-            a person's own stored logins for the company's tools. An entry carries no role \
-            and grants nothing.",
-        "propertyNames": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$"},
-        "additionalProperties": {
-            "type": "object",
-            "description": "One person, under a member key unique within the company that \
-                follows the grammar of a project slug.",
-            "additionalProperties": false,
-            "required": ["email"],
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "pattern": non_blank_pattern(),
-                    "description": "The person's display name; the member key when omitted.",
-                },
-                "email": {
-                    "type": "string",
-                    "pattern": "@",
-                    "description": "The person's email address, by which a speaker's entry is \
-                        found; two addresses differing only in case are one, and an address is \
-                        listed by at most one member.",
-                },
-                "credentials": {
-                    "type": "object",
-                    "description": "The person's own logins for the company's tools, keyed by \
-                        the name an `mcp.<name>.credential` gives.",
-                    "additionalProperties": secret_reference(
-                        "The person's own login for that tool, never a literal value",
-                        super::LayerKind::Company,
-                    ),
-                },
-            },
-        },
-    })
+    let mut schema = super::_schema::schema_for::<BTreeMap<String, MemberWire>>();
+    schema["description"] = serde_json::json!(
+        "The company's people, keyed by member: what a provider cannot supply, \
+         a person's own stored logins for the company's tools. An entry carries no role \
+         and grants nothing."
+    );
+    schema["propertyNames"] = serde_json::json!({
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]*$",
+    });
+    schema
 }
 
 /// The editor schema of a company home's `connectors` map: one named entry per
@@ -205,7 +206,7 @@ pub(super) fn connectors_schema() -> serde_json::Value {
             "purpose".to_owned(),
             serde_json::json!({
                 "type": "string",
-                "pattern": super::_schema::non_blank_pattern(),
+                "pattern": super::_schema::NON_BLANK_PATTERN,
                 "description": "short plain-language description of what this agent handles",
             }),
         );
@@ -744,32 +745,23 @@ pub(super) fn members(raw: Option<&Value>) -> Result<Members, ConfigError> {
     if let Some(first) = found.first() {
         return Err(invalid(&first.key, &first.message));
     }
-    let mut members = Vec::new();
-    for (key, entry) in raw.as_mapping().into_iter().flatten() {
-        let key =
-            ProjectSlug::parse(&key_text(key)).map_err(|e| invalid("members", &e.to_string()))?;
-        let mut member = Member {
-            name: key.to_string(),
+    let decoded: BTreeMap<String, MemberWire> =
+        serde_yaml_ng::from_value(raw.clone()).map_err(|_| {
+            invalid(
+                "members",
+                "expected a mapping of member keys to member entries",
+            )
+        })?;
+    let mut members = Vec::with_capacity(decoded.len());
+    for (key, wire) in decoded {
+        let key = ProjectSlug::parse(&key).map_err(|e| invalid("members", &e.to_string()))?;
+        let name = wire.name.unwrap_or_else(|| key.to_string());
+        members.push(Member {
             key,
-            email: String::new(),
-            credentials: BTreeMap::new(),
-        };
-        for (field, value) in entry.as_mapping().into_iter().flatten() {
-            match key_text(field).as_str() {
-                "name" => member.name = value.as_str().unwrap_or_default().to_owned(),
-                "credentials" => {
-                    for (tool, reference) in value.as_mapping().into_iter().flatten() {
-                        member.credentials.insert(
-                            key_text(tool),
-                            reference.as_str().unwrap_or_default().to_owned(),
-                        );
-                    }
-                }
-                "email" => member.email = value.as_str().unwrap_or_default().trim().to_owned(),
-                _ => {}
-            }
-        }
-        members.push(member);
+            name,
+            email: wire.email.trim().to_owned(),
+            credentials: wire.credentials,
+        });
     }
     Ok(Members(members))
 }

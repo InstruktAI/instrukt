@@ -73,15 +73,7 @@ pub fn is_valid_xkey_public(key: &str) -> bool {
 /// Whether `url` is a strictly HTTPS `ingress.url` without credentials, query,
 /// or fragment (required whenever `ingress.conversations` is non-empty).
 pub fn https_ingress_url_admitted(url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(url.trim()) else {
-        return false;
-    };
-    parsed.scheme() == "https"
-        && parsed.host().is_some()
-        && parsed.username().is_empty()
-        && parsed.password().is_none()
-        && parsed.query().is_none()
-        && parsed.fragment().is_none()
+    super::_url::is_admitted(url, super::_url::HTTPS_INGRESS_ENDPOINT)
 }
 
 /// Whether `text` is a non-blank single-line identifier without control chars.
@@ -682,6 +674,51 @@ pub(super) fn check_cross_keys(global: &Value, out: &mut Vec<KeyFinding>) {
     }
 }
 
+fn registration_map_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "additionalProperties": {
+            "type": "string",
+            "pattern": r"^[^\n\r]*\S[^\n\r]*$"
+        }
+    })
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ConversationRouteWire {
+    /// Registered push connector kind name.
+    kind: String,
+    /// Stable machine ID of the destination computer hosting the company home.
+    #[schemars(regex(pattern = "^[0-9a-f]{16,64}$"))]
+    computer: String,
+    /// Destination company slug.
+    #[schemars(regex(pattern = "^[a-z0-9][a-z0-9._-]*$"))]
+    company: String,
+    /// Destination connector key declared in the company home.
+    #[schemars(regex(pattern = "^[a-z0-9][a-z0-9._-]*$"))]
+    connector: String,
+    /// Public provider registration identifiers matching the destination connector's committed declaration.
+    #[schemars(schema_with = "registration_map_schema")]
+    registration: BTreeMap<String, String>,
+    /// Pinned NATS XKey public key of the ingress computer (remote routes only; distinct from `destination_public_key`).
+    #[serde(default)]
+    #[schemars(regex(pattern = "^X[A-Z2-7]{55}$"))]
+    ingress_public_key: Option<String>,
+    /// Pinned NATS XKey public key of the destination computer (remote routes only; distinct from `ingress_public_key`).
+    #[serde(default)]
+    #[schemars(regex(pattern = "^X[A-Z2-7]{55}$"))]
+    destination_public_key: Option<String>,
+    /// NATS XKey private seed on the ingress computer (remote routes only; resolved only on the ingress computer)
+    #[serde(default)]
+    #[schemars(transform = super::_schema::global_secret_field)]
+    ingress_private_key: Option<String>,
+    /// NATS XKey private seed on the destination computer (remote routes only; resolved only from the destination company's secrets file)
+    #[serde(default)]
+    #[schemars(transform = super::_schema::company_secret_field)]
+    destination_private_key: Option<String>,
+}
+
 /// Parses structurally valid `ingress.conversations` routes from the global
 /// layer value, rejecting malformed declarations.
 pub(super) fn parse(global: &Value) -> Result<BTreeMap<String, ConversationRoute>, ConfigError> {
@@ -700,9 +737,14 @@ pub(super) fn parse(global: &Value) -> Result<BTreeMap<String, ConversationRoute
             message: first.message.clone(),
         });
     }
-    let Some(routes_map) = raw_routes.as_mapping().filter(|m| !m.is_empty()) else {
+    let decoded: BTreeMap<String, ConversationRouteWire> =
+        serde_yaml_ng::from_value(raw_routes.clone()).map_err(|_| ConfigError::InvalidValue {
+            key: CONVERSATION_ROUTES_KEY.into(),
+            message: "expected a mapping of conversation route declarations".into(),
+        })?;
+    if decoded.is_empty() {
         return Ok(BTreeMap::new());
-    };
+    }
     let ingress_computer = ingress
         .get("computer")
         .and_then(Value::as_str)
@@ -712,72 +754,44 @@ pub(super) fn parse(global: &Value) -> Result<BTreeMap<String, ConversationRoute
             message: "conversation routes require ingress.computer".into(),
         })?;
     let mut parsed = BTreeMap::new();
-    for (token, entry) in routes_map {
-        let route_token = key_text(token);
-        let Some(fields) = entry.as_mapping() else {
-            continue;
-        };
-        let str_field = |name: &str| {
-            fields
-                .get(name)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let slug_field = |name: &str| -> Result<ProjectSlug, ConfigError> {
-            let key = join(CONVERSATION_ROUTES_KEY, &join(&route_token, name));
-            let raw = fields.get(name).and_then(Value::as_str).ok_or_else(|| {
-                ConfigError::InvalidValue {
-                    key: key.clone(),
-                    message: format!("missing {name}"),
-                }
-            })?;
-            ProjectSlug::parse(raw).map_err(|e| ConfigError::InvalidValue {
-                key,
-                message: e.to_string(),
-            })
-        };
-        let computer = fields
-            .get("computer")
-            .and_then(Value::as_str)
-            .and_then(MachineId::parse)
-            .ok_or_else(|| ConfigError::InvalidValue {
+    for (route_token, wire) in decoded {
+        let computer =
+            MachineId::parse(&wire.computer).ok_or_else(|| ConfigError::InvalidValue {
                 key: join(CONVERSATION_ROUTES_KEY, &join(&route_token, "computer")),
                 message: "invalid machine ID".into(),
             })?;
-        let registration = fields
-            .get("registration")
-            .and_then(Value::as_mapping)
-            .into_iter()
-            .flatten()
-            .filter_map(|(k, v)| v.as_str().map(|text| (key_text(k), text.to_owned())))
-            .collect();
+        let company = ProjectSlug::parse(&wire.company).map_err(|e| ConfigError::InvalidValue {
+            key: join(CONVERSATION_ROUTES_KEY, &join(&route_token, "company")),
+            message: e.to_string(),
+        })?;
+        let connector =
+            ProjectSlug::parse(&wire.connector).map_err(|e| ConfigError::InvalidValue {
+                key: join(CONVERSATION_ROUTES_KEY, &join(&route_token, "connector")),
+                message: e.to_string(),
+            })?;
         let delivery = if computer != ingress_computer {
             ConversationRouteDelivery::Remote {
                 computer,
                 pairing: RoutePairing {
-                    ingress_public_key: str_field("ingress_public_key"),
-                    destination_public_key: str_field("destination_public_key"),
-                    ingress_private_key: str_field("ingress_private_key"),
-                    destination_private_key: str_field("destination_private_key"),
+                    ingress_public_key: wire.ingress_public_key.unwrap_or_default(),
+                    destination_public_key: wire.destination_public_key.unwrap_or_default(),
+                    ingress_private_key: wire.ingress_private_key.unwrap_or_default(),
+                    destination_private_key: wire.destination_private_key.unwrap_or_default(),
                 },
             }
         } else {
             ConversationRouteDelivery::Local
         };
-        let company = slug_field("company")?;
-        let connector = slug_field("connector")?;
-        let kind = str_field("kind");
         parsed.insert(
             route_token.clone(),
             ConversationRoute {
                 route: route_token,
-                kind,
+                kind: wire.kind,
                 ingress_computer: ingress_computer.clone(),
                 delivery,
                 company,
                 connector,
-                registration,
+                registration: wire.registration,
             },
         );
     }
@@ -1064,81 +1078,26 @@ pub(super) fn route_token_from_key(key: &str) -> Option<&str> {
 
 /// Editor JSON Schema for global `ingress.conversations`.
 pub(super) fn editor_schema() -> serde_json::Value {
-    use super::_schema::secret_reference;
     use serde_json::json;
 
+    let mut schema = super::_schema::schema_for::<BTreeMap<String, ConversationRouteWire>>();
+    schema["description"] = json!(
+        "Inbound push-connector routes keyed by an opaque route token served at `POST /hooks/inbound/conversations/<route>`. Requires `ingress.computer`, `ingress.port`, and an `https://` `ingress.url`. Remote routes (`computer != ingress.computer`) additionally require explicit `tls://` `nats.cluster.url` and reciprocal XKey pairing."
+    );
+    schema["propertyNames"] = json!({
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{8,128}$",
+    });
     let push_kinds: Vec<&str> = super::_connectors::declarations()
         .iter()
         .filter(|d| d.transport.is_push())
         .map(|d| d.key)
         .collect();
-    let kind_schema = if push_kinds.is_empty() {
-        json!({
-            "type": "string",
-            "description": "Registered push connector kind name.",
-        })
-    } else {
-        json!({
+    if !push_kinds.is_empty() {
+        schema["additionalProperties"]["properties"]["kind"] = json!({
             "enum": push_kinds,
             "description": "Registered push connector kind name.",
-        })
-    };
-
-    json!({
-        "type": "object",
-        "description": "Inbound push-connector routes keyed by an opaque route token served at `POST /hooks/inbound/conversations/<route>`. Requires `ingress.computer`, `ingress.port`, and an `https://` `ingress.url`. Remote routes (`computer != ingress.computer`) additionally require explicit `tls://` `nats.cluster.url` and reciprocal XKey pairing.",
-        "propertyNames": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{8,128}$",
-        },
-        "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["kind", "computer", "company", "connector", "registration"],
-            "properties": {
-                "kind": kind_schema,
-                "computer": {
-                    "type": "string",
-                    "pattern": "^[0-9a-f]{16,64}$",
-                    "description": "Stable machine ID of the destination computer hosting the company home.",
-                },
-                "company": {
-                    "type": "string",
-                    "pattern": "^[a-z0-9][a-z0-9._-]*$",
-                    "description": "Destination company slug.",
-                },
-                "connector": {
-                    "type": "string",
-                    "pattern": "^[a-z0-9][a-z0-9._-]*$",
-                    "description": "Destination connector key declared in the company home.",
-                },
-                "registration": {
-                    "type": "object",
-                    "description": "Public provider registration identifiers matching the destination connector's committed declaration.",
-                    "additionalProperties": {
-                        "type": "string",
-                        "pattern": "^[^\\n\\r]*\\S[^\\n\\r]*$",
-                    },
-                },
-                "ingress_public_key": {
-                    "type": "string",
-                    "pattern": "^X[A-Z2-7]{55}$",
-                    "description": "Pinned NATS XKey public key of the ingress computer (remote routes only; distinct from `destination_public_key`).",
-                },
-                "destination_public_key": {
-                    "type": "string",
-                    "pattern": "^X[A-Z2-7]{55}$",
-                    "description": "Pinned NATS XKey public key of the destination computer (remote routes only; distinct from `ingress_public_key`).",
-                },
-                "ingress_private_key": secret_reference(
-                    "NATS XKey private seed on the ingress computer (remote routes only; resolved only on the ingress computer)",
-                    super::LayerKind::Global,
-                ),
-                "destination_private_key": secret_reference(
-                    "NATS XKey private seed on the destination computer (remote routes only; resolved only from the destination company's secrets file)",
-                    super::LayerKind::Company,
-                ),
-            },
-        },
-    })
+        });
+    }
+    schema
 }

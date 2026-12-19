@@ -97,14 +97,16 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     }
 }
 
+/// Safety-sweep cadence for reading GitHub event sources when webhook deliveries are missed or no ingress is configured.
+#[derive(schemars::JsonSchema)]
+#[schemars(transparent, extend("pattern" = SWEEP_PATTERN, "default" = default_sweep_text()))]
+struct SweepSchema {
+    _value: String,
+}
+
 /// JSON Schema of global-only `runner.sweep`.
 pub(super) fn json_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "string",
-        "pattern": SWEEP_PATTERN,
-        "default": default_sweep_text(),
-        "description": "Safety-sweep cadence for reading GitHub event sources when webhook deliveries are missed or no ingress is configured.",
-    })
+    super::_schema::schema_for::<SweepSchema>()
 }
 
 #[cfg(test)]

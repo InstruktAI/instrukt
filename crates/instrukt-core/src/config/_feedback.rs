@@ -5,7 +5,6 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map as JsonMap, json};
 use serde_yaml_ng::{Mapping, Value};
 
 use super::_error::{ConfigError, Finding, FindingKind};
@@ -15,8 +14,9 @@ use super::_llm::LlmAdmission;
 use super::_nats::{NATS_KEY, NatsClusterEndpoint, NatsTransport};
 use super::_notify::{Notify, parse_notify};
 use super::_runtime::resolve_runtime;
-use super::_schema::{KeyFinding, LayerKind, secret_reference};
+use super::_schema::{KeyFinding, global_secret_field, schema_for};
 use super::_secrets::{SecretSnapshot, SecretSource, SecretValue, reference};
+use super::_url::{parse_strict_literal_https, redact_url};
 use crate::home::Home;
 use crate::machine::{MachineId, existing_machine_id};
 
@@ -450,91 +450,56 @@ fn redact_destination(raw: &str) -> Option<String> {
     if raw == FEEDBACK_OFF || raw == FEEDBACK_UPSTREAM {
         return None;
     }
-    match url::Url::parse(raw) {
-        Ok(mut parsed) => {
-            if parsed.username().is_empty() && parsed.password().is_none() {
-                return None;
-            }
-            if parsed.set_username("").is_err() || parsed.set_password(None).is_err() {
-                return Some(REDACTED_SECRET_PLACEHOLDER.into());
-            }
-            Some(parsed.to_string())
-        }
-        Err(_) if raw.contains('@') => Some(REDACTED_SECRET_PLACEHOLDER.into()),
-        Err(_) => None,
-    }
+    redact_url(raw, false, REDACTED_SECRET_PLACEHOLDER)
+}
+
+/// Receive-only ingress collector settings for `/hooks/inbound/feedback` on `ingress.computer`.
+#[derive(schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FeedbackReceiverSchema {
+    /// Enable `/hooks/inbound/feedback` on the designated ingress computer (requires distinct `ingress.reactions` and TLS-first `nats.cluster.url`).
+    #[serde(default, rename = "enabled")]
+    #[schemars(extend("default" = false))]
+    _enabled: bool,
+    /// Optional shared bearer token required on `/hooks/inbound/feedback`
+    #[serde(default, rename = "secret")]
+    #[schemars(transform = global_secret_field)]
+    _secret: Option<String>,
+}
+
+/// Nightly safety-screened curation settings on `ingress.reactions`.
+#[derive(schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FeedbackCurationSchema {
+    /// Enable nightly safety-screened feedback curation on the distinct reacting computer (requires TLS-first `nats.cluster.url`, admitted `llm.screening`, selected `runner.runtime`, and explicit `runner.notify`).
+    #[serde(default, rename = "enabled")]
+    #[schemars(extend("default" = false))]
+    _enabled: bool,
+}
+
+/// Independent global product feedback sender, ingress receiver, and nightly curation opt-ins.
+#[derive(schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FeedbackSchema {
+    /// Sender destination: `off` (default, zero outbound traffic), `upstream` (https://feedback.instrukt.ai/hooks/inbound/feedback), or a literal absolute HTTPS URL without userinfo, fragments, controls, or interpolation.
+    #[serde(default, rename = "destination")]
+    #[schemars(extend("default" = FEEDBACK_OFF))]
+    _destination: Option<String>,
+    /// Optional bearer token sent by `instrukt feedback` to an authenticated collector
+    #[serde(default, rename = "secret")]
+    #[schemars(transform = global_secret_field)]
+    _secret: Option<String>,
+    /// Receive-only ingress collector settings for `/hooks/inbound/feedback` on `ingress.computer`.
+    #[serde(default, rename = "receiver")]
+    _receiver: Option<FeedbackReceiverSchema>,
+    /// Nightly safety-screened curation settings on `ingress.reactions`.
+    #[serde(default, rename = "curation")]
+    _curation: Option<FeedbackCurationSchema>,
 }
 
 /// JSON Schema of the global `feedback` mapping.
 pub(super) fn json_schema() -> serde_json::Value {
-    let receiver_props = JsonMap::from_iter([
-        (
-            KEY_ENABLED.into(),
-            json!({
-                "type": "boolean",
-                "default": false,
-                "description": "Enable `/hooks/inbound/feedback` on the designated ingress computer (requires distinct `ingress.reactions` and TLS-first `nats.cluster.url`).",
-            }),
-        ),
-        (
-            KEY_SECRET.into(),
-            secret_reference(
-                "Optional shared bearer token required on `/hooks/inbound/feedback`",
-                LayerKind::Global,
-            ),
-        ),
-    ]);
-    let curation_props = JsonMap::from_iter([(
-        KEY_ENABLED.into(),
-        json!({
-            "type": "boolean",
-            "default": false,
-            "description": "Enable nightly safety-screened feedback curation on the distinct reacting computer (requires TLS-first `nats.cluster.url`, admitted `llm.screening`, selected `runner.runtime`, and explicit `runner.notify`).",
-        }),
-    )]);
-    let top_props = JsonMap::from_iter([
-        (
-            KEY_DESTINATION.into(),
-            json!({
-                "type": "string",
-                "default": FEEDBACK_OFF,
-                "description": format!(
-                    "Sender destination: `{FEEDBACK_OFF}` (default, zero outbound traffic), `{FEEDBACK_UPSTREAM}` ({UPSTREAM_FEEDBACK_URL}), or a literal absolute HTTPS URL without userinfo, fragments, controls, or interpolation."
-                ),
-            }),
-        ),
-        (
-            KEY_SECRET.into(),
-            secret_reference(
-                "Optional bearer token sent by `instrukt feedback` to an authenticated collector",
-                LayerKind::Global,
-            ),
-        ),
-        (
-            KEY_RECEIVER.into(),
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "description": "Receive-only ingress collector settings for `/hooks/inbound/feedback` on `ingress.computer`.",
-                "properties": receiver_props,
-            }),
-        ),
-        (
-            KEY_CURATION.into(),
-            json!({
-                "type": "object",
-                "additionalProperties": false,
-                "description": "Nightly safety-screened curation settings on `ingress.reactions`.",
-                "properties": curation_props,
-            }),
-        ),
-    ]);
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "description": "Independent global product feedback sender, ingress receiver, and nightly curation opt-ins.",
-        "properties": top_props,
-    })
+    schema_for::<FeedbackSchema>()
 }
 
 fn parse_destination_value(
@@ -572,38 +537,7 @@ fn parse_destination_str(raw: &str) -> Result<Option<url::Url>, &'static str> {
             .map(Some)
             .map_err(|_| "invalid upstream feedback URL");
     }
-    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(
-            "expected `off`, `upstream`, or a literal absolute HTTPS URL without whitespace or control characters",
-        );
-    }
-    if raw.contains("${") || raw.contains('{') || raw.contains('}') {
-        return Err("feedback.destination must be a literal address without interpolation");
-    }
-    if raw.contains('#') {
-        return Err("feedback.destination must not contain a fragment");
-    }
-    let Some(after_scheme) = raw.strip_prefix("https://") else {
-        return Err("expected `off`, `upstream`, or an absolute `https://` URL");
-    };
-    let authority = after_scheme.split(['/', '?']).next().unwrap_or_default();
-    if authority.is_empty() {
-        return Err("feedback.destination must include a host");
-    }
-    if authority.contains('@') {
-        return Err("feedback.destination must not embed userinfo or credentials");
-    }
-    let parsed = url::Url::parse(raw)
-        .map_err(|_| "expected `off`, `upstream`, or a valid absolute HTTPS URL")?;
-    if parsed.scheme() != "https"
-        || parsed.host().is_none()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.fragment().is_some()
-    {
-        return Err("expected an absolute HTTPS URL with a host and no userinfo or fragment");
-    }
-    Ok(Some(parsed))
+    parse_strict_literal_https(raw).map(Some)
 }
 
 fn parse_secret_ref<'a>(
@@ -931,7 +865,9 @@ fn to_findings(document: &Path, key_findings: Vec<KeyFinding>) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{GLOBAL_SCHEMA_VERSION, Layer, PROJECT_SCHEMA_VERSION, validate};
+    use crate::config::{
+        GLOBAL_SCHEMA_VERSION, Layer, LayerKind, PROJECT_SCHEMA_VERSION, validate,
+    };
 
     fn write_file(path: &Path, content: &str) {
         if let Some(parent) = path.parent() {

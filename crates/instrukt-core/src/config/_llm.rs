@@ -6,15 +6,15 @@
 use std::fmt;
 use std::time::Duration;
 
-use serde_json::json;
 use serde_yaml_ng::Value;
 
 use super::_effective::effective_value;
 use super::_error::{ConfigError, Finding, FindingKind};
 use super::_interpolate::{join, key_text};
 use super::_layer::{Layer, read_project_usable, read_usable};
-use super::_schema::{KeyFinding, LayerKind, non_blank_pattern, secret_reference};
+use super::_schema::{KeyFinding, NON_BLANK_PATTERN, global_secret_field, schema_for};
 use super::_secrets::{SecretSnapshot, SecretSource, SecretValue, reference};
+use super::_url::{INGRESS_ENDPOINT, is_admitted, redact_url};
 use super::_validate::effective_todos_on;
 use crate::home::Home;
 
@@ -390,35 +390,9 @@ fn redact_endpoint_map(map: &mut serde_yaml_ng::Mapping) {
     }
     if let Some(url_val) = map.get_mut("url")
         && let Some(raw) = url_val.as_str()
-        && let Some(redacted) = redact_endpoint_url(raw)
+        && let Some(redacted) = redact_url(raw, true, REDACTED_SECRET_PLACEHOLDER)
     {
         *url_val = Value::String(redacted);
-    }
-}
-
-fn redact_endpoint_url(raw: &str) -> Option<String> {
-    match url::Url::parse(raw.trim()) {
-        Ok(mut parsed) => {
-            let has_sensitive = !parsed.username().is_empty()
-                || parsed.password().is_some()
-                || parsed.query().is_some()
-                || parsed.fragment().is_some();
-            if !has_sensitive {
-                return None;
-            }
-            let _ = parsed.set_username("");
-            let _ = parsed.set_password(None);
-            parsed.set_query(None);
-            parsed.set_fragment(None);
-            Some(parsed.to_string())
-        }
-        Err(_) => {
-            if raw.contains('@') || raw.contains('?') || raw.contains('#') {
-                Some(REDACTED_SECRET_PLACEHOLDER.into())
-            } else {
-                None
-            }
-        }
     }
 }
 
@@ -534,7 +508,7 @@ fn check_endpoint(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
             "url" => {
                 if !field_value
                     .as_str()
-                    .is_some_and(super::_webhooks::ingress_url_admitted)
+                    .is_some_and(|raw| is_admitted(raw, INGRESS_ENDPOINT))
                 {
                     out.push(KeyFinding::new(
                         &child,
@@ -778,73 +752,71 @@ pub(super) fn check_secrets(value: &Value, secrets: &SecretSnapshot, out: &mut V
     }
 }
 
-fn endpoint_object_schema(
-    description: &str,
-    url_description: &str,
-    model_description: &str,
-    api_key_description: &str,
-    default_timeout_secs: u64,
-) -> serde_json::Value {
-    let non_blank = non_blank_pattern();
-    json!({
-        "type": "object",
-        "description": description,
-        "required": REQUIRED_FIELDS,
-        "additionalProperties": false,
-        "properties": {
-            "url": {
-                "type": "string",
-                "format": "uri",
-                "description": url_description,
-            },
-            "model": {
-                "type": "string",
-                "pattern": non_blank,
-                "description": model_description,
-            },
-            "api_key": secret_reference(api_key_description, LayerKind::Global),
-            "timeout": {
-                "type": "integer",
-                "minimum": MIN_LLM_TIMEOUT_SECS,
-                "maximum": MAX_LLM_TIMEOUT_SECS,
-                "default": default_timeout_secs,
-                "description": "Per-request HTTP timeout in whole seconds."
-            }
-        }
-    })
+/// OpenAI-compatible chat-completions endpoint entry tried in declared failover order.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ScreeningEndpointWire {
+    /// Base URL of an OpenAI-compatible chat-completions service (`https://...`, or loopback `http://...`) with no embedded credentials, query, or fragment.
+    #[schemars(extend("format" = "uri"))]
+    url: String,
+    /// Non-empty model identifier served by the endpoint. Bring a plain model with no built-in search or browsing; instrukt performs no runtime check on which model is configured.
+    #[schemars(regex(pattern = NON_BLANK_PATTERN))]
+    model: String,
+    /// Optional API key for this screening endpoint (omit for local servers that need no key)
+    #[serde(default)]
+    #[schemars(transform = global_secret_field)]
+    api_key: Option<String>,
+    /// Per-request HTTP timeout in whole seconds.
+    #[serde(default)]
+    #[schemars(
+        range(min = MIN_LLM_TIMEOUT_SECS, max = MAX_LLM_TIMEOUT_SECS),
+        extend("default" = DEFAULT_LLM_TIMEOUT_SECS)
+    )]
+    timeout: Option<u64>,
+}
+
+/// OpenAI-compatible audio transcription endpoint (`POST {url}/audio/transcriptions`) used for company voice messages. Voice audio leaves the computer when a cloud endpoint is configured; a local server keeps audio on the computer.
+#[derive(schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TranscriptionEndpointSchema {
+    /// Base URL of an OpenAI-compatible audio transcription service (`https://...`, or loopback `http://...`) with no embedded credentials, query, or fragment. Inside an isolated company guest, loopback is the guest's own, so a host-box speech server is reachable only over `https://`.
+    #[serde(rename = "url")]
+    #[schemars(extend("format" = "uri"))]
+    _url: String,
+    /// Non-empty speech-to-text model identifier served by the endpoint.
+    #[serde(rename = "model")]
+    #[schemars(regex(pattern = NON_BLANK_PATTERN))]
+    _model: String,
+    /// Optional API key for the transcription endpoint (omit for local servers that need no key)
+    #[serde(default, rename = "api_key")]
+    #[schemars(transform = global_secret_field)]
+    _api_key: Option<String>,
+    /// Per-request HTTP timeout in whole seconds.
+    #[serde(default, rename = "timeout")]
+    #[schemars(
+        range(min = MIN_LLM_TIMEOUT_SECS, max = MAX_LLM_TIMEOUT_SECS),
+        extend("default" = DEFAULT_TRANSCRIPTION_TIMEOUT_SECS)
+    )]
+    _timeout: Option<u64>,
+}
+
+/// Direct capability-free LLM endpoints keyed by internal purpose (global layer only).
+#[derive(schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LlmSchema {
+    /// Non-empty ordered failover list of OpenAI-compatible chat-completions endpoints used by capability-free calls and `instrukt is-safe` (a single endpoint is a one-entry list; every configured entry may receive complete prompts).
+    #[serde(default, rename = "screening")]
+    #[schemars(length(min = 1))]
+    _screening: Option<Vec<ScreeningEndpointWire>>,
+    /// OpenAI-compatible audio transcription endpoint (`POST {url}/audio/transcriptions`) used for company voice messages. Voice audio leaves the computer when a cloud endpoint is configured; a local server keeps audio on the computer.
+    #[serde(default, rename = "transcription")]
+    _transcription: Option<TranscriptionEndpointSchema>,
 }
 
 /// JSON Schema describing `llm`, `llm.screening`, and `llm.transcription` in
 /// the global layer.
 pub(super) fn json_schema() -> serde_json::Value {
-    let screening_item = endpoint_object_schema(
-        "OpenAI-compatible chat-completions endpoint entry tried in declared failover order.",
-        "Base URL of an OpenAI-compatible chat-completions service (`https://...`, or loopback `http://...`) with no embedded credentials, query, or fragment.",
-        "Non-empty model identifier served by the endpoint. Bring a plain model with no built-in search or browsing; instrukt performs no runtime check on which model is configured.",
-        "Optional API key for this screening endpoint (omit for local servers that need no key)",
-        DEFAULT_LLM_TIMEOUT_SECS,
-    );
-    let transcription = endpoint_object_schema(
-        "OpenAI-compatible audio transcription endpoint (`POST {url}/audio/transcriptions`) used for company voice messages. Voice audio leaves the computer when a cloud endpoint is configured; a local server keeps audio on the computer.",
-        "Base URL of an OpenAI-compatible audio transcription service (`https://...`, or loopback `http://...`) with no embedded credentials, query, or fragment. Inside an isolated company guest, loopback is the guest's own, so a host-box speech server is reachable only over `https://`.",
-        "Non-empty speech-to-text model identifier served by the endpoint.",
-        "Optional API key for the transcription endpoint (omit for local servers that need no key)",
-        DEFAULT_TRANSCRIPTION_TIMEOUT_SECS,
-    );
-    json!({
-        "type": "object",
-        "description": "Direct capability-free LLM endpoints keyed by internal purpose (global layer only).",
-        "additionalProperties": false,
-        "properties": {
-            "screening": {
-                "type": "array",
-                "minItems": 1,
-                "description": "Non-empty ordered failover list of OpenAI-compatible chat-completions endpoints used by capability-free calls and `instrukt is-safe` (a single endpoint is a one-entry list; every configured entry may receive complete prompts).",
-                "items": screening_item,
-            },
-            "transcription": transcription,
-        }
-    })
+    schema_for::<LlmSchema>()
 }
 
 fn parse_ordered_endpoints(
@@ -880,53 +852,42 @@ fn parse_endpoint_at(
     default_timeout_secs: u64,
     secrets: Option<&SecretSnapshot>,
 ) -> Result<LlmEndpointConfig, ConfigError> {
-    let map = raw.as_mapping().ok_or_else(|| ConfigError::InvalidValue {
-        key: base.to_owned(),
-        message: "expected a mapping".into(),
-    })?;
-    let str_field = |name: &str| -> Result<&str, ConfigError> {
-        map.get(name)
-            .and_then(Value::as_str)
-            .ok_or_else(|| ConfigError::InvalidValue {
-                key: join(base, name),
-                message: "missing or invalid string".into(),
-            })
-    };
-    let url_raw = str_field("url")?.trim();
-    let url = url::Url::parse(url_raw).map_err(|err| ConfigError::InvalidValue {
+    let wire: ScreeningEndpointWire =
+        serde_yaml_ng::from_value(raw.clone()).map_err(|_| ConfigError::InvalidValue {
+            key: base.to_owned(),
+            message: "expected a valid endpoint mapping".into(),
+        })?;
+    let url = url::Url::parse(wire.url.trim()).map_err(|err| ConfigError::InvalidValue {
         key: join(base, "url"),
         message: err.to_string(),
     })?;
-    let model = str_field("model")?.trim().to_owned();
-    let api_key = match map.get("api_key").filter(|v| !v.is_null()) {
-        Some(v) => {
-            let ref_text = v.as_str().ok_or_else(|| ConfigError::InvalidValue {
-                key: join(base, "api_key"),
-                message: "expected exact ${NAME} secret reference".into(),
-            })?;
+    let api_key = match wire.api_key {
+        Some(ref_text) => {
             let secrets = secrets.ok_or_else(|| ConfigError::InvalidValue {
                 key: join(base, "api_key"),
                 message: "missing secrets snapshot".into(),
             })?;
-            Some(SecretValue::new(secrets.resolve(ref_text)?))
+            Some(SecretValue::new(secrets.resolve(&ref_text)?))
         }
         None => None,
     };
-    let timeout_secs = match map.get("timeout").filter(|v| !v.is_null()) {
-        Some(v) => v
-            .as_u64()
-            .filter(|seconds| (MIN_LLM_TIMEOUT_SECS..=MAX_LLM_TIMEOUT_SECS).contains(seconds))
-            .ok_or_else(|| ConfigError::InvalidValue {
+    let timeout_secs = match wire.timeout {
+        Some(seconds) if (MIN_LLM_TIMEOUT_SECS..=MAX_LLM_TIMEOUT_SECS).contains(&seconds) => {
+            seconds
+        }
+        Some(_) => {
+            return Err(ConfigError::InvalidValue {
                 key: join(base, "timeout"),
                 message: format!(
                     "expected an integer timeout from {MIN_LLM_TIMEOUT_SECS} to {MAX_LLM_TIMEOUT_SECS} seconds"
                 ),
-            })?,
+            });
+        }
         None => default_timeout_secs,
     };
     Ok(LlmEndpointConfig {
         url,
-        model,
+        model: wire.model.trim().to_owned(),
         api_key,
         timeout: Duration::from_secs(timeout_secs),
     })

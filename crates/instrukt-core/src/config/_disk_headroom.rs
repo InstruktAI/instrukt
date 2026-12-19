@@ -167,17 +167,24 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     }
 }
 
-/// JSON Schema of global-only `runner.disk_headroom_floor`.
-pub(super) fn json_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "integer",
-        "minimum": MIN_DISK_HEADROOM_FLOOR_GIB,
-        "maximum": MAX_DISK_HEADROOM_FLOOR_GIB,
-        "default": DEFAULT_DISK_HEADROOM_FLOOR_GIB,
-        "description": format!(
+#[derive(schemars::JsonSchema)]
+#[schemars(
+    transparent,
+    extend(
+        "default" = DEFAULT_DISK_HEADROOM_FLOOR_GIB,
+        "description" = format!(
             "Minimum available disk headroom in positive whole GiB required before unattended work-phase pickup (default {DEFAULT_DISK_HEADROOM_FLOOR_GIB} GiB, fixed +{DISK_HEADROOM_RECOVERY_MARGIN_GIB} GiB recovery margin; range {MIN_DISK_HEADROOM_FLOOR_GIB}..={MAX_DISK_HEADROOM_FLOOR_GIB} GiB)."
         ),
-    })
+    )
+)]
+struct DiskHeadroomFloorSchema {
+    #[schemars(range(min = MIN_DISK_HEADROOM_FLOOR_GIB, max = MAX_DISK_HEADROOM_FLOOR_GIB))]
+    _floor_gib: u64,
+}
+
+/// JSON Schema of global-only `runner.disk_headroom_floor`.
+pub(super) fn json_schema() -> serde_json::Value {
+    super::_schema::schema_for::<DiskHeadroomFloorSchema>()
 }
 
 #[cfg(test)]
