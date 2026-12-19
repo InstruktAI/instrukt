@@ -167,7 +167,10 @@ pub(super) fn patch(
 ) -> Result<GlobalIndex, Claim> {
     let project = &contribution.project;
     for domain in &contribution.domains {
-        if let Some(owner) = owners.get(domain).filter(|owner| *owner != project) {
+        if let Some(owner) = owners
+            .get(domain)
+            .filter(|owner| *owner != project && !owner.is_release_owner())
+        {
             return Err(Claim::DomainOwned {
                 domain: domain.clone(),
                 owner: owner.clone(),
@@ -177,6 +180,7 @@ pub(super) fn patch(
             e.scope == IndexScope::Global
                 && e.domain == domain.as_str()
                 && &e.source_project != project
+                && !e.source_project.is_release_owner()
         }) {
             return Err(Claim::DomainOwned {
                 domain: domain.clone(),
@@ -187,7 +191,18 @@ pub(super) fn patch(
     let mut snippets: Vec<IndexEntry> = index
         .snippets
         .iter()
-        .filter(|e| &e.source_project != project)
+        .filter(|e| {
+            if &e.source_project == project {
+                return false;
+            }
+            if e.scope == IndexScope::Global
+                && e.source_project.is_release_owner()
+                && contribution.domains.iter().any(|d| d.as_str() == e.domain)
+            {
+                return false;
+            }
+            true
+        })
         .cloned()
         .collect();
     let held: BTreeMap<&str, &ProjectSlug> = snippets

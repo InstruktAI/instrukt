@@ -329,8 +329,10 @@ fn strict_inspection_creates_no_files_in_home_or_log_destinations() {
     )
     .unwrap();
     let before = filesystem(&env.path(""));
+    // Without platform docs published yet, `--check` reports them missing
+    // while still creating zero files, locks, or logs.
     env.run(env.home(), ["install", "--check", "--json"])
-        .success();
+        .failure();
     assert_eq!(before, filesystem(&env.path("")));
     status(&env, env.home());
     assert_eq!(before, filesystem(&env.path("")));

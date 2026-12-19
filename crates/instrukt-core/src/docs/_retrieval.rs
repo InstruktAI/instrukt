@@ -31,7 +31,7 @@ use crate::git;
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug, SnippetId, TodoSlug};
 use crate::index::{DroppedEntry, GlobalIndex, IndexEntry, IndexScope};
-use crate::publication::{PublishedRecord, position_owners};
+use crate::publication::{PublishedRecord, ReleaseRecord, position_owners};
 
 /// Caller relationship governing snippet visibility admission across
 /// retrieval (`project/instrukt/spec/feature/docs/progressive-retrieval`).
@@ -463,6 +463,19 @@ fn source_line(
     owner: &ProjectSlug,
     folder: &str,
 ) -> Result<Option<String>, DocsError> {
+    if owner.is_release_owner() {
+        let Some(record) = ReleaseRecord::load(home)? else {
+            return Ok(None);
+        };
+        return Ok(Some(match record.commit {
+            Some(commit) => format!(
+                "# Source of {name}: instrukt release {} — commit {}",
+                record.version,
+                commit.as_str()
+            ),
+            None => format!("# Source of {name}: instrukt release {}", record.version),
+        }));
+    }
     let Some(record) = PublishedRecord::load(home, owner)? else {
         return Ok(None);
     };
@@ -1260,6 +1273,17 @@ impl<'i> Reader<'i> {
         {
             let root = &target.root;
             return Ok(root.join(entry_rel(entry)?).display().to_string());
+        }
+        if entry.source_project.is_release_owner() {
+            return Ok(match ReleaseRecord::load(self.home)? {
+                Some(record) => match record.commit {
+                    Some(commit) => {
+                        format!("instrukt release {} ({})", record.version, commit.as_str())
+                    }
+                    None => format!("instrukt release {}", record.version),
+                },
+                None => NOT_RECORDED.to_owned(),
+            });
         }
         let record = PublishedRecord::load(self.home, &entry.source_project)?;
         Ok(match (record, published_source(&entry.id)) {

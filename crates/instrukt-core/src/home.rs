@@ -304,6 +304,16 @@ impl Home {
         self.publication_state_dir().join("claims")
     }
 
+    /// `~/.instrukt/state/publication/release/record.yaml` — provenance of the
+    /// release-carried platform documentation published into this home. Stored
+    /// in a subfolder so [`crate::publication::PublishedRecord::load_all`]
+    /// treats only local checkout records as adopted projects.
+    pub fn release_publication_record(&self) -> PathBuf {
+        self.publication_state_dir()
+            .join("release")
+            .join("record.yaml")
+    }
+
     /// `~/.instrukt/state/hook-runs/<key>/` — each hook section's last run
     /// in one repository, keyed by its git common directory.
     pub fn hook_runs_dir(&self, key: &str) -> PathBuf {

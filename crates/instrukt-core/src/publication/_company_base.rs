@@ -222,7 +222,7 @@ fn required_text(
     })
 }
 
-fn inventory_digest(files: &BTreeMap<String, &[u8]>) -> String {
+pub(super) fn inventory_digest(files: &BTreeMap<String, &[u8]>) -> String {
     let mut hash = Sha256::new();
     for (path, bytes) in files {
         hash.update((path.len() as u64).to_be_bytes());

@@ -51,6 +51,7 @@ impl Fixture {
             migrated: false,
             defer_runner_restart: false,
             meter: &self.meter,
+            release_docs: None,
         })
     }
 }
