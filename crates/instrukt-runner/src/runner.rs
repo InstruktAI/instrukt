@@ -286,6 +286,9 @@ pub(super) fn tick_phase(
         cx.wiring.company.as_deref(),
         now,
     );
+    if let Some(company) = cx.wiring.company.as_deref() {
+        crate::mcp::complete_pending_company_sign_ins(cx.home, cx.env, company, cx.meter, now);
+    }
     crate::outside_calls::notify_nearing_allowances(
         cx.home,
         admitted.global(),

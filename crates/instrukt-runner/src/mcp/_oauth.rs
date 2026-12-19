@@ -1691,26 +1691,80 @@ pub fn complete_pending_company_sign_ins(
             .map_err(|err| err.to_string())
     };
     for (state_digest, company_raw, person, server_raw) in candidates {
-        let Ok(Some(entry)) = store.claim(&state_digest) else {
-            continue;
-        };
+        match store.has_return(&state_digest) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => {
+                tracing::warn!(
+                    target: "instrukt_runner::mcp",
+                    event = "late_sign_in_peek_failed",
+                    company = %company_raw,
+                    server = %server_raw,
+                    %error,
+                );
+                continue;
+            }
+        }
         let Ok(company) = ProjectSlug::parse(&company_raw) else {
+            tracing::warn!(
+                target: "instrukt_runner::mcp",
+                event = "late_sign_in_deferred",
+                company = %company_raw,
+                server = %server_raw,
+                reason = "invalid company slug",
+            );
             continue;
         };
         let Ok(server_slug) = ProjectSlug::parse(&server_raw) else {
+            tracing::warn!(
+                target: "instrukt_runner::mcp",
+                event = "late_sign_in_deferred",
+                company = %company,
+                server = %server_raw,
+                reason = "invalid server slug",
+            );
             continue;
         };
-        let Ok(servers) = Configuration::load_company(home, &company)
+        let servers = match Configuration::load_company(home, &company)
             .and_then(|cfg| cfg.mcp_servers(LayerKind::Company))
-        else {
-            continue;
+        {
+            Ok(servers) => servers,
+            Err(error) => {
+                tracing::warn!(
+                    target: "instrukt_runner::mcp",
+                    event = "late_sign_in_deferred",
+                    company = %company,
+                    server = %server_slug,
+                    reason = "company configuration unavailable",
+                    %error,
+                );
+                continue;
+            }
         };
         let Some(server) = servers.get(&server_slug) else {
+            tracing::warn!(
+                target: "instrukt_runner::mcp",
+                event = "late_sign_in_deferred",
+                company = %company,
+                server = %server_slug,
+                reason = "server no longer declared",
+            );
             continue;
         };
         let pending = {
-            let Ok(mut db) = StateDb::open(home) else {
-                continue;
+            let mut db = match StateDb::open(home) {
+                Ok(db) => db,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "instrukt_runner::mcp",
+                        event = "late_sign_in_deferred",
+                        company = %company,
+                        server = %server_slug,
+                        reason = "state database unavailable",
+                        %error,
+                    );
+                    continue;
+                }
             };
             let path = db.path().to_path_buf();
             match db.write::<_, StateDbError>(|tx| {
@@ -1728,10 +1782,39 @@ pub fn complete_pending_company_sign_ins(
                 {
                     pending
                 }
+                Ok(Some(Err(error))) => {
+                    tracing::warn!(
+                        target: "instrukt_runner::mcp",
+                        event = "late_sign_in_deferred",
+                        company = %company,
+                        server = %server_slug,
+                        reason = "pending sign-in credential decryption failed",
+                        %error,
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "instrukt_runner::mcp",
+                        event = "late_sign_in_deferred",
+                        company = %company,
+                        server = %server_slug,
+                        reason = "pending sign-in read failed",
+                        %error,
+                    );
+                    continue;
+                }
                 _ => continue,
             }
         };
         if pending.resource != server.url {
+            tracing::warn!(
+                target: "instrukt_runner::mcp",
+                event = "late_sign_in_deferred",
+                company = %company,
+                server = %server_slug,
+                reason = "server resource url changed",
+            );
             continue;
         }
         struct PendingReg {
@@ -1743,10 +1826,23 @@ pub fn complete_pending_company_sign_ins(
             secret_digest: Option<String>,
         }
         let reg_row: Option<PendingReg> = {
-            let Ok(Some(read)) = StateRead::open(home) else {
-                continue;
+            let read = match StateRead::open(home) {
+                Ok(Some(read)) => read,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "instrukt_runner::mcp",
+                        event = "late_sign_in_deferred",
+                        company = %company,
+                        server = %server_slug,
+                        reason = "state read unavailable",
+                        %error,
+                    );
+                    continue;
+                }
             };
-            read.conn()
+            match read
+                .conn()
                 .query_row(
                     "SELECT host_client, issuer, client_id, return_address, client_secret, secret_digest
                      FROM mcp_registrations
@@ -1764,8 +1860,20 @@ pub fn complete_pending_company_sign_ins(
                     },
                 )
                 .optional()
-                .ok()
-                .flatten()
+            {
+                Ok(row) => row,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "instrukt_runner::mcp",
+                        event = "late_sign_in_deferred",
+                        company = %company,
+                        server = %server_slug,
+                        reason = "registration query failed",
+                        %error,
+                    );
+                    continue;
+                }
+            }
         };
         let Some(PendingReg {
             host_client,
@@ -1776,39 +1884,114 @@ pub fn complete_pending_company_sign_ins(
             secret_digest,
         }) = reg_row
         else {
+            tracing::warn!(
+                target: "instrukt_runner::mcp",
+                event = "late_sign_in_deferred",
+                company = %company,
+                server = %server_slug,
+                reason = "registration missing or retired",
+            );
             continue;
         };
-        let Ok(auth) = discover_auth(
+        let auth = match discover_auth(
             &server.url,
             server.name.as_str(),
             "mcp.sign_in",
             Some(meter),
-        ) else {
-            continue;
+        ) {
+            Ok(auth) => auth,
+            Err(error) => {
+                tracing::warn!(
+                    target: "instrukt_runner::mcp",
+                    event = "late_sign_in_deferred",
+                    company = %company,
+                    server = %server_slug,
+                    reason = "authorization discovery failed",
+                    %error,
+                );
+                continue;
+            }
         };
         if !pinned_issuer.is_empty() && auth.issuer != pinned_issuer {
+            tracing::warn!(
+                target: "instrukt_runner::mcp",
+                event = "late_sign_in_deferred",
+                company = %company,
+                server = %server_slug,
+                reason = "discovered issuer does not match pinned registration issuer",
+            );
             continue;
         }
         let sign_in_cfg = server.sign_in.clone().unwrap_or_default();
         let client_secret = if let Some(ref host_name) = host_client {
             let Ok(slug) = ProjectSlug::parse(host_name) else {
+                tracing::warn!(
+                    target: "instrukt_runner::mcp",
+                    event = "late_sign_in_deferred",
+                    company = %company,
+                    server = %server_slug,
+                    reason = "invalid host client slug",
+                );
                 continue;
             };
-            let Ok(clients) = global.mcp_clients() else {
-                continue;
+            let clients = match global.mcp_clients() {
+                Ok(clients) => clients,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "instrukt_runner::mcp",
+                        event = "late_sign_in_deferred",
+                        company = %company,
+                        server = %server_slug,
+                        reason = "host client configuration unavailable",
+                        %error,
+                    );
+                    continue;
+                }
             };
             let Some(client) = clients.get(&slug) else {
+                tracing::warn!(
+                    target: "instrukt_runner::mcp",
+                    event = "late_sign_in_deferred",
+                    company = %company,
+                    server = %server_slug,
+                    reason = "host client no longer declared",
+                );
                 continue;
             };
             if client.issuer != pinned_issuer {
+                tracing::warn!(
+                    target: "instrukt_runner::mcp",
+                    event = "late_sign_in_deferred",
+                    company = %company,
+                    server = %server_slug,
+                    reason = "host client issuer changed",
+                );
                 continue;
             }
-            let Ok((id, secret)) = super::_registrations::host_credentials(home, client) else {
-                continue;
+            let (id, secret) = match super::_registrations::host_credentials(home, client) {
+                Ok(creds) => creds,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "instrukt_runner::mcp",
+                        event = "late_sign_in_deferred",
+                        company = %company,
+                        server = %server_slug,
+                        reason = "host client credentials unavailable",
+                        %error,
+                    );
+                    continue;
+                }
             };
             if id != client_id
                 || secret.as_deref().map(|s| sha256_hex(s.as_bytes())) != secret_digest
             {
+                tracing::warn!(
+                    target: "instrukt_runner::mcp",
+                    event = "late_sign_in_deferred",
+                    company = %company,
+                    server = %server_slug,
+                    reason = "host client credentials rotated",
+                );
                 continue;
             }
             secret
@@ -1820,7 +2003,17 @@ pub fn complete_pending_company_sign_ins(
                 .transpose()
             {
                 Ok(secret) => secret,
-                Err(_) => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "instrukt_runner::mcp",
+                        event = "late_sign_in_deferred",
+                        company = %company,
+                        server = %server_slug,
+                        reason = "company client secret unavailable",
+                        %error,
+                    );
+                    continue;
+                }
             }
         } else if let Some(ref raw) = dcr_secret {
             match state_key.decrypt(
@@ -1830,10 +2023,34 @@ pub fn complete_pending_company_sign_ins(
                 raw,
             ) {
                 Ok(plain) => Some(plain),
-                Err(_) => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "instrukt_runner::mcp",
+                        event = "late_sign_in_deferred",
+                        company = %company,
+                        server = %server_slug,
+                        reason = "dynamic registration secret decryption failed",
+                        %error,
+                    );
+                    continue;
+                }
             }
         } else {
             None
+        };
+        let entry = match store.claim(&state_digest) {
+            Ok(Some(entry)) => entry,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::warn!(
+                    target: "instrukt_runner::mcp",
+                    event = "late_sign_in_claim_failed",
+                    company = %company,
+                    server = %server_slug,
+                    %error,
+                );
+                continue;
+            }
         };
         let registration = Registration {
             return_id: pending.return_id.clone(),
@@ -1844,7 +2061,7 @@ pub fn complete_pending_company_sign_ins(
             signed_return: None,
         };
         let login_key = LoginKey::new(&company, &person, server.name.as_str());
-        let _ = complete_claimed_return(
+        if let Err(error) = complete_claimed_return(
             home,
             login_key,
             server,
@@ -1855,7 +2072,15 @@ pub fn complete_pending_company_sign_ins(
             &pending,
             entry,
             &sign_in_dm,
-        );
+        ) {
+            tracing::warn!(
+                target: "instrukt_runner::mcp",
+                event = "late_sign_in_completion_failed",
+                company = %company,
+                server = %server.name,
+                %error,
+            );
+        }
     }
 }
 
