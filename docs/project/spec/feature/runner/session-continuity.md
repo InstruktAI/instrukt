@@ -689,6 +689,17 @@ And the earlier session receives nothing more
 And no failed start is reported for the pickup
 ```
 
+### UC-SS31: A developer's session waiting on delegated or background work is neither interrupted nor reported stalled
+
+```gherkin
+Given a developer's claimed work session finished its own turn without recording completion
+And the selected runtime reports that the session is still waiting on delegated or background work
+When the runner observes the work while that delegated or background work remains live
+Then the session receives no recovery prompt
+And the developer sees no stalled-execution alert
+And once the delegated or background work finishes with no recorded completion, the runner sends a recovery prompt and reports the work stalled if the recovery turn also ends without completion
+```
+
 ## Known caveats
 
 - A legacy native admission whose original startup request is unknown remains

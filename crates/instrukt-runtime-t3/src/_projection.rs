@@ -1,4 +1,5 @@
-//! Live decoding of pinned T3 `v0.1.8` `orchestration.getThreadProjection` responses.
+//! Live decoding of pinned T3 `orchestration.getThreadProjection` and
+//! `orchestration.getThreadFamily` (`OrchestrationV2ThreadShell`) responses.
 //! Zero live operational paths open T3's `statev2.sqlite`.
 use std::path::PathBuf;
 
@@ -11,7 +12,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 
-/// A thread's status as T3 spells it in `t3 thread show`, `t3 thread list`, and projections.
+/// A thread's status as T3 spells it in `t3 thread show`, `t3 thread list`, and family shells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ThreadStatus {
@@ -57,6 +58,164 @@ impl ThreadStatus {
     }
 }
 
+/// Authoritative live operational signals from an `OrchestrationV2ThreadShell`
+/// row returned by `orchestration.getThreadFamily`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LiveShell {
+    pub(crate) status_raw: String,
+    pub(crate) status: ThreadStatus,
+    pub(crate) activity_run_status: Option<String>,
+    pub(crate) has_pending_runtime_request: bool,
+    pub(crate) has_pending_background_tasks: bool,
+    pub(crate) blocked_on_thread_wait: bool,
+}
+
+impl LiveShell {
+    /// Translates T3's live shell signals into neutral operational state and
+    /// native status spelling.
+    pub(crate) fn operational_state(
+        &self,
+        projection_pending_requests: u64,
+    ) -> (SessionState, String) {
+        if self.status.state() == SessionState::NeedsInput
+            || self.has_pending_runtime_request
+            || projection_pending_requests > 0
+        {
+            (SessionState::NeedsInput, self.status_raw.clone())
+        } else if self.status.state() == SessionState::Running {
+            (SessionState::Running, self.status_raw.clone())
+        } else if let Some(ref run_status) = self.activity_run_status {
+            (SessionState::Running, run_status.clone())
+        } else if self.status.state() == SessionState::InputReady
+            && (self.has_pending_background_tasks || self.blocked_on_thread_wait)
+        {
+            (SessionState::Running, "waiting".to_owned())
+        } else {
+            (self.status.state(), self.status_raw.clone())
+        }
+    }
+
+    /// Human-readable reason when any live shell signal indicates ongoing work.
+    pub(crate) fn activity_reason(&self) -> Option<String> {
+        if matches!(
+            self.status.state(),
+            SessionState::Running | SessionState::NeedsInput
+        ) {
+            Some(format!("thread status `{}`", self.status_raw))
+        } else if let Some(ref run_status) = self.activity_run_status {
+            Some(format!("activityRunStatus `{run_status}`"))
+        } else if self.has_pending_runtime_request {
+            Some("pending runtime request".into())
+        } else if self.has_pending_background_tasks {
+            Some("pending background tasks".into())
+        } else if self.blocked_on_thread_wait {
+            Some("blocked on thread wait".into())
+        } else {
+            None
+        }
+    }
+}
+
+pub(crate) fn opt_timestamp_present(shell: &Value, field: &str) -> Result<bool, RuntimeError> {
+    match shell.get(field) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(s)) => Ok(!s.is_empty()),
+        Some(_) => Err(obs(format!(
+            "malformed `{field}` in T3 thread family shell"
+        ))),
+    }
+}
+
+pub(crate) fn opt_bg_tasks(value: Option<&Value>, surface: &str) -> Result<bool, RuntimeError> {
+    match value {
+        None => Ok(false),
+        Some(Value::Array(items)) => Ok(!items.is_empty()),
+        Some(_) => Err(obs(format!(
+            "malformed `pendingBackgroundTasks` in T3 {surface}"
+        ))),
+    }
+}
+
+pub(crate) fn opt_blocked_wait(value: Option<&Value>, surface: &str) -> Result<bool, RuntimeError> {
+    match value {
+        None => Ok(false),
+        Some(Value::Bool(blocked)) => Ok(*blocked),
+        Some(_) => Err(obs(format!(
+            "malformed `blockedOnThreadWait` in T3 {surface}"
+        ))),
+    }
+}
+
+/// Strictly parses live activity and status fields from an `OrchestrationV2ThreadShell`.
+pub(crate) fn parse_live_shell(shell: &Value) -> Result<LiveShell, RuntimeError> {
+    let raw_status = shell
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or_else(|| obs("missing or non-string `status` in T3 thread family shell"))?;
+    let status = ThreadStatus::parse(raw_status).ok_or_else(|| {
+        obs(format!(
+            "unrecognized T3 thread family shell status `{raw_status}`"
+        ))
+    })?;
+    let activity_run_status = match shell.get("activityRunStatus") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s))
+            if matches!(s.as_str(), "preparing" | "starting" | "running" | "waiting") =>
+        {
+            Some(s.clone())
+        }
+        Some(other) => {
+            return Err(obs(format!("unrecognized `activityRunStatus`: {other}")));
+        }
+    };
+    let has_pending_runtime_request = match shell.get("pendingRuntimeRequest") {
+        None | Some(Value::Null) => false,
+        Some(Value::Object(_)) => true,
+        Some(_) => {
+            return Err(obs(
+                "malformed `pendingRuntimeRequest` in T3 thread family shell",
+            ));
+        }
+    };
+    let has_pending_background_tasks =
+        opt_bg_tasks(shell.get("pendingBackgroundTasks"), "thread family shell")?;
+    let blocked_on_thread_wait =
+        opt_blocked_wait(shell.get("blockedOnThreadWait"), "thread family shell")?;
+    Ok(LiveShell {
+        status_raw: raw_status.to_owned(),
+        status,
+        activity_run_status,
+        has_pending_runtime_request,
+        has_pending_background_tasks,
+        blocked_on_thread_wait,
+    })
+}
+
+fn find_family_shell<'a>(
+    family: &'a Value,
+    thread_id: &str,
+) -> Result<Option<&'a Value>, RuntimeError> {
+    let threads = family
+        .get("threads")
+        .and_then(Value::as_array)
+        .ok_or_else(|| obs("T3 thread family response is missing `threads` array"))?;
+    let mut found = None;
+    for shell in threads {
+        if !shell.is_object() {
+            return Err(obs("T3 thread family row is not a JSON object"));
+        }
+        let id = shell
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| obs("T3 thread family row is missing non-empty `id`"))?;
+        if id == thread_id {
+            found = Some(shell);
+        }
+    }
+    Ok(found)
+}
+
 /// Native run lifecycle, distinct from the thread's coarse status vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,21 +233,6 @@ pub(crate) enum RunStatus {
 }
 
 impl RunStatus {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Preparing => "preparing",
-            Self::Queued => "queued",
-            Self::Starting => "starting",
-            Self::Running => "running",
-            Self::Waiting => "waiting",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Interrupted => "interrupted",
-            Self::Cancelled => "cancelled",
-            Self::RolledBack => "rolled_back",
-        }
-    }
-
     fn is_active(self) -> bool {
         matches!(self, Self::Starting | Self::Running | Self::Waiting)
     }
@@ -128,13 +272,11 @@ struct ProjectionThread {
     thread_id: Option<String>,
     project_id: Option<String>,
     title: Option<String>,
-    status: Option<String>,
     branch: Option<String>,
     worktree_path: Option<PathBuf>,
     archived_at: Option<String>,
     deleted_at: Option<String>,
     archived: Option<bool>,
-    pending_request_count: Option<u64>,
     model_selection: Option<ProjectionModelSelection>,
     provider_instance_id: Option<String>,
     model: Option<String>,
@@ -297,16 +439,10 @@ pub(crate) fn verify_thread_exists(
     Ok(())
 }
 
-/// Decodes a live `orchestration.getThreadProjection` payload into a neutral [`Thread`].
-pub(crate) fn decode_thread(raw: Value, expected: &SessionRef) -> Result<Thread, RuntimeError> {
-    let env = decode_envelope(raw)?;
-    decode_envelope_thread(&env, expected)
-}
-
-fn decode_envelope_thread(
+fn envelope_identity_and_presence(
     env: &ProjectionEnvelope,
     expected: &SessionRef,
-) -> Result<Thread, RuntimeError> {
+) -> Result<(SessionRef, Presence), RuntimeError> {
     let thread_id = env.thread.thread_id();
     if thread_id.is_empty() {
         return Err(obs("incomplete thread identity in projection"));
@@ -318,7 +454,6 @@ fn decode_envelope_thread(
     }
     let session = SessionRef::parse(&format!("t3:{thread_id}"))
         .map_err(|e| obs(format!("invalid projected thread id: {e}")))?;
-
     let presence = if env
         .thread
         .deleted_at
@@ -337,6 +472,169 @@ fn decode_envelope_thread(
     } else {
         Presence::Present
     };
+    Ok((session, presence))
+}
+
+fn projection_pending_requests(env: &ProjectionEnvelope) -> u64 {
+    env.runtime_requests
+        .iter()
+        .filter(|req| req.status.as_deref() == Some("pending"))
+        .count() as u64
+}
+
+/// First stage of `read_state`: decodes metadata, runs, opening input, and
+/// presence from `orchestration.getThreadProjection`. Non-present threads finish
+/// without a second RPC; present threads combine with `orchestration.getThreadFamily`.
+pub(crate) enum ProjectionRead {
+    NonPresent(Thread),
+    Present(PresentProjection),
+}
+
+pub(crate) struct PresentProjection {
+    session: SessionRef,
+    project_id: Option<String>,
+    title: Option<String>,
+    branch: Option<String>,
+    worktree: Option<PathBuf>,
+    provider: Option<String>,
+    model: Option<String>,
+    settled: bool,
+    settled_at: Option<String>,
+    run_id: Option<String>,
+    recent_turns: Vec<ObservedTurn>,
+    active_turn: Option<ActiveTurn>,
+    activity: Option<NativeActivity>,
+    native_details: Value,
+    pending_requests: u64,
+}
+
+/// Outcome when joining `orchestration.getThreadProjection` with
+/// `orchestration.getThreadFamily`.
+#[derive(Debug)]
+pub(crate) enum FamilyJoinError {
+    /// Transient split-snapshot disagreement caused by a concurrent state
+    /// transition between the projection and family RPCs (a turn finishing
+    /// between calls, or a thread archived/deleted between calls). Callers
+    /// re-read both RPCs within a small bounded retry budget before failing closed.
+    SplitSnapshot(RuntimeError),
+    /// Structural, schema, or unrecognized-value error: fail closed immediately.
+    Fatal(RuntimeError),
+}
+
+impl FamilyJoinError {
+    pub(crate) fn into_runtime_error(self) -> RuntimeError {
+        match self {
+            Self::SplitSnapshot(err) | Self::Fatal(err) => err,
+        }
+    }
+}
+
+impl PresentProjection {
+    /// Finishes decoding a present thread using T3's authoritative
+    /// `OrchestrationV2ThreadShell` from `orchestration.getThreadFamily`.
+    pub(crate) fn into_thread_with_family(self, family: Value) -> Result<Thread, FamilyJoinError> {
+        let shell_row = match find_family_shell(&family, self.session.id.as_str()) {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                return Err(FamilyJoinError::SplitSnapshot(obs(
+                    "T3 thread family omitted live thread shell",
+                )));
+            }
+            Err(err) => return Err(FamilyJoinError::Fatal(err)),
+        };
+        let branch = match shell_row.get("branch") {
+            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            Some(Value::Null | Value::String(_)) => None,
+            None => self.branch,
+            Some(_) => {
+                return Err(FamilyJoinError::Fatal(obs(
+                    "malformed `branch` in T3 thread family shell",
+                )));
+            }
+        };
+        let worktree = match shell_row.get("worktreePath") {
+            Some(Value::String(s)) if !s.is_empty() => Some(PathBuf::from(s)),
+            Some(Value::Null | Value::String(_)) => None,
+            None => self.worktree,
+            Some(_) => {
+                return Err(FamilyJoinError::Fatal(obs(
+                    "malformed `worktreePath` in T3 thread family shell",
+                )));
+            }
+        };
+        let (presence, state, native_status, interrupted, active_turn) =
+            if opt_timestamp_present(shell_row, "deletedAt").map_err(FamilyJoinError::Fatal)? {
+                (
+                    Presence::Absent,
+                    SessionState::Gone,
+                    "deleted".to_owned(),
+                    false,
+                    None,
+                )
+            } else if opt_timestamp_present(shell_row, "archivedAt")
+                .map_err(FamilyJoinError::Fatal)?
+            {
+                (
+                    Presence::Archived,
+                    SessionState::Gone,
+                    "archived".to_owned(),
+                    false,
+                    None,
+                )
+            } else {
+                let shell = parse_live_shell(shell_row).map_err(FamilyJoinError::Fatal)?;
+                let interrupted = shell.status == ThreadStatus::Interrupted;
+                let (state, native_status) = shell.operational_state(self.pending_requests);
+                (
+                    Presence::Present,
+                    state,
+                    native_status,
+                    interrupted,
+                    self.active_turn,
+                )
+            };
+        let split_turn_exit = presence == Presence::Present
+            && active_turn.is_some()
+            && matches!(state, SessionState::InputReady | SessionState::EndedFailed);
+        let lifecycle =
+            instrukt_runtime::ThreadLifecycle::from_observation(state, presence, active_turn)
+                .map_err(|err| {
+                    if split_turn_exit {
+                        FamilyJoinError::SplitSnapshot(err)
+                    } else {
+                        FamilyJoinError::Fatal(err)
+                    }
+                })?;
+        Ok(Thread {
+            session: self.session,
+            project_id: self.project_id,
+            title: self.title,
+            semantic_key: None,
+            lifecycle,
+            branch,
+            worktree,
+            provider: self.provider,
+            model: self.model,
+            interrupted,
+            settled: self.settled,
+            settled_at: self.settled_at,
+            native_status,
+            run_id: self.run_id,
+            recent_turns: self.recent_turns,
+            activity: self.activity,
+            native_details: self.native_details,
+        })
+    }
+}
+
+/// Decodes a live `orchestration.getThreadProjection` payload prior to joining
+/// with T3's authoritative `OrchestrationV2ThreadShell` for present threads.
+pub(crate) fn decode_projection(
+    raw: Value,
+    expected: &SessionRef,
+) -> Result<ProjectionRead, RuntimeError> {
+    let env = decode_envelope(raw)?;
+    let (session, presence) = envelope_identity_and_presence(&env, expected)?;
 
     let ordered_runs = sorted_runs(&env.runs);
     let mut recent_turns = Vec::with_capacity(ordered_runs.len());
@@ -344,14 +642,7 @@ fn decode_envelope_thread(
         recent_turns.push(decode_observed_turn(run)?);
     }
 
-    let pending_requests = if !env.runtime_requests.is_empty() {
-        env.runtime_requests
-            .iter()
-            .filter(|req| req.status.as_deref() == Some("pending"))
-            .count() as u64
-    } else {
-        env.thread.pending_request_count.unwrap_or(0)
-    };
+    let pending_requests = projection_pending_requests(&env);
 
     let active_run = ordered_runs
         .iter()
@@ -381,45 +672,6 @@ fn decode_envelope_thread(
         }
     } else {
         None
-    };
-
-    let native_status_str = match presence {
-        Presence::Absent => "deleted".to_owned(),
-        Presence::Archived => "archived".to_owned(),
-        Presence::Present => {
-            if let Some(status) = env.thread.status.as_deref() {
-                status.to_owned()
-            } else if let Some(run) = active_run {
-                run.status.as_str().to_owned()
-            } else if let Some(run) = ordered_runs
-                .iter()
-                .rev()
-                .find(|run| run.status.is_prestart())
-            {
-                run.status.as_str().to_owned()
-            } else if let Some(latest) = ordered_runs.last() {
-                latest.status.as_str().to_owned()
-            } else {
-                "idle".to_owned()
-            }
-        }
-    };
-
-    let (state, interrupted) = match presence {
-        Presence::Absent | Presence::Archived => (SessionState::Gone, false),
-        Presence::Present => {
-            let parsed = ThreadStatus::parse(&native_status_str).ok_or_else(|| {
-                obs(format!(
-                    "unrecognized T3 thread status `{native_status_str}`"
-                ))
-            })?;
-            let state = if pending_requests > 0 {
-                SessionState::NeedsInput
-            } else {
-                parsed.state()
-            };
-            (state, parsed == ThreadStatus::Interrupted)
-        }
     };
 
     let settled = env.thread.settled_override.as_deref() == Some("settled")
@@ -460,47 +712,118 @@ fn decode_envelope_thread(
         .or_else(|| env.thread.active_run_id.clone())
         .or_else(|| env.thread.latest_run_id.clone());
 
-    Ok(Thread {
+    let worktree = env
+        .thread
+        .worktree_path
+        .clone()
+        .filter(|p| !p.as_os_str().is_empty());
+
+    if presence != Presence::Present {
+        let native_status = match presence {
+            Presence::Absent => "deleted".to_owned(),
+            Presence::Archived => "archived".to_owned(),
+            Presence::Present => unreachable!(),
+        };
+        return Ok(ProjectionRead::NonPresent(Thread {
+            session,
+            project_id: env.thread.project_id,
+            title: env.thread.title,
+            semantic_key: None,
+            lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
+                SessionState::Gone,
+                presence,
+                None,
+            )?,
+            branch: env.thread.branch,
+            worktree,
+            provider,
+            model,
+            interrupted: false,
+            settled,
+            settled_at: env.thread.settled_at,
+            native_status,
+            run_id,
+            recent_turns,
+            activity,
+            native_details: Value::Object(env.thread.details),
+        }));
+    }
+
+    Ok(ProjectionRead::Present(PresentProjection {
         session,
-        project_id: env.thread.project_id.clone(),
-        title: env.thread.title.clone(),
-        semantic_key: None,
-        lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
-            state,
-            presence,
-            active_turn,
-        )?,
-        branch: env.thread.branch.clone(),
-        worktree: env
-            .thread
-            .worktree_path
-            .clone()
-            .filter(|p| !p.as_os_str().is_empty()),
+        project_id: env.thread.project_id,
+        title: env.thread.title,
+        branch: env.thread.branch,
+        worktree,
         provider,
         model,
-        interrupted,
         settled,
-        settled_at: env.thread.settled_at.clone(),
-        native_status: native_status_str,
+        settled_at: env.thread.settled_at,
         run_id,
         recent_turns,
+        active_turn,
         activity,
-        native_details: Value::Object(env.thread.details.clone()),
-    })
+        native_details: Value::Object(env.thread.details),
+        pending_requests,
+    }))
+}
+
+/// First stage of `observe_send`: checks presence, message acceptance, and
+/// unended runs from `orchestration.getThreadProjection`. Only an unseen
+/// message on a projection with no active run needs `orchestration.getThreadFamily`
+/// to confirm whether the thread is truly idle or parked in a background wait.
+pub(crate) enum SendRead {
+    Decided(SendEvidence),
+    NeedsShell(PendingSendCheck),
+}
+
+pub(crate) struct PendingSendCheck {
+    session: SessionRef,
+    pending_requests: u64,
+}
+
+impl PendingSendCheck {
+    pub(crate) fn into_send_evidence_with_family(
+        self,
+        family: Value,
+    ) -> Result<SendEvidence, FamilyJoinError> {
+        let shell_row = match find_family_shell(&family, self.session.id.as_str()) {
+            Ok(Some(row)) => row,
+            Ok(None) => {
+                return Err(FamilyJoinError::SplitSnapshot(obs(
+                    "T3 thread family omitted live thread shell",
+                )));
+            }
+            Err(err) => return Err(FamilyJoinError::Fatal(err)),
+        };
+        if opt_timestamp_present(shell_row, "deletedAt").map_err(FamilyJoinError::Fatal)? {
+            return Ok(SendEvidence::Presence(Presence::Absent));
+        }
+        if opt_timestamp_present(shell_row, "archivedAt").map_err(FamilyJoinError::Fatal)? {
+            return Ok(SendEvidence::Presence(Presence::Archived));
+        }
+        let shell = parse_live_shell(shell_row).map_err(FamilyJoinError::Fatal)?;
+        let (state, _) = shell.operational_state(self.pending_requests);
+        if matches!(state, SessionState::InputReady | SessionState::EndedFailed) {
+            Ok(SendEvidence::IdleWithoutInput)
+        } else {
+            Ok(SendEvidence::Unresolved)
+        }
+    }
 }
 
 /// Evaluates `observe_send` from a live `orchestration.getThreadProjection`.
 /// Restricts text matching strictly to `command_id.is_none()`.
-pub(crate) fn decode_send_evidence(
+pub(crate) fn decode_send_from_projection(
     raw: Value,
     session: &SessionRef,
     text: &str,
     command_id: Option<&str>,
-) -> Result<SendEvidence, RuntimeError> {
+) -> Result<SendRead, RuntimeError> {
     let env = decode_envelope(raw)?;
-    let thread = decode_envelope_thread(&env, session)?;
-    if thread.presence() != Presence::Present {
-        return Ok(SendEvidence::Presence(thread.presence()));
+    let (session, presence) = envelope_identity_and_presence(&env, session)?;
+    if presence != Presence::Present {
+        return Ok(SendRead::Decided(SendEvidence::Presence(presence)));
     }
     let accepted = match command_id {
         Some(id) => env.messages.iter().any(|m| m.role == "user" && m.id == id),
@@ -510,24 +833,17 @@ pub(crate) fn decode_send_evidence(
             .any(|m| m.role == "user" && m.text == text),
     };
     if accepted {
-        return Ok(SendEvidence::Accepted);
+        return Ok(SendRead::Decided(SendEvidence::Accepted));
     }
     let no_unended_run = !env.runs.iter().any(|run| run.status.is_unended());
-    let no_pending = !env
-        .runtime_requests
-        .iter()
-        .any(|req| req.status.as_deref() == Some("pending"))
-        && env.thread.pending_request_count.unwrap_or(0) == 0;
-    if no_unended_run
-        && no_pending
-        && matches!(
-            thread.state(),
-            SessionState::InputReady | SessionState::EndedFailed
-        )
-    {
-        Ok(SendEvidence::IdleWithoutInput)
+    let pending_requests = projection_pending_requests(&env);
+    if no_unended_run && pending_requests == 0 {
+        Ok(SendRead::NeedsShell(PendingSendCheck {
+            session,
+            pending_requests,
+        }))
     } else {
-        Ok(SendEvidence::Unresolved)
+        Ok(SendRead::Decided(SendEvidence::Unresolved))
     }
 }
 
@@ -561,8 +877,8 @@ pub(crate) fn decode_input_observation(
     now: Timestamp,
 ) -> Result<InputObservation, RuntimeError> {
     let env = decode_envelope(raw)?;
-    let thread = decode_envelope_thread(&env, session)?;
-    if thread.presence() != Presence::Present {
+    let (_, presence) = envelope_identity_and_presence(&env, session)?;
+    if presence != Presence::Present {
         return Err(RuntimeError::ThreadNotFound {
             thread_id: session.id.to_string(),
         });
@@ -608,7 +924,7 @@ pub(crate) fn decode_assignment_evidence(
     now: Timestamp,
 ) -> Result<AssignmentEvidence, RuntimeError> {
     let env = decode_envelope(raw)?;
-    let _thread = decode_envelope_thread(&env, session)?;
+    let _ = envelope_identity_and_presence(&env, session)?;
     let opening = env
         .messages
         .iter()
@@ -699,11 +1015,52 @@ mod tests {
         })
     }
 
+    fn base_family(status: &str) -> Value {
+        json!({
+            "snapshotSequence": 1,
+            "threads": [{
+                "id": "thread-1",
+                "status": status,
+                "activityRunStatus": null,
+                "pendingRuntimeRequest": null,
+                "pendingBackgroundTasks": [],
+                "blockedOnThreadWait": false,
+                "archivedAt": null,
+                "deletedAt": null
+            }]
+        })
+    }
+
+    fn decode_pair(projection: Value, family: Value) -> Result<Thread, FamilyJoinError> {
+        match decode_projection(projection, &session()).map_err(FamilyJoinError::Fatal)? {
+            ProjectionRead::NonPresent(thread) => Ok(thread),
+            ProjectionRead::Present(present) => present.into_thread_with_family(family),
+        }
+    }
+
+    fn completed_parent_projection() -> Value {
+        let mut proj = base_projection();
+        proj["runs"] = json!([{
+            "id": "run-1",
+            "ordinal": 1,
+            "userMessageId": "cmd-1",
+            "status": "completed",
+            "requestedAt": "2026-11-28T09:50:00Z",
+            "startedAt": "2026-11-28T09:50:01Z",
+            "completedAt": "2026-11-28T09:51:00Z"
+        }]);
+        proj["messages"] = json!([
+            {"id": "cmd-1", "role": "user", "text": "first turn", "runId": "run-1"}
+        ]);
+        proj
+    }
+
     #[test]
-    fn decodes_active_turn_and_recent_turns_from_projection() {
-        let thread = decode_thread(base_projection(), &session()).unwrap();
+    fn decodes_active_turn_and_recent_turns_from_projection_and_shell() {
+        let thread = decode_pair(base_projection(), base_family("running")).unwrap();
         assert_eq!(thread.presence(), Presence::Present);
         assert_eq!(thread.state(), SessionState::Running);
+        assert_eq!(thread.native_status, "running");
         assert_eq!(thread.provider.as_deref(), Some("codex"));
         assert_eq!(thread.model.as_deref(), Some("gpt-5"));
         let active = thread.active_turn().expect("active turn");
@@ -738,7 +1095,7 @@ mod tests {
                 "completedAt": null
             }
         ]);
-        let thread = decode_thread(proj, &session()).unwrap();
+        let thread = decode_pair(proj, base_family("queued")).unwrap();
         assert_eq!(thread.state(), SessionState::Running);
         assert_eq!(thread.active_turn(), None);
         assert_eq!(thread.recent_turns.len(), 1);
@@ -749,7 +1106,7 @@ mod tests {
     fn blank_opening_input_normalizes_to_unavailable() {
         let mut proj = base_projection();
         proj["messages"][1]["text"] = json!("   \n\t  ");
-        let thread = decode_thread(proj, &session()).unwrap();
+        let thread = decode_pair(proj, base_family("running")).unwrap();
         assert_eq!(
             thread.active_turn().unwrap().opening_input,
             OpeningInput::Unavailable
@@ -779,42 +1136,187 @@ mod tests {
     }
 
     #[test]
-    fn observe_send_restricts_text_match_strictly_to_command_id_none() {
-        let mut proj = base_projection();
-        proj["runs"] = json!([
-            {
-                "id": "run-1",
-                "ordinal": 1,
-                "userMessageId": "other-id",
-                "status": "completed",
-                "requestedAt": "2026-11-28T09:50:00Z",
-                "startedAt": "2026-11-28T09:50:01Z",
-                "completedAt": "2026-11-28T09:51:00Z"
-            }
-        ]);
+    fn observe_send_restricts_text_match_strictly_to_command_id_none_and_checks_shell() {
+        let mut proj = completed_parent_projection();
         proj["messages"] = json!([
             {"id": "other-id", "role": "user", "text": "same text", "runId": "run-1"}
         ]);
         // With command_id = Some("expected-cmd"), matching text on a different message id is NOT Accepted.
+        let SendRead::NeedsShell(pending) = decode_send_from_projection(
+            proj.clone(),
+            &session(),
+            "same text",
+            Some("expected-cmd"),
+        )
+        .unwrap() else {
+            panic!("expected shell check for unseen message on completed projection");
+        };
         assert_eq!(
-            decode_send_evidence(proj.clone(), &session(), "same text", Some("expected-cmd"))
+            pending
+                .into_send_evidence_with_family(base_family("completed"))
                 .unwrap(),
             SendEvidence::IdleWithoutInput
         );
-        // With command_id = None, matching text IS Accepted.
+        // When the shell is waiting on delegated work, the send remains Unresolved rather than IdleWithoutInput.
+        let SendRead::NeedsShell(pending) = decode_send_from_projection(
+            proj.clone(),
+            &session(),
+            "same text",
+            Some("expected-cmd"),
+        )
+        .unwrap() else {
+            panic!("expected shell check");
+        };
+        let mut waiting_family = base_family("waiting");
+        waiting_family["threads"][0]["pendingBackgroundTasks"] = json!([{"taskId": "bg-1"}]);
         assert_eq!(
-            decode_send_evidence(proj, &session(), "same text", None).unwrap(),
-            SendEvidence::Accepted
+            pending
+                .into_send_evidence_with_family(waiting_family)
+                .unwrap(),
+            SendEvidence::Unresolved
         );
+        // With command_id = None, matching text IS Accepted in one projection read.
+        let SendRead::Decided(evidence) =
+            decode_send_from_projection(proj, &session(), "same text", None).unwrap()
+        else {
+            panic!("matching text should decide without a shell read");
+        };
+        assert_eq!(evidence, SendEvidence::Accepted);
     }
 
     #[test]
-    fn unknown_status_is_an_observation_error_never_gone() {
-        let mut proj = base_projection();
-        proj["thread"]["status"] = json!("brand_new_status");
+    fn shell_waiting_and_wait_flags_hold_completed_parent_running() {
+        // Real T3 shape: last run completed, shell status is `waiting` with pendingBackgroundTasks.
+        let mut waiting = base_family("waiting");
+        waiting["threads"][0]["pendingBackgroundTasks"] = json!([{"taskId": "bg-1"}]);
+        let thread = decode_pair(completed_parent_projection(), waiting).unwrap();
+        assert_eq!(thread.state(), SessionState::Running);
+        assert_eq!(thread.native_status, "waiting");
+        assert_eq!(thread.active_turn(), None);
+
+        // Even if shell status is `idle`/`completed`, pendingBackgroundTasks, blockedOnThreadWait,
+        // or non-null activityRunStatus keep the thread Running.
+        let mut with_bg = base_family("completed");
+        with_bg["threads"][0]["pendingBackgroundTasks"] = json!([{"taskId": "bg-1"}]);
+        let thread = decode_pair(completed_parent_projection(), with_bg).unwrap();
+        assert_eq!(thread.state(), SessionState::Running);
+        assert_eq!(thread.native_status, "waiting");
+
+        let mut blocked = base_family("idle");
+        blocked["threads"][0]["blockedOnThreadWait"] = json!(true);
+        let thread = decode_pair(completed_parent_projection(), blocked).unwrap();
+        assert_eq!(thread.state(), SessionState::Running);
+        assert_eq!(thread.native_status, "waiting");
+
+        let mut act = base_family("idle");
+        act["threads"][0]["activityRunStatus"] = json!("preparing");
+        let thread = decode_pair(completed_parent_projection(), act).unwrap();
+        assert_eq!(thread.state(), SessionState::Running);
+        assert_eq!(thread.native_status, "preparing");
+
+        // When all background work clears and status is completed, the thread is InputReady.
+        let thread = decode_pair(completed_parent_projection(), base_family("completed")).unwrap();
+        assert_eq!(thread.state(), SessionState::InputReady);
+        assert_eq!(thread.native_status, "completed");
+    }
+
+    #[test]
+    fn shell_pending_input_failed_and_non_present_keep_their_own_states() {
+        // Pending runtime request takes precedence over waiting/background tasks.
+        let mut req = base_family("waiting");
+        req["threads"][0]["pendingRuntimeRequest"] = json!({"id": "req-1"});
+        req["threads"][0]["pendingBackgroundTasks"] = json!([{"taskId": "bg-1"}]);
+        let thread = decode_pair(completed_parent_projection(), req).unwrap();
+        assert_eq!(thread.state(), SessionState::NeedsInput);
+
+        // Failed end stays EndedFailed even if stale background tasks remain.
+        let mut failed = base_family("failed");
+        failed["threads"][0]["pendingBackgroundTasks"] = json!([{"taskId": "bg-1"}]);
+        let thread = decode_pair(completed_parent_projection(), failed).unwrap();
+        assert_eq!(thread.state(), SessionState::EndedFailed);
+
+        // Archived projection finishes without needing a family shell.
+        let mut archived = completed_parent_projection();
+        archived["thread"]["archivedAt"] = json!("2026-11-28T10:05:00Z");
+        let ProjectionRead::NonPresent(thread) = decode_projection(archived, &session()).unwrap()
+        else {
+            panic!("archived projection must not require a family shell read");
+        };
+        assert_eq!(thread.presence(), Presence::Archived);
+        assert_eq!(thread.state(), SessionState::Gone);
+
+        // Archived shell returned by family also decodes as Archived/Gone.
+        let mut arch_family = base_family("running");
+        arch_family["threads"][0]["archivedAt"] = json!("2026-11-28T10:05:00Z");
+        let thread = decode_pair(completed_parent_projection(), arch_family).unwrap();
+        assert_eq!(thread.presence(), Presence::Archived);
+        assert_eq!(thread.state(), SessionState::Gone);
+    }
+
+    #[test]
+    fn malformed_missing_or_disagreeing_shell_fails_closed_with_exact_classification() {
+        // Unknown status on shell -> Fatal (never retried)
         assert!(matches!(
-            decode_thread(proj, &session()),
-            Err(RuntimeError::Observation(_))
+            decode_pair(
+                completed_parent_projection(),
+                base_family("brand_new_status")
+            ),
+            Err(FamilyJoinError::Fatal(RuntimeError::Observation(_)))
         ));
+        // Missing shell row (valid empty threads[]) -> SplitSnapshot (bounded re-read, then fail closed)
+        assert!(matches!(
+            decode_pair(
+                completed_parent_projection(),
+                json!({"snapshotSequence": 1, "threads": []})
+            ),
+            Err(FamilyJoinError::SplitSnapshot(RuntimeError::Observation(_)))
+        ));
+        // Malformed pendingBackgroundTasks / blockedOnThreadWait -> Fatal
+        let mut bad_bg = base_family("completed");
+        bad_bg["threads"][0]["pendingBackgroundTasks"] = json!("not-an-array");
+        assert!(matches!(
+            decode_pair(completed_parent_projection(), bad_bg),
+            Err(FamilyJoinError::Fatal(RuntimeError::Observation(_)))
+        ));
+        let mut bad_wait = base_family("completed");
+        bad_wait["threads"][0]["blockedOnThreadWait"] = json!("yes");
+        assert!(matches!(
+            decode_pair(completed_parent_projection(), bad_wait),
+            Err(FamilyJoinError::Fatal(RuntimeError::Observation(_)))
+        ));
+        // Split-snapshot race: projection still has an active run, shell already says completed -> SplitSnapshot
+        assert!(matches!(
+            decode_pair(base_projection(), base_family("completed")),
+            Err(FamilyJoinError::SplitSnapshot(RuntimeError::Observation(_)))
+        ));
+    }
+
+    #[test]
+    fn shell_worktree_and_branch_stay_consistent_with_shell_status_across_preparation_completion() {
+        // Projection observed while worktree was still preparing (`worktreePath: null`),
+        // then preparation finished before `getThreadFamily` returned `running` + `worktreePath`.
+        let mut proj = base_projection();
+        proj["thread"]["worktreePath"] = Value::Null;
+        proj["thread"]["branch"] = json!("parser/work");
+        proj["runs"] = json!([{
+            "id": "run-1",
+            "ordinal": 1,
+            "userMessageId": "cmd-1",
+            "status": "preparing",
+            "requestedAt": "2026-11-28T10:00:00Z",
+            "startedAt": null,
+            "completedAt": null
+        }]);
+        let mut family = base_family("running");
+        family["threads"][0]["branch"] = json!("parser/work");
+        family["threads"][0]["worktreePath"] = json!("/repo/.worktrees/parser");
+        let thread = decode_pair(proj, family).unwrap();
+        assert_eq!(thread.state(), SessionState::Running);
+        assert_eq!(thread.native_status, "running");
+        assert_eq!(thread.branch.as_deref(), Some("parser/work"));
+        assert_eq!(
+            thread.worktree.as_deref(),
+            Some(std::path::Path::new("/repo/.worktrees/parser"))
+        );
     }
 }

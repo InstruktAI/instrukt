@@ -875,85 +875,176 @@ pub(crate) fn get_thread_family(
     )
 }
 
+enum ReadSessionAuth<'a> {
+    Lease(&'a ReadTokenLease),
+    OneShot(Option<Token>),
+}
+
+/// A bounded read session that reuses one `ReadTokenLease` (in long-lived mode)
+/// or one short-lived `orchestration:read` token (in one-shot mode) across a
+/// correlated `getThreadProjection` + `getThreadFamily` observation and any
+/// bounded split-snapshot re-read.
+pub(crate) struct ReadSession<'a> {
+    endpoint: url::Url,
+    auth: ReadSessionAuth<'a>,
+    deadline: Instant,
+    revoke_reserve: Duration,
+}
+
+impl<'a> ReadSession<'a> {
+    pub(crate) fn open(
+        home: &Home,
+        env: &Env,
+        lease: Option<&'a ReadTokenLease>,
+        timeout: Duration,
+    ) -> Result<Self, RuntimeError> {
+        let endpoint = server_endpoint(home, env)?;
+        let deadline = Instant::now() + timeout;
+        let (auth, revoke_reserve) = match lease {
+            Some(lease) => (ReadSessionAuth::Lease(lease), Duration::ZERO),
+            None => {
+                let revoke_reserve = REVOKE_TIMEOUT.min(timeout / 3);
+                let issue_budget = timeout
+                    .saturating_sub(revoke_reserve)
+                    .max(Duration::from_millis(250));
+                let token = Token::issue_scoped_within(
+                    "orchestration:read",
+                    "instrukt-thread-read",
+                    issue_budget,
+                )?;
+                (ReadSessionAuth::OneShot(Some(token)), revoke_reserve)
+            }
+        };
+        Ok(Self {
+            endpoint,
+            auth,
+            deadline,
+            revoke_reserve,
+        })
+    }
+
+    pub(crate) fn has_budget(&self) -> bool {
+        self.deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(self.revoke_reserve)
+            > Duration::ZERO
+    }
+
+    fn call_rpc(
+        &self,
+        tag: &'static str,
+        operation: &'static str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, RuntimeError> {
+        let now = Instant::now();
+        if now >= self.deadline {
+            return Err(RuntimeError::Observation(format!(
+                "timed out before reading T3 {operation}"
+            )));
+        }
+        let remaining = self
+            .deadline
+            .saturating_duration_since(now)
+            .saturating_sub(self.revoke_reserve)
+            .max(Duration::from_millis(200));
+        match &self.auth {
+            ReadSessionAuth::Lease(lease) => {
+                let token = lease.get_or_issue(remaining)?;
+                match rpc_within(
+                    &self.endpoint,
+                    &token,
+                    tag,
+                    operation,
+                    payload.clone(),
+                    remaining,
+                    &mut || Ok(()),
+                ) {
+                    Ok(value) => Ok(value),
+                    Err(RpcFailure::Unauthorized(_)) => {
+                        lease.invalidate_if_matching(&token);
+                        let fresh_remaining = self
+                            .deadline
+                            .saturating_duration_since(Instant::now())
+                            .max(Duration::from_millis(200));
+                        let fresh = lease.get_or_issue(fresh_remaining)?;
+                        rpc_within(
+                            &self.endpoint,
+                            &fresh,
+                            tag,
+                            operation,
+                            payload,
+                            fresh_remaining,
+                            &mut || Ok(()),
+                        )
+                        .map_err(|err| err.into_dispatch().into_inner())
+                    }
+                    Err(err) => Err(err.into_dispatch().into_inner()),
+                }
+            }
+            ReadSessionAuth::OneShot(Some(token)) => rpc_within(
+                &self.endpoint,
+                &token.secret,
+                tag,
+                operation,
+                payload,
+                remaining,
+                &mut || Ok(()),
+            )
+            .map_err(|err| err.into_dispatch().into_inner()),
+            ReadSessionAuth::OneShot(None) => Err(RuntimeError::Observation(
+                "T3 one-shot read session token already closed".into(),
+            )),
+        }
+    }
+
+    pub(crate) fn get_thread_projection(
+        &self,
+        thread_id: &str,
+    ) -> Result<serde_json::Value, RuntimeError> {
+        self.call_rpc(
+            "orchestration.getThreadProjection",
+            "thread projection",
+            json!({ "threadId": thread_id }),
+        )
+    }
+
+    pub(crate) fn get_thread_family(
+        &self,
+        thread_id: &str,
+    ) -> Result<serde_json::Value, RuntimeError> {
+        self.call_rpc(
+            "orchestration.getThreadFamily",
+            "thread family",
+            json!({ "threadId": thread_id }),
+        )
+    }
+}
+
+impl Drop for ReadSession<'_> {
+    fn drop(&mut self) {
+        if let ReadSessionAuth::OneShot(slot) = &mut self.auth
+            && let Some(mut token) = slot.take()
+        {
+            let revoke_bound = self
+                .deadline
+                .saturating_duration_since(Instant::now())
+                .min(REVOKE_TIMEOUT)
+                .max(Duration::from_millis(100));
+            if let Err(error) = token.revoke_with_timeout(revoke_bound) {
+                tracing::warn!(event = "t3_thread_read_token_cleanup_failed", %error);
+            }
+        }
+    }
+}
+
 fn read_rpc_with_lease(
     home: &Home,
     env: &Env,
     lease: Option<&ReadTokenLease>,
     request: NativeRead,
 ) -> Result<serde_json::Value, RuntimeError> {
-    let endpoint = server_endpoint(home, env)?;
-    if let Some(lease) = lease {
-        let token = lease.get_or_issue(request.timeout)?;
-        match rpc_within(
-            &endpoint,
-            &token,
-            request.tag,
-            request.operation,
-            request.payload.clone(),
-            request.timeout,
-            &mut || Ok(()),
-        ) {
-            Ok(value) => return Ok(value),
-            Err(RpcFailure::Unauthorized(_)) => {
-                lease.invalidate_if_matching(&token);
-                let fresh = lease.get_or_issue(request.timeout)?;
-                return rpc_within(
-                    &endpoint,
-                    &fresh,
-                    request.tag,
-                    request.operation,
-                    request.payload,
-                    request.timeout,
-                    &mut || Ok(()),
-                )
-                .map_err(|err| err.into_dispatch().into_inner());
-            }
-            Err(err) => return Err(err.into_dispatch().into_inner()),
-        }
-    }
-    one_shot_read(&endpoint, request)
-}
-
-fn one_shot_read(
-    endpoint: &url::Url,
-    request: NativeRead,
-) -> Result<serde_json::Value, RuntimeError> {
-    let NativeRead {
-        tag,
-        operation,
-        payload,
-        timeout,
-    } = request;
-    // Reserve REVOKE_TIMEOUT for cleanup, clamped with issue/RPC to the caller budget.
-    let deadline = Instant::now() + timeout;
-    let revoke_reserve = REVOKE_TIMEOUT.min(timeout / 3);
-    let rpc_budget = timeout
-        .saturating_sub(revoke_reserve)
-        .max(Duration::from_millis(250));
-    let mut token =
-        Token::issue_scoped_within("orchestration:read", "instrukt-thread-read", rpc_budget)?;
-    let remaining_for_rpc = deadline
-        .saturating_duration_since(Instant::now())
-        .saturating_sub(revoke_reserve)
-        .max(Duration::from_millis(200));
-    let result = rpc_within(
-        endpoint,
-        &token.secret,
-        tag,
-        operation,
-        payload,
-        remaining_for_rpc,
-        &mut || Ok(()),
-    )
-    .map_err(|err| err.into_dispatch().into_inner());
-    let revoke_bound = deadline
-        .saturating_duration_since(Instant::now())
-        .min(REVOKE_TIMEOUT)
-        .max(Duration::from_millis(100));
-    if let Err(error) = token.revoke_with_timeout(revoke_bound) {
-        tracing::warn!(event = "t3_thread_read_token_cleanup_failed", %error);
-    }
-    result
+    let session = ReadSession::open(home, env, lease, request.timeout)?;
+    session.call_rpc(request.tag, request.operation, request.payload)
 }
 
 fn decode_rpc_exit_error(
