@@ -1964,8 +1964,48 @@ fn gr8_retired_slash_commands_provenance_and_negative_guards() {
     )
     .failure();
 
-    let show_after_req = fx.normalize_show(&native_s1, &fx.project.todo(["show", "gr8-todo"]));
+    let raw_show_before_tamper = fx.project.todo(["show", "gr8-todo"]);
+    let show_after_req = fx.normalize_show(&native_s1, &raw_show_before_tamper);
     insta::assert_snapshot!("gr8-show-after-request-changes", show_after_req);
+
+    // Owner later edits and deletes the source comment: the recorded decision stands
+    // with the exact words it was given in.
+    let gr8_todo_id = fx.todo_id("gr8-todo");
+    let stamps_before_tamper = fx.stamps_in_db(&gr8_todo_id);
+    let gate_before_tamper = fx.show_json("gr8-todo")["ledger"]["gates"]["prd_approval"].clone();
+    fx.project
+        .github
+        .edit_comment(
+            flavor::REPOSITORY,
+            admin_req_changes_id,
+            "@instruktai-author Edited after recording.",
+        )
+        .unwrap();
+    fx.project
+        .github
+        .delete_comment(flavor::REPOSITORY, admin_req_changes_id)
+        .unwrap();
+    fx.project.tick_sweep();
+    assert_eq!(
+        fx.stamps_in_db(&gr8_todo_id),
+        stamps_before_tamper,
+        "post-stamp GitHub edit and deletion must leave the recorded decision unchanged"
+    );
+    let show_after_tamper = fx.normalize_show(&native_s1, &fx.project.todo(["show", "gr8-todo"]));
+    fn stamps_block(text: &str) -> &str {
+        let start = text.find("\nstamps:\n").unwrap();
+        let end = text[start + 1..].find("\nworkspace:\n").unwrap() + start + 1;
+        &text[start..end]
+    }
+    assert_eq!(
+        stamps_block(&show_after_tamper),
+        stamps_block(&show_after_req),
+        "recorded decision text must stand unchanged after owner edit and deletion"
+    );
+    assert_eq!(
+        fx.show_json("gr8-todo")["ledger"]["gates"]["prd_approval"],
+        gate_before_tamper
+    );
 }
 
 // spec: project/instrukt/spec/feature/workflow/preparation UC-PR2

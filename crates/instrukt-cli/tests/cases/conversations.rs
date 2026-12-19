@@ -1549,69 +1549,148 @@ fn a_successful_answer_without_timestamp_needs_no_read_back() {
 fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() {
     let at: jiff::Timestamp = "2026-11-19T10:00:00Z".parse().unwrap();
     let (mut c, clock) = status_company(at);
-    let channel = "D21";
-    let sender = "USTEVEN";
+    let channel = "C1";
+    let steven = "USTEVEN";
+    let anna = "UANNA";
     c.runtime.flag("separate-completion", true);
-    c.runtime.flag("start-failure", true);
     projected(&c);
-    let first = c.slack.direct(channel, sender, "Any changes?");
-    wait("the unavailable status opens", || {
-        c.slack.status(channel, &first).as_deref() == Some(UNAVAILABLE)
+
+    // 1. Healthy wait earns no unavailable notice.
+    c.runtime.flag("hold-start", true);
+    let root = c
+        .slack
+        .mention(channel, steven, "<@UAGENT> Healthy slow start?", None);
+    wait("working status appears during healthy wait", || {
+        c.slack.status(channel, &root).as_deref() == Some(WORKING)
     });
-    // Advance past 1 minute: exactly one notice posts during this runner lifetime.
-    set_clock(&clock, at + minute());
-    wait("the first outage notice posts", || notices(&c, sender) == 1);
-    set_clock(&clock, at + jiff::SignedDuration::from_mins(3));
+    wait("healthy start held", || c.runtime.start_held());
+    let t_healthy = at + jiff::SignedDuration::from_secs(90);
+    set_clock(&clock, t_healthy);
+    assert_eq!(c.slack.status(channel, &root).as_deref(), Some(WORKING));
+    assert_eq!(notices(&c, steven), 0);
+    c.runtime.flag("hold-start", false);
+    let session = started(&c, &[]);
+    c.finish_turn(&session, 0, "Healthy.");
+    wait("healthy question answered and settled", || {
+        c.answer_bodies().len() == 1 && all_turns_settled(&c)
+    });
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Healthy.");
+    assert_eq!(notices(&c, steven), 0);
+
+    // 2. Outage notifies the waiting member once; writing again during the same outage brings no
+    //    second notice.
+    c.runtime.flag("send-failure", true);
+    let t_outage = t_healthy + minute();
+    set_clock(&clock, t_outage);
+    let _first = c
+        .slack
+        .mention(channel, steven, "<@UAGENT> Any changes?", Some(&root));
+    wait("the unavailable status opens", || {
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
+    });
+    set_clock(&clock, t_outage + minute());
+    wait("the first outage notice posts", || notices(&c, steven) == 1);
+
+    let acks_before_repeat = c.slack.acknowledged().len();
+    let _repeat = c
+        .slack
+        .mention(channel, steven, "<@UAGENT> Still checking?", Some(&root));
+    wait("repeat message acknowledged", || {
+        c.slack.acknowledged().len() > acks_before_repeat
+    });
+    let t_after_repeat = t_outage + jiff::SignedDuration::from_mins(3);
+    set_clock(&clock, t_after_repeat);
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert_eq!(
-        notices(&c, sender),
+        notices(&c, steven),
         1,
-        "in-memory dedupe suppresses repeat notice within same runner lifetime"
+        "writing again during the same outage must not earn a second notice"
     );
 
-    // Runner restart resets the in-memory notice tracker so a continued outage
-    // notifies once again after 1 minute on the new runner.
+    // 3. Runner restart resets the in-memory tracker so a continued outage notifies once on the
+    //    new runner; recovery delivers Steven's answers, and another member waiting in the same
+    //    conversation gets their own notice when their turn hits an outage.
     c.runner_dies();
-    let restarted_at = at + jiff::SignedDuration::from_mins(4);
+    let restarted_at = t_after_repeat + minute();
     set_clock(&clock, restarted_at);
     c.run();
     wait("unavailable status resumes after restart", || {
-        c.slack.status(channel, &first).as_deref() == Some(UNAVAILABLE)
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
     });
     set_clock(&clock, restarted_at + minute());
     wait("fresh runner lifetime posts one notice", || {
-        notices(&c, sender) == 2
+        notices(&c, steven) == 2
     });
 
-    // Recovery + answer clears and rearms notices for a future outage.
-    c.runtime.flag("start-failure", false);
-    let session = started(&c, &[]);
-    c.finish_turn(&session, 0, "Noted.");
-    wait("first question answered and settled", || {
-        c.answer_bodies().len() == 1 && all_turns_settled(&c)
+    c.runtime.flag("send-failure", false);
+    wait("first outage turn delivered", || {
+        c.runtime.message_count(&session) == 2
     });
-    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Noted.");
+    c.finish_turn(&session, 1, "Noted.");
+    wait("first outage reply posted", || c.answer_bodies().len() == 2);
 
+    wait("repeat outage turn delivered", || {
+        c.runtime.message_count(&session) == 3
+    });
+    let acks_before_anna = c.slack.acknowledged().len();
+    let _other = c
+        .slack
+        .mention(channel, anna, "<@UAGENT> Who reviews it?", Some(&root));
+    wait("second member's message acknowledged", || {
+        c.slack.acknowledged().len() > acks_before_anna
+    });
+    let t_anna = restarted_at + jiff::SignedDuration::from_mins(2);
+    set_clock(&clock, t_anna);
     c.runtime.flag("send-failure", true);
-    let second_at = restarted_at + jiff::SignedDuration::from_mins(5);
+    c.finish_turn(&session, 2, "Still noted.");
+    wait("repeat outage reply posted", || {
+        c.answer_bodies().len() == 3
+    });
+    wait("second member's outage opens", || {
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
+    });
+    set_clock(&clock, t_anna + minute());
+    wait(
+        "another member in the same conversation gets their own notice",
+        || notices(&c, anna) == 1,
+    );
+    assert_eq!(notices(&c, steven), 2);
+    c.runtime.flag("send-failure", false);
+    wait("second member's turn delivered", || {
+        c.runtime.message_count(&session) == 4
+    });
+    c.finish_turn(&session, 3, "Ada.");
+    wait("second member answered and all turns settled", || {
+        c.answer_bodies().len() == 4 && all_turns_settled(&c)
+    });
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada.");
+
+    // 4. Recovery allows a later outage to earn a new notice, followed by the answer.
+    c.runtime.flag("send-failure", true);
+    let second_at = t_anna + jiff::SignedDuration::from_mins(5);
     set_clock(&clock, second_at);
-    let second = c.slack.direct(channel, sender, "Who reviews the release?");
+    let _later = c.slack.mention(
+        channel,
+        steven,
+        "<@UAGENT> Who signs off the release?",
+        Some(&root),
+    );
     wait("second outage opens", || {
-        c.slack.status(channel, &second).as_deref() == Some(UNAVAILABLE)
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
     });
     set_clock(&clock, second_at + minute());
     wait("rearmed notice posts for later outage", || {
-        notices(&c, sender) == 3
+        notices(&c, steven) == 3
     });
     c.runtime.flag("send-failure", false);
-    wait("second question delivered after recovery", || {
-        c.runtime.message_count(&session) == 2
+    wait("later outage question delivered after recovery", || {
+        c.runtime.message_count(&session) == 5
     });
-    c.finish_turn(&session, 1, "Ada reviews it.");
-    wait("second question answered", || {
-        c.answer_bodies().len() == 2 && all_turns_settled(&c)
+    c.finish_turn(&session, 4, "Ada signs off.");
+    wait("later outage question answered", || {
+        c.answer_bodies().len() == 5 && all_turns_settled(&c)
     });
-    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada reviews it.");
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada signs off.");
 }
 
 // spec: project/instrukt/spec/feature/company/conversations UC-CV18
