@@ -1198,9 +1198,15 @@ connectors remain `stopped`.
 Brings the schema from version 64 to version 65 in one atomic transaction under
 `state/writer.lock`:
 
-1. Refuses upgrade with an explicit error (rolling back atomically) if any open
-   row remains in `withdrawal_intents`, ensuring in-flight withdrawals are
-   settled before upgrading; once empty, drops `withdrawal_intents`.
+1. Forward-migrates any legacy `withdrawal_intents` rows before dropping
+   `withdrawal_intents`: rows with `branch_state = 'deleted'` finalize the
+   still-live todo as `removed` preserving its `ReleasedBranch` recovery commit
+   and released worktrees, mark `reflections.pending = 1`, clear
+   `reflections.etag`, and prune mention validators/cursors; rows with
+   `branch_state IN ('pending', 'partial_marker')` leave the todo live and
+   clear `reflections.etag` and mention validators so `instrukt todo remove`
+   can re-run cleanly after upgrade without blocking `instrukt install` or
+   automatic self-update.
 2. Drops `connector_states` (live connector diagnostics move to
    `state/runner-hosts.json`).
 3. Forward-migrates any remaining `connected_conversations` rows with

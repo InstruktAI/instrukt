@@ -3180,29 +3180,135 @@ mod tests {
     }
 
     #[test]
-    fn version_65_refuses_upgrade_while_withdrawal_intents_is_non_empty() {
+    fn version_65_forward_migrates_legacy_withdrawal_intents_preserving_recovery_evidence() {
         let mut conn = at_version_64();
         assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 64);
 
-        conn.execute_batch(
-            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
-             VALUES ('t-withdraw', 'demo', 'my-todo', 'change', 'withdrawing', '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1);
+        let sha = "a".repeat(40);
+        let worktrees_deleted = r#"[{"path":"/tmp/wt-released","released":true},{"path":"/tmp/wt-kept","released":false}]"#;
+        conn.execute_batch(&format!(
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, claim_machine, claim_session, claim_at, sequence)
+             VALUES
+               ('t-deleted', 'demo', 'deleted-todo', 'change', 'active', '2026-12-01T00:00:00Z', '{{\"person\":\"dev\"}}', 3, 'skip', 'm1', 't3:s1', '2026-12-01T00:00:00Z', 1),
+               ('t-pending', 'demo', 'pending-todo', 'change', 'iceboxed', '2026-12-01T00:00:00Z', '{{\"person\":\"dev\"}}', 2, 'skip', NULL, NULL, NULL, 2);
+             INSERT INTO reflections (todo_id, issue_number, issue_id, remote_revision, pending, etag, reviews, pull_closed, refusals, sign_off_reflected)
+             VALUES
+               ('t-deleted', 11, 1011, 3, 0, '\"etag-del\"', '[]', 0, '[]', 0),
+               ('t-pending', 12, 1012, 2, 0, '\"etag-pend\"', '[]', 0, '[]', 0);
+             INSERT INTO request_validators (project, request, etag, body)
+             VALUES
+               ('demo', 'surface:mention:t-deleted:issue:11', '\"e1\"', ''),
+               ('demo', 'surface:mention:t-pending:issue:12', '\"e2\"', ''),
+               ('demo', 'surface:mention:t-other:issue:99', '\"e3\"', '');
+             INSERT INTO github_surface_cursors (project, number, scope_key, last_comment_key, last_comment_at)
+             VALUES
+               ('demo', 11, 'mention:t-deleted:surface:issue', 'c1', '2026-12-01T00:00:00Z'),
+               ('demo', 12, 'mention:t-pending:surface:issue', 'c2', '2026-12-01T00:00:00Z');
              INSERT INTO withdrawal_intents (todo_id, branch, branch_head, worktrees, workspace_path, workspace, branch_state, started_at)
-             VALUES ('t-withdraw', 'my-todo/work', 'deadbeef', '[]', '/tmp/ws', 'present', 'pending', '2026-12-01T00:00:01Z');",
-        )
+             VALUES
+               ('t-deleted', 'deleted-todo/work', '{sha}', '{worktrees_deleted}', '/tmp/ws1', 'released', 'deleted', '2026-12-01T00:05:00Z'),
+               ('t-pending', 'pending-todo/work', '{sha}', '[]', '/tmp/ws2', 'present', 'pending', '2026-12-01T00:06:00Z');"
+        ))
         .unwrap();
 
-        let err = migrate(&mut conn, Path::new(":memory:")).unwrap_err();
-        assert!(
-            err.to_string().contains("withdrawal_intents"),
-            "unexpected error: {err}"
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
         );
-        // Atomic rollback: schema remains at v64 and withdrawal_intents is untouched.
-        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 64);
-        let remaining: i64 = conn
-            .query_row("SELECT count(*) FROM withdrawal_intents", [], |r| r.get(0))
+
+        // withdrawal_intents table is dropped cleanly.
+        let dropped: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='withdrawal_intents'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(remaining, 1);
+        assert_eq!(dropped, 0);
+
+        // branch_state = 'deleted' finalizes as removed preserving ReleasedBranch & released worktrees.
+        let (del_status, del_at, del_from, del_removal, del_claim, del_rev): (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+        ) = conn
+            .query_row(
+                "SELECT status, removed_at, removed_from, removal, claim_session, revision FROM todos WHERE id = 't-deleted'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .unwrap();
+        assert_eq!(del_status, "removed");
+        assert_eq!(del_at.as_deref(), Some("2026-12-01T00:05:00Z"));
+        assert_eq!(del_from.as_deref(), Some("active"));
+        assert_eq!(del_claim, None);
+        assert_eq!(del_rev, 4);
+        let parsed: serde_json::Value =
+            serde_json::from_str(del_removal.as_deref().unwrap()).unwrap();
+        assert_eq!(parsed["branch"]["name"], "deleted-todo/work");
+        assert_eq!(parsed["branch"]["head"], sha);
+        assert_eq!(parsed["worktrees"], serde_json::json!(["/tmp/wt-released"]));
+
+        // branch_state = 'pending' stays live so `instrukt todo remove` can re-run cleanly.
+        let (pend_status, pend_at, pend_removal, pend_rev): (
+            String,
+            Option<String>,
+            Option<String>,
+            i64,
+        ) = conn
+            .query_row(
+                "SELECT status, removed_at, removal, revision FROM todos WHERE id = 't-pending'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(pend_status, "iceboxed");
+        assert_eq!(pend_at, None);
+        assert_eq!(pend_removal, None);
+        assert_eq!(pend_rev, 2);
+
+        // Reflections and mention validators/cursors updated accurately.
+        let (del_pending, del_etag): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT pending, etag FROM reflections WHERE todo_id = 't-deleted'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((del_pending, del_etag), (1, None));
+        let (pend_pending, pend_etag): (i64, Option<String>) = conn
+            .query_row(
+                "SELECT pending, etag FROM reflections WHERE todo_id = 't-pending'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((pend_pending, pend_etag), (0, None));
+
+        let remaining_validators: Vec<String> = conn
+            .prepare("SELECT request FROM request_validators ORDER BY request")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            remaining_validators,
+            vec!["surface:mention:t-other:issue:99"]
+        );
+
+        let remaining_cursors: Vec<String> = conn
+            .prepare("SELECT scope_key FROM github_surface_cursors ORDER BY scope_key")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(remaining_cursors, vec!["mention:t-pending:surface:issue"]);
     }
 
     #[test]

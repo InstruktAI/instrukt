@@ -1254,8 +1254,11 @@ fn migrate_v64_subtract_runner_drift(tx: &rusqlite::Transaction<'_>) -> rusqlite
     )
 }
 
-/// Version 65: drop retired `withdrawal_intents` (refusing upgrade if any
-/// in-flight intent remains so callers settle active withdrawals first) and
+/// Version 65: forward-migrate any legacy `withdrawal_intents` rows before
+/// dropping `withdrawal_intents` (`branch_state = 'deleted'` finalizes the todo
+/// as `removed` preserving its `ReleasedBranch` recovery commit and released
+/// worktrees; `'pending'`/`'partial_marker'` leaves the todo live with cleared
+/// reflection validators so `instrukt todo remove` can re-run cleanly); drop
 /// `connector_states` (live connector diagnostics moved to
 /// `state/runner-hosts.json`); forward-migrate any remaining pre-v45
 /// `connected_conversations.needs_explicit_rollover != 0` rows by archiving
@@ -1267,19 +1270,100 @@ fn migrate_v64_subtract_runner_drift(tx: &rusqlite::Transaction<'_>) -> rusqlite
 fn migrate_v65_simplify_withdrawal_and_company_outbox(
     tx: &rusqlite::Transaction<'_>,
 ) -> rusqlite::Result<()> {
-    let open_withdrawals: i64 =
-        tx.query_row("SELECT count(*) FROM withdrawal_intents", [], |row| {
-            row.get(0)
-        })?;
-    if open_withdrawals > 0 {
-        return Err(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
-            Some(format!(
-                "cannot migrate state database to schema version 65 while {open_withdrawals} \
-                 open withdrawal intent(s) remain in withdrawal_intents; settle or finish \
-                 in-flight todo withdrawals before upgrading"
-            )),
-        ));
+    struct LegacyWithdrawalIntent {
+        todo_id: String,
+        branch: Option<String>,
+        branch_head: Option<String>,
+        worktrees: String,
+        branch_state: String,
+        started_at: String,
+    }
+    let legacy_intents: Vec<LegacyWithdrawalIntent> = {
+        let mut stmt = tx.prepare(
+            "SELECT todo_id, branch, branch_head, worktrees, branch_state, started_at
+             FROM withdrawal_intents
+             ORDER BY rowid ASC",
+        )?;
+        stmt.query_map([], |row| {
+            Ok(LegacyWithdrawalIntent {
+                todo_id: row.get(0)?,
+                branch: row.get(1)?,
+                branch_head: row.get(2)?,
+                worktrees: row.get(3)?,
+                branch_state: row.get(4)?,
+                started_at: row.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+
+    for intent in legacy_intents {
+        let surface_prefix = format!("surface:mention:{}:%", intent.todo_id);
+        tx.execute(
+            "DELETE FROM request_validators WHERE request LIKE ?1",
+            params![surface_prefix],
+        )?;
+        tx.execute(
+            "UPDATE reflections SET etag = NULL WHERE todo_id = ?1",
+            params![intent.todo_id],
+        )?;
+        if intent.branch_state == "deleted" {
+            let released_worktrees: Vec<String> =
+                serde_json::from_str::<serde_json::Value>(&intent.worktrees)
+                    .ok()
+                    .and_then(|v| v.as_array().cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|entry| entry.get("released").and_then(|r| r.as_bool()) == Some(true))
+                    .filter_map(|entry| {
+                        entry
+                            .get("path")
+                            .and_then(|p| p.as_str())
+                            .map(str::to_owned)
+                    })
+                    .collect();
+            let mut removal_obj = serde_json::Map::new();
+            if let (Some(name), Some(head)) = (
+                intent.branch.as_deref().filter(|s| !s.is_empty()),
+                intent.branch_head.as_deref().filter(|s| !s.is_empty()),
+            ) {
+                removal_obj.insert(
+                    "branch".to_owned(),
+                    serde_json::json!({ "name": name, "head": head }),
+                );
+            }
+            if !released_worktrees.is_empty() {
+                removal_obj.insert(
+                    "worktrees".to_owned(),
+                    serde_json::json!(released_worktrees),
+                );
+            }
+            let removal_json = (!removal_obj.is_empty())
+                .then(|| serde_json::Value::Object(removal_obj).to_string());
+            tx.execute(
+                "UPDATE todos
+                 SET status = 'removed',
+                     removed_at = ?1,
+                     removed_from = status,
+                     removal = ?2,
+                     claim_machine = NULL,
+                     claim_session = NULL,
+                     claim_at = NULL,
+                     revision = revision + 1
+                 WHERE id = ?3
+                   AND status IN ('active', 'iceboxed')",
+                params![intent.started_at, removal_json, intent.todo_id],
+            )?;
+            tx.execute(
+                "UPDATE reflections SET pending = 1, etag = NULL WHERE todo_id = ?1",
+                params![intent.todo_id],
+            )?;
+            let cursor_prefix = format!("mention:{}:%", intent.todo_id);
+            tx.execute(
+                "DELETE FROM github_surface_cursors WHERE scope_key LIKE ?1",
+                params![cursor_prefix],
+            )?;
+        }
     }
 
     let now = jiff::Timestamp::now().to_string();
