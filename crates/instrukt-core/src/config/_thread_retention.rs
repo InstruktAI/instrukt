@@ -21,11 +21,6 @@ pub(super) fn window_contract() -> String {
     )
 }
 
-pub(super) fn upgrade_notice() -> String {
-    "archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available"
-        .to_owned()
-}
-
 /// The published grammar of the key, as a JSON Schema pattern; [`parse`]
 /// reads the same grammar and adds the representability bound.
 pub(super) const WINDOW_PATTERN: &str = "^(off|[1-9][0-9]*[smhdw])$";

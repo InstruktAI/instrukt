@@ -2795,15 +2795,10 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     });
 
     // An earlier release left the home behind: its registered service is
-    // stopped, and its stores and machine configuration are that release's.
+    // stopped, and its stores and machine configuration are at the migration floor.
     manager.hold();
     let state = c.env.instrukt_home().join("state");
-    for base in [
-        "instrukt",
-        "history",
-        "history-requests",
-        "thread-retention",
-    ] {
+    for base in ["instrukt", "history"] {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(state.join(format!("{base}.db{suffix}")));
         }
@@ -2816,99 +2811,14 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let db_file = seed(
         "instrukt.db",
         &format!(
-            "{}\n\
-             INSERT INTO runtime_inputs (runtime, session, input_id, intent, content, state, kind, arrived_at, group_id, selected_content, waiting, accepted_at, evidence_source, evidence_at, entered_run, watch_run)\n\
-             VALUES ('t3', 'mi17-mixed', 'in-mi17-ask', 'asap', 'legacy ask', 'entered', 'review_ask', '2026-12-01T09:00:00Z', 'in-mi17-ask', 'mixed batch body', 0, '2026-12-01T09:00:05Z', 't3 adapter acceptance', '2026-12-01T09:00:05Z', 'run-mi17', 0),\n\
-                    ('t3', 'mi17-mixed', 'in-mi17-event', 'asap', 'surviving event', 'entered', 'event', '2026-12-01T09:00:01Z', 'in-mi17-ask', NULL, 0, NULL, NULL, NULL, NULL, 0);\n\
-             PRAGMA user_version = 45;",
-            include_str!("../../../instrukt-core/src/state_db/schema-v45.sql")
+            "{}\nPRAGMA user_version = 62;",
+            include_str!("../../../instrukt-core/src/state_db/schema-v62.sql")
         ),
     );
     let history_file = seed(
         "history.db",
         include_str!("../fixtures/history-before-dialogue-selection.sql"),
     );
-    let seeded_receipt = "00000000000000000000000000000001";
-    let requests_file = seed(
-        "history-requests.db",
-        &format!(
-            "CREATE TABLE requests(receipt TEXT PRIMARY KEY,source TEXT NOT NULL UNIQUE);INSERT INTO requests VALUES('{seeded_receipt}','t3:former-source');PRAGMA user_version=1;"
-        ),
-    );
-    let requests_lock = state.join("history-requests.lock");
-    std::fs::write(&requests_lock, b"").unwrap();
-    let retention_file = seed(
-        "thread-retention.db",
-        "CREATE TABLE last_pass(id INTEGER PRIMARY KEY CHECK(id=1),report TEXT NOT NULL);PRAGMA user_version=1;",
-    );
-    let legacy_review_db = seed(
-        "review.db",
-        "PRAGMA user_version = 2;
-         CREATE TABLE settlements (id INTEGER PRIMARY KEY, project TEXT NOT NULL, head TEXT NOT NULL, standing TEXT NOT NULL, cause TEXT, changed_at TEXT NOT NULL);
-         CREATE TABLE versions (settlement INTEGER NOT NULL, number INTEGER NOT NULL, verdict TEXT NOT NULL, name TEXT NOT NULL, report TEXT NOT NULL, reviewer TEXT NOT NULL, entered_by TEXT, base TEXT NOT NULL, base_on_canonical INTEGER NOT NULL, request INTEGER, unattributed TEXT NOT NULL, moment TEXT NOT NULL, recorded_at TEXT NOT NULL, recorded_on TEXT NOT NULL, PRIMARY KEY (settlement, number));
-         CREATE TABLE exemptions (project TEXT NOT NULL, commit_id TEXT NOT NULL, basis TEXT NOT NULL, declared_by TEXT, names_session INTEGER NOT NULL, recorded_at TEXT NOT NULL, recorded_on TEXT NOT NULL, PRIMARY KEY (project, commit_id));
-         CREATE TABLE imported_approvals (project TEXT NOT NULL, candidate TEXT NOT NULL, canonical TEXT NOT NULL, coverage TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, imported_at TEXT NOT NULL, PRIMARY KEY (project, candidate));
-         INSERT INTO settlements VALUES (7, 'demo', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'stands', NULL, '2026-12-01T10:00:00Z');
-         INSERT INTO versions VALUES (7, 1, 'approve', 'sha256:mi17', '# OK', 't3:rev-1', NULL, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 1, NULL, '[]', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', 'm1');
-         INSERT INTO exemptions VALUES ('demo', 'cccccccccccccccccccccccccccccccccccccccc', 'typo fix', 't3:auth-1', 1, '2026-12-01T10:00:00Z', 'm1');
-         INSERT INTO imported_approvals VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:d1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z');",
-    );
-    let legacy_pub_db = seed(
-        "review-publication.db",
-        "PRAGMA user_version = 1;
-         CREATE TABLE derived (project TEXT NOT NULL, candidate TEXT NOT NULL, canonical TEXT NOT NULL, coverage TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, recorded_at TEXT NOT NULL, withdrawn_at TEXT, uncovered TEXT, imported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project, candidate));
-         INSERT INTO derived VALUES ('demo', 'dddddddddddddddddddddddddddddddddddddddd', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '[]', 'sha256:d1', '2026-12-01T10:00:00.000Z', '2026-12-01T10:00:00Z', NULL, NULL, 1);",
-    );
-    let legacy_obs_db = seed(
-        "review-observation.db",
-        "CREATE TABLE pages(project TEXT, page INTEGER);PRAGMA user_version=1;",
-    );
-    let legacy_req_db = seed(
-        "requested-review.db",
-        "CREATE TABLE asks(id INTEGER PRIMARY KEY);PRAGMA user_version=1;",
-    );
-    for lock in [
-        "review.lock",
-        "review-publication.lock",
-        "review-observation.lock",
-        "requested-review.lock",
-    ] {
-        std::fs::write(state.join(lock), b"").unwrap();
-    }
-    // Legacy retired company-replies outbox files from an earlier release.
-    let retired_regular = [
-        state.join("company-replies.db"),
-        state.join("company-replies.db-wal"),
-        state.join("company-replies.db-shm"),
-        state.join("company-replies.lock"),
-    ];
-    for file in &retired_regular {
-        std::fs::write(file, b"legacy-outbox").unwrap();
-    }
-    let retention_lock = state.join("thread-retention.lock");
-    std::fs::write(&retention_lock, b"").unwrap();
-    let acme_dot = c.env.instrukt_home().join("companies/acme/.instrukt");
-    std::fs::create_dir_all(&acme_dot).unwrap();
-    let proposals_file = acme_dot.join("knowledge-proposals.db");
-    let proposals_lock = acme_dot.join("knowledge-proposals.lock");
-    let admin_sha = "a".repeat(40);
-    let unest_sha = "b".repeat(40);
-    Connection::open(&proposals_file)
-        .unwrap()
-        .execute_batch(&format!(
-            "CREATE TABLE proposals (\
-             company TEXT NOT NULL, commit_sha TEXT NOT NULL, branch TEXT, connector TEXT, \
-             conversation TEXT, session TEXT NOT NULL, speaker_identity TEXT, speaker_name TEXT, \
-             is_direct INTEGER, recorded_at TEXT NOT NULL, \
-             admitted INTEGER NOT NULL CHECK (admitted IN (0, 1)), cause TEXT, \
-             CHECK ((admitted = 1 AND cause IS NULL) OR (admitted = 0 AND cause IS NOT NULL)), \
-             PRIMARY KEY (company, commit_sha));\
-             INSERT INTO proposals VALUES ('acme','{admin_sha}','knowledge/pricing','slack','D1','t3:s1','U1','Ada',1,'2026-12-01T00:00:00Z',1,NULL);\
-             INSERT INTO proposals VALUES ('acme','{unest_sha}','knowledge/draft',NULL,NULL,'t3:s2',NULL,NULL,NULL,'2026-12-01T00:01:00Z',0,'runtime timeout');\
-             PRAGMA user_version = 1;"
-        ))
-        .unwrap();
-    std::fs::write(&proposals_lock, b"").unwrap();
     let global = c.env.instrukt_home().join("instrukt.yaml");
     let nats_decl = c.nats.as_ref().unwrap().declaration(&c.env, None);
     let llm_decl = if cfg!(target_os = "macos") {
@@ -2921,14 +2831,12 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         String::new()
     };
     let older_global = format!(
-        "schema_version: 9\nrunner:\n  runtime: t3\n  archive_finished_after: 14d\nmodules: {{history: true}}\n{nats_decl}{llm_decl}"
+        "schema_version: 17\nrunner:\n  runtime: t3\nmodules: {{history: true}}\n{nats_decl}{llm_decl}"
     );
     std::fs::write(&global, &older_global).unwrap();
     let agents = c.env.instrukt_home().join("agents.yaml");
-    let previous = "schema_version: 4\nroles: {planner: {tier: light}}\n";
-    std::fs::write(&agents, previous).unwrap();
-    let deployment = r#"{"schema_version":1,"digest":"earlier"}"#;
-    std::fs::write(state.join("agents-deployment.json"), deployment).unwrap();
+    let agents_body = "schema_version: 5\nroles: {planner: {class: agent}}\n";
+    std::fs::write(&agents, agents_body).unwrap();
     let state_version = |path: &std::path::Path| -> u32 {
         Connection::open(path)
             .unwrap()
@@ -2941,70 +2849,26 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             .replace(global.to_str().unwrap(), "[GLOBAL]")
             .replace(db_file.to_str().unwrap(), "[DB]")
             .replace(history_file.to_str().unwrap(), "[HISTORY]")
-            .replace(requests_file.to_str().unwrap(), "[REQUESTS]")
-            .replace(retention_file.to_str().unwrap(), "[RETENTION]")
-            .replace(proposals_file.to_str().unwrap(), "[PROPOSALS]")
             .replace(backups.to_str().unwrap(), "[BACKUPS]")
             .replace(c.env.instrukt_home().to_str().unwrap(), "[HOME]")
     };
 
-    // Checking reports every pending migration and retired/legacy store and
-    // changes nothing on disk.
+    // Checking reports every pending migration and changes nothing on disk.
     let check = c.env.run(&home, ["install", "--check", "--json"]).failure();
     let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
-  "configuration [GLOBAL]: schema_version 9 is older than this build's 18; run `instrukt install` to back it up and migrate it",
-  "configuration [HOME]/agents.yaml: schema_version 4 is older than this build's 5; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 45 is older than this build's 65; run `instrukt install` to back it up and migrate it",
+  "configuration [GLOBAL]: schema_version 17 is older than this build's 18; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 62 is older than this build's 65; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
-  "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
-  "the legacy review publication store ([HOME]/state/review-publication.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
-  "the legacy pull-request observation store ([HOME]/state/review-observation.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
-  "the legacy requested-review store ([HOME]/state/requested-review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
-  "legacy review artifact ([HOME]/state/review.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
-  "legacy review artifact ([HOME]/state/review-publication.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
-  "legacy review artifact ([HOME]/state/review-observation.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
-  "legacy review artifact ([HOME]/state/requested-review.lock): retired review file awaiting cleanup; run `instrukt install` to remove it",
-  "the history extraction-request store ([REQUESTS]): retired satellite store left behind by an earlier release; run `instrukt install` to back it up and remove it",
-  "the thread-retention store ([RETENTION]): retired satellite store left behind by an earlier release; run `instrukt install` to back it up and remove it",
-  "company acme knowledge-proposal store ([PROPOSALS]): legacy SQLite store must be migrated to per-commit JSON files; run `instrukt install` to back it up and migrate it",
   "runner service: no live service process; run instrukt install"
 ]
 "#);
-    for legacy in [
-        &legacy_review_db,
-        &legacy_pub_db,
-        &legacy_obs_db,
-        &legacy_req_db,
-    ] {
-        assert!(
-            legacy.is_file(),
-            "--check must leave {} untouched",
-            legacy.display()
-        );
-    }
     let versions =
         |paths: &[&std::path::Path]| paths.iter().map(|p| state_version(p)).collect::<Vec<_>>();
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older_global);
-    assert_eq!(
-        versions(&[
-            &db_file,
-            &history_file,
-            &requests_file,
-            &retention_file,
-            &proposals_file
-        ]),
-        vec![45, 2, 1, 1, 1]
-    );
+    assert_eq!(versions(&[&db_file, &history_file]), vec![62, 2]);
     assert!(!backups.exists());
-    for file in &retired_regular {
-        assert!(
-            file.exists(),
-            "install --check must not delete retired file {}",
-            file.display()
-        );
-    }
 
     // Before `instrukt install`, history commands refuse directing to
     // `instrukt install` without writing sidecars.
@@ -3015,18 +2879,13 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             vec!["history", "extract"],
         ] {
             let refused = c.env.run(&home, args).failure();
-            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [HOME]/agents.yaml has schema_version 4, older than the current 5; migrate it with `instrukt install`");
+            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 17, older than the current 18; migrate it with `instrukt install`");
         }
     }
     assert!(
-        [
-            "history.db-wal",
-            "history.db-shm",
-            "history-requests.db-wal",
-            "history-requests.db-shm"
-        ]
-        .iter()
-        .all(|s| !state.join(s).exists())
+        ["history.db-wal", "history.db-shm"]
+            .iter()
+            .all(|s| !state.join(s).exists())
     );
 
     // A backup that cannot be written migrates nothing.
@@ -3037,16 +2896,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
         .failure();
     insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: live-home upgrade failed: refusing pre-migration backup at [BACKUPS]: path exists and is not a directory");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older_global);
-    assert_eq!(
-        versions(&[
-            &db_file,
-            &history_file,
-            &requests_file,
-            &retention_file,
-            &proposals_file
-        ]),
-        vec![45, 2, 1, 1, 1]
-    );
+    assert_eq!(versions(&[&db_file, &history_file]), vec![62, 2]);
     std::fs::remove_file(&backups).unwrap();
 
     // Seed superseded private recovery copies (plain + numbered UTC), an
@@ -3057,8 +2907,8 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let older_numbered = backups.join("pre-migrate-20250101T000000Z-2");
     let lookalike = backups.join("pre-migrate-20250230T000000Z");
     for (dir, body) in [
-        (&older_plain, "schema_version: 9\n"),
-        (&older_numbered, "schema_version: 9\n"),
+        (&older_plain, "schema_version: 17\n"),
+        (&older_numbered, "schema_version: 17\n"),
         (&lookalike, "keep-lookalike\n"),
     ] {
         std::fs::create_dir_all(dir).unwrap();
@@ -3079,11 +2929,9 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let operator_file = backups.join("operator-notes.txt");
     std::fs::write(&operator_file, b"keep-operator-bytes\n").unwrap();
 
-    assert_eq!(std::fs::read_to_string(&agents).unwrap(), previous);
     // Installing one module backs the home up as found, migrates every pending
-    // store and legacy proposal DB, removes retired satellite files, migrates
-    // global config (surfacing retention_notice), retires superseded snapshots,
-    // and only then starts the runner service onto it.
+    // store and global config, retires superseded snapshots, and only then
+    // starts the runner service onto it.
     let before = manager.launches().len();
     let installed = c
         .env
@@ -3101,13 +2949,12 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     };
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
     [
-      "migrated [GLOBAL] from schema_version 9 to 18; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available"
+      "migrated [GLOBAL] from schema_version 17 to 18"
     ]
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 45 to 65",
-      "consolidated legacy review stores into [DB] (1 settlements, 1 exemptions, 1 derived approvals) and removed retired files"
+      "migrated the state database ([DB]) from schema version 62 to 65"
     ]
     "#);
     assert!(!older_plain.exists(), "superseded snapshot must be retired");
@@ -3140,13 +2987,8 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let backup = new_backups[0];
     assert_eq!(
         std::fs::read_to_string(backup.join("agents.yaml")).unwrap(),
-        previous
+        agents_body
     );
-    assert_eq!(
-        std::fs::read_to_string(backup.join("state/agents-deployment.json")).unwrap(),
-        deployment
-    );
-    assert_ne!(std::fs::read_to_string(&agents).unwrap(), previous);
     assert_eq!(
         std::fs::read_to_string(backup.join("instrukt.yaml")).unwrap(),
         older_global
@@ -3154,314 +2996,24 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let saved_dbs = [
         backup.join("state/instrukt.db"),
         backup.join("state/history.db"),
-        backup.join("state/history-requests.db"),
-        backup.join("state/thread-retention.db"),
-        backup.join("companies/acme/.instrukt/knowledge-proposals.db"),
-        backup.join("state/review.db"),
-        backup.join("state/review-publication.db"),
-        backup.join("state/review-observation.db"),
-        backup.join("state/requested-review.db"),
     ];
     for file in &saved_dbs {
         instrukt_core::state_db::quick_check(file).unwrap();
     }
-    assert_eq!(
-        versions(&[
-            &saved_dbs[0],
-            &saved_dbs[1],
-            &saved_dbs[2],
-            &saved_dbs[3],
-            &saved_dbs[4]
-        ]),
-        vec![45, 2, 1, 1, 1]
-    );
+    assert_eq!(versions(&[&saved_dbs[0], &saved_dbs[1]]), vec![62, 2]);
     let mode =
         |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(backup), 0o700);
     for file in std::iter::once(backup.join("instrukt.yaml")).chain(saved_dbs.iter().cloned()) {
         assert_eq!(mode(&file), 0o600);
     }
-    for retired in [
-        "review.db",
-        "review-publication.db",
-        "review-observation.db",
-        "requested-review.db",
-        "review.lock",
-        "review-publication.lock",
-        "review-observation.lock",
-        "requested-review.lock",
-    ] {
-        assert!(
-            !state.join(retired).exists(),
-            "retired review file {retired} must be unlinked after consolidation"
-        );
-    }
-    {
-        #[derive(Debug, PartialEq, Eq)]
-        struct MigratedVerdict {
-            project: String,
-            commit_id: String,
-            standing: String,
-            number: i64,
-            verdict: String,
-            name: String,
-            report: String,
-            reviewer: String,
-            base: String,
-        }
-        #[derive(Debug, PartialEq, Eq)]
-        struct MigratedExemption {
-            project: String,
-            commit_id: String,
-            basis: String,
-            declared_by: Option<String>,
-            names_session: i64,
-            recorded_at: String,
-            recorded_on: String,
-        }
-        #[derive(Debug, PartialEq, Eq)]
-        struct MigratedDerived {
-            project: String,
-            candidate: String,
-            canonical: String,
-            coverage: String,
-            name: String,
-            moment: String,
-            recorded_at: String,
-            withdrawn_at: Option<String>,
-            uncovered: Option<String>,
-            imported: i64,
-        }
-        #[derive(Debug, PartialEq, Eq)]
-        struct LeaderEvidence {
-            selected_content: Option<String>,
-            accepted_at: Option<String>,
-            evidence_source: Option<String>,
-            evidence_at: Option<String>,
-            entered_run: Option<String>,
-        }
-
-        let migrated_db = Connection::open(&db_file).unwrap();
-        let backup_state_db = Connection::open(backup.join("state/instrukt.db")).unwrap();
-        let backup_review_db = Connection::open(backup.join("state/review.db")).unwrap();
-        let backup_pub_db = Connection::open(backup.join("state/review-publication.db")).unwrap();
-
-        let read_verdict = |conn: &Connection, sql: &str| -> MigratedVerdict {
-            conn.query_row(sql, [], |r| {
-                Ok(MigratedVerdict {
-                    project: r.get(0)?,
-                    commit_id: r.get(1)?,
-                    standing: r.get(2)?,
-                    number: r.get(3)?,
-                    verdict: r.get(4)?,
-                    name: r.get(5)?,
-                    report: r.get(6)?,
-                    reviewer: r.get(7)?,
-                    base: r.get(8)?,
-                })
-            })
-            .unwrap()
-        };
-        let pre_verdict = read_verdict(
-            &backup_review_db,
-            "SELECT s.project, s.head, s.standing, v.number, v.verdict, v.name, v.report, v.reviewer, v.base
-             FROM versions v JOIN settlements s ON s.id = v.settlement",
-        );
-        let post_verdict = read_verdict(
-            &migrated_db,
-            "SELECT s.project, s.commit_id, s.standing, v.number, v.verdict, v.name, v.report, v.reviewer, v.base
-             FROM review_versions v JOIN review_settlements s ON s.id = v.settlement_id",
-        );
-        assert_eq!(post_verdict, pre_verdict);
-        assert_eq!(
-            post_verdict.verdict,
-            instrukt_todos::work::review::Verdict::Approve.as_str()
-        );
-
-        let read_exemption = |conn: &Connection, table: &str| -> MigratedExemption {
-            conn.query_row(
-                &format!(
-                    "SELECT project, commit_id, basis, declared_by, names_session, recorded_at, recorded_on FROM {table}"
-                ),
-                [],
-                |r| {
-                    Ok(MigratedExemption {
-                        project: r.get(0)?,
-                        commit_id: r.get(1)?,
-                        basis: r.get(2)?,
-                        declared_by: r.get(3)?,
-                        names_session: r.get(4)?,
-                        recorded_at: r.get(5)?,
-                        recorded_on: r.get(6)?,
-                    })
-                },
-            )
-            .unwrap()
-        };
-        assert_eq!(
-            read_exemption(&migrated_db, "review_exemptions"),
-            read_exemption(&backup_review_db, "exemptions")
-        );
-
-        let read_derived = |conn: &Connection, table: &str| -> MigratedDerived {
-            conn.query_row(
-                &format!(
-                    "SELECT project, candidate, canonical, coverage, name, moment, recorded_at, withdrawn_at, uncovered, imported FROM {table}"
-                ),
-                [],
-                |r| {
-                    Ok(MigratedDerived {
-                        project: r.get(0)?,
-                        candidate: r.get(1)?,
-                        canonical: r.get(2)?,
-                        coverage: r.get(3)?,
-                        name: r.get(4)?,
-                        moment: r.get(5)?,
-                        recorded_at: r.get(6)?,
-                        withdrawn_at: r.get(7)?,
-                        uncovered: r.get(8)?,
-                        imported: r.get(9)?,
-                    })
-                },
-            )
-            .unwrap()
-        };
-        assert_eq!(
-            read_derived(&migrated_db, "review_derived_approvals"),
-            read_derived(&backup_pub_db, "derived")
-        );
-
-        let retired_inputs: u64 = migrated_db
-            .query_row(
-                "SELECT count(*) FROM runtime_inputs WHERE kind IN ('review_ask', 'verdict')",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(retired_inputs, 0);
-
-        let pre_leader: LeaderEvidence = backup_state_db
-            .query_row(
-                "SELECT selected_content, accepted_at, evidence_source, evidence_at, entered_run
-                 FROM runtime_inputs
-                 WHERE runtime = 't3' AND session = 'mi17-mixed' AND kind = 'review_ask' AND group_id = input_id",
-                [],
-                |r| {
-                    Ok(LeaderEvidence {
-                        selected_content: r.get(0)?,
-                        accepted_at: r.get(1)?,
-                        evidence_source: r.get(2)?,
-                        evidence_at: r.get(3)?,
-                        entered_run: r.get(4)?,
-                    })
-                },
-            )
-            .unwrap();
-        let survivor_id: String = backup_state_db
-            .query_row(
-                "SELECT input_id FROM runtime_inputs
-                 WHERE runtime = 't3' AND session = 'mi17-mixed' AND kind = 'event'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let (post_group_id, post_evidence): (Option<String>, LeaderEvidence) = migrated_db
-            .query_row(
-                "SELECT group_id, selected_content, accepted_at, evidence_source, evidence_at, entered_run
-                 FROM runtime_inputs
-                 WHERE runtime = 't3' AND session = 'mi17-mixed' AND input_id = ?1",
-                [&survivor_id],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        LeaderEvidence {
-                            selected_content: r.get(1)?,
-                            accepted_at: r.get(2)?,
-                            evidence_source: r.get(3)?,
-                            evidence_at: r.get(4)?,
-                            entered_run: r.get(5)?,
-                        },
-                    ))
-                },
-            )
-            .unwrap();
-        assert_eq!(post_group_id.as_deref(), Some(survivor_id.as_str()));
-        assert_eq!(post_evidence, pre_leader);
-    }
     let current = instrukt_core::state_db::schema_version();
     assert_eq!(versions(&[&db_file, &history_file]), vec![current, 5]);
-    // Retired satellite DBs and locks are removed after backup and migration.
-    for retired in [
-        &requests_file,
-        &requests_lock,
-        &retention_file,
-        &retention_lock,
-        &proposals_file,
-        &proposals_lock,
-    ] {
-        assert!(
-            !retired.exists(),
-            "expected retired {} removed",
-            retired.display()
-        );
-    }
-    // Every pending company proposal row migrated losslessly into 0600 JSON files.
-    let proposals_dir = acme_dot.join("proposals");
-    assert_eq!(mode(&proposals_dir), 0o700);
-    let admin_json_path = proposals_dir.join(format!("{admin_sha}.json"));
-    let unest_json_path = proposals_dir.join(format!("{unest_sha}.json"));
-    assert_eq!(mode(&admin_json_path), 0o600);
-    assert_eq!(mode(&unest_json_path), 0o600);
-    #[derive(serde::Deserialize)]
-    struct MigratedProposal {
-        company: instrukt_core::ids::ProjectSlug,
-        commit_sha: instrukt_core::ids::CommitSha,
-        asked: MigratedAsked,
-    }
-    #[derive(serde::Deserialize)]
-    #[serde(tag = "kind", rename_all = "snake_case")]
-    enum MigratedAsked {
-        Administrator { name: String, is_direct: bool },
-        Unestablished { cause: String },
-    }
-    let admin_entry: MigratedProposal =
-        serde_json::from_slice(&std::fs::read(&admin_json_path).unwrap()).unwrap();
-    let unest_entry: MigratedProposal =
-        serde_json::from_slice(&std::fs::read(&unest_json_path).unwrap()).unwrap();
-    assert_eq!(admin_entry.company, unest_entry.company);
-    assert_eq!(
-        admin_entry.commit_sha,
-        instrukt_core::ids::CommitSha::parse(&admin_sha).unwrap()
-    );
-    assert!(matches!(
-        admin_entry.asked,
-        MigratedAsked::Administrator {
-            ref name,
-            is_direct: true
-        } if !name.is_empty()
-    ));
-    assert_eq!(
-        unest_entry.commit_sha,
-        instrukt_core::ids::CommitSha::parse(&unest_sha).unwrap()
-    );
-    assert!(matches!(
-        unest_entry.asked,
-        MigratedAsked::Unestablished { ref cause } if !cause.is_empty()
-    ));
     let migrated_global: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
     assert_eq!(
         migrated_global["schema_version"].as_u64(),
         Some(GLOBAL_SCHEMA_VERSION)
-    );
-    assert!(
-        migrated_global["runner"]
-            .get("archive_finished_after")
-            .is_none()
-    );
-    assert_eq!(
-        migrated_global["runner"]["purge_finished_after"].as_str(),
-        Some("off")
     );
     wait("the restarted service's connection", || {
         c.slack.connections() == 2
@@ -3471,56 +3023,22 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let migrated = serde_json::json!({"state": current, "global_layer": GLOBAL_SCHEMA_VERSION});
     assert!(!launched.is_empty());
     assert_eq!(launched, vec![migrated; launched.len()]);
-    for file in &retired_regular {
-        assert!(
-            !file.exists(),
-            "install must remove retired regular file {}",
-            file.display()
-        );
-    }
     assert!(db_file.exists());
     // Converge remaining full-scope resources (NATS for runner.runtime) so the
-    // home is completely current before testing retired file cleanup.
+    // home is completely current.
     c.env.run(&home, ["install"]).success();
-
-    // On an already-current home, legacy company-replies files leave status
-    // commands and `install --check` clean, while `install` removes regular
-    // retired files and refuses to unlink symlinks.
-    let outside_target = c.env.path("retired-symlink-target.txt");
-    std::fs::write(&outside_target, b"keep-target").unwrap();
-    let legacy_db = state.join("company-replies.db");
-    let legacy_lock = state.join("company-replies.lock");
-    let legacy_symlink = state.join("company-replies.db-journal");
-    std::fs::write(&legacy_db, b"legacy-outbox").unwrap();
-    std::fs::write(&legacy_lock, b"").unwrap();
-    std::os::unix::fs::symlink(&outside_target, &legacy_symlink).unwrap();
-
     c.env.run(&home, ["status"]).success();
     c.env.run(&home, ["events", "status"]).success();
     c.env.run(&home, ["install", "--check"]).success();
-    assert!(legacy_db.exists());
-    assert!(legacy_lock.exists());
-    assert!(std::fs::symlink_metadata(&legacy_symlink).is_ok());
 
-    // A history-only install restarts the registered runner only after a
-    // migration. Removing retired company files alone must leave it running.
+    // A history-only install on an already-current home leaves the registered
+    // runner running without restarting it.
     assert!(manager.registered());
     let pid = manager.pid().unwrap();
     c.env
         .run(&home, ["install", "--module", "history"])
         .success();
     assert_eq!(manager.pid(), Some(pid));
-    assert!(!legacy_db.exists());
-    assert!(!legacy_lock.exists());
-    assert!(db_file.exists());
-    assert!(
-        std::fs::symlink_metadata(&legacy_symlink)
-            .unwrap()
-            .file_type()
-            .is_symlink()
-    );
-    assert_eq!(std::fs::read(&outside_target).unwrap(), b"keep-target");
-    std::fs::remove_file(&legacy_symlink).unwrap();
 }
 
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI13
@@ -3564,23 +3082,12 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     assert!(!instrukt(&c, &["install", "--check"]).status.success());
     assert_eq!(state(&c), ServiceState::Unmet);
     // Installing starts the runner as a service: it connects the company's
-    // connector without anyone starting it, converges INSTRUKT_CONVERSATIONS
-    // and its durable consumer, and cleans up any regular retired
-    // `state/connector-read-back.sqlite` file.
-    let legacy_rb = c
-        .env
-        .instrukt_home()
-        .join("state/connector-read-back.sqlite");
-    std::fs::create_dir_all(legacy_rb.parent().unwrap()).unwrap();
-    std::fs::write(&legacy_rb, b"retired read-back").unwrap();
+    // connector without anyone starting it, and converges INSTRUKT_CONVERSATIONS
+    // and its durable consumer.
     let first = instrukt(&c, &["install", "--json"]);
     wait("the service's connector connection", || {
         c.slack.connections() == 1
     });
-    assert!(
-        !legacy_rb.exists(),
-        "install must remove retired regular state/connector-read-back.sqlite"
-    );
     let machine_id = std::fs::read_to_string(c.env.instrukt_home().join("state/machine-id"))
         .unwrap()
         .trim()
@@ -4356,65 +3863,6 @@ fn current_home() -> TestEnv {
     .unwrap();
 
     env
-}
-
-#[test]
-fn install_removes_retired_company_files_and_leaves_symlinks_untouched() {
-    let env = current_home();
-    let state = env.instrukt_home().join("state");
-    let outside_target = env.path("do-not-delete");
-    std::fs::write(&outside_target, b"keep").unwrap();
-    let regular_names = [
-        "company-replies.db",
-        "company-replies.db-wal",
-        "company-replies.db-shm",
-        "company-replies.db-journal",
-        "company-replies.lock",
-        "connector-read-back.sqlite",
-        "connector-read-back.sqlite-wal",
-        "connector-read-back.sqlite-shm",
-    ];
-    for name in regular_names {
-        std::fs::write(state.join(name), b"legacy").unwrap();
-    }
-    let symlink_path = state.join("connector-read-back.sqlite-journal");
-    std::os::unix::fs::symlink(&outside_target, &symlink_path).unwrap();
-    let unrelated = state.join("keep-me.txt");
-    std::fs::write(&unrelated, b"unrelated").unwrap();
-
-    let pre_check = env
-        .run(env.home(), ["install", "--check", "--json"])
-        .failure();
-    let checked: serde_json::Value =
-        serde_json::from_slice(&pre_check.get_output().stdout).unwrap();
-    let pre_findings: Vec<&str> = checked["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    assert!(
-        pre_findings.len() == 1 && pre_findings[0].starts_with("platform docs:"),
-        "expected only missing platform docs before first install, got: {checked}"
-    );
-    for name in regular_names {
-        assert!(state.join(name).exists());
-    }
-    assert!(symlink_path.is_symlink());
-
-    let installed = json(&env, &["install", "--json"]);
-    let repeat = json(&env, &["install", "--json"]);
-    assert_eq!(
-        installed["notices"].as_array().unwrap().len(),
-        repeat["notices"].as_array().unwrap().len() + regular_names.len()
-    );
-    assert!(!env.instrukt_home().join("backups").exists());
-    for name in regular_names {
-        assert!(!state.join(name).exists(), "{name} should be removed");
-    }
-    assert!(symlink_path.is_symlink());
-    assert_eq!(std::fs::read(&outside_target).unwrap(), b"keep");
-    assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated");
 }
 
 #[test]
@@ -5574,19 +5022,8 @@ fn upgrade_preserves_older_backups_when_self_update_bookkeeping_is_unreadable() 
     let mut env = TestEnv::new();
     let home = env.home().to_path_buf();
     std::fs::create_dir_all(env.instrukt_home().join("state")).unwrap();
-    std::fs::write(
-        env.instrukt_home().join("instrukt.yaml"),
-        format!(
-            "schema_version: {}\nmodules: {{history: false}}\n",
-            instrukt_core::config::GLOBAL_SCHEMA_VERSION
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        env.instrukt_home().join("agents.yaml"),
-        "schema_version: 4\nroles: {planner: {tier: light}}\n",
-    )
-    .unwrap();
+    let pending_global = "schema_version: 17\nmodules: {history: false}\n";
+    std::fs::write(env.instrukt_home().join("instrukt.yaml"), pending_global).unwrap();
     std::fs::write(
         env.instrukt_home().join("state/self-update.json"),
         b"{not valid json",
@@ -5612,8 +5049,9 @@ fn upgrade_preserves_older_backups_when_self_update_bookkeeping_is_unreadable() 
         "older-kept\n"
     );
     assert_eq!(
-        std::fs::read_to_string(backups.join("pre-migrate-20300105T120000Z/agents.yaml")).unwrap(),
-        "schema_version: 4\nroles: {planner: {tier: light}}\n"
+        std::fs::read_to_string(backups.join("pre-migrate-20300105T120000Z/instrukt.yaml"))
+            .unwrap(),
+        pending_global
     );
 }
 

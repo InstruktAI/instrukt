@@ -374,14 +374,14 @@ fn human_dialogue_survives_source_removal_and_disable() {
     let _ = std::fs::remove_file(&agents);
     std::fs::write(
         &config,
-        "schema_version: 9\nrunner: {runtime: t3}\nmodules: {history: true}\n",
+        "schema_version: 17\nrunner: {runtime: t3}\nmodules: {history: true}\n",
     )
     .unwrap();
     let older_maintain = env.run(broken.path(), ["history", "maintain"]).failure();
     insta::assert_snapshot!(
         String::from_utf8_lossy(&older_maintain.get_output().stderr)
             .replace(config.to_str().unwrap(), "[GLOBAL]"),
-        @"instrukt: [GLOBAL] has schema_version 9, older than the current 18; migrate it with `instrukt install`"
+        @"instrukt: [GLOBAL] has schema_version 17, older than the current 18; migrate it with `instrukt install`"
     );
     assert!(!agents.exists());
     // Disabled `modules.history` refuses before turning writing (no `agents.yaml` or request DB).

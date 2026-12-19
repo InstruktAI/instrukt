@@ -1,17 +1,15 @@
 //! Minimal watermark-based reconnect read-back scanner publishing offline
 //! messages within the answering bound to `INSTRUKT_CONVERSATIONS` and
 //! surfacing older missed messages via operator anomaly notification.
-use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::collections::HashSet;
 use std::time::Instant;
 
 use instrukt_connector::{Connector, ConnectorError};
 use instrukt_core::config::{Admitted, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
-use instrukt_core::state_db;
 use instrukt_runner::interfaces::{CompanyPorts, ConversationPublisher};
-use instrukt_runner::state::{self, RunnerState, StateError};
+use instrukt_runner::state::RunnerState;
 use jiff::{SignedDuration, Timestamp};
 
 use super::_intake::retain_incoming;
@@ -26,58 +24,6 @@ pub const ANSWERING_BOUND: SignedDuration = SignedDuration::from_hours(24);
 /// Overlap before a saved reconnect watermark to avoid boundary skips;
 /// JetStream native `Nats-Msg-Id` deduplication drops repeats.
 pub const SCAN_OVERLAP: SignedDuration = SignedDuration::from_secs(60);
-
-pub(super) fn legacy_store_path(home: &Home) -> PathBuf {
-    home.state_dir().join("connector-read-back.sqlite")
-}
-
-/// Read the legacy `retained_until` for each company and connector before
-/// state migration, refusing symbolic links and leaving the store untouched.
-pub(crate) fn legacy_retained_until(
-    home: &Home,
-) -> Result<BTreeMap<(String, String), i64>, StateError> {
-    let path = legacy_store_path(home);
-    for file in [
-        path.clone(),
-        path.with_extension("sqlite-journal"),
-        path.with_extension("sqlite-wal"),
-        path.with_extension("sqlite-shm"),
-    ] {
-        if std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            return Err(StateError::Symlink { path: file });
-        }
-    }
-    let Some(conn) = state_db::inspect_file(&path)? else {
-        return Ok(BTreeMap::new());
-    };
-    let db_path = state::db_path(&conn);
-    let has_scans: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='scans')",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(state::sql(&db_path))?;
-    if !has_scans {
-        return Ok(BTreeMap::new());
-    }
-    let mut query = conn
-        .prepare(
-            "SELECT company, connector, retained_until FROM scans WHERE retained_until IS NOT NULL",
-        )
-        .map_err(state::sql(&db_path))?;
-    let rows = query
-        .query_map([], |row| {
-            Ok((
-                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
-                row.get::<_, i64>(2)?,
-            ))
-        })
-        .map_err(state::sql(&db_path))?
-        .collect::<Result<BTreeMap<_, _>, _>>()
-        .map_err(state::sql(&db_path))?;
-    Ok(rows)
-}
 
 /// Where one reconnect scan pass left the connector's read-back.
 #[derive(Debug, PartialEq, Eq)]

@@ -525,8 +525,6 @@ pub struct LayerInspection {
     pub schema_version: Option<u64>,
     pub migration: Option<String>,
     #[serde(skip)]
-    pub(crate) retention_notice: Option<String>,
-    #[serde(skip)]
     pub(crate) value: Option<Value>,
 }
 impl LayerInspection {
@@ -615,7 +613,6 @@ pub(crate) fn inspect_layer_over(
         present: document.is_some(),
         schema_version: None,
         migration: None,
-        retention_notice: None,
         value: None,
     };
     if let Some(document) = document {
@@ -632,13 +629,6 @@ pub(crate) fn inspect_layer_over(
                 path.display(),
                 layer.kind().current_schema_version()
             ));
-            if let Some(notice) = super::_migrate::retention_notice(&value, from, layer.kind()) {
-                if let Some(migration) = &mut view.migration {
-                    migration.push_str("; ");
-                    migration.push_str(&notice);
-                }
-                view.retention_notice = Some(notice);
-            }
         }
         view.value = Some(inspected_over(layer, &path, value, global)?);
     }
@@ -1371,7 +1361,7 @@ mod tests {
         std::fs::write(
             home.index_file(),
             format!(
-                "schema_version: 2\nsnippets:\n- id: {id}\n  description: d\n  type: procedure\n  scope: global\n  domain: sdlc\n  path: {id}.md\n  source_project: instrukt\n  role: {role}\n  subscriptions: [{event}]\n  subscription_home: project\n",
+                "schema_version: 4\nsnippets:\n- id: {id}\n  description: d\n  type: procedure\n  scope: global\n  domain: sdlc\n  path: {id}.md\n  source_project: instrukt\n  role: {role}\n  subscriptions: [{event}]\n  subscription_home: project\n",
                 id = super::super::_review::REVIEW_PROCEDURE,
                 role = super::super::_review::REVIEW_ROLE,
                 event = super::super::_review::REVIEW_NEEDED_EVENT,
@@ -1408,7 +1398,7 @@ mod tests {
         }
     }
 
-    fn legacy_inheritance_fixture() -> (tempfile::TempDir, Home, PathBuf, Vec<u8>) {
+    fn v8_inheritance_fixture() -> (tempfile::TempDir, Home, PathBuf, Vec<u8>) {
         super::super::_runtime::install_fixture();
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
@@ -1423,14 +1413,14 @@ mod tests {
         .unwrap();
         let root = dir.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        let legacy = b"schema_version: 6\nproject: demo\nmodules: {todos: false}\nrunner:\n  autostart:\n    bug: true\n";
-        std::fs::write(root.join(CONFIG_FILE_NAME), legacy).unwrap();
-        (dir, home, root, legacy.to_vec())
+        let v8 = b"schema_version: 8\nproject: demo\nmodules: {todos: false}\nrunner:\n  autostart:\n    prep:\n      bug: true\n";
+        std::fs::write(root.join(CONFIG_FILE_NAME), v8).unwrap();
+        (dir, home, root, v8.to_vec())
     }
 
     #[test]
-    fn patch_converting_v6_project_kind_map_preserves_inherited_global_kinds() {
-        let (_dir, home, root, _legacy) = legacy_inheritance_fixture();
+    fn patch_converting_v8_project_preserves_inherited_global_kinds() {
+        let (_dir, home, root, _v8) = v8_inheritance_fixture();
         let layer = Layer::Project(root.clone());
         let expected = revision(&home, &layer).unwrap();
         patch(&home, &layer, &expected, &yaml("board: acme/7\n")).unwrap();
@@ -1458,12 +1448,12 @@ mod tests {
     }
 
     #[test]
-    fn migrate_converting_v6_project_kind_map_preserves_inherited_global_kinds() {
-        let (_dir, home, root, _legacy) = legacy_inheritance_fixture();
+    fn migrate_converting_v8_project_preserves_inherited_global_kinds() {
+        let (_dir, home, root, _v8) = v8_inheritance_fixture();
         let layer = Layer::Project(root.clone());
         assert_eq!(
             migrate(&home, &layer).unwrap(),
-            MigrationOutcome::Migrated { from: 6 }
+            MigrationOutcome::Migrated { from: 8 }
         );
 
         let written: Value =
@@ -1486,10 +1476,10 @@ mod tests {
 
     #[test]
     fn converted_project_layer_preserves_inherited_global_kinds_for_pre_commit() {
-        let (_dir, home, root, legacy) = legacy_inheritance_fixture();
-        let converted = converted_project_layer(&home, &root, &legacy)
+        let (_dir, home, root, v8) = v8_inheritance_fixture();
+        let converted = converted_project_layer(&home, &root, &v8)
             .unwrap()
-            .expect("v6 project layer converts to v7");
+            .expect("v8 project layer converts to v9");
         std::fs::write(root.join(CONFIG_FILE_NAME), &converted).unwrap();
 
         let written: Value = serde_yaml_ng::from_slice(&converted).unwrap();

@@ -1,37 +1,33 @@
 //! Admission, backup protection and progress for the active SQLite stores.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use instrukt_core::home::{Home, StoreAccess};
 use instrukt_core::state_db::{
-    self, CredentialInventory, StateCredentialKey, StateUpgrade, Store, StoreDb, StoreError,
+    self, CredentialInventory, StateCredentialKey, Store, StoreDb, StoreError,
 };
 
 use super::{
-    BackupStep, BackupTargets, MigrationError, MigrationFindings, MigrationParticipant, ReadBack,
-    UnsafePath,
+    BackupStep, BackupTargets, MigrationError, MigrationFindings, MigrationParticipant, UnsafePath,
 };
-use crate::interfaces::CompanyPorts;
 
-pub(super) struct Stores<'a> {
+/// First state database schema that encrypts stored credentials at rest.
+const CREDENTIAL_SCHEMA: u32 = 56;
+
+pub(super) struct Stores {
     pending: Vec<(Store, u32, u32)>,
     pub(super) refused: Vec<StoreError>,
     primary: Store,
-    state: Option<StateUpgrade>,
-    company: Option<&'a dyn CompanyPorts>,
-    legacy_read_back_watermarks: BTreeMap<(String, String), i64>,
-    live: CredentialInventory,
     key: Option<StateCredentialKey>,
 }
 
-impl<'a> Stores<'a> {
+impl Stores {
     /// Recover interrupted writes only on the writing path. Collect all
     /// version and rollback refusals for the read-only report.
     pub(super) fn inspect(
         home: &Home,
         modules: &[Store],
-        company: Option<&'a dyn CompanyPorts>,
         recover: bool,
     ) -> Result<Self, MigrationError> {
         let primary = Store::state(home);
@@ -65,33 +61,11 @@ impl<'a> Stores<'a> {
         }
 
         Ok(Self {
-            state: pending
-                .iter()
-                .find(|(store, _, _)| store.file == primary.file)
-                .map(|(_, found, known)| StateUpgrade::new(*found, *known)),
             pending,
             refused,
             primary,
-            company,
-            legacy_read_back_watermarks: BTreeMap::new(),
-            live: CredentialInventory::default(),
             key: None,
         })
-    }
-
-    pub(super) fn set_legacy_read_back_watermarks(
-        &mut self,
-        watermarks: BTreeMap<(String, String), i64>,
-    ) {
-        self.legacy_read_back_watermarks = watermarks;
-    }
-
-    pub(super) fn read_back(&self) -> ReadBack {
-        if self.state.is_some_and(StateUpgrade::needs_read_back) {
-            ReadBack::Required
-        } else {
-            ReadBack::Unneeded
-        }
     }
 
     pub(super) fn prepare(
@@ -99,22 +73,13 @@ impl<'a> Stores<'a> {
         home: &Home,
         earlier: &EarlierCopies,
     ) -> Result<(), MigrationError> {
-        if self.state.is_some_and(StateUpgrade::needs_credentials)
-            && let Some(conn) = self.primary.read_as_found(StoreAccess::RecoverRollback)?
-        {
-            self.live = state_db::inspect_stored_credentials(&conn, &self.primary.file)?;
-        }
-        self.key = StateUpgrade::credential_key(home, self.live, earlier.inventory)?;
-        Ok(())
-    }
-
-    pub(super) fn protect(&self, source: &Path, destination: &Path) -> Result<(), MigrationError> {
-        if source == self.primary.file && self.live.has_plaintext() {
-            state_db::encrypt_stored_credentials_in_backup(
-                destination,
-                self.required_key(destination)?,
-            )?;
-        }
+        self.key = if earlier.inventory.has_envelopes() {
+            Some(StateCredentialKey::load(home)?)
+        } else if earlier.inventory.has_plaintext() {
+            Some(StateCredentialKey::ensure(home)?)
+        } else {
+            None
+        };
         Ok(())
     }
 
@@ -153,7 +118,7 @@ impl<'a> Stores<'a> {
     }
 }
 
-impl MigrationParticipant for Stores<'_> {
+impl MigrationParticipant for Stores {
     fn has_live_work(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -181,30 +146,9 @@ impl MigrationParticipant for Stores<'_> {
     }
 
     fn migrate(&self, home: &Home, completed: &mut Vec<String>) -> Result<(), MigrationError> {
-        let company = self.company;
         for (store, found, known) in &self.pending {
             let migrated = if store.file == home.history_db_file() {
                 crate::history::migrate(home).map_err(MigrationError::from)
-            } else if store.file == self.primary.file
-                && let Some(state) = self.state
-            {
-                let legacy_read_back_watermarks = if state.needs_read_back() {
-                    self.legacy_read_back_watermarks.clone()
-                } else {
-                    BTreeMap::new()
-                };
-                let packet_ref_cb = |source: &str, boundary: &str| {
-                    company.and_then(|c| c.packet_ref(source, boundary))
-                };
-                state
-                    .migrate(
-                        store,
-                        legacy_read_back_watermarks,
-                        &packet_ref_cb,
-                        self.key.as_ref(),
-                        self.live,
-                    )
-                    .map_err(MigrationError::from)
             } else {
                 StoreDb::open_migrating(store)
                     .map(drop)
@@ -212,11 +156,6 @@ impl MigrationParticipant for Stores<'_> {
             };
             let record_progress = |completed: &mut Vec<String>, reached| {
                 completed.push(migrated_store(store, *found, reached));
-                if store.file == self.primary.file
-                    && let Some(notice) = StateUpgrade::new(*found, reached).completion_notice()
-                {
-                    completed.push(notice.into());
-                }
             };
             if let Err(error) = migrated {
                 // Each migration commits on its own: report the ones that did.
@@ -282,7 +221,7 @@ impl EarlierCopies {
         for path in &self.paths {
             report.finding(
                 format!("pre-migration backup ({})", path.display()),
-                format!("holds plaintext stored credentials from a pre-schema-{} release; run `instrukt install` to encrypt them in place", StateUpgrade::CREDENTIAL_SCHEMA),
+                format!("holds plaintext stored credentials from a pre-schema-{CREDENTIAL_SCHEMA} release; run `instrukt install` to encrypt them in place"),
             );
         }
     }

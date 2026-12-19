@@ -1476,11 +1476,6 @@ pub trait CompanyPorts: Send + Sync {
     ) -> Result<(), CompanyError> {
         Ok(())
     }
-    /// Computes the compact masked `packet_ref` digest from `(source, boundary)`
-    /// for cold-history membership and v51 backfill.
-    fn packet_ref(&self, _source: &str, _boundary: &str) -> Option<String> {
-        None
-    }
     /// Whether `admitted` hosts any company's connector.
     fn demand(&self, admitted: &instrukt_core::config::Admitted) -> bool;
     /// Prepares hosted connection supervision without opening outward
@@ -1583,8 +1578,6 @@ pub enum ProposalStoreCondition {
     Usable,
     /// The proposal folder or a recorded file cannot be read or validated: why.
     Unreadable(String),
-    /// An unmigrated legacy `knowledge-proposals.db` exists; run `instrukt install`.
-    LegacyDatabase,
     /// Its folder refuses a writer.
     Unwritable,
 }

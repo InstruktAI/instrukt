@@ -108,17 +108,6 @@ everything a forced one did.
   pending ownership; retrieval decides what a reader sees
   (`project/instrukt/spec/domain/docs`).
 
-### Collection retirement
-
-Publication produces no dedicated third-party document bodies or collection
-index entries. The supported transition retires obsolete generated collection
-entries and copies from every contributing project, including sibling
-publishers, so historical shared collection state cannot keep refusing
-ordinary publication. Other published positions, entries and claims remain
-intact. Generated-state retirement preserves every project's authored files
-and reads no sibling checkout to remove its source. Retired collection data is not
-republished from an old source tree.
-
 ### Subscription entries and index identity
 
 The same atomic owner-scoped index patch carries a delivered procedure's validated
@@ -320,20 +309,11 @@ And it says that system and project are reserved and no domain may take them
 And the previously published documentation is unchanged
 ```
 
-### UC-PUB11: A developer publishes ordinary documentation after collection retirement
-
-```gherkin
-Given a developer's computer holds generated curated collection entries and copies from multiple projects
-And those entries previously conflicted with another project's publication
-When the supported collection retirement runs and the developer publishes their documentation
-Then obsolete generated collection entries and copies from every contributing project are absent
-And historical collection collisions no longer refuse ordinary publication
-And other published documentation remains intact
-And generated-state retirement leaves every project's authored files untouched
-```
-
 ## Known caveats
 
+- `UC-PUB11` (one-time v3→v4 `third_party` collection retirement) is retired
+  following the pre-1.0 schema floor rebase to index schema version 4; its id
+  is not reused.
 - Uncommitted or unmerged project edits remain outside the project store;
   a failed sync retains the previous project publication with its index.
 - The default branch is the remote's default (`origin/HEAD`); without a

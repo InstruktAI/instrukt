@@ -732,7 +732,7 @@ mod tests {
 
         {
             let conn = Connection::open(&db_path).unwrap();
-            conn.execute_batch(include_str!("schema-v45.sql")).unwrap();
+            conn.execute_batch(include_str!("schema-v62.sql")).unwrap();
             conn.execute(
                 "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
                  VALUES ('11111111111111111111111111111111', 'demo', 'keep-work', 'change', 'active', '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1)",

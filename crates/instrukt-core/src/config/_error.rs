@@ -280,7 +280,7 @@ impl fmt::Display for ConfigError {
                 baseline,
             } => write!(
                 f,
-                "{} has schema_version {found}, older than the {baseline} this instrukt can bring forward",
+                "{} has schema_version {found}, older than the {baseline} this instrukt can bring forward; upgrade through the pre-rebase bridging release documented in UPGRADING.md or recreate it",
                 path.display()
             ),
             Self::UnknownSchema { path } => write!(

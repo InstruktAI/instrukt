@@ -913,12 +913,9 @@ And reading the runtime choice inside that project still answers the machine's o
 Given a developer's machine configuration was written by an older instrukt whose schema this one brings forward
 When they upgrade instrukt and validate the configuration
 Then validation passes while noting that instrukt install converts the machine's configuration
-And an enabled earlier archive preference produces an upgrade diagnostic to configure destructive retention explicitly
 When they then run instrukt install
 Then their configuration is at the current schema with every supported setting kept
 And reading configuration and running a scheduled tick work as before
-But an earlier archive preference does not enable destructive retention
-And an enabled earlier archive preference produces an upgrade diagnostic to configure destructive retention explicitly
 ```
 
 ### UC-CL4: An older instrukt refuses configuration written by a newer one
@@ -939,7 +936,7 @@ And the configuration is unchanged
 | `runner.runtime` | compiled runtime adapter name registered via `RuntimeDeclaration` | absent; the default compiled adapter |
 | `runner.notify` | command string or `off` | the selected runtime’s notification capability when unset |
 | `runner.sweep` | a duration in the published global schema grammar, at least one minute: how long after its last sweep the runner sweeps its GitHub sources again. An installation no GitHub event can reach declares a shorter one. | `30m` |
-| `runner.autostart` | strict mapping (`additionalProperties: false`) with optional boolean `enabled` and optional phase mappings `prep` and `work`, each holding optional booleans `enabled`, `feature`, `change`, `bug` and `task` (`additionalProperties: false`). Earlier `bool` and `{<kind>: bool}` documents migrate forward to this shape on upgrade and in-memory read. | global: `enabled: false`, `prep` and `work` `enabled` and all four kinds `true`; project: absent (inherits global; explicit project fields override global). |
+| `runner.autostart` | strict mapping (`additionalProperties: false`) with optional boolean `enabled` and optional phase mappings `prep` and `work`, each holding optional booleans `enabled`, `feature`, `change`, `bug` and `task` (`additionalProperties: false`). | global: `enabled: false`, `prep` and `work` `enabled` and all four kinds `true`; project: absent (inherits global; explicit project fields override global). |
 | `runner.purge_finished_after` | `off` or a positive duration in the published global schema grammar satisfying configuration's retention policy | off until explicit destructive-retention configuration, as the global schema declares (`project/instrukt/spec/domain/configuration`). |
 | `agents.<name>.git_author` | git author identity string (name and email) | absent; an agent commit without it is refused |
 | `board` | GitHub project reference `<owner>/<number>` | automatically set up and repaired with its views when todos is enabled; absence triggers setup rather than opt-out. |
@@ -1017,13 +1014,7 @@ When the developer validates or writes that configuration
 Then validation reports the offending setting and configuration writes refuse it
 ```
 
-### UC-CL13: Forward-migrate legacy automatic pickup configuration to explicit phase and kind controls
-
-```gherkin
-Given a developer has an older global or project configuration carrying automatic pickup in a legacy boolean or kind-map form
-When the developer upgrades or reads that configuration
-Then it converts forward to explicit preparation and work controls preserving the previously enabled work kinds
-```
+### UC-CL13: Forward-migrate legacy automatic pickup configuration to explicit phase and kind controls (retired)
 
 ### UC-CL14: Configure the machine's release channel globally
 
@@ -1046,14 +1037,11 @@ And configuration patching refuses enabling project modules.todos without valid 
 But patching llm.screening into validity or setting project modules.todos to false is accepted
 ```
 
-### UC-CL16: Migrate retired and cross-layer modules.* settings forward and enforce single-layer module ownership on current schemas
+### UC-CL16: Enforce single-layer module ownership and reject retired modules.* keys on current schemas
 
 ```gherkin
-Given an older global configuration declaring any combination of modules.events, modules.blueprint, modules.todos, and modules.history
-And an older project configuration declaring any combination of modules.events, modules.blueprint, modules.history, modules.todos, and requires entries naming events or blueprint
-When each configuration is validated, read, or upgraded through instrukt install
-Then forward migration strips modules.events, modules.blueprint, global modules.todos, project modules.history, and retired requires entries cleanly while preserving global modules.history, project modules.todos, and every other setting
-But when a current-schema global or project configuration declares modules.events or modules.blueprint
+Given a current-schema global or project configuration declares modules.events or modules.blueprint
+When the configuration is validated or written
 Then configuration validation reports an unknown key and configuration writes refuse it
 And when a current-schema global configuration declares modules.todos or a current-schema project configuration declares modules.history
 Then configuration validation reports not permitted in layer and configuration writes refuse it

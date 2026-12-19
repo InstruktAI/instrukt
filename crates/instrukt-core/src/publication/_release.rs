@@ -24,8 +24,8 @@ use super::_patch::{Contribution, patch};
 use super::_render::{Renderer, UnitRendering};
 use super::_source::Committed;
 use super::_sync::{
-    _gates, DOCS_LOCK, DOCS_LOCK_TIMEOUT, GlobalPlan, RETIRED_COLLECTION, global_files,
-    lock_outputs, position_indexes, relative_to,
+    _gates, DOCS_LOCK, DOCS_LOCK_TIMEOUT, GlobalPlan, global_files, lock_outputs, position_indexes,
+    relative_to,
 };
 use super::_tree::{self, ClaimRecord};
 use super::_tx::{LinkOutcome, STAGING_PREFIX, Transaction, own_destination, sweep};
@@ -548,17 +548,8 @@ where
 
     let source = load_source()?;
 
-    let (index, undigested, retire_collection) = GlobalIndex::load_for_publication(home)?
-        .unwrap_or_else(|| (GlobalIndex::default(), Vec::new(), true));
-    let mut findings: Vec<SyncFinding> = index
-        .snippets
-        .iter()
-        .filter(|entry| undigested.contains(&entry.id) && !entry.source_project.is_release_owner())
-        .map(|entry| SyncFinding::EntryUndigested {
-            id: entry.id.clone(),
-            owner: entry.source_project.clone(),
-        })
-        .collect();
+    let index = GlobalIndex::load(home)?.unwrap_or_default();
+    let mut findings: Vec<SyncFinding> = Vec::new();
 
     let corpus = Corpus::from_sources(
         Some(release_owner.clone()),
@@ -641,9 +632,6 @@ where
         .chain(retired.iter())
         .flat_map(|d| [home.domain_dir(d), _tree::claim_path(home, d)])
         .collect();
-    if retire_collection {
-        preflight_targets.push(home.docs_dir().join(RETIRED_COLLECTION));
-    }
     preflight_targets.push(home.index_file());
     preflight_targets.push(home.release_publication_record());
     if let Some(commit) = &source.commit {
@@ -664,9 +652,6 @@ where
                         path: root.to_path_buf(),
                         source,
                     })?;
-            if retire_collection {
-                tx.remove_dir(&in_home(&home.docs_dir().join(RETIRED_COLLECTION))?)?;
-            }
             for domain in &held {
                 let needs_swap = !record_matches
                     || owners.get(domain).is_none_or(|o| !o.is_release_owner())

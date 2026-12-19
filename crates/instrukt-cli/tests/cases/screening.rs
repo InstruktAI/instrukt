@@ -400,13 +400,13 @@ fn manipulative_text_is_reported_unsafe_with_short_reason_and_stores_nothing() -
 }
 
 #[test]
-fn is_safe_refuses_older_v16_global_config_with_zero_wire_activity() -> anyhow::Result<()> {
+fn is_safe_refuses_older_v17_global_config_with_zero_wire_activity() -> anyhow::Result<()> {
     let env = TestEnv::new();
     let stub = StubServer::start(vec![StubReply::benign()])?;
     write_global_raw(
         &env,
         &format!(
-            "schema_version: 16\nllm:\n  screening:\n    url: {}\n    model: legacy-model\n",
+            "schema_version: 17\nllm:\n  screening:\n    - url: {}\n      model: legacy-model\n",
             stub.base_url()
         ),
     )?;
@@ -421,7 +421,7 @@ fn is_safe_refuses_older_v16_global_config_with_zero_wire_activity() -> anyhow::
         .replace(env.instrukt_home().to_str().unwrap(), "[HOME]");
     insta::assert_snapshot!(
         stderr,
-        @"instrukt: [HOME]/instrukt.yaml has schema_version 16, older than the current 18; migrate it with `instrukt install`"
+        @"instrukt: [HOME]/instrukt.yaml has schema_version 17, older than the current 18; migrate it with `instrukt install`"
     );
     assert!(
         stub.requests().is_empty(),
