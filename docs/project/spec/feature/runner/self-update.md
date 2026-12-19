@@ -42,9 +42,11 @@ standing `installation-inspector` agent on that machine.
   toolchain, when canonical `main` advances ahead of both the active binary
   and the latest published `edge` release, the runner waits for green Linux CI
   on that exact commit. Missing, pending, failed or unavailable results defer
-  local compilation and leave published fallback eligible. The runner builds
-  the verified revision locally without running tests (never a pull request,
-  feature branch, or uncommitted tree) and installs it through the same
+  local compilation and leave published fallback eligible. A malformed CI
+  response shows as an obstruction in local update standing when no published
+  update applies. The runner builds the verified revision locally without
+  running tests (never a pull request, feature branch, or uncommitted tree)
+  and installs it through the same
   `instrukt install` convergence and post-install assessment boundary.
 - Self-update honors the deployment authority boundary
   (`project/instrukt/policy/deployment-authority`): ad-hoc development builds and

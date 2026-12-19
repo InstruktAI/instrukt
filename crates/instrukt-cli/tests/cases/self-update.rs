@@ -2004,12 +2004,12 @@ fn missing_rust_toolchain_stays_on_published_updates_without_install_failure() -
     Ok(())
 }
 
-#[test]
-fn failed_linux_ci_defers_build_until_the_same_commit_passes() -> Result<()> {
-    let mut env = TestEnv::new();
-    let fake = crate::common::github::start();
-    let target_bin = configure_machine(&mut env, &fake, ReleaseChannel::Edge, None)?;
-    let fixture = checkout::CheckoutFixture::setup(&mut env, true)?;
+fn local_ci_candidate(
+    env: &mut TestEnv,
+    fake: &FakeGitHub,
+) -> Result<(checkout::CheckoutFixture, PathBuf, String)> {
+    let target_bin = configure_machine(env, fake, ReleaseChannel::Edge, None)?;
+    let fixture = checkout::CheckoutFixture::setup(env, true)?;
 
     let sha_a = fixture.author.head();
     let sha_a12 = &sha_a[..12];
@@ -2018,13 +2018,70 @@ fn failed_linux_ci_defers_build_until_the_same_commit_passes() -> Result<()> {
     std::fs::write(&target_bin, &baseline_stub)?;
     std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
     publish_edge_release(
-        &fake,
+        fake,
         "0.1.0",
         sha_a12,
         &baseline_stub,
         "2030-01-01T11:00:00Z",
     )?;
     let sha_b = fixture.commit_package("0.1.0", "canonical", None, "advance main")?;
+    Ok((fixture, target_bin, sha_b))
+}
+
+#[test]
+fn push_after_ci_check_cannot_inherit_the_previous_tips_success() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let (fixture, target_bin, sha_b) = local_ci_candidate(&mut env, &fake)?;
+    let original = std::fs::read(&target_bin)?;
+    let sha_c = fixture.commit_package("0.1.0", "canonical", None, "advance again before fetch")?;
+    fixture.advertise_once(&sha_b)?;
+    main_ci(&fake, &sha_b, "success")?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    assert_eq!(fixture.remote_git_calls()?, ["ls-remote", "fetch"]);
+    assert_eq!(std::fs::read(&target_bin)?, original);
+
+    main_ci(&fake, &sha_c, "success")?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T12:10:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    assert_eq!(
+        run_version(&target_bin)?,
+        format!("instrukt 0.1.0+local.{sha_c}")
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_linux_ci_defers_build_until_the_same_commit_passes() -> Result<()> {
+    let mut env = TestEnv::new();
+    let fake = crate::common::github::start();
+    let (fixture, target_bin, sha_b) = local_ci_candidate(&mut env, &fake)?;
+    let baseline_stub = std::fs::read_to_string(&target_bin)?;
+
+    // An invalid response needs operator attention, but must not suppress a retry.
+    fake.respond_once(
+        "GET",
+        "/actions/workflows/ci.yml/runs",
+        CannedResponse {
+            status: 200,
+            headers: vec![],
+            body: serde_json::json!({"workflow_runs": "invalid"}),
+        },
+    )?;
+    env.set_env("INSTRUKT_NOW", "2030-01-01T11:50:00Z");
+    env.run(env.home(), ["tick", "--self-update"]).success();
+    let status = status_json(&env)?;
+    assert_eq!(
+        status["self_update"]["standing"],
+        UpdateStandingStatus::Failed.as_str()
+    );
+    assert!(
+        status["self_update"]["last_error"]
+            .as_str()
+            .is_some_and(|s| s.contains("Linux CI"))
+    );
+
     main_ci(&fake, &sha_b, "failure")?;
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
     env.run(env.home(), ["tick", "--self-update"]).success();

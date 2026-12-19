@@ -234,6 +234,15 @@ compile_error!("self-update must not compile tests");
         Ok(sha)
     }
 
+    /// Advertise the previous tip once, then let the real fetch see the new one.
+    pub fn advertise_once(&self, tip: &str) -> Result<()> {
+        std::fs::write(
+            self.git_log.with_extension("log.advertised"),
+            format!("{tip}\trefs/heads/main\n"),
+        )?;
+        Ok(())
+    }
+
     /// Reads the logged remote `git` invocations (`<subcommand> <remote>`).
     pub fn remote_git_calls(&self) -> Result<Vec<String>> {
         match std::fs::read_to_string(&self.git_log) {
@@ -339,6 +348,11 @@ rewrite_and_exec() {{
     done
     if [ "$rewrote" -eq 1 ]; then
         printf '%s\n' "${{subcmd:-unknown}}" >> "$log_file"
+        if [ "$subcmd" = "ls-remote" ] && [ -f "$log_file.advertised" ]; then
+            cat "$log_file.advertised"
+            rm "$log_file.advertised"
+            exit 0
+        fi
     fi
     exec "$real_git" "$@"
 }}

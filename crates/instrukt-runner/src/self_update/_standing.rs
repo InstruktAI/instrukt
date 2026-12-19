@@ -281,10 +281,10 @@ mod tests {
                 last_attempt_at: Some(t0),
                 last_outcome: Some(UpdateOutcome::Failed),
                 failure_stage: Some(RecordedFailureStage::Install(InstallFailureSource::Local)),
-                last_error: Some("host tests failed".into()),
+                last_error: Some("local release build failed".into()),
                 failed_local_build: Some(FailedLocalBuild {
                     commit: Sha1Commit::parse(&"a".repeat(40)).unwrap(),
-                    cause: LocalFailureCause::Test,
+                    cause: LocalFailureCause::Build,
                 }),
                 ..Default::default()
             },

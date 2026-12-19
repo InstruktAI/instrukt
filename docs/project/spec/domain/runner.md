@@ -1777,7 +1777,9 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     push run on canonical `main` completed successfully for the exact tip.
     Missing, incomplete or non-green evidence defers local work to a later
     due pass without bookmarking a build failure. Keep published fallback
-    eligible. If the fetched tip differs, defer it for its own CI check.
+    eligible. A malformed CI response surfaces as a local install
+    obstruction when no published update applies. If the fetched tip
+    differs, defer it for its own CI check.
   - A missing Rust toolchain leaves the host on published updates. If
     another required tool is unavailable, report the unmet prerequisite
     as a local preflight refusal, keep the active binary and continue
@@ -1796,8 +1798,9 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   - Runner records one failed local revision and obstruction kind with
     the existing per-home install result in `state/self-update.json`.
     This is external bookkeeping under `sdlc/policy/state-storage`. Losing
-    it permits one cold attempt. An unchanged failed build waits
-    for a different canonical tip. A preflight refusal is reconsidered
+    it permits one cold attempt. Reading an older record drops a retired
+    host-test bookmark and preserves build failures. An unchanged failed
+    build waits for a different canonical tip. A preflight refusal is reconsidered
     through cheap local checks, with no source or dependency fetch while
     blocked. A disk stop during a build requires additional headroom
     beyond that attempt's starting budget before trying the same tip.

@@ -241,8 +241,6 @@ pub enum LocalFailureCause {
     /// Host release compilation or source-tree validation failed on this exact
     /// canonical commit.
     Build,
-    /// Legacy bookmark written by versions that ran host tests.
-    Test,
 }
 
 /// Bounded external-bookkeeping record of the most recent failed local
@@ -267,7 +265,7 @@ impl FailedLocalBuild {
             LocalFailureCause::Disk {
                 required_free_bytes,
             } => available_bytes.is_none_or(|avail| avail < required_free_bytes.get()),
-            LocalFailureCause::Preflight { .. } | LocalFailureCause::Test => false,
+            LocalFailureCause::Preflight { .. } => false,
         }
     }
 }
@@ -299,6 +297,24 @@ pub struct SelfUpdateState {
     pub last_error: Option<String>,
     pub pending_convergence: Option<PendingConvergence>,
     pub failed_local_build: Option<FailedLocalBuild>,
+}
+
+/// Earlier v1 writers also bookmarked failed host tests. Only the persisted
+/// representation accepts that cause, so it cannot suppress a release build.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum RawFailedLocalBuild {
+    Current(FailedLocalBuild),
+    Retired {
+        commit: Sha1Commit,
+        cause: RetiredFailureCause,
+    },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum RetiredFailureCause {
+    Test,
 }
 
 /// Persisted v1 JSON wire shape for [`SelfUpdateState`]. Enforces that
@@ -349,7 +365,7 @@ struct RawSelfUpdateState {
     #[serde(default)]
     pending_convergence: Option<PendingConvergence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    failed_local_build: Option<FailedLocalBuild>,
+    failed_local_build: Option<RawFailedLocalBuild>,
 }
 
 impl TryFrom<RawSelfUpdateState> for SelfUpdateState {
@@ -398,7 +414,10 @@ impl TryFrom<RawSelfUpdateState> for SelfUpdateState {
             failure_stage,
             last_error: raw.last_error,
             pending_convergence: raw.pending_convergence,
-            failed_local_build: raw.failed_local_build,
+            failed_local_build: match raw.failed_local_build {
+                Some(RawFailedLocalBuild::Current(failed)) => Some(failed),
+                Some(RawFailedLocalBuild::Retired { .. }) | None => None,
+            },
         })
     }
 }
@@ -437,7 +456,7 @@ impl From<SelfUpdateState> for RawSelfUpdateState {
             install_failure_source,
             last_error: state.last_error,
             pending_convergence: state.pending_convergence,
-            failed_local_build: state.failed_local_build,
+            failed_local_build: state.failed_local_build.map(RawFailedLocalBuild::Current),
         }
     }
 }
@@ -600,13 +619,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_test_failure_does_not_block_compilation() {
-        let commit = Sha1Commit::parse(&"1".repeat(40)).unwrap();
-        let failed: FailedLocalBuild = serde_json::from_value(serde_json::json!({
-            "commit": commit.as_str(), "cause": {"kind": "test"}
-        }))
-        .unwrap();
-        assert!(!failed.blocks_same_tip(&commit, None));
+    fn v1_upgrade_drops_only_the_obsolete_host_test_bookmark() {
+        let mut saved = serde_json::json!({
+            "schema_version": 1,
+            "etag": "keep",
+            "failed_local_build": {"commit": "1".repeat(40), "cause": {"kind": "test"}}
+        });
+        let upgraded: SelfUpdateState = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(upgraded.etag.as_deref(), Some("keep"));
+        assert!(upgraded.failed_local_build.is_none());
+        assert!(
+            serde_json::to_value(upgraded)
+                .unwrap()
+                .get("failed_local_build")
+                .is_none()
+        );
+
+        saved["failed_local_build"]["cause"]["kind"] = "build".into();
+        let current: SelfUpdateState = serde_json::from_value(saved.clone()).unwrap();
+        let failed = current.failed_local_build.as_ref().unwrap();
+        assert!(failed.blocks_same_tip(&failed.commit, None));
+        assert_eq!(
+            serde_json::to_value(current).unwrap()["failed_local_build"],
+            saved["failed_local_build"]
+        );
+
+        saved["failed_local_build"]["cause"]["kind"] = "unknown".into();
+        assert!(serde_json::from_value::<SelfUpdateState>(saved).is_err());
     }
 
     #[test]

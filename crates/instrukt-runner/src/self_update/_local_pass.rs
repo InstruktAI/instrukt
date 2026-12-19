@@ -299,25 +299,40 @@ pub(super) fn execute_combined_edge_pass(
     // Check before the expensive fetch. A pending run is not a failed build,
     // and must not keep an eligible published release from being installed.
     let (green, deadline) = match confirm_main_ci(&api_base, &tip, now, opts.gate, meter) {
-        Ok(result) => result,
-        Err(
-            RemoteAncestryError::TemporaryUnavailable {
-                reason,
-                next_poll_at,
+        Ok((green, deadline)) => {
+            if !green {
+                tracing::info!(event = "self_update_waiting_for_ci", commit = %tip);
             }
-            | RemoteAncestryError::Defect {
-                reason,
-                next_poll_at,
-            },
-        ) => {
+            (green, deadline)
+        }
+        Err(RemoteAncestryError::TemporaryUnavailable {
+            reason,
+            next_poll_at,
+        }) => {
             tracing::warn!(event = "self_update_ci_unavailable", reason = %redact_error(&reason));
+            (false, next_poll_at)
+        }
+        Err(RemoteAncestryError::Defect {
+            reason,
+            next_poll_at,
+        }) => {
+            tracing::warn!(event = "self_update_ci_invalid", reason = %redact_error(&reason));
+            local_blocked_reason = Some(
+                "invalid Linux CI response for canonical main; check the GitHub Actions endpoint"
+                    .into(),
+            );
             (false, next_poll_at)
         }
     };
     state.next_poll_at = Some(state.next_poll_at.map_or(deadline, |at| at.max(deadline)));
     if !green {
-        tracing::info!(event = "self_update_waiting_for_ci", commit = %tip);
-        return settle_without_local_fetch(epx, state, &api_base, obs, None);
+        return settle_without_local_fetch(
+            epx,
+            state,
+            &api_base,
+            obs,
+            local_blocked_reason.as_deref(),
+        );
     }
 
     // Resolve private scratch parent outside home, install dir, and checkouts,
@@ -820,7 +835,7 @@ mod tests {
     fn published_fallback_without_graph_preserves_uncovered_failed_local_bookmark() {
         let failed = FailedLocalBuild {
             commit: Sha1Commit::parse(&"c".repeat(40)).unwrap(),
-            cause: LocalFailureCause::Test,
+            cause: LocalFailureCause::Build,
         };
         let intermediate = format!("0.1.0+edge.{}", "b".repeat(12));
         assert!(
@@ -833,7 +848,7 @@ mod tests {
     fn published_fallback_without_graph_retires_bookmark_when_published_matches_failed_commit() {
         let failed = FailedLocalBuild {
             commit: Sha1Commit::parse(&"c".repeat(40)).unwrap(),
-            cause: LocalFailureCause::Test,
+            cause: LocalFailureCause::Build,
         };
         let matching = format!("0.1.0+edge.{}", "c".repeat(12));
         assert!(should_clear_failed_local_without_graph(
