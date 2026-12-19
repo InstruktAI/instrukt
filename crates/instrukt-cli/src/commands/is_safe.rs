@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use anyhow::Context as _;
 use clap::Args;
-use instrukt_outside::{CallerWait, Gate, Report};
-use instrukt_screening::{SafeOutcome, is_safe_async_metered};
+use instrukt_outside::{Gate, OrderedBudget, Report};
+use instrukt_screening::{SafeOutcome, is_safe_async};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::context::Ctx;
@@ -52,13 +52,12 @@ pub fn run(args: IsSafeArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         let mut sigterm = signal(SignalKind::terminate())
             .context("cannot install SIGTERM handler for `instrukt is-safe`")?;
 
-        let outcome = is_safe_async_metered(
+        let outcome = is_safe_async(
             &admission,
             &text,
             &gate,
-            &ctx.meter,
-            "is-safe",
-            CallerWait::UntilReturns,
+            Some((&ctx.meter, "is-safe")),
+            OrderedBudget::UntilReturns,
             &stop_check,
         );
         tokio::pin!(outcome);

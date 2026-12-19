@@ -478,3 +478,60 @@ fn install_failure_clears_only_on_up_to_date_and_converge_or_assessment_never_cl
     assert_eq!(poll_unavail.last_outcome, Some(UpdateOutcome::Failed));
     assert_eq!(poll_unavail.failure_stage, Some(RecordedFailureStage::Poll));
 }
+
+#[test]
+fn record_local_obstruction_preserves_active_converge_and_assessment_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    std::fs::create_dir_all(home.state_dir()).unwrap();
+    let yaml = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nchannel: edge\n");
+    fsx::atomic_write(&home.global_config(), yaml.as_bytes()).unwrap();
+    let config = Configuration::load_global(&home).unwrap();
+    let env = Env::default();
+    let now: Timestamp = "2030-01-01T12:00:00Z".parse().unwrap();
+    let cx = PassContext {
+        home: &home,
+        config: &config,
+        env: &env,
+        company: None,
+        meter: None,
+        now,
+    };
+
+    for stage in [
+        RecordedFailureStage::Converge,
+        RecordedFailureStage::Assessment,
+    ] {
+        let mut state = SelfUpdateState {
+            last_outcome: Some(UpdateOutcome::Failed),
+            failure_stage: Some(stage),
+            last_error: Some("post-install failure must stay visible".into()),
+            ..Default::default()
+        };
+        _local_pass::record_local_obstruction(
+            &cx,
+            &mut state,
+            "hooks missing",
+            "0.1.0+edge.aaaaaaaaaaaa",
+        );
+        assert_eq!(state.failure_stage, Some(stage));
+        assert_eq!(
+            state.last_error.as_deref(),
+            Some("post-install failure must stay visible")
+        );
+    }
+
+    let mut clean = SelfUpdateState::default();
+    _local_pass::record_local_obstruction(
+        &cx,
+        &mut clean,
+        "hooks missing",
+        "0.1.0+edge.aaaaaaaaaaaa",
+    );
+    assert_eq!(clean.last_outcome, Some(UpdateOutcome::Failed));
+    assert_eq!(
+        clean.failure_stage,
+        Some(RecordedFailureStage::Install(InstallFailureSource::Local))
+    );
+    assert_eq!(clean.last_error.as_deref(), Some("hooks missing"));
+}

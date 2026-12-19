@@ -5,13 +5,11 @@
 //! See Also entry opens with an id or carries a linked id
 //! (`project/instrukt/spec/domain/docs`, "Reference").
 //!
-//! The `@` path forms ([`parse`]) remain only so the documentation's own
-//! reading can recognise them: in a baseline manifest, and in a snippet,
-//! where validation reports them. They are the published-home form (`~/.instrukt/docs/<id>.md` or its
-//! home-expanded absolute form) naming a published snippet, the same form
-//! naming a domain bundle (`~/.instrukt/docs/<domain>/bundle.md`), and
-//! `docs/project/<…>` naming material in the project position. In a
-//! snippet, a path reference is a validation finding.
+//! The `@` path forms ([`parse`]) remain only so snippet validation can
+//! recognize and report them: the published-home form (`~/.instrukt/docs/<id>.md`
+//! or its home-expanded absolute form) naming a published snippet, and
+//! `docs/project/<…>` naming material in the project position. In a snippet,
+//! a path reference is a validation finding.
 
 use std::ops::Range;
 use std::path::Path;
@@ -36,11 +34,6 @@ pub enum RefTarget {
     /// A bare domain name (`system` included): that domain's `expanded`
     /// set, each with its closure.
     Domain(DomainName),
-    /// A published domain's generated bundle, named by path.
-    Bundle(DomainName),
-    /// A local-half file that is not a snippet (e.g.
-    /// `docs/project/baseline.md`), repository-relative.
-    LocalFile(String),
 }
 
 impl RefTarget {
@@ -48,8 +41,7 @@ impl RefTarget {
     pub fn is_local(&self) -> bool {
         match self {
             RefTarget::Snippet(id) => id.is_project(),
-            RefTarget::Domain(_) | RefTarget::Bundle(_) => false,
-            RefTarget::LocalFile(_) => true,
+            RefTarget::Domain(_) => false,
         }
     }
 }
@@ -271,12 +263,11 @@ pub(super) fn runs_upward(
             return *from == Position::Project
                 && project.is_some_and(|own| project_of(id) == Some(own.as_str()));
         }
-        RefTarget::LocalFile(_) => return *from == Position::Project,
         RefTarget::Snippet(id) => match id.domain() {
             Some(domain) => domain,
             None => return false,
         },
-        RefTarget::Domain(domain) | RefTarget::Bundle(domain) => domain.clone(),
+        RefTarget::Domain(domain) => domain.clone(),
     };
     match from {
         Position::System => domain.as_str() == SYSTEM,
@@ -338,7 +329,6 @@ fn target_of(raw: &str, project: Option<&ProjectSlug>, user_home: &Path) -> Opti
         let rel = format!("docs/project/{local}");
         return match place(&rel, project)? {
             Placement::Snippet(class) => Some(RefTarget::Snippet(class.id)),
-            Placement::Baseline { .. } => Some(RefTarget::LocalFile(rel)),
             _ => None,
         };
     }
@@ -351,9 +341,6 @@ fn target_of(raw: &str, project: Option<&ProjectSlug>, user_home: &Path) -> Opti
                 .strip_prefix('/')?
                 .strip_prefix(HOME_DOCS)
         })?;
-    if let Some((domain, "bundle.md")) = published.split_once('/') {
-        return DomainName::parse(domain).ok().map(RefTarget::Bundle);
-    }
     match place(&published_origin(published)?, project)? {
         Placement::Snippet(class) => Some(RefTarget::Snippet(class.id)),
         _ => None,
@@ -394,17 +381,8 @@ mod tests {
             snippet("general/policy/x")
         );
         assert_eq!(
-            target("~/.instrukt/docs/sdlc/bundle.md"),
-            Some(RefTarget::Bundle(DomainName::parse("sdlc").unwrap()))
-        );
-        assert_eq!(
             target("docs/project/spec/a.md"),
             snippet("project/demo/spec/a")
-        );
-        let manifest = "docs/project/baseline.md";
-        assert_eq!(
-            target(manifest),
-            Some(RefTarget::LocalFile(manifest.to_owned()))
         );
     }
 
@@ -488,11 +466,6 @@ mod tests {
             assert!(named(&Position::Project, raw), "project -> {raw}");
         }
         assert!(!named(&Position::Project, "project/other/spec/a"));
-        let manifest = RefTarget::LocalFile("docs/project/baseline.md".to_owned());
-        assert!(runs_upward(&Position::Project, &manifest, Some(&project)));
-        assert!(!runs_upward(&acme, &manifest, Some(&project)));
-        assert!(!runs_upward(&general, &manifest, Some(&project)));
-        assert!(!runs_upward(&system, &manifest, Some(&project)));
     }
 
     #[test]

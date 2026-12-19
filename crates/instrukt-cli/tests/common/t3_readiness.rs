@@ -670,9 +670,6 @@ fn get_thread_projection(dir: &Path, id: &str) -> Value {
     } else {
         None
     };
-    if state_dir.join(format!("{id}.preparing")).exists() {
-        let _ = std::fs::write(state_dir.join(format!("{id}.read-while-preparing")), "");
-    }
     let Ok(bytes) = std::fs::read(state_dir.join(format!("{id}.json"))) else {
         return json!({
             "_tag":"Failure",
@@ -729,21 +726,23 @@ fn get_thread_projection(dir: &Path, id: &str) -> Value {
         obj.remove("messages");
         obj.remove("checkout");
         obj.remove("threadId");
+        // Live `orchestration.getThreadProjection` omits shell-computed fields;
+        // callers read those from `orchestration.getThreadFamily` (`OrchestrationV2ThreadShell`).
+        for shell_only in [
+            "status",
+            "pendingBackgroundTasks",
+            "blockedOnThreadWait",
+            "activityRunStatus",
+            "pendingRuntimeRequest",
+            "pendingRequestCount",
+            "activeRunId",
+            "latestRunId",
+        ] {
+            obj.remove(shell_only);
+        }
         obj.insert("id".into(), json!(id));
         if hide_project_id {
             obj.remove("projectId");
-        }
-        if matches!(
-            thread_status.as_str(),
-            "idle"
-                | "completed"
-                | "stopped"
-                | "failed"
-                | "interrupted"
-                | "cancelled"
-                | "rolled_back"
-        ) {
-            obj.insert("activeRunId".into(), Value::Null);
         }
     }
 
@@ -848,25 +847,6 @@ fn get_thread_projection(dir: &Path, id: &str) -> Value {
     let runtime_requests: Vec<Value> = (0..pending_count)
         .map(|_| json!({"status": "pending"}))
         .collect();
-
-    if state_dir.join("busy-after-idle-read").exists() {
-        let counter_path = state_dir.join("asap-checks");
-        let count: u64 = std::fs::read_to_string(&counter_path)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(0)
-            + 1;
-        std::fs::write(&counter_path, count.to_string()).unwrap();
-        if count >= 2 {
-            raw["status"] = json!("running");
-            if let Some(latest) = raw.get("latestRunId").cloned() {
-                raw["activeRunId"] = latest;
-            }
-            save_thread_json(&state_dir, id, &raw);
-            let _ = std::fs::remove_file(state_dir.join("busy-after-idle-read"));
-            let _ = std::fs::remove_file(&counter_path);
-        }
-    }
 
     json!({
         "_tag": "Success",

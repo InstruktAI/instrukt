@@ -35,6 +35,34 @@ is_count "$total" || usage "the job total '$total' is not a number"
 [ -s "$archive" ] || usage "the test archive '$archive' is missing or empty"
 
 partition=$((index + 1))
+
+# Run workspace tests under a synthetic signing-hostile, identity-less global
+# Git config while keeping HOME inherited (project/instrukt/policy/testing), so
+# any unisolated disposable test repository fails pre-merge.
+hostile_git_config=""
+cleanup() {
+    if [ -n "$hostile_git_config" ]; then
+        rm -f "$hostile_git_config"
+    fi
+}
+trap cleanup EXIT
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+tmp_base=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
+tmp_base=${tmp_base%/}
+hostile_git_config=$(mktemp "${tmp_base:-/tmp}/instrukt-ci-gitconfig.XXXXXX")
+cat > "$hostile_git_config" <<'EOF'
+[commit]
+	gpgsign = true
+[tag]
+	gpgsign = true
+[gpg]
+	program = /nonexistent/gpg
+EOF
+unset GIT_CONFIG_SYSTEM
+
 # Without INSTA_WORKSPACE_ROOT, insta finds the workspace by spawning
 # `cargo metadata`. The shard job never provisions the project's toolchain and
 # the image ships a newer Rust, so that call makes rustup install the version
@@ -42,6 +70,7 @@ partition=$((index + 1))
 # insta then looks for snapshots under the crate directory instead. The archive
 # was extracted into this checkout, so the current directory is the workspace
 # root.
-INSTA_WORKSPACE_ROOT="$PWD" cargo-nextest nextest run --archive-file "$archive" --extract-to . --extract-overwrite \
+GIT_CONFIG_GLOBAL="$hostile_git_config" GIT_CONFIG_NOSYSTEM=1 INSTA_WORKSPACE_ROOT="$PWD" \
+    cargo-nextest nextest run --archive-file "$archive" --extract-to . --extract-overwrite \
     --profile ci --partition "count:$partition/$total" >&2
 printf 'shard_%s=%s/%s\n' "$partition" "$partition" "$total"

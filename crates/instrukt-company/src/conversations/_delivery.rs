@@ -123,20 +123,6 @@ pub(super) fn assignment(
     )))
 }
 
-/// Build a fresh explicit-frontstage opening assignment brief for a successor
-/// generation rolling over a pre-upgrade `turn_output` binding.
-pub(super) fn fresh_rollover_brief(
-    home: &Home,
-    admitted: &Admitted,
-    c: &Conversation,
-) -> Result<String, ConversationError> {
-    let index = GlobalIndex::load_readable(home)?.unwrap_or_default();
-    let procedure = opening_procedure_for_role(&index, &c.role, admitted.agents())?
-        .id
-        .clone();
-    assignment(admitted, c, &procedure)
-}
-
 /// Framed delivery payload and its deterministic verification metadata.
 pub(super) struct FramedDelivery {
     pub boundary: String,
@@ -470,7 +456,7 @@ pub(super) fn start_conversation_session(
     if let Some(cmd_id) = start_cmd.as_deref() {
         set_dispatch_command_id(&state, &turn_key, cmd_id, now)?;
     }
-    set_binding_session(&state, c, &thread.session, false)?;
+    set_binding_session(&state, c, &thread.session)?;
     instrukt_runner::interfaces::record_session_attribution(
         session_attribution,
         home,
@@ -639,12 +625,8 @@ pub(super) fn adopt_replacement(
         if !ready {
             return Ok(Some(successor));
         }
-        let changed = successor != *current;
-        set_binding_session(state, c, &successor, changed)?;
+        set_binding_session(state, c, &successor)?;
         c.session = Some(successor);
-        if changed {
-            c.needs_explicit_rollover = false;
-        }
     }
     Ok(None)
 }
@@ -668,12 +650,6 @@ pub(super) fn execute_succeed(
     let original = request.clone();
     request.candidates = Some(role_choices(admitted, c)?);
     request.title = display_title_for(state, c)?;
-    let replace_brief = if c.needs_explicit_rollover {
-        request.brief = fresh_rollover_brief(home, admitted, c)?;
-        true
-    } else {
-        false
-    };
     let session = c.session.as_ref().ok_or_else(|| {
         ConversationError::Refused("successor has no owner-retained native ID".into())
     })?;
@@ -688,55 +664,6 @@ pub(super) fn execute_succeed(
             worktree_path: None,
             project: None,
             now,
-            replace_brief,
-        },
-    )?;
-    instrukt_runner::interfaces::record_session_attribution(
-        session_attribution,
-        home,
-        thread.session,
-        c.role.clone(),
-        selection.as_ref(),
-        instrukt_runner::interfaces::AttributionScope::Company(c.company.clone()),
-        now,
-    );
-    Ok(())
-}
-
-/// Demand-driven one-time rollover for pre-upgrade `turn_output` bindings.
-pub(super) fn execute_rollover(
-    home: &Home,
-    admitted: &Admitted,
-    adapter: &dyn RuntimeAdapter,
-    state: &RunnerState,
-    c: &Conversation,
-    now: Timestamp,
-    session_attribution: Option<&dyn instrukt_runner::interfaces::SessionAttribution>,
-) -> Result<(), ConversationError> {
-    let invocation = RuntimeInvocation::acquire(home, LOCK_WAIT)?;
-    let mut request = match c.request.as_deref() {
-        Some(raw) => serde_json::from_str::<RuntimeStart>(raw)?,
-        None => keyed::request(home, adapter, &c.semantic_key)?,
-    };
-    let original = request.clone();
-    request.candidates = Some(role_choices(admitted, c)?);
-    request.title = display_title_for(state, c)?;
-    request.brief = fresh_rollover_brief(home, admitted, c)?;
-    let session = c.session.as_ref().ok_or_else(|| {
-        ConversationError::Refused("rollover has no owner-retained native ID".into())
-    })?;
-    let keyed::Launch { thread, selection } = keyed::rollover_present_idle(
-        adapter,
-        &FollowupAssignment {
-            bindings: None,
-            original_request: Some(&original),
-            invocation: &invocation,
-            request: &request,
-            session,
-            worktree_path: None,
-            project: None,
-            now,
-            replace_brief: true,
         },
     )?;
     instrukt_runner::interfaces::record_session_attribution(
@@ -885,24 +812,6 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
                 instrukt_runner::runtime::SessionState::InputReady
                     | instrukt_runner::runtime::SessionState::EndedFailed
             );
-        if current.needs_explicit_rollover {
-            if is_idle
-                && let Err(error) = execute_rollover(
-                    home,
-                    admitted,
-                    adapter,
-                    &state,
-                    &current,
-                    now,
-                    session_attribution,
-                )
-            {
-                let cause = diagnostic_for(adapter, &error);
-                let _ = set_binding_failure(&state, &current, Some(&cause));
-                return DispatchStep::Failed(cause);
-            }
-            return DispatchStep::WaitHealthy;
-        }
         if !is_idle {
             return DispatchStep::WaitHealthy;
         }

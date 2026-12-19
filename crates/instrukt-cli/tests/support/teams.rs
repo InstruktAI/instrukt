@@ -885,18 +885,9 @@ impl TeamsCompany {
         let runner = Running::spawn(&mut run_cmd);
 
         wait_condition("Teams connector Connected", WAIT_BOUND, || {
-            let Ok(Some(read)) = StateRead::open(&home) else {
-                return false;
-            };
-            let state: Option<String> = read
-                .conn()
-                .query_row(
-                    "SELECT state FROM connector_states WHERE company = ?1 AND connector = 'teams'",
-                    [COMPANY],
-                    |r| r.get(0),
-                )
-                .ok();
-            state.as_deref() == Some("connected")
+            instrukt_runner::runner::hosted(&home).iter().any(|entry| {
+                entry.company == COMPANY && entry.connector == "teams" && entry.state == "connected"
+            })
         })?;
 
         // Start real `instrukt webhooks serve` and wait for loopback TCP listener.
@@ -946,18 +937,11 @@ impl TeamsCompany {
             "Teams connector Connected after restart",
             WAIT_BOUND,
             || {
-                let Ok(Some(read)) = StateRead::open(&home) else {
-                    return false;
-                };
-                let state: Option<String> = read
-                .conn()
-                .query_row(
-                    "SELECT state FROM connector_states WHERE company = ?1 AND connector = 'teams'",
-                    [COMPANY],
-                    |r| r.get(0),
-                )
-                .ok();
-                state.as_deref() == Some("connected")
+                instrukt_runner::runner::hosted(&home).iter().any(|entry| {
+                    entry.company == COMPANY
+                        && entry.connector == "teams"
+                        && entry.state == "connected"
+                })
             },
         )?;
 
@@ -1028,6 +1012,16 @@ impl TeamsCompany {
             .find("[Instrukt Conversation Context")
             .ok_or_else(|| anyhow!("delivered input missing conversation context frame"))?;
         Ok(normalized[start..].to_owned())
+    }
+
+    /// Build an `instrukt` CLI command targeting `session`'s active Teams binding.
+    pub fn cli_for_session(&self, session: &str) -> assert_cmd::Command {
+        let native = self.runtime.native_id(session);
+        wait_for_binding(&self.env, &native);
+        let here = self.env.path("");
+        let mut cmd = self.env.instrukt(&here);
+        cmd.env("T3CODE_THREAD_ID", &native);
+        cmd
     }
 
     /// Invoke the real separate `instrukt company reply` CLI process bound to `session`.

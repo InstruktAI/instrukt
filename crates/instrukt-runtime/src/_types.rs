@@ -232,11 +232,6 @@ pub struct RuntimeStart {
     pub candidates: Option<Vec<AgentSelection>>,
 }
 
-/// Readable labels are presentation, independent of durable object identity.
-pub fn thread_title(label: &str, _key: &str) -> String {
-    label.to_owned()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeActivity {
     pub at: Timestamp,
@@ -249,7 +244,6 @@ pub struct Thread {
     pub session: SessionRef,
     pub project_id: Option<String>,
     pub title: Option<String>,
-    pub semantic_key: Option<String>,
     #[serde(flatten)]
     pub lifecycle: crate::ThreadLifecycle,
     pub branch: Option<String>,
@@ -264,7 +258,6 @@ pub struct Thread {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_turns: Vec<ObservedTurn>,
     pub activity: Option<NativeActivity>,
-    pub native_details: serde_json::Value,
 }
 
 impl Thread {
@@ -281,31 +274,13 @@ impl Thread {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Message {
-    pub role: String,
-    pub text: String,
-    pub run_id: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Conversation {
-    pub session: SessionRef,
-    pub messages: Vec<Message>,
-    pub limit: usize,
-    pub bounded: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Capability {
     ColdTextSource,
     CreateWorktree,
     AttachWorktree,
-    Link,
-    Notify,
     AgentSelection,
     InputConsumption,
-    AssignmentEvidence,
     ConfiguredRuntimes,
     Purge,
     WorktreeActivity,
@@ -318,11 +293,8 @@ impl fmt::Display for Capability {
             Self::ColdTextSource => "cold conversation text mirror",
             Self::CreateWorktree => "worktree creation",
             Self::AttachWorktree => "worktree attachment",
-            Self::Link => "link",
-            Self::Notify => "notification",
             Self::AgentSelection => "agent/model selection",
             Self::InputConsumption => "input consumption observation",
-            Self::AssignmentEvidence => "assignment evidence recovery",
             Self::ConfiguredRuntimes => "configured agent runtimes",
             Self::Purge => "guarded thread content purge",
             Self::WorktreeActivity => "worktree-activity",
@@ -371,7 +343,6 @@ pub enum InputState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendEvidence {
     Accepted,
-    Rejected,
     IdleWithoutInput,
     Unresolved,
     Presence(Presence),
@@ -382,14 +353,6 @@ pub enum SendEvidence {
 pub struct InputObservation {
     pub state: InputState,
     pub reference: Option<String>,
-    pub source: String,
-    pub observed_at: Timestamp,
-}
-
-#[derive(Debug, Clone)]
-pub struct AssignmentEvidence {
-    pub opening: String,
-    pub waiting: Option<String>,
     pub source: String,
     pub observed_at: Timestamp,
 }
@@ -480,7 +443,7 @@ mod tests {
     fn thread_wire_refuses_an_active_turn_on_an_idle_session() {
         let wire = serde_json::json!({
             "session": "test:thread-1", "state": "input-ready", "presence": "present",
-            "interrupted": false, "settled": false, "native_status": "idle", "native_details": null,
+            "interrupted": false, "settled": false, "native_status": "idle",
             "active_turn": {"run_id": "run-1", "input_id": "input-1",
                 "started_at": "2026-11-28T10:00:00Z", "opening_input": {"kind": "unavailable"}}
         });
@@ -491,7 +454,7 @@ mod tests {
     fn active_thread_wire_keeps_its_flat_lifecycle_fields() {
         let wire = serde_json::json!({
             "session": "test:thread-1", "state": "running", "presence": "present",
-            "interrupted": false, "settled": false, "native_status": "running", "native_details": null,
+            "interrupted": false, "settled": false, "native_status": "running",
             "active_turn": {"run_id": "run-1", "input_id": "input-1",
                 "started_at": "2026-11-28T10:00:00Z", "opening_input": {"kind": "unavailable"}}
         });

@@ -366,21 +366,17 @@ pub(super) fn ingest(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::interfaces::{
-        ColdMembership, CompanyError, CompanyPorts, CompanyStart, CompanySupervision,
-        ConversationConsumerContext, HistoryScope, Membership, MembershipRevision, ProposalSource,
-        ProposalStoreCondition, UnestablishedProposal,
-    };
+    use crate::interfaces::{ColdMembership, HistoryScope, Membership, MembershipRevision};
     use crate::runtime::{
-        Capability, Conversation, DeliveryRealization, DispatchError, ExecutionRootMode,
-        ExecutionRootStatus, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory,
-        RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, Thread,
-        cold_text::SourceError,
+        Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+        ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory, RuntimeRegistry,
+        RuntimeStart, SelectionOperation, SendEvidence, Thread, cold_text::SourceError,
     };
+    use crate::test_doubles::FakeCompanyPorts;
     use instrukt_core::{
         config::{AgentSelection, GLOBAL_SCHEMA_VERSION},
         fsx::FsError,
-        ids::{CommitSha, InputId, RunId, SessionRef},
+        ids::{InputId, RunId, SessionRef},
         interfaces::CallerIdentityLookup,
         state_db::StoreError,
     };
@@ -554,10 +550,6 @@ pub(super) mod tests {
         fn read_state(&self, _session: &SessionRef) -> Result<Thread, RuntimeError> {
             Err(RuntimeError::Refused("unused".into()))
         }
-
-        fn read_conversation(&self, _session: &SessionRef) -> Result<Conversation, RuntimeError> {
-            Err(RuntimeError::Refused("unused".into()))
-        }
     }
 
     struct TestFactory {
@@ -619,72 +611,18 @@ pub(super) mod tests {
         }
     }
 
-    struct TestCompany;
-
-    impl CompanyPorts for TestCompany {
-        fn history_scope(&self, _home: &Home) -> Result<HistoryScope, CompanyError> {
-            Ok(HistoryScope::Operator)
-        }
-
-        fn cold_membership(&self, home: &Home) -> Result<Arc<dyn ColdMembership>, CompanyError> {
-            Ok(Arc::new(TestMembership {
-                home: home.root().to_path_buf(),
-                scope: HistoryScope::Operator,
-                revision: MembershipRevision::new("operator".into()),
-            }))
-        }
-
-        fn demand(&self, _admitted: &instrukt_core::config::Admitted) -> bool {
-            false
-        }
-
-        fn start(
-            &self,
-            _start: CompanyStart<'_>,
-        ) -> Result<Box<dyn CompanySupervision>, CompanyError> {
-            Err(CompanyError("unused".into()))
-        }
-
-        fn conversation_handler(
-            &self,
-            _ctx: ConversationConsumerContext,
-        ) -> Result<Arc<dyn crate::consumers::KeyedHandler>, CompanyError> {
-            Err(CompanyError("unused".into()))
-        }
-
-        fn status(
-            &self,
-            _home: &Home,
-            _now: jiff::Timestamp,
-        ) -> Result<serde_json::Value, CompanyError> {
-            Ok(serde_json::Value::Null)
-        }
-
-        fn admitted_proposal(
-            &self,
-            _home: &Home,
-            _root: &Path,
-            _head: &CommitSha,
-            _source: ProposalSource,
-        ) -> Result<bool, CompanyError> {
-            Ok(false)
-        }
-
-        fn unestablished_proposals(
-            &self,
-            _home: &Home,
-            _root: &Path,
-        ) -> Result<Vec<UnestablishedProposal>, CompanyError> {
-            Ok(Vec::new())
-        }
-
-        fn proposal_store(
-            &self,
-            _home: &Home,
-            _root: &Path,
-        ) -> Result<ProposalStoreCondition, CompanyError> {
-            Ok(ProposalStoreCondition::Usable)
-        }
+    fn test_company() -> Arc<FakeCompanyPorts> {
+        Arc::new(
+            FakeCompanyPorts::new()
+                .with_history_scope(Ok(HistoryScope::Operator))
+                .with_cold_membership(|home| {
+                    Ok(Arc::new(TestMembership {
+                        home: home.root().to_path_buf(),
+                        scope: HistoryScope::Operator,
+                        revision: MembershipRevision::new("operator".into()),
+                    }))
+                }),
+        )
     }
 
     pub(in crate::history) struct Fixture {
@@ -710,7 +648,7 @@ pub(super) mod tests {
                     runtimes: RuntimeRegistry::new().with(Arc::new(TestFactory {
                         fail: Arc::clone(&fail),
                     })),
-                    company: Arc::new(TestCompany),
+                    company: test_company(),
                 },
                 fail,
             };

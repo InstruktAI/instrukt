@@ -1,6 +1,8 @@
 //! Integration tests for global inbound conversation routes
 //! (`ingress.conversations`) and push connector `IdentifierFormat` validation.
 
+mod common;
+
 use std::error::Error;
 
 use instrukt_connector::{Declaration, Field, IdentifierFormat, Rule, Transport};
@@ -11,7 +13,6 @@ use instrukt_core::config::{
     set_secret_in, validate,
 };
 use instrukt_core::fsx;
-use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use serde_yaml_ng::Value;
@@ -170,9 +171,12 @@ fn setup_home(
     if let Some(parent) = home.index_file().parent() {
         fsx::create_dir_all(parent)?;
     }
+    let index_version = instrukt_core::index::GlobalIndex::default().schema_version;
     fsx::write(
         home.index_file(),
-        "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
+        format!(
+            "schema_version: {index_version}\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n"
+        ),
     )?;
     Ok((dir, home))
 }
@@ -181,17 +185,15 @@ fn commit_company(home: &Home, slug: &str, company_yaml: &str) -> TestResult {
     let company_dir = home.company_dir(&ProjectSlug::parse(slug)?);
     fsx::create_dir_all(&company_dir)?;
     if !company_dir.join(".git").exists() {
-        git::run(&company_dir, ["init", "--quiet", "--initial-branch=main"])?;
-        git::run(&company_dir, ["config", "user.email", "test@example.test"])?;
-        git::run(&company_dir, ["config", "user.name", "Test Author"])?;
+        common::git(&company_dir, ["init", "--quiet", "--initial-branch=main"])?;
     }
     fsx::write(company_dir.join(COMPANY_DOCUMENT), company_yaml)?;
     fsx::write(
         company_dir.join(".gitignore"),
         "secrets.env\nprojects/\n.instrukt/\n",
     )?;
-    git::run(&company_dir, ["add", COMPANY_DOCUMENT, ".gitignore"])?;
-    git::run(&company_dir, ["commit", "--quiet", "-m", "company config"])?;
+    common::git(&company_dir, ["add", COMPANY_DOCUMENT, ".gitignore"])?;
+    common::git(&company_dir, ["commit", "--quiet", "-m", "company config"])?;
     Ok(())
 }
 

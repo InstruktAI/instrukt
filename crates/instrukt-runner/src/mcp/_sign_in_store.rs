@@ -121,6 +121,12 @@ impl SignInStore {
         }
     }
 
+    /// Non-destructively checks whether a return entry exists under `state_digest`.
+    pub fn has_return(&self, state_digest: &str) -> Result<bool, SignInStoreError> {
+        let subject = format!("{SUBJECT_PREFIX}{state_digest}");
+        Ok(self.cluster.last_message(STREAM, &subject)?.is_some())
+    }
+
     /// Takes the entry under `state_digest` out of the store, when one is
     /// there; of two claims of one entry, only one receives it.
     pub fn claim(&self, state_digest: &str) -> Result<Option<SignInReturnEntry>, SignInStoreError> {

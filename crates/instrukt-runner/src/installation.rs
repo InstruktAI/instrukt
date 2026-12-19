@@ -11,6 +11,7 @@ mod _nats;
 mod _package;
 mod _participants;
 mod _proposals;
+mod _release_docs;
 mod _retired;
 pub(crate) mod _rotation;
 mod _services;
@@ -21,7 +22,6 @@ use crate::install::{Scheduler, WakeUp};
 pub use _demand::CommandDemand;
 use _demand::Demand;
 pub use _event_status::events_status;
-pub(crate) use _package::find_nats_server;
 pub use _participants::{
     BackupStep, BackupTargets, MigrationError, MigrationFindings, MigrationParticipant,
     MigrationSources, ReadBack, UnsafePath,
@@ -86,6 +86,8 @@ pub enum ResourceKind {
     Runner,
     #[serde(rename = "runtime project")]
     RuntimeProject,
+    #[serde(rename = "platform docs")]
+    PlatformDocs,
 }
 impl ResourceKind {
     pub fn name(self) -> &'static str {
@@ -98,6 +100,7 @@ impl ResourceKind {
             Self::Graphify => "graphify",
             Self::Runner => "runner service",
             Self::RuntimeProject => "runtime project",
+            Self::PlatformDocs => "platform docs",
         }
     }
 }
@@ -267,6 +270,8 @@ pub struct Request<'a> {
     pub defer_runner_restart: bool,
     /// Host-made outside-call meter for installation downloads (such as `nats-server`).
     pub meter: &'a instrukt_outside::CallMeter,
+    /// Release-carried platform documentation port wired by the CLI binary.
+    pub release_docs: Option<&'a dyn instrukt_core::interfaces::ReleaseDocs>,
 }
 
 /// Upgrade and convergence acquire independent locks. Rebuild the request
@@ -394,10 +399,13 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
     // Before admission is judged: installation may write the `nats` entry
     // that event responses and company connectors need, and on macOS the local
     // speech-to-text server's `llm.transcription` entry before the runner
-    // service restarts.
+    // service restarts. Converge release platform docs afterward so their
+    // cached global-input digest reflects the final global `instrukt.yaml`
+    // and the next `instrukt install` takes the fast `reused` path.
     _nats::converge(request, &demand, &mut report);
     _transcription::converge(request, &demand, &mut report);
     if request.scope == InstallScope::All {
+        _release_docs::converge(request, &mut report);
         admission_findings(request, &mut report);
         _backup::converge(request, &mut report);
     }

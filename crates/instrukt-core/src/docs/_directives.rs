@@ -200,9 +200,6 @@ impl Compiled<'_, '_> {
                     }
                 }
             }
-            // A path reference is validation's finding elsewhere; it names
-            // nothing rendering reads.
-            RefTarget::Bundle(_) | RefTarget::LocalFile(_) => {}
         }
         Ok(())
     }

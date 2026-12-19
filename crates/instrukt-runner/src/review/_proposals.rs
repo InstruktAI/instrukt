@@ -226,11 +226,6 @@ pub(super) fn open(
             false
         }
         ReviewReadiness::CannotAsk(cause) => {
-            if let Err(error) =
-                crate::ci::record_source_cause(pass.state, project, &cause, (pass.clock)())
-            {
-                tracing::warn!(event = "ci_observation_state_failed", error = %error);
-            }
             tracing::warn!(event = "proposal_readiness_unavailable", project = %project, cause = %cause);
             obs.incomplete = true;
             trigger.owed.proposals = true;

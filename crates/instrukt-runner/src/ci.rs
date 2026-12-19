@@ -36,8 +36,8 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
 use crate::events::{CiResult, Event};
-use crate::state::{self, RunnerState, StateError};
-use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
+use crate::state::{RunnerState, StateError};
+use crate::validators::{CachedValidator, RequestValidators};
 
 /// How long one GitHub request may take.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -364,64 +364,39 @@ impl CheckRun {
     }
 }
 
-/// `project`'s conditional-request validators and poll deferral.
-pub(crate) fn load_validators(
+/// Host-owned outside-gate key for one project's GitHub observation source
+/// pacing (`X-Poll-Interval`, `Retry-After`, and App-issuance rate limits).
+pub(crate) fn source_gate_key(project: &ProjectSlug) -> instrukt_outside::Key {
+    instrukt_outside::Key::new("github-source", [project.as_str()])
+}
+
+/// Removes cached CI commit-endpoint validator rows for `project` whose commit
+/// SHA is not in `active_commits`. Uses a key-only scan and acquires no writer
+/// lock when no stale commit rows exist.
+pub(crate) fn prune_inactive_commit_validators(
     state: &RunnerState,
     project: &ProjectSlug,
-) -> Result<Validators, StateError> {
-    let loaded = state.read(|conn, path| {
-        let sql = state::sql(path);
-        let mut statement = conn
-            .prepare(
-                "SELECT request, etag, body FROM request_validators
-                 WHERE project = ?1
-                   AND substr(request, 1, length(?2)) != ?2
-                   AND substr(request, 1, length(?3)) != ?3
-                   AND substr(request, 1, length(?4)) != ?4",
-            )
-            .map_err(&sql)?;
-        let answers = statement
-            .query_map(
-                params![
-                    project.as_str(),
-                    crate::validators::MENTIONS_PREFIX,
-                    crate::validators::REVIEW_PREFIX,
-                    crate::validators::COREVIEW_PREFIX,
-                ],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        Cached {
-                            etag: row.get(1)?,
-                            body: row.get(2)?,
-                        },
-                    ))
-                },
-            )
-            .map_err(&sql)?
-            .collect::<Result<BTreeMap<_, _>, _>>()
-            .map_err(&sql)?;
-        let not_before: Option<(String, Option<String>)> = conn
-            .query_row(
-                "SELECT until, cause FROM poll_deferrals WHERE project = ?1",
-                params![project.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(&sql)?;
-        Ok(Validators {
-            answers,
-            removed: BTreeSet::new(),
-            cause: not_before.as_ref().and_then(|(_, cause)| cause.clone()),
-            not_before: not_before
-                .map(|(text, _)| {
-                    text.parse::<Timestamp>()
-                        .map_err(|e| state::invalid(path, e))
-                })
-                .transpose()?,
+    api_url: &str,
+    repository: &str,
+    active_commits: &BTreeSet<CommitSha>,
+) -> Result<usize, StateError> {
+    let prefix = format!(
+        "{}/repos/{repository}/commits/",
+        api_url.trim_end_matches('/')
+    );
+    let validators = RequestValidators::new(state.clone());
+    let keys = validators.list_keys_with_prefix(project, &prefix)?;
+    let stale: Vec<String> = keys
+        .into_iter()
+        .filter(|key| {
+            let Some(rest) = key.strip_prefix(&prefix) else {
+                return false;
+            };
+            let sha = rest.split('/').next().unwrap_or(rest);
+            !active_commits.iter().any(|active| active.as_str() == sha)
         })
-    })?;
-    Ok(loaded.unwrap_or_default())
+        .collect();
+    validators.delete_keys(project, &stale)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -507,8 +482,9 @@ pub(crate) fn walk_commit_checks(
 }
 
 /// Lock-free read of a commit's previously cached CI state from
-/// `request_validators` (zero GitHub calls). Returns `Ok(None)` when any
-/// required status or check-run page has not been cached yet.
+/// `request_validators` (zero GitHub calls, single WAL read snapshot). Returns
+/// `Ok(None)` when any required status or check-run page has not been cached
+/// yet.
 pub fn cached_commit_checks(
     state: &RunnerState,
     project: &ProjectSlug,
@@ -517,7 +493,6 @@ pub fn cached_commit_checks(
     commit: &CommitSha,
     reviewer: Option<&instrukt_core::github::Bot>,
 ) -> Result<Option<CommitChecks>, CiError> {
-    let validators = load_validators(state, project)?;
     let base = format!(
         "{}/repos/{repository}/commits/{commit}",
         api_url.trim_end_matches('/')
@@ -527,85 +502,32 @@ pub fn cached_commit_checks(
     } else {
         StatusRoute::Combined
     };
-    Ok(walk_commit_checks(&base, route, reviewer, |url| {
-        Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
-    })?
-    .map(|evidence| evidence.checks))
-}
-
-/// Replaces `project`'s validators and poll deferral in one transaction,
-/// applying targeted deletions (`RequestValidators::delete_in_tx`) before
-/// upserts so invalidated or ETag-less entries cannot be resurrected offline.
-fn save_validators(
-    state: &RunnerState,
-    project: &ProjectSlug,
-    validators: &Validators,
-) -> Result<(), StateError> {
-    state.write(|tx| {
-        let path = state::db_path(tx);
-        let sql = state::sql(&path);
-        for request in &validators.removed {
-            crate::validators::RequestValidators::delete_in_tx(tx, project, request)?;
-        }
-        for (request, cached) in &validators.answers {
-            tx.execute(
-                "INSERT INTO request_validators (project, request, etag, body) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT (project, request) DO UPDATE SET etag = excluded.etag, body = excluded.body
-                 WHERE etag IS NOT excluded.etag OR body IS NOT excluded.body",
-                params![project.as_str(), request, cached.etag, cached.body],
-            )
-            .map_err(&sql)?;
-        }
-        match validators.not_before {
-            Some(until) => tx.execute(
-                "INSERT INTO poll_deferrals (project, until, cause) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (project) DO UPDATE SET until = excluded.until, cause = excluded.cause",
-                params![project.as_str(), until.to_string(), validators.cause],
-            ),
-            None => tx.execute(
-                "DELETE FROM poll_deferrals WHERE project = ?1",
-                params![project.as_str()],
-            ),
-        }
-        .map_err(&sql)?;
+    let mut inner: Result<Option<CommitChecks>, CiError> = Ok(None);
+    let read = state.read(|conn, path| {
+        inner = walk_commit_checks(&base, route, reviewer, |url| {
+            Ok(RequestValidators::get_on(conn, path, project, url)?.map(|entry| entry.body))
+        })
+        .map(|evidence| evidence.map(|e| e.checks));
         Ok(())
-    })
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Validators {
-    pub(crate) answers: BTreeMap<String, Cached>,
-    pub(crate) removed: BTreeSet<String>,
-    not_before: Option<Timestamp>,
-    cause: Option<String>,
-}
-
-impl Validators {
-    pub(crate) fn upsert(&mut self, url: String, cached: Cached) {
-        self.removed.remove(&url);
-        self.answers.insert(url, cached);
+    })?;
+    if read.is_none() {
+        return Ok(None);
     }
-
-    pub(crate) fn invalidate(&mut self, url: &str) {
-        self.answers.remove(url);
-        self.removed.insert(url.to_owned());
-    }
+    inner
 }
 
-/// One kept answer: its validator and its body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Cached {
-    pub(crate) etag: String,
-    pub(crate) body: String,
-}
+/// Invocation-local validator delta: only keys updated (`Some`) or invalidated
+/// (`None`) during one live pass are flushed to `request_validators`.
+pub(crate) type ValidatorDelta = BTreeMap<String, Option<CachedValidator>>;
 
 /// GitHub's commit status API for one project's repository.
 pub struct CiClient<'a> {
     pub(crate) api_url: String,
     pub(crate) repository: String,
     token: String,
-    state: &'a RunnerState,
-    project: &'a ProjectSlug,
+    pub(crate) state: &'a RunnerState,
+    pub(crate) project: &'a ProjectSlug,
+    gate: &'a instrukt_outside::Gate,
     /// On a project that opted in, the reviewer identity: statuses are read as
     /// a listing and its review status is set apart and delegated.
     pub(crate) reviewer: Option<ReviewerIdentity>,
@@ -622,6 +544,7 @@ impl<'a> CiClient<'a> {
         token: String,
         state: &'a RunnerState,
         project: &'a ProjectSlug,
+        gate: &'a instrukt_outside::Gate,
     ) -> Self {
         Self {
             api_url: api_url.trim_end_matches('/').to_owned(),
@@ -629,6 +552,7 @@ impl<'a> CiClient<'a> {
             token,
             state,
             project,
+            gate,
             reviewer: None,
             candidate: None,
             meter: None,
@@ -657,16 +581,16 @@ impl<'a> CiClient<'a> {
     }
 
     /// Reads each of `commits`' CI states at `now`, unless the source
-    /// deferred. One poll interval covers the whole read.
+    /// deferred. One poll interval covers the whole read and applies to the
+    /// next pass via the host-owned outside gate.
     pub fn read(&self, commits: &[&CommitSha], now: Timestamp) -> Result<CiRead, CiError> {
-        let mut validators = load_validators(self.state, self.project)?;
-        if let Some(not_before) = validators.not_before
-            && now < not_before
-        {
-            return Ok(CiRead::Deferred(not_before));
+        let source_key = source_gate_key(self.project);
+        if let Some(wait) = self.gate.waiting(&source_key) {
+            return Ok(CiRead::Deferred(wait.at()));
         }
+        let validators = RequestValidators::new(self.state.clone());
+        let mut touched = ValidatorDelta::new();
         let mut interval = None;
-        validators.cause = None;
         let mut states = Vec::with_capacity(commits.len());
         let mut failure = None;
         let mut candidate_evidence = None;
@@ -686,7 +610,8 @@ impl<'a> CiClient<'a> {
                 self.api_url, self.repository
             );
             match walk_commit_checks(&base, status_route, reviewer_bot, |url| {
-                self.get(url, &mut validators, &mut interval).map(Some)
+                self.get(url, &validators, &mut touched, &mut interval)
+                    .map(Some)
             }) {
                 Ok(Some(evidence)) => {
                     states.push(evidence.checks.clone());
@@ -715,7 +640,8 @@ impl<'a> CiClient<'a> {
                 self,
                 branch,
                 evidence,
-                &mut validators,
+                &validators,
+                &mut touched,
                 &mut interval,
             ))
         } else {
@@ -723,10 +649,16 @@ impl<'a> CiClient<'a> {
         };
         // A source's poll interval binds whether or not its answer was
         // usable: an error carrying `X-Poll-Interval` still defers the
-        // next request.
-        validators.not_before =
-            interval.and_then(|secs: i64| now.checked_add(SignedDuration::from_secs(secs)).ok());
-        save_validators(self.state, self.project, &validators)?;
+        // next pass via the host-owned outside gate.
+        if let Some(secs) = interval
+            && let Ok(until) = now.checked_add(SignedDuration::from_secs(secs))
+        {
+            self.gate
+                .pace_until(&source_key, instrukt_outside::Reason::RateLimited, until);
+        }
+        if !touched.is_empty() {
+            validators.save(self.project, &touched)?;
+        }
         if let Some(err) = failure {
             return Err(err);
         }
@@ -739,13 +671,19 @@ impl<'a> CiClient<'a> {
     pub(crate) fn get(
         &self,
         url: &str,
-        validators: &mut Validators,
+        validators: &RequestValidators,
+        touched: &mut ValidatorDelta,
         interval: &mut Option<i64>,
     ) -> Result<String, CiError> {
+        let cached = match touched.get(url) {
+            Some(entry) => entry.clone(),
+            None => validators.get(self.project, url)?,
+        };
         match conditional_get(
             url,
             &self.token,
-            validators.answers.get(url),
+            cached.as_ref(),
+            self.gate,
             interval,
             self.meter,
             "runner.ci",
@@ -757,16 +695,18 @@ impl<'a> CiClient<'a> {
             Fetched::Fresh { etag, body } => {
                 match etag {
                     Some(etag) => {
-                        validators.upsert(
-                            url.to_owned(),
-                            Cached {
-                                etag,
-                                body: body.clone(),
-                            },
-                        );
+                        let next = CachedValidator {
+                            etag,
+                            body: body.clone(),
+                        };
+                        if cached.as_ref() != Some(&next) {
+                            touched.insert(url.to_owned(), Some(next));
+                        }
                     }
                     None => {
-                        validators.invalidate(url);
+                        if cached.is_some() || touched.contains_key(url) {
+                            touched.insert(url.to_owned(), None);
+                        }
                     }
                 }
                 Ok(body)
@@ -782,17 +722,6 @@ pub(crate) enum Fetched {
     Unchanged { body: String },
     /// A fresh `2xx` body with the validator GitHub sent for it, if any.
     Fresh { etag: Option<String>, body: String },
-}
-
-fn ci_gate() -> &'static instrukt_outside::Gate {
-    static GATE: std::sync::OnceLock<instrukt_outside::Gate> = std::sync::OnceLock::new();
-    GATE.get_or_init(|| {
-        instrukt_outside::Gate::new(
-            std::sync::Arc::new(Timestamp::now),
-            std::sync::Arc::new(std::time::Instant::now),
-            instrukt_outside::Report::log(),
-        )
-    })
 }
 
 fn apply_poll_headers(headers: &http::HeaderMap, now: Timestamp, interval: &mut Option<i64>) {
@@ -820,7 +749,8 @@ fn apply_poll_headers(headers: &http::HeaderMap, now: Timestamp, interval: &mut 
 pub(crate) fn conditional_get(
     url: &str,
     token: &str,
-    cached: Option<&Cached>,
+    cached: Option<&CachedValidator>,
+    gate: &instrukt_outside::Gate,
     interval: &mut Option<i64>,
     meter: Option<&instrukt_outside::CallMeter>,
     caller: &str,
@@ -883,12 +813,13 @@ pub(crate) fn conditional_get(
     let key = instrukt_outside::Key::new("github-ci", [origin.as_str()]).item(route.as_str());
     let call_key = instrukt_outside::CallKey::new("github", origin.as_str(), caller);
     let url_owned = url.to_owned();
-    let attempted = instrukt_outside::runtime::block_on(ci_gate().attempt_async(
+    let attempted = instrukt_outside::runtime::block_on(gate.attempt_async(
         &key,
         &instrukt_outside::Settings::default(),
         || {
             let meter = meter.cloned();
             let call_key = call_key.clone();
+            let gate_now = gate.now();
             async move {
                 let meter_inner = meter.clone();
                 let call_key_inner = call_key.clone();
@@ -897,7 +828,7 @@ pub(crate) fn conditional_get(
                         Ok(resp) => resp,
                         Err(e) => {
                             if let Some(m) = &meter_inner
-                                && instrukt_outside::http::octocrab_error_reached_wire(&e)
+                                && crate::github::octocrab_error_reached_wire(&e)
                             {
                                 m.record_transport_failure(&call_key_inner, m.now());
                             }
@@ -917,7 +848,7 @@ pub(crate) fn conditional_get(
                             );
                         }
                     };
-                    let now = Timestamp::now();
+                    let now = gate_now;
                     let status = resp.status().as_u16();
                     let resp_headers = resp.headers().clone();
                     if let Some(m) = &meter_inner {
@@ -1026,7 +957,7 @@ pub(crate) fn conditional_get(
     ))
     .map_err(|e| req_err(e.to_string()))?;
 
-    let now = Timestamp::now();
+    let now = gate.now();
     let (status, resp_headers, etag, body) = match attempted {
         instrukt_outside::Attempted::Done(answer) => answer,
         instrukt_outside::Attempted::Defect((err, headers))
@@ -1080,64 +1011,6 @@ fn parse<T: serde::de::DeserializeOwned>(url: &str, body: &str) -> Result<T, CiE
         url: url.to_owned(),
         message: err.to_string(),
     })
-}
-
-/// Honor the observation source's deadline before even attempting credentials.
-pub(crate) fn credential_deferral(
-    state: &RunnerState,
-    project: &ProjectSlug,
-    now: Timestamp,
-) -> Result<Option<Timestamp>, StateError> {
-    Ok(load_validators(state, project)?
-        .not_before
-        .filter(|until| *until > now))
-}
-/// Records `cause` as the source's state without deferring it: the next
-/// tick reads again.
-pub(crate) fn record_source_cause(
-    state: &RunnerState,
-    project: &ProjectSlug,
-    cause: &str,
-    now: Timestamp,
-) -> Result<(), StateError> {
-    let mut validators = load_validators(state, project)?;
-    validators.not_before = Some(validators.not_before.map_or(now, |until| until.max(now)));
-    validators.cause = Some(cause.to_owned());
-    save_validators(state, project, &validators)
-}
-
-/// Defers the source for `seconds` from `now`, unless it is already
-/// deferred longer: a poll interval one of its reads was given.
-pub(crate) fn defer_polling(
-    state: &RunnerState,
-    project: &ProjectSlug,
-    seconds: i64,
-    now: Timestamp,
-) -> Result<(), StateError> {
-    let Ok(until) = now.checked_add(SignedDuration::from_secs(seconds)) else {
-        return Ok(());
-    };
-    let mut validators = load_validators(state, project)?;
-    if validators.not_before.is_some_and(|known| known >= until) {
-        return Ok(());
-    }
-    validators.not_before = Some(until);
-    save_validators(state, project, &validators)
-}
-
-pub(crate) fn record_credential_failure(
-    state: &RunnerState,
-    project: &ProjectSlug,
-    error: &instrukt_core::github::AppError,
-    now: Timestamp,
-) -> Result<(), StateError> {
-    let mut validators = load_validators(state, project)?;
-    validators.not_before = Some(match error {
-        instrukt_core::github::AppError::RateLimited { until: Some(until) } => *until,
-        _ => now,
-    });
-    validators.cause = Some(error.to_string());
-    save_validators(state, project, &validators)
 }
 
 #[cfg(test)]
@@ -1608,61 +1481,164 @@ mod tests {
     }
 
     #[test]
-    fn load_validators_ignores_mention_validators() {
+    fn prune_inactive_commit_validators_keeps_active_heads_and_other_namespaces() {
         let dir = tempfile::tempdir().unwrap();
         let home = instrukt_core::home::Home::at_user_home(dir.path().to_path_buf());
         let project = ProjectSlug::parse("demo").unwrap();
         let state = RunnerState::new(&home);
-        let mention_validators = crate::validators::RequestValidators::new(state.clone());
+        let validators = RequestValidators::new(state.clone());
+        let api = "https://api.github.com";
+        let repo = "acme/demo";
+        let active = sha('a');
+        let stale = sha('b');
 
-        mention_validators
-            .put_etag(&project, "mentions:todo-1:issue_comments:7", "\"m-etag\"")
-            .unwrap();
-        mention_validators
-            .put_etag(&project, "coreview:42:pr_reviews", "\"cr-etag\"")
-            .unwrap();
-        mention_validators
-            .save(
+        validators
+            .put_etag(
                 &project,
-                &BTreeMap::from([(
-                    "review:pulls:page:1".into(),
-                    Some(crate::validators::CachedValidator {
-                        etag: "\"r-etag\"".into(),
-                        body: "[]".into(),
-                    }),
-                )]),
+                "surface:mention:todo-1:issue_comments:7",
+                "\"m-etag\"",
             )
             .unwrap();
-        let mut ci_validators = Validators::default();
-        ci_validators.answers.insert(
-            "/repos/acme/demo/commits/abc/check-runs".into(),
-            Cached {
-                etag: "\"ci-etag\"".into(),
-                body: "{\"check_runs\":[]}".into(),
-            },
-        );
-        save_validators(&state, &project, &ci_validators).unwrap();
+        validators
+            .put_etag(&project, "surface:review:42:pr_reviews", "\"cr-etag\"")
+            .unwrap();
+        validators
+            .save(
+                &project,
+                &BTreeMap::from([
+                    (
+                        "review:pulls:page:1".into(),
+                        Some(CachedValidator {
+                            etag: "\"r-etag\"".into(),
+                            body: "[]".into(),
+                        }),
+                    ),
+                    (
+                        format!("{api}/repos/{repo}/branches/main"),
+                        Some(CachedValidator {
+                            etag: "\"br-etag\"".into(),
+                            body: "{}".into(),
+                        }),
+                    ),
+                    (
+                        format!("{api}/repos/{repo}/commits/{active}/check-runs"),
+                        Some(CachedValidator {
+                            etag: "\"a-etag\"".into(),
+                            body: "{\"total_count\":0,\"check_runs\":[]}".into(),
+                        }),
+                    ),
+                    (
+                        format!("{api}/repos/{repo}/commits/{stale}/check-runs"),
+                        Some(CachedValidator {
+                            etag: "\"b-etag\"".into(),
+                            body: "{\"total_count\":0,\"check_runs\":[]}".into(),
+                        }),
+                    ),
+                    (
+                        format!("{api}/repos/{repo}/commits/{stale}/status"),
+                        Some(CachedValidator {
+                            etag: "\"b-st\"".into(),
+                            body: "{}".into(),
+                        }),
+                    ),
+                ]),
+            )
+            .unwrap();
 
-        let loaded = load_validators(&state, &project).unwrap();
-        assert_eq!(loaded.answers.len(), 1);
-        assert!(
-            loaded
-                .answers
-                .contains_key("/repos/acme/demo/commits/abc/check-runs")
+        let keep = BTreeSet::from([active.clone()]);
+        let pruned = prune_inactive_commit_validators(&state, &project, api, repo, &keep).unwrap();
+        assert_eq!(pruned, 2);
+        // Second prune is a no-op.
+        assert_eq!(
+            prune_inactive_commit_validators(&state, &project, api, repo, &keep).unwrap(),
+            0
         );
         assert!(
-            !loaded
-                .answers
-                .contains_key("mentions:todo-1:issue_comments:7"),
-            "CI validator reads must ignore mention validators under `mentions:`"
+            validators
+                .get(
+                    &project,
+                    &format!("{api}/repos/{repo}/commits/{active}/check-runs")
+                )
+                .unwrap()
+                .is_some()
         );
         assert!(
-            !loaded.answers.contains_key("review:pulls:page:1"),
-            "CI validator reads must ignore review validators under `review:`"
+            validators
+                .get(
+                    &project,
+                    &format!("{api}/repos/{repo}/commits/{stale}/check-runs")
+                )
+                .unwrap()
+                .is_none()
         );
         assert!(
-            !loaded.answers.contains_key("coreview:42:pr_reviews"),
-            "CI validator reads must ignore co-review validators under `coreview:`"
+            validators
+                .get(&project, &format!("{api}/repos/{repo}/branches/main"))
+                .unwrap()
+                .is_some()
         );
+        assert!(
+            validators
+                .get(&project, "surface:mention:todo-1:issue_comments:7")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            validators
+                .get(&project, "review:pulls:page:1")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn same_process_gate_pacing_defers_until_expiry_and_resumes_afterward() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        let start: Timestamp = "2030-01-01T00:00:00Z".parse().unwrap();
+        let until: Timestamp = "2030-01-01T00:05:00Z".parse().unwrap();
+        let base_mono = Instant::now();
+        let wall = Arc::new(Mutex::new(start));
+        let elapsed_secs = Arc::new(Mutex::new(0u64));
+        let episodes = Arc::new(Mutex::new(Vec::new()));
+
+        let wall_c = wall.clone();
+        let elapsed_c = elapsed_secs.clone();
+        let sink = episodes.clone();
+        let gate = instrukt_outside::Gate::new(
+            Arc::new(move || *wall_c.lock().unwrap()),
+            Arc::new(move || base_mono + Duration::from_secs(*elapsed_c.lock().unwrap())),
+            instrukt_outside::Report::to(move |ep| sink.lock().unwrap().push(ep.clone())),
+        );
+        let advance = |secs: u64| {
+            *elapsed_secs.lock().unwrap() += secs;
+            let mut w = wall.lock().unwrap();
+            *w = w
+                .checked_add(jiff::SignedDuration::from_secs(secs as i64))
+                .unwrap();
+        };
+
+        let project = ProjectSlug::parse("demo").unwrap();
+        let key = source_gate_key(&project);
+
+        assert!(gate.waiting(&key).is_none());
+        gate.pace_until(&key, instrukt_outside::Reason::RateLimited, until);
+        assert_eq!(gate.waiting(&key).unwrap().at(), until);
+
+        // Before expiry: still waiting, zero outage episodes emitted.
+        advance(60);
+        assert_eq!(gate.waiting(&key).unwrap().at(), until);
+        assert!(episodes.lock().unwrap().is_empty());
+
+        // An earlier deadline never shortens a later pacing deadline.
+        let earlier: Timestamp = "2030-01-01T00:02:00Z".parse().unwrap();
+        gate.pace_until(&key, instrukt_outside::Reason::RateLimited, earlier);
+        assert_eq!(gate.waiting(&key).unwrap().at(), until);
+
+        // Past expiry: gate releases cleanly with zero outage episodes.
+        advance(241);
+        assert!(gate.waiting(&key).is_none());
+        assert!(episodes.lock().unwrap().is_empty());
     }
 }

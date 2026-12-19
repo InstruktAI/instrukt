@@ -202,6 +202,7 @@ fn linked_state_shares_one_writer_and_refuses_database_file_links() {
     let written = writer.wait_with_output().unwrap();
     assert!(written.status.success(), "{written:?}");
     let sidecar = state.join("instrukt.db-shm");
+    let _ = std::fs::remove_file(&sidecar);
     let outside = env.path("sidecar-target");
     std::fs::write(&outside, "unchanged").unwrap();
     symlink(&outside, &sidecar).unwrap();
@@ -275,14 +276,14 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     };
 
     // Status reports it with the door; the other sections are still shown;
-    // nothing on disk changes.
+    // the durable database and WAL bytes stay unchanged (SQLite updates SHM read marks).
     let older = bytes();
     let machine = status(&["status", "--json"])["machine"].clone();
     insta::assert_snapshot!(shown(machine["state_database"]["reason"].as_str().unwrap()), @"the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
     let events = status(&["events", "status", "--json"]);
     assert_eq!(events["state_database"], machine["state_database"]);
     assert!(events["admission"].is_object());
-    assert_eq!(bytes(), older);
+    assert_eq!(bytes()[..2], older[..2]);
 
     // An ordinary read and write are refused with the door, without waiting
     // for the writer lock or changing the database.
@@ -306,7 +307,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     let refused = finished_within(create, UNBLOCKED).expect("the write waited for the writer lock");
     assert!(!refused.status.success());
     insta::assert_snapshot!(shown(&String::from_utf8_lossy(&refused.stderr)), @"instrukt: the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
-    assert_eq!(bytes(), older);
+    assert_eq!(bytes()[..2], older[..2]);
     // So is the same write by a recognized standing agent session, whose
     // caller resolution has already read the database as found.
     let mut session = project.env.command(
@@ -338,7 +339,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 62);
+    assert_eq!(current, 65);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -357,7 +358,19 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE holds;
+        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+         CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
+         ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+         ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+         DROP TABLE agent_availability;
+         CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         DROP TABLE holds;
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);
@@ -374,7 +387,13 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          DROP TABLE IF EXISTS review_gates;
          DROP TABLE IF EXISTS review_owner_approvals;
          DROP TABLE IF EXISTS review_pull_heads;
-         DROP TABLE IF EXISTS review_input_cursors;
+         DROP TABLE IF EXISTS github_surface_cursors;
+         CREATE TABLE standing_bindings (procedure TEXT NOT NULL, project TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (procedure, project));
+         CREATE TABLE standing_starts (procedure TEXT NOT NULL, project TEXT NOT NULL, begun_at TEXT NOT NULL, reported INTEGER NOT NULL, PRIMARY KEY (procedure, project));
+         CREATE TABLE conversation_links (id TEXT PRIMARY KEY, source_identity TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, active INTEGER NOT NULL, failure TEXT);
+         CREATE TABLE conversation_relay_positions (link TEXT NOT NULL REFERENCES conversation_links(id), source TEXT NOT NULL, target TEXT NOT NULL, position_json TEXT NOT NULL, seen_json TEXT NOT NULL, pending_json TEXT NOT NULL, delivered_turn TEXT, receipts_json TEXT NOT NULL DEFAULT '{}', failure TEXT, PRIMARY KEY(link,source));
+         CREATE TABLE provider_deferrals (project TEXT PRIMARY KEY, until TEXT NOT NULL);
+         ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
          ALTER TABLE reflections DROP COLUMN sign_off_reflected;
          ALTER TABLE reflections DROP COLUMN native_issue;
          DROP TABLE IF EXISTS conversation_turns;
@@ -417,7 +436,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        62
+        instrukt_core::state_db::schema_version()
     );
     assert_eq!(
         db.query_row(
@@ -456,14 +475,14 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     );
     let cursors_present: u32 = db
         .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'github_mention_cursors'",
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'github_surface_cursors'",
             [],
             |row| row.get(0),
         )
         .unwrap();
     assert_eq!(
         cursors_present, 1,
-        "v49 migration must create github_mention_cursors inside state/instrukt.db"
+        "v63 migration must unify surface cursors into github_surface_cursors inside state/instrukt.db"
     );
     let mention_index_present: u32 = db
         .query_row(
@@ -525,7 +544,19 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "DROP TABLE holds;
+        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+         CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
+         ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+         ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+         DROP TABLE agent_availability;
+         CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         DROP TABLE holds;
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);
@@ -542,7 +573,14 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          DROP TABLE IF EXISTS review_gates;
          DROP TABLE IF EXISTS review_owner_approvals;
          DROP TABLE IF EXISTS review_pull_heads;
-         DROP TABLE IF EXISTS review_input_cursors;
+         DROP TABLE IF EXISTS github_surface_cursors;
+         CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
+         CREATE TABLE standing_bindings (procedure TEXT NOT NULL, project TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (procedure, project));
+         CREATE TABLE standing_starts (procedure TEXT NOT NULL, project TEXT NOT NULL, begun_at TEXT NOT NULL, reported INTEGER NOT NULL, PRIMARY KEY (procedure, project));
+         CREATE TABLE conversation_links (id TEXT PRIMARY KEY, source_identity TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, active INTEGER NOT NULL, failure TEXT);
+         CREATE TABLE conversation_relay_positions (link TEXT NOT NULL REFERENCES conversation_links(id), source TEXT NOT NULL, target TEXT NOT NULL, position_json TEXT NOT NULL, seen_json TEXT NOT NULL, pending_json TEXT NOT NULL, delivered_turn TEXT, receipts_json TEXT NOT NULL DEFAULT '{}', failure TEXT, PRIMARY KEY(link,source));
+         CREATE TABLE provider_deferrals (project TEXT PRIMARY KEY, until TEXT NOT NULL);
+         ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
          ALTER TABLE reflections DROP COLUMN sign_off_reflected;
          ALTER TABLE reflections DROP COLUMN native_issue;
          DROP TABLE IF EXISTS conversation_turns;
@@ -599,7 +637,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        62
+        instrukt_core::state_db::schema_version()
     );
     for retired in [
         "conversation_messages",
@@ -682,12 +720,28 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         })
         .unwrap();
     db.execute_batch(
-        "DROP TABLE holds;
+        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+         CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
+         ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+         ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+         DROP TABLE agent_availability;
+         CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+         DROP TABLE holds;
          CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
          CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
          CREATE INDEX holds_todo ON holds (todo_id);
          ALTER TABLE conversation_turns DROP COLUMN reply_reference;
          ALTER TABLE reflections DROP COLUMN native_issue;
+         ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
+         DROP TABLE IF EXISTS github_surface_cursors;
+         CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
+         CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
          PRAGMA user_version=57;",
     )
     .unwrap();
@@ -715,7 +769,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        62
+        instrukt_core::state_db::schema_version()
     );
     #[derive(Debug, PartialEq, Eq)]
     struct MigratedHold {
@@ -824,7 +878,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     let events = status(&["events", "status", "--json"]);
     assert_eq!(events["state_database"]["reason"], reason);
     assert!(events["admission"].is_object());
-    assert_eq!(bytes(), newer);
+    assert_eq!(bytes()[..2], newer[..2]);
     let refused = project
         .todo([
             "create",
@@ -1391,8 +1445,8 @@ fn seed_v55_with_plaintext_credentials(
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO mcp_sign_ins (state_digest, company, person, server, return_id, resource, scopes, generation, connector, conversation, message, recipient, code_verifier, nonce, link, created_at, expires_at, state, issuer_proof, issuer)
-         VALUES ('sd7-digest', 'acme', 'alice@example.com', 'drive', 'ret-sd7', 'https://drive.example/mcp', 'openid email', 0, 'slack', 'D1', 'm1', 'UALICE', ?1, 'n1', 'https://auth.example/authorize', '2026-12-01T00:00:00Z', '2099-01-01T00:00:00Z', 'open', 'named_return', 'https://issuer.example')",
+        "INSERT INTO mcp_sign_ins (state_digest, company, person, server, return_id, resource, scopes, generation, connector, conversation, message, recipient, code_verifier, nonce, link, link_sent_at, created_at, expires_at, state, issuer_proof, issuer)
+         VALUES ('sd7-digest', 'acme', 'alice@example.com', 'drive', 'ret-sd7', 'https://drive.example/mcp', 'openid email', 0, 'slack', 'D1', 'm1', 'UALICE', ?1, 'n1', NULL, '2026-12-01T00:00:01Z', '2026-12-01T00:00:00Z', '2099-01-01T00:00:00Z', 'open', 'named_return', 'https://issuer.example')",
         [verifier],
     )
     .unwrap();
@@ -1484,7 +1538,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 62; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 65; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);
@@ -1775,7 +1829,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
     //    `<mid>/...` in FakeS3's lexicographic key listing.
     let backup_machine_id = "fedcba9876543210fedcba9876543210";
     std::fs::write(home.machine_id_file(), format!("{backup_machine_id}\n")).unwrap();
-    let s3 = crate::fixtures::s3::FakeS3::start().unwrap();
+    let s3 = instrukt_test_support::s3::FakeS3::start().unwrap();
     let identity = age::x25519::Identity::generate();
     let recipient = identity.to_public().to_string();
     let notify_script = project.env.path("notify-sd7.sh");

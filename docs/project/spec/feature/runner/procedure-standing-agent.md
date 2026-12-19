@@ -89,8 +89,8 @@ rollover, and input-log delivery pipeline as subscribed responsibilities.
 
 The runner durably accepts the activation and its pending event before any
 runtime call. Resolution is serialized for a procedure and exact home, covering
-all subjects in that home; the selected runtime title key also takes A3's
-`runtime_key_locks`. These locks cover manual entry and automatic activation.
+all subjects in that home; the selected runtime title key also takes a per-key
+OS lock. These locks cover manual entry and automatic activation.
 Database transactions are short and never span runtime I/O.
 
 `start_or_wake` receives the exact responsibility, checkout and canonical

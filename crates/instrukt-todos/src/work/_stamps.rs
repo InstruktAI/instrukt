@@ -644,22 +644,17 @@ pub(super) fn supporting_review(
     phase: PreparationReview,
     target: &ContentDigest,
 ) -> Result<(), &'static str> {
-    let (judged, findings) = reviewed_artifacts(record.kind, phase);
-    let Some((at, verdict, reviewed, report)) =
-        record
-            .stamps
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(at, s)| match &s.fact {
-                StampFact::PreparationVerdict {
-                    phase: p,
-                    verdict,
-                    target,
-                    report,
-                } if *p == phase => Some((at, *verdict, target, report)),
-                _ => None,
-            })
+    let (_, findings) = reviewed_artifacts(record.kind, phase);
+    let Some((seq, verdict, reviewed, report)) =
+        record.stamps.iter().rev().find_map(|s| match &s.fact {
+            StampFact::PreparationVerdict {
+                phase: p,
+                verdict,
+                target,
+                report,
+            } if *p == phase => Some((s.sequence, *verdict, target, report)),
+            _ => None,
+        })
     else {
         return Err("no such review is recorded");
     };
@@ -672,19 +667,8 @@ pub(super) fn supporting_review(
     if record.current_digest(findings) != Some(report) {
         return Err("its findings have changed since the review");
     }
-    let invalidated = record.stamps[at + 1..].iter().any(|s| match &s.fact {
-        StampFact::Kickback {
-            invalidated_reviews,
-            ..
-        } => invalidated_reviews.contains(&phase),
-        StampFact::DriftReviewed {
-            artifact,
-            class: DriftClass::Substantive,
-            ..
-        } => artifact.as_str() == judged,
-        _ => false,
-    });
-    if invalidated {
+    if crate::evidence::latest_invalidation_seq(&record.stamps, phase).is_some_and(|inv| inv > seq)
+    {
         return Err("a later kickback or substantive drift invalidated the review");
     }
     Ok(())

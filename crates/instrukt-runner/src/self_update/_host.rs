@@ -10,16 +10,15 @@ use std::time::Duration;
 
 use instrukt_core::config::{Admitted, Env};
 use instrukt_core::fsx;
+#[cfg(test)]
 use instrukt_core::home::Home;
 
 use crate::backup::{HEADROOM_FLOOR_BYTES, available_bytes, existing_ancestor};
-use crate::installation::find_nats_server;
 
 use super::_state::{ToolchainPinContent, ToolchainPinFile};
 
-/// Safety margin kept above [`HEADROOM_FLOOR_BYTES`] during local verification
-/// and build phases, exceeding three waves of four observed large compilation
-/// outputs.
+/// Safety margin kept above [`HEADROOM_FLOOR_BYTES`] during local builds,
+/// exceeding three waves of four observed large compilation outputs.
 pub(crate) const SAFETY_MARGIN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Maximum interval between free-space samples while running heavy Cargo phases.
@@ -35,28 +34,24 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HostToolchain {
     pub git: PathBuf,
-    pub python3: PathBuf,
     pub cargo: PathBuf,
     pub rustc: PathBuf,
-    pub rustdoc: PathBuf,
     pub linker: PathBuf,
-    pub nats_server: PathBuf,
     pub host_triple: String,
     pub trusted_path: String,
 }
 
-/// Outcome of probing host build and verification prerequisites without
+/// Outcome of probing host build prerequisites without
 /// writing to live installation paths or triggering network downloads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HostToolsOutcome {
-    /// Complete host toolchain and verification prerequisites verified cleanly.
+    /// Complete host toolchain prerequisites verified cleanly.
     Ready(Box<HostToolchain>),
     /// No usable Rust toolchain is installed on this computer: remain on
     /// published-only `edge` updates without recording an install failure.
     NoRustToolchain,
-    /// Rust is present, but a required build or verification prerequisite
-    /// (`git`, `python3`, `rustdoc`, linker, `nats-server`, or private-home
-    /// execution) is missing or broken.
+    /// Rust is present, but a required build prerequisite
+    /// (`git`, linker, or private-home execution) is missing or broken.
     BlockedPrerequisite(String),
 }
 
@@ -96,20 +91,8 @@ pub(crate) fn estimate_fetch_bytes(lockfile_packages: usize) -> u64 {
     }
 }
 
-/// Estimates bounded disk writes for `cargo test --workspace` based on locked
-/// package count.
-pub(crate) fn estimate_test_bytes(lockfile_packages: usize) -> u64 {
-    if lockfile_packages == 0 {
-        256 * 1024 * 1024
-    } else {
-        (lockfile_packages as u64)
-            .saturating_mul(40 * 1024 * 1024)
-            .clamp(512 * 1024 * 1024, 20 * 1024 * 1024 * 1024)
-    }
-}
-
 /// Estimates bounded disk writes for `cargo build --release --bin instrukt`
-/// (after reclaiming test outputs) based on locked package count.
+/// based on locked package count.
 pub(crate) fn estimate_release_bytes(lockfile_packages: usize) -> u64 {
     if lockfile_packages == 0 {
         256 * 1024 * 1024
@@ -176,11 +159,11 @@ pub(crate) fn check_volume_headroom_with_floor(
     Ok(available)
 }
 
-/// Probes host build and verification executables from absolute trusted `PATH`
+/// Probes host build executables from absolute trusted `PATH`
 /// directories outside any adopted checkout, verifying that `cargo` and `rustc`
 /// execute cleanly under a private `CARGO_HOME` and resolving the native host
 /// triple.
-pub(crate) fn probe_host_tools(home: &Home, env: &Env, admitted: &Admitted) -> HostToolsOutcome {
+pub(crate) fn probe_host_tools(env: &Env, admitted: &Admitted) -> HostToolsOutcome {
     let excluded_roots: Vec<PathBuf> = admitted
         .projects()
         .iter()
@@ -289,29 +272,6 @@ pub(crate) fn probe_host_tools(home: &Home, env: &Env, admitted: &Admitted) -> H
         Err(reason) => return HostToolsOutcome::BlockedPrerequisite(reason),
     }
 
-    let Some(rustdoc) = find_trusted_executable("rustdoc", &trusted_dirs, &excluded_roots) else {
-        return HostToolsOutcome::BlockedPrerequisite(
-            "local edge build prerequisite missing: `rustdoc` not found on trusted PATH".into(),
-        );
-    };
-    match run_tool_probe(
-        &rustdoc,
-        &["--version"],
-        env,
-        &trusted_path,
-        &private_cargo_home,
-        probe_dir.path(),
-    ) {
-        Ok(out) if out.status.success() => {}
-        Ok(out) => {
-            return HostToolsOutcome::BlockedPrerequisite(format!(
-                "`rustdoc --version` failed under private CARGO_HOME (exit {:?})",
-                out.status.code()
-            ));
-        }
-        Err(reason) => return HostToolsOutcome::BlockedPrerequisite(reason),
-    }
-
     let Some(linker) = find_trusted_executable("cc", &trusted_dirs, &excluded_roots) else {
         return HostToolsOutcome::BlockedPrerequisite(
             "local edge build prerequisite missing: C linker `cc` not found on trusted PATH".into(),
@@ -322,39 +282,11 @@ pub(crate) fn probe_host_tools(home: &Home, env: &Env, admitted: &Admitted) -> H
             "local edge build prerequisite missing: `git` not found on trusted PATH".into(),
         );
     };
-    let Some(python3) = find_trusted_executable("python3", &trusted_dirs, &excluded_roots) else {
-        return HostToolsOutcome::BlockedPrerequisite(
-            "local edge build prerequisite missing: `python3` not found on trusted PATH".into(),
-        );
-    };
-
-    let nats_server = match find_nats_server(home, &trusted_path) {
-        Ok(Some(path)) if !is_inside_any(&path, &excluded_roots) => path,
-        Ok(Some(_)) => {
-            return HostToolsOutcome::BlockedPrerequisite(
-                "local edge verification prerequisite refused: `nats-server` resolves inside an adopted checkout".into(),
-            );
-        }
-        Ok(None) => {
-            return HostToolsOutcome::BlockedPrerequisite(
-                "local edge verification prerequisite missing: `nats-server` at pinned version not found (run `instrukt install`)".into(),
-            );
-        }
-        Err(err) => {
-            return HostToolsOutcome::BlockedPrerequisite(format!(
-                "local edge verification prerequisite error checking `nats-server`: {err}"
-            ));
-        }
-    };
-
     HostToolsOutcome::Ready(Box::new(HostToolchain {
         git,
-        python3,
         cargo,
         rustc,
-        rustdoc,
         linker,
-        nats_server,
         host_triple,
         trusted_path,
     }))
@@ -463,28 +395,26 @@ pub(crate) fn verify_pinned_toolchain(
     let host_triple = parse_rustc_host_triple(&String::from_utf8_lossy(&rustc_out.stdout))
         .ok_or_else(|| "pinned `rustc -vV` did not report a valid host target triple".to_owned())?;
 
-    for (name, program) in [("cargo", &tc.cargo), ("rustdoc", &tc.rustdoc)] {
-        let out = run_tool_probe_with_tmp(
-            program,
-            &["--version"],
-            env,
-            &tc.trusted_path,
-            private_cargo_home,
-            materialized_src,
-            tmp_dir,
-        )?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            if is_missing_rustup_toolchain(&stderr) {
-                return Err(format!(
-                    "pinned Rust toolchain component `{name}` required by canonical main is not installed on this host"
-                ));
-            }
-            return Err(format!(
-                "pinned `{name} --version` failed inside canonical source (exit {:?})",
-                out.status.code()
-            ));
+    let out = run_tool_probe_with_tmp(
+        &tc.cargo,
+        &["--version"],
+        env,
+        &tc.trusted_path,
+        private_cargo_home,
+        materialized_src,
+        tmp_dir,
+    )?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if is_missing_rustup_toolchain(&stderr) {
+            return Err(
+                "pinned Cargo required by canonical main is not installed on this host".into(),
+            );
         }
+        return Err(format!(
+            "pinned `cargo --version` failed inside canonical source (exit {:?})",
+            out.status.code()
+        ));
     }
 
     Ok(host_triple)
@@ -610,7 +540,6 @@ mod tests {
             retry_required_after_exhaustion(30 * 1024 * 1024 * 1024).get(),
             30 * 1024 * 1024 * 1024 + SAFETY_MARGIN_BYTES
         );
-        assert!(estimate_test_bytes(0) < estimate_test_bytes(400));
         assert!(estimate_release_bytes(0) < estimate_release_bytes(400));
 
         let err = check_volume_headroom_with_floor(dir.path(), 1024, u64::MAX - 4096).unwrap_err();
@@ -647,7 +576,7 @@ mod tests {
         let admitted = Admitted::load(&home).unwrap().generation;
         let env = Env::from_pairs(std::iter::empty::<(&str, &str)>());
         assert!(matches!(
-            probe_host_tools(&home, &env, &admitted),
+            probe_host_tools(&env, &admitted),
             HostToolsOutcome::BlockedPrerequisite(_)
         ));
     }

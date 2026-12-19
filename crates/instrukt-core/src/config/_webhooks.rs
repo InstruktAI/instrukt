@@ -10,7 +10,9 @@ use serde_yaml_ng::Value;
 use super::ConfigError;
 use crate::machine::MachineId;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum WebhookProtocol {
     Native,
@@ -29,22 +31,52 @@ impl WebhookProtocol {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn event_name_list_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"}
+    })
+}
+
+/// One event source, under its event domain: how its deliveries are verified and where each one's event name comes from.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("allOf" = [
+    {"if": {"required": ["state"], "properties": {"state": {"minItems": 1}}}, "then": {"required": ["subject_from"]}},
+    {"not": {"required": ["name", "name_from"]}},
+    {"if": {"required": ["verify"], "properties": {"verify": {"const": "github"}}},
+     "then": {"not": {"anyOf": [{"required": ["name"]}, {"required": ["name_from"]}]}}},
+    {"if": {"required": ["verify"], "properties": {"verify": {"const": "hmac-sha256"}}},
+     "then": {"required": ["header"]}, "else": {"not": {"required": ["header"]}}}
+]))]
 pub struct WebhookSource {
+    /// The signing secret every delivery is verified against
     secret: String,
+    /// Event names, without the domain, that are external state rather than occurrences; requires `subject_from`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "event_name_list_schema")]
     state: Vec<String>,
+    /// The dotted payload field whose nonempty string or number qualifies the source's subject for its state names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
     subject_from: Option<String>,
+    /// The verification scheme: `native` (`X-Hook-Signature`), `github` (`X-Hub-Signature-256` and GitHub's normalizer) or `hmac-sha256` (the declared `header`); never an unsigned fallback.
     #[serde(default = "native", skip_serializing_if = "is_native")]
+    #[schemars(with = "WebhookProtocol", extend("default" = "native"))]
     verify: String,
+    /// The HTTP header carrying the signature; required with `verify: hmac-sha256` and refused with the other schemes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"))]
     header: Option<String>,
+    /// The top-level JSON field whose string value names each delivery's event, normalized to the event-name grammar; exclusive with `name` and with `verify: github`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
     name_from: Option<String>,
+    /// A fixed event name for every delivery; exclusive with `name_from` and with `verify: github`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"))]
     name: Option<String>,
+    /// The signing secret being rotated out, which verifies too until it is removed
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous_secret: Option<String>,
 }
@@ -99,17 +131,7 @@ pub struct Ingress {
 /// Whether `url` is a valid `ingress.url`: an absolute `https` address (or
 /// loopback `http` address) without credentials, query, or fragment.
 pub fn ingress_url_admitted(url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(url.trim()) else {
-        return false;
-    };
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-    {
-        return false;
-    }
-    super::_mcp::admitted_address(parsed.as_str())
+    super::_url::is_admitted(url, super::_url::INGRESS_ENDPOINT)
 }
 
 impl Ingress {
@@ -334,7 +356,7 @@ impl WebhookSource {
 /// home's: the two differ only in the home a source's endpoint and its
 /// signing references belong to.
 pub(super) fn editor_schema(layer: super::LayerKind) -> serde_json::Value {
-    use super::_schema::secret_reference;
+    use super::_schema::{apply_secret_ref, schema_for};
     use serde_json::json;
     let endpoint = match layer {
         super::LayerKind::Company => "/hooks/inbound/company/<name>/<domain>",
@@ -342,72 +364,24 @@ pub(super) fn editor_schema(layer: super::LayerKind) -> serde_json::Value {
             "/hooks/inbound/project/<slug>/<domain>"
         }
     };
-    let source = json!({
-        "type": "object", "additionalProperties": false, "required": ["secret"],
-        "description": "One event source, under its event domain: how its deliveries are \
-            verified and where each one's event name comes from.",
-        "properties": {
-            "secret": secret_reference(
-                "The signing secret every delivery is verified against",
-                layer,
-            ),
-            "previous_secret": secret_reference(
-                "The signing secret being rotated out, which verifies too until it is removed",
-                layer,
-            ),
-            "verify": {
-                "enum": ["native", "github", "hmac-sha256"], "default": "native",
-                "description": "The verification scheme: `native` (`X-Hook-Signature`), `github` \
-                    (`X-Hub-Signature-256` and GitHub's normalizer) or `hmac-sha256` (the \
-                    declared `header`); never an unsigned fallback.",
-            },
-            "header": {
-                "type": "string", "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
-                "description": "The HTTP header carrying the signature; required with \
-                    `verify: hmac-sha256` and refused with the other schemes.",
-            },
-            "state": {
-                "type":"array",
-                "items":{"type":"string","pattern":"^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"},
-                "description": "Event names, without the domain, that are external state \
-                    rather than occurrences; requires `subject_from`.",
-            },
-            "subject_from": {
-                "type":"string","minLength":1,
-                "description": "The dotted payload field whose nonempty string or number \
-                    qualifies the source's subject for its state names.",
-            },
-            "name_from": {
-                "type": "string", "minLength": 1,
-                "description": "The top-level JSON field whose string value names each \
-                    delivery's event, normalized to the event-name grammar; exclusive with \
-                    `name` and with `verify: github`.",
-            },
-            "name": {
-                "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
-                "description": "A fixed event name for every delivery; exclusive with \
-                    `name_from` and with `verify: github`.",
+    let mut schema = schema_for::<WebhookSources>();
+    schema["description"] = json!(format!(
+        "Inbound event sources, keyed by event domain (`[a-z][a-z0-9_]*`); each declared \
+         domain is served at `{endpoint}`, and a delivery's event type is \
+         `<domain>.<name>`."
+    ));
+    schema["propertyNames"] = json!({"pattern": "^[a-z][a-z0-9_]*$"});
+    if let Some(props) = schema["additionalProperties"]["properties"].as_object_mut() {
+        for field in ["secret", "previous_secret"] {
+            if let Some(prop) = props.get_mut(field)
+                && let Ok(mut sub) = schemars::Schema::try_from(prop.clone())
+            {
+                apply_secret_ref(&mut sub, layer);
+                *prop = sub.to_value();
             }
-        },
-        "allOf": [
-            {"if":{"required":["state"],"properties":{"state":{"minItems":1}}},"then":{"required":["subject_from"]}},
-            {"not": {"required": ["name", "name_from"]}},
-            {"if": {"required": ["verify"], "properties": {"verify": {"const": "github"}}},
-             "then": {"not": {"anyOf": [{"required": ["name"]}, {"required": ["name_from"]}]}}},
-            {"if": {"required": ["verify"], "properties": {"verify": {"const": "hmac-sha256"}}},
-             "then": {"required": ["header"]}, "else": {"not": {"required": ["header"]}}}
-        ]
-    });
-    json!({
-        "type": "object",
-        "description": format!(
-            "Inbound event sources, keyed by event domain (`[a-z][a-z0-9_]*`); each declared \
-             domain is served at `{endpoint}`, and a delivery's event type is \
-             `<domain>.<name>`."
-        ),
-        "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
-        "additionalProperties": source,
-    })
+        }
+    }
+    schema
 }
 
 pub(super) fn redact(value: &mut Value) {

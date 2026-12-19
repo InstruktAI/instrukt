@@ -529,17 +529,6 @@ fn started(c: &Company, before: &[String]) -> String {
         .unwrap()
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV7
-#[test]
-fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() {
-    std::thread::scope(|scope| {
-        scope.spawn(in_memory_outage_notice_dedupes_rearms_and_resets_across_restart);
-        scope.spawn(the_notice_minute_starts_when_a_slow_start_fails);
-        scope.spawn(working_status_stays_visible_during_a_slow_start);
-        scope.spawn(an_answer_to_one_member_does_not_restart_anothers_minute);
-    });
-}
-
 // spec: project/instrukt/spec/feature/company/conversations UC-CV19
 #[test]
 fn one_conversation_opens_while_another_start_is_being_verified() {
@@ -581,16 +570,6 @@ fn one_conversation_opens_while_another_start_is_being_verified() {
     assert_eq!(c.slack.posts().len(), 2);
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV20
-#[test]
-fn a_member_keeps_their_question_when_the_conversation_thread_is_archived_or_deleted() {
-    archived_and_deleted_conversations_keep_saved_work();
-    deleted_conversation_waits_for_confirmed_replacement();
-    held_runtime_checks_leave_another_conversation_free();
-    #[cfg(debug_assertions)]
-    a_live_deletion_is_confirmed_once_across_relay_passes();
-}
-
 fn wait_for_answer_fixture(what: &str, condition: impl FnMut() -> bool) {
     use std::time::Duration;
     // These scenarios check SQLite, logs and native processes in parallel.
@@ -617,19 +596,7 @@ fn answer_recovery_company(debug: bool) -> (Company, std::path::PathBuf) {
     (c, clock)
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV8
 #[test]
-fn a_member_gets_the_answer_after_the_assistants_work_failed() {
-    std::thread::scope(|scope| {
-        #[cfg(debug_assertions)]
-        scope.spawn(a_replacement_reports_the_old_acknowledgement);
-        scope.spawn(an_idle_conversation_retries_an_unrecorded_send);
-        scope.spawn(an_outage_before_dispatch_keeps_the_question);
-        scope.spawn(a_late_original_dispatch_is_deduplicated_after_restart);
-        failed_work_is_retried_after_a_restart();
-    });
-}
-
 fn an_outage_before_dispatch_keeps_the_question() {
     let (mut c, clock, session) = answered_conversation(false);
     c.runtime.project(&c.env, &session);
@@ -695,6 +662,7 @@ fn an_outage_before_dispatch_keeps_the_question() {
     insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"The report is in the drive.");
 }
 
+#[test]
 fn an_idle_conversation_retries_an_unrecorded_send() {
     let (mut c, _, session) = answered_conversation(false);
     let posted = c.slack.posts().len();
@@ -751,6 +719,7 @@ fn an_idle_conversation_retries_an_unrecorded_send() {
         "#);
 }
 
+#[test]
 fn a_late_original_dispatch_is_deduplicated_after_restart() {
     let (mut c, _, session) = answered_conversation(false);
     c.runtime.project(&c.env, &session);
@@ -812,7 +781,9 @@ fn a_late_original_dispatch_is_deduplicated_after_restart() {
     assert_eq!(c.runtime.message_count(&session), 2);
 }
 
-fn failed_work_is_retried_after_a_restart() {
+// spec: project/instrukt/spec/feature/company/conversations UC-CV8
+#[test]
+fn a_member_gets_the_answer_after_the_assistants_work_failed() {
     let (mut c, clock) = answer_recovery_company(true);
     let channel = "C1";
     let parent = c
@@ -979,6 +950,8 @@ fn failed_work_is_retried_after_a_restart() {
 }
 
 #[cfg(debug_assertions)]
+#[cfg(debug_assertions)]
+#[test]
 fn a_replacement_reports_the_old_acknowledgement() {
     let (mut c, _, old) = answered_conversation_with_logs(false, true);
     c.runtime.hold_show_after_send(&old);
@@ -1071,6 +1044,7 @@ fn answered_conversation_with_logs(
     (c, clock, session)
 }
 
+#[test]
 fn held_runtime_checks_leave_another_conversation_free() {
     let (mut c, _, session) = answered_conversation(true);
     let held = c.runtime.state_dir().join(format!("{session}.hold-show"));
@@ -1146,6 +1120,8 @@ fn held_runtime_checks_leave_another_conversation_free() {
 }
 
 #[cfg(debug_assertions)]
+#[cfg(debug_assertions)]
+#[test]
 fn a_live_deletion_is_confirmed_once_across_relay_passes() {
     let (mut c, clock, old) = answered_conversation_with_logs(true, true);
     c.runtime.flag("show-failure", true);
@@ -1180,7 +1156,9 @@ fn conversation_failures(c: &Company) -> Vec<String> {
         .collect()
 }
 
-fn archived_and_deleted_conversations_keep_saved_work() {
+// spec: project/instrukt/spec/feature/company/conversations UC-CV20
+#[test]
+fn a_member_keeps_their_question_when_the_conversation_thread_is_archived_or_deleted() {
     let (mut c, _, old) = answered_conversation(false);
     let before = c.sessions();
     c.runtime.flag("silent-start", true);
@@ -1229,6 +1207,7 @@ fn archived_and_deleted_conversations_keep_saved_work() {
     assert_eq!(c.runtime.message_count(&successor), 2);
 }
 
+#[test]
 fn deleted_conversation_waits_for_confirmed_replacement() {
     let (mut c, _, old) = answered_conversation(false);
     let before = c.sessions();
@@ -1296,31 +1275,6 @@ fn deleted_conversation_waits_for_confirmed_replacement() {
     assert_eq!(c.runtime.message_count(&successor), 2);
 }
 
-// spec: project/instrukt/spec/feature/company/conversations UC-CV15
-#[test]
-fn a_member_can_follow_the_status_of_an_unanswered_message() {
-    std::thread::scope(|scope| {
-        scope.spawn(a_members_status_tracks_start_and_turn_updates);
-        scope.spawn(working_status_carries_queued_turns);
-        scope.spawn(unavailable_status_clears_when_the_source_recovers);
-        scope.spawn(observing_a_running_turn_again_clears_its_and_the_queued_status);
-        scope.spawn(a_running_turn_closes_an_observation_failure);
-        scope.spawn(a_queued_turn_acceptance_closes_the_unavailable_interval);
-        scope.spawn(explicit_reply_clears_status_before_turn_exit_while_holding_conversation_gate);
-        #[cfg(debug_assertions)]
-        scope.spawn(a_completed_turn_is_read_again_after_a_locked_read);
-    });
-}
-
-// spec: project/instrukt/spec/feature/company/conversations UC-CV18
-#[test]
-fn a_member_can_keep_asking_after_the_assistant_fails_to_answer() {
-    std::thread::scope(|scope| {
-        scope.spawn(later_question_answers_immediately_while_failed_question_retries_independently);
-        scope.spawn(pruning_retires_old_settled_turns_and_keeps_young_and_unsettled);
-    });
-}
-
 fn hold_dispatch(c: &Company) -> instrukt_core::fsx::LockGuard {
     let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
     instrukt_core::fsx::LockGuard::acquire(
@@ -1330,7 +1284,9 @@ fn hold_dispatch(c: &Company) -> instrukt_core::fsx::LockGuard {
     .unwrap()
 }
 
-fn a_members_status_tracks_start_and_turn_updates() {
+// spec: project/instrukt/spec/feature/company/conversations UC-CV15
+#[test]
+fn a_member_can_follow_the_status_of_an_unanswered_message() {
     let (mut c, _) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
 
@@ -1382,6 +1338,7 @@ fn a_members_status_tracks_start_and_turn_updates() {
     insta::assert_json_snapshot!("status-tells-the-state", shown(&c, channel, &asked));
 }
 
+#[test]
 fn explicit_reply_clears_status_before_turn_exit_while_holding_conversation_gate() {
     let (mut c, _) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1451,6 +1408,7 @@ fn explicit_reply_clears_status_before_turn_exit_while_holding_conversation_gate
     });
 }
 
+#[test]
 fn working_status_stays_visible_during_a_slow_start() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1481,6 +1439,7 @@ fn working_status_stays_visible_during_a_slow_start() {
     assert_eq!(notices(&c, "USTEVEN"), 0);
 }
 
+#[test]
 fn unavailable_status_clears_when_the_source_recovers() {
     let (mut c, _clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1517,6 +1476,7 @@ fn unavailable_status_clears_when_the_source_recovers() {
     );
 }
 
+#[test]
 fn working_status_carries_queued_turns() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1584,75 +1544,158 @@ fn a_successful_answer_without_timestamp_needs_no_read_back() {
     assert_eq!(c.slack.metadata_reads(), metadata_reads_before);
 }
 
-fn in_memory_outage_notice_dedupes_rearms_and_resets_across_restart() {
+// spec: project/instrukt/spec/feature/company/conversations UC-CV7
+#[test]
+fn a_member_hears_once_that_the_assistant_is_unavailable_then_gets_the_answer() {
     let at: jiff::Timestamp = "2026-11-19T10:00:00Z".parse().unwrap();
     let (mut c, clock) = status_company(at);
-    let channel = "D21";
-    let sender = "USTEVEN";
+    let channel = "C1";
+    let steven = "USTEVEN";
+    let anna = "UANNA";
     c.runtime.flag("separate-completion", true);
-    c.runtime.flag("start-failure", true);
     projected(&c);
-    let first = c.slack.direct(channel, sender, "Any changes?");
-    wait("the unavailable status opens", || {
-        c.slack.status(channel, &first).as_deref() == Some(UNAVAILABLE)
+
+    // 1. Healthy wait earns no unavailable notice.
+    c.runtime.flag("hold-start", true);
+    let root = c
+        .slack
+        .mention(channel, steven, "<@UAGENT> Healthy slow start?", None);
+    wait("working status appears during healthy wait", || {
+        c.slack.status(channel, &root).as_deref() == Some(WORKING)
     });
-    // Advance past 1 minute: exactly one notice posts during this runner lifetime.
-    set_clock(&clock, at + minute());
-    wait("the first outage notice posts", || notices(&c, sender) == 1);
-    set_clock(&clock, at + jiff::SignedDuration::from_mins(3));
+    wait("healthy start held", || c.runtime.start_held());
+    let t_healthy = at + jiff::SignedDuration::from_secs(90);
+    set_clock(&clock, t_healthy);
+    assert_eq!(c.slack.status(channel, &root).as_deref(), Some(WORKING));
+    assert_eq!(notices(&c, steven), 0);
+    c.runtime.flag("hold-start", false);
+    let session = started(&c, &[]);
+    c.finish_turn(&session, 0, "Healthy.");
+    wait("healthy question answered and settled", || {
+        c.answer_bodies().len() == 1 && all_turns_settled(&c)
+    });
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Healthy.");
+    assert_eq!(notices(&c, steven), 0);
+
+    // 2. Outage notifies the waiting member once; writing again during the same outage brings no
+    //    second notice.
+    c.runtime.flag("send-failure", true);
+    let t_outage = t_healthy + minute();
+    set_clock(&clock, t_outage);
+    let _first = c
+        .slack
+        .mention(channel, steven, "<@UAGENT> Any changes?", Some(&root));
+    wait("the unavailable status opens", || {
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
+    });
+    set_clock(&clock, t_outage + minute());
+    wait("the first outage notice posts", || notices(&c, steven) == 1);
+
+    let acks_before_repeat = c.slack.acknowledged().len();
+    let _repeat = c
+        .slack
+        .mention(channel, steven, "<@UAGENT> Still checking?", Some(&root));
+    wait("repeat message acknowledged", || {
+        c.slack.acknowledged().len() > acks_before_repeat
+    });
+    let t_after_repeat = t_outage + jiff::SignedDuration::from_mins(3);
+    set_clock(&clock, t_after_repeat);
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert_eq!(
-        notices(&c, sender),
+        notices(&c, steven),
         1,
-        "in-memory dedupe suppresses repeat notice within same runner lifetime"
+        "writing again during the same outage must not earn a second notice"
     );
 
-    // Runner restart resets the in-memory notice tracker so a continued outage
-    // notifies once again after 1 minute on the new runner.
+    // 3. Runner restart resets the in-memory tracker so a continued outage notifies once on the
+    //    new runner; recovery delivers Steven's answers, and another member waiting in the same
+    //    conversation gets their own notice when their turn hits an outage.
     c.runner_dies();
-    let restarted_at = at + jiff::SignedDuration::from_mins(4);
+    let restarted_at = t_after_repeat + minute();
     set_clock(&clock, restarted_at);
     c.run();
     wait("unavailable status resumes after restart", || {
-        c.slack.status(channel, &first).as_deref() == Some(UNAVAILABLE)
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
     });
     set_clock(&clock, restarted_at + minute());
     wait("fresh runner lifetime posts one notice", || {
-        notices(&c, sender) == 2
+        notices(&c, steven) == 2
     });
 
-    // Recovery + answer clears and rearms notices for a future outage.
-    c.runtime.flag("start-failure", false);
-    let session = started(&c, &[]);
-    c.finish_turn(&session, 0, "Noted.");
-    wait("first question answered and settled", || {
-        c.answer_bodies().len() == 1 && all_turns_settled(&c)
+    c.runtime.flag("send-failure", false);
+    wait("first outage turn delivered", || {
+        c.runtime.message_count(&session) == 2
     });
-    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Noted.");
+    c.finish_turn(&session, 1, "Noted.");
+    wait("first outage reply posted", || c.answer_bodies().len() == 2);
 
+    wait("repeat outage turn delivered", || {
+        c.runtime.message_count(&session) == 3
+    });
+    let acks_before_anna = c.slack.acknowledged().len();
+    let _other = c
+        .slack
+        .mention(channel, anna, "<@UAGENT> Who reviews it?", Some(&root));
+    wait("second member's message acknowledged", || {
+        c.slack.acknowledged().len() > acks_before_anna
+    });
+    let t_anna = restarted_at + jiff::SignedDuration::from_mins(2);
+    set_clock(&clock, t_anna);
     c.runtime.flag("send-failure", true);
-    let second_at = restarted_at + jiff::SignedDuration::from_mins(5);
+    c.finish_turn(&session, 2, "Still noted.");
+    wait("repeat outage reply posted", || {
+        c.answer_bodies().len() == 3
+    });
+    wait("second member's outage opens", || {
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
+    });
+    set_clock(&clock, t_anna + minute());
+    wait(
+        "another member in the same conversation gets their own notice",
+        || notices(&c, anna) == 1,
+    );
+    assert_eq!(notices(&c, steven), 2);
+    c.runtime.flag("send-failure", false);
+    wait("second member's turn delivered", || {
+        c.runtime.message_count(&session) == 4
+    });
+    c.finish_turn(&session, 3, "Ada.");
+    wait("second member answered and all turns settled", || {
+        c.answer_bodies().len() == 4 && all_turns_settled(&c)
+    });
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada.");
+
+    // 4. Recovery allows a later outage to earn a new notice, followed by the answer.
+    c.runtime.flag("send-failure", true);
+    let second_at = t_anna + jiff::SignedDuration::from_mins(5);
     set_clock(&clock, second_at);
-    let second = c.slack.direct(channel, sender, "Who reviews the release?");
+    let _later = c.slack.mention(
+        channel,
+        steven,
+        "<@UAGENT> Who signs off the release?",
+        Some(&root),
+    );
     wait("second outage opens", || {
-        c.slack.status(channel, &second).as_deref() == Some(UNAVAILABLE)
+        c.slack.status(channel, &root).as_deref() == Some(UNAVAILABLE)
     });
     set_clock(&clock, second_at + minute());
     wait("rearmed notice posts for later outage", || {
-        notices(&c, sender) == 3
+        notices(&c, steven) == 3
     });
     c.runtime.flag("send-failure", false);
-    wait("second question delivered after recovery", || {
-        c.runtime.message_count(&session) == 2
+    wait("later outage question delivered after recovery", || {
+        c.runtime.message_count(&session) == 5
     });
-    c.finish_turn(&session, 1, "Ada reviews it.");
-    wait("second question answered", || {
-        c.answer_bodies().len() == 2 && all_turns_settled(&c)
+    c.finish_turn(&session, 4, "Ada signs off.");
+    wait("later outage question answered", || {
+        c.answer_bodies().len() == 5 && all_turns_settled(&c)
     });
-    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada reviews it.");
+    insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada signs off.");
 }
 
-fn later_question_answers_immediately_while_failed_question_retries_independently() {
+// spec: project/instrukt/spec/feature/company/conversations UC-CV18
+#[test]
+fn a_member_can_keep_asking_after_the_assistant_fails_to_answer() {
     let at: jiff::Timestamp = "2026-11-19T10:00:00Z".parse().unwrap();
     let (mut c, clock) = status_company(at);
     let channel = "D21";
@@ -1733,51 +1776,6 @@ fn later_question_answers_immediately_while_failed_question_retries_independentl
     insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Yes, two changes.");
 }
 
-fn pruning_retires_old_settled_turns_and_keeps_young_and_unsettled() {
-    use instrukt_core::state_db::rusqlite::{Connection, params};
-    let now: jiff::Timestamp = "2026-11-19T10:00:00Z".parse().unwrap();
-    let (mut c, _) = status_company(now);
-    c.runner_dies();
-    let db = Connection::open(c.env.instrukt_home().join("state/instrukt.db")).unwrap();
-    let cutoff = now - jiff::SignedDuration::from_hours(30 * 24);
-    let second = jiff::SignedDuration::from_secs(1);
-    db.execute(
-        "INSERT OR REPLACE INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope,turns_pruned) VALUES (?1,'slack','D21','instrukt:conversation:acme:slack:D21','company-agent','conversation',0)",
-        [c.company().as_str()],
-    )
-    .unwrap();
-    for (message, status, settled) in [
-        ("old-settled", "settled", Some(cutoff - second)),
-        ("young-settled", "settled", Some(cutoff + second)),
-        ("unsettled", "retry_pending", None),
-    ] {
-        db.execute(
-            "INSERT INTO conversation_turns(company,connector,conversation,message,sender,is_direct,attempt_status,retry_count,settled_at,updated_at) VALUES (?1,'slack','D21',?2,'USTEVEN',1,?3,0,?4,'2026-11-19T10:00:00Z')",
-            params![c.company().as_str(), message, status, settled.map(|t| t.to_string())],
-        )
-        .unwrap();
-    }
-    let home = instrukt_core::home::Home::at_user_home(c.env.home().into());
-    let deleted = instrukt_company::conversations::prune_settled_turns(&home, now).unwrap();
-    assert_eq!(deleted, 1);
-    let remaining: Vec<String> = db
-        .prepare("SELECT message FROM conversation_turns ORDER BY message")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    assert_eq!(remaining, ["unsettled", "young-settled"]);
-    let pruned_flag: i32 = db
-        .query_row(
-            "SELECT turns_pruned FROM connected_conversations WHERE conversation='D21'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(pruned_flag, 1);
-}
-
 /// Publish once per test process. Each scenario gets its own home, Slack,
 /// T3 database, local NATS server, and runner, with only the immutable
 /// company settings and published procedure copied.
@@ -1849,6 +1847,7 @@ fn status_company(at: jiff::Timestamp) -> (Company, std::path::PathBuf) {
     (c, clock)
 }
 
+#[test]
 fn the_notice_minute_starts_when_a_slow_start_fails() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1885,6 +1884,7 @@ fn the_notice_minute_starts_when_a_slow_start_fails() {
     });
 }
 
+#[test]
 fn observing_a_running_turn_again_clears_its_and_the_queued_status() {
     let (mut c, _clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     // A direct message and the question queued behind it each show working
@@ -1914,6 +1914,7 @@ fn observing_a_running_turn_again_clears_its_and_the_queued_status() {
     wait("both direct answers", || c.slack.posts().len() == posts + 2);
 }
 
+#[test]
 fn an_answer_to_one_member_does_not_restart_anothers_minute() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     c.runtime.flag("separate-completion", true);
@@ -1963,6 +1964,7 @@ fn an_answer_to_one_member_does_not_restart_anothers_minute() {
     insta::assert_snapshot!(c.answer_bodies().last().unwrap(), @"Ada.");
 }
 
+#[test]
 fn a_running_turn_closes_an_observation_failure() {
     let (mut c, clock) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -1999,6 +2001,7 @@ fn a_running_turn_closes_an_observation_failure() {
     assert_eq!(notices(&c, "USTEVEN"), 0);
 }
 
+#[test]
 fn a_queued_turn_acceptance_closes_the_unavailable_interval() {
     let (mut c, _) = status_company("2026-11-19T10:00:00Z".parse().unwrap());
     let channel = "C1";
@@ -2032,6 +2035,8 @@ fn a_queued_turn_acceptance_closes_the_unavailable_interval() {
 }
 
 #[cfg(debug_assertions)]
+#[cfg(debug_assertions)]
+#[test]
 fn a_completed_turn_is_read_again_after_a_locked_read() {
     let mut c = prepared_status_company();
     c.env.set_env("INSTRUKT_LOG_LEVEL", "debug");
@@ -2754,8 +2759,9 @@ fn a_company_without_matching_choices_keeps_the_opening_pending() {
     let mut c = Company::prepared_for_recovery(common::TestEnv::new());
     std::fs::write(
         c.env.instrukt_home().join("agents.yaml"),
-        "schema_version: 5\nroles: {company-agent: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}\n",
-    ).unwrap();
+        "schema_version: 5\ndefault: {candidates: [{profile: codex, model: gpt-6.1-sol}]}\nroles: {company-agent: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}\n",
+    )
+    .unwrap();
     patch_company(&c.env, COMPANY, "profiles: [claude]");
     c.run();
     c.slack.direct("D30", "USTEVEN", "When do we ship?");
@@ -4591,7 +4597,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     {
       "company": "acme",
       "connector": "slack",
-      "state": "unavailable",
+      "state": "connected",
       "failure": {
         "unavailable": true
       }
@@ -4606,7 +4612,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     }
   ],
   "conversations": null,
-  "state_database": "the state database at [DB] is at schema version 61, older than the 62 this instrukt requires; migrate it with `instrukt install`"
+  "state_database": "the state database at [DB] is at schema version 64, older than the 65 this instrukt requires; migrate it with `instrukt install`"
 }
 "#);
 }
@@ -4777,13 +4783,37 @@ fn company_members_and_channels_list_bound_workspace_and_refuse_unbound_callers(
     #ops-private (private, C_OPS)
     ");
 
-    // Outside any session and from an unbound session are both refused for each command.
+    // Outside any session and from an unbound session without `--company`/`--connector`
+    // (or with partial selectors) are refused; providing both `--company` and `--connector`
+    // succeeds for unbound standing and human callers, while a bound session refuses
+    // conflicting selectors and accepts matching selectors.
     let members_outside = c.members_cmd(None, false).assert().failure();
     let members_unbound = c
         .env
         .instrukt(&c.env.path(""))
         .env("T3CODE_THREAD_ID", "unbound-thread")
         .args(["company", "members"])
+        .assert()
+        .failure();
+    let members_partial = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args(["company", "members", "--company", "acme"])
+        .assert()
+        .failure();
+    let members_conflict = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", session.as_str())
+        .args([
+            "company",
+            "members",
+            "--company",
+            "other",
+            "--connector",
+            "slack",
+        ])
         .assert()
         .failure();
     let channels_outside = c.channels_cmd(None, false).assert().failure();
@@ -4794,6 +4824,93 @@ fn company_members_and_channels_list_bound_workspace_and_refuse_unbound_callers(
         .args(["company", "channels"])
         .assert()
         .failure();
+    assert!(
+        String::from_utf8_lossy(&members_partial.get_output().stderr)
+            .contains("pass both `--company` and `--connector`")
+    );
+    assert!(
+        String::from_utf8_lossy(&members_conflict.get_output().stderr)
+            .contains("explicit `--company`/`--connector` selectors must match")
+    );
+
+    // Unbound standing session and human terminal (no session) succeed with explicit selectors.
+    let members_unbound_explicit = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args([
+            "company",
+            "members",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&members_unbound_explicit.get_output().stdout),
+        members_rendered
+    );
+    let channels_human_explicit = c
+        .env
+        .instrukt(&c.env.path(""))
+        .args([
+            "company",
+            "channels",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+        ])
+        .assert()
+        .success();
+    assert_eq!(
+        String::from_utf8_lossy(&channels_human_explicit.get_output().stdout),
+        channels_rendered
+    );
+    // Bound session with matching selectors succeeds.
+    c.env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", session.as_str())
+        .args([
+            "company",
+            "members",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+        ])
+        .assert()
+        .success();
+    // Unbound direct outreach with explicit `--company` + `--connector` succeeds, while
+    // `company reply` stays strictly turn-bound.
+    c.env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args([
+            "company",
+            "message",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+            "--to",
+            "#general",
+            "--text",
+            "Standing check-in from unbound session.",
+        ])
+        .assert()
+        .success();
+    assert!(c.slack.posts().iter().any(|p| p.channel == "C_GEN"
+        && p.markdown.as_deref() == Some("Standing check-in from unbound session.")));
+    c.env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args(["company", "reply", "--text", "Cannot reply unbound."])
+        .assert()
+        .failure();
+
     insta::assert_snapshot!(
         "members-and-channels-unbound-refusals",
         format!(
@@ -5098,4 +5215,436 @@ fn company_scope_shared_session_omits_its_own_outreach_from_followup_context() {
         Got your outreach, thanks.
         [/Member (slack · D_ANNA · Anna · email=anna@example.com · admin=false · direct=true · 2023-11-14 22:13 UTC · [BOUNDARY])]
         "#);
+}
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV31
+#[test]
+fn company_scheduled_messages_schedule_list_cancel_validate_and_refuse_unsupported_or_unbound() {
+    use crate::fixtures::conversing::wait_for_binding;
+    use crate::fixtures::teams::{
+        APP_ID, TeamsCompany, USER_ADA_ID, next_activity_id, personal_activity,
+    };
+
+    let mut env = common::TestEnv::new();
+    // Deterministic reference clock shared by CLI (`INSTRUKT_NOW`) and FakeSlack.
+    let now_str = "2026-12-19T10:00:00Z";
+    let now_secs: i64 = 1797674400; // 2026-12-19T10:00:00Z
+    env.set_env("INSTRUKT_NOW", now_str);
+
+    let mut c = Company::on(env, ", history: false", "", "");
+    c.slack.set_scheduled_now(now_secs);
+    c.slack.add_channel("C_GEN", "general", false, false, true);
+    c.slack
+        .add_channel("C_OPS", "ops-private", true, false, true);
+    c.slack.set_dm_channel("UANNA", "D_ANNA");
+
+    c.run();
+    c.slack
+        .direct("D1", "USTEVEN", "Remind Anna and #general tomorrow.");
+    let session = c.session();
+    wait_for_binding(&c.env, &session);
+
+    // 1. Schedule DM to email with explicit +01:00 offset -> normalized UTC, D_ANNA resolved,
+    //    zero conversations.open calls, zero local schedule/outbox files.
+    let dm_sched_out = c
+        .message_at_cmd(
+            Some(&session),
+            "Anna@Example.COM",
+            "**Reminder:** send the Q4 invoice summary.",
+            "2026-12-20T10:00:00+01:00",
+            true,
+        )
+        .assert()
+        .success();
+    let dm_sched: instrukt_company::conversations::ScheduledOutreach =
+        serde_json::from_slice(&dm_sched_out.get_output().stdout)
+            .expect("valid scheduled outreach json");
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&dm_sched_out.get_output().stdout),
+        @r##"
+    {
+      "company": "acme",
+      "connector": "slack",
+      "conversation": "D_ANNA",
+      "display": "anna@example.com",
+      "is_direct": true,
+      "id": "Q1001",
+      "post_at": "2026-12-20T09:00:00Z"
+    }
+    "##
+    );
+    assert_eq!(c.slack.conversations_open_calls(), 0);
+    assert!(
+        !c.env
+            .instrukt_home()
+            .join("state/company-replies.db")
+            .exists()
+    );
+
+    // 2. Schedule channel message (#general) and raw channel thread reply.
+    let chan_sched_out = c
+        .message_at_cmd(
+            Some(&session),
+            "#general",
+            "Team standup starts in 15 minutes.",
+            "2026-12-21T08:45:00Z",
+            false,
+        )
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&chan_sched_out.get_output().stdout).trim(),
+        @"Scheduled message Q1002 for #general (slack, conversation C_GEN, at 2026-12-21T08:45:00Z)."
+    );
+
+    let thread_sched_out = c
+        .message_at_cmd(
+            Some(&session),
+            "C_GEN/1700000000.000100",
+            "Thread follow-up check.",
+            "2026-12-19T10:00:30Z",
+            true,
+        )
+        .assert()
+        .success();
+    let thread_sched: instrukt_company::conversations::ScheduledOutreach =
+        serde_json::from_slice(&thread_sched_out.get_output().stdout)
+            .expect("valid thread scheduled json");
+    assert_eq!(thread_sched.id, "Q1003");
+    assert_eq!(thread_sched.conversation, "C_GEN");
+    assert_eq!(
+        c.slack
+            .scheduled_posts()
+            .iter()
+            .find(|p| p.id == "Q1003")
+            .and_then(|p| p.thread.as_deref()),
+        Some("1700000000.000100")
+    );
+
+    // 3. List all pending scheduled messages (JSON + text) and filter by --to email / #channel / no-DM member.
+    let all_json_out = c
+        .scheduled_list_cmd(Some(&session), None, true)
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&all_json_out.get_output().stdout),
+        @r##"
+    [
+      {
+        "id": "Q1003",
+        "conversation": "C_GEN",
+        "post_at": "2026-12-19T10:00:30Z",
+        "created_at": "2026-12-19T10:00:00Z",
+        "text": "Thread follow-up check."
+      },
+      {
+        "id": "Q1001",
+        "conversation": "D_ANNA",
+        "post_at": "2026-12-20T09:00:00Z",
+        "created_at": "2026-12-19T10:00:00Z",
+        "text": "**Reminder:** send the Q4 invoice summary."
+      },
+      {
+        "id": "Q1002",
+        "conversation": "C_GEN",
+        "post_at": "2026-12-21T08:45:00Z",
+        "created_at": "2026-12-19T10:00:00Z",
+        "text": "Team standup starts in 15 minutes."
+      }
+    ]
+    "##
+    );
+
+    let all_text_out = c
+        .scheduled_list_cmd(Some(&session), None, false)
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&all_text_out.get_output().stdout),
+        @"
+    Q1003	2026-12-19T10:00:30Z	C_GEN	Thread follow-up check.
+    Q1001	2026-12-20T09:00:00Z	D_ANNA	**Reminder:** send the Q4 invoice summary.
+    Q1002	2026-12-21T08:45:00Z	C_GEN	Team standup starts in 15 minutes.
+    "
+    );
+
+    // Filter by email (resolves D_ANNA via users.conversations(types=im), never passing UANNA).
+    let anna_only_out = c
+        .scheduled_list_cmd(Some(&session), Some("Anna@Example.COM"), true)
+        .assert()
+        .success();
+    let anna_only: Vec<instrukt_connector::ScheduledMessage> =
+        serde_json::from_slice(&anna_only_out.get_output().stdout).expect("valid anna list");
+    assert_eq!(anna_only.len(), 1);
+    assert_eq!(anna_only[0].id, dm_sched.id);
+    assert_eq!(anna_only[0].conversation, "D_ANNA");
+
+    // Filter by #general returns only C_GEN messages.
+    let gen_only_out = c
+        .scheduled_list_cmd(Some(&session), Some("#general"), true)
+        .assert()
+        .success();
+    let gen_only: Vec<instrukt_connector::ScheduledMessage> =
+        serde_json::from_slice(&gen_only_out.get_output().stdout).expect("valid channel list");
+    assert_eq!(gen_only.len(), 2);
+    assert!(gen_only.iter().all(|m| m.conversation == "C_GEN"));
+
+    // Filter by member without an existing DM channel returns empty cleanly.
+    let bram_only_out = c
+        .scheduled_list_cmd(Some(&session), Some("bram@example.com"), false)
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&bram_only_out.get_output().stdout).trim(),
+        @"(none)"
+    );
+
+    // 4. Cancel with explicit --conversation (1-call direct delete) and without --conversation (lookup + delete).
+    let cancel_direct = c
+        .scheduled_cancel_cmd(Some(&session), "Q1001", Some("D_ANNA"), true)
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&cancel_direct.get_output().stdout),
+        @r##"
+    {
+      "company": "acme",
+      "connector": "slack",
+      "conversation": "D_ANNA",
+      "id": "Q1001"
+    }
+    "##
+    );
+
+    let cancel_lookup = c
+        .scheduled_cancel_cmd(Some(&session), "Q1002", None, false)
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&cancel_lookup.get_output().stdout).trim(),
+        @"Cancelled scheduled message Q1002 (slack, conversation C_GEN)."
+    );
+
+    // Q1001 and Q1002 are gone; Q1003 (30s away) remains and cannot be cancelled inside Slack's 60s window.
+    let after_cancel: Vec<instrukt_connector::ScheduledMessage> = serde_json::from_slice(
+        &c.scheduled_list_cmd(Some(&session), None, true)
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .expect("valid remaining list");
+    assert_eq!(after_cancel.len(), 1);
+    assert_eq!(after_cancel[0].id, "Q1003");
+
+    let within_60s = c
+        .scheduled_cancel_cmd(Some(&session), "Q1003", Some("C_GEN"), false)
+        .assert()
+        .failure();
+    let missing_id = c
+        .scheduled_cancel_cmd(Some(&session), "Q9999", None, false)
+        .assert()
+        .failure();
+
+    // 5. Validation and provider-window refusals schedule nothing.
+    let before_refusals = c.slack.scheduled_posts().len();
+    let naive_ts = c
+        .message_at_cmd(
+            Some(&session),
+            "#general",
+            "Missing timezone offset.",
+            "2026-12-20T09:00:00",
+            false,
+        )
+        .assert()
+        .failure();
+    let past_ts = c
+        .message_at_cmd(
+            Some(&session),
+            "#general",
+            "In the past.",
+            "2026-12-19T09:59:59Z",
+            false,
+        )
+        .assert()
+        .failure();
+    let too_far_ts = c
+        .message_at_cmd(
+            Some(&session),
+            "#general",
+            "Over 120 days out.",
+            "2027-05-01T10:00:00Z",
+            false,
+        )
+        .assert()
+        .failure();
+    let oversized = "x".repeat(12_001);
+    let oversized_err = c
+        .message_at_cmd(
+            Some(&session),
+            "#general",
+            &oversized,
+            "2026-12-20T10:00:00Z",
+            false,
+        )
+        .assert()
+        .failure();
+    assert_eq!(c.slack.scheduled_posts().len(), before_refusals);
+
+    insta::assert_snapshot!(
+        "scheduled-message-validation-and-provider-refusals",
+        format!(
+            "[within-60s]\n{}\n[missing-id]\n{}\n[naive-ts]\n{}\n[past-ts]\n{}\n[too-far]\n{}\n[oversized]\n{}",
+            String::from_utf8_lossy(&within_60s.get_output().stderr).trim(),
+            String::from_utf8_lossy(&missing_id.get_output().stderr).trim(),
+            String::from_utf8_lossy(&naive_ts.get_output().stderr).trim(),
+            String::from_utf8_lossy(&past_ts.get_output().stderr).trim(),
+            String::from_utf8_lossy(&too_far_ts.get_output().stderr).trim(),
+            String::from_utf8_lossy(&oversized_err.get_output().stderr).trim(),
+        )
+    );
+
+    // 6. Unbound and outside-session callers are refused when `--company`/`--connector`
+    //    are omitted, and succeed when both explicit selectors are supplied.
+    let outside_at = c
+        .message_at_cmd(None, "#general", "Hi", "2026-12-20T10:00:00Z", false)
+        .assert()
+        .failure();
+    let unbound_list = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args(["company", "scheduled", "list"])
+        .assert()
+        .failure();
+    let unbound_cancel = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args(["company", "scheduled", "cancel", "--id", "Q1001"])
+        .assert()
+        .failure();
+    let explicit_sched_out = c
+        .env
+        .instrukt(&c.env.path(""))
+        .args([
+            "company",
+            "message",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+            "--to",
+            "#general",
+            "--text",
+            "Human scheduled reminder.",
+            "--at",
+            "2026-12-22T09:00:00Z",
+            "--json",
+        ])
+        .assert()
+        .success();
+    let explicit_sched: instrukt_company::conversations::ScheduledOutreach =
+        serde_json::from_slice(&explicit_sched_out.get_output().stdout).unwrap();
+    let explicit_list_out = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args([
+            "company",
+            "scheduled",
+            "list",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+            "--json",
+        ])
+        .assert()
+        .success();
+    let explicit_list: Vec<instrukt_connector::ScheduledMessage> =
+        serde_json::from_slice(&explicit_list_out.get_output().stdout).unwrap();
+    assert!(explicit_list.iter().any(|m| m.id == explicit_sched.id));
+    c.env
+        .instrukt(&c.env.path(""))
+        .args([
+            "company",
+            "scheduled",
+            "cancel",
+            "--company",
+            "acme",
+            "--connector",
+            "slack",
+            "--id",
+            &explicit_sched.id,
+        ])
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        "scheduled-message-unbound-refusals",
+        format!(
+            "[message-at:outside]\n{}\n[scheduled-list:unbound]\n{}\n[scheduled-cancel:unbound]\n{}",
+            String::from_utf8_lossy(&outside_at.get_output().stderr).trim(),
+            String::from_utf8_lossy(&unbound_list.get_output().stderr).trim(),
+            String::from_utf8_lossy(&unbound_cancel.get_output().stderr).trim(),
+        )
+    );
+
+    // 7. Unsupported connector (Microsoft Teams): refuses message --at, scheduled list,
+    //    and scheduled cancel locally with ZERO Microsoft wire calls.
+    let tc = TeamsCompany::start(false).expect("start teams company");
+    let jwt = tc.teams.sign_bot_jwt(APP_ID).expect("sign teams jwt");
+    let before_threads = tc.runtime.threads();
+    let activity = personal_activity(
+        &next_activity_id("pm"),
+        "a:1personal-ada-uc-cv31",
+        USER_ADA_ID,
+        "Ada Example",
+        "Remind me tomorrow morning.",
+    );
+    assert_eq!(tc.deliver_activity(&activity, Some(&jwt)).unwrap(), 200);
+    let teams_session = tc.wait_for_session(&before_threads).expect("teams session");
+    let wire_before = tc.teams.total_wire_requests();
+
+    let teams_at = tc
+        .cli_for_session(&teams_session)
+        .env("INSTRUKT_NOW", now_str)
+        .args([
+            "company",
+            "message",
+            "--to",
+            "ada@example.com",
+            "--text",
+            "Morning reminder",
+            "--at",
+            "2026-12-20T09:00:00Z",
+        ])
+        .assert()
+        .failure();
+    let teams_list = tc
+        .cli_for_session(&teams_session)
+        .env("INSTRUKT_NOW", now_str)
+        .args(["company", "scheduled", "list"])
+        .assert()
+        .failure();
+    let teams_cancel = tc
+        .cli_for_session(&teams_session)
+        .env("INSTRUKT_NOW", now_str)
+        .args(["company", "scheduled", "cancel", "--id", "Q1001"])
+        .assert()
+        .failure();
+    assert_eq!(
+        tc.teams.total_wire_requests(),
+        wire_before,
+        "unsupported Teams scheduled commands must make zero Microsoft wire calls"
+    );
+    insta::assert_snapshot!(
+        "teams-scheduled-message-unsupported-refusals",
+        format!(
+            "[teams:message-at]\n{}\n[teams:scheduled-list]\n{}\n[teams:scheduled-cancel]\n{}",
+            String::from_utf8_lossy(&teams_at.get_output().stderr).trim(),
+            String::from_utf8_lossy(&teams_list.get_output().stderr).trim(),
+            String::from_utf8_lossy(&teams_cancel.get_output().stderr).trim(),
+        )
+    );
 }

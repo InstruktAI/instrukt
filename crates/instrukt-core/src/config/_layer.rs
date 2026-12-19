@@ -556,6 +556,15 @@ impl LayerInspection {
             return Ok(None);
         };
         let text = value.as_str().unwrap_or_default();
+        if text == crate::ids::RELEASE_OWNER {
+            return Err(ConfigError::InvalidValue {
+                key: "project".into(),
+                message: format!(
+                    "`{}` is reserved for release-carried platform documentation",
+                    crate::ids::RELEASE_OWNER
+                ),
+            });
+        }
         ProjectSlug::parse(text)
             .map(Some)
             .map_err(|source| ConfigError::Slug {
@@ -679,12 +688,7 @@ pub(super) fn inspect_project_bytes(bytes: &[u8]) -> Result<Value, ConfigError> 
     let value = inspected(&Layer::Project(PathBuf::from(".")), path, raw)?;
     let findings = super::_schema::check(&value, LayerKind::Project)
         .into_iter()
-        .map(|finding| super::_error::Finding {
-            document: path.to_path_buf(),
-            key: finding.key,
-            kind: finding.kind,
-            message: finding.message,
-        })
+        .map(|finding| finding.into_finding(path.to_path_buf()))
         .collect::<Vec<_>>();
     if !findings.is_empty() {
         return Err(ConfigError::Invalid(Findings(findings)));
@@ -991,12 +995,7 @@ pub(super) fn validate_company_structure(
     }
     found
         .into_iter()
-        .map(|finding| super::_error::Finding {
-            document: path.to_path_buf(),
-            key: finding.key,
-            kind: finding.kind,
-            message: finding.message,
-        })
+        .map(|finding| finding.into_finding(path.to_path_buf()))
         .collect()
 }
 

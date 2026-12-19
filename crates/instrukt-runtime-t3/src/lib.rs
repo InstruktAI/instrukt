@@ -20,9 +20,7 @@ use instrukt_core::config::{
 
 pub use _factory::T3Factory;
 pub use _t3::T3;
-pub use _t3_conversations::{
-    normalize_legacy_history_message, reports_background_command, without_captured_context,
-};
+pub use _t3_conversations::normalize_legacy_history_message;
 
 /// Static declaration for the compiled T3 runtime adapter, installed at CLI startup.
 pub static T3_DECLARATION: RuntimeDeclaration = RuntimeDeclaration {

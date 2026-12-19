@@ -98,56 +98,32 @@ pub enum StagingOutcome {
     Failed { error: String },
 }
 
-/// The current hook-record shape: version 2 adds a pre-commit run's
-/// `staging` outcome; version 3 names the repository, drops the checkout
-/// outcome and carries a staging outcome's findings. Older records convert
-/// on read, keeping the outcomes they hold and inventing none they lack,
-/// and the next recorded run persists this shape; a newer shape needs a
-/// newer instrukt.
+/// The current hook-record shape (version 3). A newer shape needs a newer
+/// instrukt.
 fn hook_record_version() -> u32 {
     3
 }
 
-/// The record `text` at `path`, of `repository`, in any shape this instrukt
-/// knows, brought to the current shape.
+/// Reads the hook record `text` at `path` in the current schema shape.
 fn read_record(
     path: &Path,
     text: &str,
-    repository: &Path,
+    _repository: &Path,
 ) -> Result<HookRunRecord, RepositoryError> {
     let malformed = |source| RepositoryError::Record {
         path: path.to_path_buf(),
         source,
     };
-    let mut value: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).map_err(malformed)?;
-    let version = match value.get("schema_version") {
-        None => Some(0),
-        Some(found) => found.as_u64(),
-    };
-    if let Some(version) = version {
-        if version > u64::from(hook_record_version()) {
-            return Err(RepositoryError::HookRecordVersion {
-                path: path.to_path_buf(),
-                version: u32::try_from(version).unwrap_or(u32::MAX),
-            });
-        }
-        if let Some(map) = value.as_mapping_mut()
-            && version < u64::from(hook_record_version())
-        {
-            // Outcomes an earlier record holds are kept as recorded, and
-            // one it lacks stays absent; the checkout outcome is gone.
-            map.insert(
-                "schema_version".into(),
-                serde_yaml_ng::Value::Number(hook_record_version().into()),
-            );
-            map.remove("checkout");
-            if !map.contains_key("repository") {
-                map.insert(
-                    "repository".into(),
-                    serde_yaml_ng::Value::String(repository.display().to_string()),
-                );
-            }
-        }
+    let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).map_err(malformed)?;
+    if let Some(version) = value
+        .get("schema_version")
+        .and_then(serde_yaml_ng::Value::as_u64)
+        && version > u64::from(hook_record_version())
+    {
+        return Err(RepositoryError::HookRecordVersion {
+            path: path.to_path_buf(),
+            version: u32::try_from(version).unwrap_or(u32::MAX),
+        });
     }
     serde_yaml_ng::from_value(value).map_err(malformed)
 }
@@ -205,8 +181,7 @@ pub struct HookInvocation<'a> {
 /// checkout in a linked worktree does nothing; otherwise hands a push to
 /// main or a pull advancing main to graph generation when it is wired, and
 /// for a post-hook starts the detached worker that runs `instrukt sync`.
-/// Outside a working tree it does nothing. The first run that finds the
-/// project-keyed records an earlier release kept removes them.
+/// Outside a working tree it does nothing.
 pub fn run_hook(
     home: &Home,
     cwd: &Path,
@@ -219,7 +194,6 @@ pub fn run_hook(
         tracing::debug!(event = "hook_run_outside_worktree", hook = %hook, cwd = %cwd.display());
         return Ok(());
     };
-    retire_project_records(home)?;
     let records = Records::of(home, &root)?;
     // Git names the index a commit is made from relative to the hook's
     // working directory.
@@ -802,20 +776,6 @@ fn is_primary(root: &Path) -> Result<bool, RepositoryError> {
     Ok(canonical(&_git::primary_worktree(root)?)? == canonical(root)?)
 }
 
-/// Removes the project-keyed hook records an earlier release kept under
-/// `state/hooks/`, all at once; their content is not carried over.
-fn retire_project_records(home: &Home) -> Result<(), RepositoryError> {
-    let dir = home.retired_hook_records_dir();
-    match crate::fsx::remove_dir_all(&dir) {
-        Ok(()) => {
-            tracing::info!(event = "hook_records_retired", dir = %dir.display());
-            Ok(())
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(RepositoryError::Remove { path: dir, source }),
-    }
-}
-
 fn start_worker(
     exe: &Path,
     root: &Path,
@@ -1074,9 +1034,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        CommitSha, GenerationOutcome, Hook, HookRunRecord, RepositoryError, StagingOutcome,
-        SyncOutcome, committed_form, has_committed_form, hook_record_version, is_pull, pushed_to,
-        read_record, repository_key,
+        CommitSha, Hook, HookRunRecord, RepositoryError, StagingOutcome, committed_form,
+        has_committed_form, hook_record_version, is_pull, pushed_to, read_record, repository_key,
     };
 
     const SHA: &str = "1111111111111111111111111111111111111111";
@@ -1085,90 +1044,6 @@ mod tests {
 
     fn read(path: &str, text: &str) -> Result<HookRunRecord, RepositoryError> {
         read_record(Path::new(path), text, Path::new(REPOSITORY))
-    }
-
-    #[test]
-    fn unversioned_hook_records_read_as_current_without_inventing_a_staging() {
-        let legacy = "hook: post-checkout\nrun: old\nstarted_at_ms: 1\nsync: null\n";
-        let record = read("post-checkout.yaml", legacy).unwrap();
-        assert_eq!(record.schema_version, hook_record_version());
-        assert_eq!(record.repository, PathBuf::from(REPOSITORY));
-        assert_eq!(record.staging, None);
-    }
-
-    /// A version-1 record as an earlier instrukt wrote it.
-    const VERSION_1: &str = "schema_version: 1\nhook: post-commit\nrun: 7-42\nstarted_at_ms: 7\nsync:\n  state: finished\n  finished_at_ms: 9\n  exit_code: 0\ngraph_generation:\n  state: started\n  sha: 0a1b2c3d4e5f60718293a4b5c6d7e8f901234567\n";
-
-    #[test]
-    fn a_version_1_record_reads_as_current_keeping_its_outcomes_and_inventing_no_staging() {
-        let record = read("post-commit.yaml", VERSION_1).unwrap();
-        assert_eq!(
-            record,
-            HookRunRecord {
-                schema_version: hook_record_version(),
-                repository: PathBuf::from(REPOSITORY),
-                hook: Hook::PostCommit,
-                run: "7-42".into(),
-                started_at_ms: 7,
-                sync: Some(SyncOutcome::Finished {
-                    finished_at_ms: 9,
-                    exit_code: Some(0),
-                    message: None,
-                }),
-                graph_generation: Some(GenerationOutcome::Started {
-                    sha: CommitSha::parse("0a1b2c3d4e5f60718293a4b5c6d7e8f901234567").unwrap(),
-                }),
-                staging: None,
-            }
-        );
-    }
-
-    /// A version-1 pre-commit record carrying a staging outcome, as an
-    /// earlier instrukt wrote it.
-    const VERSION_1_STAGED: &str = "schema_version: 1\nhook: pre-commit\nrun: 8-43\nstarted_at_ms: 8\nstaging:\n  state: failed\n  error: schema_version is missing\n";
-
-    #[test]
-    fn a_version_1_record_keeps_the_staging_outcome_it_recorded() {
-        let record = read("pre-commit.yaml", VERSION_1_STAGED).unwrap();
-        assert_eq!(record.schema_version, hook_record_version());
-        let written: serde_yaml_ng::Value = serde_yaml_ng::from_str(VERSION_1_STAGED).unwrap();
-        let written_error = written["staging"]["error"].as_str().unwrap();
-        match record.staging {
-            Some(StagingOutcome::Failed { error }) => assert_eq!(error, written_error),
-            other => panic!("expected the recorded failure, got {other:?}"),
-        }
-    }
-
-    /// A version-2 post-checkout record with its checkout outcome, and a
-    /// version-2 pre-commit record with a staging outcome, as the previous
-    /// instrukt wrote them.
-    const VERSION_2_CHECKOUT: &str = "schema_version: 2\ncheckout:\n  state: rendered\nhook: post-checkout\nrun: 9-44\nstarted_at_ms: 9\nsync:\n  state: running\n";
-    const VERSION_2_STAGED: &str = "schema_version: 2\nhook: pre-commit\nrun: 10-45\nstarted_at_ms: 10\nstaging:\n  state: staged\n  files:\n  - instrukt.yaml\n";
-
-    #[test]
-    fn a_version_2_record_drops_its_checkout_and_invents_no_findings() {
-        let checkout = read("post-checkout.yaml", VERSION_2_CHECKOUT).unwrap();
-        assert_eq!(
-            checkout,
-            HookRunRecord {
-                schema_version: hook_record_version(),
-                repository: PathBuf::from(REPOSITORY),
-                hook: Hook::PostCheckout,
-                run: "9-44".into(),
-                started_at_ms: 9,
-                sync: Some(SyncOutcome::Running),
-                graph_generation: None,
-                staging: None,
-            }
-        );
-        let staged = read("pre-commit.yaml", VERSION_2_STAGED).unwrap();
-        assert_eq!(
-            staged.staging,
-            Some(StagingOutcome::Staged {
-                files: vec!["instrukt.yaml".to_owned()],
-                findings: Vec::new(),
-            })
-        );
     }
 
     #[test]
@@ -1205,9 +1080,9 @@ mod tests {
 
     #[test]
     fn a_record_of_a_newer_shape_is_refused() {
-        let newer = VERSION_1.replace(
-            "schema_version: 1",
-            &format!("schema_version: {}", hook_record_version() + 1),
+        let newer = format!(
+            "schema_version: {}\nrepository: {REPOSITORY}\nhook: post-commit\nrun: 7-42\nstarted_at_ms: 7\n",
+            hook_record_version() + 1
         );
         assert!(matches!(
             read("post-commit.yaml", &newer),

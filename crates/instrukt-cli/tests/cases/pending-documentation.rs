@@ -180,7 +180,7 @@ fn a_builder_reads_the_documentation_as_its_todo_will_deliver_it() {
         "add",
         "--quiet",
         "-b",
-        "build-it/prepare",
+        "build-it/work",
         worktree.to_str().unwrap(),
         "main",
     ]);

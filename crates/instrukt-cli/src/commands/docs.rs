@@ -594,12 +594,20 @@ fn read_access(ctx: &Ctx) -> anyhow::Result<ReadAccess> {
 }
 
 fn index(args: IndexArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
+    let wiring = args
+        .target
+        .is_some()
+        .then(|| core_wiring(ctx))
+        .transpose()?;
     let listing = docs::index(&IndexRequest {
         home: &ctx.home,
         cwd: &ctx.cwd,
         domains: &args.domains,
         areas: &args.areas,
         target: args.target.as_ref(),
+        target_workspace: wiring
+            .as_ref()
+            .and_then(|w| w.todo_target_workspace.as_deref()),
         project: args.project.as_ref(),
         access: read_access(ctx)?,
     })?;
@@ -617,15 +625,25 @@ fn get(args: GetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             domain,
             access,
         })?,
-        None => docs::get(&GetRequest {
-            env: &crate::wiring::environment(ctx)?,
-            home: &ctx.home,
-            cwd: &ctx.cwd,
-            ids: &args.ids,
-            closure: args.closure,
-            target: args.target.as_ref(),
-            access,
-        })?,
+        None => {
+            let wiring = args
+                .target
+                .is_some()
+                .then(|| core_wiring(ctx))
+                .transpose()?;
+            docs::get(&GetRequest {
+                env: &crate::wiring::environment(ctx)?,
+                home: &ctx.home,
+                cwd: &ctx.cwd,
+                ids: &args.ids,
+                closure: args.closure,
+                target: args.target.as_ref(),
+                target_workspace: wiring
+                    .as_ref()
+                    .and_then(|w| w.todo_target_workspace.as_deref()),
+                access,
+            })?
+        }
     };
     if !reading.delivered_ids.is_empty() {
         ctx.activity_subject = Some(reading.delivered_ids.join(","));
@@ -749,7 +767,7 @@ fn schema_text(folder: &str, effective: &docs::EffectiveSchema) -> String {
 
 fn fold(args: FoldArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let root = repo_root(&ctx.cwd)?;
-    docs::fold(&root, &args.slug)?;
+    instrukt_core::specs::fold(&root, &args.slug)?;
     Ok(ExitCode::SUCCESS)
 }
 

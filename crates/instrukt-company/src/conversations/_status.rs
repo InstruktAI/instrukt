@@ -25,7 +25,7 @@ pub enum ConnectionState {
     Unavailable,
 }
 impl ConnectionState {
-    pub(super) fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Connecting => "connecting",
             Self::Connected => "connected",
@@ -44,35 +44,6 @@ impl ConnectionState {
         .into_iter()
         .find(|state| state.as_str() == text)
     }
-}
-
-/// Record a connector's connection state for `instrukt events status`.
-pub fn connector_state(
-    home: &Home,
-    company: &ProjectSlug,
-    connector: &str,
-    status: ConnectionState,
-    failure: Option<&str>,
-) -> Result<(), ConversationError> {
-    RunnerState::new(home).write::<_, StateError>(|tx| {
-        tx.execute(
-            "INSERT INTO connector_states VALUES (?1,?2,?3,?4,?5)
-             ON CONFLICT(company,connector) DO UPDATE SET
-                state=excluded.state,
-                failure=excluded.failure,
-                updated_at=excluded.updated_at",
-            params![
-                company.as_str(),
-                connector,
-                status.as_str(),
-                failure,
-                Timestamp::now().to_string()
-            ],
-        )
-        .map_err(state::sql(&state::db_path(tx)))?;
-        Ok(())
-    })?;
-    Ok(())
 }
 
 /// A failure as `instrukt events status` shows it: its cause, shown as the
@@ -207,48 +178,24 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
             .map_err(state::sql(path))
         })?
         .unwrap_or_default();
-    let mut connectors = state
-        .read(|conn, path| {
-            let mut q = conn
-                .prepare(
-                    "SELECT company,connector,state,failure FROM connector_states
-                     ORDER BY company,connector",
-                )
-                .map_err(state::sql(path))?;
-            q.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                ))
-            })
-            .map_err(state::sql(path))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(state::sql(path))
-        })?
-        .unwrap_or_default()
+    let mut connectors: Vec<ConnectorStatus> = hosted
         .into_iter()
-        .map(|(company, connector, state_str, failure)| {
-            let state = ConnectionState::parse(&state_str).ok_or_else(|| {
-                ConversationError::Refused(format!("unknown connection state `{state_str}`"))
+        .map(|entry| {
+            let state = ConnectionState::parse(&entry.state).ok_or_else(|| {
+                ConversationError::Refused(format!("unknown connection state `{}`", entry.state))
             })?;
-            let live = hosted.contains(&(company.clone(), connector.clone()));
-            let combined = failure
+            let combined = entry
+                .failure
                 .or_else(|| {
                     watermark_failures
-                        .get(&(company.clone(), connector.clone()))
+                        .get(&(entry.company.clone(), entry.connector.clone()))
                         .cloned()
                 })
                 .map(FailureStatus::Cause);
             Ok(ConnectorStatus {
-                company,
-                connector,
-                state: if live {
-                    state
-                } else {
-                    ConnectionState::Stopped
-                },
+                company: entry.company,
+                connector: entry.connector,
+                state,
                 failure: combined,
             })
         })
@@ -370,12 +317,14 @@ fn unreadable(state: &RunnerState) -> Result<Option<String>, ConversationError> 
 }
 
 /// Status while the state database cannot be read: a connector a running
-/// runner hosts has its connection state unavailable, one none hosts stays
-/// stopped, and the conversations and failures stored in the state database
-/// are unavailable while local configuration findings still surface.
+/// runner hosts reports its live connection state and failure from
+/// `state/runner-hosts.json` (with `FailureStatus::Unavailable` when live
+/// failure is absent because DB-only watermark failures are unreadable), one
+/// none hosts stays stopped, and the conversations stored in the state
+/// database are unavailable while local configuration findings still surface.
 fn unavailable(
     home: &Home,
-    hosted: &[(String, String)],
+    hosted: &[instrukt_runner::runner::HostedConnector],
     finding: String,
 ) -> Result<Status, ConversationError> {
     let agents = Agents::load(home).ok();
@@ -385,7 +334,9 @@ fn unavailable(
     let mut connectors = demand(home)?
         .into_iter()
         .map(|(company, declared)| {
-            let live = hosted.contains(&(company.to_string(), declared.key.clone()));
+            let live = hosted
+                .iter()
+                .find(|entry| entry.company == company.as_str() && entry.connector == declared.key);
             let configured = local_connector_finding(
                 home,
                 &company,
@@ -394,15 +345,28 @@ fn unavailable(
                 agents.as_ref(),
                 global.as_ref(),
             );
-            ConnectorStatus {
-                company: company.to_string(),
-                connector: declared.key,
-                state: if live {
-                    ConnectionState::Unavailable
-                } else {
-                    ConnectionState::Stopped
+            match live {
+                Some(entry) => ConnectorStatus {
+                    company: company.to_string(),
+                    connector: declared.key,
+                    state: ConnectionState::parse(&entry.state)
+                        .unwrap_or(ConnectionState::Unavailable),
+                    failure: Some(
+                        entry
+                            .failure
+                            .clone()
+                            .or(configured)
+                            .map_or(FailureStatus::Unavailable, FailureStatus::Cause),
+                    ),
                 },
-                failure: Some(configured.map_or(FailureStatus::Unavailable, FailureStatus::Cause)),
+                None => ConnectorStatus {
+                    company: company.to_string(),
+                    connector: declared.key,
+                    state: ConnectionState::Stopped,
+                    failure: Some(
+                        configured.map_or(FailureStatus::Unavailable, FailureStatus::Cause),
+                    ),
+                },
             }
         })
         .collect::<Vec<_>>();

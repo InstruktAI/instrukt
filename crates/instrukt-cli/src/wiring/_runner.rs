@@ -4,12 +4,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use instrukt_outside::CallerWait;
+use instrukt_outside::OrderedBudget;
 use instrukt_runner::event_log::DbEventLog;
 use instrukt_runner::events::EventLog;
 use instrukt_runner::interfaces::{ScreeningOutcome, ScreeningRequest, TextScreening};
 use instrukt_runner::state::RunnerState;
-use instrukt_screening::{SafeOutcome, is_safe_async_metered};
+use instrukt_screening::{SafeOutcome, is_safe_async};
 
 use crate::context::Ctx;
 
@@ -17,11 +17,11 @@ use crate::context::Ctx;
 /// appends `workflow.finalized` to, in the stamp's own transaction. Always
 /// wired: the event lands in the log; `runner.runtime` governs whether a
 /// standing agent reacts to it.
-pub(super) fn event_log(ctx: &Ctx) -> anyhow::Result<Option<Arc<dyn EventLog>>> {
-    Ok(Some(Arc::new(DbEventLog::new(
+pub(super) fn event_log(ctx: &Ctx) -> Arc<dyn EventLog> {
+    Arc::new(DbEventLog::new(
         RunnerState::new(&ctx.home),
         ctx.clock.now(),
-    ))))
+    ))
 }
 
 /// Stateless untrusted-text screening adapter backed by `instrukt_screening`
@@ -42,13 +42,12 @@ impl TextScreening for GlobalTextScreening {
             Err(error) => return ScreeningOutcome::Unsettled(error.to_string()),
         };
         let outcome = instrukt_outside::runtime::block_on(async {
-            let call = is_safe_async_metered(
+            let call = is_safe_async(
                 &admission,
                 request.text,
                 request.gate,
-                request.meter,
-                request.caller,
-                CallerWait::Within(Duration::ZERO),
+                Some((request.meter, request.caller)),
+                OrderedBudget::SinglePass,
                 request.stop,
             );
             let wait_stop = async {

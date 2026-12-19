@@ -30,6 +30,6 @@ pub use _values::{
     FetchedAttachment, Incoming, IngressOutcome, IngressRoute, IngressVerifyError, Limits,
     MAX_REPLY_REFERENCE_BYTES, OriginEvidence, OriginMalformed, PermissionCheck, Place, PostOrigin,
     REPLY_REFERENCE_VERSION, ReachableChannel, ReachableMember, ReadBackError, ReadBackPage,
-    RefusalReason, ReplyReferenceEnvelope, RequestContext, ResolvedTarget, Sender, Status,
-    TargetError, TargetKind, TargetSpec,
+    RefusalReason, ReplyReferenceEnvelope, RequestContext, ResolvedTarget, ScheduledMessage,
+    ScheduledReceipt, Sender, Status, TargetError, TargetKind, TargetSpec,
 };

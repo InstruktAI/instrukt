@@ -61,14 +61,6 @@ impl ReflectionSession<'_> {
             }
         };
         let fresh_etag = read.etag.take();
-        // While the todo's withdrawal is open, what the issue asks of it
-        // waits: once withdrawal commits, the runner stops reading its issue;
-        // if a refusal removes the intent or the todo is later reactivated,
-        // the dropped ETag ensures the next reflection read finds anything
-        // still outstanding (`state-database`, `withdrawal_intents`).
-        if self.session.store.withdrawal_intent(&id)?.is_some() {
-            return Ok(());
-        }
         let events = self.answer_label_actions(index)?;
         let held = self.session.items[index].reflection.clone();
         let (events_page, events_last, events_outstanding) = match &events {
@@ -500,7 +492,7 @@ impl ReflectionSession<'_> {
                 at: at.into(),
                 outcome: "accepted".into(),
             });
-            super::_ops::maybe_place_work_gate_hold(
+            super::_ops::place_work_gate_hold_after_sign_off(
                 record,
                 &autostart,
                 irreversible_sign_off,

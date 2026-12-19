@@ -2145,6 +2145,7 @@ impl CiFixture {
         };
         let packages = vec![
             pkg("instrukt-outside", &["lib"], &[], &[]),
+            pkg("instrukt-platform-docs", &["lib"], &[], &[]),
             pkg(
                 "instrukt-connector",
                 &["lib"],
@@ -2247,6 +2248,7 @@ impl CiFixture {
                     ("instrukt-connector-slack", None),
                     ("instrukt-core", None),
                     ("instrukt-outside", None),
+                    ("instrukt-platform-docs", None),
                     ("instrukt-runner", None),
                     ("instrukt-runtime", None),
                     ("instrukt-runtime-t3", None),
@@ -2350,6 +2352,45 @@ impl CiFixture {
             .repo
             .git(["merge", "--quiet", "--no-ff", "-m", "PR merge", &head]);
         (base, head)
+    }
+
+    fn pr_eligible(
+        &self,
+        head_ref: &str,
+        head_repo: &str,
+        base_ref: &str,
+        base: &str,
+        head: &str,
+    ) -> String {
+        self.stdout_of(
+            "ci-evidence.sh",
+            &["--pr-eligible"],
+            &[
+                ("GITHUB_EVENT_NAME", "pull_request"),
+                ("GITHUB_HEAD_REF", head_ref),
+                ("PR_BASE_REPO", "fixture/project"),
+                ("PR_HEAD_REPO", head_repo),
+                ("PR_BASE_REF", base_ref),
+                ("BASE_SHA", base),
+                ("HEAD_SHA", head),
+            ],
+            None,
+        )
+    }
+
+    fn push_proof(&self, git_ref: &str, base: &str, head: &str) -> String {
+        self.stdout_of(
+            "ci-evidence.sh",
+            &["--push-proof"],
+            &[
+                ("GITHUB_EVENT_NAME", "push"),
+                ("GITHUB_REF", git_ref),
+                ("GITHUB_SHA", head),
+                ("BEFORE_SHA", base),
+                ("AFTER_SHA", head),
+            ],
+            None,
+        )
     }
 }
 
@@ -2456,7 +2497,7 @@ fn ci_changes_compiles_company_base_docs_into_core_dependents_and_binary() {
 }
 
 #[test]
-fn ci_changes_maps_workflow_flavor_docs_to_todos_without_binary() {
+fn ci_changes_maps_workflow_flavor_docs_to_todos_and_platform_docs_with_binary() {
     let f = CiFixture::new();
     let kv = parse_kv(&f.classify("docs/domain/sdlc/workflow/flavor.yaml\n", &[]));
     assert_eq!(
@@ -2465,12 +2506,16 @@ fn ci_changes_maps_workflow_flavor_docs_to_todos_without_binary() {
             kv["binary"].as_str(),
             kv["rust_packages"].as_str()
         ),
-        ("true", "false", "instrukt-cli instrukt-todos")
+        (
+            "true",
+            "true",
+            "instrukt-cli instrukt-platform-docs instrukt-todos"
+        )
     );
 }
 
 #[test]
-fn ci_changes_maps_assistance_doc_to_company_without_binary() {
+fn ci_changes_maps_assistance_doc_to_company_and_platform_docs_with_binary() {
     let f = CiFixture::new();
     let kv = parse_kv(&f.classify("docs/domain/company/procedure/assistance.md\n", &[]));
     assert_eq!(
@@ -2479,7 +2524,11 @@ fn ci_changes_maps_assistance_doc_to_company_without_binary() {
             kv["binary"].as_str(),
             kv["rust_packages"].as_str()
         ),
-        ("true", "false", "instrukt-cli instrukt-company")
+        (
+            "true",
+            "true",
+            "instrukt-cli instrukt-company instrukt-platform-docs"
+        )
     );
 }
 
@@ -2771,19 +2820,12 @@ fn ci_pr_integration_branch_with_identical_merge_tree_is_proof_eligible() {
 fn ci_pr_ordinary_canonical_branch_without_prefix_is_proof_eligible() {
     let f = CiFixture::new();
     let (base, head) = f.setup_pr_branch("chore/docs-cleanup");
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--pr-eligible"],
-        &[
-            ("GITHUB_EVENT_NAME", "pull_request"),
-            ("GITHUB_HEAD_REF", "chore/docs-cleanup"),
-            ("PR_BASE_REPO", "fixture/project"),
-            ("PR_HEAD_REPO", "fixture/project"),
-            ("PR_BASE_REF", "main"),
-            ("BASE_SHA", &base),
-            ("HEAD_SHA", &head),
-        ],
-        None,
+    let out = f.pr_eligible(
+        "chore/docs-cleanup",
+        "fixture/project",
+        "main",
+        &base,
+        &head,
     );
     insta::assert_snapshot!(out, @r"
     eligible=true
@@ -2795,20 +2837,7 @@ fn ci_pr_ordinary_canonical_branch_without_prefix_is_proof_eligible() {
 fn ci_pr_pre_fold_work_branch_is_ineligible_for_push_reuse() {
     let f = CiFixture::new();
     let (base, head) = f.setup_pr_branch("my-todo/work");
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--pr-eligible"],
-        &[
-            ("GITHUB_EVENT_NAME", "pull_request"),
-            ("GITHUB_HEAD_REF", "my-todo/work"),
-            ("PR_BASE_REPO", "fixture/project"),
-            ("PR_HEAD_REPO", "fixture/project"),
-            ("PR_BASE_REF", "main"),
-            ("BASE_SHA", &base),
-            ("HEAD_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.pr_eligible("my-todo/work", "fixture/project", "main", &base, &head);
     insta::assert_snapshot!(out, @r"
     eligible=false
     reason=non-canonical-scope
@@ -2819,20 +2848,7 @@ fn ci_pr_pre_fold_work_branch_is_ineligible_for_push_reuse() {
 fn ci_pr_fork_head_repository_is_ineligible_for_push_reuse() {
     let f = CiFixture::new();
     let (base, head) = f.setup_pr_branch("feat/x");
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--pr-eligible"],
-        &[
-            ("GITHUB_EVENT_NAME", "pull_request"),
-            ("GITHUB_HEAD_REF", "feat/x"),
-            ("PR_BASE_REPO", "fixture/project"),
-            ("PR_HEAD_REPO", "other/fork"),
-            ("PR_BASE_REF", "main"),
-            ("BASE_SHA", &base),
-            ("HEAD_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.pr_eligible("feat/x", "other/fork", "main", &base, &head);
     insta::assert_snapshot!(out, @r"
     eligible=false
     reason=repository-mismatch
@@ -2843,20 +2859,7 @@ fn ci_pr_fork_head_repository_is_ineligible_for_push_reuse() {
 fn ci_pr_non_main_base_ref_is_ineligible_for_push_reuse() {
     let f = CiFixture::new();
     let (base, head) = f.setup_pr_branch("feat/x");
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--pr-eligible"],
-        &[
-            ("GITHUB_EVENT_NAME", "pull_request"),
-            ("GITHUB_HEAD_REF", "feat/x"),
-            ("PR_BASE_REPO", "fixture/project"),
-            ("PR_HEAD_REPO", "fixture/project"),
-            ("PR_BASE_REF", "develop"),
-            ("BASE_SHA", &base),
-            ("HEAD_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.pr_eligible("feat/x", "fixture/project", "develop", &base, &head);
     insta::assert_snapshot!(out, @r"
     eligible=false
     reason=non-main-base
@@ -2878,20 +2881,7 @@ fn ci_pr_unequal_merge_tree_is_ineligible_for_push_reuse() {
         "merge onto moved main",
         &head,
     ]);
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--pr-eligible"],
-        &[
-            ("GITHUB_EVENT_NAME", "pull_request"),
-            ("GITHUB_HEAD_REF", "feat/x"),
-            ("PR_BASE_REPO", "fixture/project"),
-            ("PR_HEAD_REPO", "fixture/project"),
-            ("PR_BASE_REF", "main"),
-            ("BASE_SHA", &base),
-            ("HEAD_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.pr_eligible("feat/x", "fixture/project", "main", &base, &head);
     insta::assert_snapshot!(out, @r"
     eligible=false
     reason=merge-tree-mismatch
@@ -2914,18 +2904,7 @@ fn ci_push_reuses_verified_pr_run_and_satisfies_aggregate_from_produced_outputs(
         &serde_json::json!({ "total_count": 6, "jobs": pr_jobs_vec(77, 1, &base, &head, "success") }).to_string(),
     );
 
-    let proof = parse_kv(&f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    ));
+    let proof = parse_kv(&f.push_proof("refs/heads/main", &base, &head));
     assert_eq!(f.api_counts(), (1, 1));
     assert_eq!(
         (proof["reused"].as_str(), proof["reason"].as_str()),
@@ -3012,18 +2991,7 @@ fn ci_push_reuses_verified_pr_run_and_satisfies_aggregate_from_produced_outputs(
 fn ci_push_non_main_ref_makes_zero_api_calls_and_records_budget_summary() {
     let f = CiFixture::new();
     let (base, head) = f.setup_pr_branch("feat/x");
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/tags/v0.1.0"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.push_proof("refs/tags/v0.1.0", &base, &head);
     assert_eq!(f.api_counts(), (0, 0));
     insta::assert_snapshot!(out, @r"
     reused=false
@@ -3050,18 +3018,7 @@ fn ci_push_denies_reuse_when_latest_pr_run_failed_without_searching_older_green_
         })
         .to_string(),
     );
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.push_proof("refs/heads/main", &base, &head);
     assert_eq!(f.api_counts(), (1, 0));
     insta::assert_snapshot!(out, @r"
     reused=false
@@ -3080,18 +3037,7 @@ fn ci_push_denies_reuse_on_low_rate_limit_allowance_before_jobs_request() {
             serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(91, &head, "success")] })
         ),
     );
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.push_proof("refs/heads/main", &base, &head);
     assert_eq!(f.api_counts(), (1, 0));
     insta::assert_snapshot!(out, @r"
     reused=false
@@ -3112,18 +3058,7 @@ fn ci_push_denies_reuse_when_proof_step_was_skipped_and_runs_full_linux() {
     let (base, head) = f.setup_pr_branch("feat/x");
     f.set_resp("runs.resp", &serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(92, &head, "success")] }).to_string());
     f.set_resp("jobs-92-1.resp", &serde_json::json!({ "total_count": 6, "jobs": pr_jobs_vec(92, 1, &base, &head, "skipped") }).to_string());
-    let proof = parse_kv(&f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    ));
+    let proof = parse_kv(&f.push_proof("refs/heads/main", &base, &head));
     assert_eq!(f.api_counts(), (1, 1));
     assert_eq!(
         (proof["reused"].as_str(), proof["reason"].as_str()),
@@ -3166,18 +3101,7 @@ fn ci_push_denies_reuse_when_required_job_is_missing() {
         "jobs-93-1.resp",
         &serde_json::json!({ "total_count": 5, "jobs": jobs }).to_string(),
     );
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.push_proof("refs/heads/main", &base, &head);
     insta::assert_snapshot!(out, @r"
     reused=false
     reason=missing-or-duplicate-required-job
@@ -3195,18 +3119,7 @@ fn ci_push_denies_reuse_when_required_job_did_not_succeed() {
         "jobs-94-1.resp",
         &serde_json::json!({ "total_count": 6, "jobs": jobs }).to_string(),
     );
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.push_proof("refs/heads/main", &base, &head);
     insta::assert_snapshot!(out, @r"
     reused=false
     reason=required-job-not-green
@@ -3220,18 +3133,7 @@ fn ci_push_denies_reuse_when_changes_job_binding_mismatches_push_range() {
     f.set_resp("runs.resp", &serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(95, &head, "success")] }).to_string());
     let wrong_base = "1".repeat(40);
     f.set_resp("jobs-95-1.resp", &serde_json::json!({ "total_count": 6, "jobs": pr_jobs_vec(95, 1, &wrong_base, &head, "success") }).to_string());
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.push_proof("refs/heads/main", &base, &head);
     insta::assert_snapshot!(out, @r"
     reused=false
     reason=changes-binding-mismatch
@@ -3244,18 +3146,7 @@ fn ci_push_denies_reuse_when_jobs_page_is_incomplete() {
     let (base, head) = f.setup_pr_branch("feat/x");
     f.set_resp("runs.resp", &serde_json::json!({ "total_count": 1, "workflow_runs": [pr_run_json(96, &head, "success")] }).to_string());
     f.set_resp("jobs-96-1.resp", &serde_json::json!({ "total_count": 7, "jobs": pr_jobs_vec(96, 1, &base, &head, "success") }).to_string());
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.push_proof("refs/heads/main", &base, &head);
     insta::assert_snapshot!(out, @r"
     reused=false
     reason=incomplete-jobs-page
@@ -3273,18 +3164,7 @@ fn ci_push_denies_reuse_when_job_attempt_mismatches_run_attempt() {
         "jobs-97-1.resp",
         &serde_json::json!({ "total_count": 6, "jobs": jobs }).to_string(),
     );
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.push_proof("refs/heads/main", &base, &head);
     insta::assert_snapshot!(out, @r"
     reused=false
     reason=job-attempt-mismatch
@@ -3311,18 +3191,7 @@ fn ci_push_denies_reuse_when_runs_page_is_incomplete() {
         })
         .to_string(),
     );
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.push_proof("refs/heads/main", &base, &head);
     assert_eq!(f.api_counts(), (1, 0));
     insta::assert_snapshot!(out, @r"
     reused=false
@@ -3348,18 +3217,7 @@ fn ci_push_denies_reuse_when_job_run_id_mismatches_chosen_run() {
         "jobs-99-1.resp",
         &serde_json::json!({ "total_count": 6, "jobs": jobs }).to_string(),
     );
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.push_proof("refs/heads/main", &base, &head);
     assert_eq!(f.api_counts(), (1, 1));
     insta::assert_snapshot!(out, @r"
     reused=false
@@ -3371,18 +3229,7 @@ fn ci_push_denies_reuse_when_job_run_id_mismatches_chosen_run() {
 fn ci_push_denies_reuse_when_gh_api_fails_and_counts_failed_attempt() {
     let f = CiFixture::new();
     let (base, head) = f.setup_pr_branch("feat/x");
-    let out = f.stdout_of(
-        "ci-evidence.sh",
-        &["--push-proof"],
-        &[
-            ("GITHUB_EVENT_NAME", "push"),
-            ("GITHUB_REF", "refs/heads/main"),
-            ("GITHUB_SHA", &head),
-            ("BEFORE_SHA", &base),
-            ("AFTER_SHA", &head),
-        ],
-        None,
-    );
+    let out = f.push_proof("refs/heads/main", &base, &head);
     assert_eq!(f.api_counts(), (1, 0));
     insta::assert_snapshot!(out, @r"
     reused=false
@@ -3563,6 +3410,187 @@ fn ci_macos_with_edge_verified_sha_runs_full_workspace_and_rejects_head_mismatch
         None,
     );
     assert!(!mismatched.status.success());
+}
+
+#[test]
+fn ci_test_runners_inject_signing_hostile_global_git_config_and_clean_up() {
+    let f = CiFixture::new();
+    let head = f.edge.commit_main("README.md");
+    let bin = f.edge.env.path("bin");
+    let probe_log = f.edge.env.path("probe-log");
+    let probe_repo = f.edge.env.path("probe-repo");
+    std::fs::create_dir_all(&probe_repo).unwrap();
+    let archive = f.edge.env.path("nextest-archive.tar.zst");
+    std::fs::write(&archive, "synthetic-archive").unwrap();
+    let runner_temp = f.edge.env.path("runner-temp");
+    std::fs::create_dir_all(&runner_temp).unwrap();
+
+    let probe_body = concat!(
+        "#!/bin/sh\nset -eu\n",
+        "if [ \"${1:-}\" = metadata ]; then\n",
+        "  cat \"$SYNTH_CARGO_METADATA\"\n",
+        "  exit 0\n",
+        "fi\n",
+        "cfg=${GIT_CONFIG_GLOBAL:-}\n",
+        "nosys=${GIT_CONFIG_NOSYSTEM:-}\n",
+        "sys=${GIT_CONFIG_SYSTEM:-}\n",
+        "if [ -n \"$cfg\" ] && [ -f \"$cfg\" ]; then\n",
+        "  list=$(git config --global --list | tr '\\n' ',')\n",
+        "  rm -rf \"$PROBE_REPO/.git\"\n",
+        "  git -C \"$PROBE_REPO\" init -q --initial-branch=main\n",
+        "  if git -C \"$PROBE_REPO\" -c user.name=Probe -c user.email=probe@example.invalid commit -q --allow-empty -m probe >/dev/null 2>&1; then\n",
+        "    sign_commit=allowed\n",
+        "  else\n",
+        "    sign_commit=rejected\n",
+        "  fi\n",
+        "  if git -C \"$PROBE_REPO\" commit -q --allow-empty -m probe >/dev/null 2>&1; then\n",
+        "    anon_commit=allowed\n",
+        "  else\n",
+        "    anon_commit=rejected\n",
+        "  fi\n",
+        "else\n",
+        "  list=missing\n",
+        "  sign_commit=skipped\n",
+        "  anon_commit=skipped\n",
+        "fi\n",
+        "printf '%s|%s|%s|%s|%s|%s|%s|%s\\n' \"$1\" \"$HOME\" \"$nosys\" \"$sys\" \"$cfg\" \"$list\" \"$sign_commit\" \"$anon_commit\" >> \"$PROBE_LOG\"\n",
+        "[ \"${PROBE_FAIL:-0}\" != 1 ] || exit 1\n",
+    );
+    script(&bin.join("cargo"), probe_body);
+    script(&bin.join("cargo-nextest"), probe_body);
+
+    let inherited_home = f.edge.env.injected("HOME").unwrap().to_owned();
+    let original_global = f.edge.env.injected("GIT_CONFIG_GLOBAL").unwrap().to_owned();
+    let base_env = [
+        ("PROBE_LOG", probe_log.to_str().unwrap()),
+        ("PROBE_REPO", probe_repo.to_str().unwrap()),
+        ("RUNNER_TEMP", runner_temp.to_str().unwrap()),
+        ("GIT_CONFIG_SYSTEM", "/etc/gitconfig"),
+    ];
+
+    // 1. Linux shard runner (pass + failure cleanup).
+    let shard_out = f.stdout_of(
+        "ci-ubuntu-shard.sh",
+        &["0", "2", archive.to_str().unwrap()],
+        &base_env,
+        None,
+    );
+    assert_eq!(shard_out.trim(), "shard_1=1/2");
+    let shard_fail = f.run_script(
+        "ci-ubuntu-shard.sh",
+        &["0", "2", archive.to_str().unwrap()],
+        &[
+            ("PROBE_LOG", probe_log.to_str().unwrap()),
+            ("PROBE_REPO", probe_repo.to_str().unwrap()),
+            ("RUNNER_TEMP", runner_temp.to_str().unwrap()),
+            ("GIT_CONFIG_SYSTEM", "/etc/gitconfig"),
+            ("PROBE_FAIL", "1"),
+        ],
+        None,
+    );
+    assert!(!shard_fail.status.success());
+
+    // 2. Linux package adapter: clippy/archive keep caller config; doctest/nextest-run get hostile config.
+    f.stdout_of("ci-packages.sh", &["clippy"], &base_env, None);
+    f.stdout_of(
+        "ci-packages.sh",
+        &["nextest-archive", "out.tar.zst"],
+        &base_env,
+        None,
+    );
+    f.stdout_of("ci-packages.sh", &["doctest"], &base_env, None);
+    f.stdout_of("ci-packages.sh", &["nextest-run"], &base_env, None);
+
+    // 3. Staged standalone macOS runner (normal + failing filtered run).
+    let staged = f.edge.env.path("staged-dir/ci-macos-trusted.sh");
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::copy(repo_script("ci-macos.sh"), &staged).unwrap();
+    let macos_ok = f
+        .edge
+        .env
+        .command(Path::new("/bin/sh"), f.edge.repo.path())
+        .arg(&staged)
+        .envs([
+            ("CI_MACOS_CANDIDATE_SHA", head.as_str()),
+            ("PROBE_LOG", probe_log.to_str().unwrap()),
+            ("PROBE_REPO", probe_repo.to_str().unwrap()),
+            ("RUNNER_TEMP", runner_temp.to_str().unwrap()),
+            ("GIT_CONFIG_SYSTEM", "/etc/gitconfig"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        macos_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&macos_ok.stderr)
+    );
+    let macos_fail = f
+        .edge
+        .env
+        .command(Path::new("/bin/sh"), f.edge.repo.path())
+        .arg(&staged)
+        .envs([
+            ("CI_MACOS_CANDIDATE_SHA", head.as_str()),
+            ("CI_MACOS_TEST_FILTER", "test(foo)"),
+            ("PROBE_LOG", probe_log.to_str().unwrap()),
+            ("PROBE_REPO", probe_repo.to_str().unwrap()),
+            ("RUNNER_TEMP", runner_temp.to_str().unwrap()),
+            ("GIT_CONFIG_SYSTEM", "/etc/gitconfig"),
+            ("PROBE_FAIL", "1"),
+        ])
+        .output()
+        .unwrap();
+    assert!(!macos_fail.status.success());
+
+    let log = std::fs::read_to_string(&probe_log).unwrap();
+    let rows: Vec<Vec<&str>> = log
+        .lines()
+        .map(|line| line.split('|').collect::<Vec<_>>())
+        .collect();
+    assert_eq!(rows.len(), 10, "unexpected probe rows:\n{log}");
+
+    let expected_hostile = "commit.gpgsign=true,tag.gpgsign=true,gpg.program=/nonexistent/gpg,";
+    for (idx, expect_hostile) in [
+        (0, true),  // ci-ubuntu-shard pass
+        (1, true),  // ci-ubuntu-shard fail
+        (2, false), // ci-packages clippy
+        (3, false), // ci-packages nextest-archive
+        (4, true),  // ci-packages doctest
+        (5, true),  // ci-packages nextest-run
+        (6, false), // ci-macos clippy
+        (7, true),  // ci-macos nextest
+        (8, true),  // ci-macos doctest
+        (9, true),  // ci-macos filtered fail
+    ] {
+        let row = &rows[idx];
+        assert_eq!(row[1], inherited_home, "row {idx} altered HOME: {row:?}");
+        if expect_hostile {
+            assert_eq!(row[2], "1", "row {idx} missing GIT_CONFIG_NOSYSTEM=1");
+            assert_eq!(row[3], "", "row {idx} leaked GIT_CONFIG_SYSTEM");
+            assert_ne!(
+                row[4], original_global,
+                "row {idx} kept caller GIT_CONFIG_GLOBAL"
+            );
+            assert!(
+                row[4].starts_with(runner_temp.to_str().unwrap()),
+                "row {idx} config not in RUNNER_TEMP: {}",
+                row[4]
+            );
+            assert!(
+                !Path::new(row[4]).exists(),
+                "row {idx} leaked temp hostile git config file: {}",
+                row[4]
+            );
+            assert_eq!(row[5], expected_hostile, "row {idx} unexpected git config");
+            assert_eq!(row[6], "rejected", "row {idx} allowed unsigned commit");
+            assert_eq!(row[7], "rejected", "row {idx} allowed anonymous commit");
+        } else {
+            assert_eq!(
+                row[4], original_global,
+                "row {idx} overrode build git config"
+            );
+        }
+    }
 }
 
 fn compile_version_executable(dir: &Path, name: &str, reported_version: &str) -> PathBuf {

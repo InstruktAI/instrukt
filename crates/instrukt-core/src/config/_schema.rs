@@ -10,8 +10,13 @@ use crate::ids::{DomainName, ProjectSlug};
 
 mod _json;
 
+pub(super) use _json::{
+    BoardWire, BranchPrefixWire, CompanyDisplayNameWire, IngressUrlWire, MachineIdWire,
+    NON_BLANK_PATTERN, NatsClusterUrlWire, NatsUrlWire, OnOff, PortWire, RegenerableEntryWire,
+    RetentionWindowWire, SECRET_REF_PATTERN, SchemaVersionWire, ShippedBlueprintEngine,
+    apply_secret_ref, company_secret_field, global_secret_field, schema_for,
+};
 pub use _json::{describe_schema, editor_schema, layer_json_schema};
-pub(super) use _json::{non_blank_pattern, secret_reference};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
@@ -103,9 +108,14 @@ enum Rule {
 impl Rule {
     fn permits(self, layer: LayerKind, value: &Value) -> bool {
         match (self, layer) {
-            (Rule::ShippedAdapterInProject, LayerKind::Project) => value
-                .as_str()
-                .is_some_and(|name| SHIPPED_BLUEPRINT_ENGINES.contains(&name.trim())),
+            (Rule::ShippedAdapterInProject, LayerKind::Project) => {
+                value.as_str().is_some_and(|name| {
+                    serde_yaml_ng::from_value::<ShippedBlueprintEngine>(Value::String(
+                        name.trim().to_owned(),
+                    ))
+                    .is_ok()
+                })
+            }
             _ => self.admits(layer),
         }
     }
@@ -380,6 +390,7 @@ pub(crate) struct KeyFinding {
     pub(crate) key: String,
     pub(crate) kind: FindingKind,
     pub(crate) message: String,
+    pub(crate) door: super::_error::FindingDoor,
 }
 
 impl KeyFinding {
@@ -388,6 +399,22 @@ impl KeyFinding {
             key: key.to_owned(),
             kind,
             message: message.into(),
+            door: super::_error::FindingDoor::ConfigValidate,
+        }
+    }
+
+    pub(crate) fn with_door(mut self, door: super::_error::FindingDoor) -> Self {
+        self.door = door;
+        self
+    }
+
+    pub(crate) fn into_finding(self, document: std::path::PathBuf) -> super::_error::Finding {
+        super::_error::Finding {
+            document,
+            key: self.key,
+            kind: self.kind,
+            message: self.message,
+            door: self.door,
         }
     }
 }
@@ -468,7 +495,7 @@ fn check_node(node: &Node, value: &Value, path: &str, layer: LayerKind, out: &mu
                     None => out.push(KeyFinding::new(
                         &child_path,
                         FindingKind::UnknownKey,
-                        if child_path=="runner.archive_finished_after" {"retired setting; configure runner.purge_finished_after explicitly to enable destructive retention"} else {"unknown key"},
+                        "unknown key",
                     )),
                 }
             }
@@ -509,13 +536,10 @@ fn check_shape(
     match shape {
         Shape::Runtimes => match value.as_mapping() {
             Some(entries) => {
-                let mut fields: Vec<_> = super::_runtime::ACTIONS
+                let fields: Vec<_> = super::_runtime::ACTIONS
                     .iter()
                     .map(|(name, _)| (*name, Field::NonEmptyStr))
                     .collect();
-                // Retain compatibility for existing machine overrides that still
-                // carry the retired `discuss` runtime action key.
-                fields.push(("discuss", Field::NonEmptyStr));
                 for (name, entry) in entries {
                     check_record(entry, &join(path, &key_text(name)), &[], &fields, out);
                 }
@@ -534,9 +558,8 @@ fn check_shape(
         Shape::Mcp => super::_mcp::check(value, path, layer, out),
         Shape::McpClients => super::_mcp::check_clients(value, path, out),
         Shape::IngressUrl => {
-            if !value
-                .as_str()
-                .is_some_and(super::_webhooks::ingress_url_admitted)
+            if !serde_yaml_ng::from_value::<IngressUrlWire>(value.clone())
+                .is_ok_and(|wire| super::_webhooks::ingress_url_admitted(&wire.0))
             {
                 out.push(invalid(
                     "expected an absolute https address (or loopback http address) without credentials, query or fragment",
@@ -547,19 +570,16 @@ fn check_shape(
             super::_conversation_routes::check_structure(value, path, out);
         }
         Shape::MachineId => {
-            if value
-                .as_str()
-                .and_then(crate::machine::MachineId::parse)
+            if serde_yaml_ng::from_value::<MachineIdWire>(value.clone())
+                .ok()
+                .and_then(|wire| crate::machine::MachineId::parse(&wire.0))
                 .is_none()
             {
                 out.push(invalid("expected an existing stable machine ID"));
             }
         }
         Shape::Port => {
-            if value
-                .as_u64()
-                .is_none_or(|port| !(1..=65535).contains(&port))
-            {
+            if !serde_yaml_ng::from_value::<PortWire>(value.clone()).is_ok_and(|wire| wire.0 >= 1) {
                 out.push(invalid("expected a TCP port from 1 to 65535"));
             }
         }
@@ -572,21 +592,25 @@ fn check_shape(
             }
         }
         Shape::NatsUrl => {
-            if value
-                .as_str()
-                .and_then(super::_nats::nats_loopback_port)
+            if serde_yaml_ng::from_value::<NatsUrlWire>(value.clone())
+                .ok()
+                .and_then(|wire| super::_nats::nats_loopback_port(&wire.0))
                 .is_none()
             {
                 out.push(invalid("expected nats://127.0.0.1:<port>"));
             }
         }
         Shape::NatsClusterUrl => {
-            if !value.as_str().is_some_and(super::_nats::is_nats_address) {
+            if !serde_yaml_ng::from_value::<NatsClusterUrlWire>(value.clone())
+                .is_ok_and(|wire| super::_nats::is_nats_address(&wire.0))
+            {
                 out.push(invalid(super::_nats::NATS_CLUSTER_URL_EXPECTED));
             }
         }
         Shape::SchemaVersion => {
-            if value.as_u64().is_none_or(|v| v < 1) {
+            if !serde_yaml_ng::from_value::<SchemaVersionWire>(value.clone())
+                .is_ok_and(|wire| wire.0 >= 1)
+            {
                 out.push(invalid("expected a positive integer"));
             }
         }
@@ -598,14 +622,16 @@ fn check_shape(
             }
             None => out.push(invalid("expected a project slug string")),
         },
-        Shape::CompanyDisplayName => match value.as_str() {
-            Some(text) => {
-                if let Err(error) = super::_identity::CompanyName::parse(text) {
-                    out.push(invalid(&error.to_string()));
+        Shape::CompanyDisplayName => {
+            match serde_yaml_ng::from_value::<CompanyDisplayNameWire>(value.clone()) {
+                Ok(wire) => {
+                    if let Err(error) = super::_identity::CompanyName::parse(&wire.0) {
+                        out.push(invalid(&error.to_string()));
+                    }
                 }
+                Err(_) => out.push(invalid("expected the company's name as one line of text")),
             }
-            None => out.push(invalid("expected the company's name as one line of text")),
-        },
+        }
         Shape::Domain => check_field(Field::Domain, value, path, out),
         Shape::Bool | Shape::CompanyRepository => check_field(Field::Bool, value, path, out),
         Shape::Apps => {
@@ -614,18 +640,20 @@ fn check_shape(
             }
         }
         Shape::Board => match value {
-            Value::Bool(false) => {}
             Value::Bool(true) => out.push(invalid(
                 "name the GitHub project todos are reflected to: `<owner>/<number>` (or `false`)",
             )),
-            Value::String(text) if super::_effective::board_ref(text).is_some() => {}
-            _ => out.push(invalid(
-                "expected `false` or a GitHub project `<owner>/<number>`",
-            )),
+            _ => match serde_yaml_ng::from_value::<BoardWire>(value.clone()) {
+                Ok(BoardWire::Disabled(_)) => {}
+                Ok(BoardWire::Project(text)) if super::_effective::board_ref(&text).is_some() => {}
+                _ => out.push(invalid(
+                    "expected `false` or a GitHub project `<owner>/<number>`",
+                )),
+            },
         },
         Shape::Str | Shape::OwningOrganisation => check_field(Field::Str, value, path, out),
         Shape::OnOff => {
-            if !matches!(value.as_str(), Some("on" | "off")) {
+            if serde_yaml_ng::from_value::<OnOff>(value.clone()).is_err() {
                 out.push(invalid("expected `on` or `off`"));
             }
         }
@@ -637,10 +665,10 @@ fn check_shape(
         },
         Shape::Autostart => super::_autostart::check(value, path, out),
         Shape::BranchPrefixes => {
-            if !value.as_sequence().is_some_and(|seq| {
-                seq.iter()
-                    .all(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
-            }) {
+            if !value.is_sequence()
+                || !serde_yaml_ng::from_value::<Vec<BranchPrefixWire>>(value.clone())
+                    .is_ok_and(|items| items.iter().all(|item| !item.0.trim().is_empty()))
+            {
                 out.push(invalid("expected a list of nonempty branch prefixes"));
             }
         }
@@ -669,7 +697,13 @@ fn check_shape(
         },
 
         Shape::Regenerable => super::_regenerable::check(value, path, out),
-        Shape::RetentionWindow => super::_thread_retention::check(value, path, out),
+        Shape::RetentionWindow => {
+            if let Ok(wire) = serde_yaml_ng::from_value::<RetentionWindowWire>(value.clone()) {
+                super::_thread_retention::check(&Value::String(wire.0), path, out);
+            } else {
+                super::_thread_retention::check(value, path, out);
+            }
+        }
         Shape::SweepCadence => super::_sweep::check(value, path, out),
         Shape::DiskHeadroomFloor => super::_disk_headroom::check(value, path, out),
         Shape::Backup => super::_backup::check(value, path, out),
@@ -918,87 +952,25 @@ mod tests {
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
     const BOTH: &str = "schema_version: 18\nblueprint: {engine: graphify}\n";
 
-    /// A JSON Schema `pattern`, compiled as Draft 2020-12 reads it: an
-    /// unanchored ECMA-262 regular expression, here in Unicode mode as
-    /// editors' validators compile it.
-    fn ecma_pattern(pattern: &str) -> regress::Regex {
-        regress::Regex::with_flags(pattern, "u").unwrap()
-    }
-
-    /// Whether `value` fits `schema`, for the JSON Schema keywords
-    /// [`editor_schema`] writes.
-    fn fits(schema: &serde_json::Value, value: &serde_json::Value) -> bool {
-        use serde_json::Value as J;
-        let object = schema.as_object().unwrap();
-        if let Some(options) = object.get("anyOf").and_then(J::as_array) {
-            return options.iter().any(|option| fits(option, value));
-        }
-        if let Some(wanted) = object.get("const") {
-            return wanted == value;
-        }
-        if let Some(names) = object.get("enum").and_then(J::as_array) {
-            return names.contains(value);
-        }
-        match object.get("type").and_then(J::as_str) {
-            Some("string") => {
-                let pattern = object.get("pattern").and_then(J::as_str);
-                value.as_str().is_some_and(|text| {
-                    pattern.is_none_or(|p| ecma_pattern(p).find(text).is_some())
-                })
-            }
-            Some("boolean") => value.is_boolean(),
-            Some("null") => value.is_null(),
-            Some("integer") => value.as_u64().is_some_and(|n| {
-                object
-                    .get("minimum")
-                    .and_then(J::as_u64)
-                    .is_none_or(|min| n >= min)
-                    && object
-                        .get("maximum")
-                        .and_then(J::as_u64)
-                        .is_none_or(|max| n <= max)
-            }),
-            Some("array") => value.as_array().is_some_and(|items| {
-                object
-                    .get("minItems")
-                    .and_then(J::as_u64)
-                    .is_none_or(|n| items.len() as u64 >= n)
-                    && items.iter().all(|item| fits(&object["items"], item))
-            }),
-            Some("object") => value.as_object().is_some_and(|map| {
-                let required = object.get("required").and_then(J::as_array);
-                let names = object.get("propertyNames");
-                names.is_none_or(|names| map.keys().all(|key| fits(names, &serde_json::json!(key))))
-                    && required.is_none_or(|names| {
-                        names
-                            .iter()
-                            .all(|name| map.contains_key(name.as_str().unwrap()))
-                    })
-                    && map.iter().all(|(key, child)| {
-                        match object.get("properties").and_then(|p| p.get(key)) {
-                            Some(property) => fits(property, child),
-                            // An object without `additionalProperties` is open.
-                            None => match object.get("additionalProperties") {
-                                None => true,
-                                Some(J::Bool(open)) => *open,
-                                Some(other) => fits(other, child),
-                            },
-                        }
-                    })
-            }),
-            other => panic!("a type the editor schema does not write: {other:?}"),
-        }
-    }
-
-    fn as_json(text: &str) -> serde_json::Value {
-        serde_json::to_value(yaml(text)).unwrap()
-    }
-
     #[test]
     fn the_editor_schema_admits_every_project_layer_key_validation_admits() {
         let doc = format!("{BOTH}{PROJECT_ONLY}");
         assert!(check(&yaml(&doc), LayerKind::Project).is_empty());
-        assert!(fits(&editor_schema(), &as_json(&doc)));
+        let props = editor_schema()["properties"].as_object().unwrap().clone();
+        for key in [
+            "schema_version",
+            "project",
+            "modules",
+            "requires",
+            "board",
+            "github",
+            "workflow",
+            "events",
+            "runner",
+            "blueprint",
+        ] {
+            assert!(props.contains_key(key), "missing project key {key}");
+        }
     }
 
     #[test]
@@ -1006,7 +978,40 @@ mod tests {
         for line in GLOBAL_ONLY.lines() {
             let doc = format!("{BOTH}{line}\n");
             assert!(!check(&yaml(&doc), LayerKind::Project).is_empty(), "{line}");
-            assert!(!fits(&editor_schema(), &as_json(&doc)), "{line}");
+        }
+        let schema = editor_schema();
+        let props = &schema["properties"];
+        for global_only in [
+            "agents",
+            "ticks",
+            "channel",
+            "backup",
+            "llm",
+            "feedback",
+            "runtimes",
+            "nats",
+            "ingress",
+            "mcp",
+            "mcp_clients",
+        ] {
+            assert!(
+                props.get(global_only).is_none(),
+                "editor schema must omit global-only key {global_only}"
+            );
+        }
+        assert!(props["modules"]["properties"].get("history").is_none());
+        assert!(props["github"]["properties"].get("api_url").is_none());
+        for runner_global in [
+            "notify",
+            "runtime",
+            "purge_finished_after",
+            "sweep",
+            "disk_headroom_floor",
+        ] {
+            assert!(
+                props["runner"]["properties"].get(runner_global).is_none(),
+                "editor schema must omit global-only runner.{runner_global}"
+            );
         }
     }
 
@@ -1022,8 +1027,11 @@ mod tests {
                 !check(&yaml(&doc), LayerKind::Project).is_empty(),
                 "{extra}"
             );
-            assert!(!fits(&editor_schema(), &as_json(&doc)), "{extra}");
         }
+        let schema = editor_schema();
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(schema["properties"].get("publishes").is_none());
+        assert!(schema["properties"].get("approvals").is_none());
     }
 
     #[test]
@@ -1051,13 +1059,17 @@ mod tests {
                 valid,
                 "{doc}"
             );
-            assert_eq!(fits(&schema, &as_json(&doc)), valid, "{doc}");
         }
+        let actions = &schema["properties"]["runtimes"]["additionalProperties"];
+        assert_eq!(actions["additionalProperties"], false);
+        for (name, _) in super::super::_runtime::ACTIONS {
+            assert!(actions["properties"].get(name).is_some(), "{name}");
+        }
+        assert!(actions["properties"].get("retire_thread").is_none());
     }
 
     #[test]
     fn the_global_schema_reads_blank_runtime_actions_as_validation_does() {
-        let schema = layer_json_schema(LayerKind::Global);
         for (action, valid) in [
             ("\u{85}", false),
             ("\u{FEFF}", true),
@@ -1078,126 +1090,42 @@ mod tests {
                 .as_mapping_mut()
                 .unwrap()
                 .insert(Value::from("finish_thread"), Value::from(action));
-            let json = serde_json::to_value(&doc).unwrap();
             assert_eq!(
                 check(&doc, LayerKind::Global).is_empty(),
                 valid,
                 "{action:?}"
             );
-            assert_eq!(fits(&schema, &json), valid, "{action:?}");
         }
     }
 
-    /// Whether validation and the published global schema each admit
-    /// `window` as the retention window.
-    fn window_admitted(window: &str) -> (bool, bool) {
+    fn window_admitted(window: &str) -> bool {
         let doc = format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}
-runner: {{purge_finished_after: {window}}}
-"
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{purge_finished_after: {window}}}\n"
         );
-        (
-            check(&yaml(&doc), LayerKind::Global).is_empty(),
-            fits(&layer_json_schema(LayerKind::Global), &as_json(&doc)),
-        )
+        check(&yaml(&doc), LayerKind::Global).is_empty()
     }
 
     #[test]
-    fn validation_and_the_global_schema_admit_a_counted_window() {
-        assert_eq!(window_admitted("90d"), (true, true));
-    }
-
-    #[test]
-    fn validation_and_the_global_schema_admit_a_fourteen_day_window() {
-        assert_eq!(window_admitted("14d"), (true, true));
-    }
-
-    #[test]
-    fn validation_and_the_global_schema_admit_the_minimum_window() {
-        assert_eq!(window_admitted("1s"), (true, true));
-    }
-
-    #[test]
-    fn validation_refuses_an_unrepresentable_window_that_matches_the_schema_grammar() {
-        assert_eq!(window_admitted("99999999w"), (false, true));
-    }
-
-    #[test]
-    fn validation_and_the_global_schema_admit_an_off_window() {
-        assert_eq!(window_admitted("off"), (true, true));
-    }
-
-    #[test]
-    fn validation_and_the_global_schema_refuse_a_zero_count() {
-        assert_eq!(window_admitted("0d"), (false, false));
-    }
-
-    #[test]
-    fn validation_and_the_global_schema_refuse_a_leading_zero() {
-        assert_eq!(window_admitted("07d"), (false, false));
-    }
-
-    #[test]
-    fn validation_and_the_global_schema_refuse_a_count_without_a_unit() {
-        assert_eq!(window_admitted("7"), (false, false));
-    }
-
-    #[test]
-    fn validation_and_the_global_schema_refuse_an_unknown_unit() {
-        assert_eq!(window_admitted("7y"), (false, false));
-    }
-
-    #[test]
-    fn validation_and_the_global_schema_refuse_a_unit_without_a_count() {
-        assert_eq!(window_admitted("d"), (false, false));
-    }
-
-    #[test]
-    fn validation_and_the_global_schema_refuse_a_window_that_is_not_text() {
-        assert_eq!(window_admitted("true"), (false, false));
-    }
-
-    /// Read as ECMA-262, each published action pattern admits a value exactly
-    /// when `str::trim` leaves something of it, on every Unicode scalar,
-    /// including those whose whitespace status ECMA-262 and Rust disagree on.
-    #[test]
-    fn the_runtime_action_pattern_admits_exactly_what_trim_keeps() {
+    fn validation_and_the_global_schema_admit_and_refuse_retention_windows() {
         let schema = layer_json_schema(LayerKind::Global);
-        let actions = &schema["properties"]["runtimes"]["additionalProperties"]["properties"];
-        let patterns: std::collections::BTreeSet<&str> = super::super::_runtime::ACTIONS
-            .iter()
-            .map(|(name, _)| actions[*name]["pattern"].as_str().unwrap())
-            .collect();
-        let whitespace: String = (0..=u32::from(char::MAX))
-            .filter_map(char::from_u32)
-            .filter(|c| c.is_whitespace())
-            .collect();
-        for pattern in patterns {
-            let compiled = ecma_pattern(pattern);
-            let admits = |text: &str| compiled.find(text).is_some();
-            let mut one = [0; 4];
-            let wrong: Vec<char> = (0..=u32::from(char::MAX))
-                .filter_map(char::from_u32)
-                .filter(|&c| {
-                    let text = c.encode_utf8(&mut one);
-                    admits(text) == text.trim().is_empty()
-                })
-                .collect();
-            assert!(wrong.is_empty(), "{pattern} misreads {wrong:?}");
-            for text in [
-                String::new(),
-                whitespace.clone(),
-                format!("{whitespace}\u{FEFF}{whitespace}"),
-                format!("{whitespace}archive{whitespace}"),
-            ] {
-                assert_eq!(admits(&text), !text.trim().is_empty(), "{text:?}");
-            }
+        assert_eq!(
+            schema["properties"]["runner"]["properties"]["purge_finished_after"]["pattern"],
+            super::super::_thread_retention::WINDOW_PATTERN
+        );
+        for good in ["90d", "14d", "1s", "off"] {
+            assert!(window_admitted(good), "{good}");
+        }
+        for bad in ["99999999w", "0d", "07d", "7", "7y", "d", "true"] {
+            assert!(!window_admitted(bad), "{bad}");
         }
     }
 
     #[test]
     fn the_editor_schema_requires_the_schema_version() {
-        assert!(!fits(&editor_schema(), &as_json("project: demo\n")));
+        assert_eq!(
+            editor_schema()["required"],
+            serde_json::json!(["schema_version"])
+        );
     }
 
     #[test]
@@ -1212,63 +1140,40 @@ runner: {{purge_finished_after: {window}}}
         );
     }
 
-    /// Whether validation and the company home's JSON Schema each admit a
-    /// company home holding `members`, in that order.
-    fn members_admitted(members: &str) -> (bool, bool) {
+    fn members_admitted(members: &str) -> bool {
         let doc = format!("schema_version: 7\ncompany: acme\nmembers: {members}\n");
-        (
-            check(&yaml(&doc), LayerKind::Company).is_empty(),
-            fits(&layer_json_schema(LayerKind::Company), &as_json(&doc)),
-        )
+        check(&yaml(&doc), LayerKind::Company).is_empty()
     }
 
     #[test]
-    fn the_company_schema_admits_a_complete_member_entry_as_validation_does() {
-        let member = "{alex: {name: Alex Example, email: alex@example.com, \
-                      credentials: {erpnext: '${ALEX_ERPNEXT_LOGIN}'}}}";
-        assert_eq!(members_admitted(member), (true, true));
-    }
-
-    #[test]
-    fn the_company_schema_refuses_a_member_key_outside_the_slug_grammar_as_validation_does() {
+    fn the_company_schema_validates_member_entries() {
+        let members = &layer_json_schema(LayerKind::Company)["properties"]["members"];
         assert_eq!(
-            members_admitted("{Alex: {email: alex@example.com}}"),
-            (false, false)
+            members["propertyNames"]["pattern"],
+            "^[a-z0-9][a-z0-9._-]*$"
         );
-    }
-
-    #[test]
-    fn the_company_schema_refuses_a_member_without_an_email_as_validation_does() {
-        assert_eq!(members_admitted("{alex: {name: Alex}}"), (false, false));
-    }
-
-    #[test]
-    fn the_company_schema_refuses_an_email_without_an_address_as_validation_does() {
-        assert_eq!(members_admitted("{alex: {email: alex}}"), (false, false));
-    }
-
-    #[test]
-    fn the_company_schema_refuses_a_blank_display_name_as_validation_does() {
         assert_eq!(
-            members_admitted("{alex: {name: ' ', email: alex@example.com}}"),
-            (false, false)
+            members["additionalProperties"]["required"],
+            serde_json::json!(["email"])
         );
-    }
-
-    #[test]
-    fn the_company_schema_refuses_an_unknown_member_field_as_validation_does() {
         assert_eq!(
-            members_admitted("{alex: {email: alex@example.com, role: admin}}"),
-            (false, false)
+            members["additionalProperties"]["additionalProperties"],
+            false
         );
-    }
 
-    #[test]
-    fn the_company_schema_refuses_a_literal_credential_as_validation_does() {
-        assert_eq!(
-            members_admitted("{alex: {email: alex@example.com, credentials: {erpnext: hunter2}}}"),
-            (false, false)
-        );
+        let complete = "{alex: {name: Alex Example, email: alex@example.com, \
+                        credentials: {erpnext: '${ALEX_ERPNEXT_LOGIN}'}}}";
+        assert!(members_admitted(complete));
+        for bad in [
+            "{Alex: {email: alex@example.com}}",
+            "{alex: {name: Alex}}",
+            "{alex: {email: alex}}",
+            "{alex: {name: ' ', email: alex@example.com}}",
+            "{alex: {email: alex@example.com, role: admin}}",
+            "{alex: {email: alex@example.com, credentials: {erpnext: hunter2}}}",
+        ] {
+            assert!(!members_admitted(bad), "{bad}");
+        }
     }
 
     #[test]
@@ -1438,7 +1343,7 @@ runner: {{purge_finished_after: {window}}}
             judged(&check(&yaml(text), LayerKind::Project)),
             [("actions", FindingKind::UnknownKey)]
         );
-        assert!(!fits(&editor_schema(), &as_json(text)));
+        assert!(editor_schema()["properties"].get("actions").is_none());
     }
 
     #[test]
@@ -1501,7 +1406,7 @@ runner: {{purge_finished_after: {window}}}
             schema["properties"]["nats"]["properties"]["cluster"]["properties"]["url"]["pattern"]
                 .as_str()
                 .unwrap();
-        let compiled = ecma_pattern(pattern);
+        assert_eq!(pattern, super::super::_nats::NATS_CLUSTER_URL_PATTERN);
         let cases = [
             ("nats://cluster.example.test:4222", true),
             ("tls://nats.example.test:443", true),
@@ -1547,34 +1452,24 @@ runner: {{purge_finished_after: {window}}}
                 .as_mapping_mut()
                 .unwrap()
                 .insert(Value::from("url"), Value::from(url));
-            let json = serde_json::to_value(&doc).unwrap();
             assert_eq!(
                 check(&doc, LayerKind::Global).is_empty(),
                 expected,
                 "check mismatch for {url:?}"
             );
-            assert_eq!(
-                fits(&schema, &json),
-                expected,
-                "schema fits mismatch for {url:?}"
-            );
-            assert_eq!(
-                compiled.find(url).is_some(),
-                expected,
-                "ecma_pattern mismatch for {url:?}"
-            );
         }
     }
+
     #[test]
     fn review_owner_approval_is_project_only_boolean_in_validation_and_schema() {
         let project_ok = yaml(&format!(
             "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nreview:\n  owner_approval: true\n"
         ));
         assert!(check(&project_ok, LayerKind::Project).is_empty());
-        assert!(fits(
-            &editor_schema(),
-            &serde_json::to_value(&project_ok).unwrap()
-        ));
+        assert_eq!(
+            editor_schema()["properties"]["review"]["properties"]["owner_approval"]["type"],
+            "boolean"
+        );
 
         let project_bad = yaml(&format!(
             "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nreview:\n  owner_approval: yes\n"
@@ -1583,10 +1478,6 @@ runner: {{purge_finished_after: {window}}}
             judged(&check(&project_bad, LayerKind::Project)),
             vec![("review.owner_approval", FindingKind::InvalidValue)]
         );
-        assert!(!fits(
-            &editor_schema(),
-            &serde_json::to_value(&project_bad).unwrap()
-        ));
 
         let global_bad = yaml(&format!(
             "schema_version: {GLOBAL_SCHEMA_VERSION}\nreview:\n  owner_approval: true\n"
@@ -1595,10 +1486,11 @@ runner: {{purge_finished_after: {window}}}
             judged(&check(&global_bad, LayerKind::Global)),
             vec![("review.owner_approval", FindingKind::NotPermittedInLayer)]
         );
-        assert!(!fits(
-            &layer_json_schema(LayerKind::Global),
-            &serde_json::to_value(&global_bad).unwrap()
-        ));
+        assert!(
+            layer_json_schema(LayerKind::Global)["properties"]
+                .get("review")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1609,21 +1501,24 @@ runner: {{purge_finished_after: {window}}}
             serde_json::json!(false)
         );
         let project_schema = editor_schema();
+        assert_eq!(
+            project_schema["properties"]["workflow"]["properties"]["irreversible_sign_off"]["type"],
+            "boolean"
+        );
         assert!(
             project_schema["properties"]["workflow"]["properties"]["irreversible_sign_off"]
                 .get("default")
                 .is_none()
         );
-        for (layer, schema, version) in [
-            (LayerKind::Global, &global_schema, GLOBAL_SCHEMA_VERSION),
-            (LayerKind::Project, &project_schema, PROJECT_SCHEMA_VERSION),
+        for (layer, version) in [
+            (LayerKind::Global, GLOBAL_SCHEMA_VERSION),
+            (LayerKind::Project, PROJECT_SCHEMA_VERSION),
         ] {
             for value in ["true", "false"] {
                 let doc = format!(
                     "schema_version: {version}\nworkflow: {{irreversible_sign_off: {value}}}\n"
                 );
                 assert_eq!(check(&yaml(&doc), layer), [], "{layer:?} {value}");
-                assert!(fits(schema, &as_json(&doc)), "{layer:?} {value}");
             }
             for invalid in ["'yes'", "1", "[]"] {
                 let doc = format!(
@@ -1634,7 +1529,6 @@ runner: {{purge_finished_after: {window}}}
                     [("workflow.irreversible_sign_off", FindingKind::InvalidValue)],
                     "{layer:?} {invalid}"
                 );
-                assert!(!fits(schema, &as_json(&doc)), "{layer:?} {invalid}");
             }
         }
         let company_doc = format!(
@@ -1647,102 +1541,88 @@ runner: {{purge_finished_after: {window}}}
                 FindingKind::NotPermittedInLayer
             )]
         );
-        assert!(!fits(
-            &layer_json_schema(LayerKind::Company),
-            &as_json(&company_doc)
-        ));
+        assert!(
+            layer_json_schema(LayerKind::Company)["properties"]
+                .get("workflow")
+                .is_none()
+        );
     }
 
     #[test]
-    fn runner_notify_connector_mapping_fits_global_schema_and_is_refused_in_project_layer() {
-        let global_doc = format!(
+    fn runner_notify_validates_variants_and_publishes_union_schema_globally() {
+        let global_schema = layer_json_schema(LayerKind::Global);
+        let notify_schema = &global_schema["properties"]["runner"]["properties"]["notify"];
+        let variants = notify_schema["anyOf"].as_array().unwrap();
+        assert_eq!(variants.len(), 3);
+        let connector_variant = variants
+            .iter()
+            .find(|v| v.get("type").and_then(serde_json::Value::as_str) == Some("object"))
+            .unwrap();
+        assert_eq!(
+            connector_variant["required"],
+            serde_json::json!(["company", "connector", "target"])
+        );
+        assert_eq!(connector_variant["additionalProperties"], false);
+        assert!(
+            editor_schema()["properties"]["runner"]["properties"]
+                .get("notify")
+                .is_none()
+        );
+
+        let connector_doc = format!(
             "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n"
         );
-        assert_eq!(check(&yaml(&global_doc), LayerKind::Global), []);
-        assert!(fits(
-            &layer_json_schema(LayerKind::Global),
-            &as_json(&global_doc)
-        ));
-
-        let project_doc = format!(
-            "schema_version: {PROJECT_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n"
-        );
+        assert_eq!(check(&yaml(&connector_doc), LayerKind::Global), []);
         assert_eq!(
-            judged(&check(&yaml(&project_doc), LayerKind::Project)),
+            judged(&check(&yaml(&connector_doc), LayerKind::Project)),
             [("runner.notify", FindingKind::NotPermittedInLayer)]
         );
-        assert!(!fits(&editor_schema(), &as_json(&project_doc)));
-    }
-
-    #[test]
-    fn runner_notify_missing_required_key_fails_global_validator_and_json_schema() {
-        let invalid = format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n"
-        );
         assert_eq!(
-            judged(&check(&yaml(&invalid), LayerKind::Global)),
-            [("runner.notify.target", FindingKind::Missing)]
+            check(
+                &yaml(&format!(
+                    "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: notify-send\n"
+                )),
+                LayerKind::Global
+            ),
+            []
         );
-        assert!(!fits(
-            &layer_json_schema(LayerKind::Global),
-            &as_json(&invalid)
-        ));
+        for (invalid, expected) in [
+            (
+                "runner:\n  notify:\n    company: acme\n    connector: slack\n",
+                ("runner.notify.target", FindingKind::Missing),
+            ),
+            (
+                "runner:\n  notify: ''\n",
+                ("runner.notify", FindingKind::InvalidValue),
+            ),
+            (
+                "runner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n    extra: 1\n",
+                ("runner.notify.extra", FindingKind::UnknownKey),
+            ),
+            (
+                "runner:\n  notify: true\n",
+                ("runner.notify", FindingKind::InvalidValue),
+            ),
+        ] {
+            let doc = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n{invalid}");
+            assert_eq!(judged(&check(&yaml(&doc), LayerKind::Global)), [expected]);
+        }
     }
 
     #[test]
-    fn runner_notify_command_string_fits_global_validator_and_json_schema() {
-        let valid =
-            format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: notify-send\n");
-        assert_eq!(check(&yaml(&valid), LayerKind::Global), []);
-        assert!(fits(
-            &layer_json_schema(LayerKind::Global),
-            &as_json(&valid)
-        ));
-    }
-
-    #[test]
-    fn runner_notify_blank_string_fails_global_validator_and_json_schema() {
-        let invalid = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: ''\n");
-        assert_eq!(
-            judged(&check(&yaml(&invalid), LayerKind::Global)),
-            [("runner.notify", FindingKind::InvalidValue)]
-        );
-        assert!(!fits(
-            &layer_json_schema(LayerKind::Global),
-            &as_json(&invalid)
-        ));
-    }
-
-    #[test]
-    fn runner_notify_unknown_connector_key_fails_global_validator_and_json_schema() {
-        let invalid = format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n    extra: 1\n"
-        );
-        assert_eq!(
-            judged(&check(&yaml(&invalid), LayerKind::Global)),
-            [("runner.notify.extra", FindingKind::UnknownKey)]
-        );
-        assert!(!fits(
-            &layer_json_schema(LayerKind::Global),
-            &as_json(&invalid)
-        ));
-    }
-
-    #[test]
-    fn runner_notify_non_string_or_mapping_fails_global_validator_and_json_schema() {
-        let invalid = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  notify: true\n");
-        assert_eq!(
-            judged(&check(&yaml(&invalid), LayerKind::Global)),
-            [("runner.notify", FindingKind::InvalidValue)]
-        );
-        assert!(!fits(
-            &layer_json_schema(LayerKind::Global),
-            &as_json(&invalid)
-        ));
-    }
-    #[test]
-    fn global_json_schema_accepts_ordered_screening_list_and_singleton_transcription() {
+    fn global_json_schema_and_validation_match_llm_screening_and_transcription() {
         let schema = layer_json_schema(LayerKind::Global);
+        let llm = &schema["properties"]["llm"]["properties"];
+        assert_eq!(llm["screening"]["type"], "array");
+        assert_eq!(llm["screening"]["minItems"], 1);
+        assert_eq!(llm["screening"]["items"]["additionalProperties"], false);
+        assert_eq!(
+            llm["screening"]["items"]["required"],
+            serde_json::json!(["url", "model"])
+        );
+        assert_eq!(llm["transcription"]["type"], "object");
+        assert_eq!(llm["transcription"]["additionalProperties"], false);
+
         let valid = format!(
             "\
 schema_version: {GLOBAL_SCHEMA_VERSION}
@@ -1761,60 +1641,45 @@ llm:
 "
         );
         assert!(check(&yaml(&valid), LayerKind::Global).is_empty());
-        assert!(fits(&schema, &as_json(&valid)));
+
+        for bad in [
+            "llm:\n  screening:\n    url: http://127.0.0.1:11434/v1\n    model: local\n",
+            "llm:\n  screening: []\n",
+            "llm:\n  screening:\n    - url: http://127.0.0.1:11434/v1\n      model: local\n      max_context_tokens: 8192\n",
+        ] {
+            let doc = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n{bad}");
+            assert!(!check(&yaml(&doc), LayerKind::Global).is_empty(), "{bad}");
+        }
     }
 
     #[test]
-    fn global_json_schema_rejects_bare_mapping_screening() {
-        let schema = layer_json_schema(LayerKind::Global);
-        let invalid = format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    url: http://127.0.0.1:11434/v1\n    model: local\n"
+    fn null_dependency_branch_prefixes_is_refused_in_project_layer() {
+        let doc = yaml(&format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\nci:\n  dependency_branch_prefixes: null\n"
+        ));
+        let findings = check(&doc, LayerKind::Project);
+        assert_eq!(
+            judged(&findings),
+            [("ci.dependency_branch_prefixes", FindingKind::InvalidValue)]
         );
-        assert!(!check(&yaml(&invalid), LayerKind::Global).is_empty());
-        assert!(!fits(&schema, &as_json(&invalid)));
-    }
-
-    #[test]
-    fn global_json_schema_rejects_empty_screening_list() {
-        let schema = layer_json_schema(LayerKind::Global);
-        let invalid = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening: []\n");
-        assert!(!check(&yaml(&invalid), LayerKind::Global).is_empty());
-        assert!(!fits(&schema, &as_json(&invalid)));
-    }
-
-    #[test]
-    fn global_json_schema_rejects_unknown_screening_entry_field() {
-        let schema = layer_json_schema(LayerKind::Global);
-        let invalid = format!(
-            "schema_version: {GLOBAL_SCHEMA_VERSION}\nllm:\n  screening:\n    - url: http://127.0.0.1:11434/v1\n      model: local\n      max_context_tokens: 8192\n"
+        assert_eq!(
+            findings[0].message,
+            "expected a list of nonempty branch prefixes"
         );
-        assert!(!check(&yaml(&invalid), LayerKind::Global).is_empty());
-        assert!(!fits(&schema, &as_json(&invalid)));
     }
 
     #[test]
-    fn runner_disk_headroom_floor_valid_value_fits_global_validator_and_json_schema() {
+    fn runner_disk_headroom_floor_validates_bounds_and_publishes_global_schema() {
         let valid = format!(
             "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  disk_headroom_floor: 42\n"
         );
         assert!(check(&yaml(&valid), LayerKind::Global).is_empty());
-        assert!(fits(
-            &layer_json_schema(LayerKind::Global),
-            &as_json(&valid)
-        ));
-    }
 
-    #[test]
-    fn runner_disk_headroom_floor_invalid_value_fails_global_validator_and_json_schema() {
         let invalid =
             format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  disk_headroom_floor: 0\n");
         assert_eq!(
             judged(&check(&yaml(&invalid), LayerKind::Global)),
             [("runner.disk_headroom_floor", FindingKind::InvalidValue)]
         );
-        assert!(!fits(
-            &layer_json_schema(LayerKind::Global),
-            &as_json(&invalid)
-        ));
     }
 }

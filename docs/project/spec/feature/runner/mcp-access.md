@@ -315,20 +315,24 @@ A `call` or `list-tools` with a speaker to a server declared with
 `speaker_login: sign-in`, for which the speaker has no usable login, starts a
 sign-in. `list-tools` waits and ends as a call does: what this section says of
 a call holds for both. The call finds the authorization server and the
-registration (see Discovery and Registrations), makes the link and, in one
-transaction, records a pending sign-in in the state database with the link,
-and itself as waiting on it. A company, person and server have at most one
-pending sign-in, open or being exchanged; a call that finds one records itself
-as waiting on that one, and no second link is made.
+registration (see Discovery and Registrations), makes the link, and in one
+transaction records a pending sign-in in the state database (keeping only the
+state digest, encrypted PKCE verifier, nonce, and issuer-proof metadata — never
+the authorization link itself) and itself as waiting on it. A company, person
+and server have at most one pending sign-in, open or being exchanged; a call
+that finds one records itself as waiting on that one, and no second link is
+made.
 
-The runner sends the link to the speaker as a direct message through the
-connector the turn came from
-(`project/instrukt/spec/feature/company/conversations`); the link is never
-posted in a channel and never passes through the agent. Once the connector has
-accepted it, the link is removed from the database. A failure the connector's
-provider documents as final closes the sign-in as `undelivered`; another
-failure is retried until the sign-in expires. After a restart the runner sends
-the link of every open sign-in whose link was not accepted yet.
+The call delivers the link directly to the speaker as a private direct message
+through the connector the turn came from
+(`Connector::direct_message`, outside any database lock or local outbox table;
+`project/instrukt/spec/feature/company/conversations`,
+`sdlc/policy/state-storage`); the link is never posted in a channel, never
+persisted in SQLite, and never passes through the agent. If direct delivery
+fails (including when a push connector such as Teams has no verified personal
+conversation under the current registration), the call immediately closes the
+sign-in as `undelivered` (clearing verifier and nonce) and fails naming the
+cause.
 
 Every waiting call waits until the sign-in closes or its own 90 seconds have
 passed, whichever comes first:
@@ -336,8 +340,7 @@ passed, whichever comes first:
 | The sign-in, when the call stops waiting | The call |
 | --- | --- |
 | `completed` | Proceeds with the new login; the same turn answers. |
-| Still open, its link accepted | Fails saying that a sign-in to the server is pending and that a link was sent to the speaker by direct message. |
-| Still open, its link not yet accepted | Fails saying that a sign-in to the server is pending and that its link has not been delivered yet. |
+| Still open | Fails saying that a sign-in to the server is pending and that a link was sent to the speaker by direct message. |
 | Being exchanged | Fails saying that the sign-in to the server is being completed and that the person can ask again shortly; how it ends is decided as for a sign-in that completes while no call waits. |
 | `undelivered` | Fails saying that the sign-in link could not be delivered, with the provider's cause. |
 | `declined` | Fails saying that the authorization server did not complete the sign-in, with its error code. |
@@ -350,10 +353,13 @@ No result carries a link, code, state, verifier or token.
 
 A sign-in is completed in one transaction that stores the login and decides
 who learns of it: every call still waiting on it proceeds, and when no call is
-waiting at that moment the runner tells the speaker by direct message that
-they are signed in and can ask again. No turn is started for it. A pending
-sign-in that is not completed within ten minutes of its making expires, and
-the next call starts a new one.
+waiting at that moment (including when a late browser return is completed by
+the runner's periodic maintenance pass after the calling turn stopped waiting)
+instrukt sends a best-effort direct message through `Connector::direct_message`
+telling the speaker that they are signed in and can ask again (or why a refused
+or failed sign-in was not kept). No turn is started for it and no persistent
+delivery-outbox queue is kept. A pending sign-in that is not completed within
+ten minutes of its making expires, and the next call starts a new one.
 
 #### Machine-wide sign-in
 
@@ -398,7 +404,7 @@ random bits, made for this one sign-in; the code challenge is the base64url
 form of the SHA-256 digest of the verifier. The state is bound to the company,
 the speaker's address, the server, the registration and the message whose
 call started the sign-in. The database keeps the SHA-256 digest of the state,
-never the state itself apart from the link while it is undelivered. A state is
+never the state or authorization link itself. A state is
 usable once, within the sign-in's ten minutes.
 
 #### The return

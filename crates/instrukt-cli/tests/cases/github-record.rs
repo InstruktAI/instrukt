@@ -1586,27 +1586,7 @@ impl Gr8Fixture {
         let expected =
             instrukt_runner::github_mention::input_id(&self.todo_id("gr8-todo"), comment_key);
         let is_active = || -> bool {
-            let active_cmd = {
-                let t: Value = serde_json::from_slice(
-                    &std::fs::read(
-                        self.project
-                            .rt
-                            .state_dir()
-                            .join(format!("{native_session}.json")),
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-                t["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .rev()
-                    .find(|m| m["role"] == "user" && m["queued"] != true)
-                    .and_then(|m| m["id"].as_str())
-                    .map(str::to_owned)
-            };
-            let Some(cmd) = active_cmd else {
+            let Some(cmd) = self.project.rt.active_command_id(native_session) else {
                 return false;
             };
             let db = instrukt_core::state_db::rusqlite::Connection::open(
@@ -1676,6 +1656,8 @@ impl Gr8Fixture {
     }
 }
 
+// spec: project/instrukt/spec/feature/work/github-record UC-GR8
+#[test]
 fn gr8_retired_slash_commands_provenance_and_negative_guards() {
     let fx = Gr8Fixture::new(
         "Version 1 PRD awaiting human approval.",
@@ -1982,10 +1964,52 @@ fn gr8_retired_slash_commands_provenance_and_negative_guards() {
     )
     .failure();
 
-    let show_after_req = fx.normalize_show(&native_s1, &fx.project.todo(["show", "gr8-todo"]));
+    let raw_show_before_tamper = fx.project.todo(["show", "gr8-todo"]);
+    let show_after_req = fx.normalize_show(&native_s1, &raw_show_before_tamper);
     insta::assert_snapshot!("gr8-show-after-request-changes", show_after_req);
+
+    // Owner later edits and deletes the source comment: the recorded decision stands
+    // with the exact words it was given in.
+    let gr8_todo_id = fx.todo_id("gr8-todo");
+    let stamps_before_tamper = fx.stamps_in_db(&gr8_todo_id);
+    let gate_before_tamper = fx.show_json("gr8-todo")["ledger"]["gates"]["prd_approval"].clone();
+    fx.project
+        .github
+        .edit_comment(
+            flavor::REPOSITORY,
+            admin_req_changes_id,
+            "@instruktai-author Edited after recording.",
+        )
+        .unwrap();
+    fx.project
+        .github
+        .delete_comment(flavor::REPOSITORY, admin_req_changes_id)
+        .unwrap();
+    fx.project.tick_sweep();
+    assert_eq!(
+        fx.stamps_in_db(&gr8_todo_id),
+        stamps_before_tamper,
+        "post-stamp GitHub edit and deletion must leave the recorded decision unchanged"
+    );
+    let show_after_tamper = fx.normalize_show(&native_s1, &fx.project.todo(["show", "gr8-todo"]));
+    fn stamps_block(text: &str) -> &str {
+        let start = text.find("\nstamps:\n").unwrap();
+        let end = text[start + 1..].find("\nworkspace:\n").unwrap() + start + 1;
+        &text[start..end]
+    }
+    assert_eq!(
+        stamps_block(&show_after_tamper),
+        stamps_block(&show_after_req),
+        "recorded decision text must stand unchanged after owner edit and deletion"
+    );
+    assert_eq!(
+        fx.show_json("gr8-todo")["ledger"]["gates"]["prd_approval"],
+        gate_before_tamper
+    );
 }
 
+// spec: project/instrukt/spec/feature/workflow/preparation UC-PR2
+#[test]
 fn gr8_post_delivery_edit_approval_and_immutability() {
     let fx = Gr8Fixture::new(
         "Version 1 PRD awaiting human approval.",
@@ -2135,6 +2159,7 @@ fn gr8_post_delivery_edit_approval_and_immutability() {
     );
 }
 
+#[test]
 fn gr8_cited_earlier_owner_comment_with_edited_trigger() {
     // (6) Citing an earlier handed-over owner comment (`listed_approver`) during a later
     // owner turn (`admin_user`) whose triggering comment was edited after delivery.
@@ -2282,6 +2307,7 @@ fn gr8_cited_earlier_owner_comment_with_edited_trigger() {
     );
 }
 
+#[test]
 fn gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation() {
     // (10) An already-entered mention whose interrupted-turn replay is refused
     // (`entered -> failed`, preserving `accepted_at` and `entered_run`) must still block
@@ -2504,18 +2530,6 @@ fn gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation()
         "earlier-cited entered->failed comment must be admitted as historical handover source"
     );
     assert_eq!(*v3_actor, serde_json::json!({"github": "listed_approver"}));
-}
-
-// spec: project/instrukt/spec/feature/work/github-record UC-GR8
-// spec: project/instrukt/spec/feature/workflow/preparation UC-PR2
-#[test]
-fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slash_commands() {
-    std::thread::scope(|scope| {
-        scope.spawn(gr8_retired_slash_commands_provenance_and_negative_guards);
-        scope.spawn(gr8_post_delivery_edit_approval_and_immutability);
-        scope.spawn(gr8_cited_earlier_owner_comment_with_edited_trigger);
-        scope.spawn(gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation);
-    });
 }
 
 /// Removes the board reference from the project layer at `repo`.
@@ -3895,19 +3909,10 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
                 |r| r.get(0),
             )
             .unwrap();
-        let t: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(project.rt.state_dir().join(format!("{native_s1}.json"))).unwrap(),
-        )
-        .unwrap();
-        t["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["id"].as_str() == Some(cmd_id.as_str()))
-            .expect("mention must land in runtime fake messages")["text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        project
+            .rt
+            .message_by_command_id(&native_s1, &cmd_id)
+            .expect("mention must land in runtime fake messages")
     };
 
     // (2) Edit existing unaddressed comment to add `@instruktai-author` while parent `/issues/{n}`
@@ -3946,18 +3951,19 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
             r.get(0)
         })
         .unwrap();
+    let surface_scope = format!("mention:{main_todo_id}:surface:issue_comments");
     let surface_before_typo: (String, String) = db
         .query_row(
-            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key='surface:issue_comments'",
-            [&main_todo_id],
+            "SELECT last_comment_key, last_comment_at FROM github_surface_cursors WHERE project='demo' AND scope_key=?1",
+            [&surface_scope],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    let thread_scope = format!("thread:issue:{main_issue}");
+    let thread_scope = format!("mention:{main_todo_id}:thread:issue:{main_issue}");
     let thread_before_typo: (String, String) = db
         .query_row(
-            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key=?2",
-            [&main_todo_id, &thread_scope],
+            "SELECT last_comment_key, last_comment_at FROM github_surface_cursors WHERE project='demo' AND scope_key=?1",
+            [&thread_scope],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
@@ -3980,15 +3986,15 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     );
     let surface_after_typo: (String, String) = db
         .query_row(
-            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key='surface:issue_comments'",
-            [&main_todo_id],
+            "SELECT last_comment_key, last_comment_at FROM github_surface_cursors WHERE project='demo' AND scope_key=?1",
+            [&surface_scope],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
     let thread_after_typo: (String, String) = db
         .query_row(
-            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key=?2",
-            [&main_todo_id, &thread_scope],
+            "SELECT last_comment_key, last_comment_at FROM github_surface_cursors WHERE project='demo' AND scope_key=?1",
+            [&thread_scope],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
@@ -4499,10 +4505,10 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
 
     let started_before_non_waking = project.rt.started_count();
     let mentions_before_non_waking = mention_count();
-    let cursors_before_non_waking: Vec<(String, String, Option<String>)> = {
+    let cursors_before_non_waking: Vec<(u64, String, Option<String>)> = {
         let mut stmt = db
             .prepare(
-                "SELECT todo_id, scope_key, last_comment_key FROM github_mention_cursors WHERE scope_key LIKE 'thread:%' ORDER BY todo_id, scope_key",
+                "SELECT number, scope_key, last_comment_key FROM github_surface_cursors WHERE scope_key LIKE 'mention:%:thread:%' ORDER BY number, scope_key",
             )
             .unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -4550,10 +4556,10 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         mentions_before_non_waking,
         "held todo with live claim must still post fixed reply and never hand over"
     );
-    let cursors_after_non_waking: Vec<(String, String, Option<String>)> = {
+    let cursors_after_non_waking: Vec<(u64, String, Option<String>)> = {
         let mut stmt = db
             .prepare(
-                "SELECT todo_id, scope_key, last_comment_key FROM github_mention_cursors WHERE scope_key LIKE 'thread:%' ORDER BY todo_id, scope_key",
+                "SELECT number, scope_key, last_comment_key FROM github_surface_cursors WHERE scope_key LIKE 'mention:%:thread:%' ORDER BY number, scope_key",
             )
             .unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -4563,7 +4569,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     };
     assert_eq!(
         cursors_after_non_waking, cursors_before_non_waking,
-        "non-waking fixed replies must never advance thread cursors in github_mention_cursors"
+        "non-waking fixed replies must never advance thread cursors in github_surface_cursors"
     );
     let child_issue = issue_num_of("gr17-child");
     let second_child_issue = issue_num_of("gr17-second-child");
@@ -4693,7 +4699,6 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         raw.replace(boundary, "<boundary>")
             .replace(&github_base, "http://github.test")
     };
-    let rt_state_dir = project.rt.state_dir().to_path_buf();
     let latest_delivered_mention = || -> String {
         let cmd_id: String = db
             .query_row(
@@ -4702,19 +4707,10 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
                 |r| r.get(0),
             )
             .unwrap();
-        let t: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(rt_state_dir.join(format!("{native_s1}.json"))).unwrap(),
-        )
-        .unwrap();
-        t["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["id"].as_str() == Some(cmd_id.as_str()))
-            .expect("mention must land in runtime fake messages")["text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        project
+            .rt
+            .message_by_command_id(&native_s1, &cmd_id)
+            .expect("mention must land in runtime fake messages")
     };
     let project_bot_comments = || -> Vec<String> {
         project
@@ -4860,20 +4856,20 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
     );
     // Drain the second same-tick mention from the single-entry runtime queue before step (3).
     // First tick absorbs the newly posted bot escalation notice (advancing `?since=`);
-    // second quiet tick persists the surface ETag in shared `request_validators` under `mentions:%`.
+    // second quiet tick persists the surface ETag in shared `request_validators` under `surface:mention:%`.
     project.rt.consume("s1");
     project.tick_sweep();
     project.tick_sweep();
     let mention_validators: i64 = db
         .query_row(
-            "SELECT count(*) FROM request_validators WHERE request LIKE 'mentions:%'",
+            "SELECT count(*) FROM request_validators WHERE request LIKE 'surface:mention:%'",
             [],
             |r| r.get(0),
         )
         .unwrap();
     assert!(
         mention_validators >= 1,
-        "mention surface ETags must live in shared request_validators under mentions:%"
+        "mention surface ETags must live in shared request_validators under surface:mention:%"
     );
 
     // (3) Screening `503` (`Waiting`) holds mention + surface cursor + withholds/deletes ETag
@@ -4935,10 +4931,11 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         enqueued_during_outage, 0,
         "503 screening outage must NOT enqueue the mention in runtime_inputs"
     );
+    let surface_scope = format!("mention:{todo_id}:surface:issue_comments");
     let surface_key_during_outage: Option<String> = db
         .query_row(
-            "SELECT last_comment_key FROM github_mention_cursors WHERE todo_id=?1 AND scope_key='surface:issue_comments'",
-            [&todo_id],
+            "SELECT last_comment_key FROM github_surface_cursors WHERE project='demo' AND scope_key=?1",
+            [&surface_scope],
             |r| r.get(0),
         )
         .ok();
@@ -4950,7 +4947,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
     let issue_surface_etag_during_outage: i64 = db
         .query_row(
             "SELECT count(*) FROM request_validators WHERE request LIKE ?1",
-            [&format!("mentions:%:issue_comments:{issue_num}")],
+            [&format!("surface:mention:%:issue_comments:{issue_num}")],
             |r| r.get(0),
         )
         .unwrap();

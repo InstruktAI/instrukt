@@ -132,7 +132,6 @@ pub(super) fn validate_task_run_start(
         }
     }
     let approved = require_task_approval(record)?;
-    s.refuse_withdrawing(index)?;
     if record.status != TodoStatus::Active {
         return Err(WorkError::refused(format!(
             "only active tasks can start a firing; `{}` is not active",
@@ -503,7 +502,6 @@ pub(super) fn reserve_task_run(
 ) -> Result<ReservedTaskRun, WorkInterfaceError> {
     let mut s = Session::open(work, project)?;
     let index = s.enter(todo)?;
-    s.refuse_withdrawing(index)?;
     let machine = s.machine()?;
     let selected_runtime =
         RuntimeName::parse(s.config.runner_runtime().map_err(WorkError::from)?.name())

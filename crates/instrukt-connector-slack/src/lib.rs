@@ -15,7 +15,8 @@ use instrukt_connector::{
     ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DirectMessageError,
     DirectMessageReceipt, Earlier, EarlierFact, Field, Inbox, Incoming, Kind, OriginEvidence,
     OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, RequestContext,
-    ResolvedTarget, Rule, SecretResolver, Sender, TargetError, TargetSpec, Transport,
+    ResolvedTarget, Rule, ScheduledMessage, ScheduledReceipt, SecretResolver, Sender, TargetError,
+    TargetSpec, Transport,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -791,6 +792,7 @@ mod _api;
 mod _files;
 mod _manifest;
 mod _outside;
+mod _scheduled;
 mod _socket_mode;
 mod _targets;
 mod read_back;
@@ -1007,6 +1009,34 @@ impl Connector for Slack {
 
     async fn resolve_target(&self, spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {
         _targets::resolve_target(self, spec).await
+    }
+
+    fn supports_scheduled_messages(&self) -> bool {
+        true
+    }
+
+    async fn schedule_message(
+        &self,
+        conversation: &str,
+        text: &str,
+        post_at: Timestamp,
+    ) -> Result<ScheduledReceipt, ConnectorError> {
+        _scheduled::schedule_message(self, conversation, text, post_at).await
+    }
+
+    async fn list_scheduled_messages(
+        &self,
+        target: Option<&ResolvedTarget>,
+    ) -> Result<Vec<ScheduledMessage>, ConnectorError> {
+        _scheduled::list_scheduled_messages(self, target).await
+    }
+
+    async fn cancel_scheduled_message(
+        &self,
+        id: &str,
+        conversation: Option<&str>,
+    ) -> Result<String, ConnectorError> {
+        _scheduled::cancel_scheduled_message(self, id, conversation).await
     }
 }
 

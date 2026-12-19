@@ -27,7 +27,7 @@ pub(super) fn check_units(committed: &Committed) -> Result<Option<Refusal>, Publ
 /// Checking all capped destinations regardless of whether each runtime is
 /// locally installed guarantees that over-cap `docs/system/` never publishes
 /// silently in CI or on machines lacking that runtime.
-pub(super) fn check_global_budgets(
+pub(in crate::publication) fn check_global_budgets(
     home: &Home,
     renderer: &Renderer<'_>,
 ) -> Result<Result<BTreeMap<String, GlobalFile>, Refusal>, PublicationError> {

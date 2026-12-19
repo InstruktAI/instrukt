@@ -133,15 +133,12 @@ pub(crate) fn upload_all(
     if files.is_empty() {
         return Ok(Vec::new());
     }
-    let client = instrukt_outside::http::build_client(&instrukt_outside::http::ClientConfig {
-        request_timeout: ATTACHMENT_UPLOAD_TIMEOUT,
-        follow_redirects: false,
-        ..Default::default()
-    })
-    .map_err(|error| RuntimeError::Failed {
-        runtime: "t3".into(),
-        operation: "upload".into(),
-        detail: format!("cannot construct T3 upload HTTP client: {error}"),
+    let client = instrukt_outside::http::shared_no_redirect_client().map_err(|error| {
+        RuntimeError::Failed {
+            runtime: "t3".into(),
+            operation: "upload".into(),
+            detail: format!("cannot construct T3 upload HTTP client: {error}"),
+        }
     })?;
 
     let mut uploaded = Vec::with_capacity(files.len());
@@ -201,6 +198,7 @@ pub(crate) fn upload_all(
         let upload_outcome = instrukt_outside::runtime::block_on(async {
             let response = client
                 .post(&url)
+                .timeout(ATTACHMENT_UPLOAD_TIMEOUT)
                 .header(reqwest::header::AUTHORIZATION, bearer.as_str())
                 .header(reqwest::header::CONTENT_TYPE, mime_type.as_str())
                 .header(reqwest::header::CONTENT_LENGTH, size_bytes)

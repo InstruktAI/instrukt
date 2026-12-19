@@ -28,11 +28,9 @@ the GitHub boundary verifies the configured actor against GitHub.
 
 
 The actual recorded session role selects `roles.<role>.github_app` in
-`~/.instrukt/agents.yaml`. Work recorded under a retired todo driver role
-(`todo-orchestrator`, `prepare-orchestrator`, `work-orchestrator`) selects the
-current mapping of `todo-owner`, which stands for those retired driver roles.
-An omitted mapping uses `github.project_app`, including an unknown role resolved
-through `default`. The GitHub actor is independent of model selection and command arguments. Background issue,
+`~/.instrukt/agents.yaml`. An omitted mapping uses `github.project_app`,
+including an unknown role resolved through `default`. The GitHub actor is
+independent of model selection and command arguments. Background issue,
 artifact, bug and board maintenance uses the project identity. Role-driven pull
 request authoring and reviews use the selected role identity. Human work
 performed directly on GitHub keeps its human identity; instrukt's issue and
@@ -560,7 +558,7 @@ or runtime I/O), and readers take no lock
 | `review_exemptions` | Per-commit exemptions recorded by `instrukt review exempt` or `instrukt repo commit`. |
 | `review_derived_approvals` | Derived approvals recorded by the tick or imported, together with any withdrawal (`withdrawn_at`, `uncovered`). |
 | `review_gates`, `review_owner_approvals`, `review_pull_heads` | Authoritative pull-request owner-gate holds (`owner_asked` / `owner_involved`), owner approvals (native review, verbal approval on owner's own PR, or reviewer-carried approval), and unmerged pull-request-to-head associations, all exported and imported with review evidence (`project/instrukt/spec/feature/work/state-database`). |
-| `review_input_cursors` | External bookkeeping for monotonic co-review surface cursors (not exported; rebuilt on conditional cold re-read). |
+| `github_surface_cursors` | External bookkeeping for monotonic GitHub comment/review surface cursors (disjoint `mention:…` and `review:…` scopes; not exported; rebuilt on conditional cold re-read). |
 
 No `state/review.db`, `state/review-publication.db`, or dedicated `.lock` files
 exist. Conditional ETag validators for GitHub publication and recognition reads

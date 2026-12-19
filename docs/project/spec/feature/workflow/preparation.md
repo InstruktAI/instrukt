@@ -25,13 +25,12 @@ status of the human approval gates.
   todo's current preparation digest
   (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`). The
   todo enters `waiting_for_human_approval` for this gate once it reaches a
-  blocked boundary: planned work with an approved `implementation-plan` and
-  satisfied PRD approval, a continuing-owner repository todo with a
-  current internal `irreversibility_wait` stamp recorded on its build-entry
-  attempt (`project/instrukt/spec/feature/work/stamps`), or a todo already in
-  active build. Unstarted and mid-preparation todos — including `change` or
-  `bug` todos classified during intake or diagnosis before planning — do not
-  wait prematurely.
+  blocked boundary: a continuing-owner repository todo with a current internal
+  `irreversibility_wait` stamp recorded on its build-entry attempt
+  (`project/instrukt/spec/feature/work/stamps`), or a todo already in active
+  build. Unstarted and mid-preparation todos — including `change` or `bug`
+  todos classified during intake or diagnosis before build entry — do not wait
+  prematurely.
 - Human approval stays current for the approved task-plan version through
   dependency waits, settlement, upgrade and subsequent runs. Dispatch and
   firing start both require that approval. A new plan version needs fresh

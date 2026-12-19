@@ -27,13 +27,6 @@ pub mod todo_reply;
 pub mod webhooks;
 pub mod workspace;
 
-use std::process::ExitCode;
-
-/// The answer of a command whose context is not built yet.
-pub(crate) fn not_built(command: &str) -> anyhow::Result<ExitCode> {
-    anyhow::bail!("`instrukt {command}` is not available in this build")
-}
-
 pub mod secrets;
 
 pub mod bugs;

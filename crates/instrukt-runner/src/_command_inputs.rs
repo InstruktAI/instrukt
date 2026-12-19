@@ -8,7 +8,10 @@ use jiff::Timestamp;
 
 use crate::events::StalledCause;
 use crate::github_mention::MentionPayload;
-use crate::inputs::{INPUT_WAIT_BOUND, MentionDeliveryGate, MentionGateOutcome, accept};
+use crate::inputs::{
+    INPUT_WAIT_BOUND, MAX_MESSAGE_BYTES, MentionDeliveryGate, MentionGateOutcome, OVERSIZED,
+    accept, digest,
+};
 use crate::runtime::{Presence, RuntimeAdapter, SendEvidence};
 use crate::sessions::{SessionState, SessionsError};
 use crate::state::{self, RunnerState, StateError};
@@ -194,12 +197,80 @@ pub(crate) fn mark_unconfirmed_if_expired(
 // Shared single-entry command-ID-correlated dispatch engine
 // ---------------------------------------------------------------------
 
+pub(crate) struct ReadyMention {
+    pub(crate) payload: MentionPayload,
+    pub(crate) payload_json: String,
+    pub(crate) assignment_json: String,
+    pub(crate) framed: String,
+    pub(crate) command_id: String,
+}
+
+/// Result of preparing a GitHub mention turn across initial pending selection,
+/// interrupted-turn replay, and rejected-command rotation, enforcing
+/// [`MAX_MESSAGE_BYTES`] identically on every path.
+pub(crate) enum PreparedMention {
+    Ready(Box<ReadyMention>),
+    Oversized { content_digest: String },
+    Blocked { reason: String },
+    Defer { reason: String },
+}
+
+/// Refreshes a mention through `gate`, formats its dual-boundary envelope
+/// (rotating away from `previous_framed`'s boundary when present), enforces
+/// [`MAX_MESSAGE_BYTES`], and mints a fresh command id.
+pub(crate) fn prepare_mention_turn(
+    gate: &dyn MentionDeliveryGate,
+    payload: &MentionPayload,
+    previous_framed: Option<&str>,
+    now: Timestamp,
+) -> Result<PreparedMention, SessionsError> {
+    match gate.prepare(payload, now) {
+        MentionGateOutcome::Ready {
+            comment_url,
+            writers,
+            owners_only,
+            stripped_body,
+        } => {
+            let mut updated = payload.clone();
+            updated.comment_url = comment_url;
+            updated.writers = writers;
+            updated.owners_only = owners_only;
+            updated.stripped_body = stripped_body;
+            let payload_json = serde_json::to_string(&updated)
+                .map_err(|e| SessionsError::Refused(e.to_string()))?;
+            let assignment_json = serde_json::to_string(&updated.assignment())
+                .map_err(|e| SessionsError::Refused(e.to_string()))?;
+            let old_boundary = previous_framed.and_then(crate::github_mention::extract_boundary);
+            let avoid: Vec<&str> = old_boundary.into_iter().collect();
+            let framed = crate::github_mention::format_turn_avoiding(&updated, &avoid)?;
+            if framed.len() > MAX_MESSAGE_BYTES {
+                return Ok(PreparedMention::Oversized {
+                    content_digest: digest(&payload_json),
+                });
+            }
+            let command_id = crate::keyed::request_id()?;
+            Ok(PreparedMention::Ready(Box::new(ReadyMention {
+                payload: updated,
+                payload_json,
+                assignment_json,
+                framed,
+                command_id,
+            })))
+        }
+        MentionGateOutcome::Blocked { reason } => Ok(PreparedMention::Blocked { reason }),
+        MentionGateOutcome::Defer { reason } => Ok(PreparedMention::Defer { reason }),
+    }
+}
+
 enum CommandRejection {
     Rotate {
         new_cmd: String,
         failure: String,
         /// Optional refreshed `(content, assignment, selected_content)` for mentions.
         refreshed: Option<(String, String, String)>,
+    },
+    SetAside {
+        content_digest: String,
     },
     Fail {
         reason: String,
@@ -290,6 +361,26 @@ fn apply_command_rejection(
                 Ok(())
             })?;
             Ok(Some(new_cmd))
+        }
+        CommandRejection::SetAside { content_digest } => {
+            state.write::<_, StateError>(|tx| {
+                let path = state::db_path(tx);
+                tx.execute(
+                    "UPDATE runtime_inputs
+                     SET state='set_aside', waiting=0, watch_run=0, failure=?4, content=?5, assignment=NULL, selected_content=NULL
+                     WHERE runtime=?1 AND session=?2 AND input_id=?3 AND waiting=1",
+                    params![
+                        target.runtime.as_str(),
+                        target.id.as_str(),
+                        input_id,
+                        OVERSIZED,
+                        content_digest,
+                    ],
+                )
+                .map_err(state::sql(&path))?;
+                Ok(())
+            })?;
+            Ok(None)
         }
         CommandRejection::Fail { reason } => {
             fail_input(state, target, input_id, &reason, true)?;
@@ -407,34 +498,17 @@ impl CommandDeliveryPolicy for MentionPolicy<'_> {
     }
 
     fn on_rejected(&self, rejection_reason: &str) -> Result<CommandRejection, SessionsError> {
-        match self.gate.prepare(self.payload, self.now) {
-            MentionGateOutcome::Ready {
-                comment_url,
-                writers,
-                owners_only,
-                stripped_body,
-            } => {
-                let mut updated = self.payload.clone();
-                updated.comment_url = comment_url;
-                updated.writers = writers;
-                updated.owners_only = owners_only;
-                updated.stripped_body = stripped_body;
-                let payload_json = serde_json::to_string(&updated)
-                    .map_err(|e| SessionsError::Refused(e.to_string()))?;
-                let assignment_json = serde_json::to_string(&updated.assignment())
-                    .map_err(|e| SessionsError::Refused(e.to_string()))?;
-                let old_boundary = crate::github_mention::extract_boundary(self.content);
-                let avoid: Vec<&str> = old_boundary.into_iter().collect();
-                let framed = crate::github_mention::format_turn_avoiding(&updated, &avoid)?;
-                let new_cmd = crate::keyed::request_id()?;
-                Ok(CommandRejection::Rotate {
-                    new_cmd,
-                    failure: rejection_reason.to_owned(),
-                    refreshed: Some((payload_json, assignment_json, framed)),
-                })
+        match prepare_mention_turn(self.gate, self.payload, Some(self.content), self.now)? {
+            PreparedMention::Ready(ready) => Ok(CommandRejection::Rotate {
+                new_cmd: ready.command_id,
+                failure: rejection_reason.to_owned(),
+                refreshed: Some((ready.payload_json, ready.assignment_json, ready.framed)),
+            }),
+            PreparedMention::Oversized { content_digest } => {
+                Ok(CommandRejection::SetAside { content_digest })
             }
-            MentionGateOutcome::Blocked { reason } => Ok(CommandRejection::Fail { reason }),
-            MentionGateOutcome::Defer { reason } => Ok(CommandRejection::Defer { reason }),
+            PreparedMention::Blocked { reason } => Ok(CommandRejection::Fail { reason }),
+            PreparedMention::Defer { reason } => Ok(CommandRejection::Defer { reason }),
         }
     }
 }
@@ -869,38 +943,6 @@ pub(crate) fn handle_waiting_task(
         }
         Ok(SendEvidence::Unresolved) => Ok(()),
         Err(error) => Err(SessionsError::Runtime(error)),
-        Ok(SendEvidence::Rejected) => {
-            if row.status == "accepted" {
-                return Ok(());
-            }
-            let policy = TaskPolicy {
-                gate: task_gate,
-                meta: &meta,
-                target: row.target,
-                now: row.now,
-            };
-            let rejection = policy.on_rejected("previous command rejected before acceptance")?;
-            let Some(new_cmd) = apply_command_rejection(state, row.target, row.id, rejection)?
-            else {
-                return Ok(());
-            };
-            if !row.dispatch {
-                return Ok(());
-            }
-            dispatch_task_if_ready(
-                state,
-                adapter,
-                task_gate,
-                &CommandSend {
-                    target: row.target,
-                    input_id: row.id,
-                    dispatch_command_id: &new_cmd,
-                    content: row.content,
-                    now: row.now,
-                },
-                &meta,
-            )
-        }
         Ok(SendEvidence::IdleWithoutInput | SendEvidence::Presence(Presence::Present)) => {
             if row.status == "accepted" {
                 mark_unconfirmed_if_expired(state, row.target, row.id, row.accepted_at, row.now)?;
@@ -933,5 +975,97 @@ pub(crate) fn handle_waiting_task(
                 ),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::github_mention::MentionPayload;
+    use crate::inputs::{MentionDeliveryGate, MentionGateOutcome};
+    use instrukt_core::home::Home;
+
+    struct OversizedRefreshGate;
+
+    impl MentionDeliveryGate for OversizedRefreshGate {
+        fn prepare(&self, payload: &MentionPayload, _now: Timestamp) -> MentionGateOutcome {
+            MentionGateOutcome::Ready {
+                comment_url: payload.comment_url.clone(),
+                writers: payload.writers.clone(),
+                owners_only: payload.owners_only,
+                stripped_body: "x".repeat(MAX_MESSAGE_BYTES + 1024),
+            }
+        }
+
+        fn standing_allows(&self, _payload: &MentionPayload) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn rejected_mention_oversized_refresh_sets_aside_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        let state = RunnerState::new(&home);
+        let target = SessionRef::parse("t3:mention-oversized").unwrap();
+        let payload = MentionPayload {
+            project: "demo".into(),
+            todo_id: "todo-1".into(),
+            todo_slug: "demo-todo".into(),
+            target_label: "issue #7".into(),
+            comment_key: "issue-comment:1".into(),
+            comment_url: "https://github.com/acme/demo/issues/7#issuecomment-1".into(),
+            author_login: "owner".into(),
+            writers: vec!["owner".into()],
+            owners_only: false,
+            comment_created_at: "2030-01-01T00:00:00Z".into(),
+            stripped_body: "short".into(),
+            context: None,
+        };
+        let payload_json = serde_json::to_string(&payload).unwrap();
+        let now: Timestamp = "2030-01-01T00:00:00Z".parse().unwrap();
+
+        state
+            .write::<_, StateError>(|tx| {
+                tx.execute(
+                    "INSERT INTO runtime_inputs(runtime,session,input_id,intent,content,assignment,selected_content,state,kind,arrived_at,waiting,dispatch_command_id)
+                     VALUES(?1,?2,'mention:1','asap',?3,'{\"role\":\"todo-owner\"}','framed','pending','github_mention',?4,1,'cmd-1')",
+                    params![target.runtime.as_str(), target.id.as_str(), &payload_json, now.to_string()],
+                )
+                .map_err(state::sql(&state::db_path(tx)))?;
+                Ok(())
+            })
+            .unwrap();
+
+        let policy = MentionPolicy {
+            gate: &OversizedRefreshGate,
+            payload: &payload,
+            content: "framed",
+            now,
+        };
+        let rejection = policy.on_rejected("rejected").unwrap();
+        assert!(matches!(rejection, CommandRejection::SetAside { .. }));
+        assert_eq!(
+            apply_command_rejection(&state, &target, "mention:1", rejection).unwrap(),
+            None
+        );
+
+        let row: (String, i64, Option<String>, Option<String>, Option<String>) = state
+            .read(|conn, path| {
+                conn.query_row(
+                    "SELECT state, waiting, failure, assignment, selected_content
+                     FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND input_id='mention:1'",
+                    params![target.runtime.as_str(), target.id.as_str()],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                )
+                .map_err(state::sql(path))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.0, "set_aside");
+        assert_eq!(row.1, 0);
+        assert_eq!(row.2.as_deref(), Some(OVERSIZED));
+        assert_eq!(row.3, None);
+        assert_eq!(row.4, None);
     }
 }

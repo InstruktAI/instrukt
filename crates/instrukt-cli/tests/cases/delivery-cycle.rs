@@ -881,15 +881,43 @@ fn todo_show_json_matches_todo_work_json_for_prerequisite_grounding() {
 }
 
 #[test]
-fn legacy_prepare_driver_retires_and_retained_work_driver_is_adopted_on_dispatch() {
+fn v63_upgrade_retires_unbound_drivers_migrates_bound_driver_and_preserves_resumption() {
     use instrukt_core::state_db::rusqlite::Connection;
 
-    // 1. Unreleased legacy `prepare-orchestrator` driver binding does not block dispatch and is retired.
+    fn downgrade_to_v62(db: &Connection) {
+        db.execute_batch(
+            "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+             CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
+             ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+             ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+             ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+             ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+             CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+             CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+             DROP TABLE agent_availability;
+             CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+             CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+             CREATE TABLE IF NOT EXISTS standing_bindings (procedure TEXT NOT NULL, project TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (procedure, project));
+             CREATE TABLE IF NOT EXISTS standing_starts (procedure TEXT NOT NULL, project TEXT NOT NULL, begun_at TEXT NOT NULL, reported INTEGER NOT NULL, PRIMARY KEY (procedure, project));
+             CREATE TABLE IF NOT EXISTS conversation_links (id TEXT PRIMARY KEY, source_identity TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, active INTEGER NOT NULL, failure TEXT);
+             CREATE TABLE IF NOT EXISTS conversation_relay_positions (link TEXT NOT NULL REFERENCES conversation_links(id), source TEXT NOT NULL, target TEXT NOT NULL, position_json TEXT NOT NULL, seen_json TEXT NOT NULL, pending_json TEXT NOT NULL, delivered_turn TEXT, receipts_json TEXT NOT NULL DEFAULT '{}', failure TEXT, PRIMARY KEY(link,source));
+             CREATE TABLE IF NOT EXISTS provider_deferrals (project TEXT PRIMARY KEY, until TEXT NOT NULL);
+             ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
+             DROP TABLE IF EXISTS github_surface_cursors;
+             CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
+             CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
+             PRAGMA user_version = 62;",
+        )
+        .unwrap();
+    }
+
+    // 1. Pre-v63 unbound `prepare-orchestrator` driver is released by v63 upgrade so `todo-owner` dispatches cleanly.
     let project = crate::fixtures::flavor::Tracked::new(true);
     project.todo([
         "create",
         "retire-prep",
-        "In-flight legacy prepare todo.",
+        "In-flight pre-v63 prepare todo.",
         "--kind",
         "change",
         "--approved",
@@ -934,12 +962,14 @@ fn legacy_prepare_driver_retires_and_retained_work_driver_is_adopted_on_dispatch
             instrukt_core::state_db::rusqlite::params![todo_id, key, evidence],
         )
         .unwrap();
+        downgrade_to_v62(&db);
     }
+    project.env.upgrade().success();
     project.tick();
     assert_eq!(
         project.rt.started_count(),
         1,
-        "todo-owner should dispatch despite legacy unbound prepare-orchestrator binding"
+        "todo-owner should dispatch after v63 upgrade releases pre-v63 prepare-orchestrator binding"
     );
     {
         let db = Connection::open(&db_path).unwrap();
@@ -952,192 +982,18 @@ fn legacy_prepare_driver_retires_and_retained_work_driver_is_adopted_on_dispatch
             .unwrap();
         assert!(
             released.is_some(),
-            "legacy prepare-orchestrator driver binding should be retired on takeover"
+            "v63 upgrade must release retired prepare-orchestrator binding"
         );
     }
 
-    // 2. Retained legacy `work-orchestrator` driver on existing `<slug>/work` worktree is adopted in place.
-    let project2 = crate::fixtures::flavor::Tracked::new(true);
-    project2.todo([
-        "create",
-        "adopt-work",
-        "In-flight legacy work todo.",
-        "--kind",
-        "change",
-        "--approved",
-    ]);
-    // First dispatch creates a real worktree, T3 thread, and runtime_bindings row;
-    // we then rewrite its recorded role/key to the pre-upgrade `work-orchestrator`
-    // shape, end the turn, and release the claim so the next tick must adopt it in place.
-    project2.tick();
-    assert_eq!(project2.rt.started_count(), 1);
-    let db_path2 = project2.env.instrukt_home().join("state/instrukt.db");
-    let (session_id, old_key, legacy_key) = {
-        let db = Connection::open(&db_path2).unwrap();
-        let (todo_id, session, old_key, evidence): (String, String, String, String) = db
-            .query_row(
-                "SELECT t.id, b.session, b.semantic_key, b.evidence \
-                 FROM todos t JOIN session_bindings b ON b.todo_id = t.id \
-                 WHERE t.slug='adopt-work'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
-        let legacy_key = format!("instrukt:todo:demo/{todo_id}:work-orchestrator:1");
-        let mut parsed: serde_json::Value = serde_json::from_str(&evidence).unwrap();
-        parsed["role"] = serde_json::json!("work-orchestrator");
-        parsed["semantic_key"] = serde_json::json!(legacy_key);
-        db.execute(
-            "UPDATE session_bindings SET role='work-orchestrator', semantic_key=?1, evidence=?2 WHERE todo_id=?3",
-            instrukt_core::state_db::rusqlite::params![legacy_key, parsed.to_string(), todo_id],
-        )
-        .unwrap();
-        let req_json: Option<String> = db
-            .query_row(
-                "SELECT request FROM runtime_bindings WHERE semantic_key=?1",
-                instrukt_core::state_db::rusqlite::params![old_key],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let updated_req = req_json.map(|raw| {
-            let mut req: serde_json::Value = serde_json::from_str(&raw).unwrap();
-            req["key"] = serde_json::json!(legacy_key);
-            req.to_string()
-        });
-        db.execute(
-            "UPDATE runtime_bindings SET semantic_key=?1, request=?2 WHERE semantic_key=?3",
-            instrukt_core::state_db::rusqlite::params![legacy_key, updated_req, old_key],
-        )
-        .unwrap();
-        db.execute(
-            "UPDATE todos SET claim_machine=NULL, claim_session=NULL, claim_at=NULL WHERE id=?1",
-            instrukt_core::state_db::rusqlite::params![todo_id],
-        )
-        .unwrap();
-        let bare_id = session.strip_prefix("t3:").unwrap().to_owned();
-        (bare_id, old_key, legacy_key)
-    };
-    let _ = (old_key, legacy_key);
-    project2
-        .rt
-        .finish(&session_id, "completed", "paused before upgrade");
-    let before_messages = project2.rt.message_count(&session_id);
-
-    project2.tick();
-    assert_eq!(
-        project2.rt.started_count(),
-        1,
-        "retained legacy work-orchestrator session should be resumed rather than starting a new thread: {:?}",
-        project2.rt.calls()
-    );
-    assert!(
-        project2.rt.message_count(&session_id) > before_messages,
-        "adopted legacy work-orchestrator session should receive the wakeup prompt; calls={:?}",
-        project2.rt.calls()
-    );
-    {
-        let db = Connection::open(&db_path2).unwrap();
-        let claim_session: Option<String> = db
-            .query_row(
-                "SELECT claim_session FROM todos WHERE slug='adopt-work'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            claim_session.as_deref(),
-            Some(format!("t3:{session_id}").as_str()),
-            "adopted legacy work-orchestrator session must be accepted into the todo claim"
-        );
-    }
-}
-
-#[test]
-fn legacy_todo_orchestrator_driver_retires_unbound_adopts_bound_and_authorizes_github_actions() {
-    use instrukt_core::state_db::rusqlite::Connection;
-
-    // 1. Unreleased unbound legacy `todo-orchestrator` driver reservation does not block
-    //    `todo-owner` dispatch and is retired on takeover.
-    let project = crate::fixtures::flavor::Tracked::new(true);
-    project.todo([
-        "create",
-        "retire-legacy-owner",
-        "In-flight legacy unbound todo-orchestrator.",
-        "--kind",
-        "change",
-        "--approved",
-    ]);
-    let db_path = project.env.instrukt_home().join("state/instrukt.db");
-    {
-        let db = Connection::open(&db_path).unwrap();
-        let todo_id: String = db
-            .query_row(
-                "SELECT id FROM todos WHERE slug='retire-legacy-owner'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let key = format!("instrukt:todo:demo/{todo_id}:todo-orchestrator:1");
-        let evidence = serde_json::json!({
-            "role": "todo-orchestrator",
-            "session": null,
-            "worktree": null,
-            "runtime": "t3",
-            "native_placement": null,
-            "assignment": "driver",
-            "occurrence": null,
-            "attempt": 1,
-            "semantic_key": key,
-            "native_assignment": null,
-            "lane": "work",
-            "start_from": null,
-            "no_start_reason": null,
-            "branch": "retire-legacy-owner/work",
-            "base_head": null,
-            "completion_sequence": null,
-            "completed_head": null,
-            "failure_reason": null,
-            "failure_head": null,
-            "failure_workspace": null,
-            "failed_at": null,
-            "released_at": null
-        })
-        .to_string();
-        db.execute(
-            "INSERT INTO session_bindings(todo_id,role,attempt,runtime,semantic_key,branch,evidence) \
-             VALUES (?1,'todo-orchestrator',1,'t3',?2,'retire-legacy-owner/work',?3)",
-            instrukt_core::state_db::rusqlite::params![todo_id, key, evidence],
-        )
-        .unwrap();
-    }
-    project.tick();
-    assert_eq!(
-        project.rt.started_count(),
-        1,
-        "todo-owner should dispatch despite legacy unbound todo-orchestrator reservation"
-    );
-    {
-        let db = Connection::open(&db_path).unwrap();
-        let released: Option<String> = db
-            .query_row(
-                "SELECT released_at FROM session_bindings WHERE role='todo-orchestrator'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(
-            released.is_some(),
-            "unbound legacy todo-orchestrator reservation should be retired on takeover"
-        );
-    }
-
-    // 2. Retained bound legacy `todo-orchestrator` driver is adopted in place on dispatch
-    //    and remains authorized for `todo stamp --github-comment` and `todo reply`.
+    // 2. Pre-v63 bound `todo-orchestrator` driver migrates to `todo-owner` with its
+    //    `semantic_key` intact, resumes on GitHub mention wakeup, and remains authorized
+    //    for `todo stamp --github-comment` and `todo reply`.
     let project2 = crate::fixtures::flavor::Tracked::new(true);
     project2.todo([
         "create",
         "adopt-legacy-owner",
-        "In-flight legacy todo-orchestrator feature.",
+        "In-flight pre-v63 todo-orchestrator feature.",
         "--kind",
         "feature",
         "--approved",
@@ -1145,7 +1001,6 @@ fn legacy_todo_orchestrator_driver_retires_unbound_adopts_bound_and_authorizes_g
     project2.tick();
     assert_eq!(project2.rt.started_count(), 1);
     let native_s1 = project2.rt.native_id("s1");
-    let s1_wt = project2.rt.worktree("s1").unwrap();
     let db_path2 = project2.env.instrukt_home().join("state/instrukt.db");
     {
         let db = Connection::open(&db_path2).unwrap();
@@ -1184,9 +1039,10 @@ fn legacy_todo_orchestrator_driver_retires_unbound_adopts_bound_and_authorizes_g
             instrukt_core::state_db::rusqlite::params![legacy_key, updated_req, old_key],
         )
         .unwrap();
+        downgrade_to_v62(&db);
     }
+    project2.env.upgrade().success();
 
-    // Bring todo to PRD approval gate, unclaim, and pause the legacy thread.
     project2.todo_as(
         &native_s1,
         [
@@ -1215,10 +1071,9 @@ fn legacy_todo_orchestrator_driver_retires_unbound_adopts_bound_and_authorizes_g
     project2.todo_as(&native_s1, ["update", "adopt-legacy-owner", "--unclaim"]);
     project2
         .rt
-        .finish("s1", "completed", "waiting at PRD gate before upgrade");
+        .finish("s1", "completed", "waiting at PRD gate after v63 upgrade");
     let before_messages = project2.rt.message_count("s1");
 
-    // Seed an owner GitHub mention on the reflected issue and sweep.
     let issue_num = project2
         .github
         .issues(crate::fixtures::flavor::REPOSITORY)
@@ -1245,100 +1100,14 @@ fn legacy_todo_orchestrator_driver_retires_unbound_adopts_bound_and_authorizes_g
     assert_eq!(
         project2.rt.started_count(),
         1,
-        "retained legacy todo-orchestrator session must be resumed rather than starting a new thread: {:?}",
+        "migrated driver session must resume rather than starting a new thread: {:?}",
         project2.rt.calls()
     );
     assert!(
         project2.rt.message_count("s1") > before_messages,
-        "adopted legacy todo-orchestrator session must receive the mention wakeup"
+        "migrated driver session must receive the mention wakeup"
     );
-    {
-        let db = Connection::open(&db_path2).unwrap();
-        let claim_session: Option<String> = db
-            .query_row(
-                "SELECT claim_session FROM todos WHERE slug='adopt-legacy-owner'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            claim_session.as_deref(),
-            Some(format!("t3:{native_s1}").as_str()),
-            "adopted legacy todo-orchestrator session must hold the todo claim"
-        );
-    }
-
-    // Consume the mention turn and verify `--github-comment`, `todo reply`, and child turn guard.
     project2.rt.consume("s1");
-    let child_id = "legacy-child-planner-1";
-    project2.rt.open_session_in(child_id, &s1_wt);
-    let reserve_out = project2
-        .env
-        .instrukt(&s1_wt)
-        .env("T3CODE_THREAD_ID", &native_s1)
-        .args([
-            "todo",
-            "attempt",
-            "adopt-legacy-owner",
-            "--role",
-            "planner",
-            "--brief",
-            "-",
-        ])
-        .write_stdin("Plan brief.")
-        .assert()
-        .success();
-    let reserved: serde_json::Value =
-        serde_json::from_slice(&reserve_out.get_output().stdout).unwrap();
-    let attempt_num = reserved["attempt"].as_u64().unwrap().to_string();
-    let mut bind_args = vec![
-        "todo".to_owned(),
-        "bind".to_owned(),
-        "adopt-legacy-owner".to_owned(),
-        "--role".to_owned(),
-        "planner".to_owned(),
-        "--attempt".to_owned(),
-        attempt_num,
-        "--session".to_owned(),
-        format!("t3:{child_id}"),
-    ];
-    if let Some(wt) = reserved["worktree"].as_str() {
-        bind_args.push("--worktree".to_owned());
-        bind_args.push(wt.to_owned());
-    }
-    if let Some(branch) = reserved["branch"].as_str() {
-        bind_args.push("--branch".to_owned());
-        bind_args.push(branch.to_owned());
-    }
-    if let Some(base) = reserved["base"].as_str() {
-        bind_args.push("--base".to_owned());
-        bind_args.push(base.to_owned());
-    }
-    project2
-        .env
-        .instrukt(&s1_wt)
-        .env("T3CODE_THREAD_ID", &native_s1)
-        .args(&bind_args)
-        .assert()
-        .success();
-
-    // Child binding `--by human` during the legacy driver's GitHub-mention turn is still refused.
-    project2
-        .env
-        .instrukt(project2.repo.path())
-        .env("T3CODE_THREAD_ID", child_id)
-        .args([
-            "todo",
-            "stamp",
-            "adopt-legacy-owner",
-            "--prd-approved",
-            "--by",
-            "human",
-        ])
-        .assert()
-        .failure();
-
-    // Legacy `todo-orchestrator` driver is admitted for `--github-comment` approval and `todo reply`.
     project2
         .env
         .instrukt(project2.repo.path())

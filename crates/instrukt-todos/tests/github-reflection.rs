@@ -1,13 +1,13 @@
 //! Reflection's shared credentials at Work's HTTP boundary.
 #![cfg(test)]
-use instrukt_test_support::github;
+use instrukt_test_support::{github, repo};
 
 use instrukt_core::{
     config::{
         Env, GLOBAL_SCHEMA_VERSION, NativeCapabilities, PROJECT_SCHEMA_VERSION, RuntimeDeclaration,
         install_runtime_declarations,
     },
-    fsx, git,
+    fsx,
     home::Home,
     ids::{ProjectSlug, TodoSlug},
 };
@@ -68,17 +68,18 @@ impl Fixture {
             .add_project("fixture", 1)?;
         let root = dir.path().join("project");
         fsx::create_dir_all(&root)?;
-        git::run(&root, ["init", "-q", "-b", "main"])?;
-        git::run(&root, ["config", "user.name", "Developer"])?;
-        git::run(&root, ["config", "user.email", "dev@example.test"])?;
+        repo::git(&root, ["init", "-q", "-b", "main"])?;
+        // Production `Work` resolves the human actor from the repo's local Git identity when no agent session is active.
+        repo::git(&root, ["config", "user.name", "Developer"])?;
+        repo::git(&root, ["config", "user.email", "dev@example.test"])?;
         fsx::write(
             root.join("instrukt.yaml"),
             format!(
                 "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: fixture\nboard: fixture/1\nmodules: {{todos: true}}\ngithub: {{repository: fixture/project}}\n"
             ),
         )?;
-        git::run(&root, ["add", "instrukt.yaml"])?;
-        git::run(&root, ["commit", "-qm", "initial project"])?;
+        repo::git(&root, ["add", "instrukt.yaml"])?;
+        repo::git(&root, ["commit", "-qm", "initial project"])?;
         let project = ProjectRef {
             slug: ProjectSlug::parse("fixture")?,
             root,
@@ -342,7 +343,7 @@ fn refused_artifact_versions_are_not_resent_and_changed_content_reflects()
     let write = |content: &str| work.write_artifact(&fixture.project, &slug, "prd", content);
     let show = || fixture.work().show(&fixture.project, &address);
     let move_grounding = || {
-        git::run(
+        repo::git(
             &fixture.project.root,
             ["commit", "--allow-empty", "-qm", "moved"],
         )
@@ -545,7 +546,7 @@ fn pr_review_update_moments_batch_at_one_graphql_call_per_100_reviews()
     let branch = format!("{alpha}/work");
     fixture.create(&work, &alpha)?;
     work.write_artifact(&fixture.project, &alpha, "implementation-plan", "# Plan\n")?;
-    git::run(&fixture.project.root, ["checkout", "-qb", &branch])?;
+    repo::git(&fixture.project.root, ["checkout", "-qb", &branch])?;
     work.stamp(
         &fixture.project,
         &alpha,
@@ -988,17 +989,17 @@ fn octocrab_post_send_eof_review_revision_reuses_accepted_write_without_duplicat
 
     let fixture = Fixture::new()?;
     // Create canonical origin/main and a feature branch commit for PR #1.
-    let base = CommitSha::parse(&git::run(&fixture.project.root, ["rev-parse", "HEAD"])?)?;
-    git::run(
+    let base = CommitSha::parse(&repo::git(&fixture.project.root, ["rev-parse", "HEAD"])?)?;
+    repo::git(
         &fixture.project.root,
         ["update-ref", "refs/remotes/origin/main", "main"],
     )?;
-    git::run(&fixture.project.root, ["checkout", "-qb", "feature"])?;
+    repo::git(&fixture.project.root, ["checkout", "-qb", "feature"])?;
     fsx::write(fixture.project.root.join("change.txt"), "feature change\n")?;
-    git::run(&fixture.project.root, ["add", "change.txt"])?;
-    git::run(&fixture.project.root, ["commit", "-qm", "feature commit"])?;
-    let head = CommitSha::parse(&git::run(&fixture.project.root, ["rev-parse", "HEAD"])?)?;
-    git::run(&fixture.project.root, ["checkout", "-q", "main"])?;
+    repo::git(&fixture.project.root, ["add", "change.txt"])?;
+    repo::git(&fixture.project.root, ["commit", "-qm", "feature commit"])?;
+    let head = CommitSha::parse(&repo::git(&fixture.project.root, ["rev-parse", "HEAD"])?)?;
+    repo::git(&fixture.project.root, ["checkout", "-q", "main"])?;
 
     fixture
         .github
@@ -1168,7 +1169,7 @@ fn shared_screening_gate_skips_cooled_primary_across_successive_read_review_inpu
         .github
         .set_collaborator_permission("fixture/project", "alice", "admin")?
         .set_collaborator_permission("fixture/project", "outsider", "none")?;
-    let head = git::run(&fixture.project.root, ["rev-parse", "HEAD"])?
+    let head = repo::git(&fixture.project.root, ["rev-parse", "HEAD"])?
         .trim()
         .to_owned();
     fixture
@@ -1352,7 +1353,7 @@ fn missing_remote_artifact_is_recreated_and_delivery_closes_issue()
     github.delete_artifact(REPO, issue_num, stale_addr)?;
     work.write_artifact(&fixture.project, &slug, "prd", "second draft")?;
     let head = instrukt_core::ids::CommitSha::parse(
-        git::run(&fixture.project.root, ["rev-parse", "HEAD"])?.trim(),
+        repo::git(&fixture.project.root, ["rev-parse", "HEAD"])?.trim(),
     )?;
     let delivered = work.deliver(&fixture.project, &slug, &head)?;
 
@@ -1514,7 +1515,7 @@ fn missing_remote_artifact_reconciles_fully_confirmed_siblings_without_collision
     }
     work.write_artifact(&fixture.project, &slug, "prd", "prd v2")?;
     let head = instrukt_core::ids::CommitSha::parse(
-        git::run(&fixture.project.root, ["rev-parse", "HEAD"])?.trim(),
+        repo::git(&fixture.project.root, ["rev-parse", "HEAD"])?.trim(),
     )?;
     let delivered = work.deliver(&fixture.project, &slug, &head)?;
 

@@ -1,7 +1,7 @@
 //! Waiting and post-merge mechanical reclamation for submitted ad-hoc worktrees
 //! (`project/instrukt/spec/feature/runner/worktree-reclamation`).
-//! Runs strictly on the deferred path under non-blocking `state/ad-hoc-release.lock`
-//! (`ad-hoc-release` -> `writer` lock order, outside `state/runner.lock`).
+//! Runs strictly on the deferred path under non-blocking `state/worktree-release.lock`
+//! (`worktree-release` -> `writer` lock order, outside `state/runner.lock`).
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -101,16 +101,16 @@ impl AdHocContext {
                 continue;
             }
             if lock.is_none() {
-                match LockGuard::try_acquire(&self.home.ad_hoc_release_lock_file()) {
+                match LockGuard::try_acquire(&self.home.worktree_release_lock_file()) {
                     Ok(Some(guard)) => {
-                        reported.settled(slug, "ad-hoc release lock");
+                        reported.settled(slug, "worktree release lock");
                         lock = Some(guard);
                     }
                     Ok(None) => {
                         reported.owed(
                             slug,
-                            "ad-hoc release lock",
-                            "another ad-hoc reclamation pass runs on this computer; retried later",
+                            "worktree release lock",
+                            "another worktree release pass runs on this computer; retried later",
                         );
                         for remaining in &self.projects[idx..] {
                             observations.mark_incomplete(&remaining.project.slug);
@@ -118,7 +118,7 @@ impl AdHocContext {
                         break;
                     }
                     Err(err) => {
-                        reported.owed(slug, "ad-hoc release lock", &err.to_string());
+                        reported.owed(slug, "worktree release lock", &err.to_string());
                         for remaining in &self.projects[idx..] {
                             observations.mark_incomplete(&remaining.project.slug);
                         }
@@ -186,7 +186,7 @@ impl AdHocContext {
                 continue;
             }
             if lock.is_none() {
-                match LockGuard::try_acquire(&self.home.ad_hoc_release_lock_file()) {
+                match LockGuard::try_acquire(&self.home.worktree_release_lock_file()) {
                     Ok(Some(guard)) => lock = Some(guard),
                     Ok(None) => {
                         report.ad_hoc_busy = true;

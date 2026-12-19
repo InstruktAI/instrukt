@@ -91,8 +91,6 @@ pub enum RuntimeError {
     Observation(String),
     #[error("{0}")]
     Refused(String),
-    #[error("unsupported runtime operation: {0}")]
-    Unsupported(String),
     #[error(transparent)]
     Process(#[from] ProcessError),
 }

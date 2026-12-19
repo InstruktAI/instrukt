@@ -4,8 +4,8 @@
 //! history lock, the store's write-isolation unit. Only the upgrade boundary
 //! (`migrate`) brings an earlier schema forward and reclaims schema-freed
 //! space; ongoing maintenance opens current stores only, and reads use
-//! sidecar-free snapshots without migrating. No history read or write opens
-//! the state database or takes its writer lock.
+//! native SQLite read-only connections without migrating. No history read or
+//! write opens the state database or takes its writer lock.
 #[cfg(test)]
 use super::RetainedMessage;
 use super::{
@@ -214,12 +214,9 @@ pub(super) fn reclaim(db: &mut StoreDb) -> Result<(), HistoryError> {
     Ok(())
 }
 
-/// Strict query-only acquisition. The upgrade boundary advances the on-disk
-/// schema; maintenance finishes dialogue-selection migration and reclaims space.
-pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
-    let Some(conn) = snapshot(home)? else {
-        return Ok(None);
-    };
+/// Verifies that dialogue-selection migration and reclamation have completed
+/// on the caller's active read transaction.
+pub(super) fn verify_ready(conn: &Connection) -> Result<(), HistoryError> {
     let selected: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM history_selection_move WHERE complete=1)",
         [],
@@ -235,26 +232,24 @@ pub(super) fn inspect(home: &Home) -> Result<Option<Connection>, HistoryError> {
     if reclaim {
         return Err(HistoryError::MaintenanceRequired);
     }
-    Ok(Some(conn))
+    Ok(())
 }
 
-/// Sidecar-free snapshot read of `state/history.db`.
-fn snapshot(home: &Home) -> Result<Option<Connection>, HistoryError> {
-    Ok(store(home).read(instrukt_core::home::StoreAccess::Snapshot)?)
+/// Lock-free read-only open of `state/history.db`.
+pub(super) fn open_readonly(home: &Home) -> Result<Option<Connection>, HistoryError> {
+    Ok(store(home).read(instrukt_core::home::StoreAccess::ReadOnly)?)
 }
 
 /// The messages that carry a role of conversation `thread` from `source`,
-/// in order: one keyed read of a snapshot taken without the history lock,
-/// which changes nothing on disk; a store at an earlier schema version is
-/// brought forward in memory for it. `None` when no store exists or it has
-/// not retained the conversation.
+/// in order: one keyed read without the history lock, changing nothing on
+/// disk. `None` when no store exists or it has not retained the conversation.
 #[cfg(test)]
 pub(super) fn retained_messages(
     home: &Home,
     source: &str,
     thread: &str,
 ) -> Result<Option<Vec<RetainedMessage>>, HistoryError> {
-    let Some(conn) = store(home).read(instrukt_core::home::StoreAccess::Snapshot)? else {
+    let Some(conn) = store(home).read(instrukt_core::home::StoreAccess::ReadOnly)? else {
         return Ok(None);
     };
     _store::messages(&conn, source, thread)

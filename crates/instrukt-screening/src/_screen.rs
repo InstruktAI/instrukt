@@ -5,7 +5,7 @@
 use std::time::Instant;
 
 use instrukt_core::config::{LlmAdmission, LlmEndpoints};
-use instrukt_outside::{CallMeter, CallerWait, Gate, OrderedBudget, Wait};
+use instrukt_outside::{CallMeter, Gate, OrderedBudget, Wait};
 use serde::Deserialize;
 
 use crate::_client::{
@@ -69,74 +69,23 @@ pub fn is_safe(
     admission: &LlmAdmission<LlmEndpoints>,
     text: &str,
     gate: &Gate,
-    caller_wait: CallerWait,
+    meter: Option<(&CallMeter, &str)>,
+    budget: OrderedBudget,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<SafeOutcome, CallDefect> {
-    instrukt_outside::runtime::block_on(is_safe_async(admission, text, gate, caller_wait, stop))
+    instrukt_outside::runtime::block_on(is_safe_async(admission, text, gate, meter, budget, stop))
         .map_err(|error| CallDefect::Runtime(error.to_string()))?
 }
 
-/// Like [`is_safe`], recording every HTTP request into `meter` under `caller`.
-pub fn is_safe_metered(
-    admission: &LlmAdmission<LlmEndpoints>,
-    text: &str,
-    gate: &Gate,
-    meter: &CallMeter,
-    caller: &str,
-    caller_wait: CallerWait,
-    stop: &(dyn Fn() -> bool + Sync),
-) -> Result<SafeOutcome, CallDefect> {
-    instrukt_outside::runtime::block_on(is_safe_async_metered(
-        admission,
-        text,
-        gate,
-        meter,
-        caller,
-        caller_wait,
-        stop,
-    ))
-    .map_err(|error| CallDefect::Runtime(error.to_string()))?
-}
-
 /// Screens `text` through two independent capability-free checks over shuffled
-/// 3-to-8-word fragments (or a single fragment for 1–5 words).
+/// 3-to-8-word fragments (or a single fragment for 1–5 words), optionally
+/// recording every HTTP request into `meter` under `caller`.
 pub async fn is_safe_async(
     admission: &LlmAdmission<LlmEndpoints>,
     text: &str,
     gate: &Gate,
-    caller_wait: CallerWait,
-    stop: &(dyn Fn() -> bool + Sync),
-) -> Result<SafeOutcome, CallDefect> {
-    is_safe_inner(admission, text, gate, None, caller_wait, stop).await
-}
-
-/// Like [`is_safe_async`], recording every HTTP request into `meter` under `caller`.
-pub async fn is_safe_async_metered(
-    admission: &LlmAdmission<LlmEndpoints>,
-    text: &str,
-    gate: &Gate,
-    meter: &CallMeter,
-    caller: &str,
-    caller_wait: CallerWait,
-    stop: &(dyn Fn() -> bool + Sync),
-) -> Result<SafeOutcome, CallDefect> {
-    is_safe_inner(
-        admission,
-        text,
-        gate,
-        Some((meter, caller)),
-        caller_wait,
-        stop,
-    )
-    .await
-}
-
-async fn is_safe_inner(
-    admission: &LlmAdmission<LlmEndpoints>,
-    text: &str,
-    gate: &Gate,
     meter: Option<(&CallMeter, &str)>,
-    caller_wait: CallerWait,
+    budget: OrderedBudget,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<SafeOutcome, CallDefect> {
     let started = Instant::now();
@@ -164,10 +113,6 @@ async fn is_safe_inner(
 
     let fragment_count = fragments.len();
     let prompt = build_screening_prompt(&fragments)?;
-    // Capture ONE shared monotonic deadline before check 1 so both sequential
-    // checks together stay within `CallerWait::Within(d)` without resetting
-    // time or converting elapsed budget into a fresh pass on check 2.
-    let budget = OrderedBudget::from_caller_wait(gate, caller_wait);
 
     let first = run_check(admission, &prompt, gate, meter, budget, stop).await?;
     let first_unsafe = match first {

@@ -253,12 +253,7 @@ fn findings_in_scope(
     }
     Ok(found
         .into_iter()
-        .map(|finding| Finding {
-            document: path.to_path_buf(),
-            key: finding.key,
-            kind: finding.kind,
-            message: finding.message,
-        })
+        .map(|finding| finding.into_finding(path.to_path_buf()))
         .collect())
 }
 
@@ -480,6 +475,7 @@ pub(super) fn missing_role_procedure(
         message: format!(
             "company `{company}` needs a published procedure declaring the {role} role"
         ),
+        door: super::_error::FindingDoor::ConfigValidate,
     }
 }
 
@@ -543,6 +539,7 @@ pub fn connector_nats_finding(
         message: format!(
             "company `{company}` declares connectors and needs local messaging transport (`nats`), which is not declared in the global layer; run `instrukt install`"
         ),
+        door: super::_error::FindingDoor::ConfigValidate,
     })
 }
 
@@ -619,6 +616,7 @@ pub fn validate(home: &Home, layer: &Layer) -> Result<Vec<Finding>, ConfigError>
             key: "agents".into(),
             kind: FindingKind::InvalidValue,
             message: error.to_string(),
+            door: super::_error::FindingDoor::ConfigValidate,
         });
     }
     Ok(findings)
@@ -649,6 +647,7 @@ pub fn validate_local(home: &Home, layer: &Layer) -> Result<Vec<Finding>, Config
             key: "agents".into(),
             kind: FindingKind::InvalidValue,
             message: error.to_string(),
+            door: super::_error::FindingDoor::ConfigValidate,
         });
     }
     Ok(found)
@@ -684,6 +683,21 @@ pub(crate) fn judge(
             .and_then(Value::as_u64)
             .and_then(|found| schema_version_finding(found, kind)),
     );
+    if kind == LayerKind::Project
+        && value
+            .get("project")
+            .and_then(Value::as_str)
+            .is_some_and(|slug| slug == crate::ids::RELEASE_OWNER)
+    {
+        found.push(KeyFinding::new(
+            "project",
+            FindingKind::InvalidValue,
+            format!(
+                "`{}` is reserved for release-carried platform documentation; choose another project slug",
+                crate::ids::RELEASE_OWNER
+            ),
+        ));
+    }
     let effective = match kind {
         LayerKind::Global => effective_value(Some(value), None),
         LayerKind::Project => effective_value(global, Some(value)),

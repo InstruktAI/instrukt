@@ -103,12 +103,11 @@ comes from or what its caller does with an unsafe verdict.
   - CLI command: `instrukt is-safe [<file>] [--json]` (reads stdin by default
     or when `<file>` is `-`; reads `<file>` when supplied; stateless, read-only).
   - Internal Rust functions of `instrukt-screening`:
-    - `call` takes the capability-free form of `LlmAdmission`, prompt,
-      answer bound, host gate, caller wait and stop signal. It returns
-      `Result<CallOutcome, CallDefect>`.
-    - `is_safe` takes the same admission and execution controls with text
-      in place of prompt and bound. It returns `Result<SafeOutcome, CallDefect>`.
-      Both operations have asynchronous and metered entry points.
+    - `is_safe` and `is_safe_async` take the capability-free form of
+      `LlmAdmission`, text, host gate, optional call meter and caller name,
+      caller wait, and stop signal, returning `Result<SafeOutcome, CallDefect>`.
+      Each invokes the crate-internal capability-free call client over the
+      admitted endpoints.
 - **Allowed dependencies** include `instrukt-core` for the typed
   capability-free admission and `instrukt-outside` for ordered calls,
   the HTTP adapter and client, metering and the runtime bridge.
@@ -191,11 +190,11 @@ propagate directly.
 
 ### Two-check screening rule
 
-Two independent checks use one shuffle, one gate and one caller budget.
-Each starts a fresh call at the head of the admitted sequence. Only active
-gate waits carry across calls. A positive duration establishes one deadline
-before the first check. Zero allows one non-pausing pass per check, with
-each request still bounded by its endpoint timeout.
+Two independent checks use one shuffle, one gate and one `OrderedBudget`
+(`UntilReturns` or `SinglePass`). Each starts a fresh call at the head of the
+admitted sequence. Only active gate waits carry across calls. `SinglePass`
+allows one non-pausing pass per check, with each request still bounded by its
+endpoint timeout.
 
 A complete answer ends endpoint selection before verdict parsing. A flagged
 or invalid verdict is conclusive for that check. A check that exhausts all
@@ -207,15 +206,13 @@ A flagged reason takes precedence over a fixed invalid-verdict reason.
 
 ### Entry checks
 
-Before any HTTP request is sent, `call` and `is_safe` refuse at entry (naming
-the cause and, for missing or invalid prerequisites, the repair door, without
-disclosing any secret or embedded credential material) when:
+Before any HTTP request is sent, `is_safe` / `is_safe_async` refuse at entry
+(naming the cause and, for missing or invalid prerequisites, the repair door,
+without disclosing any secret or embedded credential material) when:
 
 - configuration reports `llm.screening` unconfigured or withheld
   (`project/instrukt/spec/domain/configuration`),
-- the prompt (`call`) or text (`is_safe`) is empty or whitespace-only (zero
-  words), or `max_tokens` (`call`) is outside `MIN_MAX_TOKENS`..=`MAX_MAX_TOKENS`
-  in `instrukt-screening`;
+- the text is empty or whitespace-only (zero words);
 - for CLI `instrukt is-safe`, `<file>` or standard input is missing, unreadable
   or not valid UTF-8.
 
@@ -228,15 +225,13 @@ single fragment.
 | --- | --- | --- | --- | --- |
 | **Safe** | `Ok(SafeOutcome::Safe)` | `0` | `true` (or `{"safe":true}` with `--json`) | none (except prior outside-gate wait notices if recovered) |
 | **Unsafe** | `Ok(SafeOutcome::Unsafe { reason })` | `1` | `false` (or `{"safe":false,"reason":"..."}` with `--json`) | prior gate notices only |
-| **Entry refusal** | `Ok(SafeOutcome::Refused(EntryRefusal))` / `Ok(CallOutcome::Refused(Entry(_)))` | `1` (usage error: `2`) | nothing | one line: `instrukt: <cause>[; <door>]` (scrubbed of secrets/credentials) |
-| **Waiting** (bounded wait expired) | `Ok(SafeOutcome::Waiting(Wait))` / `Ok(CallOutcome::Waiting(Wait))` | — (CLI uses `CallerWait::UntilReturns`) | — | — |
+| **Entry refusal** | `Ok(SafeOutcome::Refused(EntryRefusal))` | `1` (usage error: `2`) | nothing | one line: `instrukt: <cause>[; <door>]` (scrubbed of secrets/credentials) |
+| **Waiting** (`SinglePass` wait remaining) | `Ok(SafeOutcome::Waiting(Wait))` | — (CLI uses `OrderedBudget::UntilReturns`) | — | — |
 | **Defect** | `Err(CallDefect)` | `1` | nothing | scrubbed cause after any gate notices |
-| **Interrupted (`SIGINT`/`SIGTERM`)** | `Ok(SafeOutcome::Stopped)` / `Ok(CallOutcome::Stopped)` | signal default (`130`/`143`) | nothing | any prior outside-gate wait notice only |
+| **Interrupted (`SIGINT`/`SIGTERM`)** | `Ok(SafeOutcome::Stopped)` | signal default (`130`/`143`) | nothing | any prior outside-gate wait notice only |
 
-`call` additionally returns an answer or the selected post-call refusal.
-Only exhaustion exposes such a refusal. Diagnostics and errors exclude
-prompts, response bodies, secret material and untrusted provider detail
-(`sdlc/policy/security-awareness`).
+Diagnostics and errors exclude prompts, response bodies, secret material and
+untrusted provider detail (`sdlc/policy/security-awareness`).
 
 ### Outside call cost
 
@@ -283,7 +278,7 @@ This context emits no events.
   one complete purpose admission from `project/instrukt/spec/domain/configuration`.
 - **screening → work — Customer / Supplier:** `instrukt-todos` invokes internal
   `instrukt_screening::is_safe` (outside every lock, via the host-supplied
-  outside gate with `CallerWait::Within(Duration::ZERO)`) per outside GitHub
+  outside gate with `OrderedBudget::SinglePass`) per outside GitHub
   thread context comment (`project/instrukt/spec/feature/work/github-record`).
 - **runner → screening — Customer / Supplier:** the runner's published
   outside-call count contract. This context's calls to outside services are

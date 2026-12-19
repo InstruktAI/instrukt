@@ -206,7 +206,8 @@ fn membership_reads_every_skewed_member_without_losing_compatibility_metadata() 
     let (text_status, text, _) = run(&a.env, &["fleet", "members"]).unwrap();
     let (json_status, json, _) = run(&a.env, &["fleet", "members", "--json"]).unwrap();
     assert_eq!((text_status, json_status), (Some(0), Some(0)));
-    assert!(before.changed().is_empty(), "{:?}", before.changed());
+    let changed = before.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "{changed:?}");
     insta::assert_snapshot!("fleet-members-text", text);
     insta::assert_snapshot!("fleet-members-json", json);
 

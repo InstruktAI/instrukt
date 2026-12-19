@@ -11,6 +11,7 @@
 
 mod _bindings;
 mod _coverage;
+mod _fold;
 mod _inventory;
 mod _reserve;
 
@@ -18,6 +19,7 @@ use std::path::PathBuf;
 
 pub use _bindings::{Binding, BindingSet, Citation, TestLocation};
 pub use _coverage::{BASELINE_FILE, Baseline, Check, Counts, Coverage, Debt, Ratchet};
+pub use _fold::fold;
 pub use _inventory::{AmbiguousClaim, AnonymousScenario, Claim, Inventory, UseCase};
 pub use _reserve::{Answer, MalformedBinding, RequestedBinding, Reservation, Verdict};
 

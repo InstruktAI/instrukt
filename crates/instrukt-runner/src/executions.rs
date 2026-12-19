@@ -624,7 +624,6 @@ impl<'a> Executions<'a> {
                             session: &execution.session,
                             worktree_path: None,
                             project: Some(project.slug.as_str()),
-                            replace_brief: false,
                             now: cx.now,
                         },
                     )

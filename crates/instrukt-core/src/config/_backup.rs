@@ -6,14 +6,14 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::str::FromStr;
 
-use serde_json::json;
 use serde_yaml_ng::Value;
 
 use super::_error::{ConfigError, Finding, FindingKind};
 use super::_interpolate::{join, key_text};
 use super::_layer::{Layer, inspected, read};
-use super::_schema::{KeyFinding, LayerKind, non_blank_pattern, secret_reference};
+use super::_schema::{KeyFinding, NON_BLANK_PATTERN, global_secret_field, schema_for};
 use super::_secrets::{SecretSnapshot, SecretSource, SecretValue, reference};
+use super::_url::{INGRESS_ENDPOINT, is_admitted, redact_url};
 use crate::home::Home;
 
 /// The top-level global-layer key holding home backup configuration.
@@ -151,12 +151,7 @@ pub fn inspect_global_backup(home: &Home) -> Result<BackupAdmission, ConfigError
     if !key_findings.is_empty() {
         let findings = key_findings
             .into_iter()
-            .map(|finding| Finding {
-                document: path.clone(),
-                key: finding.key,
-                kind: finding.kind,
-                message: finding.message,
-            })
+            .map(|finding| finding.into_finding(path.clone()))
             .collect();
         return Ok(BackupAdmission::Withheld(findings));
     }
@@ -185,7 +180,9 @@ pub(super) fn from_effective(
     parse_with_secrets(raw, &secrets).map(Some)
 }
 
-/// Redacts non-reference literal credentials under `backup` before display or interpolation.
+/// Redacts non-reference literal credentials and embedded endpoint URL
+/// credentials, queries, or fragments under `backup` before display or
+/// interpolation.
 pub(super) fn redact(value: &mut Value) {
     let Some(backup) = value.get_mut(BACKUP_KEY).and_then(Value::as_mapping_mut) else {
         return;
@@ -196,6 +193,12 @@ pub(super) fn redact(value: &mut Value) {
         {
             *entry = Value::String("<protected-file reference>".into());
         }
+    }
+    if let Some(endpoint) = backup.get_mut("endpoint")
+        && let Some(raw) = endpoint.as_str()
+        && let Some(redacted) = redact_url(raw, true, "<protected-file reference>")
+    {
+        *endpoint = Value::String(redacted);
     }
 }
 
@@ -236,7 +239,7 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
             "endpoint" => {
                 if !field_value
                     .as_str()
-                    .is_some_and(super::_webhooks::ingress_url_admitted)
+                    .is_some_and(|raw| is_admitted(raw, INGRESS_ENDPOINT))
                 {
                     out.push(KeyFinding::new(
                         &child,
@@ -345,62 +348,48 @@ pub(super) fn check_secrets(value: &Value, secrets: &SecretSnapshot, out: &mut V
     }
 }
 
+/// Encrypted nightly offsite backup settings for this computer's instrukt home (global layer only).
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BackupWire {
+    /// Provider-neutral S3-compatible endpoint URL (`https://...`, or loopback `http://...` for local verification) with no embedded credentials, query, or fragment.
+    #[schemars(extend("format" = "uri"))]
+    endpoint: String,
+    /// Non-empty S3 region name.
+    #[schemars(regex(pattern = NON_BLANK_PATTERN))]
+    region: String,
+    /// Non-empty target S3 bucket name.
+    #[schemars(regex(pattern = NON_BLANK_PATTERN))]
+    bucket: String,
+    /// S3 access key ID for home backup
+    #[schemars(transform = global_secret_field)]
+    access_key_id: String,
+    /// S3 secret access key for home backup
+    #[schemars(transform = global_secret_field)]
+    secret_access_key: String,
+    /// Public age X25519 recipient (`age1...`) used for client-side encryption; keep the matching private identity offline outside the home.
+    #[schemars(regex(pattern = "^age1[0-9a-z]+$"))]
+    age_recipient: String,
+    /// Optional object key prefix under which this computer's machine-ID namespace is stored (no leading/trailing `/` or `.`/`..` segments).
+    #[serde(default)]
+    #[schemars(regex(pattern = NON_BLANK_PATTERN))]
+    prefix: Option<String>,
+    /// Positive integer number of backup generations retained per machine.
+    #[serde(default)]
+    #[schemars(range(min = 1), extend("default" = DEFAULT_BACKUP_KEEP))]
+    keep: Option<u32>,
+    /// Daily local schedule time in 24-hour `HH:MM` form for the owned OS backup timer.
+    #[serde(default)]
+    #[schemars(
+        regex(pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$"),
+        extend("default" = DEFAULT_BACKUP_TIME)
+    )]
+    time: Option<String>,
+}
+
 /// JSON Schema describing `backup` in the global layer.
 pub(super) fn json_schema() -> serde_json::Value {
-    let non_blank = non_blank_pattern();
-    json!({
-        "type": "object",
-        "description": "Encrypted nightly offsite backup settings for this computer's instrukt home (global layer only).",
-        "required": REQUIRED_FIELDS,
-        "additionalProperties": false,
-        "properties": {
-            "endpoint": {
-                "type": "string",
-                "format": "uri",
-                "description": "Provider-neutral S3-compatible endpoint URL (`https://...`, or loopback `http://...` for local verification) with no embedded credentials, query, or fragment."
-            },
-            "region": {
-                "type": "string",
-                "pattern": non_blank,
-                "description": "Non-empty S3 region name."
-            },
-            "bucket": {
-                "type": "string",
-                "pattern": non_blank,
-                "description": "Non-empty target S3 bucket name."
-            },
-            "access_key_id": secret_reference(
-                "S3 access key ID for home backup",
-                LayerKind::Global,
-            ),
-            "secret_access_key": secret_reference(
-                "S3 secret access key for home backup",
-                LayerKind::Global,
-            ),
-            "age_recipient": {
-                "type": "string",
-                "pattern": "^age1[0-9a-z]+$",
-                "description": "Public age X25519 recipient (`age1...`) used for client-side encryption; keep the matching private identity offline outside the home."
-            },
-            "prefix": {
-                "type": "string",
-                "pattern": non_blank,
-                "description": "Optional object key prefix under which this computer's machine-ID namespace is stored (no leading/trailing `/` or `.`/`..` segments)."
-            },
-            "keep": {
-                "type": "integer",
-                "minimum": 1,
-                "default": DEFAULT_BACKUP_KEEP,
-                "description": "Positive integer number of backup generations retained per machine."
-            },
-            "time": {
-                "type": "string",
-                "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
-                "default": DEFAULT_BACKUP_TIME,
-                "description": "Daily local schedule time in 24-hour `HH:MM` form for the owned OS backup timer."
-            }
-        }
-    })
+    schema_for::<BackupWire>()
 }
 
 fn valid_bucket(text: &str) -> bool {
@@ -425,72 +414,46 @@ fn valid_prefix(text: &str) -> bool {
 }
 
 fn parse_with_secrets(raw: &Value, secrets: &SecretSnapshot) -> Result<BackupConfig, ConfigError> {
-    let map = raw.as_mapping().ok_or_else(|| ConfigError::InvalidValue {
-        key: BACKUP_KEY.into(),
-        message: "expected a mapping".into(),
-    })?;
-    let str_field = |name: &str| -> Result<&str, ConfigError> {
-        map.get(name)
-            .and_then(Value::as_str)
-            .ok_or_else(|| ConfigError::InvalidValue {
-                key: join(BACKUP_KEY, name),
-                message: "missing or invalid string".into(),
-            })
-    };
-    let endpoint_raw = str_field("endpoint")?.trim();
-    let endpoint = url::Url::parse(endpoint_raw).map_err(|err| ConfigError::InvalidValue {
-        key: "backup.endpoint".into(),
-        message: err.to_string(),
-    })?;
-    let region = str_field("region")?.trim().to_owned();
-    let bucket = str_field("bucket")?.to_owned();
-    let access_key_id = SecretValue::new(secrets.resolve(str_field("access_key_id")?)?);
-    let secret_access_key = SecretValue::new(secrets.resolve(str_field("secret_access_key")?)?);
-    let age_recipient = age::x25519::Recipient::from_str(str_field("age_recipient")?.trim())
-        .map_err(|err| ConfigError::InvalidValue {
-            key: "backup.age_recipient".into(),
+    let wire: BackupWire =
+        serde_yaml_ng::from_value(raw.clone()).map_err(|_| ConfigError::InvalidValue {
+            key: BACKUP_KEY.into(),
+            message: "expected a valid backup mapping".into(),
+        })?;
+    let endpoint =
+        url::Url::parse(wire.endpoint.trim()).map_err(|err| ConfigError::InvalidValue {
+            key: "backup.endpoint".into(),
             message: err.to_string(),
         })?;
-    let prefix = map
-        .get("prefix")
-        .filter(|v| !v.is_null())
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let keep_u32 = match map.get("keep").filter(|v| !v.is_null()) {
-        Some(v) => v
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| ConfigError::InvalidValue {
-                key: "backup.keep".into(),
-                message: "expected a positive integer".into(),
-            })?,
-        None => DEFAULT_BACKUP_KEEP,
-    };
-    let keep = NonZeroU32::new(keep_u32).ok_or_else(|| ConfigError::InvalidValue {
-        key: "backup.keep".into(),
-        message: "expected a positive integer".into(),
-    })?;
-    let time = match map.get("time").filter(|v| !v.is_null()) {
-        Some(v) => {
-            let text = v.as_str().ok_or_else(|| ConfigError::InvalidValue {
-                key: "backup.time".into(),
-                message: "expected HH:MM string".into(),
-            })?;
-            BackupTime::parse(text).map_err(|message| ConfigError::InvalidValue {
-                key: "backup.time".into(),
-                message: message.into(),
-            })?
+    let access_key_id = SecretValue::new(secrets.resolve(&wire.access_key_id)?);
+    let secret_access_key = SecretValue::new(secrets.resolve(&wire.secret_access_key)?);
+    let age_recipient =
+        age::x25519::Recipient::from_str(wire.age_recipient.trim()).map_err(|err| {
+            ConfigError::InvalidValue {
+                key: "backup.age_recipient".into(),
+                message: err.to_string(),
+            }
+        })?;
+    let keep = NonZeroU32::new(wire.keep.unwrap_or(DEFAULT_BACKUP_KEEP)).ok_or_else(|| {
+        ConfigError::InvalidValue {
+            key: "backup.keep".into(),
+            message: "expected a positive integer".into(),
         }
+    })?;
+    let time = match wire.time {
+        Some(text) => BackupTime::parse(&text).map_err(|message| ConfigError::InvalidValue {
+            key: "backup.time".into(),
+            message: message.into(),
+        })?,
         None => BackupTime::default(),
     };
     Ok(BackupConfig {
         endpoint,
-        region,
-        bucket,
+        region: wire.region.trim().to_owned(),
+        bucket: wire.bucket,
         access_key_id,
         secret_access_key,
         age_recipient,
-        prefix,
+        prefix: wire.prefix,
         keep,
         time,
     })
@@ -631,6 +594,32 @@ mod tests {
         assert_eq!(
             view["secret_access_key"].as_str(),
             Some("<protected-file reference>")
+        );
+    }
+
+    #[test]
+    fn config_get_redacts_embedded_credentials_in_backup_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let recipient = test_recipient();
+        let yaml = [
+            format!("schema_version: {GLOBAL_SCHEMA_VERSION}"),
+            "backup:".to_owned(),
+            "  endpoint: https://user:topsecret@s3.example.test/path?token=leaked#frag".to_owned(),
+            "  region: us-east-1".to_owned(),
+            "  bucket: test".to_owned(),
+            "  access_key_id: ${BACKUP_KEY_ID}".to_owned(),
+            "  secret_access_key: ${BACKUP_SECRET}".to_owned(),
+            format!("  age_recipient: {recipient}"),
+            String::new(),
+        ]
+        .join("\n");
+        crate::fsx::atomic_write(&home.global_config(), yaml.as_bytes()).unwrap();
+        let cfg = Configuration::load_global(&home).unwrap();
+        let view = cfg.get(Some("backup"), &Env::default()).unwrap();
+        assert_eq!(
+            view["endpoint"].as_str(),
+            Some("https://s3.example.test/path")
         );
     }
 }

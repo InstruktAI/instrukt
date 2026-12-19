@@ -127,26 +127,6 @@ pub(super) struct Classification {
     pub domain: DocDomain,
 }
 
-/// Who a baseline manifest belongs to.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum BaselineOwner {
-    /// `docs/system/baseline.md`, `docs/domain/<domain>/baseline.md` or
-    /// their `baseline-progressive.md`.
-    Domain(DomainName),
-    /// `docs/project/baseline.md`.
-    Project,
-}
-
-impl BaselineOwner {
-    /// The position the manifest stands in.
-    pub fn position(&self) -> Position {
-        match self {
-            BaselineOwner::Domain(domain) => Position::of_domain(domain),
-            BaselineOwner::Project => Position::Project,
-        }
-    }
-}
-
 /// Why a Markdown file under `docs/` yields no identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Unplaced {
@@ -169,10 +149,6 @@ pub(super) enum Unplaced {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Placement {
     Snippet(Classification),
-    Baseline {
-        owner: BaselineOwner,
-        progressive: bool,
-    },
     /// Under a published position's `workflow/`: not a snippet.
     Workflow,
     Unplaced(Unplaced),
@@ -257,10 +233,6 @@ fn place_published(domain_name: DomainName, after: &[&str]) -> Placement {
     let domain = domain_name.as_str().to_owned();
     match after {
         ["workflow", ..] => Placement::Workflow,
-        [name @ ("baseline" | "baseline-progressive")] => Placement::Baseline {
-            owner: BaselineOwner::Domain(domain_name),
-            progressive: *name == "baseline-progressive",
-        },
         [taxonomy, rest @ ..] if !rest.is_empty() => match Taxonomy::from_dir(taxonomy) {
             Some(taxonomy) => classify(
                 format!("{domain}/{}/{}", taxonomy.dir(), rest.join("/")),
@@ -277,10 +249,6 @@ fn place_published(domain_name: DomainName, after: &[&str]) -> Placement {
 
 fn place_project(tail: &[&str], project: Option<&ProjectSlug>) -> Placement {
     match tail {
-        ["baseline"] => Placement::Baseline {
-            owner: BaselineOwner::Project,
-            progressive: false,
-        },
         [taxonomy, rest @ ..] if !rest.is_empty() => {
             let Some(taxonomy) = Taxonomy::from_dir(taxonomy) else {
                 return Placement::Unplaced(Unplaced::UnknownTaxonomy((*taxonomy).to_owned()));
@@ -421,21 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn manifests_workflow_and_skipped_paths_are_recognised() {
-        assert!(matches!(
-            place("docs/domain/sdlc/baseline-progressive.md", None),
-            Some(Placement::Baseline {
-                progressive: true,
-                ..
-            })
-        ));
-        assert!(matches!(
-            place("docs/project/baseline.md", None),
-            Some(Placement::Baseline {
-                owner: BaselineOwner::Project,
-                ..
-            })
-        ));
+    fn workflow_and_skipped_paths_are_recognised() {
         assert_eq!(
             place("docs/domain/sdlc/workflow/templates/a.md", None),
             Some(Placement::Workflow)

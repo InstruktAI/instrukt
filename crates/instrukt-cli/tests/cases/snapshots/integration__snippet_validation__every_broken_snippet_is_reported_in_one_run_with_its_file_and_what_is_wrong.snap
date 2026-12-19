@@ -2,9 +2,6 @@
 source: crates/instrukt-cli/tests/cases/snippet-validation.rs
 expression: run.out
 ---
-docs/domain/acme/baseline-progressive.md: baseline-line-invalid: not a reference
-docs/domain/acme/baseline-progressive.md: baseline-out-of-order: ~/.instrukt/docs/acme/principle/shape.md
-docs/domain/acme/baseline-progressive.md: baseline-already-carried: ~/.instrukt/docs/acme/policy/rules.md
 docs/domain/acme/concept/across.md: reference-local-from-published: project/demo/design/shape: acme references only acme, general and system
 docs/domain/acme/concept/across.md: reference-direction-invalid: ops/principle/far: acme references only acme, general and system
 docs/domain/acme/concept/bare.md: frontmatter-description-missing
@@ -24,7 +21,6 @@ docs/domain/acme/principle/shape.md: structure-section-missing: Tensions, requir
 docs/domain/acme/principle/shape.md: structure-section-unknown: Extra, outside the schema of docs/domain/acme/principle; see `instrukt docs schema docs/domain/acme/principle`
 docs/domain/acme/principle/shape.md: structure-see-also-not-last
 docs/domain/acme/procedure/both.md: frontmatter-activation-conflict
-docs/domain/acme/procedure/ghostly.md: frontmatter-dispatch-invalid: obsolete dispatch; use agents.yaml role selection
 docs/domain/acme/procedure/work/overview.md: procedure-subprocedure-required: acme/procedure/work/overview requires acme/procedure/work/step
 docs/domain/acme/workflow/workflow.yaml: workflow-schema-invalid: orchestrator: required key `orchestrator` is missing
 docs/domain/acme/workflow/workflow.yaml: workflow-schema-invalid: requires: required key `requires` is missing
@@ -39,8 +35,6 @@ docs/project/adr/0001-choice.md: frontmatter-adr-number-invalid
 docs/project/adr/0002-pending.later.md: pending-carrier-on-adr: companion
 docs/project/adr/0002-pending.md: pending-carrier-on-adr: delivered_by
 docs/project/adr/0002-pending.md: pending-carrier-on-adr: planned
-docs/project/baseline.md: baseline-out-of-order: ~/.instrukt/docs/acme/principle/care.md
-docs/project/baseline.md: baseline-already-carried: ~/.instrukt/docs/acme/principle/care.md
 docs/project/concept/dependency.md: skill-reference-invalid: acme/principle/session: missing or outside the declared body; dependency chain: project/demo/concept/way -> project/demo/concept/dependency
 docs/project/concept/elsewhere.md: reference-direction-invalid: project/other/design/shape: project references only its own project, system and domains
 docs/project/spec/pending.Not_A_Slug.md: pending-slug-invalid: Not_A_Slug
@@ -62,7 +56,6 @@ notice: docs/domain/acme/policy/authored.md: unreferenced-snippet: acme/policy/a
 notice: docs/domain/acme/policy/refs.md: unreferenced-snippet: acme/policy/refs
 notice: docs/domain/acme/principle/shape.md: unreferenced-snippet: acme/principle/shape
 notice: docs/domain/acme/procedure/both.md: unreferenced-snippet: acme/procedure/both
-notice: docs/domain/acme/procedure/ghostly.md: unreferenced-snippet: acme/procedure/ghostly
 notice: docs/project/adr/0001-choice.md: unreferenced-snippet: project/demo/adr/0001-choice
 notice: docs/project/concept/elsewhere.md: unreferenced-snippet: project/demo/concept/elsewhere
 notice: docs/project/concept/home.md: unreferenced-snippet: project/demo/concept/home

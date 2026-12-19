@@ -269,11 +269,6 @@ impl Graph {
             .iter()
             .filter(move |node| normalize_path(&node.source_file) == file)
     }
-
-    /// The nodes with id `id` (an engine may repeat an id).
-    pub fn nodes_with_id<'g>(&'g self, id: &'g str) -> impl Iterator<Item = &'g Node> + 'g {
-        self.nodes.iter().filter(move |node| node.id == id)
-    }
 }
 
 fn list<'d>(

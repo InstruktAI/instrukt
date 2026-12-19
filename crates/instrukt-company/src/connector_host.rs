@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::mpsc::Sender as AsyncSender;
 use tokio::sync::{Notify, oneshot, watch};
-use tokio::task::{JoinHandle, block_in_place};
+use tokio::task::JoinHandle;
 
 use instrukt_connector::{
     Clock, Connector, ConnectorError, Declared, Inbox, Incoming, Kind, PermissionCheck,
@@ -267,40 +267,47 @@ struct Hosted {
     exited: oneshot::Receiver<()>,
     identity: ConnectorIdentity,
     stop: watch::Sender<bool>,
+    status_state: Arc<std::sync::Mutex<ConnectorStatusState>>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ConnectorStatusState {
-    status: Option<ConnectionState>,
+    status: ConnectionState,
     runtime_failure: Option<String>,
     permission_finding: Option<String>,
 }
 
+impl Default for ConnectorStatusState {
+    fn default() -> Self {
+        Self {
+            status: ConnectionState::Connecting,
+            runtime_failure: None,
+            permission_finding: None,
+        }
+    }
+}
+
 impl ConnectorStatusState {
-    fn record_state(&mut self, status: ConnectionState, failure: Option<&str>) -> Option<String> {
-        self.status = Some(status);
+    fn record_state(&mut self, status: ConnectionState, failure: Option<&str>) {
+        self.status = status;
         self.runtime_failure = failure.map(str::to_owned);
         if status == ConnectionState::Stopped {
             self.permission_finding = None;
         }
-        combine_failures(
-            self.runtime_failure.as_deref(),
-            self.permission_finding.as_deref(),
-        )
     }
 
-    fn record_permission_finding(
-        &mut self,
-        finding: Option<String>,
-    ) -> Option<(ConnectionState, Option<String>)> {
+    fn record_permission_finding(&mut self, finding: Option<String>) {
         self.permission_finding = finding;
-        self.status.map(|status| {
-            let effective = combine_failures(
+    }
+
+    fn snapshot(&self) -> (ConnectionState, Option<String>) {
+        (
+            self.status,
+            combine_failures(
                 self.runtime_failure.as_deref(),
                 self.permission_finding.as_deref(),
-            );
-            (status, effective)
-        })
+            ),
+        )
     }
 }
 
@@ -328,7 +335,8 @@ struct Connection {
     env: Env,
     company: ProjectSlug,
     key: String,
-    status_state: std::sync::Mutex<ConnectorStatusState>,
+    status_state: Arc<std::sync::Mutex<ConnectorStatusState>>,
+    supervise: AsyncSender<()>,
 }
 
 impl Connection {
@@ -338,39 +346,19 @@ impl Connection {
     }
 
     fn state(&self, status: ConnectionState, failure: Option<&str>) {
-        let effective = self
-            .status_state
+        self.status_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .record_state(status, failure);
-        block_in_place(|| {
-            state(
-                &self.home,
-                &self.company,
-                &self.key,
-                status,
-                effective.as_deref(),
-            )
-        });
+        let _ = self.supervise.try_send(());
     }
 
     pub(super) fn set_permission_finding(&self, finding: Option<String>) {
-        let update = self
-            .status_state
+        self.status_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .record_permission_finding(finding);
-        if let Some((status, effective)) = update {
-            block_in_place(|| {
-                state(
-                    &self.home,
-                    &self.company,
-                    &self.key,
-                    status,
-                    effective.as_deref(),
-                )
-            });
-        }
+        let _ = self.supervise.try_send(());
     }
 }
 
@@ -400,7 +388,7 @@ pub struct Connections {
     supervise: AsyncSender<()>,
     meter: instrukt_outside::CallMeter,
     hosted: Vec<Hosted>,
-    published: Vec<(String, String)>,
+    published: Vec<instrukt_runner::runner::HostedConnector>,
 }
 
 impl Connections {
@@ -428,6 +416,7 @@ impl Connections {
     }
 
     fn spawn(&self, company: ProjectSlug, key: String, identity: ConnectorIdentity) -> Hosted {
+        let status_state = Arc::new(std::sync::Mutex::new(ConnectorStatusState::default()));
         let connection = Arc::new(Connection {
             home: self.home.clone(),
             current: self.current.clone(),
@@ -438,7 +427,8 @@ impl Connections {
             env: self.env.clone(),
             company: company.clone(),
             key: key.clone(),
-            status_state: Default::default(),
+            status_state: Arc::clone(&status_state),
+            supervise: self.supervise.clone(),
         });
         let (stop, mut shutdown) = watch::channel(false);
         let (exit, exited) = oneshot::channel();
@@ -488,6 +478,7 @@ impl Connections {
             exited,
             identity,
             stop,
+            status_state,
         }
     }
 
@@ -527,12 +518,25 @@ impl Connections {
             };
             self.hosted.push(self.spawn(company, key, identity));
         }
-        let hosted: Vec<_> = self
+        let mut hosted: Vec<instrukt_runner::runner::HostedConnector> = self
             .hosted
             .iter()
             .filter(|hosted| !*hosted.stop.borrow())
-            .map(|hosted| (hosted.company.to_string(), hosted.key.clone()))
+            .map(|hosted| {
+                let (state, failure) = hosted
+                    .status_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .snapshot();
+                instrukt_runner::runner::HostedConnector {
+                    company: hosted.company.to_string(),
+                    connector: hosted.key.clone(),
+                    state: state.as_str().to_owned(),
+                    failure,
+                }
+            })
             .collect();
+        hosted.sort_by(|a, b| (&a.company, &a.connector).cmp(&(&b.company, &b.connector)));
         if hosted != self.published {
             match instrukt_runner::runner::publish_hosted(&self.home, &hosted) {
                 Ok(()) => self.published = hosted,
@@ -608,18 +612,10 @@ impl Drop for Connections {
             }
         }
         self.flush_meter();
-    }
-}
-
-fn state(
-    home: &Home,
-    company: &ProjectSlug,
-    key: &str,
-    status: ConnectionState,
-    failure: Option<&str>,
-) {
-    if let Err(error) = conversations::connector_state(home, company, key, status, failure) {
-        tracing::warn!(target: LOG_TARGET, event = "connector_state_unrecorded", company = %company, error = %error);
+        if !self.published.is_empty() {
+            let _ = instrukt_runner::runner::publish_hosted(&self.home, &[]);
+            self.published.clear();
+        }
     }
 }
 
@@ -746,31 +742,32 @@ mod tests {
     #[test]
     fn status_state_preserves_permission_finding_until_cleared_or_stopped() {
         let mut status = ConnectorStatusState::default();
+        status.record_permission_finding(Some("degraded".into()));
         assert_eq!(
-            status.record_permission_finding(Some("degraded".into())),
-            None
+            status.snapshot(),
+            (ConnectionState::Connecting, Some("degraded".into()))
         );
-        assert!(
-            status
-                .record_state(ConnectionState::Connecting, None)
-                .is_some()
-        );
-        assert!(
-            status
-                .record_state(ConnectionState::Connected, None)
-                .is_some()
-        );
+        status.record_state(ConnectionState::Connecting, None);
         assert_eq!(
-            status.record_permission_finding(None),
-            Some((ConnectionState::Connected, None))
+            status.snapshot(),
+            (ConnectionState::Connecting, Some("degraded".into()))
         );
-        assert!(
-            status
-                .record_permission_finding(Some("degraded".into()))
-                .is_some_and(|(s, f)| s == ConnectionState::Connected && f.is_some())
+        status.record_state(ConnectionState::Connected, None);
+        assert_eq!(
+            status.snapshot(),
+            (ConnectionState::Connected, Some("degraded".into()))
         );
-        assert_eq!(status.record_state(ConnectionState::Stopped, None), None);
-        assert_eq!(status.record_state(ConnectionState::Connecting, None), None);
+        status.record_permission_finding(None);
+        assert_eq!(status.snapshot(), (ConnectionState::Connected, None));
+        status.record_permission_finding(Some("degraded".into()));
+        assert_eq!(
+            status.snapshot(),
+            (ConnectionState::Connected, Some("degraded".into()))
+        );
+        status.record_state(ConnectionState::Stopped, None);
+        assert_eq!(status.snapshot(), (ConnectionState::Stopped, None));
+        status.record_state(ConnectionState::Connecting, None);
+        assert_eq!(status.snapshot(), (ConnectionState::Connecting, None));
     }
 
     #[test]
@@ -858,13 +855,14 @@ mod tests {
             ),
         )
         .unwrap();
-        instrukt_core::git::run(&company_dir, ["init", "--quiet", "--initial-branch=main"])
+        instrukt_test_support::repo::git(
+            &company_dir,
+            ["init", "--quiet", "--initial-branch=main"],
+        )
+        .unwrap();
+        instrukt_test_support::repo::git(&company_dir, ["add", COMPANY_DOCUMENT]).unwrap();
+        instrukt_test_support::repo::git(&company_dir, ["commit", "--quiet", "-m", "init company"])
             .unwrap();
-        instrukt_core::git::run(&company_dir, ["config", "user.email", "test@example.com"])
-            .unwrap();
-        instrukt_core::git::run(&company_dir, ["config", "user.name", "Test"]).unwrap();
-        instrukt_core::git::run(&company_dir, ["add", COMPANY_DOCUMENT]).unwrap();
-        instrukt_core::git::run(&company_dir, ["commit", "--quiet", "-m", "init company"]).unwrap();
         instrukt_core::fsx::write(
             home.index_file(),
             "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",

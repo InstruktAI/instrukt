@@ -87,7 +87,7 @@ IDs reports each of them.
 
 ### Pending documentation source
 
-`docs index --target <slug>` and `docs get <id> --target <slug>` read the todo's recorded `<slug>/work` worktree (falling back to a legacy prepare worktree during upgrade), including unpublished new snippets and pending companions. They never substitute the main checkout for an unresolved todo workspace. Pending documentation folds into the current contract on `main` when the todo delivers through `integrate`.
+`docs index --target <slug>` and `docs get <id> --target <slug>` read the todo's recorded `<slug>/work` worktree, including unpublished new snippets and pending companions. They never substitute the main checkout for an unresolved todo workspace. Pending documentation folds into the current contract on `main` when the todo delivers through `integrate`.
 
 ### Get
 

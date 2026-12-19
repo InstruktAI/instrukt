@@ -13,7 +13,6 @@ http.workspace = true
 httpdate.workspace = true
 hyper-util.workspace = true
 jiff.workspace = true
-octocrab.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 thiserror.workspace = true

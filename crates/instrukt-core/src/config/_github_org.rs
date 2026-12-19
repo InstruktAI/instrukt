@@ -59,6 +59,7 @@ pub fn admit_github_org(
             key: GITHUB_ORG_KEY.to_owned(),
             kind: FindingKind::InvalidValue,
             message,
+            door: super::_error::FindingDoor::ConfigValidate,
         }]))),
     }
 }

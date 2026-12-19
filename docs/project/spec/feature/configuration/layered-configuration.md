@@ -765,11 +765,9 @@ with `--global` answers from the global layer alone. Writes address one layer
   declaration lacks guarded purge support, naming the runtime and missing
   capability (`project/instrukt/spec/domain/runtime`). A write enabling that
   setting, or selecting such a runtime while enabled, is refused with the same
-  finding;
+  finding; or
 - a malformed purge window, naming the setting and expected grammar, or a
-  span outside the representable range, naming the setting and range failure; or
-- the retired `runner.archive_finished_after` key in a current-shape document,
-  directing the operator to the explicit destructive-retention setting.
+  span outside the representable range, naming the setting and range failure.
 
 The compiled-capability finding withholds only thread retention: wherever the
 machine layer is admitted, a layer whose only findings are that capability

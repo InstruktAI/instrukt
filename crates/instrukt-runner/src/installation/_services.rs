@@ -417,8 +417,10 @@ fn discover_under(
                 .into_iter()
                 .map(|port| receiver_unit(&request, port))
                 .collect(),
-            // A runtime project is no service of any scheduler.
-            ResourceKind::Graphify | ResourceKind::RuntimeProject => vec![],
+            // Graphify, runtime projects, and platform docs are no services of any scheduler.
+            ResourceKind::Graphify | ResourceKind::RuntimeProject | ResourceKind::PlatformDocs => {
+                vec![]
+            }
         };
         for candidate in candidates {
             if candidate.present()? {
@@ -1849,6 +1851,7 @@ mod tests {
             migrated: false,
             defer_runner_restart: false,
             meter: &meter,
+            release_docs: None,
         };
         let work_dir = root.join("work&dir");
         let stt = transcription(

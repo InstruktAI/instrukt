@@ -1,6 +1,8 @@
 //! Isolated-home admission and secret-resolution integration checks for global
 //! `llm.transcription` configuration.
 
+mod common;
+
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
@@ -33,11 +35,9 @@ fn admitted_load_isolates_invalid_transcription_from_screening_and_todos()
             "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: proj\ngithub: {{repository: acme/proj}}\n",
         ),
     )?;
-    instrukt_core::git::run(&checkout, ["init", "--quiet", "--initial-branch=main"])?;
-    instrukt_core::git::run(&checkout, ["config", "user.email", "test@example.com"])?;
-    instrukt_core::git::run(&checkout, ["config", "user.name", "Test"])?;
-    instrukt_core::git::run(&checkout, ["add", CONFIG_FILE_NAME])?;
-    instrukt_core::git::run(&checkout, ["commit", "--quiet", "-m", "init proj"])?;
+    common::git(&checkout, ["init", "--quiet", "--initial-branch=main"])?;
+    common::git(&checkout, ["add", CONFIG_FILE_NAME])?;
+    common::git(&checkout, ["commit", "--quiet", "-m", "init proj"])?;
     fsx::create_dir_all(home.publication_state_dir())?;
     let record = PublishedRecord {
         project: ProjectSlug::parse("proj")?,

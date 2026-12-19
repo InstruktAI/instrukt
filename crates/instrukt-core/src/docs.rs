@@ -23,8 +23,7 @@
 //!   and its [`PositionSchema`] (`schema.yaml`), parsed with the keys
 //!   each position allows; the root rules and a position's schema
 //!   resolve to the [`EffectiveSchema`] each snippet is held to;
-//! - [`BaselineManifest`]s and whether a reference resolves
-//!   ([`Corpus::resolves`]).
+//! - whether a reference resolves ([`Corpus::resolves`]).
 //!
 //! Rendering — the read pipeline's text steps, shared by `docs get` and by
 //! publication's compilation of bundles and entrypoints:
@@ -100,16 +99,15 @@ mod _validate;
 
 use std::path::PathBuf;
 
-pub use _corpus::{
-    BaselineManifest, Companion, Corpus, Lens, PendingBlock, Snippet, SourceFile, Version, View,
-};
+pub use _corpus::{Companion, Corpus, Lens, PendingBlock, Snippet, SourceFile, Version, View};
 pub(crate) use _directives::unsupported_directives;
 pub use _finding::{Finding, FindingCode, Notice, NoticeCode};
 pub use _fold::{FoldOutcome, fold};
+pub(crate) use _fold::{apply_plan as apply_fold, plan_tree as plan_fold};
+pub(crate) use _frontmatter::parse_mapping;
 pub use _frontmatter::{Frontmatter, Parameter, ProcedureEntry, Visibility};
 pub use _identity::{
-    BaselineOwner, DocDomain, Scope, Taxonomy, published_destination, published_origin,
-    published_source,
+    DocDomain, Scope, Taxonomy, published_destination, published_origin, published_source,
 };
 pub use _position::{
     AgentCli, DomainIndex, FolderSections, INDEX_FILE, Position, PositionIndex, PositionSchema,
@@ -233,8 +231,6 @@ use crate::publication::PublicationStateError;
 pub enum DocsError {
     #[error(transparent)]
     UnitResolution(Box<crate::publication::PublicationError>),
-    #[error(transparent)]
-    StateDb(#[from] crate::state_db::StateDbError),
     #[error(transparent)]
     Config(#[from] ConfigError),
     /// A project needs a domain no adopted docs repository publishes on

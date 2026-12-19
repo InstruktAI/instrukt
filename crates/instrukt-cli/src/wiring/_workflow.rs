@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use instrukt_core::interfaces::FlavorRoles;
-use instrukt_runner::interfaces::{WorkflowAssignments, WorktreeStandings};
 use instrukt_todos::evidence::WorkEvidence;
 use instrukt_todos::workflow::{SelectedFlavorRoles, Workflow, todos_enabled};
 
@@ -27,32 +26,12 @@ pub(super) fn available_flavor_roles(ctx: &Ctx) -> Arc<dyn FlavorRoles> {
     Arc::new(SelectedFlavorRoles::new(ctx.home.clone()))
 }
 
-/// The runner-declared workflow interface, reading work's evidence. The
-/// runner checks `modules.todos` per project; without work's evidence
-/// there is nothing to derive from.
-pub(super) fn assignments(
+/// Shared workflow instance serving both `WorkflowAssignments` and
+/// `WorktreeStandings` in the runner.
+pub(super) fn runner_workflow(
     ctx: &Ctx,
-    evidence: Option<Arc<dyn WorkEvidence>>,
-) -> anyhow::Result<Option<Arc<dyn WorkflowAssignments>>> {
-    Ok(
-        runner_workflow(ctx, evidence)?
-            .map(|workflow| -> Arc<dyn WorkflowAssignments> { workflow }),
-    )
-}
-
-/// The runner-declared worktree standing, reading work's evidence, for
-/// worktree reclamation.
-pub(super) fn standings(
-    ctx: &Ctx,
-    evidence: Option<Arc<dyn WorkEvidence>>,
-) -> anyhow::Result<Option<Arc<dyn WorktreeStandings>>> {
-    Ok(runner_workflow(ctx, evidence)?.map(|workflow| -> Arc<dyn WorktreeStandings> { workflow }))
-}
-
-fn runner_workflow(
-    ctx: &Ctx,
-    evidence: Option<Arc<dyn WorkEvidence>>,
-) -> anyhow::Result<Option<Arc<Workflow>>> {
+    evidence: Arc<dyn WorkEvidence>,
+) -> anyhow::Result<Arc<Workflow>> {
     let env = super::environment(ctx)?;
-    Ok(evidence.map(|evidence| Arc::new(Workflow::new(ctx.home.clone(), evidence, env))))
+    Ok(Arc::new(Workflow::new(ctx.home.clone(), evidence, env)))
 }

@@ -228,14 +228,21 @@ fact, owned by `project/instrukt/spec/feature/work/dependencies-and-holds`.
 `instrukt todo remove <slug>` withdraws work from default reads while retaining
 its identity, state, artifacts and versions during a fixed seven-day recovery
 window. Working resources (worktree, branch and workspace) are released
-immediately. A todo's workspace is `<project>/.instrukt/workspace/<slug>/`, the
-directory run-task writes to; an empty workspace is removed. Withdrawal never
-deletes a worktree holding uncommitted changes or a workspace holding files:
-it is refused and names that location. The withdrawal records what it is about to
-release before it releases anything; until it ends, other changes to the todo
-are refused, and a withdrawal interrupted part-way is completed by running
-`instrukt todo remove <slug>` again. The next runner tick or todo command after the window expires
-purges the retained local record; recovery after that window is not promised.
+immediately under the shared per-computer lock
+`~/.instrukt/state/worktree-release.lock`, outside the writer lock. A todo's
+workspace is `<project>/.instrukt/workspace/<slug>/`, the directory run-task
+writes to; an empty workspace is removed. Withdrawal never deletes a worktree
+holding uncommitted changes, a locked worktree, or a workspace holding files:
+it is refused before releasing the branch and names that location. Withdrawal
+records no separate intent table or git marker ref (`sdlc/policy/state-storage`):
+it releases each clean worktree via git's own move-aside-and-remove primitive,
+removes an empty workspace directory, records the todo's withdrawal in
+`state/instrukt.db` together with the work branch's head as its durable
+recovery commit before deleting the local work branch compare-and-delete
+against that head, and lets a retry after interruption proceed from what git
+and the state database show. The next runner tick or todo command after the
+window expires purges the retained local record; recovery after that window is
+not promised.
 `instrukt todo reactivate` restores retained work by identity or an unambiguous
 slug; a live same-slug entry prevents ambiguous restoration. Removal does not
 erase the associated GitHub issue or its history. The withdrawing agent
@@ -280,12 +287,14 @@ git shows of the worktree and of each branch whether it is still there, and a
 release that stopped part-way is continued by the next from what git shows
 (`sdlc/policy/state-storage`).
 
-One such release runs at a time on a computer. Work holds the per-computer
-lock `~/.instrukt/state/delivered-release.lock` for the length of a release,
-across its git and network steps and outside the writer lock. It takes the
-lock without waiting: a release asked for while another holds it does nothing,
-the cleanup stays owed, and the runner asks again on its next invocation. No
-command takes this lock.
+One worktree release runs at a time on a computer. Todo withdrawal,
+delivered-todo cleanup, and background merged ad-hoc worktree reclamation share
+the single per-computer lock `~/.instrukt/state/worktree-release.lock`, held
+across git and network steps and outside the writer lock (`worktree-release` →
+`writer` order). Interactive withdrawal acquires it blocking; background
+delivered-todo release takes it without waiting so a release asked for while
+another holds it does nothing, the cleanup stays owed, and the runner asks
+again on its next invocation.
 
 Prior slugs are retained with the immutable todo identity in the work record. Pending-document target reads use that history and the recorded workspace assignment, preserving original `<slug>/work` (and legacy prepare) branches and ownership across successive renames.
 

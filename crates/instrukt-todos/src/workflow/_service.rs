@@ -824,15 +824,17 @@ mod tests {
             ),
         )
         .unwrap();
-        git::run(&repo_dir, ["init", "-q"]).unwrap();
-        git::run(&repo_dir, ["config", "user.email", "test@example.com"]).unwrap();
-        git::run(&repo_dir, ["config", "user.name", "Test"]).unwrap();
+        instrukt_test_support::repo::git(&repo_dir, ["init", "-q"]).unwrap();
         std::fs::write(repo_dir.join("README.md"), "hi\n").unwrap();
-        git::run(&repo_dir, ["add", "README.md"]).unwrap();
-        git::run(&repo_dir, ["commit", "-q", "-m", "init"]).unwrap();
-        let head =
-            CommitSha::parse(git::run(&repo_dir, ["rev-parse", "HEAD"]).unwrap().trim()).unwrap();
-        git::run(&repo_dir, ["branch", "add-login/work"]).unwrap();
+        instrukt_test_support::repo::git(&repo_dir, ["add", "README.md"]).unwrap();
+        instrukt_test_support::repo::git(&repo_dir, ["commit", "-q", "-m", "init"]).unwrap();
+        let head = CommitSha::parse(
+            instrukt_test_support::repo::git(&repo_dir, ["rev-parse", "HEAD"])
+                .unwrap()
+                .trim(),
+        )
+        .unwrap();
+        instrukt_test_support::repo::git(&repo_dir, ["branch", "add-login/work"]).unwrap();
 
         let project = ProjectRef {
             slug: ProjectSlug::parse("demo").unwrap(),
