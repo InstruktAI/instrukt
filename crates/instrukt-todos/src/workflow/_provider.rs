@@ -708,35 +708,11 @@ impl<'e> Ledger<'e> {
     }
 
     fn latest_invalidation(&self, phase: PreparationReview) -> Option<usize> {
+        let seq = crate::evidence::latest_invalidation_seq(&self.evidence.stamps, phase)?;
         self.evidence
             .stamps
             .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(i, s)| match &s.fact {
-                StampFact::Kickback {
-                    invalidated_reviews,
-                    ..
-                } if invalidated_reviews.contains(&phase) => Some(i),
-                StampFact::DriftReviewed {
-                    artifact,
-                    class: DriftClass::Substantive,
-                    ..
-                } if invalidates_phase(artifact.as_str(), phase) => Some(i),
-                _ => None,
-            })
-    }
-}
-
-fn invalidates_phase(artifact: &str, phase: PreparationReview) -> bool {
-    match artifact {
-        artifact_names::PRD => true,
-        artifact_names::ARCHITECTURE => matches!(
-            phase,
-            PreparationReview::ArchitectureReview | PreparationReview::PlanReview
-        ),
-        artifact_names::IMPLEMENTATION_PLAN => phase == PreparationReview::PlanReview,
-        _ => false,
+            .rposition(|stamp| stamp.sequence == seq)
     }
 }
 
@@ -816,29 +792,6 @@ pub fn task_approval_satisfied(evidence: &TodoEvidence) -> bool {
     authorized_task_plan(evidence).is_some()
 }
 
-/// Whether the todo carries a standing `plan_review: approve` verdict for its
-/// current `implementation-plan` and `plan-review-findings`.
-fn plan_approved(ledger: &Ledger<'_>) -> bool {
-    ledger
-        .latest_after(
-            ledger.latest_invalidation(PreparationReview::PlanReview),
-            |fact| match fact {
-                StampFact::PreparationVerdict {
-                    phase: PreparationReview::PlanReview,
-                    verdict,
-                    target,
-                    report,
-                } => Some((*verdict, target, report)),
-                _ => None,
-            },
-        )
-        .is_some_and(|(verdict, target, report)| {
-            verdict == ReviewVerdict::Approve
-                && ledger.current(artifact_names::IMPLEMENTATION_PLAN) == Some(target)
-                && ledger.current(artifact_names::PLAN_REVIEW_FINDINGS) == Some(report)
-        })
-}
-
 /// The latest human irreversibility sign-off bound to the current preparation
 /// digest and strictly following the latest preparation artifact version.
 pub fn current_irreversibility_sign_off(
@@ -880,13 +833,8 @@ pub fn waiting_for_irreversibility_sign_off(evidence: &TodoEvidence, setting_on:
     {
         return false;
     }
-    if crate::evidence::in_active_build(&evidence.stamps, &evidence.artifacts)
+    crate::evidence::in_active_build(&evidence.stamps, &evidence.artifacts)
         || crate::evidence::current_irreversibility_wait(&evidence.stamps, &evidence.artifacts)
-    {
-        return true;
-    }
-    let ledger = Ledger::new(evidence);
-    plan_approved(&ledger) && prd_approval_satisfied(evidence)
 }
 
 /// Pure derivation of the lifecycle phase (`prep` or `work`) a todo's current
@@ -901,13 +849,8 @@ pub fn dispatch_phase(evidence: &TodoEvidence) -> AutostartPhase {
     }
     if crate::evidence::work_gate_released(&evidence.stamps, &evidence.artifacts)
         || crate::evidence::in_active_build(&evidence.stamps, &evidence.artifacts)
-    {
-        return AutostartPhase::Work;
-    }
-    let ledger = Ledger::new(evidence);
-    if (plan_approved(&ledger)
-        || crate::evidence::current_irreversibility_wait(&evidence.stamps, &evidence.artifacts))
-        && prd_approval_satisfied(evidence)
+        || (crate::evidence::current_irreversibility_wait(&evidence.stamps, &evidence.artifacts)
+            && prd_approval_satisfied(evidence))
     {
         AutostartPhase::Work
     } else {
@@ -2109,7 +2052,7 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_phase_is_work_when_plan_review_approved_and_prd_satisfied() {
+    fn dispatch_phase_stays_prep_on_plan_review_approve_without_build_entry() {
         let mut evidence = todo(TodoKind::Feature)
             .artifact(artifact_names::PRD, "prd-v1")
             .artifact(artifact_names::IMPLEMENTATION_PLAN, "plan-v1")
@@ -2138,7 +2081,7 @@ mod tests {
             },
             11,
         ));
-        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Work);
+        assert_eq!(dispatch_phase(&evidence), AutostartPhase::Prep);
     }
 
     #[test]
@@ -2480,7 +2423,8 @@ mod tests {
             assert!(!waiting_for_irreversibility_sign_off(&ev, true), "{kind:?}");
         }
 
-        // Planned feature with approved PRD + approved plan enters wait.
+        // Planned feature enters irreversibility wait via build-entry IrreversibilityWait,
+        // not via optional plan_review alone.
         let mut planned = todo(TodoKind::Feature)
             .artifact(artifact_names::INPUT, "intent")
             .artifact(artifact_names::PRD, "prd-v1")
@@ -2510,6 +2454,14 @@ mod tests {
                 report: digest("ok"),
             },
             12,
+        ));
+        assert!(!waiting_for_irreversibility_sign_off(&planned, true));
+        let prep_digest = crate::evidence::preparation_digest(&planned.artifacts).unwrap();
+        planned.stamps.push(phase_stamp(
+            StampFact::IrreversibilityWait {
+                target: prep_digest,
+            },
+            13,
         ));
         assert!(waiting_for_irreversibility_sign_off(&planned, true));
         assert!(waiting_for_human_approval(&planned, true));

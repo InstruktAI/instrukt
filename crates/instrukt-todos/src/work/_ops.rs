@@ -28,9 +28,8 @@ use super::_withdrawal::{WithdrawalLock, plan_release, release};
 use super::Work;
 use crate::evidence::{
     Actor, ArtifactHistory, ArtifactName, ArtifactVersion, ContentDigest, DependencyDigest,
-    HoldRecord, HoldSource, ModelIdentity, ModelProvenance, PreparationReview, ReviewVerdict,
-    StampFact, StampRecord, TodoStatus, Upstream, VerificationDisposition, artifact_names,
-    upstream_of,
+    HoldRecord, HoldSource, ModelIdentity, ModelProvenance, StampFact, StampRecord, TodoStatus,
+    Upstream, VerificationDisposition, artifact_names, upstream_of,
 };
 
 /// A manual dispatch hold with its required causal reason and person-wait
@@ -157,6 +156,24 @@ pub struct Listing {
     pub has_board: bool,
 }
 
+/// Workflow-derived phase surfaced on each listed todo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListPhase {
+    NotStarted,
+    Preparation,
+    Work,
+}
+
+impl ListPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotStarted => "not started",
+            Self::Preparation => "preparation",
+            Self::Work => "work",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ListEntry {
     pub record: TodoRecord,
@@ -165,6 +182,8 @@ pub struct ListEntry {
     pub ready: bool,
     /// The computer the todo's claim names when that is not this one.
     pub claimed_on: Option<instrukt_core::machine::MachineId>,
+    /// Workflow-derived lifecycle phase (`not started`, `preparation`, or `work`).
+    pub phase: ListPhase,
 }
 
 impl Work {
@@ -348,16 +367,30 @@ impl Work {
         let mut entries: Vec<ListEntry> = items
             .iter()
             .filter(|it| wanted.contains(&it.record.status))
-            .map(|it| ListEntry {
-                record: it.record.clone(),
-                reflection: status_of(it),
-                ready: false,
-                claimed_on: it
-                    .record
-                    .claim
-                    .as_ref()
-                    .map(|c| c.machine.clone())
-                    .filter(|on| on != &machine),
+            .map(|it| {
+                let evidence = super::_ports::to_evidence(it.record.clone(), Vec::new());
+                let phase = match crate::workflow::dispatch_phase(&evidence) {
+                    instrukt_core::config::AutostartPhase::Work => ListPhase::Work,
+                    instrukt_core::config::AutostartPhase::Prep => {
+                        if it.record.bindings.is_empty() && it.record.stamps.is_empty() {
+                            ListPhase::NotStarted
+                        } else {
+                            ListPhase::Preparation
+                        }
+                    }
+                };
+                ListEntry {
+                    record: it.record.clone(),
+                    reflection: status_of(it),
+                    ready: false,
+                    claimed_on: it
+                        .record
+                        .claim
+                        .as_ref()
+                        .map(|c| c.machine.clone())
+                        .filter(|on| on != &machine),
+                    phase,
+                }
             })
             .collect();
         let delivered: BTreeSet<TodoId> = items
@@ -1220,11 +1253,7 @@ impl Work {
             }
             let may_place_work_gate = matches!(
                 &stamp.fact,
-                StampFact::PreparationVerdict {
-                    phase: PreparationReview::PlanReview,
-                    verdict: ReviewVerdict::Approve,
-                    ..
-                } | StampFact::Approval {
+                StampFact::Approval {
                     gate: crate::evidence::ApprovalGate::Irreversibility,
                     ..
                 } | StampFact::Irreversibility {
@@ -1243,7 +1272,7 @@ impl Work {
             recorded_stamp = Some(stamp.clone());
             record.stamps.push(stamp);
             if may_place_work_gate {
-                maybe_place_work_gate_hold(
+                place_work_gate_hold_after_sign_off(
                     record,
                     &autostart,
                     irreversible_sign_off,
@@ -2324,12 +2353,11 @@ pub(super) fn should_gate_build_entry(autostart: &AutostartConfig, record: &Todo
     active_driver.is_some_and(|b| b.attempt.native_placement.is_none())
 }
 
-/// Places an automatic build-entry hold (`WorkGateHeld` + `on-hold`) on
-/// `record` when build entry is ready (plan approved or fast-track wait
-/// standing, PRD satisfied, irreversibility sign-off not owed, not already
-/// held, not in active build, not already released) and `runner.autostart.work`
-/// disables automatic work pickup for the todo's kind (`UC-RD5`).
-pub(super) fn maybe_place_work_gate_hold(
+/// Transitions a todo that already entered build-entry sign-off wait
+/// (`IrreversibilityWait`) into an automatic build-entry hold (`WorkGateHeld`
+/// and `on-hold`) once sign-off lands or irreversibility clears while
+/// `runner.autostart.work` is disabled for its kind.
+pub(super) fn place_work_gate_hold_after_sign_off(
     record: &mut TodoRecord,
     autostart: &AutostartConfig,
     irreversible_sign_off: bool,
@@ -2340,13 +2368,7 @@ pub(super) fn maybe_place_work_gate_hold(
         return false;
     }
     let histories = artifact_histories(record);
-    let plan_approved = record
-        .current_digest(artifact_names::IMPLEMENTATION_PLAN)
-        .is_some_and(|plan| {
-            _stamps::supporting_review(record, PreparationReview::PlanReview, plan).is_ok()
-        });
-    let fast_track_wait = crate::evidence::current_irreversibility_wait(&record.stamps, &histories);
-    if !(plan_approved || fast_track_wait) {
+    if !crate::evidence::current_irreversibility_wait(&record.stamps, &histories) {
         return false;
     }
     let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
@@ -2530,6 +2552,7 @@ mod tests {
             reflection: ReflectionStatus::Reflected,
             ready,
             claimed_on: None,
+            phase: ListPhase::NotStarted,
         }
     }
 
@@ -3064,7 +3087,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_review_approve_retriggers_automatic_hold_after_kickback_and_returns_verdict() {
+    fn build_started_retriggers_automatic_hold_after_kickback() {
         let (_dir, work, project, repo_dir) = work_fixture(
             "    enabled: true\n    prep: {enabled: true}\n    work: {enabled: false}\n",
         );
@@ -3085,41 +3108,17 @@ mod tests {
             },
         )
         .unwrap();
-        // v1 plan -> plan_review approve -> automatic build-entry hold.
-        work.write_artifact(
-            &project,
-            &slug,
-            artifact_names::IMPLEMENTATION_PLAN,
-            "Plan v1",
-        )
-        .unwrap();
-        work.write_artifact(
-            &project,
-            &slug,
-            artifact_names::PLAN_REVIEW_FINDINGS,
-            "LGTM v1",
-        )
-        .unwrap();
-        let first = work
-            .stamp(
+        // Build entry triggers automatic build-entry hold when autostart.work is off.
+        assert!(
+            work.stamp(
                 &project,
                 &slug,
-                &StampRequest::PreparationVerdict {
-                    phase: PreparationReview::PlanReview,
-                    verdict: ReviewVerdict::Approve,
-                },
+                &StampRequest::BuildStarted,
                 &repo_dir,
                 None,
             )
-            .unwrap();
-        assert!(matches!(
-            first.value.fact,
-            StampFact::PreparationVerdict {
-                phase: PreparationReview::PlanReview,
-                verdict: ReviewVerdict::Approve,
-                ..
-            }
-        ));
+            .is_err()
+        );
         let view = work
             .show(
                 &project,
@@ -3132,7 +3131,7 @@ mod tests {
         assert!(view.record.hold.is_some());
         assert!(view.record.claim.is_none());
 
-        // Release hold -> BuildStarted -> Kickback -> Plan v2 -> plan_review approve re-triggers hold.
+        // Release hold -> BuildStarted -> Kickback -> next BuildStarted re-triggers hold.
         work.update(
             &project,
             &slug,
@@ -3161,40 +3160,16 @@ mod tests {
             None,
         )
         .unwrap();
-        work.write_artifact(
-            &project,
-            &slug,
-            artifact_names::IMPLEMENTATION_PLAN,
-            "Plan v2",
-        )
-        .unwrap();
-        work.write_artifact(
-            &project,
-            &slug,
-            artifact_names::PLAN_REVIEW_FINDINGS,
-            "LGTM v2",
-        )
-        .unwrap();
-        let second = work
-            .stamp(
+        assert!(
+            work.stamp(
                 &project,
                 &slug,
-                &StampRequest::PreparationVerdict {
-                    phase: PreparationReview::PlanReview,
-                    verdict: ReviewVerdict::Approve,
-                },
+                &StampRequest::BuildStarted,
                 &repo_dir,
                 None,
             )
-            .unwrap();
-        assert!(matches!(
-            second.value.fact,
-            StampFact::PreparationVerdict {
-                phase: PreparationReview::PlanReview,
-                verdict: ReviewVerdict::Approve,
-                ..
-            }
-        ));
+            .is_err()
+        );
         let view = work
             .show(
                 &project,
@@ -3210,7 +3185,7 @@ mod tests {
         );
         assert!(matches!(
             view.record.stamps.last().map(|s| &s.fact),
-            Some(StampFact::WorkGateHeld { plan: Some(_) })
+            Some(StampFact::WorkGateHeld { plan: None })
         ));
     }
 
@@ -3410,8 +3385,7 @@ mod tests {
     }
 
     #[test]
-    fn maybe_place_work_gate_hold_defers_while_irreversibility_sign_off_owed_and_places_once_cleared()
-     {
+    fn place_work_gate_hold_after_sign_off_defers_until_sign_off_clears_irreversibility_wait() {
         let mut autostart = AutostartConfig {
             enabled: true,
             ..AutostartConfig::default()
@@ -3428,12 +3402,11 @@ mod tests {
 
         let mut rec = record("gate-item", 1, &[]);
         let plan_digest = ContentDigest::of("Plan v1");
-        let report_digest = ContentDigest::of("Looks good");
         rec.artifacts.push(super::super::_model::Artifact {
             name: crate::evidence::ArtifactName::new(artifact_names::IMPLEMENTATION_PLAN),
             address: None,
             versions: vec![super::super::_model::Version {
-                digest: plan_digest.clone(),
+                digest: plan_digest,
                 writer: Actor::Person { name: "dev".into() },
                 created: jiff::Timestamp::UNIX_EPOCH,
                 derived_from: Vec::new(),
@@ -3443,39 +3416,9 @@ mod tests {
                 content: Some("Plan v1".into()),
             }],
         });
-        rec.artifacts.push(super::super::_model::Artifact {
-            name: crate::evidence::ArtifactName::new(artifact_names::PLAN_REVIEW_FINDINGS),
-            address: None,
-            versions: vec![super::super::_model::Version {
-                digest: report_digest.clone(),
-                writer: Actor::Person { name: "dev".into() },
-                created: jiff::Timestamp::UNIX_EPOCH,
-                derived_from: Vec::new(),
-                sequence: 2,
-                grounding: crate::evidence::Grounding::default(),
-                remote: None,
-                content: Some("Looks good".into()),
-            }],
-        });
+        let prep_digest = crate::evidence::preparation_digest(&artifact_histories(&rec)).unwrap();
         rec.stamps.push(StampRecord {
-            sequence: 3,
-            fact: StampFact::PreparationVerdict {
-                phase: PreparationReview::PlanReview,
-                verdict: ReviewVerdict::Approve,
-                target: plan_digest,
-                report: report_digest,
-            },
-            at: jiff::Timestamp::UNIX_EPOCH,
-            actor: Actor::Person { name: "rev".into() },
-            role: None,
-            model: None,
-            model_provenance: ModelProvenance::OutsideSession,
-            eval_fingerprint: None,
-            human_involved: None,
-            source_comment_key: None,
-        });
-        rec.stamps.push(StampRecord {
-            sequence: 4,
+            sequence: 2,
             fact: StampFact::Irreversibility {
                 irreversible: true,
                 reason: "drops column".into(),
@@ -3489,18 +3432,31 @@ mod tests {
             human_involved: None,
             source_comment_key: None,
         });
-        rec.sequence = 4;
+        rec.stamps.push(StampRecord {
+            sequence: 3,
+            fact: StampFact::IrreversibilityWait {
+                target: prep_digest.clone(),
+            },
+            at: jiff::Timestamp::UNIX_EPOCH,
+            actor: Actor::Person { name: "dev".into() },
+            role: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+            eval_fingerprint: None,
+            human_involved: None,
+            source_comment_key: None,
+        });
+        rec.sequence = 3;
 
         // While irreversibility sign-off is owed, WorkGateHeld must be suppressed.
-        assert!(!maybe_place_work_gate_hold(
+        assert!(!place_work_gate_hold_after_sign_off(
             &mut rec, &autostart, true, false, &meta
         ));
         assert!(rec.hold.is_none());
 
-        // Once human sign-off is recorded, maybe_place_work_gate_hold places WorkGateHeld + Automatic hold.
-        let prep_digest = crate::evidence::preparation_digest(&artifact_histories(&rec)).unwrap();
+        // Once human sign-off is recorded, build-entry hold transitions cleanly.
         rec.stamps.push(StampRecord {
-            sequence: 5,
+            sequence: 4,
             fact: StampFact::Approval {
                 gate: crate::evidence::ApprovalGate::Irreversibility,
                 by: crate::evidence::ApprovedBy::Human,
@@ -3521,9 +3477,9 @@ mod tests {
             human_involved: None,
             source_comment_key: None,
         });
-        rec.sequence = 5;
+        rec.sequence = 4;
 
-        assert!(maybe_place_work_gate_hold(
+        assert!(place_work_gate_hold_after_sign_off(
             &mut rec, &autostart, true, false, &meta
         ));
         assert_eq!(
