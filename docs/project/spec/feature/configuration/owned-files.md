@@ -145,10 +145,12 @@ silently replacing it. `agents.yaml` holds the user's overrides of the shipped
 defaults (`project/instrukt/spec/feature/configuration/agent-selection`);
 a mandatory shape conversion is distinct from the defaults.
 
-Hook-run records carry the current shape version (`schema_version: 3`) and an
-optional checkout or staging outcome. A record with a newer `schema_version` is
-reported as an unsupported newer version, and the next recorded hook run writes
-the current versioned shape (derived hook-run records rebuild on the next run,
+Hook-run records carry the current shape version (`schema_version: 3`), the
+repository path (its git common directory), hook/run metadata (`hook`, `run`,
+`started_at_ms`), and optional `sync`, `graph_generation`, and `staging`
+outcomes. A record with a newer `schema_version` is reported as an unsupported
+newer version, and the next recorded hook run writes the current versioned
+shape (derived hook-run records rebuild on the next run,
 `sdlc/policy/state-storage`). Inspection never rewrites these records. A record
 belongs to the repository, keyed by a digest of its git common directory and
 naming the repository's path, so it is found without reading the repository's
