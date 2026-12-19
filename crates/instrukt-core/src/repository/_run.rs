@@ -181,8 +181,7 @@ pub struct HookInvocation<'a> {
 /// checkout in a linked worktree does nothing; otherwise hands a push to
 /// main or a pull advancing main to graph generation when it is wired, and
 /// for a post-hook starts the detached worker that runs `instrukt sync`.
-/// Outside a working tree it does nothing. The first run that finds the
-/// project-keyed records an earlier release kept removes them.
+/// Outside a working tree it does nothing.
 pub fn run_hook(
     home: &Home,
     cwd: &Path,

@@ -85,7 +85,7 @@ pub struct Frontmatter {
     pub raw: Mapping,
 }
 
-const PROCEDURE_FIELDS: [&str; 9] = [
+const PROCEDURE_FIELDS: [&str; 8] = [
     "activation_trigger",
     "subscriptions",
     "subscription_home",
@@ -93,7 +93,6 @@ const PROCEDURE_FIELDS: [&str; 9] = [
     "subscription_attendance",
     "role",
     "parameters",
-    "dispatch",
     "interruptible",
 ];
 const CLASSIFICATION_FIELDS: [&str; 4] = ["id", "type", "scope", "domain"];
@@ -576,8 +575,7 @@ mod tests {
     fn parameters_are_read_with_a_role() {
         let fm = Frontmatter::read(
             map(
-                "description: d\nrole: builder\nparameters: [{name: slug, required: true}, {name: rest, rest: true}]\n\
-                 dispatch: {agent: [claude], tier: strong}\n",
+                "description: d\nrole: builder\nparameters: [{name: slug, required: true}, {name: rest, rest: true}]\n",
             ),
             Some(Taxonomy::Procedure),
         );

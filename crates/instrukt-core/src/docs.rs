@@ -23,8 +23,7 @@
 //!   and its [`PositionSchema`] (`schema.yaml`), parsed with the keys
 //!   each position allows; the root rules and a position's schema
 //!   resolve to the [`EffectiveSchema`] each snippet is held to;
-//! - [`BaselineManifest`]s and whether a reference resolves
-//!   ([`Corpus::resolves`]).
+//! - whether a reference resolves ([`Corpus::resolves`]).
 //!
 //! Rendering — the read pipeline's text steps, shared by `docs get` and by
 //! publication's compilation of bundles and entrypoints:

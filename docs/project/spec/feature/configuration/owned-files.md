@@ -145,19 +145,14 @@ silently replacing it. `agents.yaml` holds the user's overrides of the shipped
 defaults (`project/instrukt/spec/feature/configuration/agent-selection`);
 a mandatory shape conversion is distinct from the defaults.
 
-Hook-run records carry a shape version and an optional checkout or staging
-outcome. Older records convert in memory with no invented checkout or staging
-result; a record in a shape this binary does not know, a newer one included,
-reads as no record and is never refused, and the
-next recorded hook run persists the versioned shape
-(derived hook-run records rebuild on the next run, `sdlc/policy/state-storage`). Inspection never rewrites these records. A record belongs to
-the repository, keyed by a digest of its git common directory and naming the
-repository's path, so it is found without reading the repository's
-configuration. Records kept under the project-keyed folder
-`state/hooks/` are not converted: the first hook run that finds that folder
-removes it, and the next run of each hook writes its outcome under the
-repository's key (`sdlc/policy/state-storage`: a growing store defines its
-retirement).
+Hook-run records carry the current shape version (`schema_version: 3`) and an
+optional checkout or staging outcome. A record with a newer `schema_version` is
+reported as an unsupported newer version, and the next recorded hook run writes
+the current versioned shape (derived hook-run records rebuild on the next run,
+`sdlc/policy/state-storage`). Inspection never rewrites these records. A record
+belongs to the repository, keyed by a digest of its git common directory and
+naming the repository's path, so it is found without reading the repository's
+configuration.
 
 Publication keeps no record of the files a sync wrote outside the home. The
 record an earlier release kept under `state/publication/outputs/` is not

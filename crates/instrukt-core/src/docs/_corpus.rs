@@ -1,5 +1,5 @@
 //! The parsed documentation of one repository: snippets with their
-//! pending material and baseline manifests.
+//! pending material, positions, indexes, and schemas.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
