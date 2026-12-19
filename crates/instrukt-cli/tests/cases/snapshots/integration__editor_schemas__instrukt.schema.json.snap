@@ -18,6 +18,8 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
     "requires": {
       "type": "array",
       "items": {
+        "description": "A switchable module. Core has no switch; events follow `runner.runtime`\n(or receive-only ingress) and blueprint follows `modules.todos`.",
+        "type": "string",
         "enum": [
           "todos",
           "history"
@@ -33,7 +35,8 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
           "type": "string",
           "pattern": "^[A-Za-z0-9-]+/[0-9]*[1-9][0-9]*$"
         }
-      ]
+      ],
+      "description": "GitHub project `<owner>/<number>` for todo reflection, or `false`."
     },
     "github": {
       "type": "object",
@@ -78,6 +81,7 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
         "watch": {
           "type": "array",
           "items": {
+            "description": "A ref the runner watches (`events.watch`).",
             "type": "object",
             "properties": {
               "remote": {
@@ -87,11 +91,11 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
                 "type": "string"
               }
             },
+            "additionalProperties": false,
             "required": [
               "remote",
               "ref"
-            ],
-            "additionalProperties": false
+            ]
           }
         }
       },
@@ -269,8 +273,8 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
     },
     "company_repository": {
       "type": "boolean",
-      "default": false,
-      "description": "On, declares the repository a company's: its documentation is the company's knowledge, read and rendered as a company's (project/instrukt/spec/feature/configuration/company-homes, The home). Off, it is a project like any other."
+      "description": "On, declares the repository a company's: its documentation is the company's knowledge, read and rendered as a company's (project/instrukt/spec/feature/configuration/company-homes, The home). Off, it is a project like any other.",
+      "default": false
     },
     "company_name": {
       "type": "string",
@@ -288,9 +292,11 @@ expression: "portable(String::from_utf8(bytes).unwrap())"
       "type": "object",
       "properties": {
         "engine": {
+          "type": "string",
           "enum": [
             "graphify"
-          ]
+          ],
+          "description": "Shipped blueprint engine adapters permitted in a project layer."
         }
       },
       "additionalProperties": false

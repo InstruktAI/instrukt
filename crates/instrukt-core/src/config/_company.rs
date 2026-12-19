@@ -174,42 +174,52 @@ pub(super) fn members_schema() -> serde_json::Value {
     schema
 }
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct CommonConnectorWire {
+    /// channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
+    #[schemars(regex(pattern = r"^[^\n\r]*\S[^\n\r]*$"))]
+    handle: String,
+    /// short plain-language description of what this agent handles
+    #[serde(default)]
+    #[schemars(regex(pattern = super::_schema::NON_BLANK_PATTERN))]
+    purpose: Option<String>,
+    /// registered connector kind; defaults to the map key when omitted
+    #[serde(default)]
+    kind: Option<String>,
+    /// role assigned to this connector's session(s); defaults to company-agent
+    #[serde(default)]
+    #[schemars(extend("default" = COMPANY_AGENT_ROLE))]
+    role: Option<String>,
+    /// who is admitted to address this connector
+    #[serde(default)]
+    #[schemars(extend("default" = "members"))]
+    admit: ConnectorAdmit,
+    /// whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
+    #[serde(default)]
+    #[schemars(extend("default" = "conversation"))]
+    session_scope: SessionScope,
+}
+
 /// The editor schema of a company home's `connectors` map: one named entry per
 /// connector, defaulting `kind` to the map key when omitted, plus common
-/// conversation settings (`role`, `admit`, `session_scope`) and
-/// the provider fields declared by its kind. Each kind's own entry carries
-/// the kind's setup, its manifest in full, as its description; a token field
-/// says where its value comes from and how that value is written.
+/// conversation settings (`role`, `admit`, `session_scope`) derived from
+/// [`CommonConnectorWire`] and the provider fields declared by its runtime-installed
+/// kind. Each kind's own entry carries the kind's setup, its manifest in full,
+/// as its description; a token field says where its value comes from and how
+/// that value is written.
 pub(super) fn connectors_schema() -> serde_json::Value {
+    let base_common = super::_schema::schema_for::<CommonConnectorWire>();
     let reference = |source: &str| {
-        serde_json::json!({
-            "type": "string",
-            "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
-            "description": format!(
-                "{source}; an exact ${{NAME}} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`"
-            ),
-        })
+        let mut schema = schemars::json_schema!({ "description": source });
+        super::_schema::company_secret_field(&mut schema);
+        schema.to_value()
     };
     let entry_schema = |declaration: &Declaration, kind_required: bool| {
-        let mut properties = serde_json::Map::new();
-        let mut required: Vec<&str> = Vec::new();
-        properties.insert(
-            "handle".to_owned(),
-            serde_json::json!({
-                "type": "string",
-                "pattern": "^[^\\n\\r]*\\S[^\\n\\r]*$",
-                "description": "channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line",
-            }),
-        );
-        required.push("handle");
-        properties.insert(
-            "purpose".to_owned(),
-            serde_json::json!({
-                "type": "string",
-                "pattern": super::_schema::NON_BLANK_PATTERN,
-                "description": "short plain-language description of what this agent handles",
-            }),
-        );
+        let mut properties = base_common["properties"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        let mut required: Vec<&str> = vec!["handle"];
         properties.insert(
             "kind".to_owned(),
             serde_json::json!({
@@ -221,30 +231,6 @@ pub(super) fn connectors_schema() -> serde_json::Value {
         if kind_required {
             required.push("kind");
         }
-        properties.insert(
-            "role".to_owned(),
-            serde_json::json!({
-                "type": "string",
-                "default": COMPANY_AGENT_ROLE,
-                "description": "role assigned to this connector's session(s); defaults to company-agent",
-            }),
-        );
-        properties.insert(
-            "admit".to_owned(),
-            serde_json::json!({
-                "enum": ["members", "admins_only"],
-                "default": "members",
-                "description": "who is admitted to address this connector",
-            }),
-        );
-        properties.insert(
-            "session_scope".to_owned(),
-            serde_json::json!({
-                "enum": ["conversation", "company"],
-                "default": "conversation",
-                "description": "whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)",
-            }),
-        );
         for field in declaration.fields {
             let schema = match field.rule {
                 Rule::SecretReference {
@@ -782,45 +768,19 @@ pub(super) fn connectors(raw: Option<&Value>) -> Result<Vec<DeclaredConnector>, 
         .flatten()
         .map(|(key, entry)| {
             let name = key_text(key);
-            let handle = entry
-                .get("handle")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or_default()
-                .to_owned();
-            let purpose = entry
-                .get("purpose")
-                .and_then(Value::as_str)
-                .map(|text| text.trim().to_owned());
-            let kind = entry
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or(&name)
-                .to_owned();
-            let role_str = entry
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or(COMPANY_AGENT_ROLE);
+            let common: CommonConnectorWire = serde_yaml_ng::from_value(entry.clone())
+                .map_err(|_| invalid(&join("connectors", &name), "expected a connector mapping"))?;
+            let role_str = common.role.as_deref().unwrap_or(COMPANY_AGENT_ROLE);
             let role = RoleName::parse(role_str)
                 .map_err(|e| invalid(&join("connectors", &join(&name, "role")), &e.to_string()))?;
-            let admit = entry
-                .get("admit")
-                .and_then(Value::as_str)
-                .and_then(ConnectorAdmit::parse)
-                .unwrap_or_default();
-            let session_scope = entry
-                .get("session_scope")
-                .and_then(Value::as_str)
-                .and_then(SessionScope::parse)
-                .unwrap_or_default();
             Ok(DeclaredConnector {
+                handle: common.handle.trim().to_owned(),
+                purpose: common.purpose.map(|text| text.trim().to_owned()),
+                kind: common.kind.unwrap_or_else(|| name.clone()),
                 key: name,
-                handle,
-                purpose,
-                kind,
                 role,
-                admit,
-                session_scope,
+                admit: common.admit,
+                session_scope: common.session_scope,
                 entry: entry.clone(),
             })
         })

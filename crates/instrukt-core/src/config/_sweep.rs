@@ -77,36 +77,33 @@ pub fn parse(text: &str) -> Result<Duration, SweepRefusal> {
     Ok(duration)
 }
 
-/// Validates a `runner.sweep` value in the global layer.
-pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
-    match value.as_str() {
-        Some(text) => {
-            if let Err(refusal) = parse(text) {
-                out.push(KeyFinding::new(
-                    path,
-                    FindingKind::InvalidValue,
-                    refusal.reason(),
-                ));
-            }
-        }
-        None => out.push(KeyFinding::new(
-            path,
-            FindingKind::InvalidValue,
-            SweepRefusal::Grammar.reason(),
-        )),
-    }
+/// Safety-sweep cadence for reading GitHub event sources when webhook deliveries are missed or no ingress is configured.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+#[schemars(extend("pattern" = SWEEP_PATTERN, "default" = default_sweep_text()))]
+struct SweepWire(String);
+
+/// Parses a `runner.sweep` YAML value via [`SweepWire`].
+pub(super) fn parse_value(value: &Value) -> Result<Duration, SweepRefusal> {
+    let wire: SweepWire =
+        serde_yaml_ng::from_value(value.clone()).map_err(|_| SweepRefusal::Grammar)?;
+    parse(&wire.0)
 }
 
-/// Safety-sweep cadence for reading GitHub event sources when webhook deliveries are missed or no ingress is configured.
-#[derive(schemars::JsonSchema)]
-#[schemars(transparent, extend("pattern" = SWEEP_PATTERN, "default" = default_sweep_text()))]
-struct SweepSchema {
-    _value: String,
+/// Validates a `runner.sweep` value in the global layer.
+pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
+    if let Err(refusal) = parse_value(value) {
+        out.push(KeyFinding::new(
+            path,
+            FindingKind::InvalidValue,
+            refusal.reason(),
+        ));
+    }
 }
 
 /// JSON Schema of global-only `runner.sweep`.
 pub(super) fn json_schema() -> serde_json::Value {
-    super::_schema::schema_for::<SweepSchema>()
+    super::_schema::schema_for::<SweepWire>()
 }
 
 #[cfg(test)]

@@ -126,14 +126,11 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
 /// admits them; `None` when the value is not a list of entries that each
 /// declare a location inside a checkout.
 pub(super) fn parse(value: &Value) -> Option<Vec<RegenerablePath>> {
-    value
-        .as_sequence()?
+    let entries: Vec<super::_schema::RegenerableEntryWire> =
+        serde_yaml_ng::from_value(value.clone()).ok()?;
+    entries
         .iter()
-        .map(|entry| {
-            entry
-                .as_str()
-                .and_then(|text| RegenerablePath::parse(text).ok())
-        })
+        .map(|entry| RegenerablePath::parse(&entry.0).ok())
         .collect()
 }
 

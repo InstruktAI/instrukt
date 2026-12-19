@@ -11,8 +11,10 @@ use crate::ids::{DomainName, ProjectSlug};
 mod _json;
 
 pub(super) use _json::{
-    NON_BLANK_PATTERN, SECRET_REF_PATTERN, apply_secret_ref, company_secret_field,
-    global_secret_field, schema_for,
+    BoardWire, BranchPrefixWire, CompanyDisplayNameWire, IngressUrlWire, MachineIdWire,
+    NON_BLANK_PATTERN, NatsClusterUrlWire, NatsUrlWire, OnOff, PortWire, RegenerableEntryWire,
+    RetentionWindowWire, SECRET_REF_PATTERN, SchemaVersionWire, ShippedBlueprintEngine,
+    apply_secret_ref, company_secret_field, global_secret_field, schema_for,
 };
 pub use _json::{describe_schema, editor_schema, layer_json_schema};
 
@@ -106,9 +108,14 @@ enum Rule {
 impl Rule {
     fn permits(self, layer: LayerKind, value: &Value) -> bool {
         match (self, layer) {
-            (Rule::ShippedAdapterInProject, LayerKind::Project) => value
-                .as_str()
-                .is_some_and(|name| SHIPPED_BLUEPRINT_ENGINES.contains(&name.trim())),
+            (Rule::ShippedAdapterInProject, LayerKind::Project) => {
+                value.as_str().is_some_and(|name| {
+                    serde_yaml_ng::from_value::<ShippedBlueprintEngine>(Value::String(
+                        name.trim().to_owned(),
+                    ))
+                    .is_ok()
+                })
+            }
             _ => self.admits(layer),
         }
     }
@@ -551,9 +558,8 @@ fn check_shape(
         Shape::Mcp => super::_mcp::check(value, path, layer, out),
         Shape::McpClients => super::_mcp::check_clients(value, path, out),
         Shape::IngressUrl => {
-            if !value
-                .as_str()
-                .is_some_and(super::_webhooks::ingress_url_admitted)
+            if !serde_yaml_ng::from_value::<IngressUrlWire>(value.clone())
+                .is_ok_and(|wire| super::_webhooks::ingress_url_admitted(&wire.0))
             {
                 out.push(invalid(
                     "expected an absolute https address (or loopback http address) without credentials, query or fragment",
@@ -564,19 +570,16 @@ fn check_shape(
             super::_conversation_routes::check_structure(value, path, out);
         }
         Shape::MachineId => {
-            if value
-                .as_str()
-                .and_then(crate::machine::MachineId::parse)
+            if serde_yaml_ng::from_value::<MachineIdWire>(value.clone())
+                .ok()
+                .and_then(|wire| crate::machine::MachineId::parse(&wire.0))
                 .is_none()
             {
                 out.push(invalid("expected an existing stable machine ID"));
             }
         }
         Shape::Port => {
-            if value
-                .as_u64()
-                .is_none_or(|port| !(1..=65535).contains(&port))
-            {
+            if !serde_yaml_ng::from_value::<PortWire>(value.clone()).is_ok_and(|wire| wire.0 >= 1) {
                 out.push(invalid("expected a TCP port from 1 to 65535"));
             }
         }
@@ -589,21 +592,25 @@ fn check_shape(
             }
         }
         Shape::NatsUrl => {
-            if value
-                .as_str()
-                .and_then(super::_nats::nats_loopback_port)
+            if serde_yaml_ng::from_value::<NatsUrlWire>(value.clone())
+                .ok()
+                .and_then(|wire| super::_nats::nats_loopback_port(&wire.0))
                 .is_none()
             {
                 out.push(invalid("expected nats://127.0.0.1:<port>"));
             }
         }
         Shape::NatsClusterUrl => {
-            if !value.as_str().is_some_and(super::_nats::is_nats_address) {
+            if !serde_yaml_ng::from_value::<NatsClusterUrlWire>(value.clone())
+                .is_ok_and(|wire| super::_nats::is_nats_address(&wire.0))
+            {
                 out.push(invalid(super::_nats::NATS_CLUSTER_URL_EXPECTED));
             }
         }
         Shape::SchemaVersion => {
-            if value.as_u64().is_none_or(|v| v < 1) {
+            if !serde_yaml_ng::from_value::<SchemaVersionWire>(value.clone())
+                .is_ok_and(|wire| wire.0 >= 1)
+            {
                 out.push(invalid("expected a positive integer"));
             }
         }
@@ -615,14 +622,16 @@ fn check_shape(
             }
             None => out.push(invalid("expected a project slug string")),
         },
-        Shape::CompanyDisplayName => match value.as_str() {
-            Some(text) => {
-                if let Err(error) = super::_identity::CompanyName::parse(text) {
-                    out.push(invalid(&error.to_string()));
+        Shape::CompanyDisplayName => {
+            match serde_yaml_ng::from_value::<CompanyDisplayNameWire>(value.clone()) {
+                Ok(wire) => {
+                    if let Err(error) = super::_identity::CompanyName::parse(&wire.0) {
+                        out.push(invalid(&error.to_string()));
+                    }
                 }
+                Err(_) => out.push(invalid("expected the company's name as one line of text")),
             }
-            None => out.push(invalid("expected the company's name as one line of text")),
-        },
+        }
         Shape::Domain => check_field(Field::Domain, value, path, out),
         Shape::Bool | Shape::CompanyRepository => check_field(Field::Bool, value, path, out),
         Shape::Apps => {
@@ -631,18 +640,20 @@ fn check_shape(
             }
         }
         Shape::Board => match value {
-            Value::Bool(false) => {}
             Value::Bool(true) => out.push(invalid(
                 "name the GitHub project todos are reflected to: `<owner>/<number>` (or `false`)",
             )),
-            Value::String(text) if super::_effective::board_ref(text).is_some() => {}
-            _ => out.push(invalid(
-                "expected `false` or a GitHub project `<owner>/<number>`",
-            )),
+            _ => match serde_yaml_ng::from_value::<BoardWire>(value.clone()) {
+                Ok(BoardWire::Disabled(_)) => {}
+                Ok(BoardWire::Project(text)) if super::_effective::board_ref(&text).is_some() => {}
+                _ => out.push(invalid(
+                    "expected `false` or a GitHub project `<owner>/<number>`",
+                )),
+            },
         },
         Shape::Str | Shape::OwningOrganisation => check_field(Field::Str, value, path, out),
         Shape::OnOff => {
-            if !matches!(value.as_str(), Some("on" | "off")) {
+            if serde_yaml_ng::from_value::<OnOff>(value.clone()).is_err() {
                 out.push(invalid("expected `on` or `off`"));
             }
         }
@@ -654,10 +665,9 @@ fn check_shape(
         },
         Shape::Autostart => super::_autostart::check(value, path, out),
         Shape::BranchPrefixes => {
-            if !value.as_sequence().is_some_and(|seq| {
-                seq.iter()
-                    .all(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
-            }) {
+            if !serde_yaml_ng::from_value::<Vec<BranchPrefixWire>>(value.clone())
+                .is_ok_and(|items| items.iter().all(|item| !item.0.trim().is_empty()))
+            {
                 out.push(invalid("expected a list of nonempty branch prefixes"));
             }
         }
@@ -686,7 +696,13 @@ fn check_shape(
         },
 
         Shape::Regenerable => super::_regenerable::check(value, path, out),
-        Shape::RetentionWindow => super::_thread_retention::check(value, path, out),
+        Shape::RetentionWindow => {
+            if let Ok(wire) = serde_yaml_ng::from_value::<RetentionWindowWire>(value.clone()) {
+                super::_thread_retention::check(&Value::String(wire.0), path, out);
+            } else {
+                super::_thread_retention::check(value, path, out);
+            }
+        }
         Shape::SweepCadence => super::_sweep::check(value, path, out),
         Shape::DiskHeadroomFloor => super::_disk_headroom::check(value, path, out),
         Shape::Backup => super::_backup::check(value, path, out),

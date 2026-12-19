@@ -183,6 +183,12 @@ fn read_feedback_mapping(home: &Home) -> Result<FeedbackDocument, ConfigError> {
     Ok(FeedbackDocument::Present { path, global, map })
 }
 
+fn single_entry_mapping(key: &str, value: Value) -> Value {
+    let mut map = Mapping::new();
+    map.insert(Value::String(key.to_owned()), value);
+    Value::Mapping(map)
+}
+
 /// Fresh per-operation admission for `instrukt feedback` from the machine layer,
 /// bypassing any stale served generation.
 pub fn inspect_global_feedback_sender(
@@ -196,22 +202,33 @@ pub fn inspect_global_feedback_sender(
     let mut findings = Vec::new();
     let dest_path = feedback_path(&[KEY_DESTINATION]);
     let secret_path = feedback_path(&[KEY_SECRET]);
-    let destination = match map.get(KEY_DESTINATION) {
-        None => None,
-        Some(val) => parse_destination_value(val, &dest_path, &mut findings),
+    let mut sender_map = Mapping::new();
+    if let Some(val) = map.get(KEY_DESTINATION) {
+        let _ = parse_destination_value(val, &dest_path, &mut findings);
+        sender_map.insert(Value::String(KEY_DESTINATION.to_owned()), val.clone());
+    }
+    if let Some(val) = map.get(KEY_SECRET) {
+        let _ = parse_secret_ref(val, &secret_path, &mut findings);
+        sender_map.insert(Value::String(KEY_SECRET.to_owned()), val.clone());
+    }
+    if !findings.is_empty() {
+        return Ok(FeedbackAdmission::Withheld(to_findings(&path, findings)));
+    }
+    let wire: FeedbackWire =
+        serde_yaml_ng::from_value(Value::Mapping(sender_map)).map_err(|_| {
+            ConfigError::InvalidValue {
+                key: FEEDBACK_KEY.into(),
+                message: "expected a mapping".into(),
+            }
+        })?;
+    let Some(destination) = wire
+        .destination
+        .as_deref()
+        .and_then(|raw| parse_destination_str(raw).ok().flatten())
+    else {
+        return Ok(FeedbackAdmission::Disabled);
     };
-    let secret_ref = match map.get(KEY_SECRET) {
-        None => None,
-        Some(val) => parse_secret_ref(val, &secret_path, &mut findings),
-    };
-    let Some(destination) = destination else {
-        return Ok(if findings.is_empty() {
-            FeedbackAdmission::Disabled
-        } else {
-            FeedbackAdmission::Withheld(to_findings(&path, findings))
-        });
-    };
-    let secret = if let Some(ref_text) = secret_ref {
+    let secret = if let Some(ref_text) = wire.secret.as_deref() {
         let secrets = SecretSnapshot::read(home, &SecretSource::Machine);
         resolve_bearer(&secrets, ref_text, &secret_path, &mut findings)
     } else {
@@ -243,17 +260,22 @@ pub fn inspect_global_feedback_receiver(
     };
     let mut findings = Vec::new();
     let receiver_path = feedback_path(&[KEY_RECEIVER]);
-    let (enabled, secret_ref) = check_receiver_shape(receiver_raw, &receiver_path, &mut findings);
-    if !enabled {
-        return Ok(if findings.is_empty() {
-            FeedbackAdmission::Disabled
-        } else {
-            FeedbackAdmission::Withheld(to_findings(&path, findings))
-        });
+    check_receiver_shape(receiver_raw, &receiver_path, &mut findings);
+    if !findings.is_empty() {
+        return Ok(FeedbackAdmission::Withheld(to_findings(&path, findings)));
     }
+    let wire: FeedbackWire =
+        serde_yaml_ng::from_value(single_entry_mapping(KEY_RECEIVER, receiver_raw.clone()))
+            .map_err(|_| ConfigError::InvalidValue {
+                key: receiver_path.clone(),
+                message: "expected a mapping".into(),
+            })?;
+    let Some(receiver) = wire.receiver.filter(|r| r.enabled) else {
+        return Ok(FeedbackAdmission::Disabled);
+    };
     let this = existing_machine_id(home).ok().flatten();
     let placement = check_receiver_prerequisites(&global, this.as_ref(), &mut findings);
-    let secret = if let Some(ref_text) = secret_ref {
+    let secret = if let Some(ref_text) = receiver.secret.as_deref() {
         let secrets = SecretSnapshot::read(home, &SecretSource::Machine);
         let receiver_secret_path = feedback_path(&[KEY_RECEIVER, KEY_SECRET]);
         resolve_bearer(&secrets, ref_text, &receiver_secret_path, &mut findings)
@@ -287,13 +309,18 @@ pub fn inspect_global_feedback_curation(
     };
     let mut findings = Vec::new();
     let curation_path = feedback_path(&[KEY_CURATION]);
-    let enabled = check_curation_shape(curation_raw, &curation_path, &mut findings);
-    if !enabled {
-        return Ok(if findings.is_empty() {
-            FeedbackAdmission::Disabled
-        } else {
-            FeedbackAdmission::Withheld(to_findings(&path, findings))
-        });
+    check_curation_shape(curation_raw, &curation_path, &mut findings);
+    if !findings.is_empty() {
+        return Ok(FeedbackAdmission::Withheld(to_findings(&path, findings)));
+    }
+    let wire: FeedbackWire =
+        serde_yaml_ng::from_value(single_entry_mapping(KEY_CURATION, curation_raw.clone()))
+            .map_err(|_| ConfigError::InvalidValue {
+                key: curation_path.clone(),
+                message: "expected a mapping".into(),
+            })?;
+    if !wire.curation.is_some_and(|c| c.enabled) {
+        return Ok(FeedbackAdmission::Disabled);
     }
     let this = existing_machine_id(home).ok().flatten();
     let placement =
@@ -338,12 +365,8 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
             KEY_SECRET => {
                 let _ = parse_secret_ref(field_value, &child, out);
             }
-            KEY_RECEIVER => {
-                let _ = check_receiver_shape(field_value, &child, out);
-            }
-            KEY_CURATION => {
-                let _ = check_curation_shape(field_value, &child, out);
-            }
+            KEY_RECEIVER => check_receiver_shape(field_value, &child, out),
+            KEY_CURATION => check_curation_shape(field_value, &child, out),
             _ => {}
         }
     }
@@ -454,52 +477,52 @@ fn redact_destination(raw: &str) -> Option<String> {
 }
 
 /// Receive-only ingress collector settings for `/hooks/inbound/feedback` on `ingress.computer`.
-#[derive(schemars::JsonSchema)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct FeedbackReceiverSchema {
+struct FeedbackReceiverWire {
     /// Enable `/hooks/inbound/feedback` on the designated ingress computer (requires distinct `ingress.reactions` and TLS-first `nats.cluster.url`).
-    #[serde(default, rename = "enabled")]
+    #[serde(default)]
     #[schemars(extend("default" = false))]
-    _enabled: bool,
+    enabled: bool,
     /// Optional shared bearer token required on `/hooks/inbound/feedback`
-    #[serde(default, rename = "secret")]
+    #[serde(default)]
     #[schemars(transform = global_secret_field)]
-    _secret: Option<String>,
+    secret: Option<String>,
 }
 
 /// Nightly safety-screened curation settings on `ingress.reactions`.
-#[derive(schemars::JsonSchema)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct FeedbackCurationSchema {
+struct FeedbackCurationWire {
     /// Enable nightly safety-screened feedback curation on the distinct reacting computer (requires TLS-first `nats.cluster.url`, admitted `llm.screening`, selected `runner.runtime`, and explicit `runner.notify`).
-    #[serde(default, rename = "enabled")]
+    #[serde(default)]
     #[schemars(extend("default" = false))]
-    _enabled: bool,
+    enabled: bool,
 }
 
 /// Independent global product feedback sender, ingress receiver, and nightly curation opt-ins.
-#[derive(schemars::JsonSchema)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct FeedbackSchema {
+struct FeedbackWire {
     /// Sender destination: `off` (default, zero outbound traffic), `upstream` (https://feedback.instrukt.ai/hooks/inbound/feedback), or a literal absolute HTTPS URL without userinfo, fragments, controls, or interpolation.
-    #[serde(default, rename = "destination")]
+    #[serde(default)]
     #[schemars(extend("default" = FEEDBACK_OFF))]
-    _destination: Option<String>,
+    destination: Option<String>,
     /// Optional bearer token sent by `instrukt feedback` to an authenticated collector
-    #[serde(default, rename = "secret")]
+    #[serde(default)]
     #[schemars(transform = global_secret_field)]
-    _secret: Option<String>,
+    secret: Option<String>,
     /// Receive-only ingress collector settings for `/hooks/inbound/feedback` on `ingress.computer`.
-    #[serde(default, rename = "receiver")]
-    _receiver: Option<FeedbackReceiverSchema>,
+    #[serde(default)]
+    receiver: Option<FeedbackReceiverWire>,
     /// Nightly safety-screened curation settings on `ingress.reactions`.
-    #[serde(default, rename = "curation")]
-    _curation: Option<FeedbackCurationSchema>,
+    #[serde(default)]
+    curation: Option<FeedbackCurationWire>,
 }
 
 /// JSON Schema of the global `feedback` mapping.
 pub(super) fn json_schema() -> serde_json::Value {
-    schema_for::<FeedbackSchema>()
+    schema_for::<FeedbackWire>()
 }
 
 fn parse_destination_value(
@@ -595,21 +618,15 @@ fn resolve_bearer(
     }
 }
 
-fn check_receiver_shape<'a>(
-    value: &'a Value,
-    path: &str,
-    out: &mut Vec<KeyFinding>,
-) -> (bool, Option<&'a str>) {
+fn check_receiver_shape(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     let Some(map) = value.as_mapping() else {
         out.push(KeyFinding::new(
             path,
             FindingKind::InvalidValue,
             "expected a mapping",
         ));
-        return (false, None);
+        return;
     };
-    let mut enabled = false;
-    let mut secret_ref = None;
     for (key, field_value) in map {
         let name = key_text(key);
         let child = join(path, &name);
@@ -622,33 +639,32 @@ fn check_receiver_shape<'a>(
             continue;
         }
         match name.as_str() {
-            KEY_ENABLED => match field_value.as_bool() {
-                Some(v) => enabled = v,
-                None => out.push(KeyFinding::new(
-                    &child,
-                    FindingKind::InvalidValue,
-                    "expected true or false",
-                )),
-            },
+            KEY_ENABLED => {
+                if !field_value.is_bool() {
+                    out.push(KeyFinding::new(
+                        &child,
+                        FindingKind::InvalidValue,
+                        "expected true or false",
+                    ));
+                }
+            }
             KEY_SECRET => {
-                secret_ref = parse_secret_ref(field_value, &child, out);
+                let _ = parse_secret_ref(field_value, &child, out);
             }
             _ => {}
         }
     }
-    (enabled, secret_ref)
 }
 
-fn check_curation_shape(value: &Value, path: &str, out: &mut Vec<KeyFinding>) -> bool {
+fn check_curation_shape(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     let Some(map) = value.as_mapping() else {
         out.push(KeyFinding::new(
             path,
             FindingKind::InvalidValue,
             "expected a mapping",
         ));
-        return false;
+        return;
     };
-    let mut enabled = false;
     for (key, field_value) in map {
         let name = key_text(key);
         let child = join(path, &name);
@@ -660,18 +676,14 @@ fn check_curation_shape(value: &Value, path: &str, out: &mut Vec<KeyFinding>) ->
             ));
             continue;
         }
-        if name == KEY_ENABLED {
-            match field_value.as_bool() {
-                Some(v) => enabled = v,
-                None => out.push(KeyFinding::new(
-                    &child,
-                    FindingKind::InvalidValue,
-                    "expected true or false",
-                )),
-            }
+        if name == KEY_ENABLED && !field_value.is_bool() {
+            out.push(KeyFinding::new(
+                &child,
+                FindingKind::InvalidValue,
+                "expected true or false",
+            ));
         }
     }
-    enabled
 }
 
 fn check_distinct_placement(

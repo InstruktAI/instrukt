@@ -296,7 +296,8 @@ pub(super) fn admit_purpose_from_layer(
         )),
         PurposeAssessment::Valid { raw, secrets } => {
             let base = join(LLM_KEY, purpose_key);
-            let config = parse_endpoint_at(raw, &base, default_timeout_secs, secrets.as_ref())?;
+            let config =
+                parse_transcription_endpoint(raw, &base, default_timeout_secs, secrets.as_ref())?;
             Ok(LlmAdmission::Admitted(Box::new(config)))
         }
     }
@@ -332,7 +333,7 @@ pub(super) fn from_effective_transcription(
         PurposeAssessment::Invalid(findings) => Err(first_invalid(LLM_TRANSCRIPTION_KEY, findings)),
         PurposeAssessment::Valid { raw, secrets } => {
             let base = join(LLM_KEY, LLM_TRANSCRIPTION_KEY);
-            parse_endpoint_at(
+            parse_transcription_endpoint(
                 raw,
                 &base,
                 DEFAULT_TRANSCRIPTION_TIMEOUT_SECS,
@@ -776,47 +777,51 @@ struct ScreeningEndpointWire {
 }
 
 /// OpenAI-compatible audio transcription endpoint (`POST {url}/audio/transcriptions`) used for company voice messages. Voice audio leaves the computer when a cloud endpoint is configured; a local server keeps audio on the computer.
-#[derive(schemars::JsonSchema)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct TranscriptionEndpointSchema {
+struct TranscriptionEndpointWire {
     /// Base URL of an OpenAI-compatible audio transcription service (`https://...`, or loopback `http://...`) with no embedded credentials, query, or fragment. Inside an isolated company guest, loopback is the guest's own, so a host-box speech server is reachable only over `https://`.
-    #[serde(rename = "url")]
     #[schemars(extend("format" = "uri"))]
-    _url: String,
+    url: String,
     /// Non-empty speech-to-text model identifier served by the endpoint.
-    #[serde(rename = "model")]
     #[schemars(regex(pattern = NON_BLANK_PATTERN))]
-    _model: String,
+    model: String,
     /// Optional API key for the transcription endpoint (omit for local servers that need no key)
-    #[serde(default, rename = "api_key")]
+    #[serde(default)]
     #[schemars(transform = global_secret_field)]
-    _api_key: Option<String>,
+    api_key: Option<String>,
     /// Per-request HTTP timeout in whole seconds.
-    #[serde(default, rename = "timeout")]
+    #[serde(default)]
     #[schemars(
         range(min = MIN_LLM_TIMEOUT_SECS, max = MAX_LLM_TIMEOUT_SECS),
         extend("default" = DEFAULT_TRANSCRIPTION_TIMEOUT_SECS)
     )]
-    _timeout: Option<u64>,
+    timeout: Option<u64>,
 }
 
 /// Direct capability-free LLM endpoints keyed by internal purpose (global layer only).
-#[derive(schemars::JsonSchema)]
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LlmSchema {
+struct LlmWire {
     /// Non-empty ordered failover list of OpenAI-compatible chat-completions endpoints used by capability-free calls and `instrukt is-safe` (a single endpoint is a one-entry list; every configured entry may receive complete prompts).
-    #[serde(default, rename = "screening")]
+    #[serde(default)]
     #[schemars(length(min = 1))]
-    _screening: Option<Vec<ScreeningEndpointWire>>,
+    screening: Option<Vec<ScreeningEndpointWire>>,
     /// OpenAI-compatible audio transcription endpoint (`POST {url}/audio/transcriptions`) used for company voice messages. Voice audio leaves the computer when a cloud endpoint is configured; a local server keeps audio on the computer.
-    #[serde(default, rename = "transcription")]
-    _transcription: Option<TranscriptionEndpointSchema>,
+    #[serde(default)]
+    transcription: Option<TranscriptionEndpointWire>,
 }
 
 /// JSON Schema describing `llm`, `llm.screening`, and `llm.transcription` in
 /// the global layer.
 pub(super) fn json_schema() -> serde_json::Value {
-    schema_for::<LlmSchema>()
+    schema_for::<LlmWire>()
+}
+
+fn single_purpose_mapping(purpose_key: &str, value: Value) -> Value {
+    let mut map = serde_yaml_ng::Mapping::new();
+    map.insert(Value::String(purpose_key.to_owned()), value);
+    Value::Mapping(map)
 }
 
 fn parse_ordered_endpoints(
@@ -826,15 +831,23 @@ fn parse_ordered_endpoints(
     secrets: Option<&SecretSnapshot>,
 ) -> Result<LlmEndpoints, ConfigError> {
     let purpose_path = join(LLM_KEY, purpose_key);
-    let seq = raw.as_sequence().ok_or_else(|| ConfigError::InvalidValue {
+    let wire: LlmWire = serde_yaml_ng::from_value(single_purpose_mapping(purpose_key, raw.clone()))
+        .map_err(|_| ConfigError::InvalidValue {
+            key: purpose_path.clone(),
+            message: EXPECTED_ENDPOINT_LIST.into(),
+        })?;
+    let items = wire.screening.ok_or_else(|| ConfigError::InvalidValue {
         key: purpose_path.clone(),
         message: EXPECTED_ENDPOINT_LIST.into(),
     })?;
-    let mut endpoints = Vec::with_capacity(seq.len());
-    for (index, item) in seq.iter().enumerate() {
+    let mut endpoints = Vec::with_capacity(items.len());
+    for (index, item) in items.into_iter().enumerate() {
         let entry_path = join(&purpose_path, &index.to_string());
-        endpoints.push(parse_endpoint_at(
-            item,
+        endpoints.push(parse_endpoint_fields(
+            item.url,
+            item.model,
+            item.api_key,
+            item.timeout,
             &entry_path,
             default_timeout_secs,
             secrets,
@@ -846,22 +859,49 @@ fn parse_ordered_endpoints(
     })
 }
 
-fn parse_endpoint_at(
+fn parse_transcription_endpoint(
     raw: &Value,
     base: &str,
     default_timeout_secs: u64,
     secrets: Option<&SecretSnapshot>,
 ) -> Result<LlmEndpointConfig, ConfigError> {
-    let wire: ScreeningEndpointWire =
-        serde_yaml_ng::from_value(raw.clone()).map_err(|_| ConfigError::InvalidValue {
+    let wire: LlmWire =
+        serde_yaml_ng::from_value(single_purpose_mapping(LLM_TRANSCRIPTION_KEY, raw.clone()))
+            .map_err(|_| ConfigError::InvalidValue {
+                key: base.to_owned(),
+                message: "expected a valid endpoint mapping".into(),
+            })?;
+    let item = wire
+        .transcription
+        .ok_or_else(|| ConfigError::InvalidValue {
             key: base.to_owned(),
             message: "expected a valid endpoint mapping".into(),
         })?;
-    let url = url::Url::parse(wire.url.trim()).map_err(|err| ConfigError::InvalidValue {
+    parse_endpoint_fields(
+        item.url,
+        item.model,
+        item.api_key,
+        item.timeout,
+        base,
+        default_timeout_secs,
+        secrets,
+    )
+}
+
+fn parse_endpoint_fields(
+    url_raw: String,
+    model_raw: String,
+    api_key_raw: Option<String>,
+    timeout_raw: Option<u64>,
+    base: &str,
+    default_timeout_secs: u64,
+    secrets: Option<&SecretSnapshot>,
+) -> Result<LlmEndpointConfig, ConfigError> {
+    let url = url::Url::parse(url_raw.trim()).map_err(|err| ConfigError::InvalidValue {
         key: join(base, "url"),
         message: err.to_string(),
     })?;
-    let api_key = match wire.api_key {
+    let api_key = match api_key_raw {
         Some(ref_text) => {
             let secrets = secrets.ok_or_else(|| ConfigError::InvalidValue {
                 key: join(base, "api_key"),
@@ -871,7 +911,7 @@ fn parse_endpoint_at(
         }
         None => None,
     };
-    let timeout_secs = match wire.timeout {
+    let timeout_secs = match timeout_raw {
         Some(seconds) if (MIN_LLM_TIMEOUT_SECS..=MAX_LLM_TIMEOUT_SECS).contains(&seconds) => {
             seconds
         }
@@ -887,7 +927,7 @@ fn parse_endpoint_at(
     };
     Ok(LlmEndpointConfig {
         url,
-        model: wire.model.trim().to_owned(),
+        model: model_raw.trim().to_owned(),
         api_key,
         timeout: Duration::from_secs(timeout_secs),
     })
