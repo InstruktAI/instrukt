@@ -18,9 +18,10 @@ use serde::Deserialize;
 
 use super::{
     CheckRun, CheckRuns, CiClient, CiError, CiState, CombinedStatus, CommitChecks, CommitEvidence,
-    StatusRoute, Validators, load_validators, parse, walk_commit_checks,
+    StatusRoute, ValidatorDelta, parse, walk_commit_checks,
 };
 use crate::state::RunnerState;
+use crate::validators::RequestValidators;
 
 /// The selected reviewer App identity: its bot actor (for status creator
 /// separation) and numeric GitHub App ID (for source-pinned `instrukt/review`
@@ -467,14 +468,15 @@ pub(crate) fn walk_branch_requirements(
 pub(crate) fn read_live_branch_requirements(
     client: &CiClient<'_>,
     branch: &str,
-    validators: &mut Validators,
+    validators: &RequestValidators,
+    touched: &mut ValidatorDelta,
     interval: &mut Option<i64>,
 ) -> Result<Vec<RequiredCheck>, CiError> {
     let branch_req_url = branch_url(&client.api_url, &client.repository, branch);
     let mut last_url = branch_req_url.clone();
     let result = walk_branch_requirements(&client.api_url, &client.repository, branch, |url| {
         last_url = url.to_owned();
-        client.get(url, validators, interval).map(Some)
+        client.get(url, validators, touched, interval).map(Some)
     });
     match result {
         Ok(Some((requirements, rules_pages))) => {
@@ -484,31 +486,28 @@ pub(crate) fn read_live_branch_requirements(
                 client.repository,
                 encode_segment(branch),
             );
-            let stale: Vec<String> = validators
-                .answers
-                .keys()
-                .filter(|key| {
-                    key.strip_prefix(&prefix)
-                        .and_then(|rest| rest.parse::<usize>().ok())
-                        .is_some_and(|page| page > rules_pages)
-                })
-                .cloned()
-                .collect();
-            for key in stale {
-                validators.invalidate(&key);
+            let existing = validators.list_keys_with_prefix(client.project, &prefix)?;
+            for key in existing {
+                if key
+                    .strip_prefix(&prefix)
+                    .and_then(|rest| rest.parse::<usize>().ok())
+                    .is_some_and(|page| page > rules_pages)
+                {
+                    touched.insert(key, None);
+                }
             }
             Ok(requirements)
         }
         Ok(None) => {
-            validators.invalidate(&branch_req_url);
+            touched.insert(branch_req_url.clone(), None);
             Err(body_error(
                 &branch_req_url,
                 "live branch requirements read returned no page body",
             ))
         }
         Err(err) => {
-            validators.invalidate(&branch_req_url);
-            validators.invalidate(&last_url);
+            touched.insert(branch_req_url, None);
+            touched.insert(last_url, None);
             Err(err)
         }
     }
@@ -523,10 +522,12 @@ pub(crate) fn evaluate_live_candidate_requirements(
     client: &CiClient<'_>,
     branch: &str,
     evidence: &CommitEvidence,
-    validators: &mut Validators,
+    validators: &RequestValidators,
+    touched: &mut ValidatorDelta,
     interval: &mut Option<i64>,
 ) -> Result<CandidateRequirements, CiError> {
-    let requirements = read_live_branch_requirements(client, branch, validators, interval)?;
+    let requirements =
+        read_live_branch_requirements(client, branch, validators, touched, interval)?;
     evaluate_requirements(
         &requirements,
         &evidence.status,
@@ -536,12 +537,12 @@ pub(crate) fn evaluate_live_candidate_requirements(
         |slug| {
             let url = app_url(&client.api_url, slug);
             let parsed = client
-                .get(&url, validators, interval)
+                .get(&url, validators, touched, interval)
                 .and_then(|body| parse_app_record(&url, slug, &body));
             match parsed {
                 Ok(id) => Ok(AppResolution::Resolved(id)),
                 Err(err) => {
-                    validators.invalidate(&url);
+                    touched.insert(url, None);
                     Err(err)
                 }
             }
@@ -550,7 +551,8 @@ pub(crate) fn evaluate_live_candidate_requirements(
 }
 
 /// Lock-free read of the active candidate's cached CI evidence and canonical
-/// branch requirement standing from `request_validators` (zero GitHub calls).
+/// branch requirement standing from `request_validators` (zero GitHub calls,
+/// single WAL read snapshot).
 pub fn cached_candidate_checks(
     state: &RunnerState,
     project: &ProjectSlug,
@@ -560,59 +562,73 @@ pub fn cached_candidate_checks(
     canonical_branch: &str,
     reviewer: Option<&ReviewerIdentity>,
 ) -> Result<Option<CandidateChecks>, CiError> {
-    let validators = load_validators(state, project)?;
     let base = format!(
         "{}/repos/{repository}/commits/{commit}",
         api_url.trim_end_matches('/')
     );
     let reviewer_bot = reviewer.map(|r| &r.bot);
-    let Some(evidence) = walk_commit_checks(&base, StatusRoute::Listing, reviewer_bot, |url| {
-        Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
-    })?
-    else {
-        return Ok(None);
-    };
-    let resolve_requirements = || -> Result<CandidateRequirements, CiError> {
-        let Some((reqs, _)) =
-            walk_branch_requirements(api_url, repository, canonical_branch, |url| {
-                Ok(validators.answers.get(url).map(|entry| entry.body.clone()))
-            })?
-        else {
-            return Ok(CandidateRequirements::Unavailable);
-        };
-        evaluate_requirements(
-            &reqs,
-            &evidence.status,
-            &evidence.runs,
-            evidence.checks.state,
-            reviewer,
-            |slug| {
-                let url = app_url(api_url, slug);
-                let Some(entry) = validators.answers.get(&url) else {
-                    return Ok(AppResolution::CacheMiss);
+    let mut inner: Result<Option<CandidateChecks>, CiError> = Ok(None);
+    let read = state.read(|conn, path| {
+        inner =
+            (|| -> Result<Option<CandidateChecks>, CiError> {
+                let Some(evidence) =
+                    walk_commit_checks(&base, StatusRoute::Listing, reviewer_bot, |url| {
+                        Ok(RequestValidators::get_on(conn, path, project, url)?
+                            .map(|entry| entry.body))
+                    })?
+                else {
+                    return Ok(None);
                 };
-                parse_app_record(&url, slug, &entry.body).map(AppResolution::Resolved)
-            },
-        )
-    };
-    let requirements = match resolve_requirements() {
-        Ok(requirements) => requirements,
-        Err(error) => {
-            // Fail closed on positive completion while preserving raw commit
-            // evidence (such as Red failures) for the caller.
-            tracing::warn!(
-                event = "ci_cached_requirements_unreadable",
-                project = %project,
-                commit = %commit,
-                error = %error
-            );
-            CandidateRequirements::Unavailable
-        }
-    };
-    Ok(Some(CandidateChecks {
-        checks: evidence.checks,
-        requirements,
-    }))
+                let resolve_requirements = || -> Result<CandidateRequirements, CiError> {
+                    let Some((reqs, _)) =
+                        walk_branch_requirements(api_url, repository, canonical_branch, |url| {
+                            Ok(RequestValidators::get_on(conn, path, project, url)?
+                                .map(|entry| entry.body))
+                        })?
+                    else {
+                        return Ok(CandidateRequirements::Unavailable);
+                    };
+                    evaluate_requirements(
+                        &reqs,
+                        &evidence.status,
+                        &evidence.runs,
+                        evidence.checks.state,
+                        reviewer,
+                        |slug| {
+                            let url = app_url(api_url, slug);
+                            let Some(entry) = RequestValidators::get_on(conn, path, project, &url)?
+                            else {
+                                return Ok(AppResolution::CacheMiss);
+                            };
+                            parse_app_record(&url, slug, &entry.body).map(AppResolution::Resolved)
+                        },
+                    )
+                };
+                let requirements = match resolve_requirements() {
+                    Ok(requirements) => requirements,
+                    Err(error) => {
+                        // Fail closed on positive completion while preserving raw commit
+                        // evidence (such as Red failures) for the caller.
+                        tracing::warn!(
+                            event = "ci_cached_requirements_unreadable",
+                            project = %project,
+                            commit = %commit,
+                            error = %error
+                        );
+                        CandidateRequirements::Unavailable
+                    }
+                };
+                Ok(Some(CandidateChecks {
+                    checks: evidence.checks,
+                    requirements,
+                }))
+            })();
+        Ok(())
+    })?;
+    if read.is_none() {
+        return Ok(None);
+    }
+    inner
 }
 
 #[cfg(test)]

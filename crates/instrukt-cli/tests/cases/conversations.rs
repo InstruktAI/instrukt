@@ -4607,7 +4607,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     }
   ],
   "conversations": null,
-  "state_database": "the state database at [DB] is at schema version 62, older than the 63 this instrukt requires; migrate it with `instrukt install`"
+  "state_database": "the state database at [DB] is at schema version 63, older than the 64 this instrukt requires; migrate it with `instrukt install`"
 }
 "#);
 }
@@ -5099,4 +5099,379 @@ fn company_scope_shared_session_omits_its_own_outreach_from_followup_context() {
         Got your outreach, thanks.
         [/Member (slack · D_ANNA · Anna · email=anna@example.com · admin=false · direct=true · 2023-11-14 22:13 UTC · [BOUNDARY])]
         "#);
+}
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV31
+#[test]
+fn company_scheduled_messages_schedule_list_cancel_validate_and_refuse_unsupported_or_unbound() {
+    use crate::fixtures::conversing::wait_for_binding;
+    use crate::fixtures::teams::{
+        APP_ID, TeamsCompany, USER_ADA_ID, next_activity_id, personal_activity,
+    };
+
+    let mut env = common::TestEnv::new();
+    // Deterministic reference clock shared by CLI (`INSTRUKT_NOW`) and FakeSlack.
+    let now_str = "2026-12-19T10:00:00Z";
+    let now_secs: i64 = 1797674400; // 2026-12-19T10:00:00Z
+    env.set_env("INSTRUKT_NOW", now_str);
+
+    let mut c = Company::on(env, ", history: false", "", "");
+    c.slack.set_scheduled_now(now_secs);
+    c.slack.add_channel("C_GEN", "general", false, false, true);
+    c.slack
+        .add_channel("C_OPS", "ops-private", true, false, true);
+    c.slack.set_dm_channel("UANNA", "D_ANNA");
+
+    c.run();
+    c.slack
+        .direct("D1", "USTEVEN", "Remind Anna and #general tomorrow.");
+    let session = c.session();
+    wait_for_binding(&c.env, &session);
+
+    // 1. Schedule DM to email with explicit +01:00 offset -> normalized UTC, D_ANNA resolved,
+    //    zero conversations.open calls, zero local schedule/outbox files.
+    let dm_sched_out = c
+        .message_at_cmd(
+            Some(&session),
+            "Anna@Example.COM",
+            "**Reminder:** send the Q4 invoice summary.",
+            "2026-12-20T10:00:00+01:00",
+            true,
+        )
+        .assert()
+        .success();
+    let dm_sched: instrukt_company::conversations::ScheduledOutreach =
+        serde_json::from_slice(&dm_sched_out.get_output().stdout)
+            .expect("valid scheduled outreach json");
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&dm_sched_out.get_output().stdout),
+        @r##"
+    {
+      "company": "acme",
+      "connector": "slack",
+      "conversation": "D_ANNA",
+      "display": "anna@example.com",
+      "is_direct": true,
+      "id": "Q1001",
+      "post_at": "2026-12-20T09:00:00Z"
+    }
+    "##
+    );
+    assert_eq!(c.slack.conversations_open_calls(), 0);
+    assert!(
+        !c.env
+            .instrukt_home()
+            .join("state/company-replies.db")
+            .exists()
+    );
+
+    // 2. Schedule channel message (#general) and raw channel thread reply.
+    let chan_sched_out = c
+        .message_at_cmd(
+            Some(&session),
+            "#general",
+            "Team standup starts in 15 minutes.",
+            "2026-12-21T08:45:00Z",
+            false,
+        )
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&chan_sched_out.get_output().stdout).trim(),
+        @"Scheduled message Q1002 for #general (slack, conversation C_GEN, at 2026-12-21T08:45:00Z)."
+    );
+
+    let thread_sched_out = c
+        .message_at_cmd(
+            Some(&session),
+            "C_GEN/1700000000.000100",
+            "Thread follow-up check.",
+            "2026-12-19T10:00:30Z",
+            true,
+        )
+        .assert()
+        .success();
+    let thread_sched: instrukt_company::conversations::ScheduledOutreach =
+        serde_json::from_slice(&thread_sched_out.get_output().stdout)
+            .expect("valid thread scheduled json");
+    assert_eq!(thread_sched.id, "Q1003");
+    assert_eq!(thread_sched.conversation, "C_GEN");
+    assert_eq!(
+        c.slack
+            .scheduled_posts()
+            .iter()
+            .find(|p| p.id == "Q1003")
+            .and_then(|p| p.thread.as_deref()),
+        Some("1700000000.000100")
+    );
+
+    // 3. List all pending scheduled messages (JSON + text) and filter by --to email / #channel / no-DM member.
+    let all_json_out = c
+        .scheduled_list_cmd(Some(&session), None, true)
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&all_json_out.get_output().stdout),
+        @r##"
+    [
+      {
+        "id": "Q1003",
+        "conversation": "C_GEN",
+        "post_at": "2026-12-19T10:00:30Z",
+        "created_at": "2026-12-19T10:00:00Z",
+        "text": "Thread follow-up check."
+      },
+      {
+        "id": "Q1001",
+        "conversation": "D_ANNA",
+        "post_at": "2026-12-20T09:00:00Z",
+        "created_at": "2026-12-19T10:00:00Z",
+        "text": "**Reminder:** send the Q4 invoice summary."
+      },
+      {
+        "id": "Q1002",
+        "conversation": "C_GEN",
+        "post_at": "2026-12-21T08:45:00Z",
+        "created_at": "2026-12-19T10:00:00Z",
+        "text": "Team standup starts in 15 minutes."
+      }
+    ]
+    "##
+    );
+
+    let all_text_out = c
+        .scheduled_list_cmd(Some(&session), None, false)
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&all_text_out.get_output().stdout),
+        @"
+    Q1003	2026-12-19T10:00:30Z	C_GEN	Thread follow-up check.
+    Q1001	2026-12-20T09:00:00Z	D_ANNA	**Reminder:** send the Q4 invoice summary.
+    Q1002	2026-12-21T08:45:00Z	C_GEN	Team standup starts in 15 minutes.
+    "
+    );
+
+    // Filter by email (resolves D_ANNA via users.conversations(types=im), never passing UANNA).
+    let anna_only_out = c
+        .scheduled_list_cmd(Some(&session), Some("Anna@Example.COM"), true)
+        .assert()
+        .success();
+    let anna_only: Vec<instrukt_connector::ScheduledMessage> =
+        serde_json::from_slice(&anna_only_out.get_output().stdout).expect("valid anna list");
+    assert_eq!(anna_only.len(), 1);
+    assert_eq!(anna_only[0].id, dm_sched.id);
+    assert_eq!(anna_only[0].conversation, "D_ANNA");
+
+    // Filter by #general returns only C_GEN messages.
+    let gen_only_out = c
+        .scheduled_list_cmd(Some(&session), Some("#general"), true)
+        .assert()
+        .success();
+    let gen_only: Vec<instrukt_connector::ScheduledMessage> =
+        serde_json::from_slice(&gen_only_out.get_output().stdout).expect("valid channel list");
+    assert_eq!(gen_only.len(), 2);
+    assert!(gen_only.iter().all(|m| m.conversation == "C_GEN"));
+
+    // Filter by member without an existing DM channel returns empty cleanly.
+    let bram_only_out = c
+        .scheduled_list_cmd(Some(&session), Some("bram@example.com"), false)
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&bram_only_out.get_output().stdout).trim(),
+        @"(none)"
+    );
+
+    // 4. Cancel with explicit --conversation (1-call direct delete) and without --conversation (lookup + delete).
+    let cancel_direct = c
+        .scheduled_cancel_cmd(Some(&session), "Q1001", Some("D_ANNA"), true)
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&cancel_direct.get_output().stdout),
+        @r##"
+    {
+      "company": "acme",
+      "connector": "slack",
+      "conversation": "D_ANNA",
+      "id": "Q1001"
+    }
+    "##
+    );
+
+    let cancel_lookup = c
+        .scheduled_cancel_cmd(Some(&session), "Q1002", None, false)
+        .assert()
+        .success();
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&cancel_lookup.get_output().stdout).trim(),
+        @"Cancelled scheduled message Q1002 (slack, conversation C_GEN)."
+    );
+
+    // Q1001 and Q1002 are gone; Q1003 (30s away) remains and cannot be cancelled inside Slack's 60s window.
+    let after_cancel: Vec<instrukt_connector::ScheduledMessage> = serde_json::from_slice(
+        &c.scheduled_list_cmd(Some(&session), None, true)
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .expect("valid remaining list");
+    assert_eq!(after_cancel.len(), 1);
+    assert_eq!(after_cancel[0].id, "Q1003");
+
+    let within_60s = c
+        .scheduled_cancel_cmd(Some(&session), "Q1003", Some("C_GEN"), false)
+        .assert()
+        .failure();
+    let missing_id = c
+        .scheduled_cancel_cmd(Some(&session), "Q9999", None, false)
+        .assert()
+        .failure();
+
+    // 5. Validation and provider-window refusals schedule nothing.
+    let before_refusals = c.slack.scheduled_posts().len();
+    let naive_ts = c
+        .message_at_cmd(
+            Some(&session),
+            "#general",
+            "Missing timezone offset.",
+            "2026-12-20T09:00:00",
+            false,
+        )
+        .assert()
+        .failure();
+    let past_ts = c
+        .message_at_cmd(
+            Some(&session),
+            "#general",
+            "In the past.",
+            "2026-12-19T09:59:59Z",
+            false,
+        )
+        .assert()
+        .failure();
+    let too_far_ts = c
+        .message_at_cmd(
+            Some(&session),
+            "#general",
+            "Over 120 days out.",
+            "2027-05-01T10:00:00Z",
+            false,
+        )
+        .assert()
+        .failure();
+    let oversized = "x".repeat(12_001);
+    let oversized_err = c
+        .message_at_cmd(
+            Some(&session),
+            "#general",
+            &oversized,
+            "2026-12-20T10:00:00Z",
+            false,
+        )
+        .assert()
+        .failure();
+    assert_eq!(c.slack.scheduled_posts().len(), before_refusals);
+
+    insta::assert_snapshot!(
+        "scheduled-message-validation-and-provider-refusals",
+        format!(
+            "[within-60s]\n{}\n[missing-id]\n{}\n[naive-ts]\n{}\n[past-ts]\n{}\n[too-far]\n{}\n[oversized]\n{}",
+            String::from_utf8_lossy(&within_60s.get_output().stderr).trim(),
+            String::from_utf8_lossy(&missing_id.get_output().stderr).trim(),
+            String::from_utf8_lossy(&naive_ts.get_output().stderr).trim(),
+            String::from_utf8_lossy(&past_ts.get_output().stderr).trim(),
+            String::from_utf8_lossy(&too_far_ts.get_output().stderr).trim(),
+            String::from_utf8_lossy(&oversized_err.get_output().stderr).trim(),
+        )
+    );
+
+    // 6. Unbound and outside-session callers are refused on all scheduled commands.
+    let outside_at = c
+        .message_at_cmd(None, "#general", "Hi", "2026-12-20T10:00:00Z", false)
+        .assert()
+        .failure();
+    let unbound_list = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args(["company", "scheduled", "list"])
+        .assert()
+        .failure();
+    let unbound_cancel = c
+        .env
+        .instrukt(&c.env.path(""))
+        .env("T3CODE_THREAD_ID", "unbound-thread")
+        .args(["company", "scheduled", "cancel", "--id", "Q1001"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "scheduled-message-unbound-refusals",
+        format!(
+            "[message-at:outside]\n{}\n[scheduled-list:unbound]\n{}\n[scheduled-cancel:unbound]\n{}",
+            String::from_utf8_lossy(&outside_at.get_output().stderr).trim(),
+            String::from_utf8_lossy(&unbound_list.get_output().stderr).trim(),
+            String::from_utf8_lossy(&unbound_cancel.get_output().stderr).trim(),
+        )
+    );
+
+    // 7. Unsupported connector (Microsoft Teams): refuses message --at, scheduled list,
+    //    and scheduled cancel locally with ZERO Microsoft wire calls.
+    let tc = TeamsCompany::start(false).expect("start teams company");
+    let jwt = tc.teams.sign_bot_jwt(APP_ID).expect("sign teams jwt");
+    let before_threads = tc.runtime.threads();
+    let activity = personal_activity(
+        &next_activity_id("pm"),
+        "a:1personal-ada-uc-cv31",
+        USER_ADA_ID,
+        "Ada Example",
+        "Remind me tomorrow morning.",
+    );
+    assert_eq!(tc.deliver_activity(&activity, Some(&jwt)).unwrap(), 200);
+    let teams_session = tc.wait_for_session(&before_threads).expect("teams session");
+    let wire_before = tc.teams.total_wire_requests();
+
+    let teams_at = tc
+        .cli_for_session(&teams_session)
+        .env("INSTRUKT_NOW", now_str)
+        .args([
+            "company",
+            "message",
+            "--to",
+            "ada@example.com",
+            "--text",
+            "Morning reminder",
+            "--at",
+            "2026-12-20T09:00:00Z",
+        ])
+        .assert()
+        .failure();
+    let teams_list = tc
+        .cli_for_session(&teams_session)
+        .env("INSTRUKT_NOW", now_str)
+        .args(["company", "scheduled", "list"])
+        .assert()
+        .failure();
+    let teams_cancel = tc
+        .cli_for_session(&teams_session)
+        .env("INSTRUKT_NOW", now_str)
+        .args(["company", "scheduled", "cancel", "--id", "Q1001"])
+        .assert()
+        .failure();
+    assert_eq!(
+        tc.teams.total_wire_requests(),
+        wire_before,
+        "unsupported Teams scheduled commands must make zero Microsoft wire calls"
+    );
+    insta::assert_snapshot!(
+        "teams-scheduled-message-unsupported-refusals",
+        format!(
+            "[teams:message-at]\n{}\n[teams:scheduled-list]\n{}\n[teams:scheduled-cancel]\n{}",
+            String::from_utf8_lossy(&teams_at.get_output().stderr).trim(),
+            String::from_utf8_lossy(&teams_list.get_output().stderr).trim(),
+            String::from_utf8_lossy(&teams_cancel.get_output().stderr).trim(),
+        )
+    );
 }

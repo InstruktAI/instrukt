@@ -83,6 +83,22 @@ identifier!(
     "lowercase letters, digits, `.`, `_` and `-`, starting with a letter or digit"
 );
 
+/// Reserved owner slug for release-carried platform documentation published
+/// from the `instrukt` binary (`project/instrukt/spec/domain/publication`).
+pub const RELEASE_OWNER: &str = "instrukt-release";
+
+impl ProjectSlug {
+    /// The reserved owner slug of release-carried platform documentation.
+    pub fn release_owner() -> Self {
+        Self(RELEASE_OWNER.to_owned())
+    }
+
+    /// Whether this slug is the reserved release-carried platform docs owner.
+    pub fn is_release_owner(&self) -> bool {
+        self.0 == RELEASE_OWNER
+    }
+}
+
 identifier!(
     /// A living workspace's name within one scope.
     WorkspaceSlug,

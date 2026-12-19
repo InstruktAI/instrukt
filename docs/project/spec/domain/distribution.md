@@ -189,15 +189,17 @@ command installs.
   complete `edge` build, nightly or dispatched, creates `edge` and subsequent
   eligible builds refresh it in place.
 
-The release binary carries publication's company-base source as compiled
-build data (`project/instrukt/spec/domain/publication`), together with
-configuration's prepared new-home overview source
-(`project/instrukt/spec/domain/configuration`). Building a release
-takes that source from the same committed checkout as the binary; installing
-its archive requires no accompanying documentation checkout, home
-publication, asset download or additional installation step. Distribution
-packages that binary through the ordinary release and checksum path.
-Each source owner retains its inventory and consumer interface.
+The release binary carries publication's company-base source and
+release-carried platform documentation (`docs/system/`, every ordinary
+`docs/domain/<x>/` except `company-base`, and their matching compressed unit
+trees) as compiled build data (`project/instrukt/spec/domain/publication`),
+together with configuration's prepared new-home overview source
+(`project/instrukt/spec/domain/configuration`). Building a release takes those
+sources from the same committed checkout as the binary; installing its archive
+and converging with `instrukt install` requires no accompanying documentation
+checkout, asset download or separate clone. Distribution packages that binary
+through the ordinary release and checksum path. Each source owner retains its
+inventory and consumer interface.
 
 #### Installed binary from a release
 

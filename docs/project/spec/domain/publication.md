@@ -603,6 +603,57 @@ independent domain export or the final company composition. The authored
 generic navigation and notation assets have the separate publication
 consumer contract; they are not company-base content.
 
+#### Release-carried platform source
+
+- **Source of truth:** instrukt's own platform documentation — `docs/system/`
+  and every ordinary `docs/domain/<x>/` except `company-base` (which keeps its
+  separate company-skill release path), together with their matching unit trees
+  under `docs/_compressed/system/` and `docs/_compressed/domain/<x>/`.
+  `docs/project/` is not carried.
+- **Identity & owner:** compiled from the exact commit that built the binary
+  into a dedicated leaf crate (`instrukt-platform-docs`, linked only by
+  `instrukt-cli`), carrying the binary's `BUILD_VERSION`, optional source commit
+  (`INSTRUKT_SOURCE_COMMIT`), and a length-framed SHA-256 inventory digest over
+  the sorted path-and-byte set. Published into the home under the reserved owner
+  slug `instrukt-release` (refused as a repository `project` slug in
+  configuration). Provenance (`version`, optional `commit`, `digest`, and
+  optional `global_state` recording the digest of global-file rendering inputs
+  and each rendered global file/link when `instrukt-release` owns `system`
+  outside development homes) is recorded in
+  `~/.instrukt/state/publication/release/record.yaml`, outside
+  `~/.instrukt/state/publication/*.yaml` so local-checkout discovery
+  (`PublishedRecord::load_all`) never mistakes it for a local checkout. Which
+  positions the release holds is read from `state/publication/claims/`, never
+  duplicated in the release record. Repeated `instrukt install` runs check
+  configured runtimes and on-disk global outputs against `global_state` and
+  re-render whenever enabled runtimes, inputs, or on-disk files/links change,
+  skipping embedded-corpus loading when everything is already current.
+- **Audience & visibility:** the carried bundle is the binary's input to home
+  publication (serving this computer's agents through `instrukt docs` and
+  global agent files, including `visibility: local` platform snippets) and is
+  not a separate public publication surface.
+- **Precedence, takeover & retraction:**
+  - Any position claimed by a local checkout takes precedence over the release
+    copy. `instrukt install` (and every self-update) publishes or updates every
+    carried position not claimed by a checkout, retracts any
+    `instrukt-release`-owned position no longer carried by the binary, updates
+    `index.yaml`, renders global agent files when `instrukt-release` owns
+    `system` (outside development homes), and records `EvalFingerprint` when the
+    binary carries a source commit.
+  - When a local checkout claims a position currently owned by
+    `instrukt-release`, `_patch::patch` drops the release's entries for that
+    domain without raising `DomainOwned`, replaces the published folder and
+    claim with the checkout's, and `instrukt init` / `instrukt status` report
+    that the checkout supersedes the release copy cleanly (`conflict: false`).
+  - When a local checkout later retracts a domain, its claim is removed and the
+    next `instrukt install` restores the release copy if the binary carries it.
+  - When a local checkout does not hold `system` while `instrukt-release` owns
+    `system`, its sync also re-renders global agent files from the home's
+    published `system` folder so newly published domains appear immediately.
+  - Downgrading to a pre-feature binary after release publication requires
+    removing `instrukt-release` claim files before a checkout sync claims those
+    positions on the older binary.
+
 #### Global index (aggregate)
 
 - **Root:** the home's global index.
@@ -946,9 +997,12 @@ name begins with an underscore.
 
 ## Known caveats
 
-- The global agent files are rendered only by the `docs/system/` owner's
-  sync. A domain another project publishes, or changes, reaches them at that
-  owner's next sync; `instrukt sync` in that project renders them at once.
+- The global agent files are rendered by the `docs/system/` owner's sync (or
+  by `instrukt install` when `instrukt-release` owns `system`), and by any
+  checkout sync while `instrukt-release` owns `system`. When a local checkout
+  owns `docs/system/`, a domain another project publishes or changes reaches
+  global agent files at that owner's next sync; `instrukt sync` in that project
+  renders them at once.
 - A sync contributes its result, including a refusal, to hook-run outcome
   reporting owned by
   `project/instrukt/spec/feature/repository/hook-sections`; the

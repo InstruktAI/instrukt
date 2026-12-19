@@ -79,6 +79,7 @@ exec docker run --rm --pull=never --platform linux/arm64 \
     -e "HOST_UID=$host_uid" \
     -e "HOST_GID=$host_gid" \
     -e "INSTRUKT_EDGE_SHA=${INSTRUKT_EDGE_SHA:-}" \
+    -e "INSTRUKT_SOURCE_SHA=${INSTRUKT_SOURCE_SHA:-}" \
     -e "INSTRUKT_RELEASE_BUILD=${INSTRUKT_RELEASE_BUILD:-}" \
     "$local_tag" \
     /bin/sh /work/scripts/build-linux-arm64-gnu.sh --in-container

@@ -73,6 +73,29 @@ esac
     std::fs::set_permissions(loginctl, std::fs::Permissions::from_mode(0o755)).unwrap();
     fake_uv(env);
 }
+/// Remove non-env-relocatable providers (`antigravity`, `cursor`, `grok`) from
+/// the fake T3 snapshot so `instrukt install` publishing release `docs/system/`
+/// renders global agent files inside the isolated `TestEnv` rather than real
+/// `$HOME`, while keeping shipped `claude` and `codex` instances and models.
+fn isolate_t3_providers(env: &TestEnv) {
+    common::t3_readiness::update(env, |snapshot| {
+        if let Some(providers) = snapshot.get_mut("providers").and_then(|v| v.as_array_mut()) {
+            providers.retain(|p| {
+                !matches!(
+                    p.get("driver").and_then(|d| d.as_str()),
+                    Some("antigravity" | "cursor" | "grok")
+                )
+            });
+        }
+    });
+}
+
+fn isolated_company(extra: &str) -> crate::fixtures::conversing::Company {
+    let c = crate::fixtures::conversing::Company::new(extra);
+    isolate_t3_providers(&c.env);
+    c
+}
+
 fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     let modules = if modules.contains("todos:") {
         modules.to_owned()
@@ -84,6 +107,7 @@ fn project(env: &TestEnv, slug: &str, modules: &str) -> Repo {
     // The selected runtime runs on this computer: installation asks it for
     // the runtime projects of the roots sessions start in.
     crate::fixtures::t3::FakeT3::create(env);
+    isolate_t3_providers(env);
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
         format!(
@@ -168,12 +192,24 @@ fn core_has_no_infrastructure_demand_even_with_global_defaults() {
     env.git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
     let installed = json(&env, &["install", "--json"]);
     assert_eq!(installed["findings"], serde_json::json!([]), "{installed}");
-    assert_eq!(installed["resources"], serde_json::json!([]), "{installed}");
+    let installed_names: Vec<&str> = installed["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["name"].as_str())
+        .collect();
+    assert_eq!(installed_names, vec!["platform docs"], "{installed}");
     assert!(!env.path("runtime-bin/mutations").exists());
     assert!(!env.instrukt_home().join("state/nats").exists());
     let checked = json(&env, &["install", "--check", "--json"]);
     assert_eq!(checked["findings"], serde_json::json!([]), "{checked}");
-    assert_eq!(checked["resources"], serde_json::json!([]), "{checked}");
+    let checked_names: Vec<&str> = checked["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["name"].as_str())
+        .collect();
+    assert_eq!(checked_names, vec!["platform docs"], "{checked}");
     insta::assert_json_snapshot!(json(&env, &["ticks", "status", "--json"])["mode"], @r#"
 "no_demand"
 "#);
@@ -2119,9 +2155,10 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
         .run(env.home(), ["install", "--check", "--json"])
         .failure();
     let result: serde_json::Value = serde_json::from_slice(&full.get_output().stdout).unwrap();
-    assert_eq!(result["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(result["findings"].as_array().unwrap().len(), 2);
     insta::assert_json_snapshot!(result["findings"], @r#"
     [
+      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`",
       "nats: `nats` not written yet; run `instrukt install`"
     ]
     "#);
@@ -2225,7 +2262,8 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     std::fs::write(env.path("runtime-bin/uv"), "#!/bin/sh\nexit 23\n").unwrap();
     env.run(env.home(), ["install", "--module", "todos"])
         .success();
-    env.run(env.home(), ["install", "--check"]).success();
+    env.run(env.home(), ["install", "--module", "todos", "--check"])
+        .success();
     assert!(!env.path("runtime-bin/calls").exists());
     for tool in ["#!/bin/sh\necho 'graphify 0.0.0'\n", "#!/bin/sh\nexit 8\n"] {
         std::fs::write(&binary, tool).unwrap();
@@ -2261,9 +2299,9 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI15
 #[test]
 fn install_over_definitions_instrukt_wrote_without_its_records() {
-    use crate::fixtures::conversing::{Company, MEMBERS, company_home, slack_settings, wait};
+    use crate::fixtures::conversing::{MEMBERS, company_home, slack_settings, wait};
     use crate::fixtures::slack::{APP_TOKEN, BOT_TOKEN};
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let manager = ServiceManager::new(&mut c.env);
     #[cfg(target_os = "macos")]
     let _stt = TranscriptionStandIn::attach(&mut c.env);
@@ -2514,6 +2552,7 @@ fn installation_reports_event_responses_without_the_event_transport() {
     insta::assert_json_snapshot!(findings, @r#"
     [
       "project events: `events` [base]/home/.instrukt/state/configuration/events.yaml has no retained desired configuration; run instrukt install to record it",
+      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`",
       "nats: `nats` not written yet; run `instrukt install`",
       "runtime project [base]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`",
       "wake-up: missing/broken registration; run instrukt install after resolving prerequisites"
@@ -2739,10 +2778,10 @@ impl Drop for ServiceManager {
 // spec: project/instrukt/spec/feature/runner/module-installation UC-MI17
 #[test]
 fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runner() {
-    use crate::fixtures::conversing::{Company, wait};
+    use crate::fixtures::conversing::wait;
     use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
     use instrukt_core::state_db::rusqlite::Connection;
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let manager = ServiceManager::new(&mut c.env);
     #[cfg(target_os = "macos")]
     let _stt = TranscriptionStandIn::attach(&mut c.env);
@@ -2917,7 +2956,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
 [
   "configuration [GLOBAL]: schema_version 9 is older than this build's 18; run `instrukt install` to back it up and migrate it",
   "configuration [HOME]/agents.yaml: schema_version 4 is older than this build's 5; run `instrukt install` to back it up and migrate it",
-  "the state database ([DB]): schema version 45 is older than this build's 63; run `instrukt install` to back it up and migrate it",
+  "the state database ([DB]): schema version 45 is older than this build's 64; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "the legacy review evidence store ([HOME]/state/review.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
   "the legacy review publication store ([HOME]/state/review-publication.db): retired review store awaiting consolidation into state/instrukt.db; run `instrukt install` to back it up, import its evidence, and remove it",
@@ -3067,7 +3106,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
     [
-      "migrated the state database ([DB]) from schema version 45 to 63",
+      "migrated the state database ([DB]) from schema version 45 to 64",
       "consolidated legacy review stores into [DB] (1 settlements, 1 exemptions, 1 derived approvals) and removed retired files"
     ]
     "#);
@@ -3488,7 +3527,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
 #[test]
 fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     use crate::fixtures::conversing::{Company, Running, wait};
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     // The installed executable sits where an upgrade replaces it.
     let installed = c.env.path("installed/instrukt");
     std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
@@ -3741,7 +3780,7 @@ fn an_owned_service_keeps_the_runner_running_for_a_companys_conversations() {
     assert_eq!(state(&c), ServiceState::NoDemand);
     // A computer with no service manager that keeps a process running: the
     // prerequisite is reported and installation claims no success.
-    let bare = Company::new("");
+    let bare = isolated_company("");
     let unmet = bare.env.run(bare.env.home(), ["install"]).failure();
     let snapshot_name = if cfg!(target_os = "macos") {
         "runner-service-without-a-service-manager-macos"
@@ -4331,8 +4370,21 @@ fn install_removes_retired_company_files_and_leaves_symlinks_untouched() {
     let unrelated = state.join("keep-me.txt");
     std::fs::write(&unrelated, b"unrelated").unwrap();
 
-    let checked = json(&env, &["install", "--check", "--json"]);
-    assert_eq!(checked["findings"], serde_json::json!([]));
+    let pre_check = env
+        .run(env.home(), ["install", "--check", "--json"])
+        .failure();
+    let checked: serde_json::Value =
+        serde_json::from_slice(&pre_check.get_output().stdout).unwrap();
+    let pre_findings: Vec<&str> = checked["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        pre_findings.len() == 1 && pre_findings[0].starts_with("platform docs:"),
+        "expected only missing platform docs before first install, got: {checked}"
+    );
     for name in regular_names {
         assert!(state.join(name).exists());
     }
@@ -4384,16 +4436,16 @@ fn upgrade_boundary_includes_activity_store_via_module_stores() {
         .collect();
     insta::assert_json_snapshot!("activity-store-newer-install-check-findings", findings);
 
-    // Replace with a current v1 activity store and confirm both `--check` and `install` succeed.
+    // Replace with a current v1 activity store and confirm both `install` and `--check` succeed.
     std::fs::remove_file(&activity_db).unwrap();
     {
         let conn = instrukt_core::state_db::rusqlite::Connection::open(&activity_db).unwrap();
         conn.pragma_update(None, "user_version", 1_u32).unwrap();
     }
-    let ok = json(&env, &["install", "--check", "--json"]);
-    assert_eq!(ok["findings"], serde_json::json!([]), "{ok}");
     let installed = json(&env, &["install", "--json"]);
     assert_eq!(installed["findings"], serde_json::json!([]), "{installed}");
+    let ok = json(&env, &["install", "--check", "--json"]);
+    assert_eq!(ok["findings"], serde_json::json!([]), "{ok}");
 }
 
 #[cfg(target_os = "macos")]
@@ -4755,12 +4807,12 @@ fn transcribe_on_loopback(base_url: &url::Url, payload: &[u8]) -> serde_json::Va
 #[cfg(target_os = "macos")]
 #[test]
 fn local_speech_to_text_server_answers_survives_restart_and_repairs() {
-    use crate::fixtures::conversing::{Company, wait};
+    use crate::fixtures::conversing::wait;
     use instrukt_core::config::{LlmAdmission, inspect_global_transcription};
     use instrukt_core::home::Home;
     use instrukt_runner::installation::{Disposition, ResourceKind};
 
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let manager = ServiceManager::new(&mut c.env);
     let stt = TranscriptionStandIn::without_programs(&mut c.env);
     let stt_unit = TranscriptionStandIn::unit_name(&c.env);
@@ -4877,9 +4929,7 @@ fn local_speech_to_text_server_answers_survives_restart_and_repairs() {
 #[test]
 fn install_skips_counting_transcription_model_connect_refusal()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::fixtures::conversing::Company;
-
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let _manager = ServiceManager::new(&mut c.env);
     let _stt = TranscriptionStandIn::attach(&mut c.env);
     let home = c.env.home().to_path_buf();
@@ -4915,9 +4965,7 @@ fn install_skips_counting_transcription_model_connect_refusal()
 #[test]
 fn install_counts_transcription_model_download_under_huggingface_install()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::fixtures::conversing::Company;
-
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let _manager = ServiceManager::new(&mut c.env);
     let stt = TranscriptionStandIn::attach(&mut c.env);
     let home = c.env.home().to_path_buf();
@@ -4954,11 +5002,11 @@ fn install_counts_transcription_model_download_under_huggingface_install()
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_local_speech_to_text_converges_config_and_withdraws_on_demand_loss() {
-    use crate::fixtures::conversing::{Company, patch_global};
+    use crate::fixtures::conversing::patch_global;
     use instrukt_core::config::{LlmAdmission, inspect_global_transcription};
     use instrukt_core::home::Home;
 
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let manager = ServiceManager::new(&mut c.env);
     let _stt = TranscriptionStandIn::attach(&mut c.env);
     let stt_unit = TranscriptionStandIn::unit_name(&c.env);
@@ -5047,10 +5095,10 @@ fn macos_local_speech_to_text_converges_config_and_withdraws_on_demand_loss() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_installed_local_speech_to_text_transcribes_company_voice_messages() {
-    use crate::fixtures::conversing::{Company, wait};
+    use crate::fixtures::conversing::wait;
     use serde_json::json;
 
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let _manager = ServiceManager::new(&mut c.env);
     let _stt = TranscriptionStandIn::attach(&mut c.env);
     let home = c.env.home().to_path_buf();
@@ -5119,9 +5167,7 @@ fn macos_installed_local_speech_to_text_transcribes_company_voice_messages() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_local_speech_to_text_refuses_oversize_model_stream() {
-    use crate::fixtures::conversing::Company;
-
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let _manager = ServiceManager::new(&mut c.env);
     let stt = TranscriptionStandIn::attach(&mut c.env);
     let model_path = TranscriptionStandIn::model_path(&c.env);
@@ -5135,9 +5181,7 @@ fn macos_local_speech_to_text_refuses_oversize_model_stream() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_local_speech_to_text_cleans_stale_models_preserving_work_dir() {
-    use crate::fixtures::conversing::Company;
-
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let _manager = ServiceManager::new(&mut c.env);
     let _stt = TranscriptionStandIn::attach(&mut c.env);
     let model_path = TranscriptionStandIn::model_path(&c.env);
@@ -5156,9 +5200,7 @@ fn macos_local_speech_to_text_cleans_stale_models_preserving_work_dir() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_local_speech_to_text_refuses_foreign_home_plist() {
-    use crate::fixtures::conversing::Company;
-
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let _manager = ServiceManager::new(&mut c.env);
     let _stt = TranscriptionStandIn::attach(&mut c.env);
     let plist_path = TranscriptionStandIn::plist_path(&c.env);
@@ -5177,9 +5219,7 @@ fn macos_local_speech_to_text_refuses_foreign_home_plist() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_local_speech_to_text_refuses_symlinked_plist() {
-    use crate::fixtures::conversing::Company;
-
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let _manager = ServiceManager::new(&mut c.env);
     let _stt = TranscriptionStandIn::attach(&mut c.env);
     let plist_path = TranscriptionStandIn::plist_path(&c.env);
@@ -5202,12 +5242,12 @@ fn macos_local_speech_to_text_refuses_symlinked_plist() {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn linux_install_places_no_local_speech_to_text_server() {
-    use crate::fixtures::conversing::{Company, wait};
+    use crate::fixtures::conversing::wait;
     use instrukt_core::config::{LlmAdmission, inspect_global_transcription};
     use instrukt_core::home::Home;
     use instrukt_runner::installation::ResourceKind;
 
-    let mut c = Company::new("");
+    let mut c = isolated_company("");
     let manager = ServiceManager::new(&mut c.env);
     manager.linger(true);
     let home = c.env.home().to_path_buf();
@@ -5283,6 +5323,7 @@ fn incomplete_install_flushes_unmet_lines_before_closing_stderr_line() {
     insta::assert_snapshot!(
         masked(&env, &combined),
         @r"
+    installed: platform docs | [TMP]/home/.instrukt/docs | projects: instrukt-release | published instrukt release 0.1.0 (company, general, marketing, sdlc, system)
     unmet: backup timer | [TMP]/home/.instrukt-crontab | projects:  | backup configuration is withheld; fix findings in ~/.instrukt/instrukt.yaml and rerun `instrukt install`
     unmet: backup timer: `backup.access_key_id`: `${BK_KEY}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_KEY`; daily home backup timer is withheld without withdrawing any existing timer
     unmet: backup timer: `backup.secret_access_key`: `${BK_SECRET}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_SECRET`; daily home backup timer is withheld without withdrawing any existing timer

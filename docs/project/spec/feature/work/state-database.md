@@ -1161,15 +1161,14 @@ exclusively through runner's unified `RequestValidators` contract, while CI
 polling excludes `surface:` and `review:` prefixes via literal prefix checks.
 Mention validator entries are pruned transactionally with todo delivery,
 withdrawal completion, purge, `forget_etag`, reactivation, and target-number
-changes; co-review and review validator entries are pruned by prefix as active
-pull requests and heads change.
+changes; co-review, review, and CI validator entries are read per URL, written
+only for touched entries, and pruned by prefix or active-head set as pull
+requests, branch rules, and active heads change.
 
-**`poll_deferrals`** — per project, the earliest time the next poll of a
-source may run, from `X-Poll-Interval` or an App-issuance retry boundary. Key:
-`project`. Nullable `cause` retains an issuance failure independently of cached
-CI responses; successful observation clears it. Credential failure never selects
-an anonymous observation path. Database migration 14 adds this column while
-preserving existing validator bodies and retry deadlines.
+Source-level poll pacing (`X-Poll-Interval`, `Retry-After`, and App-issuance
+rate-limit retry boundaries) lives in the runner process's `instrukt-outside`
+gate rather than in `state/instrukt.db`; credential failure never selects an
+anonymous observation path.
 
 **`watched_refs`** — the last observation of each watched ref. Key:
 `(project, remote, ref)`. Columns: `project`, `remote`, `ref`, `revision`,
@@ -1208,7 +1207,9 @@ The adapter is always selected by `runner.runtime`.
 scoped to computer/runtime/endpoint and keyed by `(runtime, semantic_key)`.
 The row retains generation, fixed native start key/thread ID, native project,
 captured request (including resolved model/modes and resolution source), checkout,
-worktree/branch/base, display title and acceptance. Identity/request are durable
+worktree/branch/base, display title, acceptance, and (for feedback curator
+starts) nullable `last_start_attempt_at` refreshed on genuine start attempts for
+obsolete-start retirement age. Identity/request are durable
 before native mutation. Retry replays them; acceptance commits with owner-local
 work facts and opening receipt. Titles neither establish identity nor rebuild rows. A legacy binding whose
 original request is unknown keeps that request unknown and stores its observed
@@ -1240,22 +1241,12 @@ observation after native verification. Binding clears it when the session is
 recorded. Explicit replacement retires the reservation in the same transaction
 that stages the successor.
 
-**`runtime_key_locks`** — one starter/deliverer per runtime and exact key.
-Key: `(runtime, semantic_key)`.
-
-| Column | Meaning |
-| --- | --- |
-| `runtime`, `semantic_key`, `project` | Adapter, semantic key and execution scope; project is nullable for platform, whose registered checkout is retained with the standing assignment. |
-| `owner` | Owning invocation token, including operational start resolution; `NULL` when released. |
-| `acquired_at` | Acquisition time for diagnosis; elapsed time permits no new start. |
-
-Acquisition writes the row under the writer lock after acquiring an OS lock
-for this exact runtime and key. Only that owner performs the list/start/send
-sequence and releases the row. No transaction spans a runtime command. A
-successor holding the same key's OS lock can recover its ownership row while
-preserving captured current-generation identity and request. Every instrukt-owned start and wake,
-including lane orchestrators and task occurrences, uses this table. Native
-worker attempts do not enter this keyed-discovery table.
+Mutual exclusion per runtime and exact semantic key uses only a per-key OS lock
+file rather than a database lock table. Only the holder of that OS lock
+performs the list/start/send sequence, and no database transaction spans a
+runtime command. Every instrukt-owned start and wake, including lane
+orchestrators and task occurrences, takes this per-key OS lock; native worker
+attempts do not.
 
 The old active start journal is removed after migration 29 accounts for its effect
 evidence in current bindings and immutable generation history.
@@ -1601,8 +1592,8 @@ submissions remain in `events` as operational accounting.
 
 ### Agent capacity
 
-The internal `todo_aliases` table retains prior slugs by immutable todo id for renamed pending-document lenses; aliases are kept with the todo in this computer's record. The internal `agent_availability` table holds profile/model subjects, typed
-available/unavailable/degraded status, optional absolute expiry and reason.
+The internal `todo_aliases` table retains prior slugs by immutable todo id for renamed pending-document lenses; aliases are kept with the todo in this computer's record. The internal `agent_availability` table holds profile/model/source (`manual` or `quota`) subjects, typed
+available/unavailable/degraded status, optional absolute expiry and reason, with manual marks taking precedence over quota marks and explicit `available` clearing both sources.
 Absence of capacity marks means available;
 expired marks lapse at the command clock. These are internal storage details;
 agents use `instrukt agents availability|status`, never direct database queries.

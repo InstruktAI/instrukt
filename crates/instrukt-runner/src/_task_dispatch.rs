@@ -725,7 +725,7 @@ pub(crate) fn dispatch_task(
         todo.as_str(),
         timing.last_fired.as_ref().map(|f| f.occurrence),
     ) {
-        Ok(pending) => pending.is_some(),
+        Ok(pending) => pending,
         Err(error) => {
             tracing::warn!(event = "task_start_unreadable", todo = %todo, error = %error);
             return Some(Dispatched::StartUncertain { todo: todo.clone() });

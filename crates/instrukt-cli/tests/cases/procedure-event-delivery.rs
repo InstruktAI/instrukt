@@ -2468,7 +2468,13 @@ fn migrated_manual_reservation_reselects_only_on_an_admitted_retry() {
         serde_json::from_slice(&reserve().success().get_output().stdout).unwrap();
     let path = env.instrukt_home().join("state/instrukt.db");
     let db = instrukt_core::state_db::rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(r#"ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+    db.execute_batch(r#"ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+        CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+        CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+        DROP TABLE agent_availability;
+        CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+        CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+        ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
         UPDATE manual_standing_reservations SET request=json_set(request,'$.preferences',json('[{"agent":"claude","tier":"strong"}]'));
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;

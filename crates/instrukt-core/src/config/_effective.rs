@@ -520,7 +520,18 @@ impl Configuration {
     /// The project slug of the project layer, if one takes part.
     pub fn project(&self) -> Result<Option<ProjectSlug>, ConfigError> {
         self.str_at(&["project"])?
-            .map(|raw| ProjectSlug::parse(raw).map_err(|err| invalid("project", &err.to_string())))
+            .map(|raw| {
+                if raw == crate::ids::RELEASE_OWNER {
+                    return Err(invalid(
+                        "project",
+                        &format!(
+                            "`{}` is reserved for release-carried platform documentation",
+                            crate::ids::RELEASE_OWNER
+                        ),
+                    ));
+                }
+                ProjectSlug::parse(raw).map_err(|err| invalid("project", &err.to_string()))
+            })
             .transpose()
     }
 

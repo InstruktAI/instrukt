@@ -314,7 +314,7 @@ pub(super) fn tick_phase(
     if let Some(readiness) = readiness.as_mut() {
         _readiness::refresh(cx.home, readiness.as_mut(), clock, &mut true);
     }
-    let git_gate = instrukt_outside::Gate::new(
+    let outside_gate = instrukt_outside::Gate::new(
         Arc::new(move || now),
         Arc::new(std::time::Instant::now),
         instrukt_outside::Report::log(),
@@ -328,7 +328,7 @@ pub(super) fn tick_phase(
             clock,
             &admitted,
             &considered,
-            &git_gate,
+            &outside_gate,
             platform.as_ref(),
             WakeMode {
                 drain: true,
@@ -448,20 +448,6 @@ fn run(
     service: bool,
 ) -> Result<(), RunnerError> {
     let state = RunnerState::new(cx.home);
-    if service {
-        // An earlier release's service identity record: nothing reads it.
-        let record = cx.home.runner_service_file();
-        match instrukt_core::fsx::remove_file(&record) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => tracing::warn!(
-                event = "runner_service_record_kept",
-                path = %record.display(),
-                %error,
-                "the earlier release's runner service record could not be removed; startup continues, since nothing reads it"
-            ),
-        }
-    }
     let _runner = _holder::run(cx.home, service)?;
     // Initialize the shared schema before independent workers open connections.
     drop(instrukt_core::state_db::StateDb::open(cx.home).map_err(StateError::from)?);
@@ -564,7 +550,7 @@ fn run(
     let _stop_feedback_on_drop = StopOnDrop(Arc::clone(&feedback_stop));
     // Self-update: periodic GitHub Releases polling and verified binary updates.
     let self_update_gate = crate::self_update::make_gate(Arc::clone(&clock));
-    let git_gate = instrukt_outside::Gate::new(
+    let outside_gate = instrukt_outside::Gate::new(
         Arc::clone(&clock),
         Arc::new(std::time::Instant::now),
         instrukt_outside::Report::log(),
@@ -730,7 +716,7 @@ fn run(
                     &*clock,
                     &admitted,
                     &considered,
-                    &git_gate,
+                    &outside_gate,
                     enabled_platform,
                     WakeMode {
                         drain: false,
@@ -1365,7 +1351,7 @@ fn wake(
     clock: &(dyn Fn() -> Timestamp + Sync),
     admitted: &Admitted,
     considered: &[Considered],
-    git_gate: &instrukt_outside::Gate,
+    outside_gate: &instrukt_outside::Gate,
     platform: Option<&EventPlatform>,
     mode: WakeMode<'_>,
     invocation: &crate::keyed::RuntimeInvocation,
@@ -1406,7 +1392,7 @@ fn wake(
     let mut mains = std::collections::BTreeMap::new();
     for considered in considered {
         let project = &considered.project;
-        match sources::observe_main_gated(&project.root, git_gate) {
+        match sources::observe_main_gated(&project.root, outside_gate) {
             sources::MainObserveOutcome::Observed(observed) => {
                 match sources::synchronize_main(&project.root, &observed) {
                     Ok(sync) => {
@@ -1525,6 +1511,7 @@ fn wake(
                 now,
                 considered,
                 mains: &mains,
+                outside_gate,
                 platform,
                 drain,
                 sweep,
@@ -1671,6 +1658,7 @@ struct EventWake<'a, 'cx> {
     considered: &'a [Considered],
     mains:
         &'a std::collections::BTreeMap<instrukt_core::ids::ProjectSlug, sources::MainObservation>,
+    outside_gate: &'a instrukt_outside::Gate,
     platform: Option<&'a EventPlatform>,
     drain: bool,
     sweep: bool,
@@ -1727,15 +1715,18 @@ impl EventWake<'_, '_> {
             };
             let completed = _github_pass::github_pass(
                 self.cx,
-                self.state,
-                log,
+                &_github_pass::PassRuntime {
+                    state: self.state,
+                    log,
+                    gate: self.outside_gate,
+                    clock: self.clock,
+                },
                 considered,
                 _github_pass::CandidateObservation {
                     observed,
                     gate_hold,
                 },
                 &mut trigger,
-                self.clock,
             );
             if effective_sweep && !completed {
                 owed.sweep = true;

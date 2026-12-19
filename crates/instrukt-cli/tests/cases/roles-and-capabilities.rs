@@ -787,8 +787,9 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
         )
     );
 
-    // `instrukt company members`, `instrukt company channels`, and `instrukt company message`
-    // follow the same `company-reply:own` capability boundary: admitted for `company-agent`
+    // `instrukt company members`, `instrukt company channels`, `instrukt company message`,
+    // `instrukt company scheduled list`, and `instrukt company scheduled cancel` follow the
+    // same `company-reply:own` capability boundary: admitted for `company-agent`
     // (reaching the conversation-binding check) and refused by capability admission for
     // `builder`.
     let mut outreach_admission = Vec::new();
@@ -805,6 +806,11 @@ fn a_company_agent_may_report_defects_and_change_no_other_work() {
                 "--text",
                 "Hello",
             ],
+        ),
+        ("scheduled-list", vec!["company", "scheduled", "list"]),
+        (
+            "scheduled-cancel",
+            vec!["company", "scheduled", "cancel", "--id", "Q1001"],
         ),
     ] {
         let admitted = env

@@ -2508,7 +2508,13 @@ mod tests {
         //    double-encryption under matching key, and fails closed under foreign key.
         plain
             .execute_batch(
-                "ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+                "ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+        CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+        CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+        DROP TABLE agent_availability;
+        CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+        CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+        ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
         ALTER TABLE reflections DROP COLUMN native_issue;
@@ -2999,6 +3005,148 @@ mod tests {
                     "t3:beta-1".into(),
                     1,
                     0
+                ),
+            ]
+        );
+    }
+
+    fn at_version_63() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let target = 63usize - _schema::SCHEMA.baseline.get() as usize;
+        conn.execute_batch(_schema::SCHEMA.create).unwrap();
+        for (i, step) in _schema::SCHEMA.migrations[..target].iter().enumerate() {
+            let version = _schema::SCHEMA.baseline.get() + i as u32 + 1;
+            let tx = conn.transaction().unwrap();
+            match step {
+                Migration::Sql(sql) => tx.execute_batch(sql).unwrap(),
+                Migration::Step(run) => run(&tx).unwrap(),
+                Migration::StepWithContext(run) => {
+                    run(&tx, &StateMigrationContext::default()).unwrap();
+                }
+            }
+            tx.pragma_update(None, "user_version", version).unwrap();
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_64_drops_poll_deferrals_and_key_locks_backfills_feedback_age_and_merges_agent_quota()
+    {
+        let mut conn = at_version_63();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 63);
+        let feedback_key = format!("instrukt:feedback:{}", "a".repeat(64));
+
+        conn.execute_batch(&format!(
+            "INSERT INTO poll_deferrals (project, until, cause)
+             VALUES ('demo', '2030-01-01T00:05:00Z', 'rate limited');
+
+             INSERT INTO request_validators (project, request, etag, body)
+             VALUES ('demo', 'https://api.github.com/repos/a/b/commits/1/status', '\"e1\"', '{{\"state\":\"success\"}}');
+
+             INSERT INTO runtime_bindings (runtime, semantic_key, kind, project, subject, session, checkout, accepted, generation)
+             VALUES
+               ('t3', '{feedback_key}', 'feedback', NULL, '{feedback_key}', 't3:fb-1', '/tmp/platform', 1, 1),
+               ('t3', 'instrukt:standing:coord@demo', 'standing', 'demo', 'coord', 't3:st-1', '/tmp/demo', 1, 1);
+
+             INSERT INTO runtime_key_locks (runtime, semantic_key, project, owner, acquired_at)
+             VALUES
+               ('t3', '{feedback_key}', NULL, NULL, '2030-01-06T03:15:10Z'),
+               ('t3', 'instrukt:standing:coord@demo', 'demo', NULL, '2030-01-06T03:00:00Z');
+
+             -- Overlapping manual + quota marks for the same (agent, model) must both survive.
+             INSERT INTO agent_availability (agent, model, status, status_until, reason)
+             VALUES
+               ('codex', 'gpt-6', 'degraded', '2030-01-07T00:00:00Z', 'manual note'),
+               ('claude', '', 'unavailable', NULL, 'paused');
+             INSERT INTO agent_quota (agent, model, status, status_until, reason)
+             VALUES
+               ('codex', 'gpt-6', 'unavailable', '2030-01-06T05:00:00Z', 'usage window full');"
+        ))
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        for dropped in ["poll_deferrals", "runtime_key_locks", "agent_quota"] {
+            let count: u64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [dropped],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "{dropped} must be dropped at v64");
+        }
+
+        // Request validators preserved untouched.
+        let retained_body: String = conn
+            .query_row(
+                "SELECT body FROM request_validators WHERE project='demo'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained_body, "{\"state\":\"success\"}");
+
+        // Feedback binding backfilled from runtime_key_locks.acquired_at; non-feedback left NULL.
+        let fb_attempt: Option<String> = conn
+            .query_row(
+                "SELECT last_start_attempt_at FROM runtime_bindings WHERE semantic_key=?1",
+                [&feedback_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fb_attempt.as_deref(), Some("2030-01-06T03:15:10Z"));
+        let standing_attempt: Option<String> = conn
+            .query_row(
+                "SELECT last_start_attempt_at FROM runtime_bindings WHERE semantic_key='instrukt:standing:coord@demo'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(standing_attempt, None);
+
+        // Both manual and quota rows coexist cleanly in agent_availability.
+        let marks: Vec<(String, String, String, String, Option<String>)> = conn
+            .prepare(
+                "SELECT agent, model, source, status, reason
+                 FROM agent_availability
+                 ORDER BY agent, model, source",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            marks,
+            vec![
+                (
+                    "claude".into(),
+                    "".into(),
+                    "manual".into(),
+                    "unavailable".into(),
+                    Some("paused".into()),
+                ),
+                (
+                    "codex".into(),
+                    "gpt-6".into(),
+                    "manual".into(),
+                    "degraded".into(),
+                    Some("manual note".into()),
+                ),
+                (
+                    "codex".into(),
+                    "gpt-6".into(),
+                    "quota".into(),
+                    "unavailable".into(),
+                    Some("usage window full".into()),
                 ),
             ]
         );

@@ -37,6 +37,7 @@ mod _patch;
 pub(crate) use _patch::target_entries;
 mod _plugin;
 mod _reading;
+mod _release;
 mod _render;
 mod _skill_inputs;
 mod _source;
@@ -51,6 +52,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::ids::RELEASE_OWNER;
 pub use _adoption::{
     ClaimStatus, ClaimsPreview, GlobalFiles, PlannedGlobalFile, PublishedSchema, preview_claims,
     published_schema,
@@ -65,6 +67,11 @@ pub use _editor::{
 pub use _fingerprint::EvalFingerprint;
 pub use _patch::Claim;
 pub use _plugin::{PluginVersion, SkillCleanup, SkillDrift, SkillFinding, SkillPlan};
+pub use _release::{
+    ReleaseDocsInspection, ReleaseDocsManifest, ReleaseDocsOutcome, ReleaseDocsReport,
+    ReleaseDocsSource, ReleasePositionStatus, ReleaseRecord, converge_release_docs,
+    converge_release_docs_lazy, inspect_release_docs,
+};
 pub use _render::{
     GENERATED_LINE, PlannedFile, RenderFinding, RenderFindingKind, RenderPlan, is_rendering,
 };

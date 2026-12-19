@@ -2145,6 +2145,7 @@ impl CiFixture {
         };
         let packages = vec![
             pkg("instrukt-outside", &["lib"], &[], &[]),
+            pkg("instrukt-platform-docs", &["lib"], &[], &[]),
             pkg(
                 "instrukt-connector",
                 &["lib"],
@@ -2247,6 +2248,7 @@ impl CiFixture {
                     ("instrukt-connector-slack", None),
                     ("instrukt-core", None),
                     ("instrukt-outside", None),
+                    ("instrukt-platform-docs", None),
                     ("instrukt-runner", None),
                     ("instrukt-runtime", None),
                     ("instrukt-runtime-t3", None),
@@ -2456,7 +2458,7 @@ fn ci_changes_compiles_company_base_docs_into_core_dependents_and_binary() {
 }
 
 #[test]
-fn ci_changes_maps_workflow_flavor_docs_to_todos_without_binary() {
+fn ci_changes_maps_workflow_flavor_docs_to_todos_and_platform_docs_with_binary() {
     let f = CiFixture::new();
     let kv = parse_kv(&f.classify("docs/domain/sdlc/workflow/flavor.yaml\n", &[]));
     assert_eq!(
@@ -2465,12 +2467,16 @@ fn ci_changes_maps_workflow_flavor_docs_to_todos_without_binary() {
             kv["binary"].as_str(),
             kv["rust_packages"].as_str()
         ),
-        ("true", "false", "instrukt-cli instrukt-todos")
+        (
+            "true",
+            "true",
+            "instrukt-cli instrukt-platform-docs instrukt-todos"
+        )
     );
 }
 
 #[test]
-fn ci_changes_maps_assistance_doc_to_company_without_binary() {
+fn ci_changes_maps_assistance_doc_to_company_and_platform_docs_with_binary() {
     let f = CiFixture::new();
     let kv = parse_kv(&f.classify("docs/domain/company/procedure/assistance.md\n", &[]));
     assert_eq!(
@@ -2479,7 +2485,11 @@ fn ci_changes_maps_assistance_doc_to_company_without_binary() {
             kv["binary"].as_str(),
             kv["rust_packages"].as_str()
         ),
-        ("true", "false", "instrukt-cli instrukt-company")
+        (
+            "true",
+            "true",
+            "instrukt-cli instrukt-company instrukt-platform-docs"
+        )
     );
 }
 

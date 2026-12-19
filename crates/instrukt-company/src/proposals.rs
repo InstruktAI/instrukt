@@ -699,11 +699,11 @@ pub(crate) fn condition(home: &Home, root: &Path) -> Result<ProposalStoreConditi
     Ok(_store::condition(home, &identity.key))
 }
 
+pub(crate) use _store::LegacyProposalStore;
+
 /// Legacy per-company `knowledge-proposals.db` / sidecar / lock files waiting
 /// for backup-first migration at the upgrade boundary.
-pub(crate) fn pending_legacy_stores(
-    home: &Home,
-) -> Result<Vec<instrukt_runner::interfaces::LegacyProposalStore>, CompanyError> {
+pub(crate) fn pending_legacy_stores(home: &Home) -> Result<Vec<LegacyProposalStore>, CompanyError> {
     _store::pending_legacy_stores(home).map_err(lookup_error)
 }
 

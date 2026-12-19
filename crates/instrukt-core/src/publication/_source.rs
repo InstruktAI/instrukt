@@ -481,6 +481,15 @@ impl Committed {
         Ok(Self { files, links })
     }
 
+    /// An in-memory committed tree built from canonical repository-relative
+    /// `(path, bytes)` pairs (used for release-carried platform docs).
+    pub(super) fn from_files(files: BTreeMap<String, Vec<u8>>) -> Self {
+        Self {
+            files,
+            links: BTreeSet::new(),
+        }
+    }
+
     /// A view holding exactly `files`, by repository-relative path.
     #[cfg(test)]
     pub(super) fn of(files: &[(&str, &str)]) -> Self {

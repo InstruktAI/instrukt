@@ -53,13 +53,21 @@ class Metadata(TypedDict):
 
 
 # Directories outside the crates' folders that crates compile or unit-test,
-# with those crates; each entry cites its readers.
+# with those crates; each entry cites its readers. More-specific prefixes MUST
+# precede broader ones (`docs/domain/company-base` and `docs/domain/sdlc/workflow`
+# before `docs/domain`).
 OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
-    # crates/instrukt-todos/src/workflow/_testing.rs: the real flavor's authoring source.
-    PurePath("docs/domain/sdlc/workflow"): ("instrukt-todos",),
+    # crates/instrukt-todos/src/workflow/_testing.rs (unit tests) and
+    # crates/instrukt-platform-docs/build.rs (compiled platform docs).
+    PurePath("docs/domain/sdlc/workflow"): ("instrukt-todos", "instrukt-platform-docs"),
     # crates/instrukt-core/build.rs and publication/_company_base.rs: compiled release sources.
     PurePath("docs/domain/company-base"): ("instrukt-core",),
     PurePath("docs/_compressed/domain/company-base"): ("instrukt-core",),
+    # crates/instrukt-platform-docs/build.rs: compiled release-carried platform docs.
+    PurePath("docs/system"): ("instrukt-platform-docs",),
+    PurePath("docs/domain"): ("instrukt-platform-docs",),
+    PurePath("docs/_compressed/system"): ("instrukt-platform-docs",),
+    PurePath("docs/_compressed/domain"): ("instrukt-platform-docs",),
     # crates/instrukt-core/src/config/_generation.rs: the compiled starter overview.
     PurePath("docs/_assets/company-home/company.md"): ("instrukt-core",),
     # crates/instrukt-core/build.rs and publication/_reading.rs: the compiled
@@ -70,8 +78,13 @@ OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
 # Subset of OUTSIDE_INPUTS compiled into the shipped binary.
 BINARY_OUTSIDE_INPUTS: frozenset[PurePath] = frozenset(
     {
+        PurePath("docs/domain/sdlc/workflow"),
         PurePath("docs/domain/company-base"),
         PurePath("docs/_compressed/domain/company-base"),
+        PurePath("docs/system"),
+        PurePath("docs/domain"),
+        PurePath("docs/_compressed/system"),
+        PurePath("docs/_compressed/domain"),
         PurePath("docs/_assets/company-home/company.md"),
         PurePath("docs/_assets/publication/knowledge-reading.md"),
     }
@@ -343,8 +356,6 @@ def _run_ci(unowned_out: str | None) -> int:
                     binary = True
                 matched_outside = True
                 break
-        if matched_outside:
-            continue
         for directory, readers in CI_OUTSIDE_INPUTS.items():
             if path.is_relative_to(directory):
                 seeds.update(readers)

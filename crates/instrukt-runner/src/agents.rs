@@ -54,10 +54,29 @@ pub fn availability(
 ) -> Result<Vec<Availability>, crate::sessions::SessionsError> {
     use crate::state::{self, RunnerState};
     let state = RunnerState::new(home);
-    let mut rows=state.read(|conn,path| {
-        let mut q=conn.prepare("SELECT agent,model,status,status_until,reason FROM agent_availability UNION ALL SELECT agent,model,status,status_until,reason FROM agent_quota ORDER BY agent,model").map_err(state::sql(path))?;
-        q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?))).map_err(state::sql(path))?.collect::<Result<Vec<_>,_>>().map_err(state::sql(path))
-    })?.unwrap_or_default();
+    let mut rows = state
+        .read(|conn, path| {
+            let mut q = conn
+                .prepare(
+                    "SELECT agent,model,status,status_until,reason
+                     FROM agent_availability
+                     ORDER BY agent, model, CASE source WHEN 'manual' THEN 0 ELSE 1 END",
+                )
+                .map_err(state::sql(path))?;
+            q.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .map_err(state::sql(path))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(state::sql(path))
+        })?
+        .unwrap_or_default();
     rows.extend(_capacity::marks(home)?);
     rows.sort_by(|left, right| (&left.0, &left.1).cmp(&(&right.0, &right.1)));
     rows.into_iter()
@@ -114,11 +133,6 @@ pub fn mark_availability(
                 params![mark.profile.as_str(), mark.model.as_deref().unwrap_or("")],
             )
             .map_err(state::sql(&state::db_path(tx)))?;
-            tx.execute(
-                "DELETE FROM agent_quota WHERE agent=?1 AND model=?2",
-                params![mark.profile.as_str(), mark.model.as_deref().unwrap_or("")],
-            )
-            .map_err(state::sql(&state::db_path(tx)))?;
             if let Some(model) = &mark.model {
                 tx.execute(
                     "UPDATE agent_execution_capacity SET status_until=NULL,reason=NULL
@@ -152,8 +166,22 @@ pub fn mark_availability(
             "unavailable status requires --reason".into(),
         ));
     }
-    RunnerState::new(home).write::<_,StateError>(|tx| {
-        tx.execute("INSERT INTO agent_availability(agent,model,status,status_until,reason) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(agent,model) DO UPDATE SET status=excluded.status,status_until=excluded.status_until,reason=excluded.reason",params![mark.profile.as_str(),mark.model.as_deref().unwrap_or(""),mark.status.as_str(),mark.until.map(|v|v.to_string()),mark.reason]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
+    RunnerState::new(home).write::<_, StateError>(|tx| {
+        tx.execute(
+            "INSERT INTO agent_availability(agent,model,source,status,status_until,reason)
+             VALUES (?1,?2,'manual',?3,?4,?5)
+             ON CONFLICT(agent,model,source) DO UPDATE SET
+               status=excluded.status,status_until=excluded.status_until,reason=excluded.reason",
+            params![
+                mark.profile.as_str(),
+                mark.model.as_deref().unwrap_or(""),
+                mark.status.as_str(),
+                mark.until.map(|v| v.to_string()),
+                mark.reason
+            ],
+        )
+        .map_err(state::sql(&state::db_path(tx)))?;
+        Ok(())
     })?;
     Ok(())
 }
@@ -226,10 +254,10 @@ struct ProfileQuota {
     exhausted: std::collections::BTreeMap<String, (jiff::Timestamp, String)>,
 }
 
-/// Makes `agent_quota` match a snapshot for every profile it covers, in one
-/// transaction: each exhausted model gets its mark, and the profile's other
-/// automatic marks are removed. Manual restrictions (`agent_availability`)
-/// are never touched.
+/// Makes `source='quota'` rows in `agent_availability` match a snapshot for
+/// every profile it covers, in one transaction: each exhausted model gets its
+/// quota mark, and the profile's other automatic marks are removed. Manual
+/// restrictions (`source='manual'`) are never touched.
 fn match_quota(
     home: &instrukt_core::home::Home,
     profiles: &[ProfileQuota],
@@ -242,7 +270,7 @@ fn match_quota(
         for quota in profiles {
             let marked = {
                 let mut query = tx
-                    .prepare("SELECT model FROM agent_quota WHERE agent=?1")
+                    .prepare("SELECT model FROM agent_availability WHERE agent=?1 AND source='quota'")
                     .map_err(state::sql(&state::db_path(tx)))?;
                 query
                     .query_map(params![quota.profile.as_str()], |row| row.get::<_, String>(0))
@@ -254,14 +282,21 @@ fn match_quota(
                 .filter(|model| !quota.exhausted.contains_key(model))
             {
                 tx.execute(
-                    "DELETE FROM agent_quota WHERE agent=?1 AND model=?2",
+                    "DELETE FROM agent_availability WHERE agent=?1 AND model=?2 AND source='quota'",
                     params![quota.profile.as_str(), model],
                 )
                 .map_err(state::sql(&state::db_path(tx)))?;
                 cleared.push((quota.profile.clone(), model));
             }
             for (model, (until, cause)) in &quota.exhausted {
-                tx.execute("INSERT INTO agent_quota(agent,model,status,status_until,reason) VALUES(?1,?2,'unavailable',?3,?4) ON CONFLICT(agent,model) DO UPDATE SET status_until=excluded.status_until,reason=excluded.reason",params![quota.profile.as_str(),model,until.to_string(),cause]).map_err(state::sql(&state::db_path(tx)))?;
+                tx.execute(
+                    "INSERT INTO agent_availability(agent,model,source,status,status_until,reason)
+                     VALUES(?1,?2,'quota','unavailable',?3,?4)
+                     ON CONFLICT(agent,model,source) DO UPDATE SET
+                       status=excluded.status,status_until=excluded.status_until,reason=excluded.reason",
+                    params![quota.profile.as_str(), model, until.to_string(), cause],
+                )
+                .map_err(state::sql(&state::db_path(tx)))?;
             }
         }
         Ok(())
@@ -402,4 +437,105 @@ pub(crate) fn prepare_start(
     prepared.selection_evidence =
         Some(adapter.selection_realization(crate::runtime::SelectionOperation::ThreadStart));
     Ok(prepared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use instrukt_core::home::Home;
+
+    #[test]
+    fn manual_and_quota_marks_coexist_with_manual_precedence_and_available_clears_both() {
+        crate::history::install_test_runtime();
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        let agents_file = home.agents_file();
+        std::fs::create_dir_all(agents_file.parent().unwrap()).unwrap();
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {}\ncomputer: test-host\nrunner:\n  runtime: t3\n",
+                instrukt_core::config::GLOBAL_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        std::fs::write(&agents_file, "schema_version: 5\nroles: {}\n").unwrap();
+
+        let now: jiff::Timestamp = "2030-01-01T00:00:00Z".parse().unwrap();
+        let later: jiff::Timestamp = "2030-01-01T02:00:00Z".parse().unwrap();
+        let profile = ProfileName::parse("codex").unwrap();
+
+        mark_availability(
+            &home,
+            &Availability {
+                profile: profile.clone(),
+                model: Some("gpt-5".into()),
+                status: AvailabilityStatus::Degraded,
+                until: Some(later),
+                reason: Some("manual note".into()),
+            },
+            now,
+        )
+        .unwrap();
+        let mut exhausted = std::collections::BTreeMap::new();
+        exhausted.insert("gpt-5".to_owned(), (later, "quota: 5h at 100%".to_owned()));
+        match_quota(
+            &home,
+            &[ProfileQuota {
+                profile: profile.clone(),
+                exhausted,
+            }],
+        )
+        .unwrap();
+
+        // Both manual and quota marks coexist; manual is ordered before quota.
+        let marks = availability(&home, now).unwrap();
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].status, AvailabilityStatus::Degraded);
+        assert_eq!(marks[0].reason.as_deref(), Some("manual note"));
+        assert_eq!(marks[1].status, AvailabilityStatus::Unavailable);
+        assert_eq!(marks[1].reason.as_deref(), Some("quota: 5h at 100%"));
+
+        // Snapshot refresh touching only source='quota' clears quota without touching manual.
+        match_quota(
+            &home,
+            &[ProfileQuota {
+                profile: profile.clone(),
+                exhausted: std::collections::BTreeMap::new(),
+            }],
+        )
+        .unwrap();
+        let after_quota_clear = availability(&home, now).unwrap();
+        assert_eq!(after_quota_clear.len(), 1);
+        assert_eq!(after_quota_clear[0].status, AvailabilityStatus::Degraded);
+        assert_eq!(after_quota_clear[0].reason.as_deref(), Some("manual note"));
+
+        // Re-add quota mark, then verify explicit Available clears BOTH sources.
+        let mut exhausted = std::collections::BTreeMap::new();
+        exhausted.insert("gpt-5".to_owned(), (later, "quota: 5h at 100%".to_owned()));
+        match_quota(
+            &home,
+            &[ProfileQuota {
+                profile: profile.clone(),
+                exhausted,
+            }],
+        )
+        .unwrap();
+        assert_eq!(availability(&home, now).unwrap().len(), 2);
+
+        mark_availability(
+            &home,
+            &Availability {
+                profile: profile.clone(),
+                model: Some("gpt-5".into()),
+                status: AvailabilityStatus::Available,
+                until: None,
+                reason: None,
+            },
+            now,
+        )
+        .unwrap();
+        assert!(availability(&home, now).unwrap().is_empty());
+    }
 }

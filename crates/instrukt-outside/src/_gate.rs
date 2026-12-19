@@ -196,6 +196,9 @@ struct Entry {
     pauses: u32,
     /// When the episode started, for the waited duration.
     started: Instant,
+    /// Whether an unavailability episode was emitted for this entry (pure
+    /// source-pacing deadlines set via [`Gate::pace_until`] stay silent).
+    reported: bool,
 }
 
 impl Entry {
@@ -342,10 +345,45 @@ impl Gate {
     }
 
     /// The wait holding `key` or its scope, the later one when both hold.
-    fn waiting(&self, key: &Key) -> Option<Wait> {
+    pub fn waiting(&self, key: &Key) -> Option<Wait> {
         let now = (self.inner.clock)();
         let monotonic = (self.inner.monotonic)();
         self.waiting_at(key, now, monotonic)
+    }
+
+    /// Records a named scope-level pacing deadline (`X-Poll-Interval`,
+    /// `Retry-After`, or credential rate-limit reset) without emitting an
+    /// outage episode, preserving any existing wait that expires later.
+    pub fn pace_until(&self, key: &Key, reason: Reason, at: Timestamp) {
+        let now = (self.inner.clock)();
+        if at <= now {
+            return;
+        }
+        let monotonic = (self.inner.monotonic)();
+        let level = key.scope_key();
+        let mut entries = self.entries();
+        if let Some(existing) = entries.get_mut(&level) {
+            if existing.holds(now, monotonic) && existing.at >= at {
+                return;
+            }
+            existing.reason = reason;
+            existing.extent = Extent::Scope;
+            existing.at = at;
+            existing.deadline = None;
+            return;
+        }
+        entries.insert(
+            level,
+            Entry {
+                reason,
+                extent: Extent::Scope,
+                at,
+                deadline: None,
+                pauses: 0,
+                started: monotonic,
+                reported: false,
+            },
+        );
     }
 
     pub(super) fn waiting_at(&self, key: &Key, now: Timestamp, monotonic: Instant) -> Option<Wait> {
@@ -371,7 +409,6 @@ impl Gate {
         };
         let (wait, started) = {
             let mut entries = self.entries();
-            let started = !entries.contains_key(&level);
             let entry = entries.entry(level.clone()).or_insert(Entry {
                 reason: unavailable.reason,
                 extent: unavailable.extent,
@@ -379,7 +416,10 @@ impl Gate {
                 deadline: None,
                 pauses: 0,
                 started: monotonic,
+                reported: false,
             });
+            let started = !entry.reported;
+            entry.reported = true;
             entry.reason = unavailable.reason;
             entry.extent = unavailable.extent;
             match unavailable.named {
@@ -422,12 +462,14 @@ impl Gate {
                         return None;
                     }
                     let entry = entries.remove(&level)?;
-                    Some(entry.record(
-                        &level,
-                        Episode::Ended {
-                            waited: monotonic.saturating_duration_since(entry.started),
-                        },
-                    ))
+                    entry.reported.then(|| {
+                        entry.record(
+                            &level,
+                            Episode::Ended {
+                                waited: monotonic.saturating_duration_since(entry.started),
+                            },
+                        )
+                    })
                 })
                 .collect()
         };
@@ -773,6 +815,33 @@ mod tests {
         assert_eq!(
             Backoff::new(Duration::ZERO, secs(1)),
             Err(BackoffError::ZeroFirst)
+        );
+    }
+    #[test]
+    fn pace_until_preserves_later_deadline_and_emits_no_outage_episodes() {
+        let f = Fixture::new();
+        let key = scope().item("ci-poll");
+        let early = f.gate.now() + jiff::SignedDuration::from_secs(30);
+        let later = f.gate.now() + jiff::SignedDuration::from_secs(120);
+
+        f.gate.pace_until(&key, Reason::RateLimited, later);
+        f.gate.pace_until(&key, Reason::RateLimited, early);
+        let waited = f.gate.waiting(&key).expect("pacing wait must hold");
+        assert_eq!(waited.at(), later);
+        assert!(
+            f.records.lock().unwrap().is_empty(),
+            "pacing must not emit outage events"
+        );
+
+        f.advance_wall(121);
+        assert!(f.gate.waiting(&key).is_none());
+        let done = f
+            .gate
+            .attempt(&key, &Settings::default(), || Tried::<(), ()>::Done(()));
+        assert!(matches!(done, Attempted::Done(())));
+        assert!(
+            f.records.lock().unwrap().is_empty(),
+            "ending a silent pacing wait must not emit Episode::Ended"
         );
     }
 }

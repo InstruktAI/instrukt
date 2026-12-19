@@ -1010,7 +1010,7 @@ fn classify_todo_standing(
         });
     }
     match standing.get(&item.record.slug) {
-        Some(MentionStanding::OrchestratorAvailable { .. }) => StandingDecision::Wake,
+        Some(MentionStanding::OrchestratorAvailable) => StandingDecision::Wake,
         Some(MentionStanding::WaitingOnPrerequisites(unmet)) => {
             StandingDecision::FixedReply(NonWakingReason::WaitingOnPrerequisites(unmet.clone()))
         }
