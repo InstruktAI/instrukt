@@ -1196,22 +1196,12 @@ observation after native verification. Binding clears it when the session is
 recorded. Explicit replacement retires the reservation in the same transaction
 that stages the successor.
 
-Mutual exclusion per runtime and exact semantic key uses a per-key OS lock file
-rather than a database lock table.
-
-| Column | Meaning |
-| --- | --- |
-| `runtime`, `semantic_key`, `project` | Adapter, semantic key and execution scope; project is nullable for platform, whose registered checkout is retained with the standing assignment. |
-| `owner` | Owning invocation token, including operational start resolution; `NULL` when released. |
-| `acquired_at` | Acquisition time for diagnosis; elapsed time permits no new start. |
-
-Acquisition writes the row under the writer lock after acquiring an OS lock
-for this exact runtime and key. Only that owner performs the list/start/send
-sequence and releases the row. No transaction spans a runtime command. A
-successor holding the same key's OS lock can recover its ownership row while
-preserving captured current-generation identity and request. Every instrukt-owned start and wake,
-including lane orchestrators and task occurrences, uses this table. Native
-worker attempts do not enter this keyed-discovery table.
+Mutual exclusion per runtime and exact semantic key uses only a per-key OS lock
+file rather than a database lock table. Only the holder of that OS lock
+performs the list/start/send sequence, and no database transaction spans a
+runtime command. Every instrukt-owned start and wake, including lane
+orchestrators and task occurrences, takes this per-key OS lock; native worker
+attempts do not.
 
 The old active start journal is removed after migration 29 accounts for its effect
 evidence in current bindings and immutable generation history.
