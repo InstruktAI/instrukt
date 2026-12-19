@@ -877,7 +877,7 @@ Samples and the decision expire with the wake (`sdlc/policy/state-storage`).
   background runner reclamation once post-merge worktree, local-branch, and
   `origin`-branch cleanup has no owed retry remaining by deleting the matching
   `(project, worktree, submission_id)` row in `state/instrukt.db` under
-  `ad-hoc-release` → `writer` lock order. Historical submissions remain in
+  `worktree-release` → `writer` lock order. Historical submissions remain in
   `events` as operational accounting.
 
 `worktree_submissions` in `state/instrukt.db` is durable state
@@ -1206,7 +1206,7 @@ cannot clear is a maintenance obstruction of the reclamation area
     5. **Retirement:** Once no staged-output sweep, worktree, local-branch, or
        `origin`-branch cleanup remains owed, delete the matching `(project,
        worktree, submission_id)` row from `worktree_submissions` in
-       `state/instrukt.db` under `ad-hoc-release` → `writer` lock order.
+       `state/instrukt.db` under `worktree-release` → `writer` lock order.
 
 ### Maintenance attention
 

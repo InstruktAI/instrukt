@@ -28,7 +28,7 @@ runner's shared keyed-concurrency consumer (`company-conversations`), while
 executing outbound replies and direct outreach directly through the connector
 without a pre-effect local outbox (`sdlc/policy/state-storage`). It keeps only
 minimal restart-surviving state in `state/instrukt.db`
-(`connected_conversations`, `conversation_turns`, `connector_watermarks`, and
+(`connected_conversations`, `conversation_turns`, and
 `connector_watermarks`), its live connector diagnostics in
 `state/runner-hosts.json`, its curated active-turn status under
 `state/company-turn-status/`, and ephemeral in-memory refusal dedupe and
