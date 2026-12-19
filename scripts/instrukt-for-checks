@@ -16,7 +16,7 @@ compiled_inputs_newer() {
     # Directory timestamps also detect removed inputs. The parent-only scan
     # detects removal of a whole compiled source tree without scanning prose.
     find "$root/crates" "$root/Cargo.toml" "$root/Cargo.lock" \
-        "$root/docs/domain/company-base" "$root/docs/_compressed" \
+        "$root/docs/domain/company-base" "$root/docs/_compressed/domain/company-base" \
         "$root/docs/_assets/company-home" -newer "$dev" -print 2>/dev/null
     find "$root/docs" "$root/docs/domain" "$root/docs/_assets" \
         -maxdepth 0 -newer "$dev" -print 2>/dev/null

@@ -29,7 +29,7 @@ try:
 except FileNotFoundError:
     last = ""
 if last != here:
-    packages = ["instrukt-cli", "instrukt-core", "instrukt-blueprint", "instrukt-runner", "instrukt-runtime", "instrukt-runtime-t3", "instrukt-todos", "instrukt-connector", "instrukt-company", "instrukt-connector-slack", "instrukt-connector-teams", "instrukt-outside", "teams-protocol"]
+    packages = ["instrukt-cli", "instrukt-core", "instrukt-blueprint", "instrukt-platform-docs", "instrukt-runner", "instrukt-runtime", "instrukt-runtime-t3", "instrukt-todos", "instrukt-connector", "instrukt-company", "instrukt-connector-slack", "instrukt-connector-teams", "instrukt-outside", "instrukt-screening", "teams-protocol"]
     args = ["cargo", "clean", "--quiet"]
     for package in packages:
         args += ["-p", package]

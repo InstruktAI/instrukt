@@ -1,0 +1,22 @@
+---
+source: crates/instrukt-cli/tests/cases/conversations.rs
+expression: "format!(\"[within-60s]\\n{}\\n[missing-id]\\n{}\\n[naive-ts]\\n{}\\n[past-ts]\\n{}\\n[too-far]\\n{}\\n[oversized]\\n{}\",\nString::from_utf8_lossy(&within_60s.get_output().stderr).trim(),\nString::from_utf8_lossy(&missing_id.get_output().stderr).trim(),\nString::from_utf8_lossy(&naive_ts.get_output().stderr).trim(),\nString::from_utf8_lossy(&past_ts.get_output().stderr).trim(),\nString::from_utf8_lossy(&too_far_ts.get_output().stderr).trim(),\nString::from_utf8_lossy(&oversized_err.get_output().stderr).trim(),)"
+---
+[within-60s]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: Slack chat.deleteScheduledMessage: invalid_scheduled_message_id (not found, already sent or cancelled, or within Slack's 60-second pre-delivery window)
+[missing-id]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: scheduled message `Q9999` was not found among pending scheduled messages
+[naive-ts]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: conversation: invalid `--at` timestamp `2026-12-20T09:00:00`: expected an ISO-8601 timestamp with an explicit UTC (`Z`) or numeric timezone offset (for example `2026-12-20T09:00:00Z` or `2026-12-20T09:00:00+01:00`)
+[past-ts]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: conversation: `--at` timestamp `2026-12-19T09:59:59Z` must be in the future (current time is `2026-12-19T10:00:00Z`)
+[too-far]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: Slack chat.scheduleMessage: time_too_far (exceeds Slack's 120-day scheduling limit)
+[oversized]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: conversation: scheduled message text is 12001 characters, exceeding this connector's single-message limit of 12000 characters

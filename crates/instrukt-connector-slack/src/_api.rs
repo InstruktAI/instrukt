@@ -9,7 +9,8 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use instrukt_connector::{AnswerReceipt, DirectMessageReceipt, PermissionCheck, PostOrigin};
 use instrukt_outside::http::{ClientConfig, build_client, send_metered};
 use instrukt_outside::{Attempted, CallKey, ChargeRule, Settings, Tried};
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use slack_morphism::hyper_tokio::SlackClientHyperConnector;
 use slack_morphism::prelude::{
@@ -393,6 +394,22 @@ impl SlackApi {
         )
         .await
         .map(drop)
+    }
+
+    /// Send a JSON POST request to a Slack Web API method under the bot token,
+    /// judged by the outside gate and counted on the call meter.
+    pub(crate) async fn post_json<Req: Serialize + Send + Sync, Resp: DeserializeOwned + Send>(
+        &self,
+        method: &str,
+        request: &Req,
+    ) -> Result<Resp, SlackError> {
+        self.bot_call(
+            method,
+            self.bot_session()
+                .http_session_api
+                .http_post(method, request, None),
+        )
+        .await
     }
 
     async fn post_content(

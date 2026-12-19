@@ -1,5 +1,5 @@
 //! Publication's read-only cockpit: sections fail independently; instruction targets use supplied adapter facts.
-use super::{PublishedRecord, position_owners};
+use super::{PublishedRecord, ReleaseRecord, position_owners};
 use crate::{
     config::{
         self, Configuration, Env, Feature, Layer, LayerInspection, Module, RuntimeDeclaration,
@@ -288,9 +288,12 @@ pub fn inspect(request: &Request<'_>) -> Report {
             BTreeMap::new()
         }
     };
+    let release_record = match ReleaseRecord::load(&home) {
+        Ok(record) => Ok(record),
+        Err(reason) => Err(error(&home.release_publication_record(), reason)),
+    };
     let mut published = Vec::new();
     for (domain, owner) in &owners {
-        let record = records.iter().find(|record| &record.project == owner);
         let index = home.domain_dir(domain).join("index.yaml");
         let mut errors = Vec::new();
         let description = if domain.as_str() == crate::docs::SYSTEM {
@@ -311,13 +314,32 @@ pub fn inspect(request: &Request<'_>) -> Report {
                 }
             }
         };
-        if record.is_none() {
-            errors.push(error(
-                &home.publication_state_dir(),
-                format!("owner {owner} has no publication record"),
-            ));
+        if owner.is_release_owner() {
+            let (release_version, commit) = match &release_record {
+                Ok(Some(rec)) => (Some(rec.version.as_str()), rec.commit.as_ref()),
+                Ok(None) => {
+                    errors.push(error(
+                        &home.release_publication_record(),
+                        "release-carried platform docs have no release record; run `instrukt install`",
+                    ));
+                    (None, None)
+                }
+                Err(err) => {
+                    errors.push(err.clone());
+                    (None, None)
+                }
+            };
+            published.push(json!({"position":domain,"owner":owner,"source":"release","release_version":release_version,"checkout":Value::Null,"commit":commit,"description":description,"errors":errors}));
+        } else {
+            let record = records.iter().find(|record| &record.project == owner);
+            if record.is_none() {
+                errors.push(error(
+                    &home.publication_state_dir(),
+                    format!("owner {owner} has no publication record"),
+                ));
+            }
+            published.push(json!({"position":domain,"owner":owner,"checkout":record.map(|r|&r.checkout),"commit":record.map(|r|&r.commit),"description":description,"errors":errors}));
         }
-        published.push(json!({"position":domain,"owner":owner,"checkout":record.map(|r|&r.checkout),"commit":record.map(|r|&r.commit),"description":description,"errors":errors}));
     }
     if !publication_errors.is_empty() {
         published.push(json!({"errors":publication_errors}));
@@ -448,7 +470,13 @@ fn positions(
         let owner = crate::ids::DomainName::parse(&name)
             .ok()
             .and_then(|d| owners.get(&d));
-        result.push(json!({"position":name,"path":path,"owner":owner,"conflict":owner.is_some()&&owner!=project}));
+        let supersedes_release = owner.is_some_and(crate::ids::ProjectSlug::is_release_owner);
+        let conflict = owner.is_some() && !supersedes_release && owner != project;
+        if supersedes_release {
+            result.push(json!({"position":name,"path":path,"owner":owner,"conflict":conflict,"supersedes_release":true}));
+        } else {
+            result.push(json!({"position":name,"path":path,"owner":owner,"conflict":conflict}));
+        }
     }
     Ok(result)
 }

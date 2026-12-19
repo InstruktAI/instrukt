@@ -222,7 +222,7 @@ fn open_connector_for_binding(
     )
 }
 
-fn open_bound_connector(
+pub(super) fn open_bound_connector(
     home: &Home,
     caller: &SessionRef,
     builders: &[RegisteredKind],

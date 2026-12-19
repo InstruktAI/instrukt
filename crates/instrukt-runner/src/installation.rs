@@ -11,6 +11,7 @@ mod _nats;
 mod _package;
 mod _participants;
 mod _proposals;
+mod _release_docs;
 mod _retired;
 pub(crate) mod _rotation;
 mod _services;
@@ -86,6 +87,8 @@ pub enum ResourceKind {
     Runner,
     #[serde(rename = "runtime project")]
     RuntimeProject,
+    #[serde(rename = "platform docs")]
+    PlatformDocs,
 }
 impl ResourceKind {
     pub fn name(self) -> &'static str {
@@ -98,6 +101,7 @@ impl ResourceKind {
             Self::Graphify => "graphify",
             Self::Runner => "runner service",
             Self::RuntimeProject => "runtime project",
+            Self::PlatformDocs => "platform docs",
         }
     }
 }
@@ -267,6 +271,8 @@ pub struct Request<'a> {
     pub defer_runner_restart: bool,
     /// Host-made outside-call meter for installation downloads (such as `nats-server`).
     pub meter: &'a instrukt_outside::CallMeter,
+    /// Release-carried platform documentation port wired by the CLI binary.
+    pub release_docs: Option<&'a dyn instrukt_core::interfaces::ReleaseDocs>,
 }
 
 /// Upgrade and convergence acquire independent locks. Rebuild the request
@@ -385,6 +391,9 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => report.finding("installation record", error),
         }
+    }
+    if request.scope == InstallScope::All {
+        _release_docs::converge(request, &mut report);
     }
     if request.scope == InstallScope::All
         && let Err(error) = _services::withdraw_legacy(request, demand.complete, &mut report)

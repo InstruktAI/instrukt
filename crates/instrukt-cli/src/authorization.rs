@@ -268,6 +268,12 @@ pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
         ["company", "reply"] => D::write(A::CompanyReply, G::CompanyReply).opening(Quiet),
         ["company", "status"] => D::write(A::CompanyReply, G::CompanyStatus).opening(Quiet),
         ["company", "message"] => D::write(A::CompanyReply, G::CompanyMessage).opening(Quiet),
+        ["company", "scheduled", "list"] => {
+            D::write(A::CompanyReply, G::CompanyScheduledList).opening(Quiet)
+        }
+        ["company", "scheduled", "cancel"] => {
+            D::write(A::CompanyReply, G::CompanyScheduledCancel).opening(Quiet)
+        }
         ["company", "members"] => D::write(A::CompanyReply, G::CompanyMembers).opening(Quiet),
         ["company", "channels"] => D::write(A::CompanyReply, G::CompanyChannels).opening(Quiet),
         ["sessions", "list"] => D::read(A::SessionObserve, G::SessionsList),

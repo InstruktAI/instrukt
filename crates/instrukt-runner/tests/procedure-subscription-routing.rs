@@ -100,6 +100,7 @@ fn missing_index_after_publication_is_not_an_empty_subscription_set() -> anyhow:
         migrated: false,
         defer_runner_restart: false,
         meter: &meter,
+        release_docs: None,
     };
     let status = events_status(&request)?;
     assert_eq!(

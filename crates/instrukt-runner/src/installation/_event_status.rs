@@ -242,6 +242,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     let infrastructure = converge(&Request {
         check: true,
         scope: super::InstallScope::Events,
+        release_docs: None,
         ..request.clone()
     })?;
     // Only the runner service's state is shown: it is read alone, without

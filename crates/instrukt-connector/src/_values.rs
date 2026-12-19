@@ -704,6 +704,28 @@ pub enum TargetError {
     Provider(#[from] ConnectorError),
 }
 
+/// Provider receipt returned after scheduling a future message via
+/// [`crate::Connector::schedule_message`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledReceipt {
+    pub id: String,
+    pub conversation: String,
+    pub post_at: Timestamp,
+}
+
+/// One pending scheduled message returned by
+/// [`crate::Connector::list_scheduled_messages`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledMessage {
+    pub id: String,
+    pub conversation: String,
+    pub post_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
