@@ -596,6 +596,13 @@ fn retained_files(
             let metadata = std::fs::symlink_metadata(&path).unwrap();
             if metadata.is_dir() {
                 collect(root, &path, files);
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("-shm"))
+            {
+                // Transient SQLite WAL shared-memory index managed by read-only opens.
+                continue;
             } else {
                 let mut hash = Sha256::new();
                 let mut file = std::fs::File::open(&path).unwrap();
@@ -623,7 +630,7 @@ fn retained_files(
 #[test]
 fn host_search_attributes_companies_without_writes() {
     use instrukt_core::state_db::rusqlite::{Connection, MAIN_DB};
-    let mut env = TestEnv::new();
+    let env = TestEnv::new();
     let source = fixture::T3Store::new(&env);
     source.dialogue(
         "child",
@@ -685,7 +692,6 @@ fn host_search_attributes_companies_without_writes() {
         }
     }
     let before = retained_files(&catalog);
-    env.fence(&catalog);
     let result = env
         .run(
             env.home(),

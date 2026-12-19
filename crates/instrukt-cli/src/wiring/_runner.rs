@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use instrukt_outside::CallerWait;
+use instrukt_outside::OrderedBudget;
 use instrukt_runner::event_log::DbEventLog;
 use instrukt_runner::events::EventLog;
 use instrukt_runner::interfaces::{ScreeningOutcome, ScreeningRequest, TextScreening};
@@ -47,7 +47,7 @@ impl TextScreening for GlobalTextScreening {
                 request.text,
                 request.gate,
                 Some((request.meter, request.caller)),
-                CallerWait::Within(Duration::ZERO),
+                OrderedBudget::SinglePass,
                 request.stop,
             );
             let wait_stop = async {

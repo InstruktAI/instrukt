@@ -165,7 +165,7 @@ rules:
 - **Lock-free screening & direct GitHub SDK writes**: all GitHub REST/GraphQL
   calls (`octocrab`) and per-comment safety screening calls
   (`instrukt_screening::is_safe` with no pause between attempts via
-  `CallerWait::Within(Duration::ZERO)` through the host-supplied outside gate)
+  `OrderedBudget::SinglePass` through the host-supplied outside gate)
   run outside `state/writer.lock`; `reflection.lock` is also released before
   invoking `instrukt_screening::is_safe`. All outside comments in a candidate's
   context window are screened before any escalation notice is posted: `Waiting`

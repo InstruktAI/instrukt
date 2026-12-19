@@ -376,16 +376,18 @@ impl Agents {
     }
 
     /// Ordinary selections retain interleaving. An explicit home order is
-    /// authoritative even when none of its accounts have choices.
+    /// authoritative even when none of its accounts have choices; for each
+    /// explicitly routed profile absent from the role's own list, fall back to
+    /// matching entries in `default.candidates`.
     pub fn select(
         &self,
         role: Option<&str>,
         home_order: Option<&[ProfileName]>,
     ) -> Result<Vec<AgentSelection>, ConfigError> {
-        let choices = &role
+        let role_choices = role
             .and_then(|r| self.roles.get(r))
-            .unwrap_or(&self.default)
-            .candidates;
+            .map(|entry| entry.candidates.as_slice());
+        let choices = role_choices.unwrap_or(&self.default.candidates);
         let Some(order) = home_order else {
             return choices
                 .iter()
@@ -399,7 +401,17 @@ impl Agents {
             if !self.profiles.contains_key(name) {
                 return Err(invalid(format!("unknown profile {name}")));
             }
-            for choice in choices.iter().filter(|c| c.profile == *name) {
+            let matched_role: Vec<_> = choices.iter().filter(|c| c.profile == *name).collect();
+            let source = if !matched_role.is_empty() || role_choices.is_none() {
+                matched_role
+            } else {
+                self.default
+                    .candidates
+                    .iter()
+                    .filter(|c| c.profile == *name)
+                    .collect()
+            };
+            for choice in source {
                 selected.push(self.resolve(choice)?);
             }
         }
@@ -1080,6 +1092,46 @@ mod tests {
                 }
             ),
             "{err:?}"
+        );
+    }
+
+    #[test]
+    fn company_routed_profile_falls_back_to_default_without_mixing_explicit_role_choices() {
+        let shipped = Agents::parse(super::SHIPPED_AGENTS).unwrap();
+        let cursor = crate::ids::ProfileName::parse("cursor").unwrap();
+        let claude = crate::ids::ProfileName::parse("claude").unwrap();
+
+        // Shipped roles omit the 8 company_only profiles; explicit routing falls back to `default`.
+        for role in shipped.roles.keys() {
+            let picks = shipped
+                .select(Some(role), Some(std::slice::from_ref(&cursor)))
+                .unwrap();
+            assert_eq!(
+                picks.len(),
+                1,
+                "role {role} should fall back to default for cursor"
+            );
+            assert_eq!(picks[0].profile, cursor);
+            assert_eq!(picks[0].model, "auto");
+        }
+
+        // When the role already lists a profile, `default` entries for that profile are NOT mixed in.
+        let builder_claude = shipped
+            .select(Some("builder"), Some(std::slice::from_ref(&claude)))
+            .unwrap();
+        assert_eq!(builder_claude.len(), 1);
+        assert_eq!(builder_claude[0].model, "claude-opus-5-5");
+
+        // When neither the role nor `default` lists the routed profile, selection is empty.
+        let narrowed = Agents::parse(
+            "schema_version: 5\ndefault: {candidates: [{profile: codex, model: gpt-6.1-sol}]}\nroles: {builder: {candidates: [{profile: codex, model: gpt-6.1-sol}]}}\n",
+        )
+        .unwrap();
+        assert!(
+            narrowed
+                .select(Some("builder"), Some(std::slice::from_ref(&claude)))
+                .unwrap()
+                .is_empty()
         );
     }
 }

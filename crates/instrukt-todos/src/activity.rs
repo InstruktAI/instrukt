@@ -3,7 +3,7 @@
 //! one SQLite file in WAL mode, serialized under `state/activity.lock`, holding
 //! governed actions, runner session attributions, and compact runtime activity.
 //!
-//! Reads use lock-free sidecar-free snapshots (`StoreAccess::Snapshot`). Hot
+//! Reads use native SQLite read-only connections (`StoreAccess::ReadOnly`). Hot
 //! writes (governed actions and session attribution) open with `SyncMode::Normal`
 //! and a bounded 250 ms lock and busy wait; background capture batches and
 //! upgrade-boundary migrations open with `SyncMode::Full` and a 5 s lock wait.
@@ -248,10 +248,10 @@ impl ActivityStore {
         StoreDb::open(&store(home))
     }
 
-    /// Opens `state/activity.db` lock-free through a sidecar-free snapshot;
-    /// returns `Ok(None)` when the store does not exist yet.
+    /// Opens `state/activity.db` lock-free and strictly read-only; returns
+    /// `Ok(None)` when the store does not exist yet.
     pub fn read_snapshot(home: &Home) -> Result<Option<Connection>, StoreError> {
-        store(home).read(StoreAccess::Snapshot)
+        store(home).read(StoreAccess::ReadOnly)
     }
 
     /// Appends one governed-action entry in a single short hot transaction.
@@ -520,16 +520,17 @@ impl ActivityStore {
     }
 
     /// Reads the entire evaluation dataset from `state/activity.db` lock-free
-    /// through one sidecar-free snapshot; returns an empty snapshot when the
+    /// inside a single read transaction; returns an empty snapshot when the
     /// file does not exist yet.
     pub fn read_all(home: &Home) -> Result<ActivitySnapshot, ActivityError> {
         let Some(conn) = Self::read_snapshot(home)? else {
             return Ok(ActivitySnapshot::default());
         };
-        let governed_actions = read_governed_actions(&conn)?;
-        let session_attributions = read_session_attributions(&conn)?;
-        let captured_sessions = read_captured_sessions(&conn)?;
-        let runtime_acts = read_runtime_acts(&conn)?;
+        let tx = conn.unchecked_transaction()?;
+        let governed_actions = read_governed_actions(&tx)?;
+        let session_attributions = read_session_attributions(&tx)?;
+        let captured_sessions = read_captured_sessions(&tx)?;
+        let runtime_acts = read_runtime_acts(&tx)?;
         Ok(ActivitySnapshot {
             governed_actions,
             session_attributions,

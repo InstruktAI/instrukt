@@ -111,12 +111,11 @@ on a best-effort basis. Shell commands receive only the reference and
 optional validated link. Secrets and raw untrusted payloads stay out of notifications
 (`sdlc/policy/security-awareness`).
 
-The adapter's optional `notify` capability
-(`project/instrukt/spec/feature/runtime/adapter`) declares support; the runner
-setting chooses anomaly-reporting policy. When the selected adapter does not
-declare `notify`, the default is unavailable; an explicit `runner.notify`
-command can provide it. The project layer does not supply this machine-level
-notification command.
+The runner setting chooses anomaly-reporting policy: without an explicit
+`runner.notify` command or company-connector destination, runtime notification
+is unavailable (the runtime adapter declares no `notify` capability). An
+explicit `runner.notify` command or connector route provides it. The project
+layer does not supply this machine-level notification setting.
 
 The runner also raises an anomaly for what automation cannot resolve in a
 conversation or a start: an unresolved start, a live key conflict or an

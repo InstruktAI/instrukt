@@ -1,4 +1,4 @@
-//! Bound sidecar-free inspection without teaching history SQLite/WAL recovery.
+//! Bound read-only inspection without teaching history SQLite/WAL recovery.
 use super::{_db, HistoryError};
 use instrukt_core::{
     home::{Home, Opening},
@@ -115,7 +115,7 @@ pub(super) fn query<T: Send + 'static>(
         .name("history-inspection".into())
         .spawn(move || {
             let result = (|| {
-                let Some(connection) = _db::inspect(&home)? else {
+                let Some(connection) = _db::open_readonly(&home)? else {
                     return Ok(None);
                 };
                 if send
@@ -124,7 +124,10 @@ pub(super) fn query<T: Send + 'static>(
                 {
                     return Ok(None);
                 }
-                let result = read(&connection);
+                let tx = connection.unchecked_transaction()?;
+                _db::verify_ready(&tx)?;
+                let result = read(&tx);
+                drop(tx);
                 drop(connection);
                 result.map(Some)
             })();
