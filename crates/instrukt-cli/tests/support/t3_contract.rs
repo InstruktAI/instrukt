@@ -351,6 +351,51 @@ fn rpc_exit(token: &str, tag: &str, payload: Value) -> Result<Value> {
     bail!("RPC frame bound: {tag}")
 }
 
+/// Verifies live wire parity: `orchestration.getThreadProjection.thread` omits
+/// shell-only computed fields while `orchestration.getThreadFamily` supplies
+/// the live `OrchestrationV2ThreadShell` carrying them.
+pub fn verify_projection_and_family_wire_parity(token: &str, id: &str) -> Result<()> {
+    let raw_projection = rpc(
+        token,
+        "orchestration.getThreadProjection",
+        json!({"threadId": id}),
+    )?;
+    let proj_thread = raw_projection["thread"]
+        .as_object()
+        .context("projection thread object")?;
+    for shell_only in [
+        "status",
+        "pendingBackgroundTasks",
+        "blockedOnThreadWait",
+        "activityRunStatus",
+        "pendingRuntimeRequest",
+        "pendingRequestCount",
+    ] {
+        ensure!(
+            !proj_thread.contains_key(shell_only),
+            "orchestration.getThreadProjection.thread must omit shell-only field `{shell_only}`"
+        );
+    }
+    let raw_family = rpc(
+        token,
+        "orchestration.getThreadFamily",
+        json!({"threadId": id}),
+    )?;
+    let family_shell = raw_family["threads"]
+        .as_array()
+        .context("family threads array")?
+        .iter()
+        .find(|row| row["id"] == id)
+        .context("family response omitted fixture thread shell")?;
+    ensure!(
+        family_shell["status"].is_string()
+            && family_shell["pendingBackgroundTasks"].is_array()
+            && family_shell["blockedOnThreadWait"].is_boolean(),
+        "orchestration.getThreadFamily shell must expose status, pendingBackgroundTasks, and blockedOnThreadWait"
+    );
+    Ok(())
+}
+
 pub fn observe(adapter: &T3, id: &str) -> Result<Value> {
     let session = SessionRef::parse(&format!("t3:{id}"))?;
     let state = adapter.read_state(&session)?;
@@ -2068,7 +2113,7 @@ pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path
         "non-null activityRunStatus must report Active"
     );
 
-    // pendingBackgroundTasks & blockedOnThreadWait -> Active
+    // pendingBackgroundTasks & blockedOnThreadWait -> Active and read_state Running
     seed(
         "ctrl-req",
         json!({"status":"idle","pendingRequestCount":0,"archived":false,"pendingBackgroundTasks":[{"taskId":"bg-1"}],"worktreePath":wt_ctrl}),
@@ -2079,6 +2124,13 @@ pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path
             WorktreeActivity::Active { .. }
         ),
         "pendingBackgroundTasks must report Active"
+    );
+    ensure!(
+        adapter
+            .read_state(&SessionRef::parse("t3:ctrl-req")?)?
+            .state()
+            == SessionState::Running,
+        "read_state must observe pendingBackgroundTasks as Running"
     );
 
     seed(
@@ -2092,6 +2144,13 @@ pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path
         ),
         "blockedOnThreadWait must report Active"
     );
+    ensure!(
+        adapter
+            .read_state(&SessionRef::parse("t3:ctrl-req")?)?
+            .state()
+            == SessionState::Running,
+        "read_state must observe blockedOnThreadWait as Running"
+    );
     fs::remove_file(state.join("ctrl-req.json"))?;
 
     // Delegated subagent in wt_sub whose parent sits in project root (parent parked in waiting;
@@ -2104,6 +2163,13 @@ pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path
         "ctrl-child",
         json!({"status":"running","pendingRequestCount":0,"archived":false,"worktreePath":wt_sub,"lineage":{"parentThreadId":"ctrl-parent","rootThreadId":"ctrl-parent","relationshipToParent":"subagent"}}),
     )?;
+    ensure!(
+        adapter
+            .read_state(&SessionRef::parse("t3:ctrl-parent")?)?
+            .state()
+            == SessionState::Running,
+        "read_state must observe parent parked on live delegate as Running"
+    );
     ensure!(
         matches!(
             adapter.worktree_activity(project, &wt_sub, None)?,
@@ -2127,6 +2193,12 @@ pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path
             .is_err(),
         "malformed getThreadFamily envelope must fail closed"
     );
+    ensure!(
+        adapter
+            .read_state(&SessionRef::parse("t3:ctrl-parent")?)
+            .is_err(),
+        "read_state must fail closed on malformed getThreadFamily envelope"
+    );
     fs::remove_file(state.join("family-malformed"))?;
 
     // Unreachable family RPC -> Err(RuntimeError)
@@ -2140,6 +2212,12 @@ pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path
             )
             .is_err(),
         "unreachable getThreadFamily must fail closed"
+    );
+    ensure!(
+        adapter
+            .read_state(&SessionRef::parse("t3:ctrl-parent")?)
+            .is_err(),
+        "read_state must fail closed on unreachable getThreadFamily"
     );
     fs::remove_file(state.join("family-failure"))?;
     fs::remove_file(state.join("ctrl-child.json"))?;
@@ -2283,6 +2361,7 @@ pub fn real(root: &Path) -> Result<()> {
             == Some("ProjectionStoreThreadNotFoundError"),
         "missing thread must retain its typed ProjectionStoreThreadNotFoundError cause: {missing_exit}"
     );
+    verify_projection_and_family_wire_parity(&token.secret, id)?;
     let result = observe(&adapter, id)?;
     let websocket = websocket_dispatch(&adapter, id)?;
     let turn_files = turn_files_contract(&adapter, root, &project, id)?;
