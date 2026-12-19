@@ -56,25 +56,32 @@ conversation is not adopted merely because it reads the same procedure in the sa
 ### Scheduled standing responsibilities
 
 A delivered project-position procedure declaring `schedule`
-(`general/spec/snippet-authoring-schema`) resolves a dedicated standing
-responsibility keyed by `(canonical procedure ID, exact home, subject = none)`
-through the same keyed session continuity, rollover, and input-log delivery
-pipeline (`project/instrukt/principle/one-home-per-concern`).
+(`general/spec/snippet-authoring-schema`) activates through the event lane when
+task timing emits its scheduled due `state` event and
+`project/instrukt/spec/feature/runner/procedure-subscription-routing` accepts
+it into the standing-agent home (`project/instrukt/principle/one-home-per-concern`).
+Its responsibility key is `(canonical procedure ID, exact home, subject = none)`,
+using the same serialized adapter resolution, keyed session continuity,
+rollover, and input-log delivery pipeline as subscribed responsibilities.
 
 - **Execution home and role defaults.** A scheduled procedure in an admitted
   company repository runs in `company:<name>` (`~/.instrukt/companies/<name>/`)
-  using `company.yaml`'s `profiles` and an effective role of its declared
-  `role` or `company-agent` when omitted. A scheduled procedure in an ordinary
-  project repository runs in `project:<slug>` using its declared `role` or
-  `event-handler` when omitted.
+  using `company.yaml`'s `profiles`; a scheduled procedure in an ordinary
+  project repository runs in `project:<slug>`. When `role` is omitted, a
+  scheduled procedure receives the standing default `event-handler` across all
+  homes (`project/instrukt/spec/feature/configuration/roles-and-capabilities`),
+  with an explicit `role` in frontmatter overriding it.
 - **Unattended, only-at-entry execution boundary.** Every scheduled procedure
-  assignment is system-origin, `unattended`, and only-at-entry (never
-  interrupting an active scheduled run mid-turn). Because a scheduled company
-  procedure runs unattended with no human speaker identity, MCP access uses
-  company-scoped credentials and refuses per-speaker personal browser OAuth
-  (`project/instrukt/spec/feature/runner/mcp-access`). Each wake carries the
-  procedure identity, home, resolved timezone, scheduled UTC and local
-  occurrence time, and whether the firing is a catch-up run.
+  assignment initializes as system-origin, `unattended`, and only-at-entry
+  (`interruptible: false`, allowing an active scheduled turn to finish
+  undisturbed). Because a scheduled company procedure runs unattended with no
+  human speaker identity, MCP access uses company-scoped credentials and
+  refuses per-speaker personal browser OAuth
+  (`project/instrukt/spec/feature/runner/mcp-access`). The delivered `state`
+  event supplies the scheduled UTC occurrence, resolved timezone, local
+  wall-clock time, and catch-up status, and `procedure-event-delivery`'s
+  existing state-event supersession governs coalescing of any older unselected
+  wake.
 <!-- /planned:company-scheduled-procedures -->
 
 ### Serialized adapter resolution
