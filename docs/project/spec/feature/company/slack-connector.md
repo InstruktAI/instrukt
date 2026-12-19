@@ -288,18 +288,29 @@ After every connection is established, the connector reads back what was written
 while it was not connected:
 
 - For each conversation the app is in (`users.conversations`, types
-  `public_channel`, `private_channel` and `im`), it reads every parent message
-  Slack serves (`conversations.history`, no time filter on parents), the replies
-  after the read window's start of each parent whose `latest_reply` is after it
-  (`conversations.replies`), and the top-level and direct messages after it.
-  If Slack reports replies without a latest reply time, the connector reads
-  those replies within the window. A connection still delivers live messages
-  while read-back pages through Slack.
-- A thread Slack reports missing ends its listing. An unavailable channel or
-  other listing error is reported visibly to the operator and leaves the
-  connector's reconnect watermark unadvanced so a later reconnect scan retries
-  it (with no per-channel gap-repair tables, retired-gap ledgers, or mid-scan
-  page-cursor persistence).
+  `public_channel`, `private_channel` and `im`), it reads recent parent
+  messages (`conversations.history`, `limit=200`, newest first, no `oldest`
+  cutoff on parents so recent replies to older parent threads remain
+  recoverable, bounded to at most `MAX_HISTORY_PAGES_PER_CHANNEL` = 50 API
+  calls — the 10,000 most recent top-level messages — per channel, counting
+  `invalid_cursor` fallback retries against the cap), the replies after the
+  read window's start of each parent whose `latest_reply` is after it
+  (`conversations.replies`), and the top-level and direct messages after it. If
+  Slack reports replies without a latest reply time, the connector reads those
+  replies within the window. A connection still delivers live messages while
+  read-back pages through Slack.
+- A thread Slack reports missing ends its listing. When a large channel holds
+  older history beyond the 50-page (10,000-parent) per-channel bound, the
+  connector logs a warning and stops paginating older parents in that channel
+  while still recovering all addressed messages and thread replies found within
+  its 50 pages and completing the rest of the workspace cleanly so the
+  connector's reconnect watermark advances (replies to parent threads older
+  than a channel's 10,000 most recent top-level messages fall outside reconnect
+  lookback while live Socket Mode still delivers them in real time). An
+  unavailable channel or other listing error is reported visibly to the
+  operator and leaves the connector's reconnect watermark unadvanced so a later
+  reconnect scan retries it (with no per-channel gap-repair tables, retired-gap
+  ledgers, or mid-scan page-cursor persistence).
 - A broadcast reply uses its own timestamp and its parent thread, wherever
   Slack lists it. A request the outside gate answers with a wait — Slack's
   retry time, or the pause after Slack could not be reached — waits until the
@@ -325,8 +336,17 @@ while it was not connected:
   maintaining a 30-day persistent missed-message ledger in
   `instrukt events status`
   (`project/instrukt/spec/feature/company/conversations`).
-- Slack's retention, the app's access and Slack's rate limits are its only
-  limits; in a large workspace it runs long, in the background.
+- **Outside-call cost and scaling (`sdlc/policy/outside-call-cost`):** A
+  reconnect read-back issues `L + C * P + R` Web API reads per reconnect, where
+  `L` is `users.conversations` pages, `C` is joined channels/DMs, `P <= 50` is
+  bounded `conversations.history` pages per channel (at 200 parents/page, the
+  10,000 most recent top-level messages per channel, newest first — omitting
+  `oldest` on parents so replies to months-old parent threads stay recoverable
+  while strictly capping per-channel scan cost and allowing workspaces with
+  large historical channels to complete recovery cleanly), and `R` is
+  `conversations.replies` pages for threads with `latest_reply >= from`. Zero
+  idle calls occur while Socket Mode stays connected; every call passes through
+  the outside gate and is counted under the connector's outside-call meter.
 
 ### Direct messages from instrukt
 

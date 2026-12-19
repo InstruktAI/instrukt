@@ -1,19 +1,16 @@
 //! Native provider-backed scheduled chat messages (`instrukt company message --at`
-//! and `instrukt company scheduled list|cancel`) confined to the calling
-//! session's bound `(company, connector)` with zero local schedule/outbox
-//! storage (`project/instrukt/spec/feature/company/conversations`,
+//! and `instrukt company scheduled list|cancel`) targeting the calling session's
+//! bound `(company, connector)` or explicit `--company` + `--connector` from an
+//! unbound standing or human session, with zero local schedule/outbox storage
+//! (`project/instrukt/spec/feature/company/conversations`,
 //! `sdlc/policy/state-storage`).
 use std::str::FromStr;
 
 use instrukt_connector::{ScheduledMessage, TargetSpec};
-use instrukt_core::home::Home;
-use instrukt_core::ids::SessionRef;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::RegisteredKind;
-
-use super::_outbound::open_bound_connector;
+use super::_outbound::{OutreachContext, open_outreach_connector};
 use super::ConversationError;
 
 /// Target, body, and explicit-offset future delivery time for a native
@@ -69,50 +66,37 @@ fn parse_future_timestamp(raw: &str, now: Timestamp) -> Result<Timestamp, Conver
     Ok(parsed)
 }
 
-/// Schedule a verbatim message for future delivery directly on the calling
-/// session's bound `(company, connector)` with zero local queue/outbox writes.
+/// Schedule a verbatim message for future delivery directly on the resolved
+/// `(company, connector)` with zero local queue/outbox writes.
 pub fn schedule_outreach(
-    home: &Home,
-    caller: &SessionRef,
-    builders: &[RegisteredKind],
-    env_lookup: &dyn Fn(&str) -> Option<String>,
-    meter: &instrukt_outside::CallMeter,
+    ctx: &OutreachContext<'_>,
     request: ScheduleOutreachRequest<'_>,
-    now: Timestamp,
 ) -> Result<ScheduledOutreach, ConversationError> {
     if request.text.trim().is_empty() {
         return Err(ConversationError::Refused(
             "message text must not be empty".into(),
         ));
     }
-    let post_at = parse_future_timestamp(request.at, now)?;
+    let post_at = parse_future_timestamp(request.at, ctx.now)?;
     let spec =
         TargetSpec::parse(request.to).map_err(|err| ConversationError::Refused(err.to_string()))?;
-    let (binding, connector) = open_bound_connector(
-        home,
-        caller,
-        builders,
-        env_lookup,
-        meter,
-        "company.message",
-        now,
-    )?;
-    if !connector.supports_scheduled_messages() {
+    let resolved_conn = open_outreach_connector(ctx, "company.message")?;
+    if !resolved_conn.client.supports_scheduled_messages() {
         return Err(ConversationError::Refused(
             "this connector does not support scheduled messages".into(),
         ));
     }
-    let limit = connector.limits().message_chars;
+    let limit = resolved_conn.client.limits().message_chars;
     let chars = request.text.chars().count();
     if chars > limit {
         return Err(ConversationError::Refused(format!(
             "scheduled message text is {chars} characters, exceeding this connector's single-message limit of {limit} characters"
         )));
     }
-    let resolved = instrukt_outside::runtime::block_on(connector.resolve_target(&spec))
+    let resolved = instrukt_outside::runtime::block_on(resolved_conn.client.resolve_target(&spec))
         .map_err(|err| ConversationError::Refused(err.to_string()))?
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
-    let receipt = instrukt_outside::runtime::block_on(connector.schedule_message(
+    let receipt = instrukt_outside::runtime::block_on(resolved_conn.client.schedule_message(
         &resolved.conversation,
         request.text,
         post_at,
@@ -120,8 +104,8 @@ pub fn schedule_outreach(
     .map_err(|err| ConversationError::Refused(err.to_string()))??;
     let is_direct = resolved.is_direct();
     Ok(ScheduledOutreach {
-        company: binding.company.to_string(),
-        connector: binding.connector,
+        company: resolved_conn.company.to_string(),
+        connector: resolved_conn.connector,
         conversation: receipt.conversation,
         display: resolved.display,
         is_direct,
@@ -130,59 +114,44 @@ pub fn schedule_outreach(
     })
 }
 
-/// List pending native scheduled messages created by the calling session's
-/// bound `(company, connector)`, optionally filtered to `to`.
+/// List pending native scheduled messages created on the resolved
+/// `(company, connector)`, optionally filtered to `to`.
 pub fn list_scheduled_messages(
-    home: &Home,
-    caller: &SessionRef,
-    builders: &[RegisteredKind],
-    env_lookup: &dyn Fn(&str) -> Option<String>,
-    meter: &instrukt_outside::CallMeter,
+    ctx: &OutreachContext<'_>,
     to: Option<&str>,
-    now: Timestamp,
 ) -> Result<Vec<ScheduledMessage>, ConversationError> {
     let spec = to
         .map(TargetSpec::parse)
         .transpose()
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
-    let (_binding, connector) = open_bound_connector(
-        home,
-        caller,
-        builders,
-        env_lookup,
-        meter,
-        "company.scheduled.list",
-        now,
-    )?;
-    if !connector.supports_scheduled_messages() {
+    let resolved_conn = open_outreach_connector(ctx, "company.scheduled.list")?;
+    if !resolved_conn.client.supports_scheduled_messages() {
         return Err(ConversationError::Refused(
             "this connector does not support scheduled messages".into(),
         ));
     }
     let resolved = match spec {
         Some(spec) => Some(
-            instrukt_outside::runtime::block_on(connector.resolve_target(&spec))
+            instrukt_outside::runtime::block_on(resolved_conn.client.resolve_target(&spec))
                 .map_err(|err| ConversationError::Refused(err.to_string()))?
                 .map_err(|err| ConversationError::Refused(err.to_string()))?,
         ),
         None => None,
     };
-    let result =
-        instrukt_outside::runtime::block_on(connector.list_scheduled_messages(resolved.as_ref()))
-            .map_err(|err| ConversationError::Refused(err.to_string()))?;
+    let result = instrukt_outside::runtime::block_on(
+        resolved_conn
+            .client
+            .list_scheduled_messages(resolved.as_ref()),
+    )
+    .map_err(|err| ConversationError::Refused(err.to_string()))?;
     Ok(result?)
 }
 
 /// Cancel a pending native scheduled message by provider identifier on the
-/// calling session's bound `(company, connector)`.
+/// resolved `(company, connector)`.
 pub fn cancel_scheduled_message(
-    home: &Home,
-    caller: &SessionRef,
-    builders: &[RegisteredKind],
-    env_lookup: &dyn Fn(&str) -> Option<String>,
-    meter: &instrukt_outside::CallMeter,
+    ctx: &OutreachContext<'_>,
     request: CancelScheduledRequest<'_>,
-    now: Timestamp,
 ) -> Result<CancelledScheduledMessage, ConversationError> {
     let trimmed_id = request.id.trim();
     if trimmed_id.is_empty() {
@@ -202,27 +171,21 @@ pub fn cancel_scheduled_message(
         }
         None => None,
     };
-    let (binding, connector) = open_bound_connector(
-        home,
-        caller,
-        builders,
-        env_lookup,
-        meter,
-        "company.scheduled.cancel",
-        now,
-    )?;
-    if !connector.supports_scheduled_messages() {
+    let resolved_conn = open_outreach_connector(ctx, "company.scheduled.cancel")?;
+    if !resolved_conn.client.supports_scheduled_messages() {
         return Err(ConversationError::Refused(
             "this connector does not support scheduled messages".into(),
         ));
     }
     let cancelled_conv = instrukt_outside::runtime::block_on(
-        connector.cancel_scheduled_message(trimmed_id, trimmed_conv),
+        resolved_conn
+            .client
+            .cancel_scheduled_message(trimmed_id, trimmed_conv),
     )
     .map_err(|err| ConversationError::Refused(err.to_string()))??;
     Ok(CancelledScheduledMessage {
-        company: binding.company.to_string(),
-        connector: binding.connector,
+        company: resolved_conn.company.to_string(),
+        connector: resolved_conn.connector,
         conversation: cancelled_conv,
         id: trimmed_id.to_owned(),
     })

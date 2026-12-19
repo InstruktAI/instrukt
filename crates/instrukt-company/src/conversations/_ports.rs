@@ -461,6 +461,33 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         crate::proposals::condition(home, root)
     }
 
+    fn send_sign_in_direct_message(
+        &self,
+        home: &Home,
+        env: &Env,
+        message: instrukt_runner::mcp::SignInDirectMessage<'_>,
+        now: Timestamp,
+    ) -> Result<(), CompanyError> {
+        let hosted_gate = self.hosted().map(|(_, _, gate)| gate);
+        let env_lookup = |name: &str| env.get(name).map(str::to_owned);
+        super::_outbound::send_sign_in_direct_message(
+            super::_outbound::SignInDirectMessageRequest {
+                home,
+                company: message.company,
+                connector: message.connector,
+                conversation: message.conversation,
+                recipient: message.recipient,
+                text: message.text,
+                builders: &self.builders,
+                env_lookup: &env_lookup,
+                meter: &self.meter,
+                gate: hosted_gate,
+                now,
+            },
+        )
+        .map_err(CompanyError)
+    }
+
     fn maintain_conversations(
         &self,
         home: &Home,

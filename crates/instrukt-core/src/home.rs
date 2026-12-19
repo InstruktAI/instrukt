@@ -345,28 +345,12 @@ impl Home {
         self.state_dir().join("reflection.lock")
     }
 
-    /// `~/.instrukt/state/withdrawal.lock` — held by a withdrawal while its
-    /// recorded intent is open, so a withdrawal in progress is told apart
-    /// from an interrupted one; taken before the writer lock and never while
-    /// it is held.
-    pub fn withdrawal_lock_file(&self) -> PathBuf {
-        self.state_dir().join("withdrawal.lock")
-    }
-
-    /// `~/.instrukt/state/delivered-release.lock` — held by work for the
-    /// length of one release of a delivered todo's worktree and work branch,
-    /// across its git and network steps, outside the writer lock; taken
-    /// without waiting, so one such release runs at a time.
-    pub fn delivered_release_lock_file(&self) -> PathBuf {
-        self.state_dir().join("delivered-release.lock")
-    }
-
-    /// `~/.instrukt/state/ad-hoc-release.lock` — held by runner deferred
-    /// reclamation across ad-hoc waiting and post-merge git, runtime,
-    /// filesystem, and remote steps, outside the runner and writer locks;
-    /// taken without waiting and ordered strictly before `writer.lock`.
-    pub fn ad_hoc_release_lock_file(&self) -> PathBuf {
-        self.state_dir().join("ad-hoc-release.lock")
+    /// `~/.instrukt/state/worktree-release.lock` — unified per-computer lock
+    /// serializing worktree and branch release across interactive withdrawal
+    /// (blocking), delivered-todo reclamation (non-blocking), and ad-hoc
+    /// reclamation (non-blocking); ordered strictly before `writer.lock`.
+    pub fn worktree_release_lock_file(&self) -> PathBuf {
+        self.state_dir().join("worktree-release.lock")
     }
 
     /// `~/.instrukt/state/runner.lock` — serializes runner invocations; it
@@ -590,9 +574,7 @@ mod tests {
             home.state_db_file(),
             home.writer_lock_file(),
             home.reflection_lock_file(),
-            home.withdrawal_lock_file(),
-            home.delivered_release_lock_file(),
-            home.ad_hoc_release_lock_file(),
+            home.worktree_release_lock_file(),
             home.runner_lock_file(),
             home.runner_workers_dir(),
             home.computer_fleet_file(),

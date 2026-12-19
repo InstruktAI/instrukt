@@ -47,10 +47,5 @@ pub struct FollowupAssignment<'a> {
     pub session: &'a SessionRef,
     pub worktree_path: Option<&'a Path>,
     pub project: Option<&'a str>,
-    /// When `true`, succession uses `request.brief` verbatim (for example,
-    /// replacing a pre-upgrade `turn_output` opening brief with a freshly
-    /// rendered explicit-frontstage brief) instead of copying the prior
-    /// generation's conversation assignment prefix.
-    pub replace_brief: bool,
     pub now: jiff::Timestamp,
 }

@@ -339,7 +339,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 64);
+    assert_eq!(current, 65);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -358,7 +358,13 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     drop(db);
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+         CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
+         ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+         ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
          CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
          CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
          DROP TABLE agent_availability;
@@ -538,7 +544,13 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
     db.execute_batch(
-        "ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+         CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
+         ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+         ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
          CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
          CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
          DROP TABLE agent_availability;
@@ -708,7 +720,13 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         })
         .unwrap();
     db.execute_batch(
-        "ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
+         CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
+         ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+         ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+         ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
          CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
          CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
          DROP TABLE agent_availability;
@@ -1427,8 +1445,8 @@ fn seed_v55_with_plaintext_credentials(
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO mcp_sign_ins (state_digest, company, person, server, return_id, resource, scopes, generation, connector, conversation, message, recipient, code_verifier, nonce, link, created_at, expires_at, state, issuer_proof, issuer)
-         VALUES ('sd7-digest', 'acme', 'alice@example.com', 'drive', 'ret-sd7', 'https://drive.example/mcp', 'openid email', 0, 'slack', 'D1', 'm1', 'UALICE', ?1, 'n1', 'https://auth.example/authorize', '2026-12-01T00:00:00Z', '2099-01-01T00:00:00Z', 'open', 'named_return', 'https://issuer.example')",
+        "INSERT INTO mcp_sign_ins (state_digest, company, person, server, return_id, resource, scopes, generation, connector, conversation, message, recipient, code_verifier, nonce, link, link_sent_at, created_at, expires_at, state, issuer_proof, issuer)
+         VALUES ('sd7-digest', 'acme', 'alice@example.com', 'drive', 'ret-sd7', 'https://drive.example/mcp', 'openid email', 0, 'slack', 'D1', 'm1', 'UALICE', ?1, 'n1', NULL, '2026-12-01T00:00:01Z', '2026-12-01T00:00:00Z', '2099-01-01T00:00:00Z', 'open', 'named_return', 'https://issuer.example')",
         [verifier],
     )
     .unwrap();
@@ -1520,7 +1538,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 64; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 65; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);

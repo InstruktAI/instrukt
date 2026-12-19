@@ -123,14 +123,9 @@ fn dispatch_admitted(
             assignment.attempt, assignment.role
         ))
     };
-    let Some((live, withdrawing)) = s.confirmed(index)? else {
+    let Some(live) = s.confirmed(index)? else {
         return Err(not_admitted("the todo is gone from this computer's record"));
     };
-    if withdrawing {
-        return Err(not_admitted(
-            "the todo's withdrawal is releasing its working resources",
-        ));
-    }
     let record = &live.record;
     let caller = s.caller_session()?;
     let machine = s.machine()?;

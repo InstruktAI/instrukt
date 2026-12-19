@@ -1,6 +1,5 @@
 //! Minimal restart-surviving conversation store in `state/instrukt.db`
-//! (`connected_conversations`, `conversation_turns`, `connector_watermarks`,
-//! and `connector_states`).
+//! (`connected_conversations`, `conversation_turns`, and `connector_watermarks`).
 use instrukt_core::config::{ConfigError, SessionScope, company_homes};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
@@ -78,7 +77,6 @@ pub(super) struct Conversation {
     pub(super) session: Option<SessionRef>,
     pub(super) role: RoleName,
     pub(super) session_scope: SessionScope,
-    pub(super) needs_explicit_rollover: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -95,7 +93,6 @@ pub(super) struct TurnRecord {
     pub(super) sender_email: Option<String>,
     pub(super) sender_is_admin: bool,
     pub(super) attempt_status: AttemptStatus,
-    pub(super) retry_count: u32,
     pub(super) dispatch_command_id: Option<String>,
     pub(super) observed_run_id: Option<String>,
     pub(super) boundary: Option<String>,
@@ -133,7 +130,8 @@ fn stamp(at: Timestamp) -> String {
     format!("{at:.9}")
 }
 
-const CONVERSATION_COLUMNS: &str = "company,connector,conversation,semantic_key,request,session,role,session_scope,needs_explicit_rollover";
+const CONVERSATION_COLUMNS: &str =
+    "company,connector,conversation,semantic_key,request,session,role,session_scope";
 
 struct RawConversationRow {
     company: String,
@@ -144,7 +142,6 @@ struct RawConversationRow {
     session: Option<String>,
     role: String,
     session_scope: String,
-    needs_explicit_rollover: bool,
 }
 
 pub(super) fn conversations(
@@ -168,7 +165,6 @@ pub(super) fn conversations(
                     session: r.get(5)?,
                     role: r.get(6)?,
                     session_scope: r.get(7)?,
-                    needs_explicit_rollover: r.get::<_, i32>(8)? != 0,
                 })
             })
             .map_err(state::sql(path))?
@@ -198,7 +194,6 @@ pub(super) fn conversations(
                         raw.session_scope
                     ))
                 })?,
-                needs_explicit_rollover: raw.needs_explicit_rollover,
             })
         })
         .collect()
@@ -351,12 +346,11 @@ pub(super) fn set_binding_session(
     state: &RunnerState,
     c: &Conversation,
     session: &SessionRef,
-    clear_rollover: bool,
 ) -> Result<(), StateError> {
     exec(
         state,
-        "UPDATE connected_conversations SET session=?4, needs_explicit_rollover=CASE WHEN ?5 THEN 0 ELSE needs_explicit_rollover END WHERE company=?1 AND connector=?2 AND conversation=?3",
-        params![c.company.as_str(), c.connector, c.conversation, session.to_string(), clear_rollover],
+        "UPDATE connected_conversations SET session=?4 WHERE company=?1 AND connector=?2 AND conversation=?3",
+        params![c.company.as_str(), c.connector, c.conversation, session.to_string()],
     )
     .map(|_| ())
 }
@@ -406,7 +400,7 @@ pub(super) fn load_turn(
     let raw = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT sender_name,sender_email,sender_is_admin,attempt_status,retry_count,dispatch_command_id,observed_run_id,boundary,replied_at,updated_at FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
+                "SELECT sender_name,sender_email,sender_is_admin,attempt_status,dispatch_command_id,observed_run_id,boundary,replied_at,updated_at FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
                 params![k.company.as_str(), k.connector, k.conversation, k.message],
                 |r| {
                     Ok((
@@ -414,12 +408,11 @@ pub(super) fn load_turn(
                         r.get::<_, Option<String>>(1)?,
                         r.get::<_, i32>(2)? != 0,
                         r.get::<_, String>(3)?,
-                        r.get::<_, u32>(4)?,
+                        r.get::<_, Option<String>>(4)?,
                         r.get::<_, Option<String>>(5)?,
                         r.get::<_, Option<String>>(6)?,
                         r.get::<_, Option<String>>(7)?,
-                        r.get::<_, Option<String>>(8)?,
-                        r.get::<_, String>(9)?,
+                        r.get::<_, String>(8)?,
                     ))
                 },
             )
@@ -432,7 +425,6 @@ pub(super) fn load_turn(
         sender_email,
         sender_is_admin,
         attempt_status,
-        retry_count,
         dispatch_command_id,
         observed_run_id,
         boundary,
@@ -459,7 +451,6 @@ pub(super) fn load_turn(
         sender_email,
         sender_is_admin,
         attempt_status,
-        retry_count,
         dispatch_command_id,
         observed_run_id,
         boundary,
@@ -759,8 +750,8 @@ pub fn prune_settled_turns(home: &Home, now: Timestamp) -> Result<usize, Convers
     Ok(deleted)
 }
 
-/// Retire settled `conversation_turns`, `connector_watermarks`, and
-/// `connector_states` rows for connectors/companies no longer declared.
+/// Retire settled `conversation_turns` and `connector_watermarks` rows for
+/// connectors/companies no longer declared.
 pub fn prune_removed_connectors(home: &Home) -> Result<(), ConversationError> {
     let mut configured = Vec::new();
     for (company, config) in company_homes(home)? {
@@ -780,7 +771,7 @@ pub fn prune_removed_connectors(home: &Home) -> Result<(), ConversationError> {
     let needs_work = state
         .read(|conn, path| {
             conn.query_row(
-                &format!("SELECT EXISTS(SELECT 1 FROM connector_watermarks WHERE {absent}) OR EXISTS(SELECT 1 FROM connector_states WHERE {absent}) OR EXISTS(SELECT 1 FROM conversation_turns WHERE settled_at IS NOT NULL AND {absent})"),
+                &format!("SELECT EXISTS(SELECT 1 FROM connector_watermarks WHERE {absent}) OR EXISTS(SELECT 1 FROM conversation_turns WHERE settled_at IS NOT NULL AND {absent})"),
                 [&configured_json],
                 |row| row.get::<_, bool>(0),
             )
@@ -794,7 +785,6 @@ pub fn prune_removed_connectors(home: &Home) -> Result<(), ConversationError> {
         let path = state::db_path(tx);
         for sql in [
             format!("DELETE FROM connector_watermarks WHERE {absent}"),
-            format!("DELETE FROM connector_states WHERE {absent}"),
             format!("DELETE FROM conversation_turns WHERE settled_at IS NOT NULL AND {absent}"),
         ] {
             tx.execute(&sql, [&configured_json])

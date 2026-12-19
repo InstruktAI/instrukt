@@ -27,6 +27,7 @@ pub struct Access<'a> {
     pub company: Option<&'a ProjectSlug>,
     pub meter: &'a CallMeter,
     pub speaker: &'a dyn Fn(&SessionRef) -> Result<Option<Speaker>, McpError>,
+    pub sign_in_dm: &'a dyn Fn(mcp::SignInDirectMessage<'_>) -> Result<(), String>,
 }
 
 impl Access<'_> {
@@ -148,7 +149,15 @@ impl Access<'_> {
         let started = std::time::Instant::now();
         let attempt = with_sign_in_retry(
             |login| Ok((login.authorization(self.home)?, login.signed_in())),
-            |rejected| view.resolve_call_login(self.home, visible, rejected, Timestamp::now()),
+            |rejected| {
+                view.resolve_call_login(
+                    self.home,
+                    visible,
+                    rejected,
+                    self.sign_in_dm,
+                    Timestamp::now(),
+                )
+            },
             |authorization| {
                 operation(&Target {
                     name: visible.server.name.as_str(),

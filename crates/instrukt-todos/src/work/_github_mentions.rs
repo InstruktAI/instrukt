@@ -289,9 +289,6 @@ pub(super) fn collect_and_handle_phase1(
         }
         let item = pass.session.items[index].clone();
         let todo_id = item.record.id.as_str().to_owned();
-        if _mentions_db::has_withdrawal_intent(&home, &todo_id)? {
-            continue;
-        }
         let Some(issue) = item.reflection.issue else {
             continue;
         };

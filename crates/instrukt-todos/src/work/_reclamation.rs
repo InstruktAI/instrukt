@@ -82,7 +82,7 @@ impl WorktreeReclamation for Work {
             .into());
         };
         let todo = &delivered.identity;
-        let Some(_lock) = LockGuard::try_acquire(&self.home().delivered_release_lock_file())
+        let Some(_lock) = LockGuard::try_acquire(&self.home().worktree_release_lock_file())
             .map_err(WorkError::from)?
         else {
             return Ok(DeliveredRelease::Busy);

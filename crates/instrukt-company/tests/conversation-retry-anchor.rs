@@ -371,7 +371,10 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
     drop(handler);
     drop(supervision);
 
-    let expected_delay = Duration::from_secs(FAILED_RETRY_DELAY.as_secs().max(0) as u64);
+    // Retry delay derives from JetStream's delivery count (`delivered = 3` ->
+    // `FAILED_RETRY_DELAY * 2^(3 - 1) = 480s`) rather than the DB `retry_count`
+    // (`0`), while `scheduled_at` is sampled at `t0` before `mark_retry_pending`.
+    let expected_delay = Duration::from_secs((FAILED_RETRY_DELAY * 4).as_secs().max(0) as u64);
     assert_eq!(
         outcome,
         KeyedOutcome::RetryAfter {

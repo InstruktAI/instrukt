@@ -172,12 +172,10 @@ pub enum ContextDecision {
 
 /// One earlier message of a conversation, kept with the addressed message
 /// it accompanies until that message is delivered.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Earlier {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub speaker: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     pub own: bool,
     pub at: Option<Timestamp>,
@@ -185,11 +183,10 @@ pub struct Earlier {
 }
 
 /// Earlier messages available at capture and their delivery limit.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Accompanying {
     pub messages: Vec<Earlier>,
     /// The connector's delivery limit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
     pub left_out: bool,
 }
@@ -767,16 +764,14 @@ mod tests {
     }
 
     #[test]
-    fn earlier_deserializes_with_default_email_when_omitted() {
+    fn incoming_deserializes_with_default_attachments_when_omitted() {
         use serde::Deserialize;
         use serde::de::value::{Error as DeError, MapDeserializer};
 
-        // Simulates a stored context_json entry written before `Earlier.email` existed.
         #[derive(Clone)]
         enum FieldVal {
             Str(&'static str),
             Bool(bool),
-            Null,
         }
         impl<'de> serde::de::IntoDeserializer<'de, DeError> for FieldVal {
             type Deserializer = Self;
@@ -793,17 +788,13 @@ mod tests {
                 match self {
                     Self::Str(s) => visitor.visit_str(s),
                     Self::Bool(b) => visitor.visit_bool(b),
-                    Self::Null => visitor.visit_unit(),
                 }
             }
             fn deserialize_option<V: serde::de::Visitor<'de>>(
                 self,
                 visitor: V,
             ) -> Result<V::Value, Self::Error> {
-                match self {
-                    Self::Null => visitor.visit_none(),
-                    other => visitor.visit_some(other),
-                }
+                visitor.visit_some(self)
             }
             serde::forward_to_deserialize_any! {
                 bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 char str string bytes
@@ -811,21 +802,6 @@ mod tests {
                 map struct enum identifier ignored_any
             }
         }
-
-        let legacy_fields = vec![
-            ("speaker", FieldVal::Str("Alice")),
-            ("own", FieldVal::Bool(false)),
-            ("at", FieldVal::Null),
-            ("text", FieldVal::Str("hi")),
-        ];
-        let parsed = Earlier::deserialize(MapDeserializer::<_, DeError>::new(
-            legacy_fields.into_iter(),
-        ))
-        .expect("legacy Earlier without email");
-        assert_eq!(parsed.speaker, "Alice");
-        assert_eq!(parsed.email, None);
-        assert!(!parsed.own);
-        assert_eq!(parsed.text, "hi");
 
         // Simulates a pre-upgrade `Incoming` payload on `INSTRUKT_CONVERSATIONS`
         // written before `Incoming.attachments` existed.

@@ -470,6 +470,10 @@ pub fn check_with_caller(
         (["review", ..], _) => TargetAddress::Review,
         (["bugs", "report"], _) => TargetAddress::Report(leaf.get_one("project")),
         (["mcp", ..], _) => TargetAddress::Mcp(raw("company")),
+        (["company", "members" | "channels" | "message"], _)
+        | (["company", "scheduled", "list" | "cancel"], _) => {
+            TargetAddress::CompanyOutreach(leaf.get_one("company"))
+        }
         (["events", "bind"], _) => TargetAddress::Bind(BindingRequest {
             procedure: leaf
                 .get_one("procedure")

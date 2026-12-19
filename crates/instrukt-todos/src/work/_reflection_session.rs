@@ -127,11 +127,11 @@ impl<'w> ReflectionSession<'w> {
     /// - Phase 2 runs stateless safety screening (`is_safe`) with zero locks
     ///   held (neither `reflection.lock` nor `state/writer.lock`).
     /// - Phase 2b & Phase 3 re-acquire `reflection.lock` (still outside
-    ///   `state/writer.lock` during `octocrab` reads/POSTs), re-check
-    ///   `withdrawal_intents` and live todo status lock-free, check verified
-    ///   project-App comments on GitHub (`Bot::matches`) before posting owed
-    ///   escalation notices, and return ready waking mentions for runner
-    ///   handover and post-handover cursor/ETag finalization.
+    ///   `state/writer.lock` during `octocrab` reads/POSTs), re-check live todo
+    ///   status lock-free, check verified project-App comments on GitHub
+    ///   (`Bot::matches`) before posting owed escalation notices, and return
+    ///   ready waking mentions for runner handover and post-handover cursor/ETag
+    ///   finalization.
     pub(super) fn pull_inbound(
         &mut self,
         standing: &MentionStandingMap,
@@ -853,11 +853,9 @@ impl<'w> ReflectionSession<'w> {
         let remote = github::tracked_remote(&self.session.project.root, &self.session.base)?;
         for index in 0..self.session.items.len() {
             let item = &self.session.items[index];
-            let id = item.record.id.clone();
             let owed = super::_envelope::is_repository_work(item.record.kind)
                 && item.record.delivery.is_none()
-                && item.record.status != TodoStatus::Removed
-                && self.session.store.withdrawal_intent(&id)?.is_none();
+                && item.record.status != TodoStatus::Removed;
             let Some(branch) = item.record.branch.clone().filter(|_| owed) else {
                 if item.reflection.publication_outstanding.is_some() {
                     self.session

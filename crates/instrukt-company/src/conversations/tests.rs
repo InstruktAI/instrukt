@@ -308,7 +308,6 @@ fn sample_turn(dispatch_id: &str, replied_at: Option<Timestamp>) -> TurnRecord {
         sender_email: Some("ada@acme.example".into()),
         sender_is_admin: true,
         attempt_status: AttemptStatus::Dispatched,
-        retry_count: 0,
         dispatch_command_id: Some(dispatch_id.into()),
         observed_run_id: None,
         boundary: Some("0123456789abcdef0123456789abcdef".into()),
@@ -512,7 +511,7 @@ fn dummy_runtime_start(key: &str, thread_id: &str, command_id: &str) -> RuntimeS
         checkout: std::path::PathBuf::from("/tmp/acme"),
         title: "Acme".into(),
         key: key.into(),
-        brief: "hi".into(),
+        brief: "[Instrukt Assignment]\nAssist.\n[/Instrukt Assignment]".into(),
         worktree: None,
         launch_modes: None,
         native_launch: Some(instrukt_runner::runtime::NativeLaunch {
@@ -694,12 +693,11 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
             request: &active_req,
             original_request: Some(&retired_req),
             worktree_path: None,
-            replace_brief: true,
             now,
         },
     )
     .unwrap();
-    set_binding_session(&state, &binding, &active_session, false).unwrap();
+    set_binding_session(&state, &binding, &active_session).unwrap();
     record_dispatched(
         &state,
         &DispatchedTurn {
@@ -1081,7 +1079,7 @@ fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unse
     ))
     .unwrap();
     set_binding_request(&state, &binding, "C1", "m-recent", &start_req).unwrap();
-    set_binding_session(&state, &binding, &session, false).unwrap();
+    set_binding_session(&state, &binding, &session).unwrap();
 
     // Exact ±1s cutoff edge cases: cutoff - 1s is pruned; cutoff + 1s and unsettled retry_pending survive.
     let cutoff = now - SignedDuration::from_hours(30 * 24);
@@ -1209,7 +1207,7 @@ fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unse
         .unwrap(),
     )
     .unwrap();
-    set_binding_session(&cap_state, &bind_a, &sess_a, false).unwrap();
+    set_binding_session(&cap_state, &bind_a, &sess_a).unwrap();
     set_binding_request(
         &cap_state,
         &bind_b,
@@ -1223,7 +1221,7 @@ fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unse
         .unwrap(),
     )
     .unwrap();
-    set_binding_session(&cap_state, &bind_b, &sess_b, false).unwrap();
+    set_binding_session(&cap_state, &bind_b, &sess_b).unwrap();
     let seed_teams = |conv: &str, msg: &str, cmd: &str, ts: Timestamp| {
         let key = TurnKey {
             company: &acme,
@@ -1309,7 +1307,7 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
     ))
     .unwrap();
     set_binding_request(&state, &binding, "C1", "m1", start_req.as_str()).unwrap();
-    set_binding_session(&state, &binding, &session, false).unwrap();
+    set_binding_session(&state, &binding, &session).unwrap();
 
     let key = seed_dispatched(&state, &acme, "m1", "cmd-1", Some("pkt-1"), false, now);
 
@@ -1363,7 +1361,7 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
     ))
     .unwrap();
     set_binding_request(&state, &binding2, "C2", "m2-live", &start_req2).unwrap();
-    set_binding_session(&state, &binding2, &pruned_session, false).unwrap();
+    set_binding_session(&state, &binding2, &pruned_session).unwrap();
     let old_ts = now - SignedDuration::from_hours(40 * 24);
     let old_k = TurnKey {
         company: &acme,

@@ -171,203 +171,6 @@ pub(crate) enum Refusal {
     /// Another live todo of the project carries the slug the change gives
     /// this one.
     Taken,
-    /// The todo is being withdrawn on this computer, or its withdrawal was
-    /// interrupted: its intent is recorded (`withdrawal_intents`).
-    Withdrawing,
-}
-
-/// Why a worktree belongs to a withdrawal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WorktreeTie {
-    /// One of the todo's session bindings names it.
-    Bound,
-    /// It has the todo's work branch checked out.
-    OnBranch,
-}
-
-/// What a worktree has checked out.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Checkout {
-    Branch(String),
-    Detached(CommitSha),
-}
-
-/// One worktree a withdrawal releases: why it belongs to the todo, what it
-/// had checked out when the withdrawal checked it, whether it is released
-/// yet, how far the withdrawal's own moves of it have come, and its git
-/// directory, by which it is recognized ([`WorktreeStage`]). A worktree
-/// whose checkout is no longer that one is not the todo's any more.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct IntentWorktree {
-    pub path: PathBuf,
-    pub tie: WorktreeTie,
-    pub checkout: Option<Checkout>,
-    pub released: bool,
-    /// How far the withdrawal's own moves of it have come; it bounds where
-    /// the withdrawal acts on it ([`WorktreeStage::reachable`]).
-    #[serde(default, skip_serializing_if = "WorktreeStage::is_at_original")]
-    pub stage: WorktreeStage,
-    /// Its administrative directory in the repository, which
-    /// `git worktree move` keeps (`git rev-parse --absolute-git-dir`):
-    /// recorded when the withdrawal checks it, or, for an intent recorded
-    /// without it, the first time a run finds the worktree where its stage
-    /// says it can be.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git_dir: Option<PathBuf>,
-}
-
-/// How far a withdrawal's own moves of a worktree have come
-/// (`withdrawal_intents`, `worktrees`), which tells where the withdrawal
-/// acts on it.
-///
-/// - **Persistence.** A move is recorded before the git command that makes
-///   it ([`Self::MovingTo`], [`Self::RestoringFrom`]); [`Self::Staged`] is
-///   recorded after git's worktree list, read back, shows the worktree
-///   where the move put it.
-/// - **Where it may be acted on.** Only where this withdrawal's own moves
-///   can have put it ([`Self::reachable`]), and at its path, where a staged
-///   worktree found back there is no longer moved ([`Self::AtOriginal`]).
-/// - **Where it is looked for.** Its git directory is also looked for in
-///   every other linked worktree git lists, except once staged: until the
-///   withdrawal tries to remove it, git keeps its git directory for it, so
-///   that git directory anywhere else is the worktree moved there by
-///   someone else, left where it is; once staged, its removal may have let
-///   git give that git directory to a new checkout anywhere else.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WorktreeStage {
-    /// The withdrawal has not moved it: it is at its path, or was moved by
-    /// someone else.
-    #[default]
-    AtOriginal,
-    /// The withdrawal is moving it from its path to this staging location
-    /// beside it.
-    MovingTo(PathBuf),
-    /// The withdrawal moved it here, away from its path, where it is
-    /// removed or from where it is moved back; recorded once git lists it
-    /// here.
-    Staged(PathBuf),
-    /// The withdrawal is moving it back from here to its path.
-    RestoringFrom(PathBuf),
-}
-
-impl WorktreeStage {
-    /// Whether the withdrawal has not moved it.
-    pub fn is_at_original(&self) -> bool {
-        *self == Self::AtOriginal
-    }
-
-    /// The places the withdrawal's own moves can have put the worktree at
-    /// `path` by this stage, where it acts on it: git moves a worktree into
-    /// a directory that took its destination meanwhile, so each destination
-    /// also counts with the worktree's name inside it. A staged worktree is
-    /// acted on only where it was staged, or at `path` once found back
-    /// there.
-    pub fn reachable(&self, path: &Path) -> Vec<PathBuf> {
-        let inside = |into: &Path, from: &Path| from.file_name().map(|name| into.join(name));
-        match self {
-            Self::AtOriginal => vec![path.to_path_buf()],
-            Self::MovingTo(to) => std::iter::once(path.to_path_buf())
-                .chain(std::iter::once(to.clone()))
-                .chain(inside(to, path))
-                .collect(),
-            Self::Staged(at) => vec![at.clone()],
-            Self::RestoringFrom(from) => std::iter::once(from.clone())
-                .chain(std::iter::once(path.to_path_buf()))
-                .chain(inside(path, from))
-                .collect(),
-        }
-    }
-}
-
-/// How far a withdrawal's release of its work branch has come
-/// (`withdrawal_intents`, `branch_state`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum BranchRelease {
-    /// Not deleted yet. A marker found now was created by a deletion whose
-    /// receipt was lost, and shows the branch deleted at its commit.
-    Pending,
-    /// A failed deletion is known to have left only its marker, beside the
-    /// branch it did not delete. The marker proves nothing and is removed
-    /// before the branch is deleted.
-    PartialMarker,
-    /// Deleted: by this withdrawal, or found gone or recreated at a commit
-    /// that does not descend from `branch_head`.
-    Deleted,
-}
-
-/// The todo's empty workspace in a withdrawal (`withdrawal_intents`,
-/// `workspace`): whether there was one to release when the withdrawal
-/// checked, and whether it is released. Only a workspace recorded present
-/// is released, so one gone since is recognized as released rather than
-/// taken for one that never was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum WorkspaceRelease {
-    /// There was none when the withdrawal checked: nothing to release.
-    Absent,
-    /// It was there, empty, and is not released yet.
-    Present,
-    /// It is released: removed by the withdrawal, or found gone.
-    Released,
-}
-
-/// A withdrawal's durable intent (`state-database`, `withdrawal_intents`):
-/// what it releases, recorded before anything is released, so an
-/// interrupted withdrawal is completed from it rather than from what
-/// remains. Local-only; never reflected.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WithdrawalIntent {
-    pub todo: TodoId,
-    pub branch: Option<String>,
-    /// The commit `branch` pointed at when the withdrawal last read it; the
-    /// branch is deleted only against this commit, and it is the deleted
-    /// branch's recovery commit.
-    pub branch_head: Option<CommitSha>,
-    pub worktrees: Vec<IntentWorktree>,
-    /// Where the todo's workspace is in the checkout the withdrawal was
-    /// admitted from: the one workspace it checks and releases, whichever
-    /// checkout of the project runs it again.
-    pub workspace_path: PathBuf,
-    pub workspace: WorkspaceRelease,
-    /// How far the release of `branch` has come.
-    pub branch_state: BranchRelease,
-    pub started_at: Timestamp,
-}
-
-impl WithdrawalIntent {
-    /// Whether the intent may be closed with the todo left as it was: it
-    /// records no working resource released, and no effect under way whose
-    /// outcome a later run must still recognize — no worktree the
-    /// withdrawal is moving, has moved or is moving back
-    /// ([`WorktreeStage`]), and no partial marker not yet taken back.
-    pub fn abandonable(&self) -> bool {
-        self.workspace != WorkspaceRelease::Released
-            && self.branch_state == BranchRelease::Pending
-            && self
-                .worktrees
-                .iter()
-                .all(|w| !w.released && w.stage.is_at_original())
-    }
-
-    /// Whether `branch` is recorded deleted.
-    pub fn branch_deleted(&self) -> bool {
-        self.branch_state == BranchRelease::Deleted
-    }
-}
-
-/// What [`Store::complete_withdrawal`] committed.
-pub(crate) enum Completed {
-    /// The withdrawn record; its intent is closed.
-    Withdrawn(Box<LocalItem>),
-    /// The todo was no longer live, delivered or withdrawn elsewhere and
-    /// taken in meanwhile; its intent is closed and its record left as it is.
-    NotLive(Box<LocalItem>),
-    /// The todo is gone from the project; its intent went with it.
-    Gone,
 }
 
 /// One project's local items in the state database. It holds no lock:
@@ -847,165 +650,36 @@ impl Store {
         })
     }
 
-    /// The stored row of `id` and whether its withdrawal intent is open,
-    /// read in one snapshot; `None` when there is no row or it belongs to
-    /// another project.
-    pub fn item_withdrawing(&self, id: &TodoId) -> Result<Option<(LocalItem, bool)>, WorkError> {
-        self.read(None, |conn, path, project| {
-            let Some(item) = load_own(conn, path, project, id)? else {
-                return Ok(None);
-            };
-            let withdrawing = load_intent(conn, path, project, id)?.is_some();
-            Ok(Some((item, withdrawing)))
-        })
-    }
-
-    /// The recorded withdrawal intent of `id`, `None` when it has none.
-    pub fn withdrawal_intent(&self, id: &TodoId) -> Result<Option<WithdrawalIntent>, WorkError> {
-        self.read(None, |conn, path, project| {
-            load_intent(conn, path, project, id)
-        })
-    }
-
-    /// Records `intent`, the withdrawal of the todo the command entered as
-    /// `base` under `slug`, before anything is released. Inside the
-    /// transaction the project's live todo under `slug` must be `base`'s
-    /// identity, its record unchanged since the entry and no conflict mark
-    /// new since then ([`admission`]), and no withdrawal of it recorded.
-    /// The todo's own row is not written: it stays live, with its claim as
-    /// it was or unclaimed when it had none, until the withdrawal completes.
-    /// Returns the live row, or why it was refused.
-    pub fn open_withdrawal(
+    /// Commits the withdrawal of `base` (live under `slug`) in one short writer
+    /// transaction after optimistic concurrency admission (`admission`),
+    /// recording `branch` and `worktrees` as recovery evidence, clearing ETag /
+    /// mention cursors / validators, completing qualifying parent holders, and
+    /// emitting fleet records.
+    pub fn withdraw(
         &self,
         base: &LocalItem,
         slug: &TodoSlug,
-        intent: &WithdrawalIntent,
+        at: Timestamp,
+        branch: Option<ReleasedBranch>,
+        worktrees: Vec<PathBuf>,
     ) -> Result<Result<LocalItem, Refusal>, WorkError> {
         let id = &base.record.id;
-        self.write(|tx, path, project| {
+        let (outcome, completed_holders) = self.write(|tx, path, project| {
             let items = load_items(tx, path, project)?;
             let live = items
                 .iter()
                 .find(|it| &it.record.slug == slug && it.record.is_live());
-            let Some(live) = live.filter(|it| &it.record.id == id) else {
+            let Some(mut live) = live.filter(|it| &it.record.id == id).cloned() else {
                 let now = items
                     .iter()
                     .find(|it| &it.record.id == id)
                     .map(|it| it.record.slug.clone());
-                return Ok(Err(Refusal::Changed(now)));
+                return Ok((Err(Refusal::Changed(now)), Vec::new()));
             };
-            match admission(live, base) {
-                Admission::Changed => {
-                    return Ok(Err(Refusal::Changed(Some(live.record.slug.clone()))));
-                }
-                Admission::Admitted => {}
+            if matches!(admission(&live, base), Admission::Changed) {
+                return Ok((Err(Refusal::Changed(Some(live.record.slug))), Vec::new()));
             }
-            if load_intent(tx, path, project, id)?.is_some() {
-                return Ok(Err(Refusal::Withdrawing));
-            }
-            tx.execute(
-                "INSERT INTO withdrawal_intents
-                    (todo_id, branch, branch_head, worktrees, workspace_path, workspace,
-                     branch_state, started_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    id.as_str(),
-                    intent.branch,
-                    intent.branch_head.as_ref().map(CommitSha::as_str),
-                    json_of(&intent.worktrees)?,
-                    path_text(path, &intent.workspace_path)?,
-                    text_of(&intent.workspace),
-                    text_of(&intent.branch_state),
-                    intent.started_at.to_string(),
-                ],
-            )
-            .map_err(StateDbError::sqlite(path))?;
-            Ok(Ok(live.clone()))
-        })
-    }
-
-    /// Records what an open withdrawal has learned or done since: the
-    /// branch's commit before the branch is deleted, each worktree, the
-    /// workspace and the branch once released, a worktree no longer the
-    /// todo's left out. `false` when no intent of the todo is recorded.
-    pub fn record_withdrawal(&self, intent: &WithdrawalIntent) -> Result<bool, WorkError> {
-        self.write(|tx, path, project| {
-            if load_intent(tx, path, project, &intent.todo)?.is_none() {
-                return Ok(false);
-            }
-            tx.execute(
-                "UPDATE withdrawal_intents
-                 SET branch_head = ?2, worktrees = ?3, workspace = ?4, branch_state = ?5
-                 WHERE todo_id = ?1",
-                params![
-                    intent.todo.as_str(),
-                    intent.branch_head.as_ref().map(CommitSha::as_str),
-                    json_of(&intent.worktrees)?,
-                    text_of(&intent.workspace),
-                    text_of(&intent.branch_state),
-                ],
-            )
-            .map_err(StateDbError::sqlite(path))?;
-            Ok(true)
-        })
-    }
-
-    /// Closes the withdrawal intent of `id` while it is abandonable
-    /// ([`WithdrawalIntent::abandonable`]): the todo stays as it is.
-    /// `false`, with the intent kept, when the stored intent records a
-    /// released resource or an effect under way; `true` when it is closed or
-    /// none is recorded.
-    pub fn abandon_withdrawal(&self, id: &TodoId) -> Result<bool, WorkError> {
-        self.write(
-            |tx, path, project| match load_intent(tx, path, project, id)? {
-                Some(intent) if !intent.abandonable() => Ok(false),
-                Some(_) => {
-                    tx.execute(
-                        "DELETE FROM withdrawal_intents WHERE todo_id = ?1",
-                        params![id.as_str()],
-                    )
-                    .map_err(StateDbError::sqlite(path))?;
-                    forget_etag(tx, path, project, id)?;
-                    Ok(true)
-                }
-                None => Ok(true),
-            },
-        )
-    }
-
-    /// Commits the withdrawal of `id` and closes its intent, in one
-    /// transaction: the live row is withdrawn at `at` with `branch` and
-    /// `worktrees`, what was released, as its `removal`, as a new revision
-    /// pending reflection ([`TodoRecord::withdraw`]). The withdrawal is
-    /// written onto the live row, whatever reflection committed there
-    /// while the resources were released; a row no longer live is left as
-    /// it is.
-    pub fn complete_withdrawal(
-        &self,
-        id: &TodoId,
-        at: Timestamp,
-        branch: Option<ReleasedBranch>,
-        worktrees: Vec<PathBuf>,
-    ) -> Result<Completed, WorkError> {
-        let (outcome, completed_holders) = self.write(|tx, path, project| {
-            let Some(mut live) = load_own(tx, path, project, id)? else {
-                return Ok((Completed::Gone, Vec::new()));
-            };
-            tx.execute(
-                "DELETE FROM withdrawal_intents WHERE todo_id = ?1",
-                params![id.as_str()],
-            )
-            .map_err(StateDbError::sqlite(path))?;
-            // Commands and label actions found while the intent was open
-            // were left outstanding; the issue may not change again before
-            // the next pull, so that pull reads it unconditionally.
             forget_etag(tx, path, project, id)?;
-            if !live.record.is_live() {
-                return Ok((
-                    Completed::NotLive(Box::new(written(tx, path, id)?)),
-                    Vec::new(),
-                ));
-            }
             let before = live.record.clone();
             live.reflection.etag = None;
             live.record.withdraw(at, branch, worktrees);
@@ -1039,10 +713,7 @@ impl Store {
                 ),
             )?;
             let holders = completed_holders.into_iter().map(|(_, row)| row).collect();
-            Ok((
-                Completed::Withdrawn(Box::new(written(tx, path, id)?)),
-                holders,
-            ))
+            Ok((Ok(written(tx, path, id)?), holders))
         })?;
         for holder in &completed_holders {
             log_completed_holder(holder);
@@ -1106,9 +777,6 @@ pub(crate) fn commit_local(
     others: &[TodoId],
 ) -> Result<Result<LocalItem, Refusal>, WorkError> {
     let id = &mine.record.id;
-    if load_intent(tx, path, project, id)?.is_some() {
-        return Ok(Err(Refusal::Withdrawing));
-    }
     let next = match base {
         Some(base) => match admit(tx, path, project, base)? {
             Ok(live) => rebase_local(&live, mine),
@@ -1215,30 +883,6 @@ pub(crate) fn load_project_nodes(
     Ok(nodes)
 }
 
-/// Every todo identity of `project` with an open withdrawal intent in `tx`.
-pub(crate) fn load_withdrawing_ids(
-    tx: &Transaction<'_>,
-    path: &Path,
-    project: &ProjectSlug,
-) -> Result<std::collections::BTreeSet<TodoId>, WorkError> {
-    let sql = StateDbError::sqlite(path);
-    let mut stmt = tx
-        .prepare(
-            "SELECT w.todo_id FROM withdrawal_intents w
-             JOIN todos t ON t.id = w.todo_id
-             WHERE t.project = ?1",
-        )
-        .map_err(&sql)?;
-    let ids = stmt
-        .query_map(params![project.as_str()], |row| row.get::<_, String>(0))
-        .map_err(&sql)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(&sql)?;
-    ids.into_iter()
-        .map(|id| TodoId::parse(&id).ok_or_else(|| invalid(path, "a todo identity")))
-        .collect()
-}
-
 /// Completes qualifying structural holders of `project` inside `tx` using the
 /// already-loaded compact `nodes`: when `seeds` is `Some`, only holders on the
 /// upward group chains of `seeds` are considered; when `None`, every open
@@ -1264,8 +908,11 @@ pub(crate) fn complete_holders_in_tx(
     {
         return Ok(Vec::new());
     }
-    let protected = load_withdrawing_ids(tx, path, project)?;
-    let to_complete = super::_graph::completable_holders(&group_nodes, &protected, scope.as_ref());
+    let to_complete = super::_graph::completable_holders(
+        &group_nodes,
+        &std::collections::BTreeSet::new(),
+        scope.as_ref(),
+    );
     if to_complete.is_empty() {
         return Ok(Vec::new());
     }
@@ -1633,11 +1280,10 @@ fn written(tx: &Connection, path: &Path, id: &TodoId) -> Result<LocalItem, WorkE
 }
 
 /// Whether an inbound command or label action decided on `decided_on`
-/// may be recorded inside `tx`: the todo's live row still holds that record
-/// and no withdrawal of it is open (`withdrawal_intents`). When it may not,
-/// the issue's `ETag` is dropped in the same transaction, so the next pull
-/// reads the issue's commands and actions again rather than being told
-/// nothing changed, and decides them on the committed record.
+/// may be recorded inside `tx`: the todo's live row still holds that record.
+/// When it may not, the issue's `ETag` is dropped in the same transaction, so
+/// the next pull reads the issue's commands and actions again rather than
+/// being told nothing changed, and decides them on the committed record.
 fn may_record_inbound(
     tx: &Transaction<'_>,
     path: &Path,
@@ -1646,9 +1292,7 @@ fn may_record_inbound(
 ) -> Result<bool, WorkError> {
     let id = &decided_on.id;
     let current = match load_own(tx, path, project, id)? {
-        Some(live) => {
-            live.record.same_as(decided_on) && load_intent(tx, path, project, id)?.is_none()
-        }
+        Some(live) => live.record.same_as(decided_on),
         None => false,
     };
     if !current {
@@ -1673,61 +1317,6 @@ fn forget_etag(
     .map_err(StateDbError::sqlite(path))?;
     super::_mentions_db::clear_surface_etags_in_tx(tx, project, id.as_str())?;
     Ok(())
-}
-
-/// The withdrawal intent of `id` in `project`, as `conn` holds it.
-fn load_intent(
-    conn: &Connection,
-    path: &Path,
-    project: &ProjectSlug,
-    id: &TodoId,
-) -> Result<Option<WithdrawalIntent>, WorkError> {
-    type Row = (
-        Option<String>,
-        Option<String>,
-        String,
-        String,
-        String,
-        String,
-        String,
-    );
-    let row: Option<Row> = conn
-        .query_row(
-            "SELECT w.branch, w.branch_head, w.worktrees, w.workspace_path, w.workspace,
-                    w.branch_state, w.started_at
-             FROM withdrawal_intents w JOIN todos t ON t.id = w.todo_id
-             WHERE w.todo_id = ?1 AND t.project = ?2",
-            params![id.as_str(), project.as_str()],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(StateDbError::sqlite(path))?;
-    let Some((branch, head, worktrees, workspace_path, workspace, branch_state, started_at)) = row
-    else {
-        return Ok(None);
-    };
-    Ok(Some(WithdrawalIntent {
-        todo: id.clone(),
-        branch,
-        branch_head: head
-            .map(|head| CommitSha::parse(&head).map_err(|e| invalid(path, e.to_string())))
-            .transpose()?,
-        worktrees: parse_json(path, &worktrees)?,
-        workspace_path: PathBuf::from(workspace_path),
-        workspace: value_of(path, &workspace)?,
-        branch_state: value_of(path, &branch_state)?,
-        started_at: time(path, &started_at)?,
-    }))
 }
 
 /// Every local item of `project`, read without the writer lock; no
@@ -2661,14 +2250,6 @@ fn parse_json<T: DeserializeOwned>(path: &Path, text: &str) -> Result<T, WorkErr
     serde_json::from_str(text).map_err(|e| invalid(path, e))
 }
 
-/// `value`, a filesystem path, as the text a row stores; a path that is
-/// not UTF-8 is refused rather than stored as another path.
-fn path_text<'a>(path: &Path, value: &'a Path) -> Result<&'a str, WorkError> {
-    value
-        .to_str()
-        .ok_or_else(|| invalid(path, format!("{} is not a UTF-8 path", value.display())))
-}
-
 fn invalid(path: &Path, message: impl std::fmt::Display) -> WorkError {
     WorkError::StateDb(StateDbError::invalid(path, message.to_string()))
 }
@@ -3092,24 +2673,27 @@ mod tests {
             "forget_etag must preserve github_surface_cursors"
         );
 
+        let base = store.item(&todo_id).unwrap().unwrap();
+        let slug = base.record.slug.clone();
         let completed = store
-            .complete_withdrawal(
-                &todo_id,
+            .withdraw(
+                &base,
+                &slug,
                 Timestamp::from_second(1_800_000_100).unwrap(),
                 None,
                 Vec::new(),
             )
             .unwrap();
-        assert!(matches!(completed, Completed::Withdrawn(_)));
+        assert!(completed.is_ok());
         assert_eq!(
             count_cursors(),
             0,
-            "complete_withdrawal must prune github_surface_cursors atomically"
+            "withdraw must prune github_surface_cursors atomically"
         );
         assert_eq!(
             count_validators(),
             0,
-            "complete_withdrawal must prune request_validators atomically"
+            "withdraw must prune request_validators atomically"
         );
 
         seed_mentions(&store);
@@ -3445,7 +3029,29 @@ mod tests {
 
     fn rewind_v63_to_v62(conn: &rusqlite::Connection) {
         conn.execute_batch(
-            "ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+            "CREATE TABLE withdrawal_intents (
+                 todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE,
+                 branch TEXT,
+                 branch_head TEXT,
+                 worktrees TEXT NOT NULL,
+                 workspace_path TEXT NOT NULL,
+                 workspace TEXT NOT NULL,
+                 branch_state TEXT NOT NULL DEFAULT 'pending',
+                 started_at TEXT NOT NULL
+             );
+             CREATE TABLE connector_states (
+                 company TEXT NOT NULL,
+                 connector TEXT NOT NULL,
+                 state TEXT NOT NULL,
+                 failure TEXT,
+                 updated_at TEXT NOT NULL,
+                 PRIMARY KEY (company, connector)
+             );
+             ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+             ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+             ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+             ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
              CREATE TABLE poll_deferrals (
                  project TEXT NOT NULL PRIMARY KEY,
                  until TEXT NOT NULL,

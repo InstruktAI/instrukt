@@ -81,6 +81,7 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
         company: asked.as_ref(),
         meter: &ctx.meter,
         speaker: &|session| wiring::active_speaker(ctx, session),
+        sign_in_dm: &|msg| wiring::send_sign_in_dm(ctx, msg),
     };
 
     match args.command {

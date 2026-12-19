@@ -23,8 +23,7 @@ use super::super::_attachments::{PreparedAttachment, prepare_attachments, turn_f
 use super::super::_context::Captured;
 use super::super::_delivery::{
     DeliveryContext, DispatchStep, FramedDelivery, ReplaySend, dispatch_once_blocking,
-    execute_rollover, execute_succeed, frame_delivery, replay_dispatched_send,
-    start_conversation_session,
+    execute_succeed, frame_delivery, replay_dispatched_send, start_conversation_session,
 };
 use super::super::_store::{Conversation, TurnKey, ensure_binding, reread};
 use super::super::_transcribe::{AudioInput, TranscribeError, Transcriber};
@@ -365,7 +364,7 @@ async fn persisted_conversation_request_holds_zero_file_bytes() {
 async fn dispatch_returns_receiver_changed_when_unbound_binding_acquires_session_after_framing() {
     let f = Fixture::new(false).await;
     let new_session: SessionRef = "t3:s-successor".parse().unwrap();
-    super::super::_store::set_binding_session(&f.state, &f.binding, &new_session, false).unwrap();
+    super::super::_store::set_binding_session(&f.state, &f.binding, &new_session).unwrap();
     let step = dispatch_once_blocking(&f.delivery_ctx());
     assert!(matches!(step, DispatchStep::ReceiverChanged));
     assert!(f.adapter.created_files.lock().unwrap().is_empty());
@@ -376,7 +375,7 @@ async fn dispatch_returns_receiver_changed_when_unbound_binding_acquires_session
 async fn dispatch_returns_receiver_changed_when_binding_switches_session_after_framing() {
     let mut f = Fixture::new(false).await;
     let new_session: SessionRef = "t3:s-successor".parse().unwrap();
-    super::super::_store::set_binding_session(&f.state, &f.binding, &new_session, false).unwrap();
+    super::super::_store::set_binding_session(&f.state, &f.binding, &new_session).unwrap();
     f.binding.session = Some("t3:s-old".parse().unwrap());
     let step = dispatch_once_blocking(&f.delivery_ctx());
     assert!(matches!(step, DispatchStep::ReceiverChanged));
@@ -405,8 +404,8 @@ async fn enriched_display_replaces_connector_fallback_title() {
     let _ = frame_delivery(&f.state, &f.binding, &f.incoming, &f.sender, &enriched, &[]).unwrap();
     let bound = reread(&f.state, &f.binding).unwrap().unwrap();
     *f.adapter.next_session.lock().unwrap() = None;
-    *f.adapter.presence.lock().unwrap() = (Presence::Present, SessionState::InputReady);
-    execute_rollover(
+    *f.adapter.presence.lock().unwrap() = (Presence::Absent, SessionState::Gone);
+    execute_succeed(
         &f.home,
         &f.admitted,
         &f.adapter,
@@ -441,29 +440,6 @@ async fn replay_dispatched_send_forwards_turn_files_to_adapter() {
         f.adapter.dispatched_files.lock().unwrap().as_slice(),
         &[f.files]
     );
-}
-
-#[tokio::test]
-async fn rollover_launches_successor_with_empty_turn_files() {
-    let f = Fixture::new(false).await;
-    let _ = start_conversation_session(&f.delivery_ctx()).unwrap();
-    let bound = reread(&f.state, &f.binding).unwrap().unwrap();
-    *f.adapter.next_session.lock().unwrap() = None;
-    *f.adapter.presence.lock().unwrap() = (Presence::Present, SessionState::InputReady);
-    execute_rollover(
-        &f.home,
-        &f.admitted,
-        &f.adapter,
-        &f.state,
-        &bound,
-        f.now,
-        None,
-    )
-    .unwrap();
-
-    let created = f.adapter.created_files.lock().unwrap();
-    assert_eq!(created.len(), 2);
-    assert!(created[1].is_empty());
 }
 
 #[tokio::test]

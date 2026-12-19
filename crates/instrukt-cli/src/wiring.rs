@@ -580,6 +580,32 @@ pub fn active_speaker(
         .map_err(map_speaker_error)
 }
 
+/// Delivers a private MCP sign-in link or outcome direct message directly
+/// through the company's declared connector outside any SQLite lock.
+pub fn send_sign_in_dm(
+    ctx: &Ctx,
+    message: instrukt_runner::mcp::SignInDirectMessage<'_>,
+) -> Result<(), String> {
+    let env = environment(ctx).map_err(|error| error.to_string())?;
+    let builders = crate::connectors::builders();
+    let env_lookup = |key: &str| env.get(key).map(str::to_owned);
+    instrukt_company::conversations::send_sign_in_direct_message(
+        instrukt_company::conversations::SignInDirectMessageRequest {
+            home: &ctx.home,
+            company: message.company,
+            connector: message.connector,
+            conversation: message.conversation,
+            recipient: message.recipient,
+            text: message.text,
+            builders: &builders,
+            env_lookup: &env_lookup,
+            meter: &ctx.meter,
+            gate: None,
+            now: ctx.clock.now(),
+        },
+    )
+}
+
 fn map_speaker_error(error: instrukt_company::conversations::SpeakerError) -> McpError {
     match error {
         instrukt_company::conversations::SpeakerError::Unbound { company } => {

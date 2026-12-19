@@ -200,6 +200,7 @@ pub enum TargetAddress<'a> {
     Todo(&'a str, TodoOperation<'a>),
     Report(Option<&'a ProjectSlug>),
     Mcp(Option<&'a str>),
+    CompanyOutreach(Option<&'a ProjectSlug>),
     Bind(BindingRequest<'a>),
     Alert { feedback_digest: bool },
 }
@@ -461,6 +462,10 @@ impl Facts {
             ) => self.workspace,
             (Action::SessionObserve, Target::Checkout) => true,
             (Action::CompanyReply, Target::Checkout) => assignment.company.is_some(),
+            (Action::CompanyReply, Target::CompanyOutreach(asked)) => {
+                assignment.company.is_some()
+                    && asked.is_none_or(|company| assignment.company.as_ref() == Some(company))
+            }
             (Action::AttentionRaise, Target::Checkout) => assignment.project.is_some(),
             (Action::OperatorAlert, Target::Checkout | Target::Alert { .. }) => {
                 assignment.procedure.is_some() && assignment.todo.is_none()
@@ -652,6 +657,101 @@ mod tests {
                 &TargetAddress::Alert {
                     feedback_digest: false
                 }
+            ),
+            Decision::Granted
+        );
+    }
+
+    #[test]
+    fn focused_company_outreach_checks_explicit_company_selector_while_standing_passes_freely() {
+        let acme = crate::ids::ProjectSlug::parse("acme").unwrap();
+        let other = crate::ids::ProjectSlug::parse("other").unwrap();
+        let mut value = assignment();
+        value["company"] = "acme".into();
+        let bound: Assignment = serde_json::from_value(value.clone()).unwrap();
+        value["company"] = serde_json::Value::Null;
+        let unbound: Assignment = serde_json::from_value(value).unwrap();
+
+        let focused_own = Capabilities {
+            role: "focused-company".into(),
+            class: RoleClass::Focused,
+            grants: [Grant {
+                action: Action::CompanyReply,
+                scope: Scope::Own,
+            }]
+            .into(),
+        };
+        let standing = Capabilities {
+            role: "company-agent".into(),
+            class: RoleClass::Standing,
+            grants: [Grant {
+                action: Action::CompanyReply,
+                scope: Scope::Own,
+            }]
+            .into(),
+        };
+        let facts = Facts::default();
+
+        // Focused role with company-reply:own is confined to its own company.
+        assert_eq!(
+            facts.decide(
+                &bound,
+                &focused_own,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(None)
+            ),
+            Decision::Granted
+        );
+        assert_eq!(
+            facts.decide(
+                &bound,
+                &focused_own,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(Some(&acme))
+            ),
+            Decision::Granted
+        );
+        assert_eq!(
+            facts.decide(
+                &bound,
+                &focused_own,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(Some(&other))
+            ),
+            Decision::Refused {
+                reason: Refusal::ObjectClaim,
+                reclaim_door: false,
+            }
+        );
+        assert_eq!(
+            facts.decide(
+                &unbound,
+                &focused_own,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(Some(&acme))
+            ),
+            Decision::Refused {
+                reason: Refusal::ObjectClaim,
+                reclaim_door: false,
+            }
+        );
+
+        // Standing roles operate freely under briefs (standing-agent-freedom).
+        assert_eq!(
+            facts.decide(
+                &unbound,
+                &standing,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(Some(&acme))
+            ),
+            Decision::Granted
+        );
+        assert_eq!(
+            facts.decide(
+                &bound,
+                &standing,
+                Action::CompanyReply,
+                &TargetAddress::CompanyOutreach(Some(&other))
             ),
             Decision::Granted
         );

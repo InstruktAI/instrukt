@@ -1,5 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/conversations.rs
+assertion_line: 5123
 expression: "refusals.join(\"\\n\")"
 ---
 [nobody@example.com]
@@ -19,4 +20,4 @@ instrukt: conversation: direct-message target `D_GUEST` is not an active full me
 [empty-text]
 instrukt: conversation: message text must not be empty
 [outside-session]
-instrukt: `instrukt company message` requires a recognized active company conversation session
+instrukt: conversation: this session is not bound to an active company conversation; pass both `--company` and `--connector` to target a company connector explicitly

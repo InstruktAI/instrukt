@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use instrukt_company::RegisteredKind;
@@ -31,8 +30,6 @@ use instrukt_core::config::{
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
-use instrukt_core::state_db::rusqlite::params;
-use instrukt_core::state_db::{StateDb, StateDbError};
 use instrukt_outside::{CallMeter, Gate};
 use instrukt_runner::consumers::{KeyedDelivery, KeyedOutcome};
 use instrukt_runner::interfaces::{CompanyPorts, CompanyStart, ConversationConsumerContext};
@@ -565,81 +562,30 @@ fn send_reply(
     })
 }
 
-fn insert_open_sign_in(home: &Home, digest: &str, recipient: &str, now: Timestamp) -> TestResult {
-    let mut db = StateDb::open(home)?;
-    let path = db.path().to_path_buf();
-    let created = now.to_string();
-    let expires = (now + SignedDuration::from_mins(10)).to_string();
-    db.write::<_, StateDbError>(|tx| {
-        tx.execute(
-            "INSERT INTO mcp_sign_ins(state_digest,company,person,server,return_id,resource,scopes,generation,connector,conversation,message,recipient,code_verifier,nonce,link,created_at,expires_at,state)
-             VALUES (?1,'acme','ada@acme.example','calendar','ret-1','https://mcp.example','read',1,'teams','a:1personal','m-1',?2,'cv','nn','https://auth.example/go',?3,?4,'open')",
-            params![digest, recipient, created, expires],
-        )
-        .map_err(StateDbError::sqlite(&path))?;
-        Ok(())
-    })?;
-    Ok(())
-}
-
-#[derive(Debug)]
-struct SignInOutcome {
-    state: String,
-    link_sent_at: Option<String>,
-    failure: Option<String>,
-}
-
-fn run_sign_in_worker_until_settled(
+fn send_sign_in_dm(
     home: &Home,
     rec_id: &str,
-    digest: &str,
+    recipient: &str,
     now: Timestamp,
-) -> Result<SignInOutcome, Box<dyn Error>> {
-    let candidate = Admitted::load(home)?;
-    assert!(
-        candidate.complete,
-        "admitted generation must be complete: {:?}",
-        candidate.findings
-    );
-    let current = Current::new(candidate.generation);
-    let clock: Arc<dyn Fn() -> Timestamp + Send + Sync> = Arc::new(move || now);
-    let ports = Ports::new(reply_builders(), CallMeter::new());
-    let (supervise_tx, _supervise_rx) = mpsc::channel(4);
-    let env = Env::from_pairs([("TEST_RECORDER_ID", rec_id)]);
-    let mut supervision = ports.start(CompanyStart {
-        home,
-        current: &current,
-        env: &env,
-        clock,
-        publisher: Arc::new(NoopPublisher),
-        supervise: supervise_tx,
-    })?;
-    supervision.check();
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let db = StateDb::open(home)?;
-        let row = db.conn().query_row(
-            "SELECT state, link_sent_at, failure FROM mcp_sign_ins WHERE state_digest = ?1",
-            [digest],
-            |r| {
-                Ok(SignInOutcome {
-                    state: r.get(0)?,
-                    link_sent_at: r.get(1)?,
-                    failure: r.get(2)?,
-                })
-            },
-        )?;
-        if row.link_sent_at.is_some() || row.state != "open" {
-            drop(supervision);
-            return Ok(row);
-        }
-        if Instant::now() >= deadline {
-            drop(supervision);
-            return Err(format!("sign-in worker did not settle {digest}: {row:?}").into());
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
+) -> Result<(), String> {
+    let builders = reply_builders();
+    let env_lookup = |key: &str| (key == "TEST_RECORDER_ID").then(|| rec_id.to_owned());
+    let company = ProjectSlug::parse("acme").map_err(|e| e.to_string())?;
+    instrukt_company::conversations::send_sign_in_direct_message(
+        instrukt_company::conversations::SignInDirectMessageRequest {
+            home,
+            company: &company,
+            connector: "teams",
+            conversation: "a:1personal",
+            recipient,
+            text: "To let the agent use calendar as you, sign in here: https://auth.example/go",
+            builders: &builders,
+            env_lookup: &env_lookup,
+            meter: &CallMeter::new(),
+            gate: None,
+            now,
+        },
+    )
 }
 
 #[test]
@@ -1492,15 +1438,11 @@ fn sign_in_dm_ignores_shared_conversations_and_other_registrations() -> TestResu
         KeyedOutcome::Ack
     );
 
-    insert_open_sign_in(&home, "digest-no-personal", "oid-ada", now)?;
-    let SignInOutcome {
-        state,
-        link_sent_at,
-        failure,
-    } = run_sign_in_worker_until_settled(&home, &rec_id, "digest-no-personal", now)?;
-    assert_eq!(state, "undelivered");
-    assert!(link_sent_at.is_none());
-    assert!(failure.is_some());
+    let res = send_sign_in_dm(&home, &rec_id, "oid-ada", now);
+    assert!(
+        res.is_err(),
+        "direct sign-in DM must fail closed when no personal conversation exists under current registration"
+    );
     assert!(
         rec.dms
             .lock()
@@ -1551,14 +1493,7 @@ fn sign_in_dm_selects_latest_direct_turn_destination() -> TestResult {
         KeyedOutcome::Ack
     );
 
-    insert_open_sign_in(&home, "digest-latest-dm", "oid-ada", t2)?;
-    let SignInOutcome {
-        state,
-        link_sent_at,
-        ..
-    } = run_sign_in_worker_until_settled(&home, &rec_id, "digest-latest-dm", t2)?;
-    assert_eq!(state, "open");
-    assert!(link_sent_at.is_some());
+    send_sign_in_dm(&home, &rec_id, "oid-ada", t2).map_err(std::io::Error::other)?;
     let dms = rec.dms.lock().map_err(|_| std::io::Error::other("lock"))?;
     assert_eq!(dms.len(), 1);
     assert_eq!(dms[0].0, "oid-ada");
@@ -1606,15 +1541,11 @@ fn sign_in_dm_refuses_ambiguous_personal_destination_tie() -> TestResult {
         KeyedOutcome::Ack
     );
 
-    insert_open_sign_in(&home, "digest-tie-dm", "oid-ada", t)?;
-    let SignInOutcome {
-        state,
-        link_sent_at,
-        failure,
-    } = run_sign_in_worker_until_settled(&home, &rec_id, "digest-tie-dm", t)?;
-    assert_eq!(state, "undelivered");
-    assert!(link_sent_at.is_none());
-    assert!(failure.is_some());
+    let res = send_sign_in_dm(&home, &rec_id, "oid-ada", t);
+    assert!(
+        res.is_err(),
+        "direct sign-in DM must fail closed on ambiguous personal destination tie"
+    );
     assert!(
         rec.dms
             .lock()
