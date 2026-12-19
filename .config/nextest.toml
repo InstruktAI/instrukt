@@ -80,3 +80,12 @@ threads-required = 4
 filter = 'test(=t3_contract::a_release_and_its_fake_are_checked_without_a_model_account)'
 threads-required = 2
 slow-timeout = { period = "30s", terminate-after = 14 }
+
+# UC-MI13 runs 13 serial `install`/`install --check` passes plus status checks,
+# launchd/whisper/NATS/runner subprocesses, and two isolated company homes.
+# Count its multi-daemon footprint in nextest's scheduling budget and keep
+# headroom above hosted macOS runner variance.
+[[profile.default.overrides]]
+filter = 'test(=module_installation::an_owned_service_keeps_the_runner_running_for_a_companys_conversations)'
+threads-required = 2
+slow-timeout = { period = "10s", terminate-after = 18 }

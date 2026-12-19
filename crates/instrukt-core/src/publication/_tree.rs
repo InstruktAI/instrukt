@@ -2,7 +2,7 @@
 //! positions, staging a project's positions from its committed files, and
 //! the per-project record of what a publication wrote outside the home.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use super::_source::{Committed, safe_relative};
 use super::PublicationError;
 use crate::docs::{Position, is_reserved_domain_folder};
-use crate::fsx::atomic_write;
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug};
 
@@ -101,10 +100,7 @@ pub(super) fn stage_position(
         path: staged.to_path_buf(),
         source,
     })?;
-    for (rel, bytes) in committed.below(&prefix) {
-        atomic_write(&staged.join(safe_relative(rel)?), bytes)?;
-    }
-    Ok(())
+    stage_files(committed.below(&prefix), staged)
 }
 
 /// Stages the units of `position` — every file below its place for units,
@@ -117,8 +113,33 @@ pub(super) fn stage_units(
 ) -> Result<(), PublicationError> {
     let prefix = format!("{}/", super::_units::position_place(position));
     let place = staged.join(super::_units::RESERVED);
-    for (rel, bytes) in committed.below(&prefix) {
-        atomic_write(&place.join(safe_relative(rel)?), bytes)?;
+    stage_files(committed.below(&prefix), &place)
+}
+
+/// Writes staged files directly into a private staging directory that is later
+/// swapped into place whole by [`super::_tx::Transaction::replace_dir`].
+///
+/// Avoiding per-file temp-file/`sync_all`/rename barriers (`atomic_write`)
+/// prevents hundreds of serial `F_FULLFSYNC` flushes on macOS during a single
+/// publication while keeping the `fsx` write fence enforced; the transaction's
+/// subsequent `atomic_write` metadata commits (`index.yaml`, claims, release
+/// record) flush durability after the directory swaps.
+fn stage_files<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a [u8])>,
+    root: &Path,
+) -> Result<(), PublicationError> {
+    let mut created_dirs = BTreeSet::new();
+    for (rel, bytes) in entries {
+        let path = root.join(safe_relative(rel)?);
+        if let Some(parent) = path.parent()
+            && created_dirs.insert(parent.to_path_buf())
+        {
+            crate::fsx::create_dir_all(parent).map_err(|source| PublicationError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        crate::fsx::write(&path, bytes).map_err(|source| PublicationError::Io { path, source })?;
     }
     Ok(())
 }

@@ -5,7 +5,8 @@ use super::{Disposition, Report, Request, ResourceKind};
 use instrukt_core::publication::{ReleaseDocsOutcome, ReleasePositionStatus};
 
 /// Converges or inspects the release-carried platform documentation embedded in
-/// the binary. Called when `InstallScope::All` is selected, before admission
+/// the binary. Called when `InstallScope::All` is selected, after `_nats` and
+/// `_transcription` may patch global `instrukt.yaml` and before admission
 /// checks and runner service convergence.
 pub(super) fn converge(request: &Request<'_>, report: &mut Report) {
     let Some(port) = request.release_docs else {
