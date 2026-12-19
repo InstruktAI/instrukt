@@ -1205,7 +1205,7 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
     assert_eq!(oauth.auth_code_exchanges(), 2);
 
     // State DB holds exactly ONE active host-scoped registration row (pinned to oauth.base_url),
-    // TWO isolated speaker tokens, and every completed sign-in recorded link_sent_at & cleared link.
+    // TWO isolated speaker tokens, and two completed sign-ins.
     {
         let db = instrukt_core::state_db::StateRead::open(
             &instrukt_core::home::Home::at_user_home(c.env.home().into()),
@@ -1243,14 +1243,14 @@ fn a_host_oauth_client_is_shared_across_companies_with_isolated_speaker_tokens()
             "declared client secret must never be stored in SQLite"
         );
 
-        let sent_count: i64 = conn
+        let completed_count: i64 = conn
             .query_row(
-                "SELECT count(*) FROM mcp_sign_ins WHERE link_sent_at IS NOT NULL AND link IS NULL",
+                "SELECT count(*) FROM mcp_sign_ins WHERE state = 'completed' AND code_verifier IS NULL",
                 [],
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(sent_count, 2);
+        assert_eq!(completed_count, 2);
 
         let acme_token: String = conn
             .query_row(
@@ -4136,7 +4136,7 @@ fn operator_signs_in_once_across_platform_sessions() {
     insta::assert_snapshot!(common::stderr(&prompt), @"instrukt: MCP sign-in required");
     let digest = instrukt_core::digest::sha256_hex(query["state"].as_bytes());
     let verifier: String = op.computer.db().query_row(
-        "SELECT code_verifier FROM mcp_sign_ins WHERE state_digest=?1 AND company='' AND person='' AND link IS NULL", [&digest],|r| r.get(0)
+        "SELECT code_verifier FROM mcp_sign_ins WHERE state_digest=?1 AND company='' AND person=''", [&digest],|r| r.get(0)
     ).unwrap();
     let home = instrukt_core::home::Home::at_user_home(env.home().to_owned());
     let key = StateCredentialKey::load(&home).unwrap();

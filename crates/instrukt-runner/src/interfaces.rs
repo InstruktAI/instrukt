@@ -1453,6 +1453,19 @@ pub trait CompanyPorts: Send + Sync {
             "hosted company history catalog is unavailable".into(),
         ))
     }
+    /// Delivers a private MCP sign-in direct message directly through a company
+    /// connector outside any SQLite lock.
+    fn send_sign_in_direct_message(
+        &self,
+        _home: &instrukt_core::home::Home,
+        _env: &instrukt_core::config::Env,
+        _message: crate::mcp::SignInDirectMessage<'_>,
+        _now: jiff::Timestamp,
+    ) -> Result<(), CompanyError> {
+        Err(CompanyError(
+            "sign-in direct message delivery is unavailable".into(),
+        ))
+    }
     /// Runs bounded periodic conversation maintenance (settled
     /// `conversation_turns` retention pruning and removed-connector cleanup).
     fn maintain_conversations(

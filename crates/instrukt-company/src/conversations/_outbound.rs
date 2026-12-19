@@ -613,3 +613,88 @@ pub fn send_outreach(
         pieces: parts.len(),
     })
 }
+
+/// Parameters for [`send_sign_in_direct_message`].
+pub struct SignInDirectMessageRequest<'a> {
+    pub home: &'a Home,
+    pub company: &'a ProjectSlug,
+    pub connector: &'a str,
+    pub conversation: &'a str,
+    pub recipient: &'a str,
+    pub text: &'a str,
+    pub builders: &'a [RegisteredKind],
+    pub env_lookup: &'a dyn Fn(&str) -> Option<String>,
+    pub meter: &'a instrukt_outside::CallMeter,
+    pub gate: Option<Gate>,
+    pub now: Timestamp,
+}
+
+/// Deliver a private MCP sign-in link or outcome message directly through the
+/// company's declared connector outside any SQLite lock (replacing the retired
+/// 250ms DB-polled sign-in worker). For push connectors (Teams), verifies the
+/// current registration and resolves a verified personal reply reference,
+/// failing closed otherwise.
+pub fn send_sign_in_direct_message(request: SignInDirectMessageRequest<'_>) -> Result<(), String> {
+    let SignInDirectMessageRequest {
+        home,
+        company,
+        connector: connector_name,
+        conversation,
+        recipient,
+        text,
+        builders,
+        env_lookup,
+        meter,
+        gate,
+        now,
+    } = request;
+    let current_reg = current_push_registration_from_home(home, company, connector_name)
+        .map_err(|err| err.to_string())?;
+    let reply_ref = match current_reg.as_deref() {
+        Some(reg) => {
+            if conversation.starts_with("push:") {
+                verify_binding_registration(conversation, Some(reg))
+                    .map_err(|err| err.to_string())?;
+            }
+            let resolved = super::_binding::resolve_personal_reply_reference(
+                home,
+                company,
+                connector_name,
+                recipient,
+                reg,
+            )
+            .map_err(|err| err.to_string())?
+            .ok_or_else(|| {
+                "no verified personal conversation exists for this recipient under the current registration"
+                    .to_owned()
+            })?;
+            Some(resolved)
+        }
+        None => None,
+    };
+    let gate = gate.unwrap_or_else(|| {
+        Gate::new(
+            Arc::new(move || now),
+            Arc::new(std::time::Instant::now),
+            Report::to(|_| {}),
+        )
+    });
+    let connector = open_company_connector(
+        home,
+        company,
+        connector_name,
+        ConnectorKinds { builders, meter },
+        env_lookup,
+        "mcp.sign_in",
+        gate,
+    )
+    .map_err(|err| err.to_string())?;
+    instrukt_outside::runtime::block_on(connector.direct_message(
+        recipient,
+        text,
+        RequestContext::new(current_reg.as_deref(), reply_ref.as_deref()),
+    ))
+    .map_err(|err| err.to_string())?
+    .map(|_| ())
+    .map_err(|err| err.to_string())
+}

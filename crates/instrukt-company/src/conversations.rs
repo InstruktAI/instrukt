@@ -42,17 +42,16 @@ pub use _availability::{
     INTAKE_INTERVAL, NOTICE_AFTER, Notice, NoticeStep, Unfinished, effective_since, notice_step,
     notices, unfinished,
 };
-pub(crate) use _binding::{
-    current_push_registration, provider_conversation, resolve_personal_reply_reference,
-};
+pub(crate) use _binding::{current_push_registration, provider_conversation};
 pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATTEMPTS};
 pub use _ephemeral::EphemeralTracker;
 pub(crate) use _intake::retain_incoming;
 pub use _intake::{InboundConversationMessage, admitted_demand, demand, message_id};
 pub use _migration::company_migration;
 pub use _outbound::{
-    ExplicitReply, OutreachRequest, PostedOutreach, PostedReply, list_channels, list_members,
-    send_explicit_reply, send_outreach, split,
+    ExplicitReply, OutreachRequest, PostedOutreach, PostedReply, SignInDirectMessageRequest,
+    list_channels, list_members, send_explicit_reply, send_outreach, send_sign_in_direct_message,
+    split,
 };
 pub use _ports::{CompanyConversationIntake, Ports, conversation_intake};
 pub use _scheduled::{

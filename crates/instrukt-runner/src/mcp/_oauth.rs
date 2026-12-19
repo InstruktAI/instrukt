@@ -705,9 +705,12 @@ pub(super) fn cancel_redirect(
     return_id: &str,
     now: Timestamp,
 ) -> Result<(), StateDbError> {
-    conn.execute("UPDATE mcp_sign_ins SET state='cancelled', closed_at=?1, code_verifier=NULL, nonce=NULL, link=NULL
+    conn.execute(
+        "UPDATE mcp_sign_ins SET state='cancelled', closed_at=?1, code_verifier=NULL, nonce=NULL
         WHERE company=?2 AND person=?3 AND return_id=?4 AND state IN ('open','exchanging')",
-        params![now.to_string(),OPERATOR.0,OPERATOR.1,return_id]).map_err(StateDbError::sqlite(path))?;
+        params![now.to_string(), OPERATOR.0, OPERATOR.1, return_id],
+    )
+    .map_err(StateDbError::sqlite(path))?;
     Ok(())
 }
 
@@ -784,7 +787,7 @@ impl<'a> LoginKey<'a> {
         affected += tx
             .execute(
                 "UPDATE mcp_sign_ins
-                 SET state = 'cancelled', closed_at = ?4, code_verifier = NULL, nonce = NULL, link = NULL
+                 SET state = 'cancelled', closed_at = ?4, code_verifier = NULL, nonce = NULL
                  WHERE company = ?1 AND person = ?2 AND server = ?3 AND state IN ('open', 'exchanging')",
                 params![self.company, self.person, self.server, now_str],
             )
@@ -817,11 +820,18 @@ impl<'a> LoginKey<'a> {
         // A late response may close only its own exchange. A new caller can also
         // retire an abandoned exchange before looking for a pending sign-in.
         conn.execute(
-            "UPDATE mcp_sign_ins SET state='expired', closed_at=?1, code_verifier=NULL, nonce=NULL, link=NULL
+            "UPDATE mcp_sign_ins SET state='expired', closed_at=?1, code_verifier=NULL, nonce=NULL
              WHERE company=?2 AND person=?3 AND server=?4 AND state IN ('open','exchanging')
                AND expires_at <= ?1 AND (?5 IS NULL OR state_digest=?5)",
-            params![now.to_string(), self.company, self.person, self.server, digest],
-        ).map_err(StateDbError::sqlite(path))?;
+            params![
+                now.to_string(),
+                self.company,
+                self.person,
+                self.server,
+                digest
+            ],
+        )
+        .map_err(StateDbError::sqlite(path))?;
         if self.is_operator() && digest.is_none() {
             let removed = conn.execute(
                 "DELETE FROM mcp_sign_ins WHERE company=?1 AND person=?2 AND julianday(closed_at) <= julianday(?3)-1",
@@ -843,6 +853,7 @@ pub(super) struct ResolveSignInRequest<'a> {
     pub now: Timestamp,
     pub meter: Option<&'a instrukt_outside::CallMeter>,
     pub caller: &'a str,
+    pub sign_in_dm: &'a dyn Fn(super::SignInDirectMessage<'_>) -> Result<(), String>,
 }
 
 pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<CallLogin, McpError> {
@@ -854,6 +865,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         now,
         meter,
         caller,
+        sign_in_dm,
     } = req;
     let (company, speaker, person) = match owner {
         Owner::Operator => (None, None, String::new()),
@@ -1253,7 +1265,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
                     existing.generation != generation || existing.resource != server.url ||
                     existing.return_id != registration.return_id || existing.pin != pin
                 ) => {
-                    tx.execute("UPDATE mcp_sign_ins SET state='cancelled', closed_at=?1, code_verifier=NULL,nonce=NULL,link=NULL
+                    tx.execute("UPDATE mcp_sign_ins SET state='cancelled', closed_at=?1, code_verifier=NULL,nonce=NULL
                         WHERE state_digest=?2", params![now.to_string(),existing.state_digest]).map_err(StateDbError::sqlite(&path))?;
                     return Ok(Err("sign-in settings changed. Repeat the command to start again".into()));
                 }
@@ -1271,7 +1283,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
                         resource: &server.url,
                         scopes: &scope_param,
                         generation: current_gen,
-                        delivery: speaker.map(|s| (s, auth_link.as_str())),
+                        speaker,
                         code_verifier: &code_verifier,
                         encrypted_code_verifier: &encrypted_code_verifier,
                         nonce: nonce.as_deref(),
@@ -1326,9 +1338,51 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             None,
             &pending,
             entry,
+            sign_in_dm,
         )?;
         return Ok(login_key.ready(generation, &registration.return_id, login, false));
     };
+
+    // Only the transaction winner that created a new `open` sign-in row sends
+    // its freshly generated authorization link directly through the connector
+    // outside any database lock (no DB outbox / 250ms polling worker).
+    let created_new = pending.state_digest == state_digest;
+    if created_new {
+        let message = format!(
+            "To let the agent use {} as you, sign in here. The link works once, for ten minutes: {}",
+            server.name, auth_link
+        );
+        if let Err(cause) = (sign_in_dm)(super::SignInDirectMessage {
+            company,
+            connector: &pending.connector,
+            conversation: &pending.conversation,
+            recipient: &pending.recipient,
+            text: &message,
+        }) {
+            if let Ok(mut db) = StateDb::open(home) {
+                let path = db.path().to_path_buf();
+                let _ = db.write::<_, StateDbError>(|tx| {
+                    tx.execute(
+                        "UPDATE mcp_sign_ins
+                         SET state = 'undelivered', failure = ?1, closed_at = ?2, code_verifier = NULL, nonce = NULL
+                         WHERE state_digest = ?3 AND state = 'open'",
+                        params![cause, Timestamp::now().to_string(), pending.state_digest],
+                    )
+                    .map_err(StateDbError::sqlite(&path))?;
+                    tx.execute(
+                        "DELETE FROM mcp_sign_in_waiters WHERE state_digest = ?1 AND waiter = ?2",
+                        params![pending.state_digest, waiter_id],
+                    )
+                    .map_err(StateDbError::sqlite(&path))?;
+                    Ok(())
+                });
+            }
+            return Err(McpError::Server {
+                server: server.name.to_string(),
+                cause: format!("sign-in did not complete: {cause}"),
+            });
+        }
+    }
 
     // Company callers wait for a direct message and can share completion.
     let deadline = Instant::now() + Duration::from_secs(SIGN_IN_WAIT_SECS);
@@ -1344,6 +1398,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         sign_in_cfg.identity.as_ref(),
         &pending,
         deadline,
+        sign_in_dm,
     );
 
     if let Ok(mut db) = StateDb::open(home) {
@@ -1373,6 +1428,7 @@ fn wait_and_complete(
     identity_cfg: Option<&SignInIdentity>,
     pending: &PendingSignIn,
     deadline: Instant,
+    sign_in_dm: &dyn Fn(super::SignInDirectMessage<'_>) -> Result<(), String>,
 ) -> Result<(Login, Vec<Login>), McpError> {
     let login_key = LoginKey::new(company, person, server.name.as_str());
     loop {
@@ -1387,6 +1443,7 @@ fn wait_and_complete(
                 identity_cfg,
                 pending,
                 entry,
+                sign_in_dm,
             );
         }
 
@@ -1395,16 +1452,16 @@ fn wait_and_complete(
                 server: server.name.to_string(),
                 cause: "pending sign-in record disappeared".into(),
             })?;
-            let status: Option<(String, Option<String>, Option<String>)> = read
+            let status: Option<(String, Option<String>)> = read
                 .conn()
                 .query_row(
-                    "SELECT state, failure, link_sent_at FROM mcp_sign_ins WHERE state_digest = ?1",
+                    "SELECT state, failure FROM mcp_sign_ins WHERE state_digest = ?1",
                     [pending.state_digest.as_str()],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()
                 .map_err(StateDbError::sqlite(read.path()))?;
-            let token = if status.as_ref().is_some_and(|(s, _, _)| s == "completed") {
+            let token = if status.as_ref().is_some_and(|(s, _)| s == "completed") {
                 login_key
                     .query_raw_login(read.conn(), read.path())?
                     .map(|row| row.raw_access_token)
@@ -1413,7 +1470,7 @@ fn wait_and_complete(
             };
             (status, token)
         };
-        let Some((state, failure, link_sent_at)) = status else {
+        let Some((state, failure)) = status else {
             return Err(McpError::Server {
                 server: server.name.to_string(),
                 cause: "pending sign-in record disappeared".into(),
@@ -1442,10 +1499,8 @@ fn wait_and_complete(
             _ if Instant::now() >= deadline => {
                 let msg = if state == "exchanging" {
                     "sign-in is being completed; please ask again shortly"
-                } else if link_sent_at.is_some() {
-                    "sign-in is pending; a sign-in link was sent by direct message"
                 } else {
-                    "sign-in is pending; its sign-in link has not been delivered yet"
+                    "sign-in is pending; a sign-in link was sent by direct message"
                 };
                 return Err(McpError::Server {
                     server: server.name.to_string(),
@@ -1459,19 +1514,73 @@ fn wait_and_complete(
     }
 }
 
-fn close_sign_in_failure(home: &Home, state_digest: &str, state_name: &str, cause: &str) {
-    if let Ok(mut db) = StateDb::open(home) {
-        let path = db.path().to_path_buf();
-        let _ = db.write::<_, StateDbError>(|tx| {
-            tx.execute(
+fn close_sign_in_failure(home: &Home, state_digest: &str, state_name: &str, cause: &str) -> bool {
+    let Ok(mut db) = StateDb::open(home) else {
+        return false;
+    };
+    let path = db.path().to_path_buf();
+    db.write::<_, StateDbError>(|tx| {
+        let changed = tx
+            .execute(
                 "UPDATE mcp_sign_ins
-                 SET state = ?1, failure = ?2, closed_at = ?3, code_verifier = NULL, nonce = NULL, link = NULL
+                 SET state = ?1, failure = ?2, closed_at = ?3, code_verifier = NULL, nonce = NULL
                  WHERE state_digest = ?4 AND state = 'exchanging'",
-                params![state_name, cause, Timestamp::now().to_string(), state_digest],
+                params![
+                    state_name,
+                    cause,
+                    Timestamp::now().to_string(),
+                    state_digest
+                ],
             )
             .map_err(StateDbError::sqlite(&path))?;
-            Ok(())
-        });
+        Ok(changed > 0)
+    })
+    .unwrap_or(false)
+}
+
+fn send_outcome_dm(
+    login_key: LoginKey<'_>,
+    pending: &PendingSignIn,
+    server_name: &str,
+    state_name: &str,
+    failure: Option<&str>,
+    sign_in_dm: &dyn Fn(super::SignInDirectMessage<'_>) -> Result<(), String>,
+) {
+    if login_key.is_operator() || pending.connector.is_empty() || pending.recipient.is_empty() {
+        return;
+    }
+    let Ok(company) = ProjectSlug::parse(login_key.company) else {
+        return;
+    };
+    let text = match state_name {
+        "completed" => {
+            format!("You are signed in to {server_name}. Ask the agent again to continue.")
+        }
+        "refused" => {
+            format!("That sign-in to {server_name} was not for your address and was not kept.")
+        }
+        "declined" | "failed" => {
+            let code = super::sanitize_oauth_error_code(failure);
+            format!("The sign-in to {server_name} did not complete: {code}.")
+        }
+        _ => return,
+    };
+    if let Err(error) = (sign_in_dm)(super::SignInDirectMessage {
+        company: &company,
+        connector: &pending.connector,
+        conversation: &pending.conversation,
+        recipient: &pending.recipient,
+        text: &text,
+    }) {
+        tracing::warn!(
+            event = "mcp_sign_in_outcome_dm_failed",
+            company = login_key.company,
+            connector = pending.connector,
+            server = server_name,
+            state = state_name,
+            error = %error,
+            "best-effort MCP sign-in outcome direct message failed"
+        );
     }
 }
 
@@ -1528,6 +1637,228 @@ fn parse_token_response(
     })
 }
 
+/// Complete any unexpired `open` company sign-in whose callers are no longer
+/// waiting and whose OAuth return has arrived in cluster NATS (`UC-MA6`),
+/// reusing [`complete_claimed_return`] and delivering the ask-again or failure
+/// DM directly via `company_ports`. Zero network I/O when no such row exists.
+pub fn complete_pending_company_sign_ins(
+    home: &Home,
+    env: &instrukt_core::config::Env,
+    company_ports: &dyn crate::interfaces::CompanyPorts,
+    meter: &instrukt_outside::CallMeter,
+    now: Timestamp,
+) {
+    let now_str = now.to_string();
+    let candidates: Vec<(String, String, String, String)> = {
+        let Ok(Some(read)) = StateRead::open(home) else {
+            return;
+        };
+        let Ok(mut stmt) = read.conn().prepare(
+            "SELECT state_digest, company, person, server
+             FROM mcp_sign_ins s
+             WHERE s.company != ''
+               AND s.state = 'open'
+               AND s.expires_at > ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM mcp_sign_in_waiters w
+                   WHERE w.state_digest = s.state_digest AND w.waiting_until > ?1
+               )",
+        ) else {
+            return;
+        };
+        let Ok(rows) = stmt.query_map(params![now_str], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        }) else {
+            return;
+        };
+        rows.filter_map(Result::ok).collect()
+    };
+    if candidates.is_empty() {
+        return;
+    }
+    let Ok(global) = Configuration::load_global(home) else {
+        return;
+    };
+    let Ok(store) = SignInStore::open(&global) else {
+        return;
+    };
+    let Ok(state_key) = StateCredentialKey::load(home) else {
+        return;
+    };
+    let sign_in_dm = |msg: super::SignInDirectMessage<'_>| {
+        company_ports
+            .send_sign_in_direct_message(home, env, msg, Timestamp::now())
+            .map_err(|err| err.to_string())
+    };
+    for (state_digest, company_raw, person, server_raw) in candidates {
+        let Ok(Some(entry)) = store.claim(&state_digest) else {
+            continue;
+        };
+        let Ok(company) = ProjectSlug::parse(&company_raw) else {
+            continue;
+        };
+        let Ok(server_slug) = ProjectSlug::parse(&server_raw) else {
+            continue;
+        };
+        let Ok(servers) = Configuration::load_company(home, &company)
+            .and_then(|cfg| cfg.mcp_servers(LayerKind::Company))
+        else {
+            continue;
+        };
+        let Some(server) = servers.get(&server_slug) else {
+            continue;
+        };
+        let pending = {
+            let Ok(mut db) = StateDb::open(home) else {
+                continue;
+            };
+            let path = db.path().to_path_buf();
+            match db.write::<_, StateDbError>(|tx| {
+                PendingSignIn::load_existing(
+                    tx,
+                    &path,
+                    &company_raw,
+                    &person,
+                    &server_raw,
+                    &state_key,
+                )
+            }) {
+                Ok(Some(Ok(pending)))
+                    if pending.state_digest == state_digest && !pending.exchanging =>
+                {
+                    pending
+                }
+                _ => continue,
+            }
+        };
+        if pending.resource != server.url {
+            continue;
+        }
+        struct PendingReg {
+            host_client: Option<String>,
+            pinned_issuer: String,
+            client_id: String,
+            return_address: String,
+            dcr_secret: Option<String>,
+            secret_digest: Option<String>,
+        }
+        let reg_row: Option<PendingReg> = {
+            let Ok(Some(read)) = StateRead::open(home) else {
+                continue;
+            };
+            read.conn()
+                .query_row(
+                    "SELECT host_client, issuer, client_id, return_address, client_secret, secret_digest
+                     FROM mcp_registrations
+                     WHERE return_id = ?1 AND retired_at IS NULL",
+                    [&pending.return_id],
+                    |r| {
+                        Ok(PendingReg {
+                            host_client: r.get(0)?,
+                            pinned_issuer: r.get(1)?,
+                            client_id: r.get(2)?,
+                            return_address: r.get(3)?,
+                            dcr_secret: r.get(4)?,
+                            secret_digest: r.get(5)?,
+                        })
+                    },
+                )
+                .optional()
+                .ok()
+                .flatten()
+        };
+        let Some(PendingReg {
+            host_client,
+            pinned_issuer,
+            client_id,
+            return_address,
+            dcr_secret,
+            secret_digest,
+        }) = reg_row
+        else {
+            continue;
+        };
+        let Ok(auth) = discover_auth(
+            &server.url,
+            server.name.as_str(),
+            "mcp.sign_in",
+            Some(meter),
+        ) else {
+            continue;
+        };
+        if !pinned_issuer.is_empty() && auth.issuer != pinned_issuer {
+            continue;
+        }
+        let sign_in_cfg = server.sign_in.clone().unwrap_or_default();
+        let client_secret = if let Some(ref host_name) = host_client {
+            let Ok(slug) = ProjectSlug::parse(host_name) else {
+                continue;
+            };
+            let Ok(clients) = global.mcp_clients() else {
+                continue;
+            };
+            let Some(client) = clients.get(&slug) else {
+                continue;
+            };
+            if client.issuer != pinned_issuer {
+                continue;
+            }
+            let Ok((id, secret)) = super::_registrations::host_credentials(home, client) else {
+                continue;
+            };
+            if id != client_id
+                || secret.as_deref().map(|s| sha256_hex(s.as_bytes())) != secret_digest
+            {
+                continue;
+            }
+            secret
+        } else if let Some(ref local_client) = sign_in_cfg.client {
+            match local_client
+                .secret
+                .as_deref()
+                .map(|r| resolve_secret_from(home, &SecretSource::Company(company.clone()), r))
+                .transpose()
+            {
+                Ok(secret) => secret,
+                Err(_) => continue,
+            }
+        } else if let Some(ref raw) = dcr_secret {
+            match state_key.decrypt(
+                CredentialAad::McpRegistrationClientSecret {
+                    return_id: &pending.return_id,
+                },
+                raw,
+            ) {
+                Ok(plain) => Some(plain),
+                Err(_) => continue,
+            }
+        } else {
+            None
+        };
+        let registration = Registration {
+            return_id: pending.return_id.clone(),
+            issuer: pinned_issuer,
+            client_id,
+            client_secret: client_secret.clone(),
+            return_address,
+            signed_return: None,
+        };
+        let login_key = LoginKey::new(&company, &person, server.name.as_str());
+        let _ = complete_claimed_return(
+            home,
+            login_key,
+            server,
+            &auth,
+            &registration,
+            client_secret.as_deref(),
+            sign_in_cfg.identity.as_ref(),
+            &pending,
+            entry,
+            &sign_in_dm,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn complete_claimed_return(
     home: &Home,
@@ -1539,6 +1870,7 @@ fn complete_claimed_return(
     identity_cfg: Option<&SignInIdentity>,
     pending: &PendingSignIn,
     entry: SignInReturnEntry,
+    sign_in_dm: &dyn Fn(super::SignInDirectMessage<'_>) -> Result<(), String>,
 ) -> Result<(Login, Vec<Login>), McpError> {
     let person = login_key.person;
     let state_digest = pending.state_digest.as_str();
@@ -1568,7 +1900,16 @@ fn complete_claimed_return(
     }
 
     let fail = |state_name: &str, msg: String| {
-        close_sign_in_failure(home, state_digest, state_name, &msg);
+        if close_sign_in_failure(home, state_digest, state_name, &msg) {
+            send_outcome_dm(
+                login_key,
+                pending,
+                server.name.as_str(),
+                state_name,
+                Some(&msg),
+                sign_in_dm,
+            );
+        }
         McpError::Server {
             server: server.name.to_string(),
             cause: msg,
@@ -1588,7 +1929,16 @@ fn complete_claimed_return(
                 _ if login_key.is_operator() => "authorization declined",
                 code => code,
             };
-            close_sign_in_failure(home, state_digest, "declined", err_code);
+            if close_sign_in_failure(home, state_digest, "declined", err_code) {
+                send_outcome_dm(
+                    login_key,
+                    pending,
+                    server.name.as_str(),
+                    "declined",
+                    Some(err_code),
+                    sign_in_dm,
+                );
+            }
             return Err(McpError::Server {
                 server: server.name.to_string(),
                 cause: format!("authorization server declined sign-in: {err_code}"),
@@ -1717,9 +2067,8 @@ fn complete_claimed_return(
     let (encrypted_access_token, encrypted_refresh_token) =
         login_key.encrypt_login_tokens(&state_key, &access_token, refresh_token.as_deref())?;
 
-    let now_str = now.to_string();
     enum Settlement {
-        Saved,
+        Saved { notify_ask_again: bool },
         Expired,
         Cancelled,
     }
@@ -1727,7 +2076,9 @@ fn complete_claimed_return(
         let mut db = StateDb::open(home)?;
         let path = db.path().to_path_buf();
         db.write::<_, StateDbError>(|tx| {
-            login_key.expire(tx, &path, Timestamp::now(), Some(state_digest))?;
+            let settle_now = Timestamp::now();
+            let settle_now_str = settle_now.to_string();
+            login_key.expire(tx, &path, settle_now, Some(state_digest))?;
             let state: Option<String> = tx.query_row(
                 "SELECT state FROM mcp_sign_ins WHERE state_digest = ?1 AND generation = ?2",
                 params![state_digest, pending.generation], |r| r.get(0),
@@ -1767,30 +2118,43 @@ fn complete_claimed_return(
                     parsed.expires_at,
                     encrypted_refresh_token,
                     parsed.granted_scopes,
-                    now_str,
+                    settle_now_str,
                 ],
             )
             .map_err(StateDbError::sqlite(&path))?;
             let active_waiters: i64 = tx
                 .query_row(
                     "SELECT count(*) FROM mcp_sign_in_waiters WHERE state_digest = ?1 AND waiting_until > ?2",
-                    params![state_digest, now_str],
+                    params![state_digest, settle_now_str],
                     |r| r.get(0),
                 )
                 .map_err(StateDbError::sqlite(&path))?;
-            let told_at = (!login_key.is_operator() && active_waiters > 0).then_some(now_str.as_str());
             tx.execute(
                 "UPDATE mcp_sign_ins
-                 SET state = 'completed', closed_at = ?1, told_at = COALESCE(told_at, ?2), code_verifier = NULL, nonce = NULL, link = NULL, failure = NULL
-                 WHERE state_digest = ?3",
-                params![now_str, told_at, state_digest],
+                 SET state = 'completed', closed_at = ?1, code_verifier = NULL, nonce = NULL, failure = NULL
+                 WHERE state_digest = ?2",
+                params![settle_now_str, state_digest],
             )
             .map_err(StateDbError::sqlite(&path))?;
-            Ok(Settlement::Saved)
+            Ok(Settlement::Saved {
+                notify_ask_again: !login_key.is_operator() && active_waiters == 0,
+            })
         })?
     };
     let cause = match settlement {
-        Settlement::Saved => return Ok(bearer_logins(&server.name, access_token)),
+        Settlement::Saved { notify_ask_again } => {
+            if notify_ask_again {
+                send_outcome_dm(
+                    login_key,
+                    pending,
+                    server.name.as_str(),
+                    "completed",
+                    None,
+                    sign_in_dm,
+                );
+            }
+            return Ok(bearer_logins(&server.name, access_token));
+        }
         Settlement::Expired => "sign-in expired",
         Settlement::Cancelled => "sign-in was cancelled by a sign-out",
     };

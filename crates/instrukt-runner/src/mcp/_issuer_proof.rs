@@ -336,6 +336,9 @@ pub(crate) struct PendingSignIn {
     pub state_digest: String,
     pub return_id: String,
     pub generation: i64,
+    pub connector: String,
+    pub conversation: String,
+    pub recipient: String,
     pub code_verifier: Option<String>,
     pub nonce: Option<String>,
     pub created_at: Timestamp,
@@ -362,7 +365,7 @@ pub(crate) struct NewSignInRow<'a> {
     pub resource: &'a str,
     pub scopes: &'a str,
     pub generation: i64,
-    pub delivery: Option<(&'a super::Speaker, &'a str)>,
+    pub speaker: Option<&'a super::Speaker>,
     pub code_verifier: &'a str,
     pub encrypted_code_verifier: &'a str,
     pub nonce: Option<&'a str>,
@@ -381,12 +384,29 @@ impl PendingSignIn {
         use instrukt_core::state_db::StateDbError;
         use instrukt_core::state_db::rusqlite::params;
 
+        let connector = row
+            .speaker
+            .and_then(|s| s.connector.as_deref())
+            .unwrap_or_default();
+        let conversation = row
+            .speaker
+            .and_then(|s| s.conversation.as_deref())
+            .unwrap_or_default();
+        let message = row
+            .speaker
+            .and_then(|s| s.message.as_deref())
+            .unwrap_or_default();
+        let recipient = row
+            .speaker
+            .map(|s| s.identity.as_deref().unwrap_or(row.person))
+            .unwrap_or_default();
+
         tx.execute(
             "INSERT INTO mcp_sign_ins
              (state_digest, company, person, server, return_id, resource, scopes, generation,
-              connector, conversation, message, recipient, code_verifier, nonce, link,
+              connector, conversation, message, recipient, code_verifier, nonce,
               created_at, expires_at, state, issuer_proof, issuer, key_set, id_token_algorithms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 'open', ?18, ?19, ?20, ?21)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 'open', ?17, ?18, ?19, ?20)",
             params![
                 row.state_digest,
                 row.company,
@@ -396,13 +416,12 @@ impl PendingSignIn {
                 row.resource,
                 row.scopes,
                 row.generation,
-                row.delivery.and_then(|(s,_)|s.connector.as_deref()).unwrap_or_default(),
-                row.delivery.and_then(|(s,_)|s.conversation.as_deref()).unwrap_or_default(),
-                row.delivery.and_then(|(s,_)|s.message.as_deref()).unwrap_or_default(),
-                row.delivery.map(|(s,_)|s.identity.as_deref().unwrap_or(row.person)).unwrap_or_default(),
+                connector,
+                conversation,
+                message,
+                recipient,
                 row.encrypted_code_verifier,
                 row.nonce,
-                row.delivery.map(|(_,link)|link),
                 row.created_at.to_string(),
                 row.expires_at.to_string(),
                 row.pin.kind().as_str(),
@@ -418,6 +437,9 @@ impl PendingSignIn {
             state_digest: row.state_digest.to_owned(),
             return_id: row.return_id.to_owned(),
             generation: row.generation,
+            connector: connector.to_owned(),
+            conversation: conversation.to_owned(),
+            recipient: recipient.to_owned(),
             code_verifier: Some(row.code_verifier.to_owned()),
             nonce: row.nonce.map(str::to_owned),
             created_at: row.created_at,
@@ -443,6 +465,9 @@ impl PendingSignIn {
             String,
             String,
             i64,
+            String,
+            String,
+            String,
             Option<String>,
             Option<String>,
             String,
@@ -455,7 +480,8 @@ impl PendingSignIn {
         );
         let row: Option<Row> = tx
             .query_row(
-                "SELECT state_digest, return_id, generation, code_verifier, nonce, created_at,
+                "SELECT state_digest, return_id, generation, connector, conversation, recipient,
+                        code_verifier, nonce, created_at,
                         issuer_proof, issuer, key_set, id_token_algorithms, resource, state = 'exchanging'
                  FROM mcp_sign_ins
                  WHERE company = ?1 AND person = ?2 AND server = ?3 AND state IN ('open', 'exchanging')
@@ -472,7 +498,12 @@ impl PendingSignIn {
                         r.get(6)?,
                         r.get(7)?,
                         r.get(8)?,
-                        r.get(9)?,r.get(10)?,r.get(11)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                        r.get(11)?,
+                        r.get(12)?,
+                        r.get(13)?,
+                        r.get(14)?,
                     ))
                 },
             )
@@ -483,6 +514,9 @@ impl PendingSignIn {
             state_digest,
             return_id,
             generation,
+            connector,
+            conversation,
+            recipient,
             raw_code_verifier,
             nonce,
             created_at_raw,
@@ -523,6 +557,9 @@ impl PendingSignIn {
                 state_digest,
                 return_id,
                 generation,
+                connector,
+                conversation,
+                recipient,
                 code_verifier,
                 nonce,
                 created_at,
@@ -841,6 +878,9 @@ mod tests {
             state_digest: "digest-1".into(),
             return_id: "0123456789abcdef0123456789abcdef".into(),
             generation: 0,
+            connector: String::new(),
+            conversation: String::new(),
+            recipient: String::new(),
             code_verifier: Some("verifier".into()),
             nonce: Some("nonce-1".into()),
             created_at: Timestamp::now(),

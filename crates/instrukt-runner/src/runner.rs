@@ -500,10 +500,18 @@ fn run(
     let (supervise, mut supervision) = tokio::sync::mpsc::channel::<()>(8);
     let company = cx.wiring.company.as_ref();
     let initial = current.get();
-    if let Some(company) = company
-        && let Err(error) = company.maintain_conversations(cx.home, &initial, clock())
-    {
-        tracing::warn!(event = "conversation_maintenance_failed", %error);
+    if let Some(company) = company {
+        let now = clock();
+        if let Err(error) = company.maintain_conversations(cx.home, &initial, now) {
+            tracing::warn!(event = "conversation_maintenance_failed", %error);
+        }
+        crate::mcp::complete_pending_company_sign_ins(
+            cx.home,
+            cx.env,
+            company.as_ref(),
+            cx.meter,
+            now,
+        );
     }
     let publisher: Arc<dyn crate::interfaces::ConversationPublisher> =
         Arc::new(consumers::LiveConversationPublisher::new(current.clone()));
@@ -627,6 +635,13 @@ fn run(
             if let Err(error) = company.maintain_conversations(cx.home, &admitted, woke_at) {
                 tracing::warn!(event = "conversation_maintenance_failed", %error);
             }
+            crate::mcp::complete_pending_company_sign_ins(
+                cx.home,
+                cx.env,
+                company.as_ref(),
+                cx.meter,
+                woke_at,
+            );
             conv_consumer.reconcile(cx, &state, &current, &admitted, &clock);
             conv_consumer.check_connectors(&admitted, connections.as_mut());
         }
