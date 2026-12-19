@@ -107,6 +107,10 @@ impl CheckoutFixture {
         std::fs::create_dir_all(root.join("src"))?;
         std::fs::create_dir_all(root.join("scripts"))?;
 
+        // Pad package metadata past 64 KiB so `cargo metadata --no-deps`
+        // matches the >100 KiB JSON size of the real workspace and catches any
+        // tail-ring truncation in local version discovery.
+        let metadata_padding = "x".repeat(72 * 1024);
         std::fs::write(
             root.join("Cargo.toml"),
             format!(
@@ -114,6 +118,9 @@ impl CheckoutFixture {
                  name = \"instrukt\"\n\
                  version = \"{version}\"\n\
                  edition = \"2024\"\n\
+                 \n\
+                 [package.metadata]\n\
+                 padding = \"{metadata_padding}\"\n\
                  \n\
                  [[bin]]\n\
                  name = \"instrukt\"\n\

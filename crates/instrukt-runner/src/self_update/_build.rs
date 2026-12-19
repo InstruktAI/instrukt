@@ -50,7 +50,7 @@ pub(crate) const STAGING_PREFIX: &str = "instrukt-self-update-local-";
 /// Legacy in-home staging prefix reaped during cleanup after upgrade.
 const LEGACY_STATE_STAGING_PREFIX: &str = ".self-update-staging-local-";
 
-/// Maximum tail bytes retained from child stdout/stderr streams so verbose
+/// Maximum tail bytes retained from child stderr streams so verbose
 /// build or test logs stay bounded in memory.
 const MAX_CAPTURED_OUTPUT_BYTES: usize = 64 * 1024;
 
@@ -362,7 +362,7 @@ pub(crate) fn build_and_verify_local(
     match run_monitored_command(
         &mut fetch_cmd,
         req.limit,
-        Some(DiskWatch::new(&staging_root, fetch_starting_free)),
+        DiskWatch::new(&staging_root, fetch_starting_free),
     ) {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
@@ -460,7 +460,7 @@ pub(crate) fn build_and_verify_local(
     match run_monitored_command(
         &mut test_cmd,
         req.limit,
-        Some(DiskWatch::new(&staging_root, test_starting_free)),
+        DiskWatch::new(&staging_root, test_starting_free),
     ) {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
@@ -565,7 +565,7 @@ pub(crate) fn build_and_verify_local(
     match run_monitored_command(
         &mut build_cmd,
         req.limit,
-        Some(DiskWatch::new(&staging_root, build_starting_free)),
+        DiskWatch::new(&staging_root, build_starting_free),
     ) {
         Ok(out) if out.status.success() => {}
         Ok(out) => {
@@ -757,6 +757,10 @@ fn discover_workspace_version(
     clean: &CleanEnv<'_>,
     limit: Limit,
 ) -> Result<String, String> {
+    let remaining = limit.remaining();
+    if remaining.is_zero() {
+        return Err("offline cargo metadata exceeded the local build time limit".into());
+    }
     let mut cmd = clean.command(&tc.cargo, src_dir);
     cmd.args([
         "metadata",
@@ -766,8 +770,8 @@ fn discover_workspace_version(
         "--format-version",
         "1",
     ]);
-    let out = run_monitored_command(&mut cmd, limit, None)
-        .map_err(|err| format!("cargo metadata failed: {err:?}"))?;
+    let out = instrukt_core::process::output(&mut cmd, None, remaining)
+        .map_err(|err| format!("cargo metadata failed: {err}"))?;
     if !out.status.success() {
         return Err(format!(
             "offline cargo metadata failed (exit {:?})",
@@ -869,7 +873,6 @@ impl DiskWatch {
 #[derive(Debug)]
 struct MonitoredOutput {
     status: ExitStatus,
-    stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
 
@@ -884,16 +887,15 @@ enum MonitoredError {
 fn run_monitored_command(
     cmd: &mut Command,
     limit: Limit,
-    disk_watch: Option<DiskWatch>,
+    disk_watch: DiskWatch,
 ) -> Result<MonitoredOutput, MonitoredError> {
     if limit.remaining().is_zero() {
         return Err(MonitoredError::TimedOut);
     }
     cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::null())
         .stderr(Stdio::piped());
     let (mut child, group) = spawn(cmd).map_err(|err| MonitoredError::Io(err.to_string()))?;
-    let stdout_rx = spawn_bounded_reader(child.stdout.take(), MAX_CAPTURED_OUTPUT_BYTES)?;
     let stderr_rx = spawn_bounded_reader(child.stderr.take(), MAX_CAPTURED_OUTPUT_BYTES)?;
 
     let mut last_disk_check = Instant::now();
@@ -912,16 +914,16 @@ fn run_monitored_command(
             let _ = group.wait(&mut child);
             return Err(MonitoredError::TimedOut);
         }
-        if let Some(ref watch) = disk_watch
-            && last_disk_check.elapsed() >= DISK_POLL_INTERVAL
-        {
+        if last_disk_check.elapsed() >= DISK_POLL_INTERVAL {
             last_disk_check = Instant::now();
-            match available_bytes_for(&watch.volume_path) {
-                Ok(avail) if avail < watch.floor_plus_margin => {
+            match available_bytes_for(&disk_watch.volume_path) {
+                Ok(avail) if avail < disk_watch.floor_plus_margin => {
                     let _ = group.stop();
                     let _ = group.wait(&mut child);
                     return Err(MonitoredError::DiskExhausted {
-                        required_for_retry: retry_required_after_exhaustion(watch.starting_free),
+                        required_for_retry: retry_required_after_exhaustion(
+                            disk_watch.starting_free,
+                        ),
                     });
                 }
                 Ok(_) => {}
@@ -937,13 +939,8 @@ fn run_monitored_command(
 
     let _ = group.stop();
     let drain_budget = Duration::from_secs(5);
-    let stdout = stdout_rx.recv_timeout(drain_budget).unwrap_or_default();
     let stderr = stderr_rx.recv_timeout(drain_budget).unwrap_or_default();
-    Ok(MonitoredOutput {
-        status,
-        stdout,
-        stderr,
-    })
+    Ok(MonitoredOutput { status, stderr })
 }
 
 fn spawn_bounded_reader<R: Read + Send + 'static>(
