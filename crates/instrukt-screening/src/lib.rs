@@ -13,5 +13,7 @@ mod _client;
 mod _fragments;
 mod _screen;
 
-pub use _client::{CallDefect, DEFAULT_MAX_TOKENS, EntryRefusal};
+pub use _client::{
+    CallDefect, CallOutcome, CallRefusal, DEFAULT_MAX_TOKENS, EntryRefusal, call, call_async,
+};
 pub use _screen::{MAX_REASON_CHARS, SafeOutcome, UnsafeCause, is_safe, is_safe_async};

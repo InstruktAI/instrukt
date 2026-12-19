@@ -1100,6 +1100,7 @@ fn insert_prior_executor_rows(
         )
         .unwrap();
     let legacy_key = format!("instrukt:task:demo/{todo_id}:{}", occ.replace(':', "%3A"));
+    let released_at = with_outcome.map(|_| "2030-01-06T09:02:00Z");
     let legacy_evidence = serde_json::json!({
         "role": "task-runner",
         "session": "t3:legacy-exec-1",
@@ -1122,14 +1123,14 @@ fn insert_prior_executor_rows(
         "failure_head": null,
         "failure_workspace": null,
         "failed_at": null,
-        "released_at": null,
+        "released_at": released_at,
         "task_run": {"kind": "prior_executor"}
     })
     .to_string();
     db.execute(
-        "INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
-         VALUES (?1, 'task-runner', 1, ?2, 't3', 't3:legacy-exec-1', ?3)",
-        [&todo_id, &legacy_key, &legacy_evidence],
+        "INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, released_at, evidence)
+         VALUES (?1, 'task-runner', 1, ?2, 't3', 't3:legacy-exec-1', ?3, ?4)",
+        instrukt_core::state_db::rusqlite::params![&todo_id, &legacy_key, released_at, &legacy_evidence],
     )
     .unwrap();
     let start_seq = seq + 1;
@@ -1167,40 +1168,14 @@ fn insert_prior_executor_rows(
     .unwrap();
 }
 
-/// Seeds a golden schema-v59 completed `prior_executor` binding (unreleased
-/// binding + matching `task_outcome` stamp), then upgrades the database through
-/// the real `instrukt install` v59 → v62 migration chain before any current-
-/// schema runtime reads occur.
-fn seed_v59_completed_prior_executor_and_upgrade(project: &Tracked, slug: &str, occ: &str) {
+/// Seeds a completed `prior_executor` binding (released binding + matching
+/// `task_outcome` stamp) in the current schema.
+fn seed_completed_prior_executor(project: &Tracked, slug: &str, occ: &str) {
     let db = instrukt_core::state_db::rusqlite::Connection::open(
         project.env.instrukt_home().join("state/instrukt.db"),
     )
     .unwrap();
     insert_prior_executor_rows(&db, slug, occ, Some("success"));
-    db.execute_batch(
-        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
-         CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
-         ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
-         ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
-         ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
-         ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
-         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
-         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
-         DROP TABLE agent_availability;
-         CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
-         CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
-         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
-         ALTER TABLE reflections DROP COLUMN native_issue;
-         ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
-         DROP TABLE IF EXISTS github_surface_cursors;
-         CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
-         CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));",
-    )
-    .unwrap();
-    db.pragma_update(None, "user_version", 59).unwrap();
-    drop(db);
-    project.env.upgrade().success();
 }
 
 fn insert_unresolved_prior_executor_binding(project: &Tracked, slug: &str, occ: &str) {
@@ -1216,11 +1191,7 @@ fn completed_prior_executor_one_off_task_does_not_stall_on_tick() {
     let mut project = Tracked::new(true);
     let preparer =
         project.authorized_task_in("legacy-one-off-done", Some("2030-01-06T09:00:00Z"), &[]);
-    seed_v59_completed_prior_executor_and_upgrade(
-        &project,
-        "legacy-one-off-done",
-        "2030-01-06T09:00:00Z",
-    );
+    seed_completed_prior_executor(&project, "legacy-one-off-done", "2030-01-06T09:00:00Z");
 
     let threads_before = project.rt.started_count();
     project.tick_at("2030-01-06T09:15:20Z");
@@ -1249,11 +1220,7 @@ fn completed_prior_executor_recurring_task_advances_to_next_occurrence_without_s
     let mut project = Tracked::new(true);
     let preparer =
         project.authorized_task_in("legacy-recurring-done", Some("cron:*/15 * * * *"), &[]);
-    seed_v59_completed_prior_executor_and_upgrade(
-        &project,
-        "legacy-recurring-done",
-        "2030-01-06T09:00:00Z",
-    );
+    seed_completed_prior_executor(&project, "legacy-recurring-done", "2030-01-06T09:00:00Z");
 
     let threads_before = project.rt.started_count();
     project.tick_at("2030-01-06T09:15:20Z");

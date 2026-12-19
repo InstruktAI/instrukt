@@ -8,6 +8,7 @@ mod _asks;
 mod _eligibility;
 mod _held;
 mod _observation;
+pub(crate) use _observation::load_cached_open_pulls;
 mod _prepare;
 mod _presence;
 mod _proposals;
@@ -25,7 +26,7 @@ use crate::interfaces::{AutomaticReview, ProjectRef};
 use crate::state::RunnerState;
 
 pub use _held::{HeldCandidate, HeldCommit, PresenceAnswer, SessionPresence};
-pub(crate) use _prepare::{PreparedReview, classify_eligible_heads, prepare, publish_trigger_from};
+pub(crate) use _prepare::{PreparedReview, partition_pulls, prepare, publish_trigger_from};
 pub use _presence::RuntimePresence;
 pub use _proposals::ProposalReports;
 pub use _requests::{Disposition, Request, Standing, observed_red, requests};
@@ -72,6 +73,9 @@ pub(crate) struct ReviewPass<'a> {
     pub meter: &'a instrukt_outside::CallMeter,
     pub gate: &'a instrukt_outside::Gate,
     pub credentials: Option<&'a dyn crate::interfaces::GitHubCredentials>,
+    /// Whether configuration admitted contributor pull-request intake for this
+    /// project (`AdmittedProject.contributor_intake`).
+    pub contributor_intake: bool,
 }
 
 /// The remote the project's checkout is fetched from.
@@ -127,6 +131,7 @@ pub(crate) fn pass(
         meter: cx.meter,
         gate,
         credentials: cx.wiring.github_credentials.as_deref(),
+        contributor_intake: considered.contributor_intake,
     };
     match observe(&pass, prepared, trigger) {
         Ok(completed) => completed,
@@ -236,13 +241,58 @@ pub(crate) fn observe(
         Some(todo_pulls) => todo_pulls,
         None => pass.port.todo_pulls(project)?,
     };
-    let heads = classify_eligible_heads(project, &pulls, pass.repository, &identities, &todo_pulls);
+    let adopted_pulls = match prepared.adopted_pulls {
+        Some(adopted) => adopted,
+        None => pass.port.adopted_pulls(project)?,
+    };
+    let (heads, outside_pulls) = partition_pulls(
+        project,
+        &pulls,
+        pass.repository,
+        &identities,
+        &todo_pulls,
+        &adopted_pulls,
+    );
     let eligible: Vec<(u64, CommitSha)> = heads
         .iter()
         .flat_map(|(head, at)| at.iter().map(move |pull| (pull.number, head.clone())))
         .collect();
     observe_pull_coreview(pass, &heads, trigger);
     let publish_trigger = publish_trigger_from(trigger);
+    if pass.contributor_intake {
+        let mut intake_notices = trigger.notices.pull_requests.clone();
+        intake_notices.extend(trigger.notices.review_pulls.iter().copied());
+        intake_notices.extend(trigger.notices.issues.iter().copied());
+        match pass.port.run_intake_pass(
+            &crate::interfaces::IntakePass {
+                project: pass.project,
+                api_url: pass.api_url,
+                repository: pass.repository,
+                outside_pulls: &outside_pulls,
+                sweep: trigger.sweep,
+                notice_pulls: &intake_notices,
+            },
+            pass.now,
+        ) {
+            Ok(escalations) => {
+                let notify_configured = matches!(
+                    pass.config.runner_notify(),
+                    Ok(instrukt_core::config::Notify::Command(_)
+                        | instrukt_core::config::Notify::Connector(_))
+                );
+                if notify_configured && !escalations.is_empty() {
+                    emit_outside_pr_attention(pass, project, &escalations);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = "contributor_intake_pass_failed",
+                    project = %project,
+                    error = %error
+                );
+            }
+        }
+    }
     let recognised = match pass.port.publish(
         &crate::interfaces::PublishPass {
             project: pass.project,
@@ -250,6 +300,7 @@ pub(crate) fn observe(
             eligible: &eligible,
             candidate: pass.candidate,
             trigger: &publish_trigger,
+            contributor_intake: pass.contributor_intake,
         },
         pass.now,
         pass.clock,
@@ -575,6 +626,91 @@ pub(crate) fn route_coreview_wakes(
         }
     }
     (confirmed, appended)
+}
+
+/// Records local `OperatorAttentionRequested` occurrences for assessed,
+/// un-notified outside pull requests so the retained `operator-alert` consumer
+/// delivers them with retry and records `notified_at` only after delivery.
+fn emit_outside_pr_attention(
+    pass: &ReviewPass<'_>,
+    project: &instrukt_core::ids::ProjectSlug,
+    escalations: &[crate::interfaces::OutsidePrEscalation],
+) {
+    let source = match instrukt_core::machine::machine_id(pass.home) {
+        Ok(id) => id.to_string(),
+        Err(err) => {
+            tracing::warn!(
+                event = "contributor_intake_machine_id_failed",
+                project = %project,
+                error = %err
+            );
+            return;
+        }
+    };
+    let context = crate::events::EmissionContext {
+        source,
+        time: pass.now,
+        project_owner: crate::events::EventHomeOwner::Unresolved,
+        caller_session: None,
+    };
+    for esc in escalations {
+        let short = &esc.head_sha.as_str()[..12.min(esc.head_sha.as_str().len())];
+        let digest_prefix = &esc.proposal_digest[..8.min(esc.proposal_digest.len())];
+        let flag_label = if esc.screening_flagged {
+            " [screening flagged]"
+        } else {
+            ""
+        };
+        let summary = format!(
+            "Outside PR #{} ({short}) assessed — recommendation: {}{flag_label}. Run `instrukt review outside show {}` to inspect.",
+            esc.pr_number, esc.recommendation, esc.pr_number
+        );
+        let episode = format!(
+            "outside-pr:{}/{}:{}:{}",
+            project,
+            esc.pr_number,
+            esc.head_sha.as_str(),
+            digest_prefix
+        );
+        let envelope = match (crate::events::OperatorAttentionRequested {
+            session: None,
+            role: None,
+            home: Some(crate::standing::BindingHome::Project(project.clone())),
+            episode,
+            summary,
+            run_id: None,
+            deep_link: Some(esc.pr_url.clone()),
+        })
+        .envelope(&context)
+        {
+            Ok(env) => env,
+            Err(err) => {
+                tracing::warn!(
+                    event = "contributor_intake_attention_envelope_failed",
+                    project = %project,
+                    pull = esc.pr_number,
+                    error = %err
+                );
+                continue;
+            }
+        };
+        if let Err(err) = pass.state.write::<_, crate::state::StateError>(|tx| {
+            let _ = crate::event_log::record_on(
+                tx,
+                &envelope,
+                crate::transport::EventScope::Local,
+                pass.now,
+            )?;
+            Ok(())
+        }) {
+            tracing::warn!(
+                event = "contributor_intake_attention_record_failed",
+                project = %project,
+                pull = esc.pr_number,
+                error = %err
+            );
+        }
+    }
 }
 
 /// The candidate commits still owed a review after this pass, whose queued

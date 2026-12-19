@@ -822,32 +822,10 @@ fn updating_a_migrated_task_keeps_its_pin_as_evidence_only() {
     let path = p.env.instrukt_home().join("state/instrukt.db");
     let db = instrukt_core::state_db::rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
-        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
-        CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
-        ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
-        ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
-        ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
-        ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
-        ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
-        CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
-        CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
-        DROP TABLE agent_availability;
-        CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
-        CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
-        ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
-        ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
-        UPDATE todos SET agent='personal',tier='strong' WHERE slug='daily';
-        ALTER TABLE conversation_turns DROP COLUMN reply_reference;
-        ALTER TABLE reflections DROP COLUMN native_issue;
-        ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
-        DROP TABLE IF EXISTS github_surface_cursors;
-        CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
-        CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
-        PRAGMA user_version=56;",
+        "UPDATE todos SET retired_agent='personal', retired_tier='strong' WHERE slug='daily';",
     )
     .unwrap();
     drop(db);
-    p.env.upgrade().success();
     p.ok(["update", "daily", "--schedule", "cron:0 12 * * *"]);
     let shown: serde_json::Value =
         serde_json::from_str(&p.ok(["show", "daily", "--json"])).unwrap();

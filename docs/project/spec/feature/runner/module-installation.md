@@ -154,15 +154,7 @@ older configuration converted in memory and report an older store with the
 Runner declares `state/history.db` alongside `state/instrukt.db` to this
 upgrade boundary for lock-free `instrukt install --check` inspection,
 backup-first schema migration and behind-schema refusal
-(`project/instrukt/spec/domain/runner`). When upgrading a home left by an
-earlier release that holds retired `state/thread-retention.db`,
-`state/history-requests.db`, per-company `.instrukt/knowledge-proposals.db`, or
-their sidecars and lock files, `instrukt install --check` reports them as
-pending upgrades naming `instrukt install` without modifying disk, and
-`instrukt install` (and live `instrukt backup restore`) backs up each existing
-SQLite database first, migrates any pending per-company proposal rows into
-lock-free `<company>/.instrukt/proposals/<commit_sha>.json` files, and removes
-the retired database, sidecar and lock files after refusing symlinks.
+(`project/instrukt/spec/domain/runner`).
 
 Work declares its activity store `state/activity.db` to this upgrade boundary
 in the same way: `instrukt install --check` reports an older or newer store
@@ -171,27 +163,6 @@ back it up with the other stores before migrating it under its own lock,
 `state/activity.lock` (`project/instrukt/spec/domain/work`, Activity store).
 A home without the
 store has nothing to migrate.
-
-- **Retired company satellite files.** Legacy `state/company-replies.db` and
-  `state/connector-read-back.sqlite` (along with any `-wal`, `-shm`, or
-  `-journal` sidecars) and `state/company-replies.lock` files left by an earlier
-  release are ignored at runtime and report no pending finding under
-  `instrukt install --check`. During `instrukt install` and live-home
-  `instrukt backup restore`, the upgrade boundary removes any regular files at
-  those retired paths (refusing symlinks without following them) once any
-  pending backup and migrations have completed.
-
-The upgrade boundary also detects legacy satellite review stores left by an
-earlier release (`state/review.db`, `state/review-publication.db`,
-`state/review-observation.db`, `state/requested-review.db`, and their `.lock`
-files): `instrukt install --check` reports them as pending migration findings,
-and `instrukt install` (or `instrukt backup restore`) backs them up into
-`<home>/backups/pre-migrate-<time>/`, migrates `state/instrukt.db` to its
-current schema, imports authoritative verdicts, exemptions, and derived
-approvals (including withdrawals) from `state/review.db` and
-`state/review-publication.db` into `state/instrukt.db` in one atomic
-transaction, and deletes the four retired database files, sidecars, and `.lock`
-files.
 
 ### Runtime projects of execution roots
 

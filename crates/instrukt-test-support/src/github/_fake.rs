@@ -312,6 +312,44 @@ impl FakeGitHub {
         Ok(number)
     }
 
+    /// Replaces the changed file entries returned by `GET /pulls/{number}/files`.
+    pub fn set_pull_files(&self, repo: &str, number: u64, files: Vec<Value>) -> Result<()> {
+        let mut state = self.lock()?;
+        let now = state.now();
+        let issue = state
+            .repo(repo)?
+            .issues
+            .get_mut(&number)
+            .ok_or(FixtureError::Invalid(
+                "set_pull_files: missing or invalid seed",
+            ))?;
+        issue
+            .pull
+            .as_mut()
+            .ok_or(FixtureError::Invalid(
+                "set_pull_files: missing or invalid seed",
+            ))?
+            .files = files;
+        issue.updated_at = now;
+        Ok(())
+    }
+
+    /// Updates the body text of issue or pull request `number`.
+    pub fn set_issue_body(&self, repo: &str, number: u64, body: &str) -> Result<()> {
+        let mut state = self.lock()?;
+        let now = state.now();
+        let issue = state
+            .repo(repo)?
+            .issues
+            .get_mut(&number)
+            .ok_or(FixtureError::Invalid(
+                "set_issue_body: missing or invalid seed",
+            ))?;
+        issue.body = body.to_owned();
+        issue.updated_at = now;
+        Ok(())
+    }
+
     /// Marks pull request `number` a draft or ready for review.
     pub fn set_pull_draft(&self, repo: &str, number: u64, draft: bool) -> Result<()> {
         let mut state = self.lock()?;

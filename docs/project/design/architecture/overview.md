@@ -264,7 +264,7 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `signing/` | macOS-only `0700` machine-local code-signing store (`code-signing.keychain-db`, `0600` `unlock-secret`, creation-time `0600` encrypted backup `authority-backup.p12` + `authority-backup.passphrase`, and `signing.lock`); never backed up or restored across machines (`project/instrukt/spec/feature/distribution/release-installer`) | created once on first live macOS binary installation when absent; never recreated automatically on failure |
 | `companies/<name>/company.yaml`, `companies/<name>/secrets.env` | a company home: the company's committed settings document in its repository checkout (alongside committed `instrukt.yaml`) and its owner-only machine-local `secrets.env` (`project/instrukt/spec/feature/configuration/company-homes`) | the company's repository checkout (`company.yaml`); protected secrets commands or home backup (`secrets.env`) |
 | `docs/general/`, `docs/<x>/`, `docs/project/<slug>/` | the published positions: snippets, `index.yaml` and `schema.yaml` when present, a domain's `workflow/` flavor files, and under `_compressed/` the compressed units the position's sources have, at each source's path relative to the position | the owning project's committed main, by `sync` |
-| `state/index.yaml` | the global index at schema version 3, every entry carrying its owning project, published-file location and source checkout provenance, and its lineage facts (`project/instrukt/spec/domain/publication`); project entries resolve to the committed project store; every loader brings a version 2 index forward without dropping an entry, each delivered entry's source digest computed from its published file, an entry whose file cannot be read kept without one and named; the next sync persists version 3 | each project's `sync` |
+| `state/index.yaml` | the global index at schema version 4, every entry carrying its owning project, published-file location and source checkout provenance, and its lineage facts (`project/instrukt/spec/domain/publication`); project entries resolve to the committed project store; an index with an older or missing schema version fails closed with guidance to remove `state/index.yaml` and re-run `instrukt sync` (or upgrade through the pre-rebase bridging release in `UPGRADING.md`), and a newer schema version fails closed directing the user to upgrade instrukt | each project's `sync` |
 | `state/publication/` | the ownership record (the one owner of each published position); per project, the commit last published and its checkout path; no record of the files a sync wrote outside the home | `sync` |
 | `state/hook-runs/<repository>/` | each hook section's last run outcome for one repository, shared by all its worktrees: the folder is named by a digest of the repository's git common directory, and each record names the repository's path; shown by `instrukt hooks status` | the next hook run |
 | `state/instrukt.db` | the state database (SQLite, WAL; `-wal` and `-shm` beside it): the local work record — todos and their status, artifacts and their reflection state, approvals, stamps, session bindings, pending and confirmed GitHub revisions, last known copies of the todos held elsewhere — and the runner's state — the event log, conditional-request validators, watched-ref observations, dispatched executions, authoritative object bindings and generation history, pending delivery targets and per-key locks, held task failures and the last wake-up; schema in `project/instrukt/spec/feature/work/state-database` | nothing for the work record (no other copy exists; must be preserved); operational runner state, authoritative object bindings and generation history must be preserved |
@@ -782,13 +782,10 @@ without behavioral activity reaches retention as a deferral.
 
 Periodic pulls, synchronous explicit `instrukt history extract`,
 dialogue-selection pruning and post-pruning or resumed reclamation run through
-the history maintenance writer under `state/history.lock`. Schema migration of
-an existing older `state/history.db` — together with immediate reclamation of
-space freed by a history schema migration, conversion of older machine-owned
-global configuration, migration of legacy per-company `knowledge-proposals.db`
-rows into lock-free `<company>/.instrukt/proposals/<commit_sha>.json` files,
-and removal of retired satellite store files — belongs exclusively to the
-backup-first upgrade boundary (`instrukt install` and live
+the history maintenance writer under `state/history.lock`. Schema migration of an existing older `state/history.db` — together with
+immediate reclamation of space freed by a history schema migration and
+conversion of older machine-owned global configuration — belongs exclusively to
+the backup-first upgrade boundary (`instrukt install` and live
 `instrukt backup restore`,
 `project/instrukt/spec/feature/runner/module-installation`). Every non-boundary
 reader or writer refuses an older `state/history.db` or machine configuration

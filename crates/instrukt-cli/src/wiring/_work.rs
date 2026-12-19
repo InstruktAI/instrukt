@@ -134,11 +134,14 @@ pub(super) fn todo_ownership(
 pub(super) fn review(
     ctx: &Ctx,
 ) -> anyhow::Result<Arc<dyn instrukt_runner::interfaces::AutomaticReview>> {
-    Ok(Arc::new(instrukt_todos::work::review::ReviewWork::new(
-        ctx.home.clone(),
-        ctx.github.clone(),
-        Some(evidence(ctx)?),
-    )))
+    Ok(Arc::new(
+        instrukt_todos::work::review::ReviewWork::new(
+            ctx.home.clone(),
+            ctx.github.clone(),
+            Some(evidence(ctx)?),
+        )
+        .with_work(Arc::new(work(ctx)?)),
+    ))
 }
 
 /// Work's session-attribution sink for runner-started/woken/rolled-over sessions.

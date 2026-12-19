@@ -698,21 +698,3 @@ pub(crate) fn condition(home: &Home, root: &Path) -> Result<ProposalStoreConditi
     let identity = identity(root).map_err(lookup_error)?;
     Ok(_store::condition(home, &identity.key))
 }
-
-pub(crate) use _store::LegacyProposalStore;
-
-/// Legacy per-company `knowledge-proposals.db` / sidecar / lock files waiting
-/// for backup-first migration at the upgrade boundary.
-pub(crate) fn pending_legacy_stores(home: &Home) -> Result<Vec<LegacyProposalStore>, CompanyError> {
-    _store::pending_legacy_stores(home).map_err(lookup_error)
-}
-
-/// Migrates every pending row of `company`'s legacy `knowledge-proposals.db`
-/// into per-commit JSON files and removes the retired database, sidecar, and
-/// lock files.
-pub(crate) fn migrate_legacy_store(
-    home: &Home,
-    company: &ProjectSlug,
-) -> Result<usize, CompanyError> {
-    _store::migrate_legacy_store(home, company).map_err(lookup_error)
-}

@@ -669,18 +669,14 @@ consumer contract; they are not company-base content.
     carries the unit's two facts exactly when its owner's sync published a
     unit for its snippet. These are raw facts of the published bytes: no
     rendering's finding, configured runtime or later read changes them.
-  - The index is at schema version 3. Every loader, the one sync and
-    validation use and the one reads use, brings an index of version 2
-    forward before anything reads its entries, and drops no entry in doing
-    so: each delivered entry gains its source digest from the file it names
-    under the home's published tree, read through no symbolic link, and no
-    entry gains unit facts. An entry whose published file cannot be read so
-    keeps every other field, carries no source digest, and is named in a
-    warning by the loader and in the output of the sync that persists it;
-    it gains its digest when its owner's sync next publishes it, the
-    invoking project's own entries being replaced by that sync's patch.
-    Publication persists version 3 under its owner lock at its next write;
-    domain code reads only version 3.
+  - The index is at schema version 4. Every loader, the one sync and
+    validation use and the one reads use, requires schema version 4: an index
+    with a missing or older schema version fails closed with guidance to remove
+    `state/index.yaml` and re-run `instrukt sync` (or step through the
+    pre-rebase bridging release in `UPGRADING.md`), and a newer schema version
+    fails closed directing the user to upgrade instrukt. Publication persists
+    version 4 under its owner lock at every write; domain code reads only
+    version 4.
 - **Identifier:** one per home.
 - **Lifecycle:** created by the first sync on a computer; patched by every
   sync that publishes; re-created from the projects if the home is deleted.

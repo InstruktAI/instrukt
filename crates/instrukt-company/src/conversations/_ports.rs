@@ -499,10 +499,6 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         Ok(())
     }
 
-    fn packet_ref(&self, content: &str, boundary: &str) -> Option<String> {
-        super::_cold_history::packet_for(content, boundary)
-    }
-
     fn demand(&self, admitted: &Admitted) -> bool {
         !admitted_demand(admitted).is_empty()
     }

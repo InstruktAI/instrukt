@@ -200,8 +200,6 @@ pub fn migration_sources(
 ) -> Result<instrukt_runner::installation::MigrationSources, instrukt_core::config::ConfigError> {
     Ok(instrukt_runner::installation::MigrationSources {
         stores: vec![instrukt_todos::activity::store(home)],
-        review: Some(instrukt_todos::work::review::review_migration),
-        company: Some(instrukt_company::conversations::company_migration),
     })
 }
 

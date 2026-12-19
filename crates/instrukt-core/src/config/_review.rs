@@ -21,6 +21,10 @@ pub const REVIEW_AUTOMATIC_KEY: &str = "review.automatic";
 /// (`layered-configuration`, "Owner-review setting").
 pub const REVIEW_OWNER_APPROVAL_KEY: &str = "review.owner_approval";
 
+/// The key that opts a project in to contributor pull-request intake
+/// (`contributor-pull-requests`, "Activation").
+pub const REVIEW_CONTRIBUTOR_INTAKE_KEY: &str = "review.contributor_intake";
+
 /// The event type that asks for a review (`pull-request-review`, "Review
 /// requests").
 pub const REVIEW_NEEDED_EVENT: &str = "runner.review_needed";
@@ -36,6 +40,15 @@ pub(crate) fn review_on(value: &Value) -> bool {
     value
         .get("review")
         .and_then(|review| review.get("automatic"))
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// Whether the layer document `value` switches contributor pull-request intake on.
+pub(crate) fn contributor_intake_on(value: &Value) -> bool {
+    value
+        .get("review")
+        .and_then(|review| review.get("contributor_intake"))
         .and_then(Value::as_bool)
         == Some(true)
 }
@@ -82,8 +95,32 @@ pub(crate) fn findings(
     value: &Value,
     global: Option<&Value>,
 ) -> Result<Vec<KeyFinding>, ConfigError> {
+    let mut found = Vec::new();
+    if contributor_intake_on(value) {
+        if !review_on(value) {
+            found.push(KeyFinding::new(
+                REVIEW_CONTRIBUTOR_INTAKE_KEY,
+                FindingKind::AutomaticReviewNotReady,
+                "contributor pull-request intake requires `review.automatic: true` in the project layer"
+                    .to_owned(),
+            ));
+        }
+        let todos_on = effective_value(global, Some(value))?
+            .get("modules")
+            .and_then(|m| m.get("todos"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !todos_on {
+            found.push(KeyFinding::new(
+                REVIEW_CONTRIBUTOR_INTAKE_KEY,
+                FindingKind::AutomaticReviewNotReady,
+                "contributor pull-request intake requires `modules.todos: true` so adopted pull requests can become tracked todos"
+                    .to_owned(),
+            ));
+        }
+    }
     if !review_on(value) {
-        return Ok(Vec::new());
+        return Ok(found);
     }
     let finding = |message: String| {
         KeyFinding::new(
@@ -92,7 +129,6 @@ pub(crate) fn findings(
             message,
         )
     };
-    let mut found = Vec::new();
     if !runner_runtime_configured(&effective_value(global, Some(value))?) {
         found.push(finding(
             "automatic review asks for each review with an event, and `runner.runtime` is not configured in the global layer; set `runner.runtime` first (`instrukt config patch --global`)".to_owned(),

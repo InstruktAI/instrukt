@@ -65,6 +65,7 @@ fn react(
         stage: OPERATOR_ALERT_CONSUMER.into(),
         detail: format!("invalid {} payload: {error}", event.event_type),
     };
+    let mut outside_pr_target: Option<(String, u64, String)> = None;
     let alert = match event.event_type.as_str() {
         OperatorAttentionNeeded::EVENT_TYPE => {
             if event.subject.kind() != ReferenceKind::Session.as_str() {
@@ -88,13 +89,25 @@ fn react(
             }
             let data = Value::Object(event.data.clone());
             let fact: OperatorAttentionRequested = serde_json::from_value(data).map_err(invalid)?;
+            let parsed_outside = if fact.session.is_none() {
+                parse_outside_pr_episode(&fact.episode)
+            } else {
+                None
+            };
+            if let Some((ref project, pr_number, ref head_sha)) = parsed_outside
+                && !outside_pr_still_pending_notification(home, project, pr_number, head_sha)
+            {
+                return Ok(json!({ "delivered": false, "stale": true }));
+            }
             let (reference, deep_link) = match fact.session {
                 Some(session) => (session.to_string(), fact.deep_link),
+                None if parsed_outside.is_some() => (fact.episode.clone(), fact.deep_link),
                 None => (
                     format!("{}:{}", ReferenceKind::Computer.as_str(), event.source),
                     None,
                 ),
             };
+            outside_pr_target = parsed_outside;
             OperatorAlert::Explicit {
                 reference,
                 role: fact.role,
@@ -138,13 +151,107 @@ fn react(
         &alert,
         now,
     ) {
-        Ok(DeliveryOutcome::Delivered) => Ok(json!({ "delivered": true })),
+        Ok(DeliveryOutcome::Delivered) => {
+            if let Some((project, pr_number, head_sha)) = outside_pr_target {
+                mark_outside_pr_notified(home, &project, pr_number, &head_sha, now)?;
+            }
+            Ok(json!({ "delivered": true }))
+        }
         Ok(DeliveryOutcome::Unconfigured) => Ok(json!({ "delivered": false })),
         Err(error) => Err(ReactionError {
             stage: OPERATOR_ALERT_CONSUMER.into(),
             detail: error.0,
         }),
     }
+}
+
+fn parse_outside_pr_episode(episode: &str) -> Option<(String, u64, String)> {
+    let rest = episode.strip_prefix("outside-pr:")?;
+    let mut parts = rest.split(':');
+    let proj_pr = parts.next()?;
+    let head_sha = parts.next()?;
+    let (project, pr_str) = proj_pr.rsplit_once('/')?;
+    let pr_number: u64 = pr_str.parse().ok()?;
+    if project.is_empty()
+        || head_sha.len() != 40
+        || !head_sha.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some((project.to_owned(), pr_number, head_sha.to_owned()))
+}
+
+fn outside_pr_still_pending_notification(
+    home: &Home,
+    project: &str,
+    pr_number: u64,
+    head_sha: &str,
+) -> bool {
+    let Ok(Some(db)) = instrukt_core::state_db::StateRead::open(home) else {
+        return true;
+    };
+    let row: Option<(Option<String>, Option<String>, Option<String>)> = db
+        .conn()
+        .query_row(
+            "SELECT o.decision, o.notified_at, o.assessment_json
+             FROM outside_pull_requests o
+             WHERE o.project = ?1 AND o.pr_number = ?2 AND o.head_sha = ?3
+               AND NOT EXISTS (
+                   SELECT 1 FROM outside_pull_requests d
+                   WHERE d.project = o.project AND d.pr_number = o.pr_number
+                     AND d.decision IS NOT NULL
+               )",
+            instrukt_core::state_db::rusqlite::params![project, pr_number as i64, head_sha],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .ok();
+    match row {
+        Some((None, None, Some(_))) => {}
+        _ => return false,
+    }
+    if let Ok(slug) = instrukt_core::ids::ProjectSlug::parse(project) {
+        let state = RunnerState::new(home);
+        if let Ok(pulls) = crate::review::load_cached_open_pulls(&state, &slug) {
+            return pulls.iter().any(|pull| {
+                pull["number"].as_u64() == Some(pr_number)
+                    && pull["head"]["sha"].as_str() == Some(head_sha)
+            });
+        }
+    }
+    true
+}
+
+fn mark_outside_pr_notified(
+    home: &Home,
+    project: &str,
+    pr_number: u64,
+    head_sha: &str,
+    now: Timestamp,
+) -> Result<(), ReactionError> {
+    let state = RunnerState::new(home);
+    let db_path = home.state_db_file();
+    let now_str = now.to_string();
+    state
+        .write::<_, crate::state::StateError>(|tx| {
+            tx.execute(
+                "UPDATE outside_pull_requests
+                 SET notified_at = ?4, updated_at = ?4
+                 WHERE project = ?1 AND pr_number = ?2 AND head_sha = ?3
+                   AND notified_at IS NULL",
+                instrukt_core::state_db::rusqlite::params![
+                    project,
+                    pr_number as i64,
+                    head_sha,
+                    now_str,
+                ],
+            )
+            .map_err(instrukt_core::state_db::StateDbError::sqlite(&db_path))?;
+            Ok(())
+        })
+        .map_err(|error| ReactionError {
+            stage: OPERATOR_ALERT_CONSUMER.into(),
+            detail: format!("cannot record outside PR notification delivery: {error}"),
+        })
 }
 
 enum DiskAlertDecision {

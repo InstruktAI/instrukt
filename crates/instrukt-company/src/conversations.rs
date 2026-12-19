@@ -19,7 +19,6 @@ mod _envelopes;
 mod _ephemeral;
 mod _handler;
 mod _intake;
-mod _migration;
 mod _outbound;
 mod _ports;
 mod _scheduled;
@@ -47,7 +46,6 @@ pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATT
 pub use _ephemeral::EphemeralTracker;
 pub(crate) use _intake::retain_incoming;
 pub use _intake::{InboundConversationMessage, admitted_demand, demand, message_id};
-pub use _migration::company_migration;
 pub use _outbound::{
     ExplicitReply, OutreachContext, OutreachRequest, OutreachTarget, PostedOutreach, PostedReply,
     SignInDirectMessageRequest, list_channels, list_members, send_explicit_reply, send_outreach,
