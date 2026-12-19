@@ -590,6 +590,8 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         }
         Shape::Webhooks => super::super::_webhooks::editor_schema(layer),
         Shape::Members => super::super::_company::members_schema(),
+        Shape::Timezone => super::super::_company::timezone_schema(),
+        Shape::Procedures => super::super::_company::procedures_schema(),
         Shape::Mcp => super::super::_mcp::mcp_json_schema(layer),
         Shape::McpClients => super::super::_mcp::mcp_clients_json_schema(),
         Shape::IngressUrl => schema_for::<IngressUrlWire>(),

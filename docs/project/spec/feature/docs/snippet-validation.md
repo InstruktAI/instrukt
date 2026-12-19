@@ -73,6 +73,20 @@ and role-list lookup run only when the project explicitly declares
 `workflow.domain` or contains a non-subscribed project procedure declaring a
 `role`. With todos off that lookup does not run.
 
+Advisory schedule defaults (`default_schedule` and optional `default_catch_up: once | skip` in
+frontmatter, `general/spec/snippet-authoring-schema`) follow the same
+structural validation boundary:
+
+- `default_schedule` and `default_catch_up` are accepted only on `procedure`
+  snippets under `docs/domain/<x>/procedure/` or `docs/project/procedure/`,
+  never on non-procedure snippet types and never in `docs/system/`.
+- `default_schedule` must be a valid five-field cron expression;
+  `default_catch_up` is permitted only beside `default_schedule` and accepts
+  only `once` or `skip`.
+- Because these fields are strictly advisory catalog metadata (never activating
+  execution on their own), they do not conflict with `activation_trigger` or
+  `subscriptions` and do not change launch-root or index-selection rules.
+
 Procedure `dispatch` is removed from frontmatter. Selection is validated in
 `agents.yaml` under `project/instrukt/spec/feature/configuration/agent-selection`;
 model names are open, never checked against a compiled adapter catalogue. `requires` is not snippet frontmatter: it is the project
@@ -284,6 +298,16 @@ Then validation reports `reference-visibility-invalid` naming the referring file
 And fails non-zero
 When a snippet declares an unrecognized `visibility` value
 Then validation reports `frontmatter-visibility-invalid` naming the file and value and fails non-zero
+```
+
+### UC-SV10: Validate advisory schedule defaults on domain and project procedures
+
+```gherkin
+Given a domain or project repository holds a procedure with a valid five-field cron default_schedule and optional default_catch_up of once or skip
+When a developer validates the repository's documentation
+Then validation accepts the advisory metadata without treating it as an activation conflict
+But when default_schedule or default_catch_up appears in docs/system/, on a non-procedure snippet, with default_catch_up lacking default_schedule, or with an invalid cron expression or catch-up value
+Then validation reports the offending finding and fails non-zero
 ```
 
 ## Known caveats

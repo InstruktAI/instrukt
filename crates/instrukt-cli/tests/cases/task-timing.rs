@@ -1298,3 +1298,178 @@ fn unresolved_prior_executor_task_binding_stalls_without_launching_replacement()
         "unresolved prior-executor launch must surface execution_stalled"
     );
 }
+
+// spec: project/instrukt/spec/feature/runner/task-timing UC-TT8
+#[test]
+fn company_scheduled_procedures_evaluate_in_company_timezone_independently_of_todos() {
+    let mut env = TestEnv::new();
+    // Pin host timezone to UTC so the Europe/Amsterdam company schedule strictly proves
+    // company-timezone evaluation even on machines whose local zone is Europe/Amsterdam.
+    env.set_env("TZ", "UTC");
+    let here = env.path("");
+    let nats = crate::common::nats::NatsServer::new();
+    let _store = crate::fixtures::history::T3Store::create(&env);
+    let _rt = crate::fixtures::runtime::FakeRuntime::new(&env, "rt", false);
+
+    let nats_decl = nats.declaration(&env, None);
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n{nats_decl}",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+
+    // Publish one configured domain procedure plus one advisory-only procedure that
+    // is NEVER configured in company.yaml (to prove default_schedule never auto-activates).
+    let domain_repo = env.git_repo("erpnext-ops");
+    domain_repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: erpnext-ops\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    domain_repo.write(
+        "docs/domain/erpnext/index.yaml",
+        "description: ERPNext routines.\nskill: false\n",
+    );
+    domain_repo.write(
+        "docs/domain/erpnext/procedure/daily-check.md",
+        "---\ndescription: Daily check.\ndefault_schedule: '0 9 * * *'\n---\n\n# Daily Check — Procedure\n\n## Goal\n\nRun daily check.\n\n## Preconditions\n\nNone.\n\n## Steps\n\n1. Check.\n\n## Outputs\n\nDone.\n\n## Recovery\n\nNone.\n",
+    );
+    domain_repo.write(
+        "docs/domain/erpnext/procedure/advisory-only.md",
+        "---\ndescription: Advisory only.\ndefault_schedule: '* * * * *'\n---\n\n# Advisory Only — Procedure\n\n## Goal\n\nNever auto-run.\n\n## Preconditions\n\nNone.\n\n## Steps\n\n1. Never run unconfigured.\n\n## Outputs\n\nNone.\n\n## Recovery\n\nNone.\n",
+    );
+    domain_repo.commit("seed domain");
+    env.run(domain_repo.path(), ["sync"]).success();
+
+    // Configure company home `acme` with modules.todos: false and Europe/Amsterdam timezone.
+    env.run(&here, ["config", "init", "--company", "acme"])
+        .success();
+    let company_dir = env.instrukt_home().join("companies/acme");
+    std::fs::write(
+        company_dir.join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+    env.git(
+        &company_dir,
+        ["add", ".gitignore", "company.yaml", "instrukt.yaml"],
+    );
+    env.git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
+
+    let commit_company_patch = |env: &TestEnv, yaml: &str| {
+        let rev = crate::common::lossy_stdout(
+            &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+                .success(),
+        );
+        env.run(
+            &here,
+            [
+                "config",
+                "patch",
+                "--company",
+                "acme",
+                "--revision",
+                rev.trim(),
+                "--yaml",
+                yaml,
+            ],
+        )
+        .success();
+        env.git(&company_dir, ["add", "company.yaml"]);
+        env.git(&company_dir, ["commit", "--quiet", "-m", "update schedule"]);
+    };
+
+    commit_company_patch(
+        &env,
+        "timezone: Europe/Amsterdam\nprocedures:\n  morning:\n    procedure: erpnext/procedure/daily-check\n    schedule: '0 9 * * *'\n    catch_up: once\n    enabled: true\n",
+    );
+
+    let tick_at = |env: &mut TestEnv, instant: &str| {
+        env.set_env("INSTRUKT_NOW", instant);
+        env.run(&here, ["tick"]).success();
+    };
+    let due_events = |env: &TestEnv| -> Vec<(String, String, bool)> {
+        let db = instrukt_core::state_db::rusqlite::Connection::open(
+            env.instrukt_home().join("state/instrukt.db"),
+        )
+        .unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT json_extract(payload, '$.procedure'),
+                        json_extract(payload, '$.occurrence'),
+                        json_extract(payload, '$.catch_up')
+                 FROM events
+                 WHERE name = 'runner.company_procedure_due'
+                 ORDER BY seq",
+            )
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)? != 0,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+
+    // 1. Before 09:00 Amsterdam (07:59 UTC in winter UTC+1): no backfill on first wake.
+    tick_at(&mut env, "2030-01-05T07:59:00Z");
+    assert!(due_events(&env).is_empty());
+
+    // 2. On-time at 09:00 Amsterdam (08:00:15 UTC): emits exactly one on-time event,
+    //    and never emits for advisory-only.
+    tick_at(&mut env, "2030-01-05T08:00:15Z");
+    assert_eq!(
+        due_events(&env),
+        vec![(
+            "erpnext/procedure/daily-check".to_owned(),
+            "2030-01-05T08:00:00Z".to_owned(),
+            false
+        )]
+    );
+
+    // 3. After several missed occurrences with catch_up: once -> emits one catch-up event
+    //    for the latest missed occurrence (2030-01-08 09:00 Amsterdam = 08:00 UTC).
+    tick_at(&mut env, "2030-01-08T12:00:00Z");
+    assert_eq!(
+        due_events(&env),
+        vec![
+            (
+                "erpnext/procedure/daily-check".to_owned(),
+                "2030-01-05T08:00:00Z".to_owned(),
+                false
+            ),
+            (
+                "erpnext/procedure/daily-check".to_owned(),
+                "2030-01-08T08:00:00Z".to_owned(),
+                true
+            ),
+        ]
+    );
+
+    // 4. With catch_up: skip, missed occurrences emit nothing.
+    commit_company_patch(&env, "procedures:\n  morning:\n    catch_up: skip\n");
+    tick_at(&mut env, "2030-01-11T12:00:00Z");
+    assert_eq!(due_events(&env).len(), 2);
+
+    // 5. With enabled: false, even an on-time scheduled minute emits nothing.
+    commit_company_patch(
+        &env,
+        "procedures:\n  morning:\n    catch_up: once\n    enabled: false\n",
+    );
+    tick_at(&mut env, "2030-01-12T08:00:15Z");
+    assert_eq!(due_events(&env).len(), 2);
+}

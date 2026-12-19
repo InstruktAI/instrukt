@@ -171,6 +171,8 @@ enum Shape {
     Webhooks,
     Members,
     Connectors,
+    Timezone,
+    Procedures,
     Mcp,
     McpClients,
     IngressUrl,
@@ -249,6 +251,8 @@ fn schema() -> Node {
         // Later company-home keys: refused until this instrukt supports them.
         ("members", Leaf(Rule::CompanyOnly, Shape::Members)),
         ("connectors", Leaf(Rule::CompanyOnly, Shape::Connectors)),
+        ("timezone", Leaf(Rule::CompanyOnly, Shape::Timezone)),
+        ("procedures", Leaf(Rule::CompanyOnly, Shape::Procedures)),
         ("profiles", Leaf(Rule::CompanyOnly, Shape::Profiles)),
         ("mcp", Leaf(Rule::GlobalOrCompany, Shape::Mcp)),
         ("mcp_clients", Leaf(GlobalOnly, Shape::McpClients)),
@@ -555,6 +559,8 @@ fn check_shape(
         }
         Shape::Members => super::_company::check_members(value, path, out),
         Shape::Connectors => super::_company::check_connectors(value, path, out),
+        Shape::Timezone => super::_company::check_timezone(value, path, out),
+        Shape::Procedures => super::_company::check_procedures(value, path, out),
         Shape::Mcp => super::_mcp::check(value, path, layer, out),
         Shape::McpClients => super::_mcp::check_clients(value, path, out),
         Shape::IngressUrl => {

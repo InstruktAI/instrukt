@@ -52,6 +52,38 @@ assignment. The role's class and grants follow
 responsibility identity alone supplies no extra command grant. A human-lineage
 conversation is not adopted merely because it reads the same procedure in the same checkout.
 
+### Scheduled standing responsibilities
+
+A scheduled company procedure configured in committed `company.yaml`
+(`project/instrukt/spec/feature/configuration/company-homes`) activates through
+the event lane when task timing emits its scheduled due `state` event and
+`project/instrukt/spec/feature/runner/procedure-subscription-routing` accepts
+it into the standing-agent home (`project/instrukt/principle/one-home-per-concern`).
+Its responsibility key is `(canonical procedure ID, company:<name>, subject = none)`,
+using the same serialized adapter resolution, keyed session continuity,
+rollover, and input-log delivery pipeline as subscribed responsibilities.
+
+- **Execution home and role defaults.** Every scheduled company procedure runs
+  in `company:<name>` (`~/.instrukt/companies/<name>/`) using `company.yaml`'s
+  `profiles`. Its effective role is the `company.yaml` entry's configured
+  `role`, falling back to the referenced procedure's own declared `role`
+  frontmatter when present, and otherwise the standing default `event-handler`
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`).
+  Pointing `procedures.<key>.procedure` from a shared domain procedure to a
+  company-owned override (`project/company-<name>/procedure/...`) resolves a
+  clean standing responsibility initialized for the new procedure ID.
+- **Unattended, only-at-entry execution boundary.** Every scheduled procedure
+  assignment initializes as system-origin, `unattended`, and only-at-entry
+  (`interruptible: false`, allowing an active scheduled turn to finish
+  undisturbed). Because a scheduled company procedure runs unattended with no
+  human speaker identity, MCP access uses company-scoped credentials and
+  refuses per-speaker personal browser OAuth
+  (`project/instrukt/spec/feature/runner/mcp-access`). The delivered `state`
+  event supplies the entry key, scheduled UTC occurrence, resolved timezone,
+  local wall-clock time, and catch-up status, and `procedure-event-delivery`'s
+  existing state-event supersession governs coalescing of any older unselected
+  wake.
+
 ### Serialized adapter resolution
 
 The runner durably accepts the activation and its pending event before any
@@ -403,6 +435,15 @@ Given an operator's computer has no local instrukt development checkout register
 When a matching local platform event arrives on that computer
 Then the standing agent starts in the platform's machine-local execution home with its procedure assignment and receives the event
 And no unrelated project checkout or company home substitutes for it and the agent acquires no company context
+```
+
+### UC-PSA32: Wake a scheduled company procedure in its own unattended standing session
+
+```gherkin
+Given a company home with todos disabled configures an enabled scheduled procedure in committed company settings pointing to a delivered domain or company procedure
+When a scheduled occurrence becomes due in the company's timezone
+Then the runner starts or wakes one dedicated unattended only-at-entry standing session for that procedure in the company home with its company-scoped assignment and no human speaker identity
+And a subsequent due occurrence wakes that same standing session rather than starting a second session
 ```
 
 ## Known caveats

@@ -41,6 +41,11 @@ pub(crate) struct Given<'a> {
     /// When true (`Admitted::load`), local conversation-route binding and
     /// secret resolution run once after company admission rather than twice.
     pub admit_routes_separately: bool,
+    /// When true (`Admitted::load`), skip checking that `procedures.<key>.procedure`
+    /// is currently present in the local publication index so an unpublished or
+    /// pending-only procedure records a visible runtime activation failure rather
+    /// than refusing admission of the entire company home.
+    pub skip_procedure_publication_check: bool,
 }
 
 /// [`findings_for`], with what was read already.
@@ -87,6 +92,12 @@ fn findings_in_scope(
                 None => super::Agents::load(home),
             };
             found.extend(connector_roles(home, name, value, declared.as_ref().ok()));
+        }
+        if value.get("procedures").is_some() {
+            super::_company::check_procedures_reach(name, value, &mut found);
+            if !given.skip_procedure_publication_check {
+                found.extend(scheduled_procedure_publications(home, name, value));
+            }
         }
         let read;
         let secrets = match given.secrets {
@@ -452,6 +463,61 @@ pub(super) fn role_procedure_available(home: &Home, role_name: &str) -> bool {
                         .any(|entry| matches!(entry, RoleProcedure::Delivered(_)))
                 })
         })
+}
+
+/// Checks that every structurally valid, in-reach `procedures.<key>.procedure`
+/// in a company home names a delivered published `procedure` snippet on this
+/// computer (`company-homes`, "Scheduled procedures").
+fn scheduled_procedure_publications(
+    home: &Home,
+    company: &crate::ids::ProjectSlug,
+    value: &Value,
+) -> Vec<KeyFinding> {
+    let Some(procedures) = value.get("procedures").and_then(Value::as_mapping) else {
+        return Vec::new();
+    };
+    let index = crate::index::GlobalIndex::load_readable(home)
+        .ok()
+        .flatten();
+    let mut found = Vec::new();
+    for (key, entry) in procedures {
+        let Some(entry_key) = key.as_str() else {
+            continue;
+        };
+        let Some(raw_id) = entry.get("procedure").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(id) = crate::ids::SnippetId::parse(raw_id) else {
+            continue;
+        };
+        if id.taxonomy() != Some("procedure") {
+            continue;
+        }
+        if id.domain().as_ref().map(|d| d.as_str()) == Some("system") {
+            continue;
+        }
+        if let Some(slug) = id.project_slug()
+            && super::_identity::company_key_from_repository(&slug).as_ref() != Some(company)
+        {
+            continue;
+        }
+        let delivered = index.as_ref().is_some_and(|index| {
+            index
+                .snippets
+                .iter()
+                .any(|s| s.id == id && s.taxonomy == "procedure" && s.delivered_by.is_empty())
+        });
+        if !delivered {
+            found.push(KeyFinding::new(
+                &join("procedures", &join(entry_key, "procedure")),
+                FindingKind::UnresolvedReference,
+                format!(
+                    "company `{company}` scheduled procedure `{entry_key}` references `{id}`, which is not a delivered published procedure on this computer; run `instrukt docs index --areas procedure` to see available procedures"
+                ),
+            ));
+        }
+    }
+    found
 }
 
 pub(super) fn company_procedure_available(home: &Home) -> bool {

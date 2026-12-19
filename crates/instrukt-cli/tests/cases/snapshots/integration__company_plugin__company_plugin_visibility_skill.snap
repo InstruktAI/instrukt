@@ -131,14 +131,25 @@ needs a knowledge update this session lacks repository access to make.
 
 ### Handover
 
-1. Read the company's own documents for its live agents (such as an operations
-   agent or a software-building agent, when documented), connected services,
+1. Read the **Company Capabilities** section in the company skill (`SKILL.md`)
+   or `AGENTS.md` alongside the company's own documents for its live agents
+   (such as an operations agent or a software-building agent, when documented),
+   connected services, active and paused scheduled routines, company timezone,
    and messaging channels — what each owns and who may reach it.
 2. Carry out work that falls inside this session's own access and
    responsibility directly rather than handing it off unnecessarily (for
-   example, updating the company's knowledge directly when repository access
-   is available).
-3. When handing work to a documented agent or channel, prepare a clear
+   example, updating company knowledge under `docs/project/` and `sources/`
+   when repository access is available, including drafting a custom company
+   override procedure under `docs/project/procedure/`).
+3. Keep hands off operational configuration files in the repository (such as
+   `company.yaml`, `instrukt.yaml`, `AGENTS.md`, and `skills/`). Whenever a
+   request asks to change operational settings — setting or changing the
+   company timezone, turning on, pausing, rescheduling, overriding, or removing
+   a company scheduled procedure, connecting services, or changing live agent
+   channels — delegate that operational configuration change to the documented
+   live operations agent (for example `@office`) instead of editing
+   configuration files directly.
+4. When handing work to a documented agent or channel, prepare a clear
    handover carrying:
    - **Intent** — the outcome the person wants;
    - **Decisions** — choices and constraints already settled in this
@@ -153,7 +164,7 @@ needs a knowledge update this session lacks repository access to make.
    directly) so it picks up the work under their own identity and documented
    access rules (noting when company documents restrict that handle to
    administrators).
-4. Stay within the access and responsibility actually granted to this session.
+5. Stay within the access and responsibility actually granted to this session.
    Direct a person to a documented agent only when that agent handles the work
    and admits them; otherwise use the documented route, or state that no live
    agent is documented for this work. Reading company knowledge grants no

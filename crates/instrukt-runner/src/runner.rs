@@ -1396,7 +1396,9 @@ fn wake(
     let feedback_due = crate::timing::feedback_due(previous, now, cx.tz).is_some();
     let cadence = admitted.global().runner_sweep()?;
     let sweep = ticks::sweep_due(ticks::last_sweep(state)?, now, cadence, service_start);
-    ticks::record_wakeup(state, now)?;
+    let scheduled_envelopes =
+        scheduled_company_procedure_envelopes(cx.home, admitted, previous, now, cx.tz)?;
+    ticks::record_wakeup_with_events(state, now, &scheduled_envelopes)?;
     let dispatch_cx = DispatchContext {
         invocation,
         home: cx.home,
@@ -1607,6 +1609,90 @@ fn wake(
         feedback_due,
         sweep,
     })
+}
+
+/// Evaluates every enabled committed `company.yaml` scheduled procedure across
+/// admitted company homes (independently of `modules.todos` and
+/// `runner.autostart`) whenever `runner.runtime` is configured, returning due
+/// `runner.company_procedure_due` envelopes to append in the wake transaction.
+fn scheduled_company_procedure_envelopes(
+    home: &Home,
+    admitted: &Admitted,
+    previous_wake: Option<Timestamp>,
+    now: Timestamp,
+    host_tz: &TimeZone,
+) -> Result<Vec<crate::events::EventEnvelope>, RunnerError> {
+    if !admitted.global().runner_runtime_configured()? {
+        return Ok(Vec::new());
+    }
+    let has_enabled = admitted
+        .companies()
+        .iter()
+        .any(|company| company.procedures.iter().any(|entry| entry.enabled));
+    if !has_enabled {
+        return Ok(Vec::new());
+    }
+    let computer = instrukt_core::machine::machine_id(home)?.to_string();
+    let mut envelopes = Vec::new();
+    for company in admitted.companies() {
+        let (tz, tz_name) = match company.timezone.as_deref() {
+            Some(name) => match instrukt_core::cron::parse_iana_timezone(name) {
+                Ok(tz) => (tz, name.to_owned()),
+                Err(error) => {
+                    tracing::warn!(
+                        event = "company_scheduled_timezone_invalid",
+                        company = %company.name,
+                        timezone = name,
+                        error = %error,
+                    );
+                    continue;
+                }
+            },
+            None => (
+                host_tz.clone(),
+                host_tz.iana_name().unwrap_or("local").to_owned(),
+            ),
+        };
+        for entry in company.procedures.iter().filter(|entry| entry.enabled) {
+            let Some((occurrence, catch_up)) = crate::timing::company_procedure_due(
+                &entry.schedule,
+                entry.catch_up,
+                previous_wake,
+                now,
+                &tz,
+            ) else {
+                continue;
+            };
+            let local_time = occurrence.to_zoned(tz.clone()).to_string();
+            let fact = crate::events::CompanyProcedureDue {
+                company: company.name.clone(),
+                entry_key: entry.key.clone(),
+                procedure: entry.procedure.clone(),
+                role: entry.role.clone(),
+                occurrence,
+                timezone: tz_name.clone(),
+                local_time,
+                catch_up,
+            };
+            let context = crate::events::EmissionContext {
+                source: computer.clone(),
+                time: now,
+                project_owner: crate::events::EventHomeOwner::Company(company.name.clone()),
+                caller_session: None,
+            };
+            match fact.envelope(&context) {
+                Ok(envelope) => envelopes.push(envelope),
+                Err(error) => tracing::warn!(
+                    event = "company_scheduled_event_failed",
+                    company = %company.name,
+                    entry = %entry.key,
+                    procedure = %entry.procedure,
+                    error = %error,
+                ),
+            }
+        }
+    }
+    Ok(envelopes)
 }
 
 /// The delivery part of a wake: hands what is pending to its sessions and

@@ -1,6 +1,6 @@
 ---
-source_sha256: 26f610a22f1bf0b8ec2c71ec94065618ee9c09b593559690e5a310d65958faf9
-model: claude-opus-5-5
+source_sha256: 3b73e87afc798a00b3ed0f171863026c599cd2d624eb3dc6f7cd9860915c9b1c
+model: gemini-4-neon
 ---
 - Feature specs MAY carry `binding_reservations: {UC-id: todo-slug}`; each entry owns one scenario binding independent of pending visibility; fold clears only delivered test bindings, retains others until attached tests deliver.
 ## Positions and identity
@@ -32,6 +32,8 @@ model: claude-opus-5-5
 - `eval` = optional bool; `true` evaluated doctrine; eval fingerprint every stamp covers raw committed published `docs/system/` and `docs/domain/*/` with `eval: true`, always-on global bootstrap and its compressed units.
 - `activation_trigger` = procedure-only nonempty activation description; list id/description/trigger with `instrukt docs get <id> --closure` on line or heading: system section all global files, domain (incl. `general`) `instrukt docs get --domain <x>`, project root `AGENTS.md`; eligibility per `general/procedure/index-curation`; reject non-procedure.
 - `subscriptions` = procedure-only nonempty event type patterns activating via runner's frontmatter resolution; exact name | whole-segment prefix followed by `.*` | `*`; reject others; never both subscriptions and activation_trigger -- startup responsibility; supporting knowledge neither; subscribed never listed triggered; reject non-procedure/both.
+- `default_schedule` = procedure-only under `docs/domain/<x>/procedure/` and `docs/project/procedure/` only (never `docs/system/` or non-procedures); optional advisory valid 5-field cron expression (minute, hour, day of month, month, day of week) naming recommended default cadence for `company.yaml` configuration; strictly advisory catalog metadata surfaced by `instrukt docs index`, NEVER auto-activates execution, never launch-root frontmatter, no conflict with `activation_trigger`/`subscriptions` (`general/principle/trust-and-guardrails`); reject non-procedure, `docs/system/`, or invalid cron.
+- `default_catch_up` = procedure-only under `docs/domain/<x>/procedure/` and `docs/project/procedure/` declaring `default_schedule` only; optional advisory `once` | `skip` surfaced beside `default_schedule` in `instrukt docs index`, never auto-activates; reject without `default_schedule`, `docs/system/`, non-procedure, or other value.
 - `role` = procedure-only launch root role (dispatcher/subscription); required on workflow-dispatched procedures; subscribed omission -> effective `event-handler`; unknown mapping uses `default` retaining explicit name; single key in `~/.instrukt/agents.yaml` for class, scoped capability bundles, model, optional GitHub App identity.
 - MUST interpret entry declarations only as launch root, never on reading dependencies/hats/supporting knowledge; workflow role-list membership checked only workflow-dispatched procedures; subscribed role independent of todos; reject role on non-procedure.
 - launch-root frontmatter = `role` and `subscriptions` (dispatched/connected/subscribed sessions, `role` unique across corpus); `activation_trigger` = on-demand awareness cue pulled into existing session, no `role` unless also dispatched/connected as launch root; any of the three marks entry procedure; none -> supporting knowledge | sub-procedure inside headed group; entry heads group whose `overview` it is; variant requiring shared `overview` heads nothing.

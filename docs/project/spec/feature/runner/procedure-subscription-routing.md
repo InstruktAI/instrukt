@@ -68,6 +68,20 @@ published subscriptions. Neither an exact pattern nor a wildcard activates
 a procedure for them. The retained operator alert consumer handles the
 stall under `project/instrukt/spec/feature/runner/anomaly-notification`.
 
+When a scheduled-procedure due `state` event emitted by task timing
+(`project/instrukt/spec/feature/runner/task-timing`, Scheduled procedures)
+reaches the consumer, subscribed procedures — including wildcard `*` patterns —
+are excluded from matching it. Instead, the consumer resolves the delivered
+published procedure named by the event (within domain reach or that company's
+own `project/company-<name>/` position) for the event's company origin
+`company:<name>`, recording one durable activation keyed by
+`(event ID, canonical procedure ID, company:<name>)` with `state` delivery
+semantics so `project/instrukt/spec/feature/runner/procedure-event-delivery`
+owns supersession of any older unselected activation for that procedure and
+home (`project/instrukt/principle/one-home-per-concern`). If the referenced
+procedure is absent from the published index or pending-only, activation
+records a visible failure without substituting another procedure or home.
+
 For each event admitted to matching, the consumer checks publication-index
 identity and reloads on change. Additions, edits and removals take effect
 at the next eligible event without a restart. An unreadable or invalid
