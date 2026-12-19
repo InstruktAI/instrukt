@@ -63,7 +63,6 @@ codes! {
     RoleInvalid => "frontmatter-role-invalid",
     ParametersWithoutRole => "frontmatter-parameters-without-role",
     ParametersInvalid => "frontmatter-parameters-invalid",
-    DispatchInvalid => "frontmatter-dispatch-invalid",
     /// An `adr` without a well-formed `date`.
     AdrDateInvalid => "frontmatter-adr-date-invalid",
     /// An `adr` without a `number` matching its file name prefix.
@@ -134,12 +133,6 @@ codes! {
     SkillSource => "skill-source-invalid",
     SkillReference => "skill-reference-invalid",
     SkillConfig => "skill-config-unresolved",
-
-    // Baselines
-    BaselineLineInvalid => "baseline-line-invalid",
-    BaselineOrder => "baseline-out-of-order",
-    /// A manifest naming a snippet its domain's bundle already carries.
-    BaselineCarried => "baseline-already-carried",
 
     // Position index
     /// An `index.yaml` that is not a YAML mapping.

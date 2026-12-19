@@ -468,7 +468,7 @@ fn check_node(node: &Node, value: &Value, path: &str, layer: LayerKind, out: &mu
                     None => out.push(KeyFinding::new(
                         &child_path,
                         FindingKind::UnknownKey,
-                        if child_path=="runner.archive_finished_after" {"retired setting; configure runner.purge_finished_after explicitly to enable destructive retention"} else {"unknown key"},
+                        "unknown key",
                     )),
                 }
             }
@@ -509,13 +509,10 @@ fn check_shape(
     match shape {
         Shape::Runtimes => match value.as_mapping() {
             Some(entries) => {
-                let mut fields: Vec<_> = super::_runtime::ACTIONS
+                let fields: Vec<_> = super::_runtime::ACTIONS
                     .iter()
                     .map(|(name, _)| (*name, Field::NonEmptyStr))
                     .collect();
-                // Retain compatibility for existing machine overrides that still
-                // carry the retired `discuss` runtime action key.
-                fields.push(("discuss", Field::NonEmptyStr));
                 for (name, entry) in entries {
                     check_record(entry, &join(path, &key_text(name)), &[], &fields, out);
                 }

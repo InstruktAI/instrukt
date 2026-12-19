@@ -100,7 +100,7 @@ const CLASSIFICATION_FIELDS: [&str; 4] = ["id", "type", "scope", "domain"];
 
 /// The YAML of a frontmatter block as a mapping; `None` when it is not one.
 /// An empty block is an empty mapping.
-pub(super) fn parse_mapping(yaml: Option<&str>) -> Option<Mapping> {
+pub(crate) fn parse_mapping(yaml: Option<&str>) -> Option<Mapping> {
     let Some(yaml) = yaml else {
         return Some(Mapping::new());
     };
@@ -422,12 +422,6 @@ fn check_procedure(raw: &Mapping, issues: &mut Vec<Issue>) {
             issues.push((FindingCode::ParametersInvalid, Some(why)));
         }
     }
-    if get(raw, "dispatch").is_some() {
-        issues.push((
-            FindingCode::DispatchInvalid,
-            Some("obsolete dispatch; use agents.yaml role selection".into()),
-        ));
-    }
 }
 
 fn check_adr(raw: &Mapping, yaml: Option<&str>, stem: &str, issues: &mut Vec<Issue>) {
@@ -530,7 +524,7 @@ mod tests {
     fn procedure_entry_rules_hold() {
         let found = codes(
             "description: d\nactivation_trigger: t\nsubscriptions: ['a.b.*', 'a*b']\n\
-             parameters: []\ndispatch: {agent: [x], tier: standard}\ninterruptible: 3\n",
+             parameters: []\ninterruptible: 3\n",
             Taxonomy::Procedure,
         );
         assert_eq!(
@@ -541,7 +535,6 @@ mod tests {
                 FindingCode::SubscriptionHomeMissing,
                 FindingCode::DeliverySettingInvalid,
                 FindingCode::ParametersWithoutRole,
-                FindingCode::DispatchInvalid,
             ]
         );
     }

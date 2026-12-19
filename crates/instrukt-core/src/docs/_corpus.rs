@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 use super::_finding::FindingCode;
 use super::_frontmatter::{Frontmatter, Visibility, parse_mapping};
 use super::_identity::{
-    BaselineOwner, Classification, DocDomain, Placement, Scope, Taxonomy, Unplaced,
-    companion_shape, place,
+    Classification, DocDomain, Placement, Scope, Taxonomy, Unplaced, companion_shape, place,
 };
 use super::_markers::{self, Scan, Side};
 use super::_refs::{self, RefTarget, Reference};
@@ -370,53 +369,6 @@ impl Snippet {
     }
 }
 
-/// One line of a baseline manifest.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ManifestLine {
-    Entry(Reference),
-    Invalid(String),
-}
-
-/// A baseline manifest: the snippets every agent of a domain or project
-/// reads.
-#[derive(Debug, Clone, PartialEq)]
-pub struct BaselineManifest {
-    owner: BaselineOwner,
-    progressive: bool,
-    path: PathBuf,
-    lines: Vec<ManifestLine>,
-}
-
-impl BaselineManifest {
-    pub fn owner(&self) -> &BaselineOwner {
-        &self.owner
-    }
-
-    /// Whether this is the progressive manifest (`baseline-progressive.md`).
-    pub fn is_progressive(&self) -> bool {
-        self.progressive
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// The references the manifest names, in order.
-    pub fn entries(&self) -> Vec<&Reference> {
-        self.lines
-            .iter()
-            .filter_map(|line| match line {
-                ManifestLine::Entry(reference) => Some(reference),
-                ManifestLine::Invalid(_) => None,
-            })
-            .collect()
-    }
-
-    pub(super) fn lines(&self) -> &[ManifestLine] {
-        &self.lines
-    }
-}
-
 /// A file placed where no document lives, or a companion whose slug is
 /// malformed; kept for validation.
 #[derive(Debug, Clone, PartialEq)]
@@ -449,9 +401,7 @@ pub struct Corpus {
     user_home: PathBuf,
     snippets: Vec<Snippet>,
     by_id: HashMap<SnippetId, usize>,
-    baselines: Vec<BaselineManifest>,
     owned_domains: BTreeSet<DomainName>,
-    paths: BTreeSet<String>,
     strays: Vec<Stray>,
 }
 
@@ -488,9 +438,7 @@ impl Corpus {
                 .unwrap_or_default(),
             snippets: Vec::new(),
             by_id: HashMap::new(),
-            baselines: Vec::new(),
             owned_domains: BTreeSet::new(),
-            paths: files.keys().cloned().collect(),
             strays: Vec::new(),
         };
         let mut companions: Vec<(String, String, String)> = Vec::new();
@@ -535,15 +483,6 @@ impl Corpus {
                     class,
                     current,
                     companions: Vec::new(),
-                });
-            }
-            Some(Placement::Baseline { owner, progressive }) => {
-                let lines = manifest_lines(text, self.project.as_ref(), &user_home);
-                self.baselines.push(BaselineManifest {
-                    owner,
-                    progressive,
-                    path: PathBuf::from(path),
-                    lines,
                 });
             }
             Some(Placement::Unplaced(why)) => self.strays.push(Stray::Unplaced {
@@ -611,10 +550,6 @@ impl Corpus {
             .and_then(|&index| self.snippets.get(index))
     }
 
-    pub fn baselines(&self) -> &[BaselineManifest] {
-        &self.baselines
-    }
-
     /// The domains this repository publishes: `system` when it holds
     /// `docs/system/`, and each `<x>` of a `docs/domain/<x>/` it holds.
     pub fn published_domains(&self) -> &BTreeSet<DomainName> {
@@ -651,14 +586,13 @@ impl Corpus {
                         .is_file()
                 }),
             },
-            RefTarget::Domain(domain) | RefTarget::Bundle(domain) => {
+            RefTarget::Domain(domain) => {
                 self.owned_domains.contains(domain)
                     || self
                         .home
                         .as_ref()
                         .is_some_and(|home| home.domain_dir(domain).is_dir())
             }
-            RefTarget::LocalFile(path) => self.paths.contains(path),
         }
     }
 
@@ -729,25 +663,6 @@ pub(super) fn confined_docs(repo_root: &Path) -> Result<PathBuf, DocsError> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(docs),
         Err(source) => Err(DocsError::Read { path: docs, source }),
     }
-}
-
-/// The lines of a baseline manifest: each non-empty line is one `@`
-/// reference, or invalid.
-pub(super) fn manifest_lines(
-    text: &str,
-    project: Option<&ProjectSlug>,
-    user_home: &Path,
-) -> Vec<ManifestLine> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| match line.strip_prefix('@') {
-            Some(raw) if !raw.is_empty() && !raw.contains(char::is_whitespace) => {
-                ManifestLine::Entry(_refs::parse(raw, project, user_home))
-            }
-            _ => ManifestLine::Invalid(line.to_owned()),
-        })
-        .collect()
 }
 
 /// `path` relative to `root`, `/`-separated.
@@ -883,8 +798,8 @@ mod tests {
     fn required_reads_are_read_from_their_section_only() {
         let c = corpus(&[(
             "docs/project/policy/p.md",
-            "---\ndescription: d\n---\n# P — Policy\n\n## Required reads\n\n- @docs/project/policy/q.md\n\
-             - @~/.instrukt/docs/sdlc/bundle.md\n\n## Rules\n\n@docs/project/policy/r.md\n",
+            "---\ndescription: d\n---\n# P — Policy\n\n## Required reads\n\n- project/demo/policy/q\n\
+             - sdlc\n\n## Rules\n\n@docs/project/policy/r.md\n",
         )]);
         let targets: Vec<_> = c.snippets()[0]
             .current()
@@ -898,7 +813,7 @@ mod tests {
                 Some(RefTarget::Snippet(
                     SnippetId::parse("project/demo/policy/q").unwrap()
                 )),
-                Some(RefTarget::Bundle(DomainName::parse("sdlc").unwrap())),
+                Some(RefTarget::Domain(DomainName::parse("sdlc").unwrap())),
             ]
         );
     }

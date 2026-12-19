@@ -39,9 +39,9 @@ fn rendered(tree: Committed) -> RenderPlan {
     render_tree(&tree, tree.file(OVERRIDE_FILE).is_some()).unwrap()
 }
 
-/// An earlier release's rendering, opening with the line it wrote.
+/// A prior rendering opening with [`GENERATED_LINE`].
 fn earlier_rendering() -> String {
-    format!("{EARLIER_GENERATED_LINE}\n# Old\n")
+    format!("{GENERATED_LINE}\n# Old\n")
 }
 
 fn root(plan: &RenderPlan) -> &PlannedFile {
@@ -431,12 +431,14 @@ fn a_unit_keeping_a_reference_for_an_agent_program_fails_closed_as_a_unit_findin
 }
 
 #[test]
-fn a_rendering_is_recognised_by_either_generated_line_exactly() {
-    for line in [GENERATED_LINE, EARLIER_GENERATED_LINE] {
-        assert!(is_rendering(format!("{line}\n# Body\n").as_bytes()));
-        assert!(is_rendering(format!("{line}\r\n# Body\r\n").as_bytes()));
-        assert!(is_rendering(line.as_bytes()));
-    }
+fn a_rendering_is_recognised_by_the_generated_line_exactly() {
+    assert!(is_rendering(
+        format!("{GENERATED_LINE}\n# Body\n").as_bytes()
+    ));
+    assert!(is_rendering(
+        format!("{GENERATED_LINE}\r\n# Body\r\n").as_bytes()
+    ));
+    assert!(is_rendering(GENERATED_LINE.as_bytes()));
     let near_match = GENERATED_LINE.replacen("instrukt", "instrukt-example", 1);
     let one_character_off = GENERATED_LINE.replacen("index", "indeX", 1);
     for other in [

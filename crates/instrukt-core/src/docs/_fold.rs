@@ -17,7 +17,7 @@ use super::_identity::companion_shape;
 use super::_markers::{self, Side};
 use super::_text::split_frontmatter;
 use super::DocsError;
-use crate::fsx::atomic_write;
+use crate::fsx::{FsError, atomic_write};
 use crate::ids::TodoSlug;
 
 /// What a fold changed, repository-relative.
@@ -35,64 +35,39 @@ impl FoldOutcome {
     }
 }
 
-/// Folds `slug`'s pending carriers into the documentation of the working
-/// tree rooted at `repo_root`: clears it from `delivered_by`, replaces each
-/// live parent with its non-empty companion, removes each empty companion
-/// with its parent, unwraps its planned additions and applies its planned
-/// replacements. Every other todo's material is left as it is.
-///
-/// Refuses, changing nothing, when a carrier of `slug` cannot be folded
-/// without losing another todo's pending carriers (its `delivered_by`
-/// entry, planned blocks or companion), when a file naming `slug` has a
-/// malformed marker structure, and when `docs/` or a file to change lies
-/// outside the repository.
-pub fn fold(repo_root: &Path, slug: &TodoSlug) -> Result<FoldOutcome, DocsError> {
-    let started = Instant::now();
+/// In-memory plan of a pending-documentation fold before any file is written.
+pub(crate) struct FoldPlan {
+    pub(crate) root: PathBuf,
+    pub(crate) sources: Vec<SourceFile>,
+    pub(crate) changes: BTreeMap<String, Option<String>>,
+}
+
+/// Plans a documentation fold in memory without writing to disk.
+pub(crate) fn plan_tree(repo_root: &Path, slug: &TodoSlug) -> Result<FoldPlan, DocsError> {
     let root = repo_root.canonicalize().map_err(|source| DocsError::Read {
         path: repo_root.to_path_buf(),
         source,
     })?;
     let sources = super::_corpus::read_tree(&root)?;
-    let corpus = super::_corpus::Corpus::from_sources(
-        crate::config::project_slug(&root)?,
-        Some(&crate::home::Home::at_user_home(root.clone())),
-        sources.clone(),
-    );
-    let inventory = crate::specs::Inventory::read(&corpus);
-    let bindings = if inventory
-        .use_cases()
+    let changes = plan(sources.clone(), slug)?;
+    Ok(FoldPlan {
+        root,
+        sources,
+        changes,
+    })
+}
+
+/// Confines every path in `changes` below `root`, then applies all writes and
+/// removals atomically per file.
+pub(crate) fn apply_plan(
+    root: &Path,
+    slug: &TodoSlug,
+    changes: BTreeMap<String, Option<String>>,
+    started: Instant,
+) -> Result<FoldOutcome, DocsError> {
+    let targets = changes
         .iter()
-        .any(|case| case.claim() == &crate::specs::Claim::Held(slug.clone()))
-    {
-        crate::specs::BindingSet::read(&root).map_err(|error| DocsError::FoldRefused {
-            path: root.clone(),
-            reason: error.to_string(),
-        })?
-    } else {
-        crate::specs::BindingSet::default()
-    };
-    let originals: BTreeMap<String, String> = sources
-        .iter()
-        .map(|file| (file.path.clone(), file.text.clone()))
-        .collect();
-    let mut plan = plan(sources, slug)?;
-    for snippet in corpus.snippets() {
-        let file = snippet.path().to_string_lossy().to_string();
-        let text = match plan.get(&file) {
-            Some(Some(text)) => text,
-            Some(None) => continue,
-            None => match originals.get(&file) {
-                Some(text) => text,
-                None => continue,
-            },
-        };
-        if let Some(text) = reserve_bindings(&file, text, slug, &inventory, &bindings)? {
-            plan.insert(file, Some(text));
-        }
-    }
-    let targets = plan
-        .iter()
-        .map(|(path, next)| Ok((confined(&root, path)?, path, next)))
+        .map(|(path, next)| Ok((confined(root, path)?, path, next)))
         .collect::<Result<Vec<_>, DocsError>>()?;
     let mut outcome = FoldOutcome::default();
     for (absolute, path, next) in targets {
@@ -121,85 +96,34 @@ pub fn fold(repo_root: &Path, slug: &TodoSlug) -> Result<FoldOutcome, DocsError>
     Ok(outcome)
 }
 
-/// Activation removes visibility markers; binding ownership has an independent lifetime.
-fn reserve_bindings(
-    file: &str,
-    text: &str,
-    slug: &TodoSlug,
-    inventory: &crate::specs::Inventory,
-    bindings: &crate::specs::BindingSet,
-) -> Result<Option<String>, DocsError> {
-    let split = split_frontmatter(text);
-    let mut mapping = parse_mapping(split.frontmatter).ok_or_else(|| DocsError::FoldRefused {
-        path: PathBuf::from(file),
-        reason: "frontmatter is not a mapping".into(),
-    })?;
-    let original = mapping.get("binding_reservations").cloned();
-    let mut reservations = match &original {
-        Some(Value::Mapping(map)) => map.clone(),
-        None => serde_yaml_ng::Mapping::new(),
-        Some(_) => {
-            return Err(DocsError::FoldRefused {
-                path: PathBuf::from(file),
-                reason: "binding_reservations must map use-case ids to todo slugs".into(),
-            });
-        }
-    };
-    for case in inventory.use_cases().iter().filter(|case| {
-        case.file() == Path::new(file) && case.claim() == &crate::specs::Claim::Held(slug.clone())
-    }) {
-        let key = Value::String(case.reference().use_case.to_string());
-        let bound = bindings
-            .bindings()
-            .iter()
-            .any(|binding| binding.is_attached() && binding.use_case() == Some(case.reference()));
-        if bound {
-            reservations.remove(&key);
-        } else {
-            reservations.insert(key, Value::String(slug.to_string()));
-        }
-    }
-    if reservations.is_empty() {
-        mapping.remove("binding_reservations");
-    } else {
-        mapping.insert(
-            Value::String("binding_reservations".into()),
-            Value::Mapping(reservations),
-        );
-    }
-    if mapping.get("binding_reservations") == original.as_ref() {
-        return Ok(None);
-    }
-    let yaml = serde_yaml_ng::to_string(&mapping).map_err(|error| DocsError::FoldRefused {
-        path: PathBuf::from(file),
-        reason: error.to_string(),
-    })?;
-    Ok(Some(format!("---\n{yaml}---\n{}", split.body)))
+/// Folds `slug`'s pending carriers into the documentation of the working
+/// tree rooted at `repo_root`: clears it from `delivered_by`, replaces each
+/// live parent with its non-empty companion, removes each empty companion
+/// with its parent, unwraps its planned additions and applies its planned
+/// replacements. Every other todo's material is left as it is.
+///
+/// Refuses, changing nothing, when a carrier of `slug` cannot be folded
+/// without losing another todo's pending carriers (its `delivered_by`
+/// entry, planned blocks or companion), when a file naming `slug` has a
+/// malformed marker structure, and when `docs/` or a file to change lies
+/// outside the repository.
+///
+/// Use [`crate::specs::fold`] when folding a repository whose feature-spec
+/// `binding_reservations` must also be updated.
+pub fn fold(repo_root: &Path, slug: &TodoSlug) -> Result<FoldOutcome, DocsError> {
+    let started = Instant::now();
+    let folded = plan_tree(repo_root, slug)?;
+    apply_plan(&folded.root, slug, folded.changes, started)
 }
 
-/// The absolute path of repository-relative `rel`, refused unless its
-/// directory resolves inside `root` (canonical) and it is not itself a
-/// symbolic link.
+/// The absolute path of repository-relative `rel`, refused unless every
+/// component resolves inside `root` and is not a symbolic link.
 pub(super) fn confined(root: &Path, rel: &str) -> Result<PathBuf, DocsError> {
-    let outside = || DocsError::OutsideRepository {
-        path: root.join(rel),
-    };
-    let absolute = root.join(rel);
-    let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name()) else {
-        return Err(outside());
-    };
-    let parent = parent.canonicalize().map_err(|source| DocsError::Read {
-        path: parent.to_path_buf(),
-        source,
-    })?;
-    if !parent.starts_with(root) {
-        return Err(outside());
-    }
-    let target = parent.join(name);
-    match std::fs::symlink_metadata(&target) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(outside()),
-        _ => Ok(target),
-    }
+    crate::fsx::confined(root, Path::new(rel)).map_err(|error| match error {
+        FsError::Unconfined { path } => DocsError::OutsideRepository { path },
+        FsError::Read { path, source } => DocsError::Read { path, source },
+        other => DocsError::Write(other),
+    })
 }
 
 /// The changes folding `slug` makes: path to new text, or `None` to remove.

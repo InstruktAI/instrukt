@@ -468,7 +468,7 @@ fn fold(
         return Ok(None);
     }
     let reproduced = reproduced_from_parent(root, commit, parent, |tree_dir| {
-        let Ok(outcome) = instrukt_core::docs::fold(tree_dir, &todo) else {
+        let Ok(outcome) = instrukt_core::specs::fold(tree_dir, &todo) else {
             return Ok(None);
         };
         Ok(Some(
@@ -857,7 +857,7 @@ mod tests {
         let slug = TodoSlug::parse("shipped").unwrap();
         git::run(&tree_dir, ["init", "-q"]).unwrap();
         std::fs::copy(fold_root.path().join("index"), tree_dir.join(".git/index")).unwrap();
-        instrukt_core::docs::fold(&tree_dir, &slug).unwrap();
+        instrukt_core::specs::fold(&tree_dir, &slug).unwrap();
         let folded = std::fs::read_to_string(tree_dir.join("docs/project/spec/thing.md")).unwrap();
         repo.commit(
             "docs/project/spec/thing.md",
@@ -913,7 +913,7 @@ mod tests {
         git::run(&tree_dir, ["init", "-q"]).unwrap();
         std::fs::copy(fold_root.path().join("index"), tree_dir.join(".git/index")).unwrap();
         let outcome =
-            instrukt_core::docs::fold(&tree_dir, &TodoSlug::parse("shipped").unwrap()).unwrap();
+            instrukt_core::specs::fold(&tree_dir, &TodoSlug::parse("shipped").unwrap()).unwrap();
         assert_eq!(
             outcome.removed,
             [std::path::PathBuf::from(

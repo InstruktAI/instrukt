@@ -561,7 +561,7 @@ mod tests {
             assert_eq!(line, err.to_string(), "error_line altered stderr: {line}");
         }
 
-        // Wrapped inside WorkError::StateDb, DocsError::StateDb, DocsError::Config, and anyhow::Context.
+        // Wrapped inside WorkError::StateDb, DocsError::Config, and anyhow::Context.
         let wrapped_work: anyhow::Error =
             anyhow::Error::from(WorkError::StateDb(StateDbError::Behind {
                 path: path.clone(),
@@ -570,15 +570,6 @@ mod tests {
             }))
             .context("loading todos");
         assert!(is_version_refusal(&wrapped_work));
-
-        let wrapped_docs_db: anyhow::Error =
-            anyhow::Error::from(DocsError::StateDb(StateDbError::Newer {
-                path: path.clone(),
-                found: 99,
-                known: 53,
-            }))
-            .context("resolving docs");
-        assert!(is_version_refusal(&wrapped_docs_db));
 
         let wrapped_docs_cfg: anyhow::Error =
             anyhow::Error::from(DocsError::Config(ConfigError::OlderSchema {

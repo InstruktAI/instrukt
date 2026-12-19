@@ -3,7 +3,9 @@
 //! existence.
 
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
-use instrukt_core::interfaces::{InterfaceError, TodoExistence};
+use instrukt_core::interfaces::{
+    InterfaceError, TodoExistence, TodoTargetRecord, TodoTargetWorkspace,
+};
 use instrukt_runner::interfaces::{
     ActiveSessionBinding, ActiveTaskBinding, ActiveTodoSummary, AssignmentKind, AutomaticHolds,
     ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover, FleetRecord, HoldCause,
@@ -1214,6 +1216,84 @@ impl TodoExistence for WorkExistence {
             .map_err(|e| failed(e.to_string()))?;
         Ok(_session::find_in(&items, slug, true)
             .is_some_and(|i| items[i].record.status != TodoStatus::Removed))
+    }
+}
+
+impl TodoTargetWorkspace for Work {
+    fn target_workspace(
+        &self,
+        project: &ProjectSlug,
+        slug: &TodoSlug,
+    ) -> Result<Option<TodoTargetRecord>, InterfaceError> {
+        use instrukt_core::state_db::{
+            StateDbError, StateRead,
+            rusqlite::{OptionalExtension, params},
+        };
+        let failed = |message: String| InterfaceError {
+            module: "todos",
+            message,
+        };
+        // A documentation read inspects the work record; it never migrates it.
+        let Some(state) = StateRead::open(&self.home().opened(instrukt_core::home::Opening::Quiet))
+            .map_err(|e| failed(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let Some((todo_id, delivered_commit)): Option<(String, Option<String>)> = state
+            .conn()
+            .query_row(
+                "SELECT id, delivered_commit
+                 FROM todos
+                 WHERE project = ?1 AND slug = ?2
+                 ORDER BY CASE WHEN status IN ('active', 'iceboxed', 'structural_holder') THEN 0 ELSE 1 END, rowid DESC
+                 LIMIT 1",
+                params![project.as_str(), slug.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(StateDbError::sqlite(state.path()))
+            .map_err(|e| failed(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let branch: Option<String> = state
+            .conn()
+            .query_row(
+                "SELECT json_extract(evidence, '$.branch')
+                 FROM session_bindings
+                 WHERE todo_id = ?1
+                   AND json_extract(evidence, '$.assignment') = 'driver'
+                   AND json_extract(evidence, '$.lane') = 'work'
+                 ORDER BY attempt DESC
+                 LIMIT 1",
+                params![todo_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StateDbError::sqlite(state.path()))
+            .map_err(|e| failed(e.to_string()))?
+            .flatten();
+        let mut stmt = state
+            .conn()
+            .prepare("SELECT slug FROM todo_aliases WHERE todo_id = ?1 ORDER BY rowid")
+            .map_err(StateDbError::sqlite(state.path()))
+            .map_err(|e| failed(e.to_string()))?;
+        let raw_slugs: Vec<String> = stmt
+            .query_map(params![todo_id], |row| row.get::<_, String>(0))
+            .map_err(StateDbError::sqlite(state.path()))
+            .map_err(|e| failed(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StateDbError::sqlite(state.path()))
+            .map_err(|e| failed(e.to_string()))?;
+        let prior_slugs = raw_slugs
+            .into_iter()
+            .map(|alias| TodoSlug::parse(&alias).map_err(|e| failed(e.to_string())))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(TodoTargetRecord {
+            branch,
+            delivered_commit,
+            prior_slugs,
+        }))
     }
 }
 

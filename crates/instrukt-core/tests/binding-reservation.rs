@@ -2,10 +2,10 @@
 use std::path::Path;
 
 use instrukt_core::config::PROJECT_SCHEMA_VERSION;
-use instrukt_core::docs::{Corpus, DocsError, fold};
+use instrukt_core::docs::{Corpus, DocsError};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{SnippetId, TodoSlug, UseCaseId, UseCaseRef};
-use instrukt_core::specs::{Answer, RequestedBinding, Reservation};
+use instrukt_core::specs::{Answer, RequestedBinding, Reservation, fold};
 use instrukt_core::{fsx, git};
 
 const SPEC: &str = "project/demo/spec/feature/things/thing";
