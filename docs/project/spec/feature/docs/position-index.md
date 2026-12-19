@@ -108,6 +108,14 @@ names the `index.yaml`, the key and the offending value.
 | a `listed` id names a procedure declaring `subscriptions`; `index-listed-subscribed` directs removing it from `listed` because subscribed procedures are runner-activated and surfaced under Configured Responsibilities |
 | an `index.yaml` sits anywhere but a position's root |
 
+<!-- planned:company-scheduled-procedures -->
+A `listed` id naming a procedure that declares `schedule` is also a finding
+(`index-listed-scheduled`) directing its removal from `listed`, because
+scheduled procedures are runner-activated and surfaced automatically under
+Configured Responsibilities
+(`project/instrukt/spec/feature/publication/agent-entrypoints`).
+<!-- /planned:company-scheduled-procedures -->
+
 ### Notices
 
 A notice is reported with its file and code and never fails the run.

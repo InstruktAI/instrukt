@@ -309,6 +309,21 @@ profile, provider instance, or credential of its own. A name the machine's
 the profile; an empty list is a finding naming the company. A home without
 `profiles` uses the machine-wide mapping.
 
+<!-- planned:company-scheduled-procedures -->
+### Timezone
+
+`timezone` is an optional IANA timezone identifier (such as `Europe/Lisbon`) in
+`company.yaml` declaring the company's operating timezone for recurring
+scheduled procedures (`project/instrukt/spec/feature/runner/task-timing`). A
+blank or unrecognized timezone identifier is a validation finding naming
+`timezone` and is refused on configuration writes
+(`sdlc/principle/design-fundamentals`, Fail Fast). When omitted, scheduled
+procedures in that company home follow the host computer's local timezone.
+`instrukt config schema --company <name>` declares `timezone`, and runner
+admission reads it exclusively from the committed canonical default branch of
+the company repository alongside all other `company.yaml` fields.
+<!-- /planned:company-scheduled-procedures -->
+
 ## Use cases
 
 ### UC-CH1: Add a company to a computer
@@ -405,6 +420,18 @@ Then the runner admits the committed setting on its next evaluation
 But when a symbolic link is committed in place of the company's settings document
 Then runner admission refuses that document without following the link
 ```
+
+<!-- planned:company-scheduled-procedures -->
+### UC-CH10: Configure a company's timezone in its settings document
+
+```gherkin
+Given an operator configures a company home's settings document
+When they declare a valid IANA timezone identifier or omit timezone
+Then validation and configuration writes accept the document
+But when they supply a blank or unrecognized timezone identifier, or declare timezone in a global or project configuration layer
+Then validation reports the offending timezone declaration and configuration writes refuse it
+```
+<!-- /planned:company-scheduled-procedures -->
 
 ## Known caveats
 

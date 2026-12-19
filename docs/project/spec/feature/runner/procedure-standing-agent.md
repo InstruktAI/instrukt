@@ -52,6 +52,31 @@ assignment. The role's class and grants follow
 responsibility identity alone supplies no extra command grant. A human-lineage
 conversation is not adopted merely because it reads the same procedure in the same checkout.
 
+<!-- planned:company-scheduled-procedures -->
+### Scheduled standing responsibilities
+
+A delivered project-position procedure declaring `schedule`
+(`general/spec/snippet-authoring-schema`) resolves a dedicated standing
+responsibility keyed by `(canonical procedure ID, exact home, subject = none)`
+through the same keyed session continuity, rollover, and input-log delivery
+pipeline (`project/instrukt/principle/one-home-per-concern`).
+
+- **Execution home and role defaults.** A scheduled procedure in an admitted
+  company repository runs in `company:<name>` (`~/.instrukt/companies/<name>/`)
+  using `company.yaml`'s `profiles` and an effective role of its declared
+  `role` or `company-agent` when omitted. A scheduled procedure in an ordinary
+  project repository runs in `project:<slug>` using its declared `role` or
+  `event-handler` when omitted.
+- **Unattended, only-at-entry execution boundary.** Every scheduled procedure
+  assignment is system-origin, `unattended`, and only-at-entry (never
+  interrupting an active scheduled run mid-turn). Because a scheduled company
+  procedure runs unattended with no human speaker identity, MCP access uses
+  company-scoped credentials and refuses per-speaker personal browser OAuth
+  (`project/instrukt/spec/feature/runner/mcp-access`). Each wake carries the
+  procedure identity, home, resolved timezone, scheduled UTC and local
+  occurrence time, and whether the firing is a catch-up run.
+<!-- /planned:company-scheduled-procedures -->
+
 ### Serialized adapter resolution
 
 The runner durably accepts the activation and its pending event before any
@@ -404,6 +429,17 @@ When a matching local platform event arrives on that computer
 Then the standing agent starts in the platform's machine-local execution home with its procedure assignment and receives the event
 And no unrelated project checkout or company home substitutes for it and the agent acquires no company context
 ```
+
+<!-- planned:company-scheduled-procedures -->
+### UC-PSA32: Wake a scheduled company procedure in its own unattended standing session
+
+```gherkin
+Given a company repository with todos disabled publishes a delivered scheduled procedure
+When a scheduled occurrence becomes due in the company's timezone
+Then the runner starts or wakes one dedicated unattended only-at-entry standing session for that procedure in the company home with its company-scoped assignment and no human speaker identity
+And a subsequent due occurrence wakes that same standing session rather than starting a second session
+```
+<!-- /planned:company-scheduled-procedures -->
 
 ## Known caveats
 

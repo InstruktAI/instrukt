@@ -37,6 +37,13 @@ committed `company.yaml` capability projection.
 The root `AGENTS.md` also lists the project's own procedures that declare
 subscriptions, under “Configured Responsibilities”, whether or not events is
 enabled on the computer that renders it. No branding line is emitted.
+
+<!-- planned:company-scheduled-procedures -->
+The root `AGENTS.md` likewise lists the repository's delivered procedures that
+declare `schedule` under “Configured Responsibilities” with their declared cron
+schedule and missed-run policy, whether or not the runner is active on the
+rendering computer (`general/spec/snippet-authoring-schema`).
+<!-- /planned:company-scheduled-procedures -->
 instrukt writes no project override instruction file, such as Codex's
 `AGENTS.override.md`: the root `AGENTS.md` is the only instruction file
 generated in a repository (`general/policy/agent-artifact-governance`). An

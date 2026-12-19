@@ -96,6 +96,48 @@ or preparer to wake. The broker owns pending work across interruptions
 (`project/instrukt/principle/one-home-per-concern`,
 `project/instrukt/spec/domain/runner`).
 
+<!-- planned:company-scheduled-procedures -->
+### Scheduled procedures
+
+On each runner wake (`instrukt tick` and `instrukt run`'s periodic wake),
+whenever `runner.runtime` is configured, the runner evaluates every delivered
+published project-position procedure carrying `schedule`
+(`general/spec/snippet-authoring-schema`), independently of `modules.todos`,
+`runner.autostart`, and `modules.events`. Pending new scheduled procedures are
+excluded until delivered; a delivered procedure with pending changes continues
+on its current delivered schedule until folded.
+
+- **Home and timezone resolution.** A scheduled procedure published from an
+  admitted company repository (`company_repository: true`, matching an admitted
+  company home `~/.instrukt/companies/<name>/`) resolves its execution home to
+  `company:<name>` and evaluates its five-field cron expression in that
+  company's committed `company.yaml` `timezone` (falling back to the host
+  computer's local timezone when omitted), with that timezone's daylight-saving
+  rules (`project/instrukt/spec/feature/configuration/company-homes`). A
+  scheduled procedure published from an ordinary adopted project repository
+  resolves its execution home to `project:<slug>` and evaluates in the host
+  computer's local timezone. An absent or unadmitted home fails visibly without
+  substituting another home or computer.
+- **Due-time and catch-up evaluation.** Scheduled procedures share the same
+  five-field cron evaluator, 60-second on-time window, 366-day lookback,
+  `catch_up: once | skip` (default `once`), and `INSTRUKT_NOW` clock override
+  as task timing. On the first wake observing a scheduled procedure with no
+  prior recorded firing for `(canonical procedure ID, exact home)`, only the
+  window since the previous wake (or the current on-time minute when no
+  previous wake exists) is eligible, so publishing a new scheduled procedure
+  never backfills pre-publication occurrences.
+- **Durable occurrence tracking and coalescing.** The runner records the last
+  selected UTC occurrence per `(canonical procedure ID, exact home)` in
+  `state/instrukt.db` (`project/instrukt/principle/one-home-per-concern`) and
+  hands each due occurrence to the procedure's dedicated standing session
+  (`project/instrukt/spec/feature/runner/procedure-standing-agent`) before
+  runtime delivery. When a newer occurrence becomes due while an earlier
+  scheduled wake for the same `(canonical procedure ID, exact home)` is still
+  pending and unentered, the newer occurrence supersedes that unentered wake so
+  an unavailable runtime or slow turn never accumulates a backlog of stale
+  cron wakes.
+<!-- /planned:company-scheduled-procedures -->
+
 ### Scheduler locations and active wake-up
 
 Wake-up files, registration and generated environments follow the single
@@ -185,6 +227,25 @@ When the developer approves that plan
 Then the first eligible pickup wakes that conversation to run the task
 And after success further wake-ups leave the task delivered without another run
 ```
+
+<!-- planned:company-scheduled-procedures -->
+### UC-TT8: Evaluate scheduled procedures in their home timezone independently of todos
+
+```gherkin
+Scenario Outline: Evaluate a company's scheduled procedure in its configured timezone
+  Given a company repository with todos disabled publishes a delivered procedure with a cron schedule and <policy> missed-run policy
+  And the company's committed settings declare a valid IANA timezone different from the host timezone
+  And runner.runtime is configured
+  When a runner wake arrives <timing>
+  Then <outcome>
+
+  Examples:
+    | policy | timing                                                           | outcome                                                                                   |
+    | once   | at the scheduled minute in the company timezone                  | one occurrence is accepted for the procedure's dedicated company standing session         |
+    | once   | after several occurrences passed in the company timezone         | one catch-up occurrence is accepted for the procedure's dedicated company standing session |
+    | skip   | after several occurrences passed in the company timezone         | no occurrence is accepted for the missed runs                                             |
+```
+<!-- /planned:company-scheduled-procedures -->
 
 ## Known caveats
 

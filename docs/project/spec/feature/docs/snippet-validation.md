@@ -73,6 +73,24 @@ and role-list lookup run only when the project explicitly declares
 `workflow.domain` or contains a non-subscribed project procedure declaring a
 `role`. With todos off that lookup does not run.
 
+<!-- planned:company-scheduled-procedures -->
+Scheduled procedures (`schedule` and optional `catch_up: once | skip` in
+frontmatter, `general/spec/snippet-authoring-schema`) follow the same
+structural validation boundary:
+
+- `schedule` and `catch_up` are accepted only on `procedure` snippets in the
+  project position (`docs/project/procedure/`), never on non-procedure snippet
+  types and never in `docs/system/` or `docs/domain/<x>/`.
+- `schedule` must be a valid five-field cron expression; `catch_up` is
+  permitted only beside `schedule` and accepts only `once` or `skip`.
+- `schedule` is mutually exclusive with `activation_trigger` and
+  `subscriptions`, and subscription-only fields remain rejected without
+  `subscriptions`.
+- Like subscribed procedures, a scheduled procedure's `role` is independent of
+  workflow role lists and its launch-root status exempts it from the
+  unreferenced-snippet notice.
+<!-- /planned:company-scheduled-procedures -->
+
 Procedure `dispatch` is removed from frontmatter. Selection is validated in
 `agents.yaml` under `project/instrukt/spec/feature/configuration/agent-selection`;
 model names are open, never checked against a compiled adapter catalogue. `requires` is not snippet frontmatter: it is the project
@@ -285,6 +303,18 @@ And fails non-zero
 When a snippet declares an unrecognized `visibility` value
 Then validation reports `frontmatter-visibility-invalid` naming the file and value and fails non-zero
 ```
+
+<!-- planned:company-scheduled-procedures -->
+### UC-SV10: Validate scheduled procedure frontmatter and confine it to project and company repositories
+
+```gherkin
+Given a project or company repository holds a procedure under docs/project/procedure/ with a valid five-field cron schedule and optional catch_up of once or skip
+When a developer validates the repository's documentation
+Then validation accepts the scheduled procedure without requiring workflow membership or an index entry
+But when schedule or catch_up appears in docs/system/ or docs/domain/, on a non-procedure snippet, beside activation_trigger or subscriptions, with catch_up lacking schedule, or with an invalid cron expression or catch_up value
+Then validation reports the offending finding and fails non-zero
+```
+<!-- /planned:company-scheduled-procedures -->
 
 ## Known caveats
 
