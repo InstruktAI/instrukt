@@ -61,6 +61,10 @@ static TEST_RUNTIME: RuntimeDeclaration = RuntimeDeclaration {
 };
 static TEST_RUNTIMES: [&RuntimeDeclaration; 1] = [&TEST_RUNTIME];
 
+pub(super) fn install_test_runtimes() {
+    install_runtime_declarations(&TEST_RUNTIMES);
+}
+
 struct RecordingConnector {
     fetches: AtomicUsize,
 }

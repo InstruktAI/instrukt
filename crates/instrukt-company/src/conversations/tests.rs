@@ -531,6 +531,7 @@ fn dummy_runtime_start(key: &str, thread_id: &str, command_id: &str) -> RuntimeS
 }
 
 fn bound_before_start(session: &SessionRef) -> (tempfile::TempDir, Home) {
+    turn_file_flow::install_test_runtimes();
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
     let home = Home::at_user_home(root.path().to_path_buf());
     let state = RunnerState::new(&home);
@@ -551,7 +552,7 @@ fn bound_before_start(session: &SessionRef) -> (tempfile::TempDir, Home) {
     let request = dummy_runtime_start(&binding.semantic_key, session.id.as_str(), "cmd-open");
     let invocation =
         instrukt_runner::keyed::RuntimeInvocation::acquire(&home, Duration::from_secs(5)).unwrap();
-    let _ = instrukt_runner::keyed::start(
+    let err = instrukt_runner::keyed::start(
         &adapter,
         &instrukt_runner::runtime::RuntimeAssignment {
             bindings: None,
@@ -562,6 +563,14 @@ fn bound_before_start(session: &SessionRef) -> (tempfile::TempDir, Home) {
             turn_files: &[],
             now: "2026-11-20T10:00:00Z".parse().unwrap(),
         },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            instrukt_runner::sessions::SessionsError::Runtime(RuntimeError::Unavailable { .. })
+        ),
+        "expected verify_start unavailable refusal so binding stays unaccepted, got: {err:?}"
     );
     (root, home)
 }
@@ -614,6 +623,7 @@ fn a_session_no_binding_names_is_no_conversations() {
 
 #[test]
 fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
+    turn_file_flow::install_test_runtimes();
     let active_session: SessionRef = "t3:thread-active".parse().unwrap();
     let retired_session: SessionRef = "t3:thread-retired".parse().unwrap();
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
