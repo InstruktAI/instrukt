@@ -351,12 +351,7 @@ pub fn wait_generated(env: &TestEnv, of: &str) -> LastGeneration {
     let mut ended = None;
     wait_until(&format!("the generation of {of} to end"), || {
         ended = last_generation(env).filter(|last| {
-            last.sha == of
-                && !matches!(
-                    last.state,
-                    instrukt_blueprint::GenerationState::Running
-                        | instrukt_blueprint::GenerationState::Orphaned
-                )
+            last.sha == of && !matches!(last.state, instrukt_blueprint::GenerationState::Running)
         });
         ended.is_some()
     });
