@@ -45,8 +45,10 @@ pub struct FakeRuntimeAdapter {
     pub config: FakeRuntimeConfig,
     next_id: AtomicUsize,
     pub created: Mutex<Vec<SessionRef>>,
+    pub created_command_ids: Mutex<Vec<String>>,
     pub captured: Mutex<Vec<(String, Vec<TurnFile>)>>,
     pub sent: Mutex<Vec<(SessionRef, String)>>,
+    pub override_thread: Mutex<Option<Thread>>,
     pub on_dispatched: Mutex<Option<watch::Sender<bool>>>,
 }
 
@@ -56,8 +58,10 @@ impl FakeRuntimeAdapter {
             config,
             next_id: AtomicUsize::new(1),
             created: Mutex::new(Vec::new()),
+            created_command_ids: Mutex::new(Vec::new()),
             captured: Mutex::new(Vec::new()),
             sent: Mutex::new(Vec::new()),
+            override_thread: Mutex::new(None),
             on_dispatched: Mutex::new(None),
         }
     }
@@ -142,6 +146,11 @@ impl RuntimeAdapter for FakeRuntimeAdapter {
         let session: SessionRef = raw_id
             .parse()
             .map_err(|err| RuntimeError::Refused(format!("{err}")))?;
+        if let Some(native) = request.native_launch.as_ref()
+            && let Ok(mut list) = self.created_command_ids.lock()
+        {
+            list.push(native.command_id.clone());
+        }
         if let Ok(mut list) = self.created.lock() {
             list.push(session.clone());
         }
@@ -222,6 +231,11 @@ impl RuntimeAdapter for FakeRuntimeAdapter {
     }
 
     fn read_state(&self, session: &SessionRef) -> Result<Thread, RuntimeError> {
+        if let Ok(guard) = self.override_thread.lock()
+            && let Some(thread) = guard.as_ref()
+        {
+            return Ok(thread.clone());
+        }
         if let Some(fixed) = &self.config.fixed_thread {
             return Ok(fixed.clone());
         }

@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use instrukt_company::RegisteredKind;
 use instrukt_company::conversations::{
-    ConversationError, ExplicitReply, InboundConversationMessage, MAX_SETTLED_TURNS_PER_BINDING,
-    Ports, prune_settled_turns, send_explicit_reply,
+    ConversationError, ExplicitReply, InboundConversationMessage, Ports, prune_settled_turns,
+    send_explicit_reply,
 };
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CallMode, CapturedSource, Connector, ConnectorError,
@@ -1268,89 +1268,158 @@ fn prune_settled_turns_partitions_by_registration_and_only_marks_matching_bindin
         KeyedOutcome::Ack
     );
 
-    // Seed enough old settled turns under registration A's stored conversation
-    // to trigger pruning, leaving registration B's single settled turn untouched.
-    let db = StateDb::open(&home)?;
-    let conv_a: String = db.conn().query_row(
-        "SELECT conversation FROM conversation_turns WHERE message = 'm-a-seed'",
-        [],
-        |r| r.get(0),
-    )?;
-    let conv_b: String = db.conn().query_row(
-        "SELECT conversation FROM conversation_turns WHERE message = 'm-b-seed'",
-        [],
-        |r| r.get(0),
-    )?;
-    drop(db);
-    assert_ne!(conv_a, conv_b);
+    // Settle registration A's turn at `base` (older than retention) and
+    // registration B's turn 24h before `prune_now` (recent) through public replies.
+    let sessions = created_sessions(&adapter);
+    assert_eq!(sessions.len(), 2);
+    let session_a = sessions[0].clone();
+    let session_b = sessions[1].clone();
+    let cmd_a = adapter.created_command_ids.lock().unwrap()[0].clone();
+    let cmd_b = adapter.created_command_ids.lock().unwrap()[1].clone();
+
+    let completed_thread =
+        |session: SessionRef, cmd_id: &str, at: Timestamp| -> instrukt_runner::runtime::Thread {
+            instrukt_runner::runtime::Thread {
+                session,
+                project_id: Some("proj-1".into()),
+                title: Some("Acme".into()),
+                lifecycle: instrukt_runner::runtime::ThreadLifecycle::from_observation(
+                    instrukt_runner::runtime::SessionState::InputReady,
+                    instrukt_runner::runtime::Presence::Present,
+                    None,
+                )
+                .unwrap(),
+                branch: None,
+                worktree: None,
+                provider: None,
+                model: None,
+                interrupted: false,
+                settled: false,
+                settled_at: None,
+                native_status: instrukt_runner::runtime::SessionState::InputReady
+                    .as_str()
+                    .to_owned(),
+                run_id: None,
+                recent_turns: vec![instrukt_runner::runtime::ObservedTurn {
+                    run_id: instrukt_core::ids::RunId::parse("run-1").unwrap(),
+                    input_id: Some(instrukt_core::ids::InputId::parse(cmd_id).unwrap()),
+                    state: instrukt_runner::runtime::TurnState::Completed {
+                        started_at: at,
+                        completed_at: at,
+                    },
+                }],
+                activity: None,
+            }
+        };
 
     let prune_now: Timestamp = "2026-12-01T00:00:00Z".parse()?;
-    let recent_settled = (prune_now - SignedDuration::from_hours(24)).to_string();
-    let mut db = StateDb::open(&home)?;
-    let path = db.path().to_path_buf();
-    db.write::<_, StateDbError>(|tx| {
-        tx.execute(
-            "UPDATE conversation_turns SET attempt_status = 'settled', replied_at = ?1, settled_at = ?1 WHERE message = 'm-a-seed'",
-            [base.to_string()],
-        )
-        .map_err(StateDbError::sqlite(&path))?;
-        tx.execute(
-            "UPDATE conversation_turns SET attempt_status = 'settled', replied_at = ?1, settled_at = ?1 WHERE message = 'm-b-seed'",
-            [recent_settled],
-        )
-        .map_err(StateDbError::sqlite(&path))?;
-        for i in 0..(MAX_SETTLED_TURNS_PER_BINDING + 2) {
-            let ts = (base + SignedDuration::from_secs(i + 1)).to_string();
-            tx.execute(
-                "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_is_admin,is_direct,attempt_status,retry_count,dispatch_command_id,boundary,reply_reference,replied_at,settled_at,updated_at)
-                 VALUES ('acme','teams',?1,?2,'oid-ada','Ada',0,0,'settled',0,?3,'0123456789abcdef0123456789abcdef',?4,?5,?5,?5)",
-                params![conv_a, format!("m-a-{i}"), format!("cmd-a-{i}"), env_a, ts],
-            )
-            .map_err(StateDbError::sqlite(&path))?;
-        }
-        Ok(())
-    })?;
-    drop(db);
-
-    let removed = prune_settled_turns(&home, prune_now)?;
-    assert!(removed >= 3);
-
-    let db = StateDb::open(&home)?;
-    let b_turns: i64 = db.conn().query_row(
-        "SELECT COUNT(*) FROM conversation_turns WHERE conversation = ?1",
-        [&conv_b],
-        |r| r.get(0),
+    let recent_settled = prune_now - SignedDuration::from_hours(24);
+    send_reply(
+        &home,
+        &rec_id,
+        &session_b,
+        adapter.as_ref(),
+        Some("19:chat@thread.v2"),
+        "reply B",
+        recent_settled,
     )?;
+    *adapter.override_thread.lock().unwrap() =
+        Some(completed_thread(session_b.clone(), &cmd_b, recent_settled));
     assert_eq!(
-        b_turns, 1,
-        "registration B turns must not be pruned by registration A"
+        deliver_incoming(
+            &home,
+            &rec_id,
+            Arc::clone(&adapter),
+            make_incoming(
+                "19:chat@thread.v2",
+                "m-b-seed",
+                "oid-ada",
+                false,
+                &reg_b,
+                &env_b,
+                base
+            ),
+            recent_settled,
+        )?,
+        KeyedOutcome::Ack
     );
 
-    let mut pruned_flags: Vec<(String, i64)> = Vec::new();
-    let mut stmt = db.conn().prepare(
-        "SELECT conversation, turns_pruned FROM connected_conversations WHERE company = 'acme' AND connector = 'teams'",
+    // Switch config back to registration A briefly to reply and settle registration A's turn at `base`.
+    write_teams_home(
+        &home,
+        &acme,
+        TeamsHomeSpec {
+            ingress_url: "https://ingress.example.test",
+            tenant_id: TENANT_A,
+            app_id: APP_A,
+            session_scope: Some("company"),
+        },
     )?;
-    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-        pruned_flags.push(row?);
-    }
-    let b_tag = conv_b
-        .strip_prefix("push:")
-        .and_then(|s| s.split(':').next())
-        .ok_or("missing tag on conv_b")?;
-    let a_tag = conv_a
-        .strip_prefix("push:")
-        .and_then(|s| s.split(':').next())
-        .ok_or("missing tag on conv_a")?;
-    let a_pruned = pruned_flags
-        .iter()
-        .find(|(c, _)| c.contains(a_tag))
-        .map(|(_, p)| *p);
-    let b_pruned = pruned_flags
-        .iter()
-        .find(|(c, _)| c.contains(b_tag))
-        .map(|(_, p)| *p);
-    assert_eq!(a_pruned, Some(1));
-    assert_eq!(b_pruned, Some(0));
+    *adapter.override_thread.lock().unwrap() = None;
+    send_reply(
+        &home,
+        &rec_id,
+        &session_a,
+        adapter.as_ref(),
+        Some("19:chat@thread.v2"),
+        "reply A",
+        base,
+    )?;
+    *adapter.override_thread.lock().unwrap() =
+        Some(completed_thread(session_a.clone(), &cmd_a, base));
+    assert_eq!(
+        deliver_incoming(
+            &home,
+            &rec_id,
+            Arc::clone(&adapter),
+            make_incoming(
+                "19:chat@thread.v2",
+                "m-a-seed",
+                "oid-ada",
+                false,
+                &reg_a,
+                &env_a,
+                base
+            ),
+            base,
+        )?,
+        KeyedOutcome::Ack
+    );
+    *adapter.override_thread.lock().unwrap() = None;
+
+    let removed = prune_settled_turns(&home, prune_now)?;
+    assert_eq!(
+        removed, 1,
+        "only registration A's expired settled turn must be pruned"
+    );
+
+    // Evaluate cold membership under company `acme` scope on the same state DB.
+    fsx::write(
+        home.root()
+            .parent()
+            .ok_or("missing home parent")?
+            .join("company.yaml"),
+        format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\n"),
+    )?;
+    let ports = Ports::new(reply_builders(), CallMeter::new());
+    let mem = ports.cold_membership(&home)?;
+    let unknown = instrukt_core::ids::InputId::parse("cmd-unknown")?;
+    let known_b = instrukt_core::ids::InputId::parse(&cmd_b)?;
+    assert_eq!(
+        mem.input(&session_a, Some(&unknown), None),
+        instrukt_runner::interfaces::Membership::Unavailable,
+        "registration A's binding must be marked turns_pruned = 1"
+    );
+    assert_eq!(
+        mem.input(&session_b, Some(&unknown), None),
+        instrukt_runner::interfaces::Membership::NotMember,
+        "registration B's binding must remain turns_pruned = 0"
+    );
+    assert_eq!(
+        mem.input(&session_b, Some(&known_b), None),
+        instrukt_runner::interfaces::Membership::Confirmed,
+        "registration B's settled turn must remain unpruned"
+    );
     Ok(())
 }
 
@@ -1754,15 +1823,15 @@ fn explicit_reply_stops_between_pieces_when_registration_changes_and_does_not_se
         "must stop immediately before posting piece 2"
     );
 
-    let db = StateDb::open(&home)?;
-    let replied_at: Option<String> = db.conn().query_row(
-        "SELECT replied_at FROM conversation_turns WHERE message = 'm-split'",
-        [],
-        |r| r.get(0),
-    )?;
+    let status = instrukt_company::conversations::status_at(&home, now)?;
     assert!(
-        replied_at.is_none(),
-        "partial failed reply must NOT settle turn"
+        status
+            .conversations
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|c| c.company == "acme" && c.connector == "teams" && c.pending_messages == 1),
+        "partial failed reply must NOT settle turn: {status:?}"
     );
     Ok(())
 }

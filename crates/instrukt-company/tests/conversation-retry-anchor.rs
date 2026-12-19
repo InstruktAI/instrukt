@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use instrukt_company::conversations::{
-    AttemptStatus, FAILED_RETRY_DELAY, InboundConversationMessage, Ports, key,
+    AttemptStatus, FAILED_RETRY_DELAY, InboundConversationMessage, Ports,
 };
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
     ContextSelector, Declaration, Declared, Inbox, Incoming, Kind, Limits, Place, SecretResolver,
+    Sender,
 };
 use instrukt_core::config::{
     Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, Env, GLOBAL_SCHEMA_VERSION,
@@ -19,9 +20,8 @@ use instrukt_core::config::{
     install_runtime_declarations,
 };
 use instrukt_core::home::Home;
-use instrukt_core::ids::{InputId, ProjectSlug, RunId, SessionRef};
+use instrukt_core::ids::{InputId, ProjectSlug, RunId};
 use instrukt_core::state_db::StateDb;
-use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::consumers::{KeyedDelivery, KeyedOutcome};
 use instrukt_runner::interfaces::{CompanyPorts, CompanyStart, ConversationConsumerContext};
 use instrukt_runner::runtime::{
@@ -83,18 +83,28 @@ impl Connector for StubConnector {
     }
 
     async fn admit(&self, _sender: &str) -> Admission {
-        Admission::NotOwn
+        Admission::Admitted(Sender {
+            name: "Ada".into(),
+            email: None,
+            is_admin: false,
+        })
     }
 
     async fn capture(
         &self,
         _conversation: &str,
         _message: &str,
-        _text: &str,
+        text: &str,
         _context: instrukt_connector::RequestContext<'_>,
         _selector: &mut dyn ContextSelector,
     ) -> Result<CapturedSource, ConnectorError> {
-        Err(ConnectorError::new("unused in reattached retry test"))
+        Ok(CapturedSource {
+            display: None,
+            fallback_label: None,
+            text: text.to_owned(),
+            selected_newest_first: Vec::new(),
+            attachments: None,
+        })
     }
 
     async fn answer(
@@ -228,66 +238,10 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
     );
     let current = Current::new(candidate.generation);
 
-    let session: SessionRef = "t3:s-retry-anchor".parse().unwrap();
     let t0: Timestamp = "2030-01-01T10:08:00Z".parse().unwrap();
-    let semantic_key = key(&acme, "slack", "D26");
-    let t0_stamp = format!("{t0:.9}");
-    let mut db = StateDb::open(&home).unwrap();
-    db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
-        tx.execute(
-            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,request,session,role,session_scope,turns_pruned)
-             VALUES ('acme','slack','D26',?1,NULL,?2,'company-agent','conversation',0)",
-            params![semantic_key, session.to_string()],
-        )
-        .unwrap();
-        tx.execute(
-            "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,is_direct,attempt_status,retry_count,dispatch_command_id,observed_run_id,boundary,packet_ref,failure,updated_at)
-             VALUES ('acme','slack','D26','m1','U1','Ada',NULL,0,1,'dispatched',0,'cmd-1',NULL,'0123456789abcdef0123456789abcdef',NULL,NULL,?1)",
-            params![t0_stamp],
-        )
-        .unwrap();
-        Ok(())
-    })
-    .unwrap();
-    drop(db);
 
-    let thread = Thread {
-        session: session.clone(),
-        project_id: None,
-        title: Some("Acme".into()),
-        lifecycle: ThreadLifecycle::from_observation(
-            SessionState::InputReady,
-            Presence::Present,
-            None,
-        )
-        .unwrap(),
-        branch: None,
-        worktree: None,
-        provider: None,
-        model: None,
-        interrupted: false,
-        settled: false,
-        settled_at: None,
-        native_status: SessionState::InputReady.as_str().to_owned(),
-        run_id: None,
-        recent_turns: vec![ObservedTurn {
-            run_id: RunId::parse("run-1").unwrap(),
-            input_id: Some(InputId::parse("cmd-1").unwrap()),
-            state: TurnState::Failed {
-                started_at: Some(t0),
-                completed_at: t0,
-            },
-        }],
-        activity: None,
-    };
-    let adapter: Arc<dyn RuntimeAdapter> = Arc::new(FakeRuntimeAdapter::new(FakeRuntimeConfig {
-        fixed_thread: Some(thread),
-        accepted_start: true,
-        supports_capabilities: false,
-        resolve_project_id: None,
-        refuse_create: true,
-        ..FakeRuntimeConfig::default()
-    }));
+    let fake_adapter = Arc::new(FakeRuntimeAdapter::new(FakeRuntimeConfig::default()));
+    let adapter: Arc<dyn RuntimeAdapter> = Arc::clone(&fake_adapter) as Arc<dyn RuntimeAdapter>;
     let runtimes = RuntimeRegistry::new().with(Arc::new(StubRuntimeFactory { adapter }));
 
     // Reactive clock: returns t0 while retry_count == 0 and jumps +10 min the
@@ -362,19 +316,58 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
             reply_reference: None,
         },
     };
-    let delivery = KeyedDelivery {
+    let make_delivery = |delivered| KeyedDelivery {
         payload: serde_json::to_vec(&wire).unwrap(),
         sequence: 1,
-        delivered: 3,
+        delivered,
         published: t0,
     };
-    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let outcome = rt.block_on(handler.handle(delivery, shutdown_rx));
+
+    // Pass 1: establish the conversation binding and dispatched turn through the public handler.
+    let (shutdown_tx1, shutdown_rx1) = watch::channel(false);
+    *fake_adapter.on_dispatched.lock().unwrap() = Some(shutdown_tx1);
+    let _ = rt.block_on(handler.handle(make_delivery(1), shutdown_rx1));
+    *fake_adapter.on_dispatched.lock().unwrap() = None;
+    let session = fake_adapter.created.lock().unwrap()[0].clone();
+    let cmd_id = fake_adapter.created_command_ids.lock().unwrap()[0].clone();
+
+    // Pass 2: the dispatched turn ends in failure at t0; the reactive clock jumps +10 min on commit.
+    *fake_adapter.override_thread.lock().unwrap() = Some(Thread {
+        session,
+        project_id: Some("proj-1".into()),
+        title: Some("Acme".into()),
+        lifecycle: ThreadLifecycle::from_observation(
+            SessionState::InputReady,
+            Presence::Present,
+            None,
+        )
+        .unwrap(),
+        branch: None,
+        worktree: None,
+        provider: None,
+        model: None,
+        interrupted: false,
+        settled: false,
+        settled_at: None,
+        native_status: SessionState::InputReady.as_str().to_owned(),
+        run_id: None,
+        recent_turns: vec![ObservedTurn {
+            run_id: RunId::parse("run-1").unwrap(),
+            input_id: Some(InputId::parse(&cmd_id).unwrap()),
+            state: TurnState::Failed {
+                started_at: Some(t0),
+                completed_at: t0,
+            },
+        }],
+        activity: None,
+    });
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let outcome = rt.block_on(handler.handle(make_delivery(3), shutdown_rx));
     drop(handler);
     drop(supervision);
 
