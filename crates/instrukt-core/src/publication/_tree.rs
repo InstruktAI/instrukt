@@ -119,11 +119,13 @@ pub(super) fn stage_units(
 /// Writes staged files directly into a private staging directory that is later
 /// swapped into place whole by [`super::_tx::Transaction::replace_dir`].
 ///
-/// Avoiding per-file temp-file/`sync_all`/rename barriers (`atomic_write`)
-/// prevents hundreds of serial `F_FULLFSYNC` flushes on macOS during a single
-/// publication while keeping the `fsx` write fence enforced; the transaction's
-/// subsequent `atomic_write` metadata commits (`index.yaml`, claims, release
-/// record) flush durability after the directory swaps.
+/// Atomic reader visibility comes from swapping the freshly populated directory
+/// with a single rename while still enforcing the `fsx` write fence on each
+/// file. Staged files are intentionally written without per-file `sync_all`
+/// (`F_FULLFSYNC` on macOS) because published docs are regenerable outputs and
+/// per-file barriers cost hundreds of serial disk flushes; only the
+/// transaction's subsequent `atomic_write` metadata commits (`index.yaml`,
+/// claims, release record) are individually synced to disk.
 fn stage_files<'a>(
     entries: impl Iterator<Item = (&'a str, &'a [u8])>,
     root: &Path,
