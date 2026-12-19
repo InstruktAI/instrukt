@@ -72,15 +72,6 @@ IDs reports each of them.
   pending material. Entries are ordered by taxonomy (principle, concept,
   policy, procedure, design, spec, adr), then scope, then id.
 
-<!-- planned-change:company-procedure-subscriptions-and-authoring -->
-- **Advisory schedule metadata:** a delivered procedure declaring
-  `default_schedule` (`general/spec/snippet-authoring-schema`) carries an
-  advisory suffix `(default schedule: <expr>, catch_up: <once|skip>)` on its
-  index line (omitting `catch_up` or defaulting it to `once` when omitted), so
-  `instrukt docs index --areas procedure` (optionally narrowed by `--domain` or
-  `--project`) deterministically surfaces ready-to-configure recurring
-  procedures without activating any schedule on its own.
-<!-- change:company-procedure-subscriptions-and-authoring -->
 - **Advisory routine metadata:** a delivered procedure declaring
   `default_schedule` (`general/spec/snippet-authoring-schema`) carries an
   advisory suffix `(default schedule: <expr>, catch_up: <once|skip>)` on its
@@ -92,7 +83,6 @@ IDs reports each of them.
   deterministically surfaces ready-to-configure recurring and event-driven
   procedures without mutating `company.yaml` or activating any routine on its
   own.
-<!-- /planned-change:company-procedure-subscriptions-and-authoring -->
 - **Shape:** a header naming the available filters, the entries, a closing
   line directing the caller to `instrukt docs get` with the ids of interest,
   and a note explaining the pending suffixes and the `--target` view.
@@ -420,7 +410,6 @@ And it receives only `public` snippets from `company-beta` (with `company-beta`'
 And requesting a `local` or `internal` snippet of `company-beta` directly fails as an unknown id without disclosing its existence
 ```
 
-<!-- planned:company-procedure-subscriptions-and-authoring -->
 ### UC-DR16: An agent discovers ready-to-configure routines with their advisory schedules and subscriptions
 
 ```gherkin
@@ -429,7 +418,6 @@ When an agent acting for a company administrator or operator lists published pro
 Then each delivered procedure declaring advisory routine metadata displays its advisory default schedule and catch-up policy and/or its advisory default subscription patterns on its index line
 And listing procedures mutates no company configuration and activates no routine on its own
 ```
-<!-- /planned:company-procedure-subscriptions-and-authoring -->
 
 ## Known caveats
 

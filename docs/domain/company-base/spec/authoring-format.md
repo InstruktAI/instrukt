@@ -73,6 +73,38 @@ closure, and do not nest index files inside subject folders. A document needed
 only by one procedure belongs in that procedure's `## Required reads` rather
 than in `expanded` or `listed`.
 
+### Procedure shapes
+
+Company procedures take one of three shapes depending on how they are invoked:
+
+- **Plain SOP (`docs/project/procedure/` with no trigger):** A reusable
+  operating procedure read on demand or required by other company procedures
+  via `## Required reads`.
+- **Triggered procedure (`activation_trigger` frontmatter):** An on-demand
+  procedure carrying a short cue describing when an agent should pull it in
+  during a conversation. Never list a triggered procedure redundantly under
+  `listed` in `docs/project/index.yaml`.
+- **Company-configured automated procedure (recurring schedule and/or
+  company-scoped event subscriptions):** Configured operationally in
+  committed `company.yaml` under `procedures.<key>` (never by writing schedules
+  or subscriptions into company Markdown prose or frontmatter) and projected
+  into **Company Capabilities** (active and paused routines plus company
+  timezone):
+  - **Out-of-the-box domain routine:** When a shared domain procedure fits as
+    written, the live operations agent points `procedures.<key>.procedure`
+    directly at that shared domain procedure with no wrapper document under
+    `docs/project/procedure/`.
+  - **Custom company override:** When the company wants tailored rules on top
+    of (or replacing) a shared routine, author a `visibility: local` procedure
+    under `docs/project/procedure/<name>.md` (optionally extending the shared
+    domain procedure via `## Required reads`, which stays valid on the company
+    computer while `visibility: local` excludes the override from the published
+    standalone company skill). Hand off the operational `company.yaml` change
+    (pointing `procedures.<key>.procedure` to the override, or enabling,
+    pausing, rescheduling, or subscribing it) to the documented live operations
+    agent (for example `@office`) via `company-base/procedure/route-work` —
+    never edit `company.yaml` directly from cloud sessions.
+
 ### References and prerequisites
 
 Name a document by its canonical id. In `## Required reads` and `## See Also`,
@@ -83,12 +115,16 @@ needs before using the document. Require a subject folder's overview when one
 exists, then only additional prerequisites not already in that closure. Keep
 the dependency graph acyclic.
 
-Keep all document references self-contained within the company's own documents,
-including every transitive prerequisite; never reference external documentation
-sets or other companies. External links pointing to the company's own file
-storage are allowed in prose or `## See Also` to cite where a source lives. Use
-a canonical id for a prose citation, `## Required reads` for an actual
-prerequisite, and `## See Also` for mere related reading.
+Keep all `internal` and `public` document references self-contained within the
+company's own documents, including every transitive prerequisite; never
+reference external documentation sets or other companies from `internal` or
+`public` documents. A `visibility: local` procedure override running on the
+company computer may require a shared domain procedure in `## Required reads`
+because `visibility: local` excludes it from the published standalone company
+skill. External links pointing to the company's own file storage are allowed in
+prose or `## See Also` to cite where a source lives. Use a canonical id for a
+prose citation, `## Required reads` for an actual prerequisite, and
+`## See Also` for mere related reading.
 
 ### Source records
 

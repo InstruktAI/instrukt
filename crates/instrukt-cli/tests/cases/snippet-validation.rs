@@ -1157,3 +1157,97 @@ fn advisory_default_schedule_and_catch_up_are_validated_on_procedures() {
         failed.out
     );
 }
+
+// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV11
+#[test]
+fn advisory_default_subscriptions_are_validated_on_procedures() {
+    let env = TestEnv::new();
+    let repo = project(&env);
+
+    repo.write(
+        "docs/domain/erpnext/index.yaml",
+        "description: ERPNext routines.\nskill: false\nlisted:\n  - erpnext/procedure/on-invoice\n  - erpnext/procedure/hybrid-sync\n",
+    )
+    .write(
+        "docs/domain/erpnext/procedure/on-invoice.md",
+        &snippet(
+            "procedure",
+            "default_subscriptions:\n  - erpnext.invoice.*\n  - erpnext.payment.received\n",
+            "",
+        ),
+    )
+    .write(
+        "docs/domain/erpnext/procedure/hybrid-sync.md",
+        &snippet(
+            "procedure",
+            "default_schedule: '0 9 * * 1'\ndefault_catch_up: once\ndefault_subscriptions:\n  - erpnext.sales_order.*\n",
+            "",
+        ),
+    )
+    .write("docs/project/index.yaml", "listed: []\n")
+    .write(
+        "docs/project/procedure/triggered-with-default-subs.md",
+        &snippet(
+            "procedure",
+            "activation_trigger: When an invoice alert fires.\ndefault_subscriptions:\n  - '*'\n",
+            "",
+        ),
+    );
+
+    let clean = validate(&env, &repo, &[]);
+    assert!(clean.success, "{}{}", clean.out, clean.err);
+    assert!(
+        clean.out.lines().all(|line| line.starts_with("notice: ")),
+        "{}",
+        clean.out
+    );
+
+    // Misplaced or malformed advisory subscription defaults all fail validation.
+    repo.write(
+        "docs/system/procedure/sys-subs-bad.md",
+        &snippet("procedure", "default_subscriptions: ['erpnext.*']\n", ""),
+    )
+    .write(
+        "docs/domain/erpnext/concept/non-proc-subs-bad.md",
+        &snippet("concept", "default_subscriptions: ['erpnext.*']\n", ""),
+    )
+    .write(
+        "docs/domain/erpnext/procedure/empty-subs.md",
+        &snippet("procedure", "default_subscriptions: []\n", ""),
+    )
+    .write(
+        "docs/domain/erpnext/procedure/bad-pattern-subs.md",
+        &snippet("procedure", "default_subscriptions: ['a*b']\n", ""),
+    );
+
+    let failed = validate(&env, &repo, &[]);
+    assert!(!failed.success, "{}", failed.err);
+    assert!(
+        failed.out.contains(
+            "docs/system/procedure/sys-subs-bad.md: frontmatter-default-subscriptions-misplaced"
+        ),
+        "{}",
+        failed.out
+    );
+    assert!(
+        failed.out.contains(
+            "docs/domain/erpnext/concept/non-proc-subs-bad.md: frontmatter-procedure-field-misplaced"
+        ),
+        "{}",
+        failed.out
+    );
+    assert!(
+        failed.out.contains(
+            "docs/domain/erpnext/procedure/empty-subs.md: frontmatter-default-subscriptions-invalid"
+        ),
+        "{}",
+        failed.out
+    );
+    assert!(
+        failed.out.contains(
+            "docs/domain/erpnext/procedure/bad-pattern-subs.md: frontmatter-default-subscriptions-invalid"
+        ),
+        "{}",
+        failed.out
+    );
+}

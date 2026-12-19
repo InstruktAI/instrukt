@@ -1,5 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/company-plugin.rs
+assertion_line: 385
 expression: "&skill"
 ---
 ---
@@ -100,8 +101,9 @@ handover.
 ## Preconditions
 
 A person brings work that may belong in company knowledge, a shared scheduled
-routine, or a documented company agent or service, asks for a handover, or
-needs a knowledge update this session lacks repository access to make.
+or event-driven routine, or a documented company agent or service, asks for a
+handover, or needs a knowledge update this session lacks repository access to
+make.
 
 ## Steps
 
@@ -125,31 +127,33 @@ needs a knowledge update this session lacks repository access to make.
   name that signal plainly and offer to place it where the company owns it:
   company knowledge (via `company-base/procedure/maintain-knowledge` when
   repository access is available, or handed to the documented company agent), a
-  company scheduled routine via the documented company operations agent (for
-  example `@office`), or the company's documented coding assistant (for example
-  `@tech`). If the person prefers to keep it personal, respect that and handle
-  it locally.
+  company scheduled or event-driven routine via the documented company
+  operations agent (for example `@office`), or the company's documented coding
+  assistant (for example `@tech`). If the person prefers to keep it personal,
+  respect that and handle it locally.
 
 ### Handover
 
 1. Read the **Company Capabilities** section in the company skill (`SKILL.md`)
    or `AGENTS.md` alongside the company's own documents for its live agents
    (such as an operations agent or a software-building agent, when documented),
-   connected services, active and paused scheduled routines, company timezone,
-   and messaging channels — what each owns and who may reach it.
+   connected services, active and paused scheduled and event-driven routines,
+   company timezone, and messaging channels — what each owns and who may reach
+   it.
 2. Carry out work that falls inside this session's own access and
    responsibility directly rather than handing it off unnecessarily (for
    example, updating company knowledge under `docs/project/` and `sources/`
-   when repository access is available, including drafting a custom company
-   override procedure under `docs/project/procedure/`).
+   when repository access is available, including drafting a custom
+   `visibility: local` company override procedure under
+   `docs/project/procedure/`).
 3. Keep hands off operational configuration files in the repository (such as
    `company.yaml`, `instrukt.yaml`, `AGENTS.md`, and `skills/`). Whenever a
    request asks to change operational settings — setting or changing the
-   company timezone, turning on, pausing, rescheduling, overriding, or removing
-   a company scheduled procedure, connecting services, or changing live agent
-   channels — delegate that operational configuration change to the documented
-   live operations agent (for example `@office`) instead of editing
-   configuration files directly.
+   company timezone, turning on, pausing, rescheduling, subscribing,
+   overriding, or removing a company scheduled or event-driven procedure,
+   connecting services, or changing live agent channels — delegate that
+   operational configuration change to the documented live operations agent
+   (for example `@office`) instead of editing configuration files directly.
 4. When handing work to a documented agent or channel, prepare a clear
    handover carrying:
    - **Intent** — the outcome the person wants;

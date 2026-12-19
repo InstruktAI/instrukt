@@ -27,8 +27,8 @@ the conversation with the person in plain business language.
 1. Establish and confirm the change from its source.
    - Read the **Company Capabilities** section in the company skill (`SKILL.md`)
      or `AGENTS.md` for current live agents, connected services, active and
-     paused scheduled routines, and the company timezone before authoring or
-     routing.
+     paused scheduled and event-driven routines, and the company timezone
+     before authoring or routing.
    - When a person explicitly asks to add, correct, or retire company
      knowledge, ground the change in the affected company documents and carry
      it out directly — do not route the edit to another agent when this
@@ -51,11 +51,12 @@ the conversation with the person in plain business language.
      and generated files (root `AGENTS.md` and `skills/`) untouched — the
      repository's automation generates `AGENTS.md` and `skills/` from the
      sources, and operational settings changes (company timezone, enabling,
-     pausing, rescheduling, or removing scheduled routines, service
-     connections, or live channels) belong to the documented live operations
-     agent (for example `@office`) via `company-base/procedure/route-work`
-     with Intent, Decisions, and Evidence. Never write operational settings,
-     login credentials, secrets, or local state into knowledge documents.
+     pausing, rescheduling, subscribing, overriding, or removing scheduled or
+     event-driven routines, service connections, or live channels) belong to
+     the documented live operations agent (for example `@office`) via
+     `company-base/procedure/route-work` with Intent, Decisions, and Evidence.
+     Never write operational settings, login credentials, secrets, or local
+     state into knowledge documents.
 
    - Classify each added or changed document's `visibility` (`local`,
      `internal` default, or `public`) using the rules in

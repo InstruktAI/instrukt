@@ -794,3 +794,270 @@ fn an_unavailable_execution_home_is_a_visible_failure_and_nothing_substitutes() 
         .unwrap();
     assert_eq!(started, 0, "no other home or computer substitutes");
 }
+
+// spec: project/instrukt/spec/feature/runner/procedure-subscription-routing UC-PSR21
+#[test]
+fn company_configured_subscriptions_route_within_own_company_without_cross_company_fan_out() {
+    let (computer, nats) = routing_setup();
+
+    // Publish domain procedures (delivered and pending-only) with zero frontmatter subscriptions.
+    computer.project.write(
+        "docs/domain/erpnext/index.yaml",
+        "description: ERPNext routines.\nskill: false\n",
+    );
+    for (name, extra) in [
+        (
+            "invoice-alert",
+            "default_subscriptions: ['erpnext.invoice.*']\n",
+        ),
+        ("paused-alert", ""),
+        ("pending-alert", "delivered_by: [future-erp-alert]\n"),
+        ("uncommitted-alert", ""),
+    ] {
+        computer.project.write(
+            &format!("docs/domain/erpnext/procedure/{name}.md"),
+            &documented::snippet(
+                "procedure",
+                name,
+                "ERPNext routine.",
+                extra,
+                &[],
+                "Handle ERPNext event.\n",
+            ),
+        );
+    }
+    computer.project.commit("docs: publish erpnext routines");
+    documented::sync(&computer.env, &computer.project);
+
+    // Create two company homes (`alpha` and `beta`) with committed company.yaml.
+    let alpha_dir = computer.env.instrukt_home().join("companies/alpha");
+    std::fs::create_dir_all(alpha_dir.join("docs/project/procedure")).unwrap();
+    std::fs::write(
+        alpha_dir.join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nproject: company-alpha\ncompany_repository: true\ncompany_name: Alpha\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    std::fs::write(alpha_dir.join("docs/project/index.yaml"), "listed: []\n").unwrap();
+    std::fs::write(
+        alpha_dir.join("docs/project/procedure/custom-handler.md"),
+        documented::snippet(
+            "procedure",
+            "CustomHandler",
+            "Alpha custom handler.",
+            "visibility: local\n",
+            &["- erpnext/procedure/invoice-alert"],
+            "Handle Alpha event.\n",
+        ),
+    )
+    .unwrap();
+    let alpha_committed_yaml = format!(
+        "schema_version: {}\ncompany: alpha\nprocedures:\n  on-invoice:\n    procedure: erpnext/procedure/invoice-alert\n    subscriptions:\n      - erpnext.invoice.*\n      - erpnext.invoice.overdue\n  custom-override:\n    procedure: project/company-alpha/procedure/custom-handler\n    subscriptions:\n      - '*'\n    role: custom-handler\n  paused-proc:\n    procedure: erpnext/procedure/paused-alert\n    subscriptions:\n      - '*'\n    enabled: false\n  missing-proc:\n    procedure: erpnext/procedure/not-published\n    subscriptions:\n      - erpnext.invoice.*\n  pending-proc:\n    procedure: erpnext/procedure/pending-alert\n    subscriptions:\n      - erpnext.invoice.*\n",
+        instrukt_core::config::COMPANY_SCHEMA_VERSION
+    );
+    std::fs::write(alpha_dir.join("company.yaml"), &alpha_committed_yaml).unwrap();
+    computer
+        .env
+        .git(&alpha_dir, ["init", "--quiet", "--initial-branch=main"]);
+    computer.env.git(&alpha_dir, ["add", "."]);
+    computer
+        .env
+        .git(&alpha_dir, ["commit", "--quiet", "-m", "init alpha"]);
+    computer.env.run(&alpha_dir, ["sync"]).success();
+
+    // Uncommitted working-tree edit to alpha's company.yaml must be ignored by runner admission.
+    std::fs::write(
+        alpha_dir.join("company.yaml"),
+        format!(
+            "{alpha_committed_yaml}  uncommitted:\n    procedure: erpnext/procedure/uncommitted-alert\n    subscriptions: ['*']\n"
+        ),
+    )
+    .unwrap();
+
+    let beta_dir = computer.env.instrukt_home().join("companies/beta");
+    std::fs::create_dir_all(&beta_dir).unwrap();
+    std::fs::write(
+        beta_dir.join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nproject: company-beta\ncompany_repository: true\ncompany_name: Beta\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        beta_dir.join("company.yaml"),
+        format!(
+            "schema_version: {}\ncompany: beta\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    computer
+        .env
+        .git(&beta_dir, ["init", "--quiet", "--initial-branch=main"]);
+    computer.env.git(&beta_dir, ["add", "."]);
+    computer
+        .env
+        .git(&beta_dir, ["commit", "--quiet", "-m", "init beta"]);
+
+    // Emit matching event to alpha, beta, project:fork, and none.
+    append(
+        &nats,
+        &event(
+            &computer,
+            "alpha-evt",
+            "company:alpha",
+            "erpnext.invoice.overdue",
+        ),
+    );
+    append(
+        &nats,
+        &event(
+            &computer,
+            "beta-evt",
+            "company:beta",
+            "erpnext.invoice.overdue",
+        ),
+    );
+    append(
+        &nats,
+        &event(
+            &computer,
+            "proj-evt",
+            "project:fork",
+            "erpnext.invoice.overdue",
+        ),
+    );
+    append(
+        &nats,
+        &event(&computer, "plat-evt", "none", "erpnext.invoice.overdue"),
+    );
+
+    computer.tick();
+
+    let rows: Vec<(String, String, String, String, String)> = computer
+        .db()
+        .prepare(
+            "SELECT event_id, procedure, exact_home, state, COALESCE(failure, '') \
+             FROM procedure_activations \
+             ORDER BY event_id, procedure, exact_home",
+        )
+        .unwrap()
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+
+    // Only alpha-evt produced rows: 2 accepted (deduplicated across overlapping patterns) + 2 visible failed.
+    assert_eq!(rows.len(), 4, "unexpected activations: {rows:?}");
+    assert!(
+        rows.iter()
+            .all(|(eid, _, home, _, _)| eid == "alpha-evt" && home == "company:alpha"),
+        "events for beta, project:fork, or none must never activate alpha subscriptions: {rows:?}"
+    );
+
+    let accepted: Vec<&str> = rows
+        .iter()
+        .filter(|(_, _, _, state, _)| state != "failed")
+        .map(|(_, proc_id, _, _, _)| proc_id.as_str())
+        .collect();
+    assert_eq!(
+        accepted,
+        vec![
+            "erpnext/procedure/invoice-alert",
+            "project/company-alpha/procedure/custom-handler",
+        ],
+        "expected only enabled delivered procedures: {rows:?}"
+    );
+
+    let failed: Vec<(&str, &str)> = rows
+        .iter()
+        .filter(|(_, _, _, state, _)| state == "failed")
+        .map(|(_, proc_id, _, _, reason)| (proc_id.as_str(), reason.as_str()))
+        .collect();
+    assert_eq!(
+        failed.len(),
+        2,
+        "expected missing + pending failures: {rows:?}"
+    );
+    assert_eq!(failed[0].0, "erpnext/procedure/not-published");
+    assert!(failed[0].1.contains("absent"), "{}", failed[0].1);
+    assert_eq!(failed[1].0, "erpnext/procedure/pending-alert");
+    assert!(failed[1].1.contains("pending"), "{}", failed[1].1);
+
+    // Verify accepted declarations carry unattended, only-at-entry, home identity, and resolved role.
+    let accepted_decls: Vec<IndexEntry> = computer
+        .db()
+        .prepare(
+            "SELECT declaration FROM procedure_activations \
+             WHERE state != 'failed' ORDER BY procedure",
+        )
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+        .collect();
+    assert_eq!(accepted_decls.len(), 2);
+    for decl in &accepted_decls {
+        assert_eq!(decl.subscription_identity, SubscriptionIdentity::Home);
+        assert_eq!(
+            decl.subscription_attendance,
+            SubscriptionAttendance::Unattended
+        );
+        assert!(!decl.interruptible);
+    }
+    assert_eq!(accepted_decls[0].role.as_deref(), Some("event-handler"));
+    assert_eq!(accepted_decls[1].role.as_deref(), Some("custom-handler"));
+
+    // A scheduled `runner.company_procedure_due` event for alpha must route ONLY to
+    // its named procedure via the scheduled-due path — never to wildcard `subscriptions: ['*']`.
+    let due_event: EventEnvelope = serde_json::from_value(serde_json::json!({
+        "id": "alpha-due",
+        "type": "runner.company_procedure_due",
+        "source": computer.computer(),
+        "subject": "company:alpha",
+        "time": "2030-01-05T08:00:00Z",
+        "data": {
+            "company": "alpha",
+            "entry_key": "on-invoice",
+            "procedure": "erpnext/procedure/invoice-alert",
+            "occurrence": "2030-01-05T08:00:00Z",
+            "timezone": "UTC",
+            "local_time": "2030-01-05T08:00:00",
+            "catch_up": false,
+        },
+        "home": "company:alpha",
+        "home_owner": "unresolved",
+    }))
+    .unwrap();
+    append(&nats, &due_event);
+    computer.tick();
+
+    let due_rows: Vec<(String, String)> = computer
+        .db()
+        .prepare(
+            "SELECT procedure, state FROM procedure_activations \
+             WHERE event_id = 'alpha-due' ORDER BY procedure",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        due_rows.len(),
+        1,
+        "wildcard company subscriptions must not match runner.company_procedure_due: {due_rows:?}"
+    );
+    assert_eq!(due_rows[0].0, "erpnext/procedure/invoice-alert");
+}

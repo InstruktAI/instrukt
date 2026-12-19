@@ -322,36 +322,6 @@ procedures in that company home follow the host computer's local timezone.
 admission reads it exclusively from the committed canonical default branch of
 the company repository alongside all other `company.yaml` fields.
 
-<!-- planned-change:company-procedure-subscriptions-and-authoring -->
-### Scheduled procedures
-
-`procedures` is an optional mapping in `company.yaml` keyed by a company-unique
-slug (`^[a-z0-9][a-z0-9._-]*$`), configuring recurring procedures that run for
-this company home independently of `modules.todos`:
-
-| Field | Contract |
-| --- | --- |
-| `procedure` | Required canonical snippet ID of a procedure from any published domain (for example `erpnext/procedure/overdue-invoice-digest`) or from this company's own repository (`project/company-<name>/procedure/...`). References to `system/...` or another project/company repository are refused. |
-| `schedule` | Required non-empty five-field cron expression in the grammar owned by `project/instrukt/spec/feature/runner/task-timing`. |
-| `catch_up` | Optional missed-run policy: `once` (default when omitted) or `skip`. |
-| `enabled` | Optional boolean, default `true`. `false` pauses evaluation while preserving the entry's `procedure`, `schedule`, `catch_up`, and `role`. |
-| `role` | Optional non-blank role name overriding the referenced procedure's declared role (if any) and the standing default `event-handler` (`project/instrukt/spec/feature/configuration/roles-and-capabilities`). |
-
-Unknown entry keys, malformed slugs or snippet IDs, out-of-reach procedure IDs
-(`system/...` or another project/company), invalid five-field cron expressions,
-invalid `catch_up` values, non-boolean `enabled`, or blank `role` values are
-validation findings and are refused on configuration writes
-(`sdlc/principle/design-fundamentals`, Fail Fast). Local company validation
-(`instrukt config validate --company <name>`) also checks that each declared
-`procedure` names a delivered published `procedure` snippet on this computer
-(reporting a finding naming the missing procedure when absent, matching
-connector role-procedure checks). Customizing an upstream domain routine is
-done by pointing `procedures.<key>.procedure` to a company-owned
-`project/company-<name>/procedure/...` snippet (optionally extending the
-upstream procedure through `## Required reads`) without changing the entry key,
-schedule, or pause state. Runner admission reads `procedures` exclusively from
-the committed canonical default branch of the company repository.
-<!-- change:company-procedure-subscriptions-and-authoring -->
 ### Company procedures
 
 `procedures` is an optional mapping in `company.yaml` keyed by a company-unique
@@ -384,7 +354,6 @@ extending the upstream procedure through `## Required reads`) without changing
 the entry key, schedule, subscriptions, or pause state. Runner admission reads
 `procedures` exclusively from the committed canonical default branch of the
 company repository.
-<!-- /planned-change:company-procedure-subscriptions-and-authoring -->
 
 ## Use cases
 
@@ -503,7 +472,6 @@ But when an entry references a system procedure, another project's procedure, a 
 Then validation reports the offending field and configuration writes refuse it
 ```
 
-<!-- planned:company-procedure-subscriptions-and-authoring -->
 ### UC-CH12: Configure, pause, and override company-scoped event-subscribed procedures in company settings
 
 ```gherkin
@@ -513,7 +481,6 @@ Then validation and configuration writes accept the declaration and patching ena
 But when an entry declares neither schedule nor subscriptions, declares catch_up without schedule, or supplies an empty or malformed subscription pattern list
 Then validation reports the offending field and configuration writes refuse it
 ```
-<!-- /planned:company-procedure-subscriptions-and-authoring -->
 
 ## Known caveats
 

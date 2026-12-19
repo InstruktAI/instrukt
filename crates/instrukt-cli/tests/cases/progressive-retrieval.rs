@@ -1429,3 +1429,173 @@ fn retrieval_gates_snippets_by_visibility_and_caller_relationship() {
         )
     );
 }
+
+// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR16
+#[test]
+fn docs_index_surfaces_advisory_schedules_and_subscriptions_without_mutating_company_config() {
+    let env = TestEnv::new();
+    machine(&env);
+
+    let erp = env.git_repo("erpnext-ops");
+    erp.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: erpnext-ops\nmodules: {{todos: false}}\n"
+        ),
+    )
+    .write(
+        "docs/domain/erpnext/index.yaml",
+        "description: ERPNext routines.\nskill: false\n",
+    )
+    .write(
+        "docs/domain/erpnext/procedure/weekly-digest.md",
+        &snippet(
+            "procedure",
+            "WeeklyDigest",
+            "Weekly overdue digest.",
+            "default_schedule: '0 9 * * 1'\ndefault_catch_up: once\n",
+            &[],
+            "Summarize overdue invoices.\n",
+        ),
+    )
+    .write(
+        "docs/domain/erpnext/procedure/invoice-alert.md",
+        &snippet(
+            "procedure",
+            "InvoiceAlert",
+            "Alert on overdue invoices.",
+            "default_subscriptions:\n  - erpnext.invoice.*\n  - erpnext.payment.received\n",
+            &[],
+            "Handle invoice event.\n",
+        ),
+    )
+    .write(
+        "docs/domain/erpnext/procedure/hybrid-reconcile.md",
+        &snippet(
+            "procedure",
+            "HybridReconcile",
+            "Reconcile orders reactively and daily.",
+            "default_schedule: '0 8 * * 1-5'\ndefault_catch_up: skip\ndefault_subscriptions:\n  - erpnext.sales_order.*\n",
+            &[],
+            "Reconcile orders.\n",
+        ),
+    )
+    .write(
+        "docs/domain/erpnext/procedure/plain-sop.md",
+        &snippet(
+            "procedure",
+            "PlainSop",
+            "Manual ERP check.",
+            "",
+            &[],
+            "Run manually.\n",
+        ),
+    )
+    .write(
+        "docs/domain/erpnext/procedure/pending-routine.md",
+        &snippet(
+            "procedure",
+            "PendingRoutine",
+            "Future routine.",
+            "delivered_by: [future-erp-routine]\ndefault_subscriptions:\n  - erpnext.future.*\n",
+            &[],
+            "Pending.\n",
+        ),
+    );
+    erp.commit("seed erpnext routines");
+    sync(&env, &erp);
+
+    let company_yaml_before = format!(
+        "schema_version: {}\ncompany: acme\n",
+        instrukt_core::config::COMPANY_SCHEMA_VERSION
+    );
+    let acme = env.git_repo("company-acme");
+    acme.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\n"
+        ),
+    )
+    .write("company.yaml", &company_yaml_before)
+    .write("docs/project/index.yaml", "listed: []\n")
+    .write(
+        "docs/project/procedure/custom-hook.md",
+        &snippet(
+            "procedure",
+            "CustomHook",
+            "Acme custom webhook handler.",
+            "visibility: local\ndefault_subscriptions:\n  - erpnext.lead.created\n",
+            &[],
+            "Handle lead.\n",
+        ),
+    );
+    acme.commit("seed company acme");
+    sync(&env, &acme);
+
+    let domain_out = env.normalized_stdout(
+        &env.run(
+            acme.path(),
+            [
+                "docs",
+                "index",
+                "--areas",
+                "procedure",
+                "--domain",
+                "erpnext",
+            ],
+        )
+        .success(),
+    );
+    assert!(
+        domain_out.contains(
+            "erpnext/procedure/weekly-digest: Weekly overdue digest. (default schedule: 0 9 * * 1, catch_up: once)"
+        ),
+        "{domain_out}"
+    );
+    assert!(
+        domain_out.contains(
+            "erpnext/procedure/invoice-alert: Alert on overdue invoices. (default subscriptions: erpnext.invoice.*, erpnext.payment.received)"
+        ),
+        "{domain_out}"
+    );
+    assert!(
+        domain_out.contains(
+            "erpnext/procedure/hybrid-reconcile: Reconcile orders reactively and daily. (default schedule: 0 8 * * 1-5, catch_up: skip) (default subscriptions: erpnext.sales_order.*)"
+        ),
+        "{domain_out}"
+    );
+    assert!(
+        domain_out.contains("erpnext/procedure/plain-sop: Manual ERP check.\n"),
+        "{domain_out}"
+    );
+    assert!(
+        domain_out.contains(
+            "erpnext/procedure/pending-routine: Future routine. (delivered by: future-erp-routine)"
+        ) && !domain_out.contains("erpnext.future.*"),
+        "pending procedures must not advertise advisory defaults before delivery: {domain_out}"
+    );
+
+    let project_out = env.normalized_stdout(
+        &env.run(
+            acme.path(),
+            [
+                "docs",
+                "index",
+                "--areas",
+                "procedure",
+                "--project",
+                "company-acme",
+            ],
+        )
+        .success(),
+    );
+    assert!(
+        project_out.contains(
+            "project/company-acme/procedure/custom-hook: Acme custom webhook handler. (default subscriptions: erpnext.lead.created)"
+        ),
+        "{project_out}"
+    );
+
+    // Publication and index discovery never mutate company.yaml.
+    assert_eq!(acme.read("company.yaml"), company_yaml_before);
+}

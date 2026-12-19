@@ -110,15 +110,17 @@ administrator approval before changing company-wide recurring routines
        allowed `company.yaml` fields with
        `instrukt config schema --company <name> procedures` (and `timezone`)
        and discover delivered published procedures plus any advisory
-       `default_schedule` / `default_catch_up` suggestions with
-       `instrukt docs index --areas procedure` (narrowing with
-       `--domain <domain>` or `--project company-<name>` as needed). Advisory
-       defaults never activate on their own.
+       `default_schedule` / `default_catch_up` / `default_subscriptions`
+       suggestions with `instrukt docs index --areas procedure` (narrowing
+       with `--domain <domain>` or `--project company-<name>` as needed).
+       Advisory defaults never activate on their own.
      - **Verified workspace administrator (`admin=true`):** Confirm the
-       procedure, entry slug key, five-field cron cadence, `timezone` (if not
-       already set in `company.yaml`), `catch_up` (`once` default or `skip`),
-       target channel or recipients, and company-scoped service credentials.
-       Apply the change atomically with
+       procedure, entry slug key, trigger (`schedule` five-field cron cadence,
+       company-scoped `subscriptions` event patterns, or both), `timezone` (if
+       not already set in `company.yaml` for scheduled entries), `catch_up`
+       (`once` default or `skip`, valid only with `schedule`), target channel
+       or recipients, and company-scoped service credentials. Apply the change
+       atomically with
        `instrukt config patch --company <name> --revision <rev> --yaml ...`
        (never hand-editing `company.yaml`) and commit `company.yaml` to the
        company repository's default branch so runner admission activates it:
@@ -126,10 +128,12 @@ administrator approval before changing company-wide recurring routines
          canonical domain ID directly (for example
          `erpnext/procedure/overdue-invoice-digest`) with no wrapper file.
        - **Pause or resume a routine:** Patch `procedures.<key>.enabled` to
-         `false` (or `true`) while preserving its procedure, schedule, and
-         catch-up settings.
-       - **Reschedule:** Patch `procedures.<key>.schedule` (or top-level
-         `timezone`).
+         `false` (or `true`) while preserving its procedure, schedule,
+         subscriptions, and catch-up settings (`enabled: false` pauses both
+         scheduled runs and company-scoped event subscriptions on that entry).
+       - **Reschedule or adjust subscriptions:** Patch
+         `procedures.<key>.schedule`, `procedures.<key>.subscriptions`, or
+         top-level `timezone`.
        - **Override a shared domain routine with company-specific behavior:**
          Author a company-owned procedure under
          `docs/project/procedure/<slug>.md` with `visibility: local` (so it can
@@ -138,8 +142,9 @@ administrator approval before changing company-wide recurring routines
          company's own sessions), publish/commit it on the default branch, and
          patch `procedures.<key>.procedure` to
          `project/company-<name>/procedure/<slug>`.
-       Keep active schedules and pause toggles strictly in `company.yaml` —
-       never duplicate active schedules inside Markdown prose or frontmatter
+       Keep active schedules, company-scoped subscriptions, and pause toggles
+       strictly in `company.yaml` — never duplicate active schedules or
+       subscriptions inside Markdown prose or frontmatter
        (`general/policy/snippet-value-contract`,
        `general/principle/agent-boundaries`).
      - **Non-administrator (`admin=false`):** Never patch `company.yaml` or

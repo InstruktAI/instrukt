@@ -55,6 +55,21 @@ sign-in`) matching their canonical email address.
    email; the site's MCP server applies that user's ERPNext permissions on every
    tool call ([Frappe's MCP
    guide](https://docs.frappe.io/framework/guides-integration/mcp)).
+4. **Offer ready-to-enable ERPNext routines.** Once the ERPNext connection is
+   declared and proven (or ready for first sign-in), query
+   `instrukt docs index --areas procedure --domain erpnext` to discover
+   delivered ERPNext routines and any advisory `default_schedule` /
+   `default_catch_up` or `default_subscriptions` defaults. Present the
+   ready-to-enable out-of-the-box routines in plain business words with their
+   safe default cadences or event triggers, state clearly that unattended
+   automated ERPNext routines require a company-scoped ERPNext service
+   credential rather than per-person browser sign-in (`speaker_login: sign-in`),
+   and enable only the routines the operator or verified company administrator
+   chooses via `instrukt config patch --company <name>` (pointing
+   `procedures.<key>.procedure` directly at the `erpnext/procedure/...` ID out
+   of the box, or layering a `visibility: local` override under
+   `docs/project/procedure/` when the company wants tailored rules) committed
+   through `company/procedure/onboarding/service-connection`'s worktree flow.
 
 ## Outputs
 
@@ -66,6 +81,9 @@ sign-in`) matching their canonical email address.
   worktree.
 - Per-person ERPNext sign-in and tool access proven, or reported as awaiting the
   person's first sign-in.
+- Ready-to-enable ERPNext routines offered from `instrukt docs index --areas
+  procedure --domain erpnext`, with any administrator-chosen routines enabled
+  in committed `company.yaml` `procedures.<key>`.
 
 ## Recovery
 

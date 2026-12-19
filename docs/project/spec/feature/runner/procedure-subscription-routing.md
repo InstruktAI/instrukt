@@ -82,7 +82,6 @@ home (`project/instrukt/principle/one-home-per-concern`). If the referenced
 procedure is absent from the published index or pending-only, activation
 records a visible failure without substituting another procedure or home.
 
-<!-- planned:company-procedure-subscriptions-and-authoring -->
 When any other admitted domain event (excluding `unknown` origin, disk
 headroom transitions, `runner.company_procedure_due`, and structurally
 excluding `INSTRUKT_CONVERSATIONS`) carries a `company:<name>` origin, the
@@ -109,7 +108,6 @@ substituting another procedure or home and without suppressing other matching
 procedures. Overlapping patterns or multiple entries matching the same
 `(event ID, canonical procedure ID, company:<name>)` reuse the single keyed
 activation record.
-<!-- /planned:company-procedure-subscriptions-and-authoring -->
 
 For each event admitted to matching, the consumer checks publication-index
 identity and reloads on change. Additions, edits and removals take effect
@@ -306,7 +304,6 @@ Then the project-local procedure receives one accepted activation
 And events for another project or none origin cannot activate it
 ```
 
-<!-- planned:company-procedure-subscriptions-and-authoring -->
 ### UC-PSR21: Route company-origin events to enabled company-configured subscriptions without cross-company fan-out
 
 ```gherkin
@@ -317,7 +314,6 @@ And an event with beta company origin, project origin, or none origin activates 
 When an alpha company-configured subscription references a procedure that is absent from the published index or pending-only
 Then routing records a visible failed activation for that procedure and company alpha without substituting another procedure or home and without suppressing other matching procedures
 ```
-<!-- /planned:company-procedure-subscriptions-and-authoring -->
 
 ## Known caveats
 

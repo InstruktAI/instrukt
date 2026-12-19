@@ -1,5 +1,5 @@
 ---
-source_sha256: 6ac37a3f7f3d62e2822a64b8c43488bb89ac91bf63fd552245edea8ad373328c
+source_sha256: 897b93dcd6193f1d92085b60b0b1967141f4a9cd73ad8dad15532fcc4f2318e4
 model: gemini-4-neon
 ---
 ## Required reads
@@ -9,7 +9,7 @@ model: gemini-4-neon
 ## Scope and preconditions
 - goal = company agent reaches each service with remote MCP server; company documents name services and uses.
 - eligible callers = platform operator agent on host outside company connector session (initial onboarding | operator maintenance; full `instrukt config --company <name>`, global `mcp_clients` via `--global`, `instrukt secrets` access; operator at hand for host/secret commands outside any session) | company-bound admin caller (`company-agent` in DM turn with platform-framed envelope `admin=true` and `direct=true` | company connector-bound `technical-coordinator` with `admit: admins_only` connecting adopted/self-hosted Lanes 1-2 service).
-- MUST company-bound admin caller scope strictly own company's `mcp` declarations via `instrukt config --company <name>`, `instrukt mcp discover`, `instrukt mcp check-ingress`, `instrukt mcp clients` (names/client IDs); NEVER read/write secrets, `--global` or `--agents` config, connectors, members, other companies (`general/principle/agent-boundaries`).
+- MUST company-bound admin caller scope strictly own company's `mcp`, `timezone`, and `procedures` declarations via `instrukt config --company <name>`, `instrukt docs index`, `instrukt mcp discover`, `instrukt mcp check-ingress`, `instrukt mcp clients` (names/client IDs); NEVER read/write secrets, `--global` or `--agents` config, connectors, members, other companies (`general/principle/agent-boundaries`).
 - MUST have company home on this computer and service knowledge from informed person | existing company docs.
 - NEVER collect person's login when interactive OAuth available.
 - company knowledge = services and uses in company home documents; server declaration (address, description, login mode, `${NAME}` refs only) = committed `company.yaml` (projects Connected Services into `AGENTS.md` and `SKILL.md`); raw secret values = exclusively gitignored owner-only `secrets.env` on this computer.
@@ -41,7 +41,7 @@ model: gemini-4-neon
   1. `speaker_login: sign-in` (`authorization-code`), no client Bucket A (DCR), `sign_in.client_ref` preferred Bucket B matching pinned `issuer`, | `sign_in.client` operator only when company-specific pre-registered client needed or service guide directs one; operator materializes return address before first sign-in via `instrukt mcp clients --company <name>`.
   2. `speaker_login: stored` only without OAuth sign-in, operator only.
   3. Open server if no login needed.
-- MUST company-bound admin caller patch only plain YAML (no YAML tags, no `${NAME}` secret references) under `mcp.<server>` with `url`, `description`, `speaker_login: sign-in`, `sign_in.{mode, scopes, client_ref, accept_return_without_issuer}` | `null` to remove server.
+- MUST company-bound admin caller patch only plain YAML (no YAML tags, no `${NAME}` secret references) under `mcp.<server>` (`url`, `description`, `speaker_login: sign-in`, `sign_in.{mode, scopes, client_ref, accept_return_without_issuer}` | `null` to remove server), `timezone`, and `procedures.<key>` (for chosen routines in step 11).
 - NEVER company-bound admin caller set `login`, `credential`, `speaker_login: stored`, `sign_in.client`, `sign_in.identity` even as `null`, nor change `url` of existing server carrying any of these fields; operator-only -> route to platform operator.
 - MUST operator changing existing choice remove keys new choice does not take via `null`.
 - MUST apply `instrukt config patch --company <name> --revision <rev>`; declare exposure `accept_return_without_issuer: true` only after operator/admin informed of exposure accepts it (`general/policy/leadership`).
@@ -57,11 +57,14 @@ model: gemini-4-neon
 - MUST once integrated on `main`: operator outside session runs `instrukt mcp list --company <name>` and if company login or open access exists `instrukt mcp list-tools <server> --company <name>`; returned catalog proves address and non-speaker login; speaker-only server proven by person's first request to company agent.
 - MUST company-bound admin caller run `instrukt mcp list`; `instrukt mcp list-tools <server>` in that conversation carries admin's own speaker login (one-time sign-in for admin on `speaker_login: sign-in`), proves address and admin access, never company login.
 - MUST call declaration connected only on returned catalog or proven tool call (`general/principle/grounding`).
-11. Report
-- MUST give each service outcome: connected with server name and tool count | declared awaiting person's first request (or one-time vendor admin trust), with how login obtained | declared unproven with failure as given | not connectable with why.
+11. Offer ready-to-enable service routines
+- MUST after connecting service whose domain is published on this computer query deterministic catalog via `instrukt docs index --areas procedure --domain <service-domain>` (or `instrukt docs index --areas procedure` to check available domains); when ready-to-enable routines exist (including advisory `default_schedule` / `default_catch_up` or `default_subscriptions` metadata), present in plain business words with safe default cadences or event triggers and note clearly unattended automated routines require company-scoped service credentials rather than personal browser sign-in (`speaker_login: sign-in`).
+- NEVER pre-activate routines automatically; if operator or verified admin chooses any routines, inspect `instrukt config schema --company <name> procedures`, patch `timezone` (when needed) and chosen `procedures.<key>` entries via `instrukt config patch --company <name>` (pointing `procedures.<key>.procedure` directly at shared domain procedure out of box or layering `visibility: local` override under `docs/project/procedure/` when custom rules requested), validate, and commit via step 8-9 worktree flow.
+12. Report
+- MUST give each service outcome: connected with server name and tool count | declared awaiting person's first request (or one-time vendor admin trust), with how login obtained | declared unproven with failure as given | not connectable with why, along with any out-of-the-box routines offered or enabled in step 11.
 - MUST company-bound admin caller use company's words, NEVER disclose host internals or secrets.
 ## Outputs
-- outputs = company docs and validated service declarations in separate worktree (with `pre-commit`-rendered `AGENTS.md`), pushed on branch with PR ready for review/exemption and integration onto `main`, referenced secret values in local gitignored `secrets.env`; step 11 report.
+- outputs = company docs and validated service declarations (plus any chosen `procedures` entries) in separate worktree (with `pre-commit`-rendered `AGENTS.md`), pushed on branch with PR ready for review/exemption and integration onto `main`, referenced secret values in local gitignored `secrets.env`; step 12 report.
 ## Recovery
 - MUST revision refusal -> rerun step 5 and patch from returned state.
 - MUST `list-tools` unreachable -> check address against service docs and correct declaration; still unreachable -> report unproven with failure as given.
