@@ -292,8 +292,9 @@ adapter; an actor as JSON text, one of
   the installer command, and one below the baseline naming its file and
   version, while still reporting the sections other stores answer. None of
   them takes the writer lock, migrates, checkpoints, or alters durable
-  database or WAL data (SQLite manages its own transient shared-memory read
-  marks). `instrukt ticks status`, a diagnostic read of the machine's
+  database or WAL data (SQLite manages its own transient WAL shared-memory
+  index and empty `-wal` sidecar when opening a WAL-mode database read-only).
+  `instrukt ticks status`, a diagnostic read of the machine's
   configuration (`project/instrukt/spec/feature/configuration/owned-files`),
   reports no store: it refuses an older database as every other read does.
 - Documentation reads — `instrukt docs validate`, `docs get`, `docs index`

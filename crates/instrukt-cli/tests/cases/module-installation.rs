@@ -1516,7 +1516,7 @@ fn an_earlier_releases_installation_record_is_left_by_inspection_and_removed_by_
         common::Snapshot::over(vec![], vec![env.home().into(), repo.path().into()]);
     env.run(repo.path(), ["install", "--check"]).success();
     assert_eq!(original.as_bytes(), std::fs::read(&path).unwrap());
-    let changed = inspection_only.changed();
+    let changed = inspection_only.changed_excluding_sqlite_read_sidecars();
     assert!(changed.is_empty(), "changed under the home: {changed:?}");
     // Installing finds the wake-up by its name, unchanged, and removes the
     // record its names replace.
@@ -1680,7 +1680,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     let before = fixture.request(&["inspect", unit]);
     let untouched = common::Snapshot::over(vec![], vec![env.home().into()]);
     env.run(env.home(), ["install", "--check"]).failure();
-    let changed = untouched.changed();
+    let changed = untouched.changed_excluding_sqlite_read_sidecars();
     assert!(changed.is_empty(), "changed under the home: {changed:?}");
     let copied = env.path("replacement-instrukt");
     std::fs::copy(env!("CARGO_BIN_EXE_instrukt"), &copied).unwrap();
@@ -1711,7 +1711,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     std::fs::rename(repo.path(), &moved).unwrap();
     let inspection_only = common::Snapshot::over(vec![], vec![env.home().into()]);
     assert!(inspect().status.success());
-    let changed = inspection_only.changed();
+    let changed = inspection_only.changed_excluding_sqlite_read_sidecars();
     assert!(changed.is_empty(), "changed under the home: {changed:?}");
     std::fs::rename(moved, repo.path()).unwrap();
     fixture.request(&["force-legacy", unit]);
@@ -1725,7 +1725,7 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     );
     let unchanged = common::Snapshot::over(vec![], vec![env.home().into()]);
     assert!(!inspect().status.success());
-    let changed = unchanged.changed();
+    let changed = unchanged.changed_excluding_sqlite_read_sidecars();
     assert!(changed.is_empty(), "changed under the home: {changed:?}");
     // A misleading unsigned 401 is insufficient when the native override did not apply.
     fixture.request(&["ignore-debug", "on"]);
@@ -1761,7 +1761,8 @@ fn pre_invocation_receiver_at_another_path_upgrades_without_releasing_its_socket
     );
     let cold = common::Snapshot::over(vec![], vec![env.home().into()]);
     assert!(!inspect().status.success());
-    assert!(cold.changed().is_empty());
+    let changed = cold.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "changed under the home: {changed:?}");
     let stopped = fixture.request(&["inspect", unit]);
     assert_eq!(stopped["queued"], serde_json::Value::Bool(false));
     assert_eq!(before["custody"], stopped["custody"]);
@@ -1802,11 +1803,8 @@ fn github_check(env: &TestEnv, repo: &Repo, healthy: bool) -> serde_json::Value 
     } else {
         command.assert().failure()
     };
-    assert!(
-        guard.changed().is_empty(),
-        "inspection changed {:?}",
-        guard.changed()
-    );
+    let changed = guard.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "inspection changed {changed:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
     report["findings"].clone()
 }
@@ -2031,7 +2029,8 @@ fn background_maintenance_installs_only_its_dependencies() {
         .success();
     let inspected: Value = serde_json::from_slice(&inspected.get_output().stdout).unwrap();
     assert_eq!(inspected["findings"], json!([]), "{inspected}");
-    assert!(guard.changed().is_empty());
+    let changed = guard.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "inspection changed {changed:?}");
     assert_eq!(event_streams(&env), vec![None, None]);
 
     // In a company environment history demands no NATS server and no
@@ -2215,7 +2214,8 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
     let before = common::Snapshot::over(vec![], vec![env.home().into()]);
     env.run(env.home(), ["install", "--check", "--module", "todos"])
         .failure();
-    assert!(before.changed().is_empty(), "{:?}", before.changed());
+    let changed = before.changed_excluding_sqlite_read_sidecars();
+    assert!(changed.is_empty(), "{changed:?}");
     env.run(env.home(), ["install", "--module", "todos"])
         .success();
     let binary = env.instrukt_home().join("tools/bin/graphify");
@@ -2231,7 +2231,8 @@ fn blueprint_installs_private_pin_reuses_it_and_repairs_drift() {
         std::fs::write(&binary, tool).unwrap();
         let before = common::Snapshot::over(vec![], vec![env.home().into()]);
         env.run(env.home(), ["install", "--check"]).failure();
-        assert!(before.changed().is_empty(), "{:?}", before.changed());
+        let changed = before.changed_excluding_sqlite_read_sidecars();
+        assert!(changed.is_empty(), "{changed:?}");
         fake_uv(&env);
         env.run(env.home(), ["install"]).success();
         assert_eq!(installed, std::fs::read(&binary).unwrap());

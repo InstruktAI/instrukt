@@ -596,12 +596,14 @@ fn retained_files(
             let metadata = std::fs::symlink_metadata(&path).unwrap();
             if metadata.is_dir() {
                 collect(root, &path, files);
-            } else if path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with("-shm"))
-            {
-                // Transient SQLite WAL shared-memory index managed by read-only opens.
+            } else if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.ends_with(".db-shm")
+                    || (n.ends_with(".db-wal")
+                        && metadata.file_type().is_file()
+                        && metadata.len() == 0)
+            }) {
+                // Transient SQLite WAL shared-memory index and empty WAL file
+                // managed by native read-only opens.
                 continue;
             } else {
                 let mut hash = Sha256::new();
