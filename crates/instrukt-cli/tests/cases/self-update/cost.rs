@@ -6,7 +6,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use instrukt_core::config::{PROJECT_SCHEMA_VERSION, ReleaseChannel};
 use instrukt_core::fsx::LockGuard;
 use instrukt_core::interfaces::{UpdateAssessment, UpdateFailureStage, UpdateStandingStatus};
@@ -38,6 +38,32 @@ fn caller_totals(status: &serde_json::Value, caller: &str) -> (u64, u64) {
         }
     }
     (charged, uncharged)
+}
+
+/// The maintenance worker releases the update lock before the CLI commits
+/// its call counts. Use the independent Git log to identify that handover.
+fn metered_status(
+    env: &TestEnv,
+    fixture: &checkout::CheckoutFixture,
+) -> Result<(u64, serde_json::Value)> {
+    wait_for_self_update_idle(env, Duration::from_secs(15));
+    let git_calls = fixture.remote_git_calls()?.len() as u64;
+    let mut status = None;
+    common::wait_until(
+        &format!("self-update meter to record {git_calls} Git calls"),
+        Duration::from_secs(15),
+        || {
+            status = status_json(env).ok();
+            status.as_ref().is_some_and(|st| {
+                let (charged, uncharged) = caller_totals(st, "runner.self_update.git");
+                charged + uncharged >= git_calls
+            })
+        },
+    );
+    Ok((
+        git_calls,
+        status.context("missing self-update meter status")?,
+    ))
 }
 
 #[test]
@@ -197,11 +223,8 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
             })
         },
     );
-    wait_for_self_update_idle(&env, Duration::from_secs(15));
-
-    let git_after_b = fixture.remote_git_calls()?.len() as u64;
+    let (git_after_b, st_b) = metered_status(&env, &fixture)?;
     let rel_after_b = fake.requests()?.len() as u64;
-    let st_b = status_json(&env)?;
     assert_eq!(git_after_b, 3);
     assert_eq!(
         caller_totals(&st_b, "runner.self_update.git"),
@@ -282,15 +305,12 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
                 .is_some_and(|st| st["self_update"]["last_checked_at"] == "2030-01-01T12:06:00Z")
         },
     );
-    wait_for_self_update_idle(&env, Duration::from_secs(15));
-
-    let git_after_idle = fixture.remote_git_calls()?.len() as u64;
+    let (git_after_idle, st_idle) = metered_status(&env, &fixture)?;
     assert_eq!(
         git_after_idle - git_after_b,
         1,
         "idle wake with 2 registered projects must run at most 1 tip query"
     );
-    let st_idle = status_json(&env)?;
     assert_eq!(
         caller_totals(&st_idle, "runner.self_update.git"),
         (git_after_idle, 0)
@@ -309,10 +329,11 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
                 && st["self_update"]["failure_stage"] == UpdateFailureStage::Install.as_str()
         })
     });
-    wait_for_self_update_idle(&env, Duration::from_secs(15));
-
-    let st_fail = status_json(&env)?;
-    let (git_before_repeat, _) = caller_totals(&st_fail, "runner.self_update.git");
+    let (git_before_repeat, st_fail) = metered_status(&env, &fixture)?;
+    assert_eq!(
+        caller_totals(&st_fail, "runner.self_update.git"),
+        (git_before_repeat, 0)
+    );
     let (cargo_before_repeat, _) = caller_totals(&st_fail, "runner.self_update.cargo");
     let (anc_before_repeat, _) = caller_totals(&st_fail, "runner.self_update.ancestry");
     let rel_reqs_before_repeat = fake.requests()?.len() as u64;
@@ -328,9 +349,8 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
                 .is_some_and(|st| st["self_update"]["last_checked_at"] == "2030-01-01T12:18:00Z")
         },
     );
-    wait_for_self_update_idle(&env, Duration::from_secs(15));
-
-    let st_repeat = status_json(&env)?;
+    let (git_after_repeat, st_repeat) = metered_status(&env, &fixture)?;
+    assert_eq!(git_after_repeat, git_before_repeat + 1);
     assert_eq!(
         caller_totals(&st_repeat, "runner.self_update.git"),
         (git_before_repeat + 1, 0),
