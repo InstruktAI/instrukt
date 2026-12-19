@@ -8,16 +8,12 @@ use instrukt_core::workspace::{self, EnvelopeMigration};
 
 use super::{BackupTargets, MigrationError, MigrationFindings, MigrationParticipant};
 
-pub(super) fn machine_files(home: &Home) -> [PathBuf; 3] {
-    [
-        home.global_config(),
-        home.agents_file(),
-        home.agents_deployment_file(),
-    ]
+pub(super) fn machine_files(home: &Home) -> [PathBuf; 2] {
+    [home.global_config(), home.agents_file()]
 }
 
 pub(super) struct Configuration {
-    machine_files: [PathBuf; 3],
+    machine_files: [PathBuf; 2],
     pending: MachineMigration,
 }
 
@@ -75,17 +71,12 @@ fn converted(document: &PendingDocument) -> String {
         to = document.to,
         "a machine-owned configuration document moved to this build's schema version"
     );
-    let mut text = format!(
+    format!(
         "migrated {} from schema_version {} to {}",
         document.path.display(),
         document.from,
         document.to
-    );
-    if let Some(notice) = &document.notice {
-        text.push_str("; ");
-        text.push_str(notice);
-    }
-    text
+    )
 }
 
 impl MigrationParticipant for EnvelopeMigration {

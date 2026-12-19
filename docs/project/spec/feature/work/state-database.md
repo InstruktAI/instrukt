@@ -383,10 +383,6 @@ to `project/instrukt/spec/feature/work/github-record`.
 | `issue_id`, `pull_outstanding`, `pull_closed`, `board`, `board_item`, `board_status`, `board_failure` | Reflection bookkeeping. |
 
 
-**`inbound_commands`** is dropped by schema migration v49 (retiring `/instrukt`
-command tracking completely under `sdlc/policy/backward-compatibility-hygiene`,
-preserving `schema-v45.sql` baseline and shipped migrations v46–v48).
-
 GitHub mention and pull-request co-review observation share one compact
 `work`-owned cursor table in `state/instrukt.db` unified by schema migration
 v63 (`sdlc/policy/state-storage`, Persistence is earned, not default;
@@ -944,10 +940,7 @@ worktree/branch/base, display title, acceptance, and (for feedback curator
 starts) nullable `last_start_attempt_at` refreshed on genuine start attempts for
 obsolete-start retirement age. Identity/request are durable
 before native mutation. Retry replays them; acceptance commits with owner-local
-work facts and opening receipt. Titles neither establish identity nor rebuild rows. A legacy binding whose
-original request is unknown keeps that request unknown and stores its observed
-native mode pair in nullable `legacy_modes`; known requests carry the pair only
-in their request. Retired history preserves either form.
+work facts and opening receipt. Titles neither establish identity nor rebuild rows. An unknown-request binding (written by `recover_binding` when `followup` or unknown-request `succeed` adopts a binding without a captured `RuntimeStart`) keeps `request` `NULL` and stores its observed native mode pair in nullable `legacy_modes`; known requests carry the pair only in their request. Retired history preserves either form. `legacy_modes` and `capture_legacy` are retired only once `followup` and `succeed` stop adopting bindings without a known `RuntimeStart` request and no live `runtime_bindings` row has `request IS NULL`.
 
 **`runtime_generations`** — runner-owned append-only retired-generation evidence,
 including native identities, immutable request/selection/placement, acceptance and
@@ -1195,108 +1188,19 @@ Brings the schema from version 64 to version 65 in one atomic transaction under
    `undelivered` with secrets cleared (preserving already-sent open company
    sign-ins and open operator sign-ins), then drops `mcp_sign_ins.{link, link_sent_at, told_at}`.
 
-**Schema migration 51 (retirement of SQLite inbound queue and read-back store):**
-At the backup-first upgrade boundary
-(`project/instrukt/spec/feature/runner/module-installation`), after the
-pre-migration backup succeeds and strictly **before** running schema migration
-51 on `state/instrukt.db`, `instrukt install` reads `MAX(retained_until)` per
-`(company, connector)` read-only from legacy `state/connector-read-back.sqlite`
-(`scans` table, refusing symlinks; empty map when absent) and passes that
-pre-read map into migration 51. Migration 51 then brings the schema from
-version 50 to version 51 in one atomic transaction under `state/writer.lock`:
-
-1. Adds `turns_pruned INTEGER NOT NULL DEFAULT 0` to `connected_conversations`
-   and creates `conversation_turns` and `connector_watermarks`.
-2. Backfills already-dispatched rows (`state IN ('sent', 'answered', 'failed')`
-   carrying `dispatch_command_id` or `boundary`) from `conversation_messages`
-   (joining confirmed `posted_at` / `provider_post_id` from
-   `conversation_answers` where present, computing compact `packet_ref` from
-   `content` + `boundary` before discarding raw text, mapping `state = 'answered'`
-   to `attempt_status = 'settled'`, `state = 'failed'` to
-   `attempt_status = 'retry_pending'`, `state = 'sent'` to
-   `attempt_status = 'dispatched'`, and preserving `failed_turns` as
-   `retry_count`) into `conversation_turns` so historical `ColdMembership`
-   (`history`) and any in-flight turns at upgrade time survive cleanly.
-3. Reconciles and seeds `connector_watermarks` while `conversation_messages` is
-   still intact inside the same transaction: for each `(company, connector)`
-   present in `conversation_messages`, `connector_read_back_seed`, or the
-   pre-read legacy `scans.retained_until` map:
-   - If any unsettled `conversation_messages` row exists
-     (`state IN ('received', 'pending', 'sent', 'failed')` with
-     `superseded_at IS NULL AND send_unknown_at IS NULL`), sets
-     `watermark_us = min(unsettled.written_us)` and **never** advances past it
-     with `scans.retained_until`, so unsettled pre-upgrade messages are
-     recovered on the first post-upgrade scan rather than silently skipped.
-   - Otherwise, if any settled `conversation_messages`, `connector_read_back_seed`,
-     or pre-read `scans.retained_until` value exists, sets
-     `watermark_us = max(max(settled.written_us), coalesce(first_seen, 0), coalesce(retained_until, 0))`,
-     preventing duplicate re-publication of already-answered messages into the
-     fresh `INSTRUKT_CONVERSATIONS` stream.
-   - Otherwise (no prior history), inserts no row so a brand-new connector
-     starts one answering bound back on its first scan.
-4. Drops the seven retired tables: `conversation_messages`,
-   `conversation_context_receipts`, `conversation_answers`,
-   `conversation_refusals`, `conversation_missed_identities`,
-   `connector_read_back_seed`, and `conversation_relay`.
-
-Only after migration 51 commits does `instrukt install` delete legacy
-`state/connector-read-back.sqlite` and its sidecars (refusing symlinks); if a
-crash occurs between commit and deletion, a rerun finds `state/instrukt.db`
-already at version 51, does not touch `connector_watermarks`, and finishes
-unlinking the retired file. Private connector notices (such as MCP sign-in DMs)
-are excluded via the connector's native private message metadata
-(`instrukt_private`) without a SQLite table. No conversation table holds any
-credential; `conversation_turns` and `connector_watermarks`
-hold zero raw conversation message text (only `connected_conversations.request`
-retains the captured opening `RuntimeStart` brief for keyed start replay and
-opening-turn `ColdMembership`).
-
-**Schema migration 56 (at-rest encryption of stored credentials):** At the
-backup-first upgrade boundary (`project/instrukt/spec/feature/runner/module-installation`,
-which replaces plaintext stored credentials with encrypted values in both the
-new pre-migration backup copy and any earlier pre-migrate backup copies),
-upgrading a pre-v56 `state/instrukt.db`:
-
-1. Inspects the live database read-only before acquiring `state/writer.lock`,
-   classifying non-`NULL` values in `mcp_logins.{access_token,refresh_token}`,
-   `mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier` as
-   either `enc:v1:` envelopes or plaintext:
-   - When the live database holds any `enc:v1:` envelope (such as a restored
-     encrypted pre-v56 backup), the upgrade boundary loads the existing
-     `INSTRUKT_STATE_KEY` read-only from
-     `<selected INSTRUKT_HOME>/secrets.env` (failing closed without generating
-     a new key if absent) and passes it into migration 56.
-   - Otherwise, when the live database or any earlier pre-migration backup copy
-     holds plaintext credentials, the upgrade boundary loads or atomically
-     generates `INSTRUKT_STATE_KEY` in `<selected INSTRUKT_HOME>/secrets.env`
-     under `secrets.lock` (reusing any valid pre-provisioned key) and passes it
-     into migration 56.
-   - Homes with zero credential rows in the live store and zero plaintext
-     earlier pre-migration backups advance to version 56 without creating or
-     modifying `secrets.env`.
-2. In one transaction under `state/writer.lock`, processes every non-`NULL`
-   value in `mcp_logins.{access_token,refresh_token}`,
-   `mcp_registrations.client_secret`, and `mcp_sign_ins.code_verifier`
-   (refusing if any credential row exists without a supplied key): values
-   lacking the `enc:v1:` prefix are encrypted in place with `AES-256-GCM`
-   (`enc:v1:...`) and their row/column AAD; values already carrying the
-   `enc:v1:` prefix are authenticated under `INSTRUKT_STATE_KEY` and that AAD —
-   valid envelopes are kept untouched (so restoring an encrypted pre-v56 backup
-   onto a schema-56 or newer build never double-encrypts), and any `enc:v1:`
-   value that fails verification (such as a foreign key or tampered envelope)
-   is never re-encrypted and fails closed naming the database path, credential
-   field, and `INSTRUKT_STATE_KEY`.
-3. Immediately after migration 56 commits (only when plaintext credential rows
-   were encrypted in the live store), runs `VACUUM` and
-   `PRAGMA wal_checkpoint(TRUNCATE)` under `state/writer.lock` (bounded by
-   `BUSY_TIMEOUT`) so zero pre-v56 plaintext bytes remain in SQLite freelist
-   pages, unallocated cell space, or `state/instrukt.db-wal`. If
-   `PRAGMA wal_checkpoint(TRUNCATE)` cannot empty the WAL because another
-   process holds a pre-v56 reader past `BUSY_TIMEOUT`, the upgrade fails closed
-   naming `state/instrukt.db-wal` and the recovery command rather than
-   succeeding with plaintext WAL frames on disk. Subsequent
-   `instrukt backup run` archives carry encrypted `state/instrukt.db` alongside
-   `secrets.env` inside the `age`-encrypted archive with zero plaintext tokens.
+**Rebased schema baseline (v62) and pre-v56 backup credential repair:** The
+state database baseline starts at schema version `62` (`schema-v62.sql`),
+retaining forward migrations `63`–`65` so hosts converged at the `0.1.0` `edge`
+floor upgrade cleanly in place while databases below version `62` fail closed
+directing operators to the pre-rebase bridging release in `UPGRADING.md` or
+reinstallation. At-rest encryption of stored MCP credentials (`enc:v1:`
+envelopes under `INSTRUKT_STATE_KEY` in machine-local `secrets.env`) applies to
+every live write, and `instrukt install --check` / `instrukt install` continue
+to inspect and encrypt in place any earlier `backups/pre-migrate-*` copy that
+still holds plaintext credentials from a pre-schema-56 release (loading an
+existing `INSTRUKT_STATE_KEY` without replacing it whenever any `enc:v1:`
+envelope is already present, or provisioning `INSTRUKT_STATE_KEY` when only
+plaintext exists).
 
 ### Retention
 
@@ -1396,7 +1300,9 @@ When an ordinary command reads or writes the work record
 Then it is refused naming instrukt install, without waiting for the writer lock or changing the database
 When the operator runs instrukt install
 Then the state database is at the current schema with every retained record
-But when the state database is from a newer release
+But when the state database is older than the supported baseline
+Then status and ordinary commands refuse it with upgrade or reinstall guidance without changing the database
+And when the state database is from a newer release
 Then status reports it with the installer command while configuration is still shown
 And a write against it is refused with the installer command
 ```
@@ -1424,18 +1330,16 @@ And the holding process goes on reading and writing the database, seeing that co
 And the database passes its integrity check
 ```
 
-### UC-SD7: Upgrading a state database encrypts existing stored credentials in place without leaving plaintext on disk
+### UC-SD7: Installing encrypts plaintext stored credentials in earlier pre-migration backup copies in place
 
 ```gherkin
-Given a computer has a pre-v56 state database holding plaintext MCP login tokens, a confidential dynamic client secret, and an active sign-in verifier alongside retained work records
-And an earlier pre-migration backup directory under `backups/pre-migrate-*` also holds a pre-v56 state database copy with plaintext MCP login tokens
+Given an earlier pre-migration backup directory under `backups/pre-migrate-*` holds a pre-v56 state database copy with plaintext MCP login tokens, a confidential dynamic client secret, and an active sign-in verifier alongside retained work records
 When the operator inspects pending upgrades with `instrukt install --check`
-Then both the older state database and the earlier pre-migration backup holding plaintext credentials are reported without modifying disk
+Then the earlier pre-migration backup holding plaintext credentials is reported without modifying disk or provisioning `INSTRUKT_STATE_KEY`
 When the operator runs `instrukt install`
-Then the state database advances to the current schema version with every retained work record intact and every stored credential column encrypted in place under `INSTRUKT_STATE_KEY` in machine-local `secrets.env`
-And no plaintext credential bytes remain in `state/instrukt.db`, its WAL file, the new pre-migration backup copy, or the earlier pre-migration backup copy
-And both the new and earlier pre-migration backup copies retain their original schema versions, non-credential records, and validly encrypted credentials that survive restoration onto a schema-56 build without double-encryption
-And a subsequent home backup archive contains no plaintext credential inside its snapshotted state database
+Then every stored credential column in the earlier pre-migration backup copy is encrypted in place under `INSTRUKT_STATE_KEY` in machine-local `secrets.env`
+And no plaintext credential bytes remain in the earlier pre-migration backup copy
+And the earlier pre-migration backup copy retains its original schema version, non-credential records, and validly encrypted credentials without double-encryption on a subsequent `instrukt install`
 ```
 
 

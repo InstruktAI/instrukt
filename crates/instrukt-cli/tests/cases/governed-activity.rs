@@ -105,7 +105,7 @@ fn write_free_commands_and_wrapped_version_refusals_do_not_create_activity_store
     std::fs::remove_file(&state_db).unwrap();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 9\n",
+        "schema_version: 17\n",
     )
     .unwrap();
     let cfg_refused = env

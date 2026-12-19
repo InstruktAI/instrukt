@@ -1358,73 +1358,73 @@ llm:
     }
 
     #[test]
-    fn ordinary_opening_propagates_older_schema_for_v16_screening() {
+    fn ordinary_opening_propagates_older_schema_for_v17_screening() {
         let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-        let v16 = "\
-schema_version: 16
+        let v17 = "\
+schema_version: 17
 llm:
   screening:
-    url: http://127.0.0.1:11434/v1
-    model: legacy-model
+    - url: http://127.0.0.1:11434/v1
+      model: legacy-model
 ";
         let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Read);
-        crate::fsx::atomic_write(&home.global_config(), v16.as_bytes()).unwrap();
+        crate::fsx::atomic_write(&home.global_config(), v17.as_bytes()).unwrap();
 
         let err = inspect_global_screening(&home).unwrap_err();
         assert!(
-            matches!(err, ConfigError::OlderSchema { found: 16, .. }),
+            matches!(err, ConfigError::OlderSchema { found: 17, .. }),
             "err={err:?}"
         );
         let err = crate::config::Admitted::load(&home).unwrap_err();
         assert!(
             matches!(
                 err,
-                crate::config::AdmissionError::Config(ConfigError::OlderSchema { found: 16, .. })
+                crate::config::AdmissionError::Config(ConfigError::OlderSchema { found: 17, .. })
             ),
             "err={err:?}"
         );
     }
 
     #[test]
-    fn diagnostic_opening_converts_v16_screening_in_memory_without_writing_disk() {
+    fn diagnostic_opening_converts_v17_screening_in_memory_without_writing_disk() {
         let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-        let v16 = "\
-schema_version: 16
+        let v17 = "\
+schema_version: 17
 llm:
   screening:
-    url: http://127.0.0.1:11434/v1
-    model: legacy-model
+    - url: http://127.0.0.1:11434/v1
+      model: legacy-model
 ";
         let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Diagnostic);
-        crate::fsx::atomic_write(&home.global_config(), v16.as_bytes()).unwrap();
+        crate::fsx::atomic_write(&home.global_config(), v17.as_bytes()).unwrap();
 
         let LlmAdmission::Admitted(endpoints) = inspect_global_screening(&home).unwrap() else {
             panic!("expected converted admission under Diagnostic");
         };
         assert_eq!(endpoints.len(), 1);
         assert_eq!(endpoints.as_slice()[0].model, "legacy-model");
-        assert_eq!(std::fs::read_to_string(home.global_config()).unwrap(), v16);
+        assert_eq!(std::fs::read_to_string(home.global_config()).unwrap(), v17);
     }
 
     #[test]
-    fn boundary_opening_converts_v16_screening_in_memory_without_writing_disk() {
+    fn boundary_opening_converts_v17_screening_in_memory_without_writing_disk() {
         let dir = crate::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
-        let v16 = "\
-schema_version: 16
+        let v17 = "\
+schema_version: 17
 llm:
   screening:
-    url: http://127.0.0.1:11434/v1
-    model: legacy-model
+    - url: http://127.0.0.1:11434/v1
+      model: legacy-model
 ";
         let home = Home::at_user_home(dir.path().to_path_buf()).opened(Opening::Boundary);
-        crate::fsx::atomic_write(&home.global_config(), v16.as_bytes()).unwrap();
+        crate::fsx::atomic_write(&home.global_config(), v17.as_bytes()).unwrap();
 
         let LlmAdmission::Admitted(endpoints) = inspect_global_screening(&home).unwrap() else {
             panic!("expected converted admission under Boundary");
         };
         assert_eq!(endpoints.len(), 1);
         assert_eq!(endpoints.as_slice()[0].model, "legacy-model");
-        assert_eq!(std::fs::read_to_string(home.global_config()).unwrap(), v16);
+        assert_eq!(std::fs::read_to_string(home.global_config()).unwrap(), v17);
     }
 
     #[test]

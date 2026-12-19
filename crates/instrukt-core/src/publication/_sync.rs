@@ -25,7 +25,7 @@ use crate::docs::{
 use crate::fsx::LockGuard;
 use crate::git;
 use crate::home::Home;
-use crate::ids::{CommitSha, DomainName, ProjectSlug, SnippetId};
+use crate::ids::{CommitSha, DomainName, ProjectSlug};
 use crate::index::GlobalIndex;
 use crate::interfaces::{Answer, CoreWiring};
 
@@ -34,9 +34,6 @@ pub(super) const DOCS_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The docs lock's file name below the home's lock directory.
 pub(super) const DOCS_LOCK: &str = "docs.lock";
-
-/// Generated collection output retired by the index-format transition.
-pub(super) const RETIRED_COLLECTION: &str = "third-party";
 
 /// What one sync is asked to do.
 #[derive(Clone, Copy)]
@@ -204,10 +201,6 @@ pub enum SyncFinding {
     /// The selected runtime could not be asked which agent runtimes are
     /// configured: no global agent file was written in this sync.
     RuntimeUnreachable { runtime: String, cause: String },
-    /// Another project's index entry, brought forward to the current index
-    /// version, persisted without its source digest: its published file
-    /// could not be read. It gains one when its owner next publishes it.
-    EntryUndigested { id: SnippetId, owner: ProjectSlug },
     /// A published unit of an always-on source the eval fingerprint counts
     /// as none, for its finding.
     FingerprintUnitDegraded { finding: super::UnitFinding },
@@ -340,8 +333,6 @@ struct Prepared {
     /// The published positions the committed tree holds, by the domain
     /// name each is addressed by.
     held: Vec<DomainName>,
-    /// Whether this ordinary sync retires the generated collection.
-    retire_collection: bool,
     /// The index as this sync leaves it.
     patched: GlobalIndex,
     /// Every claimed position's owner before this sync.
@@ -450,24 +441,8 @@ fn publish(
         })));
     }
     let owners = _tree::claims(home)?;
-    let (index, undigested, retire_collection) = GlobalIndex::load_for_publication(home)?
-        .unwrap_or_else(|| (GlobalIndex::default(), Vec::new(), true));
+    let index = GlobalIndex::load(home)?.unwrap_or_default();
     let patched = {
-        // The invoking project's own entries are replaced by its patch; every
-        // other project's entry left without a digest is persisted so, and
-        // named.
-        report.findings.extend(
-            index
-                .snippets
-                .iter()
-                .filter(|entry| {
-                    undigested.contains(&entry.id) && entry.source_project != project.slug
-                })
-                .map(|entry| SyncFinding::EntryUndigested {
-                    id: entry.id.clone(),
-                    owner: entry.source_project.clone(),
-                }),
-        );
         let mut contribution = Contribution::of(&project.slug, &corpus, &held);
         contribution.record_lineage(&committed, &corpus);
         match patch(&index, &owners, &contribution) {
@@ -541,7 +516,6 @@ fn publish(
     let prepared = Prepared {
         committed,
         held,
-        retire_collection,
         patched,
         owners,
         global,
@@ -641,9 +615,6 @@ fn preflight(
         .collect();
     let mut targets: Vec<PathBuf> = claimed.iter().map(|d| home.domain_dir(d)).collect();
     targets.extend(claimed.iter().map(|d| _tree::claim_path(home, d)));
-    if prepared.retire_collection {
-        targets.push(home.docs_dir().join(RETIRED_COLLECTION));
-    }
     targets.push(home.project_docs_dir(&project.slug));
     targets.push(_tree::project_claim_path(home, &project.slug));
     targets.push(home.index_file());
@@ -885,9 +856,6 @@ fn write(
             path: root.to_path_buf(),
             source,
         })?;
-    if prepared.retire_collection {
-        tx.remove_dir(&in_home(&home.docs_dir().join(RETIRED_COLLECTION))?)?;
-    }
     // Positions: staged whole, then swapped in, each claimed in the
     // ownership record.
     let published: BTreeSet<&DomainName> = prepared.held.iter().collect();

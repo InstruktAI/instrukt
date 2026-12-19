@@ -468,10 +468,8 @@ fn seed_private_snapshot(backups_root: &Path, name: &str, config_body: &str) -> 
     Ok(dir)
 }
 
-const LEGACY_AGENTS_V4: &str = "schema_version: 4\nroles: {planner: {tier: light}}\n";
-
 /// Publishes a release wrapping the real `instrukt` candidate that seeds a
-/// pending `agents.yaml` v4 migration once on writing `install` entry.
+/// pending `instrukt.yaml` v17→v18 migration once on writing `install` entry.
 fn publish_real_install_candidate(
     env: &TestEnv,
     fake: &FakeGitHub,
@@ -502,7 +500,8 @@ fn publish_real_install_candidate(
          {log_line}\
            if [ ! -f \"{marker}\" ]; then\n\
              printf '1' > \"{marker}\"\n\
-             printf '{LEGACY_AGENTS_V4}' > \"$INSTRUKT_HOME/agents.yaml\"\n\
+             sed 's/^schema_version: {GLOBAL_SCHEMA_VERSION}$/schema_version: 17/' \"$INSTRUKT_HOME/instrukt.yaml\" > \"$INSTRUKT_HOME/instrukt.yaml.tmp\"\n\
+             mv \"$INSTRUKT_HOME/instrukt.yaml.tmp\" \"$INSTRUKT_HOME/instrukt.yaml\"\n\
            fi\n\
          fi\n\
          exec \"{real_bin}\" \"$@\"\n",
@@ -593,9 +592,8 @@ fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -
         "older snapshot must remain while Assess is pending"
     );
     let created = backups_root.join("pre-migrate-20300101T120000Z");
-    assert_eq!(
-        std::fs::read_to_string(created.join("agents.yaml"))?,
-        "schema_version: 4\nroles: {planner: {tier: light}}\n"
+    assert!(
+        std::fs::read_to_string(created.join("instrukt.yaml"))?.starts_with("schema_version: 17\n")
     );
 
     let standing = status_json(&env)?;
@@ -872,9 +870,9 @@ fn converge_failure_records_real_install_unmet_findings_in_standing() -> Result<
     env.run(env.home(), ["tick"]).success();
 
     assert!(older.is_dir(), "converge failure must keep older backup");
-    assert_eq!(
-        std::fs::read_to_string(backups_root.join("pre-migrate-20300101T120000Z/agents.yaml"))?,
-        LEGACY_AGENTS_V4
+    assert!(
+        std::fs::read_to_string(backups_root.join("pre-migrate-20300101T120000Z/instrukt.yaml"))?
+            .starts_with("schema_version: 17\n")
     );
 
     let standing = status_json(&env)?;
@@ -2047,9 +2045,9 @@ fn self_update_preserves_older_and_new_backups_when_assessment_fails() -> Result
         std::fs::read_to_string(older.join("instrukt.yaml"))?,
         "older-assessment-fail\n"
     );
-    assert_eq!(
-        std::fs::read_to_string(backups_root.join("pre-migrate-20300101T120000Z/agents.yaml"))?,
-        LEGACY_AGENTS_V4
+    assert!(
+        std::fs::read_to_string(backups_root.join("pre-migrate-20300101T120000Z/instrukt.yaml"))?
+            .starts_with("schema_version: 17\n")
     );
     let standing = status_json(&env)?;
     assert_eq!(
@@ -2089,9 +2087,9 @@ fn self_update_retires_older_backup_after_healthy_assessment() -> Result<()> {
     env.run(env.home(), ["tick"]).success();
 
     assert!(!older.exists(), "superseded older backup must be retired");
-    assert_eq!(
-        std::fs::read_to_string(backups_root.join("pre-migrate-20300101T120000Z/agents.yaml"))?,
-        LEGACY_AGENTS_V4
+    assert!(
+        std::fs::read_to_string(backups_root.join("pre-migrate-20300101T120000Z/instrukt.yaml"))?
+            .starts_with("schema_version: 17\n")
     );
     assert_eq!(std::fs::read(&operator_file)?, b"keep-inline-operator\n");
     let standing = status_json(&env)?;

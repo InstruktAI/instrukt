@@ -14,25 +14,9 @@ use jiff::Timestamp;
 use super::{Moment, ReviewError, Standing, Verdict, Version};
 use crate::evidence::ContentDigest;
 
-/// Refuses review reads or writes while an unmigrated legacy `state/review.db`
-/// still exists on disk (covering review-only homes with no `state/instrukt.db`
-/// yet), directing the caller to `instrukt install`.
-fn ensure_no_legacy_review_db(home: &Home) -> Result<(), ReviewError> {
-    let legacy = home.state_dir().join("review.db");
-    match std::fs::symlink_metadata(&legacy) {
-        Ok(_) => Err(ReviewError::LegacyStorePresent(legacy)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(ReviewError::Record(format!(
-            "cannot inspect legacy review store {}: {error}",
-            legacy.display()
-        ))),
-    }
-}
-
 /// Takes `state/writer.lock` and opens `state/instrukt.db` for writing; the
 /// lock is held for as long as the handle lives.
 pub(super) fn open(home: &Home) -> Result<StoreDb, ReviewError> {
-    ensure_no_legacy_review_db(home)?;
     Ok(StoreDb::open(&Store::state(home))?)
 }
 
@@ -40,7 +24,6 @@ pub(super) fn open(home: &Home) -> Result<StoreDb, ReviewError> {
 /// access; `None` when it holds nothing yet. An older store is refused,
 /// directing to `instrukt install`.
 pub(super) fn reader(home: &Home) -> Result<Option<Connection>, ReviewError> {
-    ensure_no_legacy_review_db(home)?;
     Ok(Store::state(home).read(home.opening().store_access())?)
 }
 
@@ -709,24 +692,6 @@ pub(super) fn aged_commits(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn legacy_review_db_on_disk_refuses_reads_and_writes_with_install_door() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(dir.path().to_path_buf());
-        std::fs::create_dir_all(home.state_dir()).unwrap();
-        let legacy = home.state_dir().join("review.db");
-        std::fs::write(&legacy, b"legacy").unwrap();
-
-        assert!(matches!(
-            reader(&home),
-            Err(ReviewError::LegacyStorePresent(ref path)) if path == &legacy
-        ));
-        assert!(matches!(
-            open(&home),
-            Err(ReviewError::LegacyStorePresent(ref path)) if path == &legacy
-        ));
-    }
 
     #[test]
     fn record_persists_verdict_in_state_db_without_legacy_stores() {

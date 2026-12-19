@@ -209,10 +209,6 @@ impl Home {
         self.root.join("agents.yaml")
     }
 
-    pub fn agents_deployment_file(&self) -> PathBuf {
-        self.state_dir().join("agents-deployment.json")
-    }
-
     /// The user-scope output root: the machine user's home in installed use,
     /// or the private user directory inside the development home.
     pub fn user_home(&self) -> &Path {
@@ -363,13 +359,6 @@ impl Home {
     /// `instrukt run` hosts, published by that run.
     pub fn runner_hosts_file(&self) -> PathBuf {
         self.state_dir().join("runner-hosts.json")
-    }
-
-    /// `~/.instrukt/state/runner-service.json` — an earlier release's record
-    /// of what the runner service executed; the service deletes it when it
-    /// starts, and nothing reads it.
-    pub fn runner_service_file(&self) -> PathBuf {
-        self.state_dir().join("runner-service.json")
     }
 
     /// Directory holding per-worker atomic failure state files for failing

@@ -85,7 +85,7 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     repo.commit("adopt");
     env.run(repo.path(), ["sync"]).success();
     let global = env.instrukt_home().join("instrukt.yaml");
-    let older = "schema_version: 8\nticks: off\nmodules: {history: false, todos: false}\n";
+    let older = "schema_version: 17\nticks: off\nmodules: {history: false}\n";
     std::fs::write(&global, older).unwrap();
     let shown = |output: &std::process::Output| {
         String::from_utf8_lossy(&output.stderr).replace(global.to_str().unwrap(), "[GLOBAL]")
@@ -93,30 +93,30 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
 
     // Sync and a scheduled tick are refused, the machine layer left as found.
     let sync = env.run(repo.path(), ["sync"]).failure();
-    insta::assert_snapshot!(shown(sync.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 18; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(sync.get_output()), @"instrukt: [GLOBAL] has schema_version 17, older than the current 18; migrate it with `instrukt install`");
     let tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(shown(tick.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 18; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(tick.get_output()), @"instrukt: [GLOBAL] has schema_version 17, older than the current 18; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // Reading the configuration or the documentation is refused too.
     let read = env
         .run(repo.path(), ["config", "get", "ticks", "--global"])
         .failure();
-    insta::assert_snapshot!(shown(read.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 18; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(read.get_output()), @"instrukt: [GLOBAL] has schema_version 17, older than the current 18; migrate it with `instrukt install`");
     let docs = env
         .run(
             repo.path(),
             ["docs", "get", "project/migrating/policy/kept"],
         )
         .failure();
-    insta::assert_snapshot!(shown(docs.get_output()), @"instrukt: [GLOBAL] has schema_version 8, older than the current 18; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(docs.get_output()), @"instrukt: [GLOBAL] has schema_version 17, older than the current 18; migrate it with `instrukt install`");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // Validation reads it converted in memory and says what converts it.
     let validated = env
         .run(repo.path(), ["config", "validate", "--global"])
         .success();
-    insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 8 inspected as 18; `instrukt install` converts it");
+    insta::assert_snapshot!(shown(validated.get_output()), @"instrukt: [GLOBAL]: schema_version 17 inspected as 18; `instrukt install` converts it");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), older);
 
     // A company home also holds an older valid committed v7 company.yaml:
@@ -135,33 +135,9 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     env.git(&company_dir, ["add", ".gitignore", "company.yaml"]);
     env.git(&company_dir, ["commit", "--quiet", "-m", "v7 company"]);
 
-    let agents = env.instrukt_home().join("agents.yaml");
-    let old_agents = "schema_version: 4\ndefault: {tier: light}\nroles: {custom: {}, planner: {order: [codex, codex]}}\nprofiles: {codex: {strong: [{model: custom, effort: high, serviceTier: priority}]}}";
-    std::fs::write(&agents, old_agents).unwrap();
-    env.run(repo.path(), ["agents", "list"]).failure();
-    env.run(repo.path(), ["docs", "index"]).failure();
-    env.run(repo.path(), ["config", "validate", "--global"])
-        .success();
-    assert_eq!(std::fs::read_to_string(&agents).unwrap(), old_agents);
     // The upgrade boundary converts the machine layer with every setting kept;
     // the committed project layer and company document stay as committed.
     env.upgrade().success();
-    let upgraded = std::fs::read_to_string(&agents).unwrap();
-    let choices = instrukt_core::config::Agents::parse(&upgraded).unwrap();
-    assert_eq!(
-        choices.select(Some("custom"), None).unwrap(),
-        choices.select(None, None).unwrap()
-    );
-    let planner = choices.select(Some("planner"), None).unwrap();
-    assert_eq!(planner.len(), 1);
-    insta::assert_snapshot!(planner[0].model, @"custom");
-    insta::assert_json_snapshot!(planner[0].options, @r#"
-    {
-      "serviceTier": "priority"
-    }
-    "#);
-    env.upgrade().success();
-    assert_eq!(std::fs::read_to_string(&agents).unwrap(), upgraded);
     let converted: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&std::fs::read_to_string(&global).unwrap()).unwrap();
     assert_eq!(
@@ -191,10 +167,10 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
     );
 
     // A machine layer this build cannot convert is left as found, with why.
-    let unconvertible = "schema_version: 7\nticks: off\n";
+    let unconvertible = "schema_version: 16\nticks: off\n";
     std::fs::write(&global, unconvertible).unwrap();
     let refused = env.upgrade().failure();
-    insta::assert_snapshot!(shown(refused.get_output()), @"instrukt: the machine configuration [GLOBAL] cannot be read: its schema_version 7 is older than this instrukt can bring forward (8); run `instrukt config validate --global` to see what to fix");
+    insta::assert_snapshot!(shown(refused.get_output()), @"instrukt: the machine configuration [GLOBAL] cannot be read: its schema_version 16 is older than this instrukt can bring forward (17); run `instrukt config validate --global` to see what to fix");
     assert_eq!(std::fs::read_to_string(&global).unwrap(), unconvertible);
 }
 

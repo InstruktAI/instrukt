@@ -191,9 +191,6 @@ fn global_lines(
             SyncFinding::FingerprintUnitDegraded { finding } => format!(
                 "notice: {finding}; the eval fingerprint counts it as no unit until it is fixed"
             ),
-            SyncFinding::EntryUndigested { id, owner } => format!(
-                "notice: index entry `{id}` of project `{owner}` is kept without its source digest, because its published file cannot be read; it gains one when `{owner}` next syncs"
-            ),
         });
     }
     lines

@@ -1,7 +1,7 @@
 //! Inspected home migrations. Declarations are cloneable, inspected work
 //! and the credentials prepared for a writing invocation stay local.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use instrukt_core::config;
 use instrukt_core::fsx;
@@ -10,7 +10,6 @@ use instrukt_core::state_db::{self, Store, StoreError};
 use instrukt_core::workspace::EnvelopeMigration;
 
 use super::_documents::Configuration;
-use super::_retired::Retired;
 use super::_stores::{EarlierCopies, Stores};
 use super::Report;
 use crate::interfaces::CompanyPorts;
@@ -81,12 +80,6 @@ pub enum MigrationError {
     History(#[from] crate::history::HistoryError),
     #[error(transparent)]
     Company(#[from] crate::interfaces::CompanyError),
-    #[error("cannot remove retired file {}: {source}", path.display())]
-    Cleanup {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
     #[error(transparent)]
     Configuration(#[from] config::ConfigError),
     #[error(transparent)]
@@ -104,22 +97,10 @@ pub enum MigrationError {
     },
 }
 
-/// The inputs work needs from company before the state writer opens.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ReadBack {
-    Required,
-    Unneeded,
-}
-
-type ReviewSource = fn(&Home) -> Result<Box<dyn MigrationParticipant>, MigrationError>;
-type CompanySource = fn(&Home, ReadBack) -> Result<Box<dyn MigrationParticipant>, MigrationError>;
-
-/// Declarations from outside runner. A context that is absent supplies no factory.
+/// Declarations from outside runner.
 #[derive(Clone, Default)]
 pub struct MigrationSources {
     pub stores: Vec<Store>,
-    pub review: Option<ReviewSource>,
-    pub company: Option<CompanySource>,
 }
 
 /// A participant contributes findings without access to the rest of the report.
@@ -145,16 +126,7 @@ pub trait MigrationParticipant {
     fn has_live_work(&self) -> bool;
     fn pending_findings(&self, report: &mut MigrationFindings<'_>);
     fn backup_targets(&self, targets: &mut BackupTargets);
-    /// Pre-reads legacy connector read-back watermarks after backup and before
-    /// the state writer opens, when a v51 state migration needs them.
-    fn legacy_read_back_watermarks(
-        &self,
-        _home: &Home,
-    ) -> Result<std::collections::BTreeMap<(String, String), i64>, MigrationError> {
-        Ok(std::collections::BTreeMap::new())
-    }
     fn migrate(&self, home: &Home, completed: &mut Vec<String>) -> Result<(), MigrationError>;
-    fn cleanup(&self, _home: &Home, _notices: &mut Vec<String>) {}
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,12 +136,9 @@ pub(super) enum Work {
     Live,
 }
 
-pub(super) struct Inspected<'a> {
+pub(super) struct Inspected {
     configuration: Configuration,
-    stores: Stores<'a>,
-    review: Option<Box<dyn MigrationParticipant>>,
-    retired: Retired,
-    company: Option<Box<dyn MigrationParticipant>>,
+    stores: Stores,
     earlier: EarlierCopies,
     workspaces: EnvelopeMigration,
 }
@@ -179,51 +148,38 @@ impl MigrationSources {
     pub(crate) fn migrate(
         &self,
         home: &Home,
-        ports: Option<&dyn CompanyPorts>,
+        _ports: Option<&dyn CompanyPorts>,
         now: jiff::Timestamp,
     ) -> Result<super::Upgraded, MigrationError> {
-        super::_upgrade::migrate(home, self.inspect(home, ports, true)?, now)
+        super::_upgrade::migrate(home, self.inspect(home, None, true)?, now)
     }
 
-    pub(super) fn inspect<'a>(
+    pub(super) fn inspect(
         &self,
         home: &Home,
-        ports: Option<&'a dyn CompanyPorts>,
+        _ports: Option<&dyn CompanyPorts>,
         recover: bool,
-    ) -> Result<Inspected<'a>, MigrationError> {
+    ) -> Result<Inspected, MigrationError> {
         let configuration = Configuration::inspect(home)?;
-        let stores = Stores::inspect(home, &self.stores, ports, recover)?;
-        let review = self.review.map(|inspect| inspect(home)).transpose()?;
-        let retired = Retired::inspect(home)?;
-        let company = self
-            .company
-            .map(|inspect| inspect(home, stores.read_back()))
-            .transpose()?;
+        let stores = Stores::inspect(home, &self.stores, recover)?;
         Ok(Inspected {
             configuration,
             stores,
-            review,
-            retired,
-            company,
             earlier: EarlierCopies::inspect(home)?,
             workspaces: EnvelopeMigration::inspect(home)?,
         })
     }
 }
 
-impl Inspected<'_> {
+impl Inspected {
     // The same inventory order feeds inspection and backup. Document
     // and shared-input targets are copied before ordinary database targets.
     fn inventory(&self) -> impl Iterator<Item = &dyn MigrationParticipant> {
         [
-            Some(&self.configuration as &dyn MigrationParticipant),
-            Some(&self.stores),
-            self.review.as_deref(),
-            Some(&self.retired),
-            self.company.as_deref(),
+            &self.configuration as &dyn MigrationParticipant,
+            &self.stores,
         ]
         .into_iter()
-        .flatten()
     }
 
     pub(super) fn findings(&self, report: &mut Report) {
@@ -240,15 +196,11 @@ impl Inspected<'_> {
 
     fn migration_order(&self) -> impl Iterator<Item = &dyn MigrationParticipant> {
         [
-            Some(&self.stores as &dyn MigrationParticipant),
-            self.review.as_deref(),
-            self.company.as_deref(),
-            Some(&self.retired),
-            Some(&self.configuration),
-            Some(&self.workspaces),
+            &self.stores as &dyn MigrationParticipant,
+            &self.configuration,
+            &self.workspaces,
         ]
         .into_iter()
-        .flatten()
     }
 
     pub(super) fn has_earlier_copies(&self) -> bool {
@@ -279,30 +231,14 @@ impl Inspected<'_> {
         targets
     }
 
-    pub(super) fn protect(&self, source: &Path, destination: &Path) -> Result<(), MigrationError> {
-        self.stores.protect(source, destination)
-    }
-
     pub(super) fn migrate(
         &mut self,
         home: &Home,
         completed: &mut Vec<String>,
     ) -> Result<(), MigrationError> {
-        if self.stores.read_back() == ReadBack::Required
-            && let Some(company) = self.company.as_deref()
-        {
-            self.stores
-                .set_legacy_read_back_watermarks(company.legacy_read_back_watermarks(home)?);
-        }
         for owner in self.migration_order() {
             owner.migrate(home, completed)?;
         }
         self.stores.repair(&self.earlier, completed)
-    }
-
-    pub(super) fn cleanup(&self, home: &Home, notices: &mut Vec<String>) {
-        for owner in self.migration_order() {
-            owner.cleanup(home, notices);
-        }
     }
 }

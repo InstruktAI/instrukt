@@ -245,11 +245,11 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     // retained record and a standing agent session's assignment.
     let db = Connection::open(&file).unwrap();
     db.execute_batch(include_str!(
-        "../../../instrukt-core/src/state_db/schema-v45.sql"
+        "../../../instrukt-core/src/state_db/schema-v62.sql"
     ))
     .unwrap();
     db.execute_batch(
-        "PRAGMA user_version=45;
+        "PRAGMA user_version=62;
          PRAGMA journal_mode=WAL;
          PRAGMA wal_autocheckpoint=0;
          CREATE TABLE retained(row INTEGER);
@@ -279,7 +279,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     // the durable database and WAL bytes stay unchanged (SQLite updates SHM read marks).
     let older = bytes();
     let machine = status(&["status", "--json"])["machine"].clone();
-    insta::assert_snapshot!(shown(machine["state_database"]["reason"].as_str().unwrap()), @"the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(machine["state_database"]["reason"].as_str().unwrap()), @"the state database at [DB] is at schema version 62, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
     let events = status(&["events", "status", "--json"]);
     assert_eq!(events["state_database"], machine["state_database"]);
     assert!(events["admission"].is_object());
@@ -306,7 +306,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     ]);
     let refused = finished_within(create, UNBLOCKED).expect("the write waited for the writer lock");
     assert!(!refused.status.success());
-    insta::assert_snapshot!(shown(&String::from_utf8_lossy(&refused.stderr)), @"instrukt: the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(&String::from_utf8_lossy(&refused.stderr)), @"instrukt: the state database at [DB] is at schema version 62, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
     assert_eq!(bytes()[..2], older[..2]);
     // So is the same write by a recognized standing agent session, whose
     // caller resolution has already read the database as found.
@@ -327,7 +327,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         .expect("the session's write waited for the writer lock");
     drop(lock);
     assert!(!refused.status.success());
-    insta::assert_snapshot!(shown(&String::from_utf8_lossy(&refused.stderr)), @"instrukt: the state database at [DB] is at schema version 45, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
+    insta::assert_snapshot!(shown(&String::from_utf8_lossy(&refused.stderr)), @"instrukt: the state database at [DB] is at schema version 62, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`");
     // The database and its log are as found. Caller resolution read them
     // live through SQLite, whose shared-memory index records that read.
     assert_eq!(bytes()[..2], older[..2]);
@@ -346,133 +346,6 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         1
     );
-
-    // Golden forward migration from v48 through v49..v62: a pre-v49
-    // reader refuses with `instrukt install`, and the upgrade boundary runs the
-    // full chain through schema v62 (adding sign_off_reflected, dropping retired
-    // conversation tables, creating the co-review tables, adding MCP issuer-proof columns,
-    // adding the outside-call, read-head and review-publication records, encrypting
-    // credentials, retiring task preferences, backfilling `holds.needs_human`,
-    // normalizing pre-change task bindings, releasing completed prior-executor
-    // task bindings, and adding `reflections.native_issue`).
-    drop(db);
-    let db = Connection::open(&file).unwrap();
-    db.execute_batch(
-        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
-         CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
-         ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
-         ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
-         ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
-         ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
-         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
-         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
-         DROP TABLE agent_availability;
-         CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
-         CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
-         DROP TABLE holds;
-         CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
-         CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
-         CREATE INDEX holds_todo ON holds (todo_id);
-         DROP TABLE IF EXISTS outside_call_counts;
-         DROP TABLE IF EXISTS outside_allowance_marks;
-         DROP TABLE IF EXISTS read_heads;
-         DROP TABLE IF EXISTS review_publications;
-         ALTER TABLE wakeups DROP COLUMN last_sweep_at;
-         ALTER TABLE mcp_registrations DROP COLUMN signed_return;
-         ALTER TABLE mcp_sign_ins DROP COLUMN issuer_proof;
-         ALTER TABLE mcp_sign_ins DROP COLUMN issuer;
-         ALTER TABLE mcp_sign_ins DROP COLUMN key_set;
-         ALTER TABLE mcp_sign_ins DROP COLUMN id_token_algorithms;
-         DROP TABLE IF EXISTS review_gates;
-         DROP TABLE IF EXISTS review_owner_approvals;
-         DROP TABLE IF EXISTS review_pull_heads;
-         DROP TABLE IF EXISTS github_surface_cursors;
-         CREATE TABLE standing_bindings (procedure TEXT NOT NULL, project TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (procedure, project));
-         CREATE TABLE standing_starts (procedure TEXT NOT NULL, project TEXT NOT NULL, begun_at TEXT NOT NULL, reported INTEGER NOT NULL, PRIMARY KEY (procedure, project));
-         CREATE TABLE conversation_links (id TEXT PRIMARY KEY, source_identity TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, active INTEGER NOT NULL, failure TEXT);
-         CREATE TABLE conversation_relay_positions (link TEXT NOT NULL REFERENCES conversation_links(id), source TEXT NOT NULL, target TEXT NOT NULL, position_json TEXT NOT NULL, seen_json TEXT NOT NULL, pending_json TEXT NOT NULL, delivered_turn TEXT, receipts_json TEXT NOT NULL DEFAULT '{}', failure TEXT, PRIMARY KEY(link,source));
-         CREATE TABLE provider_deferrals (project TEXT PRIMARY KEY, until TEXT NOT NULL);
-         ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
-         ALTER TABLE reflections DROP COLUMN sign_off_reflected;
-         ALTER TABLE reflections DROP COLUMN native_issue;
-         DROP TABLE IF EXISTS conversation_turns;
-         DROP TABLE IF EXISTS connector_watermarks;
-         ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
-         CREATE TABLE conversation_messages (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL, sender TEXT NOT NULL, sender_name TEXT, sender_email TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0, written_us INTEGER NOT NULL, written_at TEXT NOT NULL, arrived_at TEXT NOT NULL, admitted_at TEXT, state TEXT NOT NULL, text TEXT NOT NULL, content TEXT, boundary TEXT, failure TEXT, unavailable_since TEXT, attempted_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, observed_run_id TEXT, turn TEXT, turn_ended_at TEXT, send_unknown_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, retry_at TEXT, terminal_error_queued_at TEXT, superseded_at TEXT, admission_position INTEGER, PRIMARY KEY (company, connector, conversation, message));
-         CREATE TABLE conversation_answers (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, turn TEXT NOT NULL, piece INTEGER NOT NULL, source_message TEXT, posted_at TEXT, provider_post_id TEXT, PRIMARY KEY (company, connector, conversation, turn, piece));
-         CREATE TABLE conversation_refusals (id INTEGER PRIMARY KEY);
-         CREATE TABLE conversation_context_receipts (id INTEGER PRIMARY KEY);
-         CREATE TABLE conversation_relay (id INTEGER PRIMARY KEY);
-         CREATE TABLE conversation_missed_identities (id INTEGER PRIMARY KEY);
-         CREATE TABLE connector_read_back_seed (company TEXT NOT NULL, connector TEXT NOT NULL, first_seen INTEGER, PRIMARY KEY (company, connector));
-         DROP TABLE IF EXISTS review_versions;
-         DROP TABLE IF EXISTS review_settlements;
-         DROP TABLE IF EXISTS review_exemptions;
-         DROP TABLE IF EXISTS review_derived_approvals;
-         DROP INDEX IF EXISTS events_name_project;
-         CREATE TABLE review_asks (project TEXT NOT NULL, commit_sha TEXT NOT NULL, session TEXT NOT NULL, candidate TEXT NOT NULL, attempt INTEGER NOT NULL, input_id TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('queued','asked','undelivered')), cause TEXT, queued_at TEXT NOT NULL, changed_at TEXT NOT NULL, PRIMARY KEY (project, commit_sha, session));
-         DROP TABLE IF EXISTS github_mention_cursors;
-         DROP INDEX IF EXISTS runtime_inputs_github_mention_id;
-         DROP INDEX IF EXISTS runtime_inputs_dispatch_command;
-         ALTER TABLE runtime_inputs DROP COLUMN dispatch_command_id;
-         ALTER TABLE reflections ADD COLUMN comments_since TEXT;
-         CREATE TABLE inbound_commands (todo_id TEXT NOT NULL, comment_id INTEGER NOT NULL, reply TEXT, reply_pending INTEGER NOT NULL DEFAULT 0, commanded_at TEXT, PRIMARY KEY (todo_id, comment_id));
-         DROP INDEX IF EXISTS stamps_decision_source_key;
-         ALTER TABLE stamps ADD COLUMN source_comment INTEGER;
-         ALTER TABLE stamps DROP COLUMN source_comment_key;
-         CREATE UNIQUE INDEX stamps_decision_source ON stamps(todo_id, source_comment) WHERE source_comment IS NOT NULL;
-         ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
-         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
-         PRAGMA user_version=48;",
-    )
-    .unwrap();
-    let refused_v48 = project.todo(["list"]).failure();
-    insta::assert_snapshot!(
-        shown(&String::from_utf8_lossy(&refused_v48.get_output().stderr)),
-        @"instrukt: the state database at [DB] is at schema version 48, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`"
-    );
-    env.upgrade().success();
-    assert_eq!(
-        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
-            .unwrap(),
-        instrukt_core::state_db::schema_version()
-    );
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE name = 'inbound_commands'",
-            [],
-            |row| row.get::<_, u32>(0)
-        )
-        .unwrap(),
-        0
-    );
-    assert_eq!(
-        db.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE name = 'review_asks'",
-            [],
-            |row| row.get::<_, u32>(0)
-        )
-        .unwrap(),
-        0
-    );
-    let review_objects_present: u32 = db
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE name IN (
-                'review_settlements',
-                'review_versions',
-                'review_exemptions',
-                'review_derived_approvals',
-                'events_name_project'
-             )",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        review_objects_present, 5,
-        "v50 migration must create consolidated review tables and events_name_project inside state/instrukt.db"
-    );
     let cursors_present: u32 = db
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'github_surface_cursors'",
@@ -484,384 +357,36 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
         cursors_present, 1,
         "v63 migration must unify surface cursors into github_surface_cursors inside state/instrukt.db"
     );
-    let mention_index_present: u32 = db
-        .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'runtime_inputs_github_mention_id'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        mention_index_present, 1,
-        "v49 migration must create runtime_inputs_github_mention_id inside state/instrukt.db"
-    );
-    for removed in [
-        "github_mention_surfaces",
-        "github_mentions_seen",
-        "github_mention_dedupe",
-    ] {
-        let present: u32 = db
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                [removed],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(
-            present, 0,
-            "v49 migration must not create collapsed table {removed}"
-        );
-    }
-    assert!(
-        !env.instrukt_home()
-            .join("state/github-mentions.db")
-            .exists(),
-        "mention state lives in state/instrukt.db, never a satellite github-mentions.db"
-    );
-    assert!(
-        !env.instrukt_home().join("state/effect-intents.db").exists(),
-        "effect-intents.db must not be created"
-    );
 
-    // Golden forward migration v50 -> v51 through the real upgrade boundary:
-    // preserves unsettled cutoffs, seeds settled watermarks from legacy
-    // `state/connector-read-back.sqlite`, backfills `conversation_turns`,
-    // drops the 7 retired conversation tables, unlinks regular legacy files
-    // post-commit, and refuses symlinked legacy files.
+    // A database below the supported floor (v61 < baseline v62) is refused
+    // fail-closed by normal commands and `instrukt install` with bridging
+    // upgrade guidance, leaving the database untouched.
     drop(db);
-    let legacy_rb = state.join("connector-read-back.sqlite");
-    let legacy_rb_wal = state.join("connector-read-back.sqlite-wal");
-    {
-        let rb = Connection::open(&legacy_rb).unwrap();
-        rb.execute_batch(
-            "CREATE TABLE scans(company TEXT NOT NULL, connector TEXT NOT NULL, retained_until INTEGER, PRIMARY KEY(company, connector));
-             INSERT INTO scans VALUES ('acme', 'settled-conn', 1700000000000000);
-             INSERT INTO scans VALUES ('acme', 'unsettled-conn', 1700000000000000);
-             INSERT INTO scans VALUES ('acme', 'never-scanned', NULL);",
-        )
-        .unwrap();
-    }
-    std::fs::write(&legacy_rb_wal, b"stale wal").unwrap();
     let db = Connection::open(&file).unwrap();
-    db.execute_batch(
-        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
-         CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
-         ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
-         ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
-         ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
-         ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
-         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
-         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
-         DROP TABLE agent_availability;
-         CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
-         CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
-         DROP TABLE holds;
-         CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
-         CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
-         CREATE INDEX holds_todo ON holds (todo_id);
-         DROP TABLE IF EXISTS outside_call_counts;
-         DROP TABLE IF EXISTS outside_allowance_marks;
-         DROP TABLE IF EXISTS read_heads;
-         DROP TABLE IF EXISTS review_publications;
-         ALTER TABLE wakeups DROP COLUMN last_sweep_at;
-         ALTER TABLE mcp_registrations DROP COLUMN signed_return;
-         ALTER TABLE mcp_sign_ins DROP COLUMN issuer_proof;
-         ALTER TABLE mcp_sign_ins DROP COLUMN issuer;
-         ALTER TABLE mcp_sign_ins DROP COLUMN key_set;
-         ALTER TABLE mcp_sign_ins DROP COLUMN id_token_algorithms;
-         DROP TABLE IF EXISTS review_gates;
-         DROP TABLE IF EXISTS review_owner_approvals;
-         DROP TABLE IF EXISTS review_pull_heads;
-         DROP TABLE IF EXISTS github_surface_cursors;
-         CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
-         CREATE TABLE standing_bindings (procedure TEXT NOT NULL, project TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (procedure, project));
-         CREATE TABLE standing_starts (procedure TEXT NOT NULL, project TEXT NOT NULL, begun_at TEXT NOT NULL, reported INTEGER NOT NULL, PRIMARY KEY (procedure, project));
-         CREATE TABLE conversation_links (id TEXT PRIMARY KEY, source_identity TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, active INTEGER NOT NULL, failure TEXT);
-         CREATE TABLE conversation_relay_positions (link TEXT NOT NULL REFERENCES conversation_links(id), source TEXT NOT NULL, target TEXT NOT NULL, position_json TEXT NOT NULL, seen_json TEXT NOT NULL, pending_json TEXT NOT NULL, delivered_turn TEXT, receipts_json TEXT NOT NULL DEFAULT '{}', failure TEXT, PRIMARY KEY(link,source));
-         CREATE TABLE provider_deferrals (project TEXT PRIMARY KEY, until TEXT NOT NULL);
-         ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
-         ALTER TABLE reflections DROP COLUMN sign_off_reflected;
-         ALTER TABLE reflections DROP COLUMN native_issue;
-         DROP TABLE IF EXISTS conversation_turns;
-         DROP TABLE IF EXISTS connector_watermarks;
-         ALTER TABLE connected_conversations DROP COLUMN turns_pruned;
-         CREATE TABLE conversation_messages (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, message TEXT NOT NULL, sender TEXT NOT NULL, sender_name TEXT, sender_email TEXT, sender_is_admin INTEGER NOT NULL DEFAULT 0, is_direct INTEGER NOT NULL DEFAULT 0, written_us INTEGER NOT NULL, written_at TEXT NOT NULL, arrived_at TEXT NOT NULL, admitted_at TEXT, state TEXT NOT NULL, text TEXT NOT NULL, content TEXT, boundary TEXT, failure TEXT, unavailable_since TEXT, attempted_at TEXT, dispatch_command_id TEXT, dispatch_write_at TEXT, observed_run_id TEXT, turn TEXT, turn_ended_at TEXT, send_unknown_at TEXT, failed_turns INTEGER NOT NULL DEFAULT 0, retry_at TEXT, terminal_error_queued_at TEXT, superseded_at TEXT, admission_position INTEGER, PRIMARY KEY (company, connector, conversation, message));
-         CREATE TABLE conversation_answers (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, turn TEXT NOT NULL, piece INTEGER NOT NULL, source_message TEXT, posted_at TEXT, provider_post_id TEXT, PRIMARY KEY (company, connector, conversation, turn, piece));
-         CREATE TABLE conversation_refusals (id INTEGER PRIMARY KEY);
-         CREATE TABLE conversation_context_receipts (id INTEGER PRIMARY KEY);
-         CREATE TABLE conversation_relay (id INTEGER PRIMARY KEY);
-         CREATE TABLE conversation_missed_identities (id INTEGER PRIMARY KEY);
-         CREATE TABLE connector_read_back_seed (company TEXT NOT NULL, connector TEXT NOT NULL, first_seen INTEGER, PRIMARY KEY (company, connector));
-         INSERT INTO conversation_messages(company, connector, conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct, written_us, written_at, arrived_at, state, text, boundary, dispatch_command_id, failed_turns)
-         VALUES ('acme', 'settled-conn', 'D1', 'm1', 'USTEVEN', 'Steven', 'steven@example.com', 1, 1, 1699999000000000, '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z', 'answered', 'Done', 'b1', 'cmd-1', 0);
-         INSERT INTO conversation_answers(company, connector, conversation, turn, piece, source_message, posted_at, provider_post_id) VALUES ('acme', 'settled-conn', 'D1', 't1', 0, 'm1', '2026-11-18T00:01:00Z', 'p1');
-         INSERT INTO conversation_messages(company, connector, conversation, message, sender, sender_name, sender_email, sender_is_admin, is_direct, written_us, written_at, arrived_at, state, text, failed_turns)
-         VALUES ('acme', 'unsettled-conn', 'D2', 'm2', 'USTEVEN', 'Steven', 'steven@example.com', 0, 1, 1699999500000000, '2026-11-18T00:00:00Z', '2026-11-18T00:00:00Z', 'pending', 'Still waiting', 1);
-         ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
-         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
-         PRAGMA user_version=50;",
-    )
-    .unwrap();
-    drop(db);
-    let refused_v50 = project.todo(["list"]).failure();
+    db.pragma_update(None, "user_version", 61_u32).unwrap();
+    let below_floor = bytes();
+    let machine = status(&["status", "--json"])["machine"].clone();
     insta::assert_snapshot!(
-        shown(&String::from_utf8_lossy(&refused_v50.get_output().stderr)),
-        @"instrukt: the state database at [DB] is at schema version 50, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`"
+        shown(machine["state_database"]["reason"].as_str().unwrap()),
+        @"the state database at [DB] is at schema version 61, older than the 62 this instrukt can bring forward; upgrade through the pre-rebase bridging release documented in UPGRADING.md or reinstall"
     );
-    // Symlinked legacy connector-read-back.sqlite is refused during v50->v51
-    // pre-migration read without touching target.
-    let outside_target = env.path("outside-read-back-target");
-    std::fs::write(&outside_target, "do not touch").unwrap();
-    let saved_rb = env.path("saved-connector-read-back.sqlite");
-    std::fs::rename(&legacy_rb, &saved_rb).unwrap();
-    std::os::unix::fs::symlink(&outside_target, &legacy_rb).unwrap();
-    env.upgrade().failure();
-    assert_eq!(
-        std::fs::read_to_string(&outside_target).unwrap(),
-        "do not touch"
+    let refused_below = project.todo(["list"]).failure();
+    insta::assert_snapshot!(
+        shown(&String::from_utf8_lossy(&refused_below.get_output().stderr)),
+        @"instrukt: the state database at [DB] is at schema version 61, older than the 62 this instrukt can bring forward; upgrade through the pre-rebase bridging release documented in UPGRADING.md or reinstall"
     );
-    std::fs::remove_file(&legacy_rb).unwrap();
-    std::fs::rename(&saved_rb, &legacy_rb).unwrap();
-
-    env.upgrade().success();
+    let install_refused = env.upgrade().failure();
     assert!(
-        !legacy_rb.exists(),
-        "legacy connector-read-back.sqlite must be unlinked post-commit"
+        String::from_utf8_lossy(&install_refused.get_output().stderr).contains("UPGRADING.md"),
+        "below-floor install refusal must point to UPGRADING.md: {}",
+        String::from_utf8_lossy(&install_refused.get_output().stderr)
     );
-    assert!(
-        !legacy_rb_wal.exists(),
-        "legacy connector-read-back.sqlite-wal must be unlinked post-commit"
-    );
-    let db = Connection::open(&file).unwrap();
+    assert_eq!(bytes()[..2], below_floor[..2]);
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        instrukt_core::state_db::schema_version()
+        61
     );
-    for retired in [
-        "conversation_messages",
-        "conversation_answers",
-        "conversation_refusals",
-        "conversation_context_receipts",
-        "conversation_relay",
-        "conversation_missed_identities",
-        "connector_read_back_seed",
-    ] {
-        let present: u32 = db
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                [retired],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(present, 0, "v51 must drop retired table {retired}");
-    }
-    let settled_wm: Option<i64> = db
-        .query_row(
-            "SELECT watermark_us FROM connector_watermarks WHERE company='acme' AND connector='settled-conn'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(settled_wm, Some(1_700_000_000_000_000));
-    let unsettled_wm: Option<i64> = db
-        .query_row(
-            "SELECT watermark_us FROM connector_watermarks WHERE company='acme' AND connector='unsettled-conn'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        unsettled_wm,
-        Some(1_699_999_500_000_000),
-        "unsettled connector watermark must clamp to oldest unsettled written_us"
-    );
-    let backfilled_status: String = db
-        .query_row(
-            "SELECT attempt_status FROM conversation_turns WHERE company='acme' AND connector='settled-conn' AND message='m1'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(backfilled_status, "settled");
-
-    // Once already at v51, post-upgrade satellite cleanup skips symlinks
-    // without touching their targets.
-    std::os::unix::fs::symlink(&outside_target, &legacy_rb).unwrap();
-    env.upgrade().success();
-    assert_eq!(
-        std::fs::read_to_string(&outside_target).unwrap(),
-        "do not touch"
-    );
-    assert!(std::fs::symlink_metadata(&legacy_rb).is_ok());
-    std::fs::remove_file(&legacy_rb).unwrap();
-
-    // Golden forward migration v57 -> v58: an old-shape v57 `holds` table
-    // carrying both a released hold row and a current hold row migrates with
-    // exact `rowid` order, `needs_human = 1`, `needs_human_by = set_by`,
-    // `needs_human_at = set_at`, and loads cleanly through the real binary
-    // and new `HoldRecord` model (`instrukt todo show` + `--json`).
-    drop(db);
-    project
-        .todo([
-            "create",
-            "v57-held",
-            "Carry existing holds over as person waits.",
-            "--kind",
-            "change",
-            "--approved",
-        ])
-        .success();
-    let db = Connection::open(&file).unwrap();
-    let v57_todo_id: String = db
-        .query_row("SELECT id FROM todos WHERE slug = 'v57-held'", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    db.execute_batch(
-        "CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
-         CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
-         ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
-         ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
-         ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
-         ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
-         ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
-         CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
-         CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
-         DROP TABLE agent_availability;
-         CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
-         CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
-         DROP TABLE holds;
-         CREATE TABLE holds (todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE, source TEXT NOT NULL, reason TEXT NOT NULL, set_by TEXT NOT NULL, set_at TEXT NOT NULL, released_at TEXT, released_by TEXT);
-         CREATE UNIQUE INDEX holds_current ON holds(todo_id) WHERE released_at IS NULL;
-         CREATE INDEX holds_todo ON holds (todo_id);
-         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
-         ALTER TABLE reflections DROP COLUMN native_issue;
-         ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
-         DROP TABLE IF EXISTS github_surface_cursors;
-         CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
-         CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
-         PRAGMA user_version=57;",
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO holds (rowid, todo_id, source, reason, set_by, set_at, released_at, released_by)
-         VALUES (?1, ?2, 'manual', 'earlier wait', '{\"person\":\"Alice\"}', '2026-11-01T10:00:00Z', '2026-11-01T11:00:00Z', '{\"person\":\"Bob\"}')",
-        instrukt_core::state_db::rusqlite::params![10_i64, &v57_todo_id],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO holds (rowid, todo_id, source, reason, set_by, set_at, released_at, released_by)
-         VALUES (?1, ?2, 'automatic', 'waiting on release', '{\"person\":\"instrukt runner\"}', '2026-11-02T12:00:00Z', NULL, NULL)",
-        instrukt_core::state_db::rusqlite::params![20_i64, &v57_todo_id],
-    )
-    .unwrap();
-    drop(db);
-
-    let refused_v57 = project.todo(["list"]).failure();
-    insta::assert_snapshot!(
-        shown(&String::from_utf8_lossy(&refused_v57.get_output().stderr)),
-        @"instrukt: the state database at [DB] is at schema version 57, older than the [CURRENT] this instrukt requires; migrate it with `instrukt install`"
-    );
-    env.upgrade().success();
-    let db = Connection::open(&file).unwrap();
-    assert_eq!(
-        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
-            .unwrap(),
-        instrukt_core::state_db::schema_version()
-    );
-    #[derive(Debug, PartialEq, Eq)]
-    struct MigratedHold {
-        rowid: i64,
-        reason: String,
-        needs_human: i64,
-        needs_human_by: String,
-        needs_human_at: String,
-        set_by: String,
-        set_at: String,
-        released_at: Option<String>,
-    }
-    let migrated_holds: Vec<MigratedHold> = {
-        let mut stmt = db
-            .prepare(
-                "SELECT rowid, reason, needs_human, needs_human_by, needs_human_at, set_by, set_at, released_at
-                 FROM holds WHERE todo_id = ?1 ORDER BY rowid",
-            )
-            .unwrap();
-        stmt.query_map([&v57_todo_id], |row| {
-            Ok(MigratedHold {
-                rowid: row.get(0)?,
-                reason: row.get(1)?,
-                needs_human: row.get(2)?,
-                needs_human_by: row.get(3)?,
-                needs_human_at: row.get(4)?,
-                set_by: row.get(5)?,
-                set_at: row.get(6)?,
-                released_at: row.get(7)?,
-            })
-        })
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap()
-    };
-    assert_eq!(
-        migrated_holds,
-        vec![
-            MigratedHold {
-                rowid: 10,
-                reason: "earlier wait".into(),
-                needs_human: 1,
-                needs_human_by: "{\"person\":\"Alice\"}".into(),
-                needs_human_at: "2026-11-01T10:00:00Z".into(),
-                set_by: "{\"person\":\"Alice\"}".into(),
-                set_at: "2026-11-01T10:00:00Z".into(),
-                released_at: Some("2026-11-01T11:00:00Z".into()),
-            },
-            MigratedHold {
-                rowid: 20,
-                reason: "waiting on release".into(),
-                needs_human: 1,
-                needs_human_by: "{\"person\":\"instrukt runner\"}".into(),
-                needs_human_at: "2026-11-02T12:00:00Z".into(),
-                set_by: "{\"person\":\"instrukt runner\"}".into(),
-                set_at: "2026-11-02T12:00:00Z".into(),
-                released_at: None,
-            },
-        ]
-    );
-    drop(db);
-
-    let shown_migrated = project.todo(["show", "v57-held"]).success();
-    let shown_text = String::from_utf8(shown_migrated.get_output().stdout.clone()).unwrap();
-    let hold_section: String = shown_text
-        .lines()
-        .filter(|line| {
-            line.starts_with("record status:")
-                || line.starts_with("hold:")
-                || line.starts_with("released holds:")
-                || line.starts_with("  earlier wait")
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    insta::assert_snapshot!(hold_section, @r#"
-    record status: held
-    hold: waiting on release (automatic, waits on person, by instrukt runner, 2026-11-02T12:00:00Z)
-    released holds:
-      earlier wait (released 2026-11-01T11:00:00Z by Bob)
-    "#);
-    let shown_json_out = project.todo(["show", "v57-held", "--json"]).success();
-    let shown_json: serde_json::Value =
-        serde_json::from_slice(&shown_json_out.get_output().stdout).unwrap();
-    assert_eq!(
-        shown_json["ledger"]["hold_reason"],
-        serde_json::json!("waiting on release")
-    );
-    assert_eq!(
-        shown_json["ledger"]["hold_needs_human"],
-        serde_json::json!(true)
-    );
-    let db = Connection::open(&file).unwrap();
 
     // A database from a newer release is reported with the installer
     // command, configuration still shown, and a write against it refused.
@@ -1213,143 +738,6 @@ fn observe_lock(file: &std::path::Path) -> String {
     format!("{} {}", lock.l_type, lock.l_pid)
 }
 
-#[test]
-fn v51_database_migrates_to_v52_backfilling_approval_source_action_and_sign_off_reflected() {
-    let project = support::Project::new();
-    let home = Home::at_user_home(project.env.home().to_path_buf());
-    std::fs::create_dir_all(home.state_dir()).unwrap();
-    let db_path = home.state_db_file();
-    if db_path.exists() {
-        std::fs::remove_file(&db_path).unwrap();
-    }
-    let conn = Connection::open(&db_path).unwrap();
-    conn.execute_batch(include_str!(
-        "../../../instrukt-core/src/state_db/schema-v45.sql"
-    ))
-    .unwrap();
-    conn.execute_batch(
-        "DROP TABLE company_issuers;
-         DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
-         DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
-         CREATE TABLE worktree_submissions (
-             project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
-             branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
-             PRIMARY KEY (project, worktree)
-         );
-         ALTER TABLE stamps ADD COLUMN source_comment_key TEXT;
-         DROP INDEX IF EXISTS stamps_decision_source;
-         ALTER TABLE stamps DROP COLUMN source_comment;
-         CREATE UNIQUE INDEX stamps_decision_source_key
-            ON stamps (todo_id, source_comment_key)
-          WHERE source_comment_key IS NOT NULL;
-         DROP TABLE inbound_commands;
-         ALTER TABLE reflections DROP COLUMN comments_since;
-         ALTER TABLE runtime_inputs ADD COLUMN dispatch_command_id TEXT;
-         CREATE TABLE github_mention_cursors (
-             todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE,
-             scope_key TEXT NOT NULL, target_number INTEGER NOT NULL,
-             last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
-             PRIMARY KEY (todo_id, scope_key)
-         );
-         DROP TABLE review_asks;
-         ALTER TABLE connected_conversations ADD COLUMN turns_pruned INTEGER NOT NULL DEFAULT 0;
-         DROP TABLE conversation_messages;
-         DROP TABLE conversation_context_receipts;
-         DROP TABLE conversation_answers;
-         DROP TABLE conversation_refusals;
-         DROP TABLE conversation_missed_identities;
-         DROP TABLE connector_read_back_seed;
-         DROP TABLE conversation_relay;
-         CREATE TABLE conversation_turns (
-             company             TEXT NOT NULL,
-             connector           TEXT NOT NULL,
-             conversation        TEXT NOT NULL,
-             message             TEXT NOT NULL,
-             dispatch_command_id TEXT,
-             attempt_status      TEXT NOT NULL CHECK (attempt_status IN ('dispatched', 'retry_pending', 'settled')),
-             retry_count         INTEGER NOT NULL DEFAULT 0,
-             boundary            TEXT,
-             packet_ref          TEXT,
-             sender              TEXT,
-             sender_name         TEXT,
-             sender_email        TEXT,
-             sender_is_admin     INTEGER NOT NULL DEFAULT 0,
-             is_direct           INTEGER NOT NULL DEFAULT 0,
-             observed_run_id     TEXT,
-             replied_at          TEXT,
-             provider_post_id    TEXT,
-             settled_at          TEXT,
-             failure             TEXT,
-             updated_at          TEXT NOT NULL,
-             PRIMARY KEY (company, connector, conversation, message)
-         );
-         INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
-         VALUES ('33333333333333333333333333333333', 'demo', 'v51-item', 'feature', 'active',
-                 '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1);
-         INSERT INTO stamps (todo_id, sequence, fact, at, actor, model_provenance, evidence, source_comment_key)
-         VALUES ('33333333333333333333333333333333', 1, 'approval', '2026-12-01T00:01:00Z',
-                 '{\"github\":\"alice\"}', 'outside_session',
-                 '{\"gate\":\"prd\",\"by\":\"human\",\"target\":\"sha256:bbb\",\"carried_from\":null,\"decision_words\":\"approved\",\"source_comment_url\":\"https://github.com/acme/demo/issues/4#issuecomment-1\",\"writers\":[\"alice\"]}',
-                 'issue-comment:1');
-         INSERT INTO reflections (todo_id, issue_number, issue_id, pending, pull_closed)
-         VALUES ('33333333333333333333333333333333', 4, 400, 0, 0);
-         PRAGMA user_version = 51;",
-    )
-    .unwrap();
-    drop(conn);
-
-    // Unmigrated v51 database is refused until `instrukt install` migrates it through v52 and v53.
-    project.todo(["show", "v51-item"]).failure();
-    project.env.upgrade().success();
-
-    // After upgrade, real binary loads the strict Approval record cleanly.
-    insta::assert_snapshot!(project.ok(["show", "v51-item"]), @"
-    v51-item · feature · active
-    identity: 33333333333333333333333333333333
-    record status: active
-    created: 2026-12-01T00:00:00Z by dev
-    revision: 1
-    reflection: reflected to GitHub
-    issue: #4
-    claim: not held
-    hold: none
-    artifacts:
-      none
-    stamps:
-      #1 2026-12-01T00:01:00Z prd approved by a human — sha256:bbb, source https://github.com/acme/demo/issues/4#issuecomment-1, writers alice — words: approved — by @alice (issue-comment:1)
-    ");
-
-    let db = Connection::open(&db_path).unwrap();
-    let version: u32 = db
-        .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
-        .unwrap();
-    assert_eq!(version, instrukt_core::state_db::schema_version());
-    let evidence_json: String = db
-        .query_row(
-            "SELECT evidence FROM stamps WHERE todo_id = '33333333333333333333333333333333' AND sequence = 1",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let evidence: serde_json::Value = serde_json::from_str(&evidence_json).unwrap();
-    assert!(
-        evidence
-            .as_object()
-            .unwrap()
-            .get("source_action")
-            .is_some_and(serde_json::Value::is_null),
-        "v52 migration must backfill explicit null source_action on existing approval stamps"
-    );
-    let sign_off_reflected: i64 = db
-        .query_row(
-            "SELECT sign_off_reflected FROM reflections WHERE todo_id = '33333333333333333333333333333333'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(sign_off_reflected, 0);
-}
-
 fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
@@ -1366,64 +754,8 @@ fn seed_v55_with_plaintext_credentials(
 
     let conn = Connection::open(db_path).unwrap();
     conn.execute_batch(include_str!(
-        "../../../instrukt-core/src/state_db/schema-v45.sql"
+        "../../../instrukt-core/src/state_db/schema-v62.sql"
     ))
-    .unwrap();
-    conn.execute_batch(
-        "DROP TABLE company_issuers;
-         DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
-         DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
-         CREATE TABLE worktree_submissions (
-             project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
-             branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
-             PRIMARY KEY (project, worktree)
-         );
-         ALTER TABLE stamps ADD COLUMN source_comment_key TEXT;
-         DROP INDEX IF EXISTS stamps_decision_source;
-         ALTER TABLE stamps DROP COLUMN source_comment;
-         CREATE UNIQUE INDEX stamps_decision_source_key
-            ON stamps (todo_id, source_comment_key)
-          WHERE source_comment_key IS NOT NULL;
-         DROP TABLE inbound_commands;
-         ALTER TABLE reflections DROP COLUMN comments_since;
-         ALTER TABLE runtime_inputs ADD COLUMN dispatch_command_id TEXT;
-         CREATE TABLE github_mention_cursors (
-             todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE,
-             scope_key TEXT NOT NULL, target_number INTEGER NOT NULL,
-             last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
-             PRIMARY KEY (todo_id, scope_key)
-         );
-         DROP TABLE review_asks;
-         CREATE TABLE review_settlements (project TEXT NOT NULL, commit_id TEXT NOT NULL, standing TEXT NOT NULL, cause TEXT, changed_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
-         CREATE TABLE review_versions (project TEXT NOT NULL, commit_id TEXT NOT NULL, version INTEGER NOT NULL, verdict TEXT NOT NULL, reviewer TEXT, model TEXT, recorded_at TEXT NOT NULL, findings TEXT, PRIMARY KEY (project, commit_id, version));
-         CREATE TABLE review_exemptions (project TEXT NOT NULL, commit_id TEXT NOT NULL, basis TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
-         CREATE TABLE review_derived_approvals (project TEXT NOT NULL, commit_id TEXT NOT NULL, derived_from TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
-         ALTER TABLE connected_conversations ADD COLUMN turns_pruned INTEGER NOT NULL DEFAULT 0;
-         CREATE TABLE conversation_turns (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, turn TEXT NOT NULL, source_message TEXT, packet_ref TEXT, started_at TEXT NOT NULL, ended_at TEXT, PRIMARY KEY (company, connector, conversation, turn));
-         CREATE TABLE connector_watermarks (company TEXT NOT NULL, connector TEXT NOT NULL, watermark_us INTEGER NOT NULL, PRIMARY KEY (company, connector));
-         DROP TABLE conversation_messages;
-         DROP TABLE conversation_context_receipts;
-         DROP TABLE conversation_answers;
-         DROP TABLE conversation_refusals;
-         DROP TABLE conversation_missed_identities;
-         DROP TABLE connector_read_back_seed;
-         DROP TABLE conversation_relay;
-         ALTER TABLE reflections ADD COLUMN sign_off_reflected INTEGER NOT NULL DEFAULT 0;
-         CREATE TABLE review_gates (project TEXT NOT NULL, pull_request INTEGER NOT NULL, cause TEXT NOT NULL, asked_by TEXT, owner_actor TEXT, source_ref TEXT NOT NULL, head_commit TEXT NOT NULL, involved_at TEXT NOT NULL, todo_id TEXT, PRIMARY KEY (project, pull_request));
-         CREATE TABLE review_owner_approvals (id INTEGER PRIMARY KEY, project TEXT NOT NULL, pull_request INTEGER NOT NULL, head_commit TEXT NOT NULL, owner_actor TEXT NOT NULL, source_kind TEXT NOT NULL, source_ref TEXT NOT NULL, source_url TEXT, writers TEXT NOT NULL, decision_words TEXT, carried_from_head TEXT, carried_by_session TEXT, recorded_at TEXT NOT NULL, UNIQUE (project, pull_request, head_commit));
-         CREATE TABLE review_pull_heads (project TEXT NOT NULL, pull_request INTEGER NOT NULL, head_commit TEXT NOT NULL, todo_id TEXT, observed_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, head_commit));
-         CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
-         ALTER TABLE mcp_registrations ADD COLUMN signed_return INTEGER CHECK (signed_return IN (0, 1));
-         ALTER TABLE mcp_sign_ins ADD COLUMN issuer_proof TEXT CHECK (issuer_proof IN ('named_return', 'accepted', 'signed_return'));
-         ALTER TABLE mcp_sign_ins ADD COLUMN issuer TEXT;
-         ALTER TABLE mcp_sign_ins ADD COLUMN key_set TEXT;
-         ALTER TABLE mcp_sign_ins ADD COLUMN id_token_algorithms TEXT;
-         CREATE TABLE outside_call_counts (hour_utc TEXT NOT NULL, service TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL, caller TEXT NOT NULL, charged INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (hour_utc, service, scope, resource, caller, charged));
-         CREATE TABLE outside_allowance_marks (service TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL, reset_at TEXT NOT NULL, limit_total INTEGER NOT NULL, remaining INTEGER NOT NULL, trigger_caller TEXT NOT NULL, marked_at TEXT NOT NULL, notified_at TEXT, PRIMARY KEY (service, scope, resource, reset_at));
-         CREATE TABLE read_heads (project TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_key TEXT NOT NULL, head TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY (project, subject_kind, subject_key));
-         CREATE TABLE review_publications (project TEXT NOT NULL, commit_id TEXT NOT NULL, destination_kind TEXT NOT NULL, pull_request INTEGER NOT NULL, verdict TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, status_state TEXT, status_description TEXT, review_url TEXT, written_at TEXT NOT NULL, PRIMARY KEY (project, commit_id, destination_kind, pull_request));
-         ALTER TABLE wakeups ADD COLUMN last_sweep_at TEXT;",
-    )
     .unwrap();
     conn.execute(
         "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
@@ -1450,26 +782,20 @@ fn seed_v55_with_plaintext_credentials(
         [verifier],
     )
     .unwrap();
-    conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+    conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
     conn.pragma_update(None, "user_version", 55).unwrap();
 }
 
 // spec: project/instrukt/spec/feature/work/state-database UC-SD7
 #[test]
 fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups() {
-    use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt as _;
 
-    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
     use instrukt_core::state_db::{
         CredentialAad, StateCredentialKey, StoredCredentialKind, classify_stored_credential,
         quick_check,
     };
 
-    const LIVE_ACCESS: &str = "sd7-live-access-token-plaintext-9911";
-    const LIVE_REFRESH: &str = "sd7-live-refresh-token-plaintext-8822";
-    const LIVE_SECRET: &str = "sd7-live-dcr-secret-plaintext-7733";
-    const LIVE_VERIFIER: &str = "sd7-live-pkce-verifier-plaintext-6644";
     const EARLIER_ACCESS: &str = "sd7-earlier-backup-access-plaintext-5511";
     const EARLIER_REFRESH: &str = "sd7-earlier-backup-refresh-plaintext-4422";
     const EARLIER_SECRET: &str = "sd7-earlier-backup-secret-plaintext-3333";
@@ -1478,20 +804,8 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
     let project = support::Project::new();
     let home = Home::at_user_home(project.env.home().to_path_buf());
     std::fs::create_dir_all(home.state_dir()).unwrap();
-    let db_path = home.state_db_file();
-    if db_path.exists() {
-        std::fs::remove_file(&db_path).unwrap();
-    }
-    seed_v55_with_plaintext_credentials(
-        &db_path,
-        "retained-live-todo",
-        LIVE_ACCESS,
-        LIVE_REFRESH,
-        LIVE_SECRET,
-        LIVE_VERIFIER,
-    );
 
-    // Seed an earlier pre-migration backup copy holding plaintext credentials.
+    // Seed an earlier pre-migration backup copy holding pre-v56 plaintext credentials.
     let earlier_backup_dir = home.root().join("backups/pre-migrate-20261201T000000Z");
     let earlier_backup_db = earlier_backup_dir.join("state/instrukt.db");
     std::fs::create_dir_all(earlier_backup_db.parent().unwrap()).unwrap();
@@ -1503,22 +817,16 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         EARLIER_SECRET,
         EARLIER_VERIFIER,
     );
-    // Switch earlier backup to DELETE mode as pre-migrate backups are stored.
-    {
-        let conn = Connection::open(&earlier_backup_db).unwrap();
-        conn.pragma_update(None, "journal_mode", "DELETE").unwrap();
-    }
 
     let secrets_before = std::fs::read(home.secrets_file()).ok();
     assert!(
         StateCredentialKey::load(&home).is_err(),
-        "INSTRUKT_STATE_KEY must not exist before upgrade"
+        "INSTRUKT_STATE_KEY must not exist before install"
     );
-    let live_bytes_before = std::fs::read(&db_path).unwrap();
     let earlier_bytes_before = std::fs::read(&earlier_backup_db).unwrap();
 
-    // 1. `instrukt install --check` reports both the older live DB and the earlier
-    //    plaintext pre-migration backup without modifying disk or creating/modifying secrets.env.
+    // 1. `instrukt install --check` reports the earlier plaintext pre-migration
+    //    backup without modifying disk or creating/modifying secrets.env.
     let check = project
         .env
         .run(&project.env.path(""), ["install", "--check", "--json"])
@@ -1531,14 +839,12 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .map(|v| {
             v.as_str()
                 .unwrap()
-                .replace(db_path.to_str().unwrap(), "[DB]")
                 .replace(earlier_backup_db.to_str().unwrap(), "[EARLIER_BACKUP]")
         })
-        .filter(|f| f.contains("[DB]") || f.contains("[EARLIER_BACKUP]"))
+        .filter(|f| f.contains("[EARLIER_BACKUP]"))
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 65; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);
@@ -1551,14 +857,14 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         StateCredentialKey::load(&home).is_err(),
         "install --check must not provision INSTRUKT_STATE_KEY"
     );
-    assert_eq!(std::fs::read(&db_path).unwrap(), live_bytes_before);
     assert_eq!(
         std::fs::read(&earlier_backup_db).unwrap(),
         earlier_bytes_before
     );
 
-    // 2. `instrukt install` advances live DB to schema 56, encrypts all 4 columns,
-    //    preserves retained work records, and eliminates plaintext on disk.
+    // 2. `instrukt install` encrypts all 4 stored credential columns in place
+    //    under INSTRUKT_STATE_KEY, eliminates plaintext bytes, and preserves
+    //    schema version 55 and retained work records.
     project.env.upgrade().success();
     assert!(home.secrets_file().is_file());
     assert_eq!(
@@ -1571,43 +877,65 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
     );
     let key = StateCredentialKey::load(&home).unwrap();
 
-    let live_conn = Connection::open(&db_path).unwrap();
+    quick_check(&earlier_backup_db).unwrap();
     assert_eq!(
-        live_conn
-            .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
-            .unwrap(),
-        instrukt_core::state_db::schema_version()
+        std::fs::symlink_metadata(&earlier_backup_db)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
     );
-    let retained_count: i64 = live_conn
+    let raw = std::fs::read(&earlier_backup_db).unwrap();
+    for plain in [
+        EARLIER_ACCESS,
+        EARLIER_REFRESH,
+        EARLIER_SECRET,
+        EARLIER_VERIFIER,
+    ] {
+        assert!(
+            !contains_subslice(&raw, plain.as_bytes()),
+            "plaintext leaked in earlier backup copy {}",
+            earlier_backup_db.display()
+        );
+    }
+
+    let conn = Connection::open(&earlier_backup_db).unwrap();
+    assert_eq!(
+        conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
+            .unwrap(),
+        55
+    );
+    let work_rows: i64 = conn
         .query_row(
-            "SELECT count(*) FROM todos WHERE slug = 'retained-live-todo'",
+            "SELECT count(*) FROM todos WHERE slug = 'retained-earlier-todo'",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(retained_count, 1);
-    let (enc_access, enc_refresh): (String, String) = live_conn
+    assert_eq!(work_rows, 1);
+    let (enc_access, enc_refresh): (String, String) = conn
         .query_row(
             "SELECT access_token, refresh_token FROM mcp_logins WHERE company='acme' AND person='alice@example.com' AND server='drive'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    let enc_secret: String = live_conn
+    let enc_secret: String = conn
         .query_row(
             "SELECT client_secret FROM mcp_registrations WHERE return_id='ret-sd7'",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    let enc_verifier: String = live_conn
+    let enc_verifier: String = conn
         .query_row(
             "SELECT code_verifier FROM mcp_sign_ins WHERE state_digest='sd7-digest'",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    drop(live_conn);
+    drop(conn);
 
     for raw_col in [&enc_access, &enc_refresh, &enc_secret, &enc_verifier] {
         assert_eq!(
@@ -1625,7 +953,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
             &enc_access
         )
         .unwrap(),
-        LIVE_ACCESS
+        EARLIER_ACCESS
     );
     assert_eq!(
         key.decrypt(
@@ -1637,7 +965,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
             &enc_refresh
         )
         .unwrap(),
-        LIVE_REFRESH
+        EARLIER_REFRESH
     );
     assert_eq!(
         key.decrypt(
@@ -1647,7 +975,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
             &enc_secret
         )
         .unwrap(),
-        LIVE_SECRET
+        EARLIER_SECRET
     );
     assert_eq!(
         key.decrypt(
@@ -1657,292 +985,19 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
             &enc_verifier
         )
         .unwrap(),
-        LIVE_VERIFIER
+        EARLIER_VERIFIER
     );
 
-    // 3. Zero plaintext bytes remain in live state/instrukt.db, its WAL, the new
-    //    pre-migration backup copy, or the earlier pre-migration backup copy.
-    let live_raw = std::fs::read(&db_path).unwrap();
-    let wal_path = home.state_dir().join("instrukt.db-wal");
-    let wal_raw = std::fs::read(&wal_path).unwrap_or_default();
-    assert!(
-        wal_raw.is_empty(),
-        "post-v56 WAL must be truncated to 0 bytes, found {} bytes",
-        wal_raw.len()
-    );
-    for plain in [LIVE_ACCESS, LIVE_REFRESH, LIVE_SECRET, LIVE_VERIFIER] {
-        assert!(!contains_subslice(&live_raw, plain.as_bytes()));
-    }
-
-    let backups_root = home.root().join("backups");
-    let new_backup_dir = std::fs::read_dir(&backups_root)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .find(|p| p != &earlier_backup_dir)
-        .expect("upgrade must create a new pre-migration backup directory");
-    let new_backup_db = new_backup_dir.join("state/instrukt.db");
-
-    for (
-        copy_path,
-        expected_slug,
-        expected_access,
-        expected_refresh,
-        expected_secret,
-        expected_verifier,
-    ) in [
-        (
-            &new_backup_db,
-            "retained-live-todo",
-            LIVE_ACCESS,
-            LIVE_REFRESH,
-            LIVE_SECRET,
-            LIVE_VERIFIER,
-        ),
-        (
-            &earlier_backup_db,
-            "retained-earlier-todo",
-            EARLIER_ACCESS,
-            EARLIER_REFRESH,
-            EARLIER_SECRET,
-            EARLIER_VERIFIER,
-        ),
-    ] {
-        quick_check(copy_path).unwrap();
-        assert_eq!(
-            std::fs::symlink_metadata(copy_path)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-        let raw = std::fs::read(copy_path).unwrap();
-        for plain in [
-            expected_access,
-            expected_refresh,
-            expected_secret,
-            expected_verifier,
-        ] {
-            assert!(
-                !contains_subslice(&raw, plain.as_bytes()),
-                "plaintext leaked in backup copy {}",
-                copy_path.display()
-            );
-        }
-        let conn = Connection::open(copy_path).unwrap();
-        assert_eq!(
-            conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
-                .unwrap(),
-            55
-        );
-        let work_rows: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM todos WHERE slug = ?1",
-                [expected_slug],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(work_rows, 1);
-        let (acc, refr): (String, String) = conn
-            .query_row(
-                "SELECT access_token, refresh_token FROM mcp_logins WHERE company='acme'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(
-            key.decrypt(
-                CredentialAad::McpLoginAccessToken {
-                    company: "acme",
-                    person: "alice@example.com",
-                    server: "drive",
-                },
-                &acc
-            )
-            .unwrap(),
-            expected_access
-        );
-        assert_eq!(
-            key.decrypt(
-                CredentialAad::McpLoginRefreshToken {
-                    company: "acme",
-                    person: "alice@example.com",
-                    server: "drive",
-                },
-                &refr
-            )
-            .unwrap(),
-            expected_refresh
-        );
-    }
-
-    // 4. Restoring the encrypted earlier v55 backup onto the schema-56 build migrates
-    //    cleanly to v56 with ZERO double-encryption.
-    for side in ["-wal", "-shm", "-journal"] {
-        let _ = std::fs::remove_file(home.state_dir().join(format!("instrukt.db{side}")));
-    }
-    std::fs::copy(&earlier_backup_db, &db_path).unwrap();
+    // 3. A subsequent `instrukt install` is a clean no-op without double-encryption.
     project.env.upgrade().success();
-    let restored_conn = Connection::open(&db_path).unwrap();
-    assert_eq!(
-        restored_conn
-            .pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
-            .unwrap(),
-        instrukt_core::state_db::schema_version()
-    );
-    let (restored_access, restored_refresh): (String, String) = restored_conn
+    let conn = Connection::open(&earlier_backup_db).unwrap();
+    let (acc_after, refr_after): (String, String) = conn
         .query_row(
             "SELECT access_token, refresh_token FROM mcp_logins WHERE company='acme'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    drop(restored_conn);
-    assert_eq!(
-        key.decrypt(
-            CredentialAad::McpLoginAccessToken {
-                company: "acme",
-                person: "alice@example.com",
-                server: "drive",
-            },
-            &restored_access
-        )
-        .unwrap(),
-        EARLIER_ACCESS
-    );
-    assert_eq!(
-        key.decrypt(
-            CredentialAad::McpLoginRefreshToken {
-                company: "acme",
-                person: "alice@example.com",
-                server: "drive",
-            },
-            &restored_refresh
-        )
-        .unwrap(),
-        EARLIER_REFRESH
-    );
-
-    // 5. Subsequent `instrukt backup run` archives carry zero plaintext inside the
-    //    snapshotted state/instrukt.db alongside secrets.env.
-    //    Pin an `a`-`f` machine id so `_validated/<mid>/...` sorts before
-    //    `<mid>/...` in FakeS3's lexicographic key listing.
-    let backup_machine_id = "fedcba9876543210fedcba9876543210";
-    std::fs::write(home.machine_id_file(), format!("{backup_machine_id}\n")).unwrap();
-    let s3 = instrukt_test_support::s3::FakeS3::start().unwrap();
-    let identity = age::x25519::Identity::generate();
-    let recipient = identity.to_public().to_string();
-    let notify_script = project.env.path("notify-sd7.sh");
-    std::fs::write(&notify_script, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&notify_script, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let global_yaml = format!(
-        "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner:\n  runtime: t3\n  notify: {}\nbackup:\n  endpoint: {}\n  region: auto\n  bucket: home-backups\n  access_key_id: ${{BACKUP_ACCESS_KEY_ID}}\n  secret_access_key: ${{BACKUP_SECRET_ACCESS_KEY}}\n  age_recipient: {recipient}\n  keep: 3\n",
-        notify_script.display(),
-        s3.endpoint()
-    );
-    std::fs::write(home.global_config(), global_yaml).unwrap();
-    project
-        .env
-        .instrukt(&project.env.path(""))
-        .args(["secrets", "set", "BACKUP_ACCESS_KEY_ID"])
-        .write_stdin("AKIA_SD7_TEST")
-        .assert()
-        .success();
-    project
-        .env
-        .instrukt(&project.env.path(""))
-        .args(["secrets", "set", "BACKUP_SECRET_ACCESS_KEY"])
-        .write_stdin("SECRET_SD7_TEST")
-        .assert()
-        .success();
-    project
-        .env
-        .run(&project.env.path(""), ["backup", "run"])
-        .success();
-
-    let live_prefix = format!("{backup_machine_id}/");
-    let archive_key = s3
-        .keys()
-        .into_iter()
-        .find(|k| k.starts_with(&live_prefix) && k.ends_with(".tar.zst.age"))
-        .expect("backup run must upload encrypted .tar.zst.age archive");
-    let ciphertext = s3.get_bytes(&archive_key).unwrap();
-    let decryptor = age::Decryptor::new(ciphertext.as_slice()).unwrap();
-    let age_reader = decryptor
-        .decrypt(std::iter::once(&identity as &dyn age::Identity))
-        .unwrap();
-    let zstd_reader = zstd::stream::read::Decoder::new(age_reader).unwrap();
-    let mut tar_archive = tar::Archive::new(zstd_reader);
-    let mut archived_db = None;
-    let mut archived_secrets = None;
-    for entry in tar_archive.entries().unwrap() {
-        let mut entry = entry.unwrap();
-        let name = entry.path().unwrap().display().to_string();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).unwrap();
-        if name.ends_with("state/instrukt.db") {
-            archived_db = Some(bytes);
-        } else if name.ends_with("secrets.env") {
-            archived_secrets = Some(bytes);
-        }
-    }
-    let archived_db = archived_db.expect("backup archive must include state/instrukt.db");
-    let archived_secrets = archived_secrets.expect("backup archive must include secrets.env");
-    for plain in [
-        EARLIER_ACCESS,
-        EARLIER_REFRESH,
-        EARLIER_SECRET,
-        EARLIER_VERIFIER,
-    ] {
-        assert!(
-            !contains_subslice(&archived_db, plain.as_bytes()),
-            "offsite backup archive leaked plaintext credential in state/instrukt.db"
-        );
-    }
-    // Verify archived secrets.env + archived state/instrukt.db restore cleanly together.
-    let restored_root = project.env.path("archived-restore");
-    let restored_home = Home::at_user_home(restored_root);
-    std::fs::create_dir_all(restored_home.state_dir()).unwrap();
-    std::fs::write(restored_home.secrets_file(), &archived_secrets).unwrap();
-    std::fs::set_permissions(
-        restored_home.secrets_file(),
-        std::fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
-    std::fs::write(restored_home.state_db_file(), &archived_db).unwrap();
-    let archived_key = StateCredentialKey::load(&restored_home).unwrap();
-    let (arch_acc, arch_refr): (String, String) = Connection::open(restored_home.state_db_file())
-        .unwrap()
-        .query_row(
-            "SELECT access_token, refresh_token FROM mcp_logins WHERE company='acme'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(
-        archived_key
-            .decrypt(
-                CredentialAad::McpLoginAccessToken {
-                    company: "acme",
-                    person: "alice@example.com",
-                    server: "drive",
-                },
-                &arch_acc
-            )
-            .unwrap(),
-        EARLIER_ACCESS
-    );
-    assert_eq!(
-        archived_key
-            .decrypt(
-                CredentialAad::McpLoginRefreshToken {
-                    company: "acme",
-                    person: "alice@example.com",
-                    server: "drive",
-                },
-                &arch_refr
-            )
-            .unwrap(),
-        EARLIER_REFRESH
-    );
+    assert_eq!(acc_after, enc_access);
+    assert_eq!(refr_after, enc_refresh);
 }

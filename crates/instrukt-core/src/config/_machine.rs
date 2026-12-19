@@ -16,7 +16,6 @@ use crate::home::{Home, Opening};
 #[derive(Debug, Clone)]
 enum Source {
     Layer(Layer),
-    Agents(super::Revision),
 }
 
 /// One machine-owned document older than this build.
@@ -28,8 +27,6 @@ pub struct PendingDocument {
     pub from: u64,
     /// The schema version it converts to.
     pub to: u64,
-    /// Additional pre-conversion diagnostic owed on migration (e.g. retired archive preference).
-    pub notice: Option<String>,
 }
 
 /// The machine-owned documents older than this build, in the order
@@ -46,15 +43,7 @@ pub fn machine_migration(home: &Home) -> Result<MachineMigration, ConfigError> {
     let reading = home.opened(Opening::Diagnostic);
     let mut documents = Vec::new();
     documents.extend(pending(&reading, Layer::Global)?);
-    if let Some(revision) = super::_agents_file::pending(&reading)? {
-        documents.push(PendingDocument {
-            source: Source::Agents(revision),
-            path: home.agents_file(),
-            from: super::_agents_v4::VERSION,
-            to: super::_agents::VERSION,
-            notice: Some("model choices now live on roles and the default".into()),
-        });
-    }
+    super::_agents::Agents::check_current(&reading)?;
     Ok(MachineMigration { documents })
 }
 
@@ -67,7 +56,6 @@ fn pending(home: &Home, layer: Layer) -> Result<Option<PendingDocument>, ConfigE
             source: Source::Layer(layer),
             path: view.path,
             from,
-            notice: view.retention_notice,
         }),
         _ => None,
     })
@@ -95,7 +83,6 @@ impl MachineMigration {
                 Source::Layer(layer) => {
                     convert(home, layer, Converter::UpgradeBoundary)?;
                 }
-                Source::Agents(revision) => super::_agents_file::upgrade(home, revision)?,
             }
             converted(document);
         }

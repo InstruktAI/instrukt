@@ -2605,7 +2605,7 @@ fn ci_changes_treats_runner_test_sql_as_non_binary() {
 #[test]
 fn ci_changes_treats_core_schema_sql_as_binary() {
     let f = CiFixture::new();
-    let kv = parse_kv(&f.classify("crates/instrukt-core/src/state_db/schema-v45.sql\n", &[]));
+    let kv = parse_kv(&f.classify("crates/instrukt-core/src/state_db/schema-v62.sql\n", &[]));
     assert_eq!(
         (kv["binary"].as_str(), kv["rust"].as_str()),
         ("true", "true")

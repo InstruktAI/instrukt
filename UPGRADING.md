@@ -2,6 +2,46 @@
 
 ## 0.1.0
 
+### Rebased `0.1.0` `edge` schema floor
+
+Pre-1.0 historical migration towers below the `0.1.0+edge.759bb97e1b24` fleet
+baseline are retired. Any store or configuration document older than the
+rebased floor fails closed rather than migrating in place:
+
+| Owned surface | Minimum supported floor | Current schema |
+| --- | --- | --- |
+| `state/instrukt.db` | `62` (retains migrations `63`–`65`) | `65` |
+| Global `~/.instrukt/instrukt.yaml` | `17` | `18` |
+| Project `instrukt.yaml` | `8` | `9` |
+| Company `company.yaml` | `7` | `8` |
+| Agents `~/.instrukt/agents.yaml` | `5` (overrides-only) | `5` |
+| Published docs index `state/index.yaml` | `4` | `4` |
+
+1. **Hosts already on `0.1.0+edge.759bb97e1b24` or later** (state DB `>= 62`,
+   global config `>= 17`, agents `v5` or absent, index `v4`) upgrade cleanly in
+   place through the normal installer and `instrukt install`.
+2. **Hosts below the floor** must first step through the pre-rebase
+   bridging commit (`8d18b7c61eba3c83de1412b0ac803296f454a4fb`): install that
+   build, run `instrukt install`, confirm `instrukt install --check` is clean,
+   and then upgrade to current `edge` (or reinstall fresh if no local state
+   needs preserving).
+3. **Stale `state/index.yaml` below v4:** remove `~/.instrukt/state/index.yaml`
+   and re-run `instrukt sync` in adopted repositories.
+4. **Committed repository documents below the floor** (`instrukt.yaml` `< 8` or
+   `company.yaml` `< 7` in other repositories or older branches) are now
+   refused without automatic conversion; migrate them with the bridging commit
+   or update them directly to the current schema.
+5. **Retired satellite stores and orphan bookkeeping files:** automatic
+   consolidation/removal of `state/review*.db`, `state/requested-review.db`,
+   `state/history-requests.db`, `state/thread-retention.db`,
+   `state/company-replies.db`, `state/connector-read-back.sqlite`, and
+   per-company `.instrukt/knowledge-proposals.db` is retired. Any leftover
+   `state/agents-deployment.json`, `state/runner-service.json`, or retired
+   satellite files remaining on already-migrated hosts are inert and may be
+   deleted safely. Earlier `backups/pre-migrate-*` copies that still hold
+   pre-v56 plaintext credentials continue to be detected and encrypted in place
+   by `instrukt install`.
+
 ### Shipped roles take Claude Opus 5.5 in place of Claude Fable 5.2
 
 Every shipped role that listed Claude Fable 5.2 now lists Claude Opus 5.5 at the
@@ -15,8 +55,7 @@ the candidates it sets. To keep Fable 5.2 in a role, name it in your own
 Check `runner.purge_finished_after` in the global configuration before the
 upgraded runner starts. A duration left in the file after an earlier release
 rejected it can now enable deletion. Set it to `off` if you are unsure.
-An omitted setting stays off. An earlier archive preference still converts
-to off.
+An omitted setting stays off.
 
 Use `instrukt config schema --global runner.purge_finished_after` to check
 the units and `instrukt config validate --global` to check the chosen value.
@@ -52,9 +91,10 @@ under `default` once intake is over.
 
 1. After completing the pre-upgrade checks for this release, install the
    published binary through the installer and run `instrukt install` on
-   each computer. It backs up the home before
-   converting the global configuration from version 16 to 17. Existing
-   settings survive. No project or company document needs editing.
+   each computer (global configuration must already be at schema version `17`
+   or newer; hosts below the floor step through the bridging commit above
+   first). Existing settings survive. No project or company document needs
+   editing.
 2. Check `instrukt config get --global runner.disk_headroom_floor` for the
    effective floor in GiB. To override it, use `instrukt config patch` on
    the global layer. The runner can defer new unattended work immediately
@@ -128,25 +168,9 @@ documented deprecation window and reserve removal for a major release.
    affects every user of that role.
 2. Follow the normal installer and `instrukt install` path. On deliberate
    upgrades use `instrukt install --check` to inspect pending work first.
-   Installation backs up the old agents document, deployment record when
-   present and database under `backups/pre-migrate-*` before conversion.
-   Agents schema 4 becomes 5. The converter resolves both inherited axes
-   against the earlier defaults, preserves distinct choices in order and
-   keeps accounts outside that order available only to explicitly routed
-   companies. Unused catalogue entries remain recoverable in the backup.
-   Recognized unedited copies and empty overrides can disappear.
-
-   If a schema 4 file explicitly names both `roles.coordinator` and
-   `roles.sdlc-coordinator`, resolve the conflict before retrying installation.
-   A single custom `coordinator` entry can legitimately produce both keys
-   in schema 5 when a profile edit also changes the standing coordinator's
-   models. Keep both entries in that case. Deleting either can discard its
-   model choices or change its permissions. Only `sdlc-coordinator` serves
-   as the standing project coordinator.
-
-   Database version 57 preserves old pins and request preferences as
-   inactive evidence. Existing sessions and unresolved launches keep their
-   captured selections. Only an authorized fresh retry selects again.
+   Hosts still carrying agents schema 4 or a database below schema 62 must
+   first step through the pre-rebase bridging commit documented above; direct
+   v4 agents conversion is retired past the `0.1.0` `edge` floor.
 3. Branch automation on `schema_version` from `instrukt config get --agents
    --json`. In `config show agents` and `agents list`, replace `default.order`,
    `default.tier`, `roles.<role>.order`, `roles.<role>.tier` and

@@ -70,8 +70,8 @@ impl LayerKind {
     /// brings forward; an older one is refused.
     pub fn baseline_schema_version(self) -> u64 {
         match self {
-            LayerKind::Global => 8,
-            LayerKind::Project => 6,
+            LayerKind::Global => 17,
+            LayerKind::Project => 8,
             LayerKind::Company => 7,
         }
     }

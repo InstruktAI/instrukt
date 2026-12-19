@@ -134,57 +134,19 @@ fn seed_pre_v56_state_db(path: &Path, access_token: &str) -> Result<(), Box<dyn 
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
     conn.execute_batch(include_str!(
-        "../../instrukt-core/src/state_db/schema-v45.sql"
+        "../../instrukt-core/src/state_db/schema-v62.sql"
     ))?;
-    conn.execute_batch(
-            "DROP TABLE company_issuers;
-             DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
-             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
-             CREATE TABLE worktree_submissions (project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL, branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL, PRIMARY KEY (project, worktree));
-             ALTER TABLE stamps ADD COLUMN source_comment_key TEXT;
-             DROP INDEX IF EXISTS stamps_decision_source;
-             ALTER TABLE stamps DROP COLUMN source_comment;
-             CREATE UNIQUE INDEX stamps_decision_source_key ON stamps (todo_id, source_comment_key) WHERE source_comment_key IS NOT NULL;
-             DROP TABLE inbound_commands;
-             ALTER TABLE reflections DROP COLUMN comments_since;
-             ALTER TABLE runtime_inputs ADD COLUMN dispatch_command_id TEXT;
-             CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
-             DROP TABLE review_asks;
-             CREATE TABLE review_settlements (project TEXT NOT NULL, commit_id TEXT NOT NULL, standing TEXT NOT NULL, cause TEXT, changed_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
-             CREATE TABLE review_versions (project TEXT NOT NULL, commit_id TEXT NOT NULL, version INTEGER NOT NULL, verdict TEXT NOT NULL, reviewer TEXT, model TEXT, recorded_at TEXT NOT NULL, findings TEXT, PRIMARY KEY (project, commit_id, version));
-             CREATE TABLE review_exemptions (project TEXT NOT NULL, commit_id TEXT NOT NULL, basis TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
-             CREATE TABLE review_derived_approvals (project TEXT NOT NULL, commit_id TEXT NOT NULL, derived_from TEXT NOT NULL, recorded_at TEXT NOT NULL, PRIMARY KEY (project, commit_id));
-             ALTER TABLE connected_conversations ADD COLUMN turns_pruned INTEGER NOT NULL DEFAULT 0;
-             CREATE TABLE conversation_turns (company TEXT NOT NULL, connector TEXT NOT NULL, conversation TEXT NOT NULL, turn TEXT NOT NULL, source_message TEXT, packet_ref TEXT, started_at TEXT NOT NULL, ended_at TEXT, PRIMARY KEY (company, connector, conversation, turn));
-             CREATE TABLE connector_watermarks (company TEXT NOT NULL, connector TEXT NOT NULL, watermark_us INTEGER NOT NULL, PRIMARY KEY (company, connector));
-             DROP TABLE conversation_messages; DROP TABLE conversation_context_receipts; DROP TABLE conversation_answers; DROP TABLE conversation_refusals; DROP TABLE conversation_missed_identities; DROP TABLE connector_read_back_seed; DROP TABLE conversation_relay;
-             ALTER TABLE reflections ADD COLUMN sign_off_reflected INTEGER NOT NULL DEFAULT 0;
-             CREATE TABLE review_gates (project TEXT NOT NULL, pull_request INTEGER NOT NULL, cause TEXT NOT NULL, asked_by TEXT, owner_actor TEXT, source_ref TEXT NOT NULL, head_commit TEXT NOT NULL, involved_at TEXT NOT NULL, todo_id TEXT, PRIMARY KEY (project, pull_request));
-             CREATE TABLE review_owner_approvals (id INTEGER PRIMARY KEY, project TEXT NOT NULL, pull_request INTEGER NOT NULL, head_commit TEXT NOT NULL, owner_actor TEXT NOT NULL, source_kind TEXT NOT NULL, source_ref TEXT NOT NULL, source_url TEXT, writers TEXT NOT NULL, decision_words TEXT, carried_from_head TEXT, carried_by_session TEXT, recorded_at TEXT NOT NULL, UNIQUE (project, pull_request, head_commit));
-             CREATE TABLE review_pull_heads (project TEXT NOT NULL, pull_request INTEGER NOT NULL, head_commit TEXT NOT NULL, todo_id TEXT, observed_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, head_commit));
-             CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
-             ALTER TABLE mcp_registrations ADD COLUMN signed_return INTEGER CHECK (signed_return IN (0, 1));
-             ALTER TABLE mcp_sign_ins ADD COLUMN issuer_proof TEXT CHECK (issuer_proof IN ('named_return', 'accepted', 'signed_return'));
-             ALTER TABLE mcp_sign_ins ADD COLUMN issuer TEXT;
-             ALTER TABLE mcp_sign_ins ADD COLUMN key_set TEXT;
-             ALTER TABLE mcp_sign_ins ADD COLUMN id_token_algorithms TEXT;
-             CREATE TABLE outside_call_counts (hour_utc TEXT NOT NULL, service TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL, caller TEXT NOT NULL, charged INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (hour_utc, service, scope, resource, caller, charged));
-             CREATE TABLE outside_allowance_marks (service TEXT NOT NULL, scope TEXT NOT NULL, resource TEXT NOT NULL, reset_at TEXT NOT NULL, limit_total INTEGER NOT NULL, remaining INTEGER NOT NULL, trigger_caller TEXT NOT NULL, marked_at TEXT NOT NULL, notified_at TEXT, PRIMARY KEY (service, scope, resource, reset_at));
-             CREATE TABLE read_heads (project TEXT NOT NULL, subject_kind TEXT NOT NULL, subject_key TEXT NOT NULL, head TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY (project, subject_kind, subject_key));
-             CREATE TABLE review_publications (project TEXT NOT NULL, commit_id TEXT NOT NULL, destination_kind TEXT NOT NULL, pull_request INTEGER NOT NULL, verdict TEXT NOT NULL, name TEXT NOT NULL, moment TEXT NOT NULL, status_state TEXT, status_description TEXT, review_url TEXT, written_at TEXT NOT NULL, PRIMARY KEY (project, commit_id, destination_kind, pull_request));
-             ALTER TABLE wakeups ADD COLUMN last_sweep_at TEXT;",
-        )?;
     conn.execute(
-            "INSERT INTO mcp_logins (company, person, server, resource, subject, return_id, access_token, expires_at, checked, refresh_token, scopes, signed_in_at, renewed_at, renewing_until)
-             VALUES ('acme', 'alice@example.com', 'drive', 'https://drive.example/mcp', 'sub:alice', 'ret-u', ?1, NULL, 1, NULL, 'openid', '2026-12-01T00:00:00Z', NULL, NULL)",
-            params![access_token],
-        )?;
+        "INSERT INTO mcp_logins (company, person, server, resource, subject, return_id, access_token, expires_at, checked, refresh_token, scopes, signed_in_at, renewed_at, renewing_until)
+         VALUES ('acme', 'alice@example.com', 'drive', 'https://drive.example/mcp', 'sub:alice', 'ret-u', ?1, NULL, 1, NULL, 'openid', '2026-12-01T00:00:00Z', NULL, NULL)",
+        params![access_token],
+    )?;
     conn.pragma_update(None, "user_version", 55)?;
     Ok(())
 }
 
 #[test]
-fn check_preserves_earlier_copies_and_encrypted_restore_requires_the_existing_key()
+fn check_preserves_earlier_copies_and_encrypted_earlier_copy_requires_the_existing_key()
 -> Result<(), Box<dyn Error>> {
     let dir = fsx::temp_dir(&tempfile::Builder::new())?;
     let home = Home::at_user_home(dir.path().to_path_buf());
@@ -219,6 +181,8 @@ fn check_preserves_earlier_copies_and_encrypted_restore_requires_the_existing_ke
     fsx::remove_file(&earlier_db)?;
     fsx::remove_dir_all(home.root().join("backups"))?;
 
+    // An earlier backup copy holding both an existing envelope and a plaintext
+    // credential must fail closed without creating a replacement key.
     let key = state_db::StateCredentialKey::try_from_hex(&hex::encode([0x77; 32]))?;
     let enc_access = key.encrypt(
         state_db::CredentialAad::McpLoginAccessToken {
@@ -228,13 +192,20 @@ fn check_preserves_earlier_copies_and_encrypted_restore_requires_the_existing_ke
         },
         "restored-token",
     )?;
-    seed_pre_v56_state_db(&home.state_db_file(), &enc_access)?;
+    seed_pre_v56_state_db(&earlier_db, &enc_access)?;
+    {
+        let conn = fsx::open_database(&earlier_db, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        conn.execute(
+            "INSERT INTO mcp_logins (company, person, server, resource, subject, return_id, access_token, expires_at, checked, refresh_token, scopes, signed_in_at, renewed_at, renewing_until)
+             VALUES ('acme', 'bob@example.com', 'drive', 'https://drive.example/mcp', 'sub:bob', 'ret-u2', 'plain-bob-token', NULL, 1, NULL, 'openid', '2026-12-01T00:00:00Z', NULL, NULL)",
+            [],
+        )?;
+    }
     request.check = false;
     assert!(
         matches!(upgrade(&request), Err(InstallationError::Migration(error))
         if matches!(*error, MigrationError::State(state_db::StateDbError::Invalid { .. })))
     );
     assert!(!home.secrets_file().exists());
-    assert!(!home.root().join("backups").exists());
     Ok(())
 }

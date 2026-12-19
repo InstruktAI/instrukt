@@ -2472,41 +2472,31 @@ mod tests {
     }
 
     #[test]
-    fn v48_golden_fixture_migrates_deserializes_and_github_stamps_skip_approval_attention() {
+    fn v62_fixture_migrates_deserializes_and_github_stamps_skip_approval_attention() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.state_dir()).unwrap();
         let db_path = home.state_db_file();
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         conn.execute_batch(include_str!(
-            "../../../instrukt-core/src/state_db/schema-v45.sql"
+            "../../../instrukt-core/src/state_db/schema-v62.sql"
         ))
         .unwrap();
         conn.execute_batch(
-            "DROP TABLE company_issuers;
-             DROP TABLE event_attempts; DROP TABLE event_parking; DROP TABLE handled_events;
-             DROP TABLE consumer_cursors; DROP TABLE consumer_outcomes; DROP TABLE consumer_sources;
-             CREATE TABLE worktree_submissions (
-                 project TEXT NOT NULL, worktree TEXT NOT NULL, submission_id TEXT NOT NULL,
-                 branch TEXT NOT NULL, head TEXT NOT NULL, session TEXT, submitted_at TEXT NOT NULL,
-                 PRIMARY KEY (project, worktree)
-             );
-             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
              VALUES ('11111111111111111111111111111111', 'demo', 'migrated', 'feature', 'active',
                      '2026-11-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 2);
-             INSERT INTO stamps (todo_id, sequence, fact, at, actor, model_provenance, evidence, source_comment)
+             INSERT INTO stamps (todo_id, sequence, fact, at, actor, model_provenance, evidence, source_comment_key)
              VALUES
                ('11111111111111111111111111111111', 1, 'approval', '2026-11-01T00:01:00Z',
                 '{\"github\":\"alice\"}', 'outside_session',
-                '{\"gate\":\"prd\",\"by\":\"human\",\"target\":\"sha256:aaa\",\"carried_from\":null}', 555),
+                '{\"gate\":\"prd\",\"by\":\"human\",\"target\":\"sha256:aaa\",\"carried_from\":null}', 'issue-comment:555'),
                ('11111111111111111111111111111111', 2, 'changes_requested', '2026-11-01T00:02:00Z',
                 '{\"github\":\"alice\"}', 'outside_session',
-                '{\"gate\":\"prd\",\"target\":\"sha256:aaa\",\"reason\":\"Need detail\"}', 556);
-             INSERT INTO reflections (todo_id, issue_number, issue_id, pending, pull_closed, comments_since)
-             VALUES ('11111111111111111111111111111111', 9, 900, 0, 0, '2026-11-01T00:02:00Z');
-             INSERT INTO inbound_commands (todo_id, comment_id, reply, reply_pending, commanded_at)
-             VALUES ('11111111111111111111111111111111', 555, 'Recorded', 0, '2026-11-01T00:01:00Z');
-             PRAGMA user_version = 48;",
+                '{\"gate\":\"prd\",\"target\":\"sha256:aaa\",\"reason\":\"Need detail\"}', 'issue-comment:556');
+             INSERT INTO reflections (todo_id, issue_number, issue_id, pending, pull_closed)
+             VALUES ('11111111111111111111111111111111', 9, 900, 0, 0);
+             PRAGMA user_version = 62;",
         )
         .unwrap();
         drop(conn);
@@ -2753,232 +2743,6 @@ mod tests {
     }
 
     #[test]
-    fn v58_pre_change_task_binding_migrates_forward_to_prior_executor() {
-        use instrukt_runner::interfaces::{AssignmentKind, TaskRunAuthorization};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(tmp.path().to_path_buf());
-        let db_store = instrukt_core::state_db::Store::state(&home);
-        std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
-        // Open a migrated DB, then rewind it to the v58 shape (dropping what
-        // later versions add) and insert a golden pre-change v58 `task-runner`
-        // session_bindings row lacking `task_run`.
-        let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
-        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
-        let old_evidence = r#"{"role":"task-runner","session":"t3:legacy-task-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
-        rewind_v63_to_v62(&conn);
-        conn.execute_batch(&format!(
-            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
-             VALUES ('44444444444444444444444444444444', 'demo', 'legacy-task', 'task', 'active',
-                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 1);
-             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
-             VALUES ('44444444444444444444444444444444', 'task-runner', 1,
-                     'instrukt:task:demo/44444444444444444444444444444444:2030-01-06T09%3A00%3A00Z',
-                     't3', 't3:legacy-task-1', '{old_evidence}');
-             ALTER TABLE conversation_turns DROP COLUMN reply_reference;
-             ALTER TABLE reflections DROP COLUMN native_issue;
-             PRAGMA user_version = 58;"
-        ))
-        .unwrap();
-        drop(conn);
-
-        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
-        let project = ProjectSlug::parse("demo").unwrap();
-        let store = Store::new(&home, &project);
-        let items = store.items().unwrap();
-        assert_eq!(items.len(), 1);
-        let record = &items[0].record;
-        assert_eq!(record.bindings.len(), 1);
-        assert_eq!(record.bindings[0].attempt.assignment, AssignmentKind::Task);
-        assert_eq!(
-            record.bindings[0].attempt.task_run,
-            Some(TaskRunAuthorization::PriorExecutor)
-        );
-        let outstanding = super::super::_tasks::outstanding_task_run(record)
-            .expect("migrated prior-executor binding must surface as outstanding");
-        assert_eq!(
-            outstanding.authorization,
-            TaskRunAuthorization::PriorExecutor
-        );
-    }
-
-    #[test]
-    fn v58_completed_pre_change_task_binding_releases_on_migration_while_unresolved_stays_open() {
-        use instrukt_runner::interfaces::{AssignmentKind, TaskRunAuthorization};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(tmp.path().to_path_buf());
-        let db_store = instrukt_core::state_db::Store::state(&home);
-        std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
-        let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
-        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
-        let completed_evidence = r#"{"role":"task-runner","session":"t3:legacy-done-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/55555555555555555555555555555555:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
-        let open_evidence = r#"{"role":"task-runner","session":"t3:legacy-open-1","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T10:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/66666666666666666666666666666666:2030-01-06T10%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null}"#;
-        rewind_v63_to_v62(&conn);
-        conn.execute_batch(&format!(
-            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
-             VALUES ('55555555555555555555555555555555', 'demo', 'legacy-done', 'task', 'active',
-                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 3);
-             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
-             VALUES ('55555555555555555555555555555555', 2, 'task_firing_started',
-                     '2030-01-06T09:00:10Z', '{{\"session\":\"t3:legacy-done-1\"}}', 'task-runner',
-                     'reported', '{{\"occurrence\":\"2030-01-06T09:00:00Z\"}}');
-             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
-             VALUES ('55555555555555555555555555555555', 3, 'task_outcome',
-                     '2030-01-06T09:02:30Z', '{{\"session\":\"t3:legacy-done-1\"}}', 'task-runner',
-                     'reported', '{{\"occurrence\":\"2030-01-06T09:00:00Z\",\"result\":\"success\",\"reason\":null}}');
-             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
-             VALUES ('55555555555555555555555555555555', 'task-runner', 1,
-                     'instrukt:task:demo/55555555555555555555555555555555:2030-01-06T09%3A00%3A00Z',
-                     't3', 't3:legacy-done-1', '{completed_evidence}');
-             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
-             VALUES ('66666666666666666666666666666666', 'demo', 'legacy-open', 'task', 'active',
-                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 2);
-             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
-             VALUES ('66666666666666666666666666666666', 2, 'task_firing_started',
-                     '2030-01-06T10:00:10Z', '{{\"session\":\"t3:legacy-open-1\"}}', 'task-runner',
-                     'reported', '{{\"occurrence\":\"2030-01-06T10:00:00Z\"}}');
-             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
-             VALUES ('66666666666666666666666666666666', 'task-runner', 1,
-                     'instrukt:task:demo/66666666666666666666666666666666:2030-01-06T10%3A00%3A00Z',
-                     't3', 't3:legacy-open-1', '{open_evidence}');
-             ALTER TABLE conversation_turns DROP COLUMN reply_reference;
-             ALTER TABLE reflections DROP COLUMN native_issue;
-             PRAGMA user_version = 58;"
-        ))
-        .unwrap();
-        drop(conn);
-
-        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
-        let project = ProjectSlug::parse("demo").unwrap();
-        let store = Store::new(&home, &project);
-        let items = store.items().unwrap();
-        let done = &items
-            .iter()
-            .find(|i| i.record.slug.as_str() == "legacy-done")
-            .unwrap()
-            .record;
-        assert_eq!(done.bindings[0].attempt.assignment, AssignmentKind::Task);
-        assert_eq!(
-            done.bindings[0].attempt.task_run,
-            Some(TaskRunAuthorization::PriorExecutor)
-        );
-        assert_eq!(done.bindings[0].attempt.completion_sequence, Some(3));
-        assert_eq!(
-            done.bindings[0].attempt.released_at,
-            Some("2030-01-06T09:02:30Z".parse().unwrap())
-        );
-        assert!(super::super::_tasks::outstanding_task_run(done).is_none());
-
-        let open = &items
-            .iter()
-            .find(|i| i.record.slug.as_str() == "legacy-open")
-            .unwrap()
-            .record;
-        assert_eq!(
-            open.bindings[0].attempt.task_run,
-            Some(TaskRunAuthorization::PriorExecutor)
-        );
-        assert!(open.bindings[0].attempt.released_at.is_none());
-        assert_eq!(
-            super::super::_tasks::outstanding_task_run(open)
-                .expect("unresolved prior-executor binding must stay outstanding")
-                .authorization,
-            TaskRunAuthorization::PriorExecutor
-        );
-    }
-
-    #[test]
-    fn v59_already_migrated_completed_prior_executor_binding_releases_on_v61_migration() {
-        use instrukt_runner::interfaces::TaskRunAuthorization;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let home = Home::at_user_home(tmp.path().to_path_buf());
-        let db_store = instrukt_core::state_db::Store::state(&home);
-        std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
-        let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
-        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
-        // Already at v59: task_run is {"kind":"prior_executor"} while released_at is NULL.
-        let v59_done = r#"{"role":"task-runner","session":"t3:legacy-v59-done","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T09:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/77777777777777777777777777777777:2030-01-06T09%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null,"task_run":{"kind":"prior_executor"}}"#;
-        let v59_open = r#"{"role":"task-runner","session":"t3:legacy-v59-open","worktree":null,"runtime":"t3","native_placement":null,"assignment":"task","occurrence":"2030-01-06T10:00:00Z","attempt":1,"semantic_key":"instrukt:task:demo/88888888888888888888888888888888:2030-01-06T10%3A00%3A00Z","native_assignment":null,"lane":"task_run","start_from":null,"no_start_reason":null,"branch":null,"base_head":null,"completion_sequence":null,"completed_head":null,"failure_reason":null,"failure_head":null,"failure_workspace":null,"failed_at":null,"released_at":null,"task_run":{"kind":"prior_executor"}}"#;
-        rewind_v63_to_v62(&conn);
-        conn.execute_batch(&format!(
-            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
-             VALUES ('77777777777777777777777777777777', 'demo', 'v59-done', 'task', 'active',
-                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 3);
-             INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
-             VALUES ('77777777777777777777777777777777', 3, 'task_outcome',
-                     '2030-01-06T09:04:00Z', '{{\"session\":\"t3:legacy-v59-done\"}}', 'task-runner',
-                     'reported', '{{\"occurrence\":\"2030-01-06T09:00:00+00:00\",\"result\":\"success\",\"reason\":null}}');
-             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
-             VALUES ('77777777777777777777777777777777', 'task-runner', 1,
-                     'instrukt:task:demo/77777777777777777777777777777777:2030-01-06T09%3A00%3A00Z',
-                     't3', 't3:legacy-v59-done', '{v59_done}');
-             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
-             VALUES ('88888888888888888888888888888888', 'demo', 'v59-open', 'task', 'active',
-                     '2030-01-06T08:00:00Z', '{{\"person\":\"dev\"}}', 1, 'once', 2);
-             INSERT INTO session_bindings (todo_id, role, attempt, semantic_key, runtime, session, evidence)
-             VALUES ('88888888888888888888888888888888', 'task-runner', 1,
-                     'instrukt:task:demo/88888888888888888888888888888888:2030-01-06T10%3A00%3A00Z',
-                     't3', 't3:legacy-v59-open', '{v59_open}');
-             ALTER TABLE conversation_turns DROP COLUMN reply_reference;
-             ALTER TABLE reflections DROP COLUMN native_issue;
-             PRAGMA user_version = 59;"
-        ))
-        .unwrap();
-        drop(conn);
-
-        let _migrated = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
-        let conn = instrukt_core::state_db::rusqlite::Connection::open(&db_store.file).unwrap();
-        let (done_col_released, done_col_seq): (Option<String>, Option<u64>) = conn
-            .query_row(
-                "SELECT released_at, completion_sequence FROM session_bindings WHERE todo_id = '77777777777777777777777777777777'",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
-        assert_eq!(done_col_released.as_deref(), Some("2030-01-06T09:04:00Z"));
-        assert_eq!(done_col_seq, Some(3));
-        let open_col_released: Option<String> = conn
-            .query_row(
-                "SELECT released_at FROM session_bindings WHERE todo_id = '88888888888888888888888888888888'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(open_col_released.is_none());
-        drop(conn);
-
-        let project = ProjectSlug::parse("demo").unwrap();
-        let store = Store::new(&home, &project);
-        let items = store.items().unwrap();
-        let done = &items
-            .iter()
-            .find(|i| i.record.slug.as_str() == "v59-done")
-            .unwrap()
-            .record;
-        assert_eq!(
-            done.bindings[0].attempt.released_at,
-            Some("2030-01-06T09:04:00Z".parse().unwrap())
-        );
-        assert_eq!(done.bindings[0].attempt.completion_sequence, Some(3));
-        assert!(super::super::_tasks::outstanding_task_run(done).is_none());
-
-        let open = &items
-            .iter()
-            .find(|i| i.record.slug.as_str() == "v59-open")
-            .unwrap()
-            .record;
-        assert!(open.bindings[0].attempt.released_at.is_none());
-        assert_eq!(
-            super::super::_tasks::outstanding_task_run(open)
-                .expect("unresolved v59 prior-executor binding must stay outstanding")
-                .authorization,
-            TaskRunAuthorization::PriorExecutor
-        );
-    }
-
-    #[test]
     fn store_round_trips_hold_needs_human_and_provenance_for_current_and_released_holds() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at_user_home(dir.path().to_path_buf());
@@ -3027,80 +2791,8 @@ mod tests {
         assert_eq!(loaded[0].record.hold_history, item.record.hold_history);
     }
 
-    fn rewind_v63_to_v62(conn: &rusqlite::Connection) {
-        conn.execute_batch(
-            "CREATE TABLE withdrawal_intents (
-                 todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE,
-                 branch TEXT,
-                 branch_head TEXT,
-                 worktrees TEXT NOT NULL,
-                 workspace_path TEXT NOT NULL,
-                 workspace TEXT NOT NULL,
-                 branch_state TEXT NOT NULL DEFAULT 'pending',
-                 started_at TEXT NOT NULL
-             );
-             CREATE TABLE connector_states (
-                 company TEXT NOT NULL,
-                 connector TEXT NOT NULL,
-                 state TEXT NOT NULL,
-                 failure TEXT,
-                 updated_at TEXT NOT NULL,
-                 PRIMARY KEY (company, connector)
-             );
-             ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
-             ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
-             ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
-             ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
-             ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
-             CREATE TABLE poll_deferrals (
-                 project TEXT NOT NULL PRIMARY KEY,
-                 until TEXT NOT NULL,
-                 cause TEXT
-             );
-             CREATE TABLE runtime_key_locks (
-                 runtime TEXT NOT NULL,
-                 semantic_key TEXT NOT NULL,
-                 project TEXT,
-                 owner TEXT NOT NULL,
-                 acquired_at TEXT NOT NULL,
-                 PRIMARY KEY (runtime, semantic_key)
-             );
-             DROP TABLE agent_availability;
-             CREATE TABLE agent_availability (
-                 agent TEXT NOT NULL,
-                 model TEXT NOT NULL DEFAULT '',
-                 status TEXT NOT NULL,
-                 status_until TEXT,
-                 reason TEXT,
-                 PRIMARY KEY (agent, model)
-             );
-             CREATE TABLE agent_quota (
-                 agent TEXT NOT NULL,
-                 model TEXT NOT NULL DEFAULT '',
-                 status TEXT NOT NULL,
-                 status_until TEXT,
-                 reason TEXT,
-                 PRIMARY KEY (agent, model)
-             );
-             ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
-             DROP TABLE IF EXISTS github_surface_cursors;
-             CREATE TABLE github_mention_cursors (
-                 todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE,
-                 scope_key TEXT NOT NULL, target_number INTEGER NOT NULL,
-                 last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
-                 PRIMARY KEY (todo_id, scope_key)
-             );
-             CREATE TABLE review_input_cursors (
-                 project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL,
-                 last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
-                 PRIMARY KEY (project, pull_request, scope_key)
-             );",
-        )
-        .unwrap();
-    }
-
     #[test]
-    fn v61_reflection_migrates_preserving_receipts_and_unknown_native_outcome() {
+    fn v62_reflection_migrates_preserving_receipts_and_unknown_native_outcome() {
         use super::super::_native_issue::{
             BoundSource, ConfirmedLink, NativeIssueState, NativeKindOutcome, NativeLinkOp,
             NativeLinkRefusal, NativeRelation,
@@ -3111,9 +2803,8 @@ mod tests {
         let db_store = instrukt_core::state_db::Store::state(&home);
         std::fs::create_dir_all(db_store.file.parent().unwrap()).unwrap();
 
-        // Build a migrated DB, rewind to the exact v61 schema (without
-        // `reflections.native_issue`), and seed a golden pre-v62 reflection row.
-        let _ = instrukt_core::state_db::StoreDb::open_migrating(&db_store).unwrap();
+        // Seed a baseline v62 DB with a reflection row whose `native_issue` is
+        // NULL, then upgrade through v63..v65 and verify round-trip + merge.
         let conn = rusqlite::Connection::open(&db_store.file).unwrap();
         let prior_refusal = json_of(&vec![KeptRefusal {
             target: RefusedTarget::Issue,
@@ -3121,16 +2812,18 @@ mod tests {
             detail: "body rejected".into(),
         }])
         .unwrap();
-        rewind_v63_to_v62(&conn);
+        conn.execute_batch(include_str!(
+            "../../../instrukt-core/src/state_db/schema-v62.sql"
+        ))
+        .unwrap();
         conn.execute_batch(&format!(
-            "ALTER TABLE reflections DROP COLUMN native_issue;
-             INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
-             VALUES ('66666666666666666666666666666666', 'demo', 'golden-v61', 'change', 'active',
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES ('66666666666666666666666666666666', 'demo', 'golden-v62', 'change', 'active',
                      '2026-12-01T10:00:00Z', '{{\"person\":\"dev\"}}', 4, 'once', 1);
              INSERT INTO reflections (todo_id, issue_number, issue_id, remote_revision, pending,
                  reviews, pull_closed, refusals, sign_off_reflected)
              VALUES ('66666666666666666666666666666666', 42, 420001, 4, 0, '[]', 0, '{prior_refusal}', 0);
-             PRAGMA user_version = 61;"
+             PRAGMA user_version = 62;"
         ))
         .unwrap();
         drop(conn);

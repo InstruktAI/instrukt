@@ -327,11 +327,11 @@ fn a_declared_regenerable_location_outside_the_checkout_is_reported_and_withhold
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL3
 #[test]
 fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
-    // The machine's layer an earlier instrukt wrote at its baseline schema:
+    // The machine's layer an earlier instrukt wrote at its baseline schema (v17):
     // validation reads it converted and names the upgrade boundary, which
-    // brings it to the current schema with every setting kept.
+    // brings it to the current schema (v18) with every setting kept.
     let env = TestEnv::new();
-    let global = include_str!("../fixtures/global-before-purge.yaml");
+    let global = "schema_version: 17\nticks: off\nrunner:\n  runtime: t3\nruntimes:\n  t3:\n    finish_thread: Settle it the machine's way.\n";
     write_global(&env, global);
     let repo = project(
         &env,
@@ -341,13 +341,13 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(env.normalized_stdout(&validated), @"");
-    insta::assert_snapshot!(env.normalized_stderr(&validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 9 inspected as 18; `instrukt install` converts it; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available");
+    insta::assert_snapshot!(env.normalized_stderr(&validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 17 inspected as 18; `instrukt install` converts it");
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
-    insta::assert_snapshot!(env.normalized_stderr(&refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 18; migrate it with `instrukt install`");
+    insta::assert_snapshot!(env.normalized_stderr(&refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, older than the current 18; migrate it with `instrukt install`");
     let refused_tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(env.normalized_stderr(&refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 9, older than the current 18; migrate it with `instrukt install`");
+    insta::assert_snapshot!(env.normalized_stderr(&refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, older than the current 18; migrate it with `instrukt install`");
     assert_eq!(
         std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
         global
@@ -369,7 +369,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         .collect();
     insta::assert_json_snapshot!(notices, @r#"
     [
-      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 9 to 18; archive preference retired; destructive retention remains off; explicitly configure runner.purge_finished_after with a positive duration only when capture and extraction are available"
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 17 to 18"
     ]
     "#);
     let read = |args: &[&str]| env.normalized_stdout(&env.run(repo.path(), args).success());
@@ -377,25 +377,9 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
     )
     .unwrap();
-    assert!(machine["runner"].get("archive_finished_after").is_none());
-    assert_eq!(
-        machine["runner"]["purge_finished_after"].as_str(),
-        Some("off")
-    );
-    let read_purge = env
-        .run(
-            repo.path(),
-            ["config", "get", "--global", "runner.purge_finished_after"],
-        )
-        .success();
-    insta::assert_snapshot!(env.normalized_stdout(&read_purge),@"off");
     assert_eq!(
         machine["schema_version"].as_u64(),
         Some(GLOBAL_SCHEMA_VERSION)
-    );
-    assert!(
-        machine.get("modules").is_none(),
-        "retired modules.blueprint should be stripped and empty modules pruned: {machine:?}"
     );
     insta::assert_snapshot!(read(&["config", "get", "ticks"]), @"off");
     insta::assert_snapshot!(read(&["config", "get", "board"]), @"acme/7");
@@ -403,38 +387,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         read(&["config", "get", "--global", "runtimes.t3.finish_thread"]),
         @"Settle it the machine's way."
     );
-    // The converted preference is inert: a wake-up on it runs no retention
-    // pass. Only a deliberate current-model patch admits the shared
-    // destructive window.
-    let retention = || -> serde_yaml_ng::Value {
-        let status = env
-            .run(repo.path(), ["events", "status", "--json"])
-            .success();
-        serde_json::from_slice::<serde_yaml_ng::Value>(&status.get_output().stdout).unwrap()
-            ["thread_retention"]
-            .clone()
-    };
-    // A tick reads the converted configuration as before and runs no retention pass.
     env.run(repo.path(), ["tick"]).success();
-    // Status reports retention only once it is enabled, has run a pass or
-    // holds outstanding work: here it does neither.
-    assert!(retention().is_null());
-    let revision = read(&["config", "get", "--global", "--revision"]);
-    env.run(
-        repo.path(),
-        [
-            "config",
-            "patch",
-            "--global",
-            "--revision",
-            revision.trim(),
-            "--yaml",
-            "{runner: {purge_finished_after: 30d}} ",
-        ],
-    )
-    .success();
-    insta::assert_snapshot!(read(&["config","get","--global","runner.purge_finished_after"]),@"30d");
-    assert_eq!(retention()["enabled"].as_bool(), Some(true));
     env.run(repo.path(), ["config", "validate", "--global"])
         .success();
     env.run(repo.path(), ["config", "validate"]).success();
@@ -819,107 +772,6 @@ fn retired_and_unknown_autostart_settings_are_rejected_on_current_schema() {
     );
 }
 
-// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL13
-#[test]
-fn legacy_autostart_configurations_migrate_forward_preserving_enabled_kinds() {
-    let env = TestEnv::new();
-    let legacy_global =
-        "schema_version: 10\nrunner:\n  runtime: t3\n  autostart:\n    feature: true\n";
-    write_global(&env, legacy_global);
-    let legacy_project = "schema_version: 6\nproject: legacy-kinds\nmodules: {todos: false}\nrunner:\n  autostart:\n    bug: true\n";
-    let repo = project(&env, "legacy-kinds", legacy_project);
-
-    env.run(repo.path(), ["config", "validate"]).success();
-    env.run(
-        env.home(),
-        ["install", "--module", "conversations", "--json"],
-    )
-    .success();
-
-    let migrated_global: serde_yaml_ng::Value = serde_yaml_ng::from_str(
-        &std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(
-        migrated_global["schema_version"].as_u64(),
-        Some(GLOBAL_SCHEMA_VERSION)
-    );
-    assert_eq!(
-        migrated_global["runner"]["autostart"]["enabled"].as_bool(),
-        Some(true)
-    );
-    for phase in ["prep", "work"] {
-        assert_eq!(
-            migrated_global["runner"]["autostart"][phase]["enabled"].as_bool(),
-            Some(true)
-        );
-        assert_eq!(
-            migrated_global["runner"]["autostart"][phase]["feature"].as_bool(),
-            Some(true)
-        );
-        for kind in ["change", "bug", "task"] {
-            assert_eq!(
-                migrated_global["runner"]["autostart"][phase][kind].as_bool(),
-                Some(false)
-            );
-        }
-    }
-
-    let got = env
-        .run(repo.path(), ["config", "get", "runner.autostart"])
-        .success();
-    let effective: serde_yaml_ng::Value =
-        serde_yaml_ng::from_slice(&got.get_output().stdout).unwrap();
-    assert_eq!(effective["enabled"].as_bool(), Some(true));
-    for phase in ["prep", "work"] {
-        assert_eq!(effective[phase]["enabled"].as_bool(), Some(true));
-        assert_eq!(effective[phase]["feature"].as_bool(), Some(true));
-        assert_eq!(effective[phase]["change"].as_bool(), Some(false));
-        assert_eq!(effective[phase]["bug"].as_bool(), Some(true));
-        assert_eq!(effective[phase]["task"].as_bool(), Some(false));
-    }
-    assert_eq!(repo.read("instrukt.yaml"), legacy_project);
-
-    // An unrelated write converts the v6 project layer to v7 while preserving
-    // live inheritance of global kinds rather than materializing false leaves.
-    let rev = Revision::of(legacy_project.as_bytes()).to_string();
-    env.run(
-        repo.path(),
-        [
-            "config",
-            "patch",
-            "--revision",
-            &rev,
-            "--yaml",
-            "board: acme/7\n",
-        ],
-    )
-    .success();
-    let persisted_project: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&repo.read("instrukt.yaml")).unwrap();
-    assert_eq!(
-        persisted_project["schema_version"].as_u64(),
-        Some(PROJECT_SCHEMA_VERSION)
-    );
-    for phase in ["prep", "work"] {
-        assert!(
-            persisted_project["runner"]["autostart"][phase]
-                .get("feature")
-                .is_none()
-        );
-        assert_eq!(
-            persisted_project["runner"]["autostart"][phase]["bug"].as_bool(),
-            Some(true)
-        );
-    }
-    let after_write = env
-        .run(repo.path(), ["config", "get", "runner.autostart"])
-        .success();
-    let effective_after_write: serde_yaml_ng::Value =
-        serde_yaml_ng::from_slice(&after_write.get_output().stdout).unwrap();
-    assert_eq!(effective_after_write, effective);
-}
-
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL14
 #[test]
 fn global_channel_defaults_to_stable_accepts_edge_and_refuses_invalid_or_non_global_placement() {
@@ -1283,84 +1135,10 @@ fn todos_require_valid_global_llm_screening() {
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL16
 #[test]
-fn retiring_events_and_blueprint_migrates_legacy_layers_and_rejects_current_schema_misuse() {
+fn retiring_events_and_blueprint_rejects_current_schema_misuse() {
     let env = TestEnv::new();
 
-    // 1. Legacy global v12 with retired & misplaced module keys + surviving `history: false`.
-    write_global(
-        &env,
-        "schema_version: 12\nrunner: {runtime: t3}\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n  history: false\n",
-    );
-    let legacy_repo = project(
-        &env,
-        "legacy",
-        "schema_version: 7\nproject: legacy\nmodules:\n  events: true\n  blueprint: true\n  history: true\n  todos: false\nrequires:\n  - events\n  - blueprint\nboard: acme/42\n",
-    );
-
-    // Pre-migration validation succeeds via in-memory upcycling.
-    env.run(legacy_repo.path(), ["config", "validate"])
-        .success();
-
-    // `instrukt install` migrates the global layer 12 -> 13 on disk, preserving `history: false`.
-    env.run(
-        env.home(),
-        ["install", "--module", "conversations", "--json"],
-    )
-    .success();
-    let migrated_global_text =
-        std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap();
-    let migrated_global: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&migrated_global_text).unwrap();
-    assert_eq!(
-        migrated_global["schema_version"].as_u64(),
-        Some(GLOBAL_SCHEMA_VERSION)
-    );
-    insta::assert_snapshot!("retire-migrated-global", migrated_global_text);
-
-    // Patching the legacy project v7 migrates it 7 -> 8, stripping retired/misplaced keys
-    // and pruning the emptied `requires` list while preserving `modules.todos` and `board`.
-    let rev = Revision::of(legacy_repo.read("instrukt.yaml").as_bytes()).to_string();
-    env.run(
-        legacy_repo.path(),
-        [
-            "config",
-            "patch",
-            "--revision",
-            &rev,
-            "--yaml",
-            "board: acme/43\n",
-        ],
-    )
-    .success();
-    let migrated_project_text = legacy_repo.read("instrukt.yaml");
-    let migrated_project: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(&migrated_project_text).unwrap();
-    assert_eq!(
-        migrated_project["schema_version"].as_u64(),
-        Some(PROJECT_SCHEMA_VERSION)
-    );
-    insta::assert_snapshot!("retire-migrated-project", migrated_project_text);
-
-    // 2. Global v12 whose `modules:` contains only retired/misplaced keys prunes `modules:` completely.
-    write_global(
-        &env,
-        "schema_version: 12\nmodules:\n  events: true\n  blueprint: false\n  todos: true\n",
-    );
-    env.run(
-        env.home(),
-        ["install", "--module", "conversations", "--json"],
-    )
-    .success();
-    let pruned_global_text =
-        std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap();
-    let pruned_global: serde_yaml_ng::Value = serde_yaml_ng::from_str(&pruned_global_text).unwrap();
-    assert_eq!(
-        pruned_global["schema_version"].as_u64(),
-        Some(GLOBAL_SCHEMA_VERSION)
-    );
-    insta::assert_snapshot!("retire-pruned-global", pruned_global_text);
-
-    // 3. Current schema (global 15, project 9) rejects retired keys and wrong-layer module keys.
+    // 1. Current schema (global 18, project 9) rejects retired keys and wrong-layer module keys.
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
     write_global(
         &env,
@@ -2329,22 +2107,22 @@ fn user_task_runner_override_stays_isolated_from_task_preparer() {
 }
 
 #[test]
-fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing()
+fn global_disk_headroom_floor_migrates_from_v17_and_enforces_revisioned_editing()
 -> Result<(), Box<dyn std::error::Error>> {
     let env = TestEnv::new();
-    let v16 = "schema_version: 16\nmodules:\n  history: false\nrunner:\n  sweep: 15m\n";
-    write_global(&env, v16);
+    let v17 = "schema_version: 17\nmodules:\n  history: false\nrunner:\n  sweep: 15m\n";
+    write_global(&env, v17);
     let global_path = env.instrukt_home().join("instrukt.yaml");
 
-    // Ordinary read refuses unmigrated v16 and leaves file untouched.
+    // Ordinary read refuses unmigrated v17 and leaves file untouched.
     let refused = env
         .run(env.home(), ["config", "get", "runner.disk_headroom_floor"])
         .failure();
     insta::assert_snapshot!(
         env.normalized_stderr(&refused),
-        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 16, older than the current 18; migrate it with `instrukt install`"
+        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, older than the current 18; migrate it with `instrukt install`"
     );
-    assert_eq!(std::fs::read_to_string(&global_path)?, v16);
+    assert_eq!(std::fs::read_to_string(&global_path)?, v17);
 
     // Diagnostic validation inspects at the current global schema without rewriting.
     let validated = env
@@ -2352,11 +2130,11 @@ fn global_disk_headroom_floor_migrates_from_v16_and_enforces_revisioned_editing(
         .success();
     insta::assert_snapshot!(
         env.normalized_stderr(&validated),
-        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 16 inspected as 18; `instrukt install` converts it"
+        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 17 inspected as 18; `instrukt install` converts it"
     );
-    assert_eq!(std::fs::read_to_string(&global_path)?, v16);
+    assert_eq!(std::fs::read_to_string(&global_path)?, v17);
 
-    // Protected upgrade converts v16 to the current global schema, preserves settings, and leaves omitted key absent.
+    // Protected upgrade converts v17 to the current global schema, preserves settings, and leaves omitted key absent.
     let upgraded = env
         .run(
             env.home(),
