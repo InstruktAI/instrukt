@@ -301,6 +301,68 @@ fn a_deleted_preparer_leaves_its_task_visibly_stalled() {
     );
 }
 
+/// `execution_stalled` events raised for `todo` with `cause`.
+fn stalled_events(project: &Tracked, todo: &str, cause: &str) -> usize {
+    let db = state_db(project);
+    let mut stmt = db
+        .prepare("SELECT payload FROM events WHERE name='runner.attention.execution_stalled'")
+        .unwrap();
+    stmt.query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|row| serde_json::from_str::<serde_json::Value>(&row.unwrap()).unwrap())
+        .filter(|payload| payload["todo"] == todo && payload["cause"] == cause)
+        .count()
+}
+
+// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS24
+#[test]
+fn a_preparer_that_finished_its_turn_without_evidence_is_recovered_then_reported() {
+    let mut p = Tracked::new(true);
+    let preparer = p.authorized_task("weekly-status", "2030-01-06T09:00:00Z", &[]);
+    p.tick_at("2030-01-06T09:00:20Z");
+    let fake = FakeT3::create(&p.env);
+    let briefed = fake.message_count(&preparer);
+    fake.set_status(&preparer, "completed");
+
+    p.tick_at("2030-01-06T09:01:20Z");
+    assert_eq!(fake.message_count(&preparer), briefed + 1);
+    // The recovery turn ends without evidence too.
+    fake.set_status(&preparer, "completed");
+    p.tick_at("2030-01-06T09:02:20Z");
+    assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 1);
+}
+
+// spec: project/instrukt/spec/feature/runner/session-continuity UC-SS24
+#[test]
+fn a_preparer_waiting_on_a_live_delegate_is_neither_recovered_nor_reported() {
+    let mut p = Tracked::new(true);
+    let preparer = p.authorized_task("weekly-status", "2030-01-06T09:00:00Z", &[]);
+    p.tick_at("2030-01-06T09:00:20Z");
+    let fake = FakeT3::create(&p.env);
+    let briefed = fake.message_count(&preparer);
+    // Its turn is complete; T3's live shell reports `waiting` with the delegate's background task.
+    fake.park_on_delegate(&preparer, "design peer");
+
+    p.tick_at("2030-01-06T09:01:20Z");
+    p.tick_at("2030-01-06T09:02:20Z");
+    p.tick_at("2030-01-06T09:03:20Z");
+    assert_eq!(fake.message_count(&preparer), briefed);
+    assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 0);
+
+    // Even if shell status is `completed`, `blockedOnThreadWait: true` keeps the runner waiting.
+    fake.set_status(&preparer, "completed");
+    fake.change(&preparer, "pendingBackgroundTasks", serde_json::json!([]));
+    fake.change(&preparer, "blockedOnThreadWait", serde_json::json!(true));
+    p.tick_at("2030-01-06T09:04:20Z");
+    assert_eq!(fake.message_count(&preparer), briefed);
+    assert_eq!(stalled_events(&p, "weekly-status", "stopped"), 0);
+
+    // Once the wait clears, the finished turn is recovered normally.
+    fake.change(&preparer, "blockedOnThreadWait", serde_json::json!(false));
+    p.tick_at("2030-01-06T09:05:20Z");
+    assert_eq!(fake.message_count(&preparer), briefed + 1);
+}
+
 // spec: project/instrukt/spec/feature/runner/session-continuity UC-SS1
 #[test]
 fn an_unset_runtime_is_the_compiled_one() {
