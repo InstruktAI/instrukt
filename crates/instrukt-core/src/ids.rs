@@ -341,6 +341,29 @@ impl SnippetId {
         }
         DomainName::parse(self.0.split('/').next()?).ok()
     }
+
+    /// The owning project slug when the id is `project/<slug>/…`; `None` for a
+    /// published domain snippet.
+    pub fn project_slug(&self) -> Option<ProjectSlug> {
+        let mut parts = self.0.split('/');
+        if parts.next() != Some("project") {
+            return None;
+        }
+        ProjectSlug::parse(parts.next()?).ok()
+    }
+
+    /// The taxonomy segment (`principle`, `concept`, `policy`, `procedure`,
+    /// `design`, `spec`, `adr`) of this snippet id.
+    pub fn taxonomy(&self) -> Option<&str> {
+        let mut parts = self.0.split('/');
+        match parts.next()? {
+            "project" => {
+                let _slug = parts.next()?;
+                parts.next()
+            }
+            _domain => parts.next(),
+        }
+    }
 }
 
 /// The shape of a GitHub account's login, an organisation's or a person's.

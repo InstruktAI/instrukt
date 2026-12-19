@@ -220,16 +220,7 @@ impl<'de> Deserialize<'de> for CronExpr {
     }
 }
 
-/// A task's missed-run policy (`catch_up`), `once` by default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CatchUp {
-    /// Missed occurrences result in one catch-up run.
-    #[default]
-    Once,
-    /// Missed occurrences are skipped.
-    Skip,
-}
+pub use instrukt_core::cron::CatchUp;
 
 /// An unreleased task-run binding retained by work (`task-timing`,
 /// "Occurrence identity and interrupted dispatch").

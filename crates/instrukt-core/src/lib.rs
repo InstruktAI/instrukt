@@ -10,6 +10,7 @@
 )]
 
 pub mod config;
+pub mod cron;
 pub mod digest;
 pub mod docs;
 pub mod event_type;

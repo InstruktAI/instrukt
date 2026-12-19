@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use crate::standing::BindingHome;
-use instrukt_core::ids::{RoleName, SessionRef};
+use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, SnippetId};
+use jiff::Timestamp;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -491,6 +492,74 @@ impl OperatorAttentionRequested {
             .map_or(EventHome::None, BindingHome::event_home);
         let mut producer = ProducerEvent::new(Self::declaration(), subject, home, data);
         producer.id = Some(id);
+        producer.emit(context, String::new)
+    }
+}
+
+/// A scheduled company procedure entry declared in committed `company.yaml`
+/// reached a due occurrence in its company timezone
+/// (`project/instrukt/spec/feature/runner/task-timing`, Scheduled procedures).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompanyProcedureDue {
+    pub company: ProjectSlug,
+    pub entry_key: ProjectSlug,
+    pub procedure: SnippetId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<RoleName>,
+    pub occurrence: Timestamp,
+    pub timezone: String,
+    pub local_time: String,
+    pub catch_up: bool,
+}
+
+impl CompanyProcedureDue {
+    pub const EVENT_TYPE: &'static str = "runner.company_procedure_due";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::State,
+            version: 1,
+            description:
+                "A company home's configured scheduled procedure reached a due occurrence.".into(),
+            subject_kind: Some(ReferenceKind::Job),
+            home_kinds: vec![super::HomeKind::Company],
+            data_fields: vec![
+                DataField::of::<ProjectSlug>("company"),
+                DataField::of::<ProjectSlug>("entry_key"),
+                DataField::of::<SnippetId>("procedure"),
+                DataField::of::<Option<RoleName>>("role"),
+                DataField::of::<Timestamp>("occurrence"),
+                DataField::of::<String>("timezone"),
+                DataField::of::<String>("local_time"),
+                DataField::of::<bool>("catch_up"),
+            ],
+            related_kinds: Vec::new(),
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "company_procedure_due facts must be an object".into(),
+            ));
+        };
+        let subject = EventRef::new(
+            ReferenceKind::Job,
+            &format!("{}/{}", self.company, self.entry_key),
+        )?;
+        let home = EventHome::Company(self.company.clone());
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, home, data);
+        let company_home = format!("company:{}", self.company);
+        let occ = self.occurrence.to_string();
+        producer.id = Some(occurrence_id(&[
+            Self::EVENT_TYPE,
+            self.entry_key.as_str(),
+            self.procedure.as_str(),
+            &company_home,
+            &occ,
+        ]));
         producer.emit(context, String::new)
     }
 }

@@ -335,6 +335,21 @@ fn check_version(
     let path = version.path();
     check_document(env.schemas, class.taxonomy, version, out);
     if version.frontmatter_valid()
+        && class.taxonomy == Taxonomy::Procedure
+        && class.domain.position() == Position::System
+    {
+        for field in ["default_schedule", "default_catch_up"] {
+            if version.frontmatter().raw.contains_key(field) {
+                push(
+                    out,
+                    path,
+                    FindingCode::DefaultScheduleMisplaced,
+                    Some(format!("{field} is not permitted in docs/system/")),
+                );
+            }
+        }
+    }
+    if version.frontmatter_valid()
         && class.scope == Scope::Project
         && !version.frontmatter().entry.subscriptions.is_empty()
         && version

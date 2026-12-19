@@ -993,6 +993,15 @@ pub(super) fn validate_company_structure(
     if let Some(profiles) = value.get("profiles") {
         super::_company::check_profiles_structure(profiles, &mut found);
     }
+    let resolved_company = expected_company.cloned().or_else(|| {
+        value
+            .get("company")
+            .and_then(Value::as_str)
+            .and_then(|s| ProjectSlug::parse(s).ok())
+    });
+    if let Some(company) = resolved_company.as_ref() {
+        super::_company::check_procedures_reach(company, value, &mut found);
+    }
     found
         .into_iter()
         .map(|finding| finding.into_finding(path.to_path_buf()))

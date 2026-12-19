@@ -7,7 +7,7 @@ use instrukt_core::home::Home;
 use instrukt_core::index::{DroppedEntry, GlobalIndex, IndexEntries, IndexEntry, IndexScope};
 use instrukt_core::publication::PublishedRecord;
 use instrukt_core::state_db::rusqlite::params;
-use instrukt_core::subscription::SubscriptionHome;
+use instrukt_core::subscription::{SubscriptionAttendance, SubscriptionHome, SubscriptionIdentity};
 use serde_json::json;
 
 use super::{Consumer, Interest, ReactionError};
@@ -120,6 +120,9 @@ pub(crate) fn consumer(
             {
                 return Ok(json!({"activations": 0}));
             }
+            if event.event_type == crate::events::CompanyProcedureDue::EVENT_TYPE {
+                return activate_scheduled_company_procedure(&home, &state, &wakeup, event, now);
+            }
             let subscriptions = subscriptions(&home)?.selected;
             let admitted = match instrukt_core::config::served(&home) {
                 Some(admitted) => admitted,
@@ -184,6 +187,185 @@ pub(crate) fn consumer(
             }
         }),
     })
+}
+
+/// Exclusively routes a `runner.company_procedure_due` state event to the
+/// named delivered published procedure for `company:<name>`, never activating
+/// subscribed procedures (including `*` wildcards). Missing, pending-only, or
+/// out-of-reach procedures record a visible failed activation without
+/// substituting another procedure or home.
+fn activate_scheduled_company_procedure(
+    home: &Home,
+    state: &RunnerState,
+    wakeup: &tokio::sync::mpsc::Sender<()>,
+    event: &crate::events::EventEnvelope,
+    now: jiff::Timestamp,
+) -> Result<serde_json::Value, ReactionError> {
+    let admitted = match instrukt_core::config::served(home) {
+        Some(admitted) => admitted,
+        None => Arc::new(
+            Admitted::load(home)
+                .map_err(|error| failure(&error))?
+                .generation,
+        ),
+    };
+    if !events_admitted_for(&admitted, &event.home) {
+        return Ok(json!({"activations": 0}));
+    }
+    let EventHome::Company(company) = &event.home else {
+        return Ok(json!({"activations": 0}));
+    };
+    let exact_home = format!("company:{company}");
+    let due: crate::events::CompanyProcedureDue =
+        serde_json::from_value(serde_json::Value::Object(event.data.clone()))
+            .map_err(|error| failure(&error))?;
+    let envelope = event.encode().map_err(|error| failure(&error))?;
+
+    let record_failure = |reason: String| -> Result<serde_json::Value, ReactionError> {
+        tracing::warn!(
+            event = "scheduled_procedure_activation_failed",
+            procedure = %due.procedure,
+            home = %exact_home,
+            reason = %reason,
+        );
+        state
+            .write::<_, StateError>(|tx| {
+                let path = state::db_path(tx);
+                tx.execute(
+                    "INSERT INTO procedure_activations (event_id, procedure, exact_home, envelope, declaration, accepted_at, state, failure, delivery_kind, subject, event_type)
+                     VALUES (?1, ?2, ?3, ?4, '{}', ?5, 'failed', ?6, 'state', ?7, ?8)
+                     ON CONFLICT(event_id, procedure, exact_home) DO UPDATE
+                     SET state = 'failed', failure = excluded.failure
+                     WHERE procedure_activations.state = 'failed'",
+                    params![
+                        event.id,
+                        due.procedure.as_str(),
+                        exact_home,
+                        envelope,
+                        now.to_string(),
+                        reason,
+                        event.subject.to_string(),
+                        event.event_type,
+                    ],
+                )
+                .map_err(state::sql(&path))?;
+                Ok(())
+            })
+            .map_err(|error| failure(&error))?;
+        Ok(json!({"activations": 0, "failed": 1}))
+    };
+
+    if &due.company != company {
+        return record_failure(format!(
+            "scheduled event company `{}` does not match event origin `{exact_home}`",
+            due.company
+        ));
+    }
+    if due.procedure.taxonomy() != Some("procedure") {
+        return record_failure(format!("`{}` is not a procedure snippet ID", due.procedure));
+    }
+    if due.procedure.domain().as_ref().map(|d| d.as_str()) == Some("system") {
+        return record_failure(format!(
+            "system procedure `{}` cannot be scheduled for `{exact_home}`",
+            due.procedure
+        ));
+    }
+    if let Some(slug) = due.procedure.project_slug()
+        && instrukt_core::config::company_key_from_repository(&slug).as_ref() != Some(company)
+    {
+        return record_failure(format!(
+            "procedure `{}` belongs to project `{slug}`, outside `{exact_home}`",
+            due.procedure
+        ));
+    }
+
+    let index = GlobalIndex::load_entries(home).map_err(|error| failure(&error))?;
+    let Some(entries) = index else {
+        return record_failure(format!(
+            "scheduled procedure `{}` cannot activate because no documentation index is published",
+            due.procedure
+        ));
+    };
+    let matching: Option<&IndexEntry> = entries
+        .entries
+        .iter()
+        .find(|entry| entry.id == due.procedure && entry.taxonomy == "procedure");
+    let Some(entry) = matching else {
+        return record_failure(format!(
+            "scheduled procedure `{}` is absent from the published documentation index",
+            due.procedure
+        ));
+    };
+    if !entry.delivered_by.is_empty() {
+        return record_failure(format!(
+            "scheduled procedure `{}` is pending-only and not yet delivered",
+            due.procedure
+        ));
+    }
+    let in_reach = match entry.scope {
+        IndexScope::Global => entry.domain != "system",
+        IndexScope::Local => {
+            instrukt_core::config::company_key_from_repository(&entry.source_project).as_ref()
+                == Some(company)
+        }
+    };
+    if !in_reach {
+        return record_failure(format!(
+            "scheduled procedure `{}` is outside `{exact_home}` reach",
+            due.procedure
+        ));
+    }
+
+    let mut declaration = entry.clone();
+    declaration.subscription_home = Some(SubscriptionHome::Company);
+    declaration.subscription_identity = SubscriptionIdentity::Home;
+    declaration.subscription_attendance = SubscriptionAttendance::Unattended;
+    declaration.interruptible = false;
+    declaration.role = Some(
+        due.role
+            .as_ref()
+            .map(|r| r.as_str().to_owned())
+            .or_else(|| declaration.role.take())
+            .unwrap_or_else(|| "event-handler".to_owned()),
+    );
+
+    let created = state
+        .write::<_, StateError>(|tx| {
+            let path = state::db_path(tx);
+            let declaration_json =
+                serde_json::to_string(&declaration).map_err(|error| state::invalid(&path, error))?;
+            let inserted = tx
+                .execute(
+                    "INSERT INTO procedure_activations (event_id, procedure, exact_home, envelope, declaration, accepted_at, state, delivery_kind, subject, event_type)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'accepted', 'state', ?7, ?8)
+                     ON CONFLICT(event_id, procedure, exact_home) DO NOTHING",
+                    params![
+                        event.id,
+                        declaration.id.as_str(),
+                        exact_home,
+                        envelope,
+                        declaration_json,
+                        now.to_string(),
+                        event.subject.to_string(),
+                        event.event_type,
+                    ],
+                )
+                .map_err(state::sql(&path))?;
+            supersede(tx, event, declaration.id.as_str(), &exact_home)?;
+            Ok(inserted > 0)
+        })
+        .map_err(|error| failure(&error))?;
+
+    if created {
+        match wakeup.try_send(()) {
+            Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Full(())) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => tracing::debug!(
+                event = "activation_coordinator_stopped",
+                "accepted activations remain durable for the next invocation"
+            ),
+        }
+    }
+    Ok(json!({"activations": 1}))
 }
 
 /// Whether activation `a` is still replaceable, as an SQL condition over the
@@ -511,5 +693,190 @@ mod tests {
         assert_excluded_before_index_read(
             crate::maintenance::UpkeepArea::DiskHeadroom.recovered_type(),
         )
+    }
+
+    #[test]
+    fn scheduled_company_procedure_supersedes_per_entry_resolves_role_and_records_missing_failures()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let _guard = SERVED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::history::install_test_runtime();
+        let dir = tempfile::tempdir()?;
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.root())?;
+        std::fs::write(
+            home.global_config(),
+            format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nnats:\n  local: {{url: 'nats://127.0.0.1:4222'}}\n"
+            ),
+        )?;
+        let candidate = Admitted::load(&home)?;
+        let current = Current::new(candidate.generation);
+        serve(&home, &current);
+
+        // Publish: a plain domain procedure (no role), a role-declaring domain procedure,
+        // a pending-only domain procedure, and a wildcard `*` company subscriber.
+        let index_path = home.index_file();
+        std::fs::create_dir_all(index_path.parent().unwrap())?;
+        std::fs::write(
+            &index_path,
+            "schema_version: 4\nsnippets:\n\
+             - id: erpnext/procedure/digest\n  description: Digest\n  type: procedure\n  scope: global\n  domain: erpnext\n  path: domain/erpnext/procedure/digest.md\n  source_project: erpnext-ops\n\
+             - id: erpnext/procedure/audit\n  description: Audit\n  type: procedure\n  scope: global\n  domain: erpnext\n  path: domain/erpnext/procedure/audit.md\n  source_project: erpnext-ops\n  role: finance-auditor\n\
+             - id: erpnext/procedure/pending-only\n  description: Pending\n  type: procedure\n  scope: global\n  domain: erpnext\n  path: domain/erpnext/procedure/pending-only.md\n  source_project: erpnext-ops\n  delivered_by: [future-todo]\n\
+             - id: reactions/procedure/wildcard\n  description: Wildcard\n  type: procedure\n  scope: global\n  domain: reactions\n  path: domain/reactions/procedure/wildcard.md\n  source_project: demo\n  role: event-handler\n  subscriptions: ['*']\n  subscription_home: company\n",
+        )?;
+
+        let state = RunnerState::new(&home);
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let consumer = consumer(&home, &state, tx)?;
+        let emit = |entry_key: &str, procedure: &str, role: Option<&str>, time: &str| {
+            let fact = crate::events::CompanyProcedureDue {
+                company: instrukt_core::ids::ProjectSlug::parse("acme").unwrap(),
+                entry_key: instrukt_core::ids::ProjectSlug::parse(entry_key).unwrap(),
+                procedure: instrukt_core::ids::SnippetId::parse(procedure).unwrap(),
+                role: role.map(|r| instrukt_core::ids::RoleName::parse(r).unwrap()),
+                occurrence: time.parse().unwrap(),
+                timezone: "UTC".into(),
+                local_time: time.into(),
+                catch_up: false,
+            };
+            fact.envelope(&crate::events::EmissionContext {
+                source: "computer-1".into(),
+                time: time.parse().unwrap(),
+                project_owner: crate::events::EventHomeOwner::Company(
+                    instrukt_core::ids::ProjectSlug::parse("acme").unwrap(),
+                ),
+                caller_session: None,
+            })
+            .unwrap()
+        };
+
+        // 1. Two firings of `daily` supersede the older unselected activation, while a
+        //    separate `weekly` entry targeting the same procedure is NOT superseded.
+        let d1 = emit(
+            "daily",
+            "erpnext/procedure/digest",
+            None,
+            "2030-01-05T09:00:00Z",
+        );
+        let w1 = emit(
+            "weekly",
+            "erpnext/procedure/digest",
+            None,
+            "2030-01-05T09:00:00Z",
+        );
+        let d2 = emit(
+            "daily",
+            "erpnext/procedure/digest",
+            None,
+            "2030-01-06T09:00:00Z",
+        );
+        // 2. Role precedence: omitted entry role keeps procedure's declared role (`finance-auditor`),
+        //    explicit entry role overrides it (`custom-role`).
+        let a_proc_role = emit(
+            "audit-default",
+            "erpnext/procedure/audit",
+            None,
+            "2030-01-05T10:00:00Z",
+        );
+        let a_entry_role = emit(
+            "audit-override",
+            "erpnext/procedure/audit",
+            Some("custom-role"),
+            "2030-01-05T10:00:00Z",
+        );
+        // 3. Missing and pending-only procedures record visible failed activations.
+        let missing = emit(
+            "missing-entry",
+            "erpnext/procedure/missing",
+            None,
+            "2030-01-05T11:00:00Z",
+        );
+        let pending_only = emit(
+            "pending-entry",
+            "erpnext/procedure/pending-only",
+            None,
+            "2030-01-05T11:00:00Z",
+        );
+
+        for (seq, ev) in [
+            &d1,
+            &w1,
+            &d2,
+            &a_proc_role,
+            &a_entry_role,
+            &missing,
+            &pending_only,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            seed_event(&state, (seq + 1) as i64, ev);
+            (consumer.reaction)(ev, ev.time.timestamp())?;
+        }
+
+        struct ActivationRow {
+            event_id: String,
+            procedure: String,
+            state: String,
+            failure: Option<String>,
+            role: Option<String>,
+        }
+        let rows: Vec<ActivationRow> = state
+            .read(|conn, path| {
+                let mut q = conn
+                    .prepare(
+                        "SELECT event_id, procedure, state, failure, json_extract(declaration, '$.role')
+                         FROM procedure_activations ORDER BY rowid",
+                    )
+                    .map_err(state::sql(path))?;
+                q.query_map([], |r| {
+                    Ok(ActivationRow {
+                        event_id: r.get(0)?,
+                        procedure: r.get(1)?,
+                        state: r.get(2)?,
+                        failure: r.get(3)?,
+                        role: r.get(4)?,
+                    })
+                })
+                .map_err(state::sql(path))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(state::sql(path))
+            })?
+            .unwrap_or_default();
+
+        // Wildcard subscriber never matched.
+        assert!(
+            !rows
+                .iter()
+                .any(|row| row.procedure == "reactions/procedure/wildcard")
+        );
+
+        let row_of = |ev: &EventEnvelope| rows.iter().find(|row| row.event_id == ev.id).unwrap();
+        assert_eq!(row_of(&d1).state, "superseded");
+        assert_eq!(row_of(&w1).state, "accepted");
+        assert_eq!(row_of(&d2).state, "accepted");
+        assert_eq!(row_of(&d2).role.as_deref(), Some("event-handler"));
+        assert_eq!(
+            row_of(&a_proc_role).role.as_deref(),
+            Some("finance-auditor")
+        );
+        assert_eq!(row_of(&a_entry_role).role.as_deref(), Some("custom-role"));
+        assert_eq!(row_of(&missing).state, "failed");
+        assert!(
+            row_of(&missing)
+                .failure
+                .as_deref()
+                .is_some_and(|f| f.contains("absent"))
+        );
+        assert_eq!(row_of(&pending_only).state, "failed");
+        assert!(
+            row_of(&pending_only)
+                .failure
+                .as_deref()
+                .is_some_and(|f| f.contains("pending-only"))
+        );
+
+        Ok(())
     }
 }

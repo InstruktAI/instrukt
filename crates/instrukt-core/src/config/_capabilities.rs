@@ -17,7 +17,8 @@ use super::_connectors::ConnectorAdmit;
 use super::_layer::validate_company_structure;
 use super::_migrate::upcycle;
 use super::_schema::LayerKind;
-use crate::ids::{ProjectSlug, RoleName};
+use crate::cron::CatchUp;
+use crate::ids::{ProjectSlug, RoleName, SnippetId};
 
 /// One live company agent / channel projected from `connectors.<key>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,18 +39,33 @@ pub struct ProjectedService {
     pub description: String,
 }
 
+/// One recurring scheduled procedure projected from `procedures.<key>`
+/// (omitting internal `role` overrides and runtime plumbing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedScheduledProcedure {
+    pub key: ProjectSlug,
+    pub procedure: SnippetId,
+    pub schedule: String,
+    pub catch_up: CatchUp,
+    pub enabled: bool,
+}
+
 /// Strictly non-secret capability projection of a committed `company.yaml`,
 /// with every group deterministically sorted by key/name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompanyCapabilities {
+    pub timezone: Option<String>,
     pub connectors: Vec<ProjectedConnector>,
     pub services: Vec<ProjectedService>,
+    pub scheduled_procedures: Vec<ProjectedScheduledProcedure>,
 }
 
 impl CompanyCapabilities {
-    /// Whether both projected capability groups are empty.
+    /// Whether all projected capability groups are empty.
     pub fn is_empty(&self) -> bool {
-        self.connectors.is_empty() && self.services.is_empty()
+        self.connectors.is_empty()
+            && self.services.is_empty()
+            && self.scheduled_procedures.is_empty()
     }
 }
 
@@ -153,9 +169,33 @@ pub fn committed_company_capabilities(
             })
             .collect();
 
+    let timezone = super::_company::timezone(value.get("timezone"))
+        .map_err(|error| CompanyCapabilitiesFinding::Invalid(error.to_string()))?;
+
+    let resolved_company = expected_company.cloned().or_else(|| {
+        value
+            .get("company")
+            .and_then(Value::as_str)
+            .and_then(|s| ProjectSlug::parse(s).ok())
+    });
+    let scheduled_procedures: Vec<ProjectedScheduledProcedure> =
+        super::_company::procedures(value.get("procedures"), resolved_company.as_ref())
+            .map_err(|error| CompanyCapabilitiesFinding::Invalid(error.to_string()))?
+            .into_iter()
+            .map(|entry| ProjectedScheduledProcedure {
+                key: entry.key,
+                procedure: entry.procedure,
+                schedule: entry.schedule,
+                catch_up: entry.catch_up,
+                enabled: entry.enabled,
+            })
+            .collect();
+
     Ok(CompanyCapabilities {
+        timezone,
         connectors,
         services,
+        scheduled_procedures,
     })
 }
 
@@ -223,6 +263,7 @@ members:
         assert!(!caps.is_empty());
         insta::assert_debug_snapshot!(caps, @r#"
         CompanyCapabilities {
+            timezone: None,
             connectors: [
                 ProjectedConnector {
                     key: "a-frontdesk",
@@ -263,6 +304,7 @@ members:
                     description: "ERP records",
                 },
             ],
+            scheduled_procedures: [],
         }
         "#);
     }
@@ -280,8 +322,10 @@ members:
         assert!(caps.is_empty());
         insta::assert_debug_snapshot!(caps, @r#"
         CompanyCapabilities {
+            timezone: None,
             connectors: [],
             services: [],
+            scheduled_procedures: [],
         }
         "#);
     }

@@ -40,6 +40,17 @@ pub fn last_wakeup(state: &RunnerState) -> Result<Option<Timestamp>, StateError>
 
 /// Records a wake-up at `now`, preserving `last_sweep_at`.
 pub fn record_wakeup(state: &RunnerState, now: Timestamp) -> Result<(), StateError> {
+    record_wakeup_with_events(state, now, &[]).map(|_| ())
+}
+
+/// Records a wake-up at `now` (preserving `last_sweep_at`) and appends every
+/// event in `envelopes` to the local event log inside the same write
+/// transaction. Returns the number of newly appended events.
+pub(crate) fn record_wakeup_with_events(
+    state: &RunnerState,
+    now: Timestamp,
+    envelopes: &[crate::events::EventEnvelope],
+) -> Result<usize, StateError> {
     state.write(|tx| {
         let path = state::db_path(tx);
         let existing_sweep: Option<String> = tx
@@ -54,7 +65,15 @@ pub fn record_wakeup(state: &RunnerState, now: Timestamp) -> Result<(), StateErr
             params![now.to_string(), existing_sweep],
         )
         .map_err(state::sql(&path))?;
-        Ok(())
+        let mut appended = 0usize;
+        for envelope in envelopes {
+            if crate::event_log::record_on(tx, envelope, crate::transport::EventScope::Local, now)?
+                == crate::events::AppendOutcome::Appended
+            {
+                appended += 1;
+            }
+        }
+        Ok(appended)
     })
 }
 

@@ -63,6 +63,13 @@ codes! {
     RoleInvalid => "frontmatter-role-invalid",
     ParametersWithoutRole => "frontmatter-parameters-without-role",
     ParametersInvalid => "frontmatter-parameters-invalid",
+    /// Advisory `default_schedule` that is not a valid five-field cron expression.
+    DefaultScheduleInvalid => "frontmatter-default-schedule-invalid",
+    /// Advisory `default_schedule` or `default_catch_up` in `docs/system/`, or
+    /// `default_catch_up` without `default_schedule`.
+    DefaultScheduleMisplaced => "frontmatter-default-schedule-misplaced",
+    /// Advisory `default_catch_up` that is not `once` or `skip`.
+    DefaultCatchUpInvalid => "frontmatter-default-catch-up-invalid",
     /// An `adr` without a well-formed `date`.
     AdrDateInvalid => "frontmatter-adr-date-invalid",
     /// An `adr` without a `number` matching its file name prefix.

@@ -66,6 +66,8 @@ runner.candidate_held v1 — The active integration candidate is held: either fo
   instrukt events schema runner.candidate_held
 runner.ci_completed v1 — The integrate candidate CI completed, including a no-CI observation. (subject: commit, delivery: state)
   instrukt events schema runner.ci_completed
+runner.company_procedure_due v1 — A company home's configured scheduled procedure reached a due occurrence. (subject: job, delivery: state)
+  instrukt events schema runner.company_procedure_due
 runner.dependency_failing v1 — A check run on a current dependency-update head failed. (subject: commit, delivery: occurrence)
   instrukt events schema runner.dependency_failing
 runner.main_failing v1 — Remote canonical main head completed CI red. (subject: repository_ref, delivery: state)

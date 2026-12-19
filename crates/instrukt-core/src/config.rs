@@ -71,11 +71,11 @@ pub use _backup::{
     DEFAULT_BACKUP_TIME, inspect_global_backup, withholds_backup,
 };
 pub use _capabilities::{
-    CompanyCapabilities, CompanyCapabilitiesFinding, ProjectedConnector, ProjectedService,
-    committed_company_capabilities,
+    CompanyCapabilities, CompanyCapabilitiesFinding, ProjectedConnector,
+    ProjectedScheduledProcedure, ProjectedService, committed_company_capabilities,
 };
 pub use _channel::{CHANNEL_KEY, ReleaseChannel};
-pub use _company::{Member, Members};
+pub use _company::{DeclaredScheduledProcedure, Member, Members};
 pub use _company_document::{COMPANY_DOCUMENT, write_company_settings};
 pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,

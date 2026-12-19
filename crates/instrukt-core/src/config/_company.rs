@@ -10,9 +10,11 @@ use instrukt_connector::{Declaration, Rule};
 use super::_agents::COMPANY_AGENT_ROLE;
 use super::_connectors::{ConnectorAdmit, DeclaredConnector, SessionScope};
 use super::_error::{ConfigError, FindingKind};
+use super::_identity::company_key_from_repository;
 use super::_interpolate::{join, key_text};
 use super::_schema::KeyFinding;
-use crate::ids::{ProjectSlug, RoleName};
+use crate::cron::{CatchUp, normalize_cron_expr, parse_iana_timezone};
+use crate::ids::{ProjectSlug, RoleName, SnippetId};
 
 /// Why an empty `profiles` list is a finding.
 pub(super) const EMPTY_PROFILES: &str = "lists no profile; name the profiles its sessions start on, or remove profiles to use the machine-wide order";
@@ -785,6 +787,353 @@ pub(super) fn connectors(raw: Option<&Value>) -> Result<Vec<DeclaredConnector>, 
             })
         })
         .collect()
+}
+
+/// One recurring scheduled procedure declared under `company.yaml`'s
+/// `procedures.<key>` map
+/// (`project/instrukt/spec/feature/configuration/company-homes`, "Scheduled procedures").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredScheduledProcedure {
+    pub key: ProjectSlug,
+    pub procedure: SnippetId,
+    pub schedule: String,
+    pub catch_up: CatchUp,
+    pub enabled: bool,
+    pub role: Option<RoleName>,
+}
+
+/// The editor schema of a company home's optional `timezone` key.
+pub(super) fn timezone_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "string",
+        "pattern": super::_schema::NON_BLANK_PATTERN,
+        "description": "Optional IANA timezone identifier for this company's scheduled procedures \
+            (for example `Europe/Lisbon` or `UTC`). Falls back to the host computer's local \
+            timezone when omitted.",
+    })
+}
+
+/// The editor schema of a company home's optional `procedures` map.
+/// Pure and home-independent; directs callers to `instrukt docs index --areas procedure`
+/// to discover delivered published procedures and any advisory default schedules.
+pub(super) fn procedures_schema() -> serde_json::Value {
+    use super::_schema::NON_BLANK_PATTERN;
+    serde_json::json!({
+        "type": "object",
+        "description": "Recurring company procedures scheduled independently of `modules.todos`, \
+            keyed by a company-unique slug (`^[a-z0-9][a-z0-9._-]*$`). Discover available \
+            published procedures and any advisory `default_schedule` / `default_catch_up` \
+            metadata with `instrukt docs index --areas procedure` (optionally filtered by \
+            `--domain <domain>`).",
+        "propertyNames": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$"},
+        "additionalProperties": {
+            "type": "object",
+            "description": "One scheduled company procedure entry.",
+            "additionalProperties": false,
+            "required": ["procedure", "schedule"],
+            "properties": {
+                "procedure": {
+                    "type": "string",
+                    "pattern": NON_BLANK_PATTERN,
+                    "description": "Canonical snippet ID of a procedure in any published domain \
+                        (for example `erpnext/procedure/overdue-invoice-digest`) or in this \
+                        company's own repository (`project/company-<name>/procedure/...`). \
+                        `system/...` and other projects/companies are refused. Discover \
+                        delivered procedures with `instrukt docs index --areas procedure`.",
+                },
+                "schedule": {
+                    "type": "string",
+                    "pattern": NON_BLANK_PATTERN,
+                    "description": "Five-field cron expression (`minute hour day month weekday`) \
+                        evaluated in this company's `timezone` (or the host computer's local \
+                        timezone when `timezone` is omitted).",
+                },
+                "catch_up": {
+                    "type": "string",
+                    "enum": ["once", "skip"],
+                    "default": "once",
+                    "description": "Missed-run policy when a wake arrives after one or more \
+                        occurrences passed: `once` emits at most one catch-up run; `skip` drops \
+                        missed runs.",
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Whether this scheduled procedure is active; `false` pauses \
+                        evaluation while preserving all other fields.",
+                },
+                "role": {
+                    "type": "string",
+                    "pattern": NON_BLANK_PATTERN,
+                    "default": "event-handler",
+                    "description": "Optional role overriding the standing default (`event-handler`, \
+                        or the referenced procedure's own declared role when present).",
+                },
+            },
+        },
+    })
+}
+
+/// Structural findings of a company document's `timezone` key.
+pub(super) fn check_timezone(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
+    let Some(raw) = value.as_str() else {
+        out.push(finding(
+            path,
+            FindingKind::InvalidValue,
+            "expected an IANA timezone identifier string (for example `Europe/Lisbon`)",
+        ));
+        return;
+    };
+    if let Err(message) = parse_iana_timezone(raw) {
+        out.push(finding(path, FindingKind::InvalidValue, message));
+    }
+}
+
+/// The parsed optional `timezone` of a company document.
+pub(super) fn timezone(raw: Option<&Value>) -> Result<Option<String>, ConfigError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let mut found = Vec::new();
+    check_timezone(raw, "timezone", &mut found);
+    if let Some(first) = found.first() {
+        return Err(invalid(&first.key, &first.message));
+    }
+    Ok(raw.as_str().map(str::to_owned))
+}
+
+/// Structural findings of a company document's `procedures` map (keys, types,
+/// cron grammar, catch_up, enabled, role, procedure taxonomy, and `system/...`
+/// refusal). Company-specific reach for `project/<slug>/...` is checked by
+/// [`check_procedures_reach`].
+pub(super) fn check_procedures(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
+    let Some(procedures) = value.as_mapping() else {
+        out.push(finding(
+            path,
+            FindingKind::InvalidValue,
+            "expected a mapping of slug keys to scheduled procedure entries",
+        ));
+        return;
+    };
+    for (key, entry) in procedures {
+        let key = key_text(key);
+        let at = join(path, &key);
+        if ProjectSlug::parse(&key).is_err() {
+            out.push(finding(
+                &at,
+                FindingKind::InvalidValue,
+                "a scheduled procedure key follows the grammar of a project slug",
+            ));
+        }
+        let Some(fields) = entry.as_mapping() else {
+            out.push(finding(
+                &at,
+                FindingKind::InvalidValue,
+                "expected a mapping",
+            ));
+            continue;
+        };
+        if !fields.contains_key("procedure") {
+            out.push(finding(
+                &join(&at, "procedure"),
+                FindingKind::Missing,
+                "missing; canonical snippet ID of the procedure to run",
+            ));
+        }
+        if !fields.contains_key("schedule") {
+            out.push(finding(
+                &join(&at, "schedule"),
+                FindingKind::Missing,
+                "missing; five-field cron expression",
+            ));
+        }
+        for (field, value) in fields {
+            let field = key_text(field);
+            let field_at = join(&at, &field);
+            match field.as_str() {
+                "procedure" => match value.as_str().and_then(|s| SnippetId::parse(s).ok()) {
+                    Some(id) => {
+                        if id.taxonomy() != Some("procedure") {
+                            out.push(finding(
+                                &field_at,
+                                FindingKind::InvalidValue,
+                                format!("`{id}` is not a procedure snippet ID"),
+                            ));
+                        } else if id.domain().as_ref().map(|d| d.as_str()) == Some("system") {
+                            out.push(finding(
+                                &field_at,
+                                FindingKind::InvalidValue,
+                                "system procedures cannot be scheduled in company.yaml",
+                            ));
+                        }
+                    }
+                    None => out.push(finding(
+                        &field_at,
+                        FindingKind::InvalidValue,
+                        "expected a canonical procedure snippet ID (for example `erpnext/procedure/...` or `project/company-<name>/procedure/...`)",
+                    )),
+                },
+                "schedule" => match value.as_str() {
+                    Some(expr) => {
+                        if let Err(error) = normalize_cron_expr(expr) {
+                            out.push(finding(&field_at, FindingKind::InvalidValue, error.to_string()));
+                        }
+                    }
+                    None => out.push(finding(
+                        &field_at,
+                        FindingKind::InvalidValue,
+                        "expected a five-field cron expression string",
+                    )),
+                },
+                "catch_up" => {
+                    if !value.as_str().is_some_and(|raw| CatchUp::parse(raw).is_some()) {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "expected `once` or `skip`",
+                        ));
+                    }
+                }
+                "enabled" => {
+                    if !value.is_bool() {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "expected true or false",
+                        ));
+                    }
+                }
+                "role" => {
+                    if !value.as_str().is_some_and(|role| RoleName::parse(role).is_ok()) {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "expected a valid non-blank role name",
+                        ));
+                    }
+                }
+                _ => out.push(finding(
+                    &field_at,
+                    FindingKind::UnknownKey,
+                    "unknown scheduled procedure field; expected procedure, schedule, catch_up, enabled or role",
+                )),
+            }
+        }
+    }
+}
+
+/// Checks company-scoped reach of `procedures.<key>.procedure` entries:
+/// a `project/<slug>/procedure/...` reference must belong to this company's own
+/// repository (`company-<name>`).
+pub(super) fn check_procedures_reach(
+    company: &ProjectSlug,
+    value: &Value,
+    out: &mut Vec<KeyFinding>,
+) {
+    let Some(procedures) = value.get("procedures").and_then(Value::as_mapping) else {
+        return;
+    };
+    for (key, entry) in procedures {
+        let Some(entry_key) = key.as_str() else {
+            continue;
+        };
+        let Some(raw_id) = entry.get("procedure").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(id) = SnippetId::parse(raw_id) else {
+            continue;
+        };
+        if id.taxonomy() != Some("procedure") {
+            continue;
+        }
+        if let Some(slug) = id.project_slug()
+            && company_key_from_repository(&slug).as_ref() != Some(company)
+        {
+            out.push(finding(
+                &join("procedures", &join(entry_key, "procedure")),
+                FindingKind::InvalidValue,
+                format!(
+                    "procedure `{id}` belongs to project `{slug}`, outside company `{company}`; reference a published domain procedure or `project/company-{company}/procedure/...`"
+                ),
+            ));
+        }
+    }
+}
+
+/// The scheduled procedures a company document's `procedures` map declares,
+/// sorted deterministically by entry key.
+pub(super) fn procedures(
+    raw: Option<&Value>,
+    company: Option<&ProjectSlug>,
+) -> Result<Vec<DeclaredScheduledProcedure>, ConfigError> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut found = Vec::new();
+    check_procedures(raw, "procedures", &mut found);
+    if let Some(company) = company {
+        let mut wrapper = serde_yaml_ng::Mapping::new();
+        wrapper.insert(Value::String("procedures".to_owned()), raw.clone());
+        check_procedures_reach(company, &Value::Mapping(wrapper), &mut found);
+    }
+    if let Some(first) = found.first() {
+        return Err(invalid(&first.key, &first.message));
+    }
+    let mut entries = Vec::new();
+    for (key, entry) in raw.as_mapping().into_iter().flatten() {
+        let key_str = key_text(key);
+        let slug = ProjectSlug::parse(&key_str)
+            .map_err(|e| invalid(&join("procedures", &key_str), &e.to_string()))?;
+        let proc_raw = entry
+            .get("procedure")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid(&join("procedures", &join(&key_str, "procedure")), "missing"))?;
+        let procedure = SnippetId::parse(proc_raw).map_err(|e| {
+            invalid(
+                &join("procedures", &join(&key_str, "procedure")),
+                &e.to_string(),
+            )
+        })?;
+        let sched_raw = entry
+            .get("schedule")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid(&join("procedures", &join(&key_str, "schedule")), "missing"))?;
+        let schedule = normalize_cron_expr(sched_raw).map_err(|e| {
+            invalid(
+                &join("procedures", &join(&key_str, "schedule")),
+                &e.to_string(),
+            )
+        })?;
+        let catch_up = match entry.get("catch_up").and_then(Value::as_str) {
+            Some(raw) => CatchUp::parse(raw).ok_or_else(|| {
+                invalid(
+                    &join("procedures", &join(&key_str, "catch_up")),
+                    "expected `once` or `skip`",
+                )
+            })?,
+            None => CatchUp::Once,
+        };
+        let enabled = entry
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let role = match entry.get("role").and_then(Value::as_str) {
+            Some(raw) => Some(RoleName::parse(raw).map_err(|e| {
+                invalid(&join("procedures", &join(&key_str, "role")), &e.to_string())
+            })?),
+            None => None,
+        };
+        entries.push(DeclaredScheduledProcedure {
+            key: slug,
+            procedure,
+            schedule,
+            catch_up,
+            enabled,
+            role,
+        });
+    }
+    entries.sort_by(|a, b| a.key.as_str().cmp(b.key.as_str()));
+    Ok(entries)
 }
 
 #[cfg(test)]

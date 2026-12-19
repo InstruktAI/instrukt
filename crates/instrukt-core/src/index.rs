@@ -102,6 +102,12 @@ pub struct IndexEntry {
     pub parameters: Vec<IndexParameter>,
     #[serde(default = "default_interruptible")]
     pub interruptible: bool,
+    /// Optional advisory default five-field cron schedule (`default_schedule`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_schedule: Option<String>,
+    /// Optional advisory default missed-run policy (`default_catch_up`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_catch_up: Option<crate::cron::CatchUp>,
     /// The snippet's source digest, from the bytes its owner's sync
     /// published; absent on a pending entry, and on an entry brought forward
     /// whose published file could not be read.

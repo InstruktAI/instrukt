@@ -6,6 +6,7 @@ use serde_yaml_ng::{Mapping, Value};
 
 use super::_finding::FindingCode;
 use super::_identity::Taxonomy;
+use crate::cron::CatchUp;
 use crate::ids::TodoSlug;
 use crate::subscription::{SubscriptionAttendance, SubscriptionHome, SubscriptionIdentity};
 
@@ -60,6 +61,8 @@ pub struct ProcedureEntry {
     pub subscription_attendance: SubscriptionAttendance,
     pub parameters: Vec<Parameter>,
     pub interruptible: bool,
+    pub default_schedule: Option<String>,
+    pub default_catch_up: Option<CatchUp>,
 }
 
 impl ProcedureEntry {
@@ -85,7 +88,7 @@ pub struct Frontmatter {
     pub raw: Mapping,
 }
 
-const PROCEDURE_FIELDS: [&str; 8] = [
+const PROCEDURE_FIELDS: [&str; 10] = [
     "activation_trigger",
     "subscriptions",
     "subscription_home",
@@ -94,6 +97,8 @@ const PROCEDURE_FIELDS: [&str; 8] = [
     "role",
     "parameters",
     "interruptible",
+    "default_schedule",
+    "default_catch_up",
 ];
 const CLASSIFICATION_FIELDS: [&str; 4] = ["id", "type", "scope", "domain"];
 
@@ -181,6 +186,14 @@ fn read_entry(raw: &Mapping) -> ProcedureEntry {
     let interruptible = get(raw, "interruptible")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let default_schedule = get(raw, "default_schedule")
+        .and_then(Value::as_str)
+        .and_then(|raw| crate::cron::normalize_cron_expr(raw).ok());
+    let default_catch_up = default_schedule.as_ref().and_then(|_| {
+        get(raw, "default_catch_up")
+            .and_then(Value::as_str)
+            .and_then(CatchUp::parse)
+    });
     ProcedureEntry {
         role,
         activation_trigger,
@@ -195,6 +208,8 @@ fn read_entry(raw: &Mapping) -> ProcedureEntry {
             .unwrap_or_default(),
         parameters,
         interruptible,
+        default_schedule,
+        default_catch_up,
     }
 }
 
@@ -419,6 +434,27 @@ fn check_procedure(raw: &Mapping, issues: &mut Vec<Issue>) {
             issues.push((FindingCode::ParametersWithoutRole, None));
         } else if let Err(why) = parse_parameters(value) {
             issues.push((FindingCode::ParametersInvalid, Some(why)));
+        }
+    }
+    let default_schedule = get(raw, "default_schedule");
+    if let Some(value) = default_schedule
+        && !value
+            .as_str()
+            .is_some_and(|expr| crate::cron::normalize_cron_expr(expr).is_ok())
+    {
+        issues.push((FindingCode::DefaultScheduleInvalid, Some(yaml_text(value))));
+    }
+    if let Some(value) = get(raw, "default_catch_up") {
+        if default_schedule.is_none() {
+            issues.push((
+                FindingCode::DefaultScheduleMisplaced,
+                Some("default_catch_up".into()),
+            ));
+        } else if !value
+            .as_str()
+            .is_some_and(|raw| CatchUp::parse(raw).is_some())
+        {
+            issues.push((FindingCode::DefaultCatchUpInvalid, Some(yaml_text(value))));
         }
     }
 }

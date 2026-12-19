@@ -14,162 +14,15 @@
 //! starts after the occurrence the task last fired, or after the previous
 //! wake-up when it never fired; it reaches back at most one year.
 
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
+
+pub use instrukt_core::cron::{CronError, CronSpec, LOOKBACK, ON_TIME, latest_due};
 
 use crate::interfaces::{CatchUp, CronExpr, TaskSchedule, TaskTiming};
 
-/// How far back an occurrence can be missed and still be considered.
-const LOOKBACK: SignedDuration = SignedDuration::from_hours(366 * 24);
-
-/// One wake-up's interval: an occurrence this recent is on time.
-const ON_TIME: SignedDuration = SignedDuration::from_secs(60);
-
 /// Local-time nightly schedule for product feedback curation.
 pub const FEEDBACK_CURATION_CRON: &str = "15 3 * * *";
-
-/// A cron field that does not parse or lies outside its range.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("cron field `{field}` is invalid: {reason}")]
-pub struct CronError {
-    pub field: String,
-    pub reason: &'static str,
-}
-
-/// The parsed meaning of a five-field cron expression.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CronSpec {
-    minutes: u64,
-    hours: u64,
-    days: u64,
-    months: u64,
-    weekdays: u64,
-    days_restricted: bool,
-    weekdays_restricted: bool,
-}
-
-const MONTHS: [&str; 12] = [
-    "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
-];
-const WEEKDAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
-
-impl CronSpec {
-    /// Parses five whitespace-separated fields.
-    pub fn parse(expr: &str) -> Result<Self, CronError> {
-        let fields: Vec<&str> = expr.split_whitespace().collect();
-        let [minute, hour, day, month, weekday] = fields.as_slice() else {
-            return Err(CronError {
-                field: expr.to_owned(),
-                reason: "expected five fields",
-            });
-        };
-        let mut weekdays = field(weekday, 0, 7, &WEEKDAYS, 0)?;
-        if weekdays & (1 << 7) != 0 {
-            weekdays = (weekdays & !(1 << 7)) | 1;
-        }
-        Ok(Self {
-            minutes: field(minute, 0, 59, &[], 0)?,
-            hours: field(hour, 0, 23, &[], 0)?,
-            days: field(day, 1, 31, &[], 0)?,
-            months: field(month, 1, 12, &MONTHS, 1)?,
-            weekdays,
-            days_restricted: !day.starts_with('*'),
-            weekdays_restricted: !weekday.starts_with('*'),
-        })
-    }
-
-    /// Whether the minute starting at `at`, read in `tz`, is an occurrence.
-    pub fn matches(&self, at: Timestamp, tz: &TimeZone) -> bool {
-        let local = at.to_zoned(tz.clone());
-        let bit = |set: u64, value: i64| {
-            u64::try_from(value).is_ok_and(|v| v < 64 && set & (1 << v) != 0)
-        };
-        let day = bit(self.days, i64::from(local.day()));
-        let weekday = bit(
-            self.weekdays,
-            i64::from(local.weekday().to_sunday_zero_offset()),
-        );
-        let day_matches = match (self.days_restricted, self.weekdays_restricted) {
-            (true, true) => day || weekday,
-            _ => day && weekday,
-        };
-        bit(self.minutes, i64::from(local.minute()))
-            && bit(self.hours, i64::from(local.hour()))
-            && bit(self.months, i64::from(local.month()))
-            && day_matches
-    }
-
-    /// The latest occurrence in `(after, until]`, minute-aligned.
-    pub fn latest_between(
-        &self,
-        after: Timestamp,
-        until: Timestamp,
-        tz: &TimeZone,
-    ) -> Option<Timestamp> {
-        let floor = until.as_second() - until.as_second().rem_euclid(60);
-        let mut minute = Timestamp::from_second(floor).ok()?;
-        let lower = after.max(until.checked_sub(LOOKBACK).ok()?);
-        while minute > lower {
-            if self.matches(minute, tz) {
-                return Some(minute);
-            }
-            minute = minute.checked_sub(SignedDuration::from_secs(60)).ok()?;
-        }
-        None
-    }
-}
-
-/// Parses one field into a bit set of the values it selects.
-fn field(text: &str, min: u32, max: u32, names: &[&str], name_base: u32) -> Result<u64, CronError> {
-    let refuse = |reason| CronError {
-        field: text.to_owned(),
-        reason,
-    };
-    let value = |part: &str| -> Result<u32, CronError> {
-        let upper = part.to_ascii_uppercase();
-        if let Some(index) = names.iter().position(|name| *name == upper) {
-            return u32::try_from(index)
-                .map(|i| i + name_base)
-                .map_err(|_| refuse("unknown name"));
-        }
-        let number: u32 = part.parse().map_err(|_| refuse("not a number or name"))?;
-        if number < min || number > max {
-            return Err(refuse("out of range"));
-        }
-        Ok(number)
-    };
-    let mut set = 0u64;
-    for item in text.split(',') {
-        let (range, step) = match item.split_once('/') {
-            Some((range, step)) => {
-                let step: u32 = step.parse().map_err(|_| refuse("step is not a number"))?;
-                if step == 0 {
-                    return Err(refuse("step is zero"));
-                }
-                (range, step)
-            }
-            None => (item, 1),
-        };
-        let (from, to) = if range == "*" {
-            (min, max)
-        } else if let Some((a, b)) = range.split_once('-') {
-            let (a, b) = (value(a)?, value(b)?);
-            if a > b {
-                return Err(refuse("range runs backwards"));
-            }
-            (a, b)
-        } else {
-            let a = value(range)?;
-            (a, if item.contains('/') { max } else { a })
-        };
-        let mut v = Some(from);
-        while let Some(value) = v.filter(|value| *value <= to) {
-            set |= 1 << value;
-            v = value.checked_add(step);
-        }
-    }
-    Ok(set)
-}
 
 /// The timing decision for one task at one wake-up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,19 +99,6 @@ pub fn decide(
     }
 }
 
-/// The latest occurrence of `spec` due at `now` given `previous`.
-/// When `previous` is `None` (first wake), only the on-time window
-/// `(now - ON_TIME, now]` is considered.
-pub fn latest_due(
-    spec: &CronSpec,
-    previous: Option<Timestamp>,
-    now: Timestamp,
-    tz: &TimeZone,
-) -> Option<Timestamp> {
-    let after = previous.unwrap_or_else(|| now.checked_sub(ON_TIME).unwrap_or(now));
-    spec.latest_between(after, now, tz)
-}
-
 /// Whether nightly product feedback curation ([`FEEDBACK_CURATION_CRON`]) is
 /// due at `now`, given `previous_wake` read before recording this wake.
 pub fn feedback_due(
@@ -268,6 +108,26 @@ pub fn feedback_due(
 ) -> Option<Timestamp> {
     let spec = CronSpec::parse(FEEDBACK_CURATION_CRON).ok()?;
     latest_due(&spec, previous_wake, now, tz)
+}
+
+/// Whether a company scheduled procedure with five-field cron `schedule` and
+/// `catch_up` is due at `now` in `tz`, given `previous_wake` read before
+/// recording this wake. Returns `Some((occurrence, is_catch_up))` when due.
+pub fn company_procedure_due(
+    schedule: &str,
+    catch_up: CatchUp,
+    previous_wake: Option<Timestamp>,
+    now: Timestamp,
+    tz: &TimeZone,
+) -> Option<(Timestamp, bool)> {
+    let spec = CronSpec::parse(schedule).ok()?;
+    let occurrence = latest_due(&spec, previous_wake, now, tz)?;
+    let on_time = now.duration_since(occurrence) < ON_TIME;
+    match (on_time, catch_up) {
+        (true, _) => Some((occurrence, false)),
+        (false, CatchUp::Once) => Some((occurrence, true)),
+        (false, CatchUp::Skip) => None,
+    }
 }
 
 impl CronExpr {

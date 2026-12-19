@@ -309,6 +309,48 @@ profile, provider instance, or credential of its own. A name the machine's
 the profile; an empty list is a finding naming the company. A home without
 `profiles` uses the machine-wide mapping.
 
+### Timezone
+
+`timezone` is an optional IANA timezone identifier (such as `Europe/Lisbon`) in
+`company.yaml` declaring the company's operating timezone for recurring
+scheduled procedures (`project/instrukt/spec/feature/runner/task-timing`). A
+blank or unrecognized timezone identifier is a validation finding naming
+`timezone` and is refused on configuration writes
+(`sdlc/principle/design-fundamentals`, Fail Fast). When omitted, scheduled
+procedures in that company home follow the host computer's local timezone.
+`instrukt config schema --company <name>` declares `timezone`, and runner
+admission reads it exclusively from the committed canonical default branch of
+the company repository alongside all other `company.yaml` fields.
+
+### Scheduled procedures
+
+`procedures` is an optional mapping in `company.yaml` keyed by a company-unique
+slug (`^[a-z0-9][a-z0-9._-]*$`), configuring recurring procedures that run for
+this company home independently of `modules.todos`:
+
+| Field | Contract |
+| --- | --- |
+| `procedure` | Required canonical snippet ID of a procedure from any published domain (for example `erpnext/procedure/overdue-invoice-digest`) or from this company's own repository (`project/company-<name>/procedure/...`). References to `system/...` or another project/company repository are refused. |
+| `schedule` | Required non-empty five-field cron expression in the grammar owned by `project/instrukt/spec/feature/runner/task-timing`. |
+| `catch_up` | Optional missed-run policy: `once` (default when omitted) or `skip`. |
+| `enabled` | Optional boolean, default `true`. `false` pauses evaluation while preserving the entry's `procedure`, `schedule`, `catch_up`, and `role`. |
+| `role` | Optional non-blank role name overriding the referenced procedure's declared role (if any) and the standing default `event-handler` (`project/instrukt/spec/feature/configuration/roles-and-capabilities`). |
+
+Unknown entry keys, malformed slugs or snippet IDs, out-of-reach procedure IDs
+(`system/...` or another project/company), invalid five-field cron expressions,
+invalid `catch_up` values, non-boolean `enabled`, or blank `role` values are
+validation findings and are refused on configuration writes
+(`sdlc/principle/design-fundamentals`, Fail Fast). Local company validation
+(`instrukt config validate --company <name>`) also checks that each declared
+`procedure` names a delivered published `procedure` snippet on this computer
+(reporting a finding naming the missing procedure when absent, matching
+connector role-procedure checks). Customizing an upstream domain routine is
+done by pointing `procedures.<key>.procedure` to a company-owned
+`project/company-<name>/procedure/...` snippet (optionally extending the
+upstream procedure through `## Required reads`) without changing the entry key,
+schedule, or pause state. Runner admission reads `procedures` exclusively from
+the committed canonical default branch of the company repository.
+
 ## Use cases
 
 ### UC-CH1: Add a company to a computer
@@ -404,6 +446,26 @@ When a new valid company setting is committed to the default branch
 Then the runner admits the committed setting on its next evaluation
 But when a symbolic link is committed in place of the company's settings document
 Then runner admission refuses that document without following the link
+```
+
+### UC-CH10: Configure a company's timezone in its settings document
+
+```gherkin
+Given an operator configures a company home's settings document
+When they declare a valid IANA timezone identifier or omit timezone
+Then validation and configuration writes accept the document
+But when they supply a blank or unrecognized timezone identifier, or declare timezone in a global or project configuration layer
+Then validation reports the offending timezone declaration and configuration writes refuse it
+```
+
+### UC-CH11: Configure, pause, and override scheduled company procedures in company settings
+
+```gherkin
+Given an operator configures a company home's settings document
+When they declare a scheduled procedure entry referencing a delivered domain procedure or the company's own procedure with a valid five-field cron schedule, optional catch_up, optional enabled flag, and optional role
+Then validation and configuration writes accept the declaration and patching enabled or procedure updates only the changed field
+But when an entry references a system procedure, another project's procedure, a missing published procedure, an invalid cron expression, an invalid catch_up, a non-boolean enabled flag, an unknown key, or is declared in a global or project layer
+Then validation reports the offending field and configuration writes refuse it
 ```
 
 ## Known caveats

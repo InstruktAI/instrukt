@@ -1081,3 +1081,437 @@ fn runner_admits_only_committed_default_branch_company_configuration_with_local_
         );
     }
 }
+
+// spec: project/instrukt/spec/feature/configuration/company-homes UC-CH10
+#[test]
+fn company_timezone_is_validated_and_restricted_to_company_layer() {
+    let env = TestEnv::new();
+    let here = env.path("");
+
+    // Pure schema inspection works before any company home exists.
+    let schema = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "schema", "--company", "acme", "timezone"])
+            .success(),
+    );
+    assert!(schema.contains("timezone"), "{schema}");
+    assert!(schema.contains("IANA"), "{schema}");
+
+    // Initialize and commit a clean company home.
+    env.run(&here, ["config", "init", "--company", "acme"])
+        .success();
+    let company_dir = env.instrukt_home().join("companies/acme");
+    env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+    env.git(&company_dir, ["add", ".gitignore", "company.yaml"]);
+    env.git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
+
+    // Valid IANA timezone is accepted by patch and validate.
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            rev.trim(),
+            "--yaml",
+            "timezone: Europe/Lisbon\n",
+        ],
+    )
+    .success();
+    env.run(&here, ["config", "validate", "--company", "acme"])
+        .success();
+    assert_eq!(
+        crate::common::lossy_stdout(
+            &env.run(&here, ["config", "get", "--company", "acme", "timezone"])
+                .success()
+        )
+        .trim(),
+        "Europe/Lisbon"
+    );
+
+    // Omitting timezone (clearing with null) is accepted.
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            rev.trim(),
+            "--yaml",
+            "timezone: null\n",
+        ],
+    )
+    .success();
+    env.run(&here, ["config", "validate", "--company", "acme"])
+        .success();
+
+    // Blank and unrecognized timezones are refused by patch and flagged by validate.
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    for bad in ["timezone: '   '\n", "timezone: Mars/Olympus\n"] {
+        let failed = env
+            .run(
+                &here,
+                [
+                    "config",
+                    "patch",
+                    "--company",
+                    "acme",
+                    "--revision",
+                    rev.trim(),
+                    "--yaml",
+                    bad,
+                ],
+            )
+            .failure();
+        let stderr = crate::common::lossy_stderr(&failed);
+        assert!(stderr.contains("timezone"), "{bad}: {stderr}");
+    }
+
+    // Declaring timezone in global or project layer is refused.
+    env.run(&here, ["config", "init", "--global"]).success();
+    let global_rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--global", "--revision"])
+            .success(),
+    );
+    let global_bad = env
+        .run(
+            &here,
+            [
+                "config",
+                "patch",
+                "--global",
+                "--revision",
+                global_rev.trim(),
+                "--yaml",
+                "timezone: Europe/Lisbon\n",
+            ],
+        )
+        .failure();
+    assert!(
+        crate::common::lossy_stderr(&global_bad).contains("timezone"),
+        "{}",
+        crate::common::lossy_stderr(&global_bad)
+    );
+
+    let repo = env.git_repo("demo");
+    env.run(repo.path(), ["config", "init"]).success();
+    let proj_rev = crate::common::lossy_stdout(
+        &env.run(repo.path(), ["config", "get", "--revision"])
+            .success(),
+    );
+    let proj_bad = env
+        .run(
+            repo.path(),
+            [
+                "config",
+                "patch",
+                "--revision",
+                proj_rev.trim(),
+                "--yaml",
+                "timezone: Europe/Lisbon\n",
+            ],
+        )
+        .failure();
+    assert!(
+        crate::common::lossy_stderr(&proj_bad).contains("timezone"),
+        "{}",
+        crate::common::lossy_stderr(&proj_bad)
+    );
+}
+
+// spec: project/instrukt/spec/feature/configuration/company-homes UC-CH11
+#[test]
+fn company_scheduled_procedures_validate_patch_pause_override_and_project_capabilities() {
+    let env = TestEnv::new();
+    let here = env.path("");
+
+    // Schema documents procedures without reading any home and points to docs index.
+    let schema = crate::common::lossy_stdout(
+        &env.run(
+            &here,
+            ["config", "schema", "--company", "acme", "procedures"],
+        )
+        .success(),
+    );
+    assert!(
+        schema.contains("instrukt docs index --areas procedure"),
+        "{schema}"
+    );
+    assert!(schema.contains("procedures.<name>.schedule"), "{schema}");
+    assert!(schema.contains("procedures.<name>.enabled"), "{schema}");
+
+    // Publish an upstream domain procedure with advisory default_schedule/default_catch_up,
+    // a foreign project procedure, and the company's own visibility: local override procedure.
+    let domain_repo = env.git_repo("erpnext-ops");
+    domain_repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: erpnext-ops\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    domain_repo.write(
+        "docs/domain/erpnext/index.yaml",
+        "description: ERPNext routines.\nskill: false\n",
+    );
+    domain_repo.write(
+        "docs/domain/erpnext/procedure/overdue-digest.md",
+        "---\ndescription: Weekly overdue invoice digest.\ndefault_schedule: '0 9 * * 1'\ndefault_catch_up: once\n---\n\n# Overdue Digest — Procedure\n\n## Goal\n\nSummarize overdue invoices.\n\n## Preconditions\n\nERPNext is connected.\n\n## Steps\n\n1. Read unpaid invoices.\n\n## Outputs\n\nDigest posted.\n\n## Recovery\n\nReport connection errors.\n",
+    );
+    domain_repo.commit("seed erpnext domain");
+    env.run(domain_repo.path(), ["sync"]).success();
+
+    let other_repo = env.git_repo("other");
+    other_repo.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: other\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    other_repo.write(
+        "docs/project/procedure/foreign.md",
+        "---\ndescription: Foreign routine.\n---\n\n# Foreign — Procedure\n\n## Goal\n\nOther project work.\n\n## Preconditions\n\nNone.\n\n## Steps\n\n1. Run.\n\n## Outputs\n\nDone.\n\n## Recovery\n\nNone.\n",
+    );
+    other_repo.commit("seed foreign project");
+    env.run(other_repo.path(), ["sync"]).success();
+
+    // `docs index --areas procedure` deterministically displays advisory defaults.
+    let index_out = crate::common::lossy_stdout(
+        &env.run(
+            &here,
+            [
+                "docs",
+                "index",
+                "--areas",
+                "procedure",
+                "--domain",
+                "erpnext",
+            ],
+        )
+        .success(),
+    );
+    assert!(
+        index_out.contains(
+            "erpnext/procedure/overdue-digest: Weekly overdue invoice digest. (default schedule: 0 9 * * 1, catch_up: once)"
+        ),
+        "{index_out}"
+    );
+
+    // Initialize company home + company repo with a visibility: local override procedure.
+    env.run(&here, ["config", "init", "--company", "acme"])
+        .success();
+    let company_dir = env.instrukt_home().join("companies/acme");
+    std::fs::write(
+        company_dir.join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(company_dir.join("docs/project/procedure")).unwrap();
+    std::fs::write(
+        company_dir.join("docs/project/index.yaml"),
+        "listed:\n  - project/company-acme/procedure/custom-digest\n",
+    )
+    .unwrap();
+    std::fs::write(
+        company_dir.join("docs/project/procedure/custom-digest.md"),
+        "---\ndescription: Acme custom overdue digest.\nvisibility: local\n---\n\n# Custom Digest — Procedure\n\n## Required reads\n\n- erpnext/procedure/overdue-digest\n\n## Goal\n\nSummarize overdue invoices with Acme thresholds.\n\n## Preconditions\n\nERPNext is connected.\n\n## Steps\n\n1. Apply Acme filters.\n\n## Outputs\n\nDigest posted.\n\n## Recovery\n\nReport errors.\n",
+    )
+    .unwrap();
+    env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+    env.git(&company_dir, ["add", "."]);
+    env.git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
+    env.run(&company_dir, ["sync"]).success();
+
+    // Patch valid timezone and domain scheduled procedure.
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            rev.trim(),
+            "--yaml",
+            "timezone: Europe/Lisbon\nprocedures:\n  overdue:\n    procedure: erpnext/procedure/overdue-digest\n    schedule: '0 9 * * 1'\n    catch_up: once\n    enabled: true\n    role: event-handler\n",
+        ],
+    )
+    .success();
+    env.run(&here, ["config", "validate", "--company", "acme"])
+        .success();
+
+    // Patching only `enabled: false` preserves all other fields.
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            rev.trim(),
+            "--yaml",
+            "procedures:\n  overdue:\n    enabled: false\n",
+        ],
+    )
+    .success();
+    let after_pause = crate::common::lossy_stdout(
+        &env.run(
+            &here,
+            ["config", "get", "--company", "acme", "procedures.overdue"],
+        )
+        .success(),
+    );
+    assert!(
+        after_pause.contains("erpnext/procedure/overdue-digest"),
+        "{after_pause}"
+    );
+    assert!(after_pause.contains("0 9 * * 1"), "{after_pause}");
+    assert!(after_pause.contains("enabled: false"), "{after_pause}");
+
+    // Patching only `procedure` swaps to the company's own override procedure cleanly.
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            rev.trim(),
+            "--yaml",
+            "procedures:\n  overdue:\n    procedure: project/company-acme/procedure/custom-digest\n",
+        ],
+    )
+    .success();
+    env.run(&here, ["config", "validate", "--company", "acme"])
+        .success();
+
+    // Commit company.yaml and render AGENTS.md: Company Capabilities projects Scheduled Procedures
+    // and timezone while omitting internal role.
+    env.git(&company_dir, ["add", "company.yaml"]);
+    env.git(
+        &company_dir,
+        ["commit", "--quiet", "-m", "configure routine"],
+    );
+    env.run(&company_dir, ["docs", "render"]).success();
+    let agents_md = std::fs::read_to_string(company_dir.join("AGENTS.md")).unwrap();
+    assert!(agents_md.contains("## Company Capabilities"), "{agents_md}");
+    assert!(
+        agents_md.contains("### Scheduled Procedures"),
+        "{agents_md}"
+    );
+    assert!(
+        agents_md.contains("Timezone: `Europe/Lisbon`"),
+        "{agents_md}"
+    );
+    assert!(
+        agents_md.contains(
+            "- `overdue` — `project/company-acme/procedure/custom-digest` (`0 9 * * 1`, catch_up `once`, paused)"
+        ),
+        "{agents_md}"
+    );
+    assert!(
+        !agents_md.contains("event-handler"),
+        "internal role must be excluded from Company Capabilities: {agents_md}"
+    );
+
+    // Every invalid entry form is refused by config patch.
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    for bad in [
+        "procedures:\n  bad:\n    procedure: system/procedure/x\n    schedule: '0 9 * * 1'\n",
+        "procedures:\n  bad:\n    procedure: project/other/procedure/foreign\n    schedule: '0 9 * * 1'\n",
+        "procedures:\n  bad:\n    procedure: erpnext/procedure/does-not-exist\n    schedule: '0 9 * * 1'\n",
+        "procedures:\n  bad:\n    procedure: erpnext/procedure/overdue-digest\n    schedule: '99 9 * * 1'\n",
+        "procedures:\n  bad:\n    procedure: erpnext/procedure/overdue-digest\n    schedule: '0 9 * * 1'\n    catch_up: always\n",
+        "procedures:\n  bad:\n    procedure: erpnext/procedure/overdue-digest\n    schedule: '0 9 * * 1'\n    enabled: 'yes'\n",
+        "procedures:\n  bad:\n    procedure: erpnext/procedure/overdue-digest\n    schedule: '0 9 * * 1'\n    extra: 1\n",
+    ] {
+        env.run(
+            &here,
+            [
+                "config",
+                "patch",
+                "--company",
+                "acme",
+                "--revision",
+                rev.trim(),
+                "--yaml",
+                bad,
+            ],
+        )
+        .failure();
+    }
+
+    // Declaring `procedures` in global or project layer is refused.
+    env.run(&here, ["config", "init", "--global"]).success();
+    let global_rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--global", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            global_rev.trim(),
+            "--yaml",
+            "procedures:\n  overdue:\n    procedure: erpnext/procedure/overdue-digest\n    schedule: '0 9 * * 1'\n",
+        ],
+    )
+    .failure();
+
+    let dev_repo = env.git_repo("dev");
+    env.run(dev_repo.path(), ["config", "init"]).success();
+    let proj_rev = crate::common::lossy_stdout(
+        &env.run(dev_repo.path(), ["config", "get", "--revision"])
+            .success(),
+    );
+    env.run(
+        dev_repo.path(),
+        [
+            "config",
+            "patch",
+            "--revision",
+            proj_rev.trim(),
+            "--yaml",
+            "procedures:\n  overdue:\n    procedure: erpnext/procedure/overdue-digest\n    schedule: '0 9 * * 1'\n",
+        ],
+    )
+    .failure();
+}

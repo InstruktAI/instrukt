@@ -413,6 +413,24 @@ impl Configuration {
         super::_company::connectors(self.value.get("connectors"))
     }
 
+    /// The optional IANA timezone identifier declared by a company document.
+    pub fn timezone(&self) -> Result<Option<String>, ConfigError> {
+        super::_company::timezone(self.value.get("timezone"))
+    }
+
+    /// The recurring scheduled procedures declared by a company document,
+    /// sorted by entry key.
+    pub fn scheduled_procedures(
+        &self,
+    ) -> Result<Vec<super::DeclaredScheduledProcedure>, ConfigError> {
+        let company = self
+            .value
+            .get("company")
+            .and_then(Value::as_str)
+            .and_then(|s| ProjectSlug::parse(s).ok());
+        super::_company::procedures(self.value.get("procedures"), company.as_ref())
+    }
+
     pub fn webhooks(&self) -> Result<super::WebhookSources, ConfigError> {
         super::_webhooks::parse(self.value.get("webhooks"))
     }

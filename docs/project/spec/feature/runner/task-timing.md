@@ -96,6 +96,48 @@ or preparer to wake. The broker owns pending work across interruptions
 (`project/instrukt/principle/one-home-per-concern`,
 `project/instrukt/spec/domain/runner`).
 
+### Scheduled procedures
+
+On each runner wake (`instrukt tick` and `instrukt run`'s periodic wake),
+whenever `runner.runtime` is configured, the runner evaluates every enabled
+(`enabled: true` or omitted) entry in each admitted company home's committed
+`company.yaml` `procedures` map
+(`project/instrukt/spec/feature/configuration/company-homes`), independently of
+`modules.todos` and `runner.autostart`. Entries with `enabled: false` are
+skipped without firing. Advisory `default_schedule` frontmatter on procedure
+snippets never triggers evaluation on its own; only explicit committed entries
+in `company.yaml` run.
+
+- **Home and timezone resolution.** Each entry executes in its declaring
+  company home `company:<name>` (`~/.instrukt/companies/<name>/`) and evaluates
+  its five-field cron `schedule` in that company's committed `company.yaml`
+  `timezone` (falling back to the host computer's local timezone when omitted),
+  with that timezone's daylight-saving rules.
+- **Due-time, catch-up, and event emission.** Scheduled company procedures
+  share the same five-field cron evaluator, 60-second on-time window, 366-day
+  lookback, `catch_up: once | skip` (default `once`), and `INSTRUKT_NOW` clock
+  override as task timing, selecting the latest due occurrence since the
+  preceding wake-up row in `state/instrukt.db` — or only the current on-time
+  minute when no preceding wake exists — matching Scheduled intake so newly
+  enabled or resumed procedures never backfill past occurrences and no
+  per-procedure occurrence table is introduced. In the wake transaction, the
+  runner appends one declared `state` event
+  (`project/instrukt/spec/feature/runner/event-envelope`) per due scheduled
+  entry (`runner.company_procedure_due`, subject `job:<company>/<entry_key>`)
+  with origin `company:<name>` and deterministic occurrence identity over
+  `(entry key, canonical procedure ID, company:<name>, scheduled UTC occurrence)`,
+  carrying the company slug, entry key, canonical procedure ID, optional role
+  override, scheduled UTC occurrence, resolved timezone, local wall-clock time,
+  and catch-up status. Keying subject by `job:<company>/<entry_key>` scopes
+  state-event supersession per entry so two entries targeting the same
+  procedure never cancel each other on the same wake. Routing to the matching
+  procedure's standing responsibility and superseding any older still-undelivered
+  state event belong to
+  `project/instrukt/spec/feature/runner/procedure-subscription-routing`,
+  `project/instrukt/spec/feature/runner/procedure-standing-agent`, and
+  `project/instrukt/spec/feature/runner/procedure-event-delivery`
+  (`project/instrukt/principle/one-home-per-concern`).
+
 ### Scheduler locations and active wake-up
 
 Wake-up files, registration and generated environments follow the single
@@ -184,6 +226,24 @@ And the conversation that prepared the plan has settled
 When the developer approves that plan
 Then the first eligible pickup wakes that conversation to run the task
 And after success further wake-ups leave the task delivered without another run
+```
+
+### UC-TT8: Evaluate configured company scheduled procedures in the company timezone independently of todos
+
+```gherkin
+Scenario Outline: Evaluate a company's configured scheduled procedure in its timezone
+  Given a company home with todos disabled declares a scheduled procedure in committed company settings with <state> and <policy> missed-run policy
+  And the company's committed settings declare a valid IANA timezone different from the host timezone
+  And runner.runtime is configured
+  When a runner wake arrives <timing>
+  Then <outcome>
+
+  Examples:
+    | state    | policy | timing                                                           | outcome                                                                              |
+    | enabled  | once   | at the scheduled minute in the company timezone                  | one scheduled due state event is emitted for that procedure and company home         |
+    | enabled  | once   | after several occurrences passed in the company timezone         | one catch-up scheduled due state event is emitted for that procedure and company home |
+    | enabled  | skip   | after several occurrences passed in the company timezone         | no scheduled due event is emitted for the missed runs                                |
+    | disabled | once   | at the scheduled minute in the company timezone                  | no scheduled due event is emitted while paused                                       |
 ```
 
 ## Known caveats

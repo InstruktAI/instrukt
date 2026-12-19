@@ -46,7 +46,7 @@ macro_rules! field_type {
     })+ };
 }
 field_type!(String: String, instrukt_core::ids::ProjectSlug, instrukt_core::ids::CommitSha,
-    instrukt_core::ids::TodoSlug, super::CiResult, instrukt_core::ids::SessionRef,
+    instrukt_core::ids::TodoSlug, instrukt_core::ids::SnippetId, super::CiResult, instrukt_core::ids::SessionRef,
     instrukt_core::ids::RoleName, instrukt_core::ids::TodoId, jiff::Timestamp, super::StalledCause,
     super::AttentionHoldSource, super::CoreviewSurface, crate::standing::BindingHome);
 field_type!(Integer: i64, u64, u32, usize);
@@ -338,6 +338,7 @@ impl EventCatalog {
         declarations.extend(crate::maintenance::declarations());
         declarations.push(super::OperatorAttentionNeeded::declaration());
         declarations.push(super::OperatorAttentionRequested::declaration());
+        declarations.push(super::CompanyProcedureDue::declaration());
         Self::new(declarations)
     }
 
