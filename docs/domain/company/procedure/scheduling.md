@@ -115,12 +115,12 @@ approval before creating company-wide recurring actions
      recurring team reminders that need no agent action, use the runtime's
      native scheduling primitive or mention the chat platform's native
      `/remind` option so the person can use it directly if they prefer.
-   - **One-off action or personal recurring action:** Create the task with the
-     runtime's native scheduling primitive (native scheduled chat messages
-     cannot execute actions or recur), delivering back to the requesting member
-     (via `instrukt company reply` in their direct conversation or
-     `instrukt company message` to their canonical email). Prefix the task
-     title with `[<canonical-email>]` (for example,
+   - **Recurring personal reminder, one-off action, or personal recurring
+     action:** Create the task with the runtime's native scheduling primitive
+     (native scheduled chat messages cannot execute actions or recur),
+     delivering back to the requesting member (via `instrukt company reply` in
+     their direct conversation or `instrukt company message` to their canonical
+     email). Prefix the task title with `[<canonical-email>]` (for example,
      `[<canonical-email>] Weekly invoice check`) so members can list and cancel
      their own schedules and administrators can audit or remove schedules
      during offboarding.
