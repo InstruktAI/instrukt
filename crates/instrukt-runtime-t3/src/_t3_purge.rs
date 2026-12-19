@@ -16,7 +16,8 @@ use crate::{_t3_readiness, T3};
 impl Purge for T3 {
     fn inventory(&self, checkout: &std::path::Path) -> Result<PurgeInventory, RuntimeError> {
         let home = self.operation_home()?;
-        let (environment, generation) = _t3_readiness::purge_realization(&home, &self.env)?;
+        let (environment, generation) =
+            _t3_readiness::purge_realization(&home, &self.env, self.read_lease())?;
         if let Err(reason) = _realization::qualify(environment, &generation) {
             return Ok(PurgeInventory::Unsupported(reason));
         }
@@ -33,12 +34,20 @@ impl Purge for T3 {
             return Err(RuntimeError::UnknownRuntime(target.runtime.to_string()));
         }
         let home = self.operation_home()?;
-        let (environment, generation) = _t3_readiness::purge_realization(&home, &self.env)?;
+        let (environment, generation) =
+            _t3_readiness::purge_realization(&home, &self.env, self.read_lease())?;
         let qualified = match _realization::qualify(environment, &generation) {
             Ok(qualified) => qualified,
             Err(reason) => return Ok(PurgeObservation::Unsupported(reason)),
         };
-        _native::observe(&home, &self.env, target, now, qualified.id)
+        _native::observe(
+            &home,
+            &self.env,
+            self.read_lease(),
+            target,
+            now,
+            qualified.id,
+        )
     }
 
     fn submit(
@@ -52,15 +61,9 @@ impl Purge for T3 {
         if observed.members.is_empty() || *command != PurgeCommandId::derive(observed)? {
             return Ok(PurgeOutcome::Changed);
         }
-        match self.observe(&observed.root, now)? {
-            PurgeObservation::Unsupported(reason) => {
-                return Ok(PurgeOutcome::Unsupported { reason });
-            }
-            PurgeObservation::Observed(current) if current == *observed => {}
-            _ => return Ok(PurgeOutcome::Changed),
-        }
         let home = self.operation_home()?;
         let mut changed = false;
+        let mut unsupported = None;
         let dispatched = _t3_readiness::dispatch(
             &home,
             &self.env,
@@ -68,17 +71,25 @@ impl Purge for T3 {
             "purge",
             serde_json::json!({"type":"thread.delete", "commandId":command.as_str(), "threadId":observed.root.id.as_str()}),
             &[],
-            &mut || {
-                let current = self.observe(&observed.root, now)?;
-                if current != PurgeObservation::Observed(observed.clone()) {
-                    changed = true;
-                    return Err(RuntimeError::Refused(
-                        "purge observation changed before dispatch".into(),
-                    ));
+            &mut || match self.observe(&observed.root, now)? {
+                PurgeObservation::Unsupported(reason) => {
+                    unsupported = Some(reason);
+                    Err(RuntimeError::Refused(
+                        "purge realization unsupported before dispatch".into(),
+                    ))
                 }
-                Ok(())
+                PurgeObservation::Observed(current) if current == *observed => Ok(()),
+                _ => {
+                    changed = true;
+                    Err(RuntimeError::Refused(
+                        "purge observation changed before dispatch".into(),
+                    ))
+                }
             },
         );
+        if let Some(reason) = unsupported {
+            return Ok(PurgeOutcome::Unsupported { reason });
+        }
         match dispatched {
             Ok(()) => _native::submitted(&home, &self.env, command, observed),
             Err(_) if changed => Ok(PurgeOutcome::Changed),
@@ -98,7 +109,8 @@ impl Purge for T3 {
 
     fn outstanding(&self, bound: usize) -> Result<PurgeCleanup, RuntimeError> {
         let home = self.operation_home()?;
-        let (environment, generation) = _t3_readiness::purge_realization(&home, &self.env)?;
+        let (environment, generation) =
+            _t3_readiness::purge_realization(&home, &self.env, self.read_lease())?;
         let qualified = match _realization::qualify(environment, &generation) {
             Ok(qualified) => qualified,
             Err(reason) => return Ok(PurgeCleanup::Unsupported(reason)),

@@ -12,16 +12,18 @@ use instrukt_core::process::{Invocation, ProcessError};
 use instrukt_runtime::DispatchError::BeforeFrame;
 use instrukt_runtime::cold_text::ColdTextSource;
 use instrukt_runtime::{
-    AssignmentEvidence, Capability, Conversation, DeliveryRealization, DispatchError,
-    ExecutionRootCause, ExecutionRootMode, ExecutionRootStatus, InputObservation, Message,
-    NativeActivity, NativeCause, NativeDiagnostic, ObservedSnapshot, Presence, ProviderSnapshot,
-    RUNTIME_COMMAND_TIMEOUT, Readiness, RuntimeAdapter, RuntimeError, RuntimeStart,
-    SelectionOperation, SendEvidence, SessionState, Thread, WorktreeActivity, diagnose,
+    Capability, DeliveryRealization, DispatchError, ExecutionRootCause, ExecutionRootMode,
+    ExecutionRootStatus, InputObservation, NativeActivity, NativeCause, NativeDiagnostic,
+    ObservedSnapshot, Presence, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, Readiness,
+    RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionState,
+    Thread, WorktreeActivity, diagnose,
 };
 use serde::Deserialize;
 
 use crate::_projection::{self, ThreadStatus};
-use crate::_t3_readiness::ReadTokenLease;
+use crate::_t3_readiness::{
+    ReadTokenLease, SharedSnapshot, new_shared_snapshot, read_shared_snapshot,
+};
 
 const ONE_SHOT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const LONG_LIVED_READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -30,6 +32,7 @@ pub struct T3 {
     timeout: Duration,
     pub(crate) env: Env,
     read_lease: Option<Arc<ReadTokenLease>>,
+    last_snapshot: SharedSnapshot,
 }
 
 impl Default for T3 {
@@ -41,19 +44,29 @@ impl Default for T3 {
 impl T3 {
     /// One-shot T3 adapter (bounded per-call tokens, no held read lease).
     pub fn with_env(env: Env) -> Self {
+        Self::with_env_and_snapshot(env, new_shared_snapshot())
+    }
+
+    pub(crate) fn with_env_and_snapshot(env: Env, last_snapshot: SharedSnapshot) -> Self {
         Self {
             timeout: RUNTIME_COMMAND_TIMEOUT,
             env,
             read_lease: None,
+            last_snapshot,
         }
     }
 
     /// Long-lived T3 adapter for daemon loops (`instrukt run`), reusing a shared `ReadTokenLease`.
     pub fn long_lived(env: Env) -> Self {
+        Self::long_lived_with_snapshot(env, new_shared_snapshot())
+    }
+
+    pub(crate) fn long_lived_with_snapshot(env: Env, last_snapshot: SharedSnapshot) -> Self {
         Self {
             timeout: RUNTIME_COMMAND_TIMEOUT,
             env,
             read_lease: Some(Arc::new(ReadTokenLease::new())),
+            last_snapshot,
         }
     }
 
@@ -331,17 +344,23 @@ impl RuntimeAdapter for T3 {
     }
 
     fn provider_snapshot(&self, home: &Home) -> Result<ProviderSnapshot, RuntimeError> {
-        crate::_t3_readiness::snapshot(home, &self.env)
+        crate::_t3_readiness::snapshot(home, &self.env, self.read_lease())
     }
 
     fn readiness(&self) -> Option<Box<dyn Readiness>> {
+        let lease = self
+            .read_lease
+            .clone()
+            .unwrap_or_else(|| Arc::new(ReadTokenLease::with_label("instrukt-readiness")));
         Some(Box::new(crate::_t3_readiness::Readiness::new(
             self.env.clone(),
+            lease,
+            Arc::clone(&self.last_snapshot),
         )))
     }
 
     fn last_snapshot(&self) -> Option<Arc<ObservedSnapshot>> {
-        crate::_t3_readiness::last()
+        read_shared_snapshot(&self.last_snapshot)
     }
 
     fn configured_agent_runtimes(
@@ -349,7 +368,7 @@ impl RuntimeAdapter for T3 {
         home: &Home,
         env: &Env,
     ) -> Result<Vec<ConfiguredInstance>, RuntimeError> {
-        crate::_t3_readiness::configured(home, env)
+        crate::_t3_readiness::configured(home, env, self.read_lease())
     }
 
     fn launch_scope(&self, home: &Home) -> String {
@@ -493,8 +512,8 @@ impl RuntimeAdapter for T3 {
                 created: false,
             });
         }
-        let instrukt_home =
-            Home::from_env().map_err(|error| failure("project add", error.to_string()))?;
+        let instrukt_home = Home::from_config_env(&self.env)
+            .map_err(|error| failure("project add", error.to_string()))?;
         let title = project_title(root, &instrukt_home);
         let root_text = root.to_string_lossy();
         let mut args = vec!["project", "add"];
@@ -527,7 +546,6 @@ impl RuntimeAdapter for T3 {
             Capability::CreateWorktree
             | Capability::AgentSelection
             | Capability::InputConsumption
-            | Capability::AssignmentEvidence
             | Capability::ConfiguredRuntimes
             | Capability::WorktreeActivity
             | Capability::BehavioralActivity => true,
@@ -585,15 +603,6 @@ impl RuntimeAdapter for T3 {
     ) -> Result<InputObservation, RuntimeError> {
         let projection = self.fetch_projection(session, self.default_read_timeout())?;
         _projection::decode_input_observation(projection, session, text, now)
-    }
-
-    fn assignment_evidence(
-        &self,
-        session: &SessionRef,
-        now: jiff::Timestamp,
-    ) -> Result<AssignmentEvidence, RuntimeError> {
-        let projection = self.fetch_projection(session, self.default_read_timeout())?;
-        _projection::decode_assignment_evidence(projection, session, now)
     }
 
     fn list(&self, checkout: &Path) -> Result<Vec<Thread>, RuntimeError> {
@@ -677,7 +686,6 @@ impl RuntimeAdapter for T3 {
                         session: session.clone(),
                         project_id: None,
                         title: None,
-                        semantic_key: None,
                         lifecycle: instrukt_runtime::ThreadLifecycle::Absent,
                         branch: None,
                         worktree: None,
@@ -690,7 +698,6 @@ impl RuntimeAdapter for T3 {
                         run_id: None,
                         recent_turns: Vec::new(),
                         activity: None,
-                        native_details: serde_json::Value::Null,
                     });
                 }
                 Err(error) => return Err(error),
@@ -719,25 +726,6 @@ impl RuntimeAdapter for T3 {
             }
         }
         unreachable!("split-snapshot loop returns on the final attempt")
-    }
-
-    fn read_conversation(&self, session: &SessionRef) -> Result<Conversation, RuntimeError> {
-        let shown = self.show(session, 100)?;
-        shown.thread.decode()?;
-        Ok(Conversation {
-            session: session.clone(),
-            messages: shown
-                .messages
-                .into_iter()
-                .map(|m| Message {
-                    role: m.role,
-                    text: m.text,
-                    run_id: m.run_id,
-                })
-                .collect(),
-            limit: 100,
-            bounded: true,
-        })
     }
 
     fn thread_link(&self, session: &SessionRef) -> Result<Option<String>, RuntimeError> {
@@ -941,7 +929,6 @@ impl NativeThread {
             session: SessionRef::parse(&format!("t3:{}", self.thread_id))
                 .map_err(|e| failure("decode", e.to_string()))?,
             project_id: self.project_id,
-            semantic_key: None,
             title: Some(self.title),
             lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(state, presence, None)?,
             branch: self.branch,
@@ -955,7 +942,6 @@ impl NativeThread {
             run_id: self.active_run_id.or(self.latest_run_id),
             recent_turns: Vec::new(),
             activity,
-            native_details: serde_json::Value::Object(self.details),
         })
     }
 }
@@ -963,15 +949,6 @@ impl NativeThread {
 #[derive(Deserialize)]
 struct Shown {
     thread: NativeThread,
-    messages: Vec<NativeMessage>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct NativeMessage {
-    role: String,
-    text: String,
-    run_id: Option<String>,
 }
 
 fn project_title(root: &Path, home: &Home) -> Option<String> {

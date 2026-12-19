@@ -69,29 +69,15 @@ pub fn is_safe(
     admission: &LlmAdmission<LlmEndpoints>,
     text: &str,
     gate: &Gate,
+    meter: Option<(&CallMeter, &str)>,
     caller_wait: CallerWait,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<SafeOutcome, CallDefect> {
-    instrukt_outside::runtime::block_on(is_safe_async(admission, text, gate, caller_wait, stop))
-        .map_err(|error| CallDefect::Runtime(error.to_string()))?
-}
-
-/// Like [`is_safe`], recording every HTTP request into `meter` under `caller`.
-pub fn is_safe_metered(
-    admission: &LlmAdmission<LlmEndpoints>,
-    text: &str,
-    gate: &Gate,
-    meter: &CallMeter,
-    caller: &str,
-    caller_wait: CallerWait,
-    stop: &(dyn Fn() -> bool + Sync),
-) -> Result<SafeOutcome, CallDefect> {
-    instrukt_outside::runtime::block_on(is_safe_async_metered(
+    instrukt_outside::runtime::block_on(is_safe_async(
         admission,
         text,
         gate,
         meter,
-        caller,
         caller_wait,
         stop,
     ))
@@ -99,39 +85,9 @@ pub fn is_safe_metered(
 }
 
 /// Screens `text` through two independent capability-free checks over shuffled
-/// 3-to-8-word fragments (or a single fragment for 1–5 words).
+/// 3-to-8-word fragments (or a single fragment for 1–5 words), optionally
+/// recording every HTTP request into `meter` under `caller`.
 pub async fn is_safe_async(
-    admission: &LlmAdmission<LlmEndpoints>,
-    text: &str,
-    gate: &Gate,
-    caller_wait: CallerWait,
-    stop: &(dyn Fn() -> bool + Sync),
-) -> Result<SafeOutcome, CallDefect> {
-    is_safe_inner(admission, text, gate, None, caller_wait, stop).await
-}
-
-/// Like [`is_safe_async`], recording every HTTP request into `meter` under `caller`.
-pub async fn is_safe_async_metered(
-    admission: &LlmAdmission<LlmEndpoints>,
-    text: &str,
-    gate: &Gate,
-    meter: &CallMeter,
-    caller: &str,
-    caller_wait: CallerWait,
-    stop: &(dyn Fn() -> bool + Sync),
-) -> Result<SafeOutcome, CallDefect> {
-    is_safe_inner(
-        admission,
-        text,
-        gate,
-        Some((meter, caller)),
-        caller_wait,
-        stop,
-    )
-    .await
-}
-
-async fn is_safe_inner(
     admission: &LlmAdmission<LlmEndpoints>,
     text: &str,
     gate: &Gate,

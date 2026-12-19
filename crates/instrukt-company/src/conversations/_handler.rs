@@ -786,15 +786,6 @@ impl ConversationHandler {
                 self.attach_active(k, &binding.conversation, &session, Some(&cmd_id));
                 ReattachDecision::Attached(binding.clone())
             }
-            Ok(Ok(SendEvidence::Rejected)) => {
-                let _ = clear_rejected_dispatch(
-                    state,
-                    k,
-                    Some("previous dispatch command was rejected by runtime"),
-                    self.now(),
-                );
-                ReattachDecision::RetryLoop
-            }
             Ok(Ok(SendEvidence::IdleWithoutInput)) => {
                 let files = turn_files(&attachments);
                 let (home, adapter_replay, binding_clone, session_replay, cmd_replay, now) = (

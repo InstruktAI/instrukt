@@ -380,6 +380,7 @@ pub(crate) struct KeyFinding {
     pub(crate) key: String,
     pub(crate) kind: FindingKind,
     pub(crate) message: String,
+    pub(crate) door: super::_error::FindingDoor,
 }
 
 impl KeyFinding {
@@ -388,6 +389,22 @@ impl KeyFinding {
             key: key.to_owned(),
             kind,
             message: message.into(),
+            door: super::_error::FindingDoor::ConfigValidate,
+        }
+    }
+
+    pub(crate) fn with_door(mut self, door: super::_error::FindingDoor) -> Self {
+        self.door = door;
+        self
+    }
+
+    pub(crate) fn into_finding(self, document: std::path::PathBuf) -> super::_error::Finding {
+        super::_error::Finding {
+            document,
+            key: self.key,
+            kind: self.kind,
+            message: self.message,
+            door: self.door,
         }
     }
 }

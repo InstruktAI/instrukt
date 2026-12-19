@@ -151,12 +151,7 @@ pub fn inspect_global_backup(home: &Home) -> Result<BackupAdmission, ConfigError
     if !key_findings.is_empty() {
         let findings = key_findings
             .into_iter()
-            .map(|finding| Finding {
-                document: path.clone(),
-                key: finding.key,
-                kind: finding.kind,
-                message: finding.message,
-            })
+            .map(|finding| finding.into_finding(path.clone()))
             .collect();
         return Ok(BackupAdmission::Withheld(findings));
     }

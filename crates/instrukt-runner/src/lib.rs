@@ -45,6 +45,7 @@ pub mod events;
 pub mod executions;
 pub mod feedback;
 pub mod fleet_attention;
+pub mod github;
 pub mod github_mention;
 pub mod history;
 pub mod host_resources;

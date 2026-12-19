@@ -181,6 +181,7 @@ pub(super) fn local_material_in(
             key: "repository".into(),
             kind: FindingKind::LeavesTheComputer,
             message,
+            door: super::_error::FindingDoor::ConfigValidate,
         });
     }
     let tracked = !crate::git::run(dir, ["ls-files", "--", COMPANY_DOCUMENT])?
@@ -200,6 +201,7 @@ pub(super) fn local_material_in(
             key: "repository".into(),
             kind: FindingKind::CompanyDocumentNotTracked,
             message,
+            door: super::_error::FindingDoor::ConfigValidate,
         });
     }
     Ok(found)

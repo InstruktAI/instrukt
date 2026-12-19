@@ -275,7 +275,7 @@ mod tests {
     use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
     use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
     use instrukt_runtime::{
-        Conversation, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+        DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
         ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation,
         SendEvidence, Thread,
     };
@@ -452,9 +452,6 @@ mod tests {
             unreachable!()
         }
         fn read_state(&self, _: &SessionRef) -> Result<Thread, RuntimeError> {
-            unreachable!()
-        }
-        fn read_conversation(&self, _: &SessionRef) -> Result<Conversation, RuntimeError> {
             unreachable!()
         }
         fn thread_link(&self, _: &SessionRef) -> Result<Option<String>, RuntimeError> {

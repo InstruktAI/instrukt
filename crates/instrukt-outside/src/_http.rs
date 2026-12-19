@@ -130,6 +130,8 @@ pub async fn read_bounded_body(
 }
 
 static SHARED_NO_REDIRECT_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static SHARED_SINGLE_SEND_NO_REDIRECT_CLIENT: OnceLock<Result<reqwest::Client, String>> =
+    OnceLock::new();
 
 fn client_builder(config: &ClientConfig) -> reqwest::ClientBuilder {
     ensure_crypto_provider();
@@ -188,6 +190,27 @@ pub fn shared_no_redirect_client() -> io::Result<reqwest::Client> {
     }
 }
 
+/// Returns a process-wide cached single-send `reqwest::Client` with workspace
+/// defaults, redirects disabled, `reqwest::retry::never()`, and no default
+/// request timeout so callers apply their own per-request timeout.
+pub fn shared_single_send_no_redirect_client() -> io::Result<reqwest::Client> {
+    match SHARED_SINGLE_SEND_NO_REDIRECT_CLIENT.get_or_init(|| {
+        ensure_crypto_provider();
+        reqwest::Client::builder()
+            .connect_timeout(ClientConfig::default().connect_timeout)
+            .user_agent(ClientConfig::default().user_agent)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()
+            .map_err(|error| error.to_string())
+    }) {
+        Ok(client) => Ok(client.clone()),
+        Err(message) => Err(io::Error::other(format!(
+            "cannot build shared single-send HTTP client: {message}"
+        ))),
+    }
+}
+
 /// Whether a `reqwest::Error` indicates the request could have reached the
 /// wire rather than failing during request building or connection setup.
 pub fn reqwest_error_reached_wire(error: &reqwest::Error) -> bool {
@@ -219,25 +242,6 @@ pub fn error_chain_reached_wire(error: &(dyn std::error::Error + 'static)) -> bo
         current = cur.source();
     }
     true
-}
-
-/// Whether an [`octocrab::Error`] indicates the request could have reached the
-/// wire rather than failing while building the request, authenticating locally,
-/// or opening the transport connection.
-pub fn octocrab_error_reached_wire(error: &octocrab::Error) -> bool {
-    match error {
-        octocrab::Error::JWT { .. }
-        | octocrab::Error::UriParse { .. }
-        | octocrab::Error::Uri { .. }
-        | octocrab::Error::Installation { .. }
-        | octocrab::Error::InstallationTokenInvalidAuth { .. }
-        | octocrab::Error::InvalidHeaderValue { .. }
-        | octocrab::Error::Http { .. }
-        | octocrab::Error::Encoder { .. } => false,
-        octocrab::Error::Reqwest { source, .. } => reqwest_error_reached_wire(source),
-        octocrab::Error::Service { source, .. } => error_chain_reached_wire(source.as_ref()),
-        _ => true,
-    }
 }
 
 /// Sends a `reqwest::RequestBuilder` and records the HTTP response (or
@@ -758,13 +762,5 @@ mod tests {
         let err = client.get("not a valid url").send().await.unwrap_err();
         assert!(!super::reqwest_error_reached_wire(&err));
         assert!(!super::error_chain_reached_wire(&err));
-    }
-
-    #[test]
-    fn octocrab_invalid_base_uri_did_not_reach_wire() {
-        let Err(err) = octocrab::Octocrab::builder().base_uri("://bad uri") else {
-            panic!("invalid base_uri should fail");
-        };
-        assert!(!super::octocrab_error_reached_wire(&err));
     }
 }

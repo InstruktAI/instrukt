@@ -2,7 +2,7 @@
 //! strictly isolated behind optional `ColdTextSource` (`history`) and `Purge` (`thread-retention`).
 //! Zero live operational paths call into this module.
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -280,8 +280,6 @@ struct Row {
 struct Position {
     version: u8,
     loaded: BTreeMap<String, Fingerprint>,
-    #[serde(default)]
-    observed: BTreeSet<String>,
     after: Option<String>,
     incarnation: Option<SourceIncarnation>,
 }
@@ -291,7 +289,6 @@ impl Default for Position {
         Self {
             version: 3,
             loaded: BTreeMap::new(),
-            observed: BTreeSet::new(),
             after: None,
             incarnation: None,
         }
@@ -300,11 +297,8 @@ impl Default for Position {
 
 fn migrate_position(position: Option<&SourcePosition>) -> Result<Position, SourceError> {
     match position {
-        None => Ok(Position::default()),
-        Some(p) if p.value()["version"] == 1 => Ok(Position::default()),
-        Some(p) if p.value()["version"] == 2 => Ok(Position::default()),
         Some(p) if p.value()["version"] == 3 => Ok(serde_json::from_value(p.value().clone())?),
-        _ => Err(source_error("unknown source-position version")),
+        _ => Ok(Position::default()),
     }
 }
 
@@ -459,7 +453,7 @@ fn rows(db: &Connection, thread: &str, projections: &[Projection]) -> Result<Row
 }
 
 /// Removes captured-context payloads from a T3 message's native record.
-pub fn without_captured_context(message: &mut Value) {
+fn without_captured_context(message: &mut Value) {
     let Some(records) = message
         .pointer_mut("/context/records")
         .and_then(Value::as_array_mut)
@@ -489,7 +483,7 @@ pub fn without_captured_context(message: &mut Value) {
 }
 
 /// Whether `message`, a T3 message's native record, is T3's report that a background command finished.
-pub fn reports_background_command(message: &Value) -> bool {
+fn reports_background_command(message: &Value) -> bool {
     matches!(
         message
             .pointer("/notification/source/kind")
@@ -670,7 +664,6 @@ impl T3Conversations {
             *self.pass.borrow_mut() = None;
             return Ok(Step::End);
         };
-        state.observed.insert(thread.clone());
         state.after = Some(thread.clone());
         Ok(Step::Read(thread.clone()))
     }
@@ -751,7 +744,6 @@ impl ColdTextSource for T3Conversations {
             };
             *self.pass.borrow_mut() = None;
         }
-        state.observed.extend(state.loaded.keys().cloned());
         let changes = self.texts(position, state)?;
         if incarnation(&self.path)? != before {
             *self.pass.borrow_mut() = None;

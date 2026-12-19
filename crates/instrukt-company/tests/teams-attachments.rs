@@ -40,10 +40,10 @@ use instrukt_runner::interfaces::{
     CompanyPorts, CompanyStart, ConversationConsumerContext, ConversationPublisher,
 };
 use instrukt_runner::runtime::{
-    Capability, Conversation as RuntimeConversation, DeliveryRealization, DispatchError,
-    ExecutionRootMode, ExecutionRootStatus, Presence, ProviderSnapshot, RuntimeAdapter,
-    RuntimeError, RuntimeFactory, RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence,
-    SessionState, Thread, ThreadLifecycle, TurnFile,
+    Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+    Presence, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory, RuntimeRegistry,
+    RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread, ThreadLifecycle,
+    TurnFile,
 };
 use jiff::Timestamp;
 use serde_json::json;
@@ -484,7 +484,6 @@ impl RuntimeAdapter for RecordingAdapter {
             session: session.clone(),
             project_id: None,
             title: Some("Acme".into()),
-            semantic_key: None,
             lifecycle: ThreadLifecycle::from_observation(
                 SessionState::Running,
                 Presence::Present,
@@ -502,19 +501,10 @@ impl RuntimeAdapter for RecordingAdapter {
             run_id: Some("run-1".to_owned()),
             recent_turns: Vec::new(),
             activity: None,
-            native_details: serde_json::Value::Null,
         })
     }
     fn read_state_within(&self, session: &SessionRef, _: Duration) -> Result<Thread, RuntimeError> {
         self.read_state(session)
-    }
-    fn read_conversation(&self, session: &SessionRef) -> Result<RuntimeConversation, RuntimeError> {
-        Ok(RuntimeConversation {
-            session: session.clone(),
-            messages: Vec::new(),
-            limit: 0,
-            bounded: false,
-        })
     }
     fn send_certainly_rejected(&self, _: &SessionRef, _: &RuntimeError) -> bool {
         false

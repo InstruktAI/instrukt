@@ -157,12 +157,6 @@ impl RuntimeAdapter for StubAdapter {
     ) -> Result<(), DispatchError> {
         Ok(())
     }
-    fn read_conversation(
-        &self,
-        _session: &SessionRef,
-    ) -> Result<instrukt_runtime::Conversation, instrukt_runtime::RuntimeError> {
-        Err(instrukt_runtime::RuntimeError::Refused("unused".into()))
-    }
     fn send(
         &self,
         _session: &SessionRef,
@@ -188,7 +182,6 @@ impl RuntimeAdapter for StubAdapter {
             session: session.clone(),
             project_id: None,
             title: None,
-            semantic_key: None,
             lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(state, presence, None)?,
             branch: None,
             worktree: None,
@@ -201,7 +194,6 @@ impl RuntimeAdapter for StubAdapter {
             run_id: None,
             activity: None,
             recent_turns: Vec::new(),
-            native_details: serde_json::Value::Null,
         })
     }
 }

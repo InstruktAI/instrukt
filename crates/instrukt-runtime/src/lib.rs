@@ -15,11 +15,10 @@ pub use _error::{DispatchError, ExecutionRootCause, RuntimeError};
 pub use _lifecycle::ThreadLifecycle;
 pub use _registry::{RuntimeFactory, RuntimeRegistry};
 pub use _types::{
-    ActiveTurn, AssignmentEvidence, Capability, CapacityOutcome, CapacityResult, Conversation,
-    DeliveryRealization, ExecutionRootMode, ExecutionRootStatus, InputObservation, InputState,
-    LaunchInteractionMode, LaunchRuntimeMode, Message, NativeActivity, NativeLaunch,
-    ObservedSnapshot, ObservedTurn, OpeningInput, OpeningText, Presence, ProviderFacts,
-    ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, ReportedModel, ResolvedLaunchModes, RuntimeStart,
-    SelectionOperation, SendEvidence, SessionState, Thread, TurnFile, TurnState, UsageWindow,
-    WorktreeActivity, WorktreeRequest, thread_title,
+    ActiveTurn, Capability, CapacityOutcome, CapacityResult, DeliveryRealization,
+    ExecutionRootMode, ExecutionRootStatus, InputObservation, InputState, LaunchInteractionMode,
+    LaunchRuntimeMode, NativeActivity, NativeLaunch, ObservedSnapshot, ObservedTurn, OpeningInput,
+    OpeningText, Presence, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, ReportedModel,
+    ResolvedLaunchModes, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread,
+    TurnFile, TurnState, UsageWindow, WorktreeActivity, WorktreeRequest,
 };

@@ -19,7 +19,7 @@ use instrukt_runner::interfaces::{
     MentionStanding, MentionStandingMap, PendingGitHubMention,
 };
 use instrukt_runner::state::StateError;
-use instrukt_screening::{SafeOutcome, is_safe_metered};
+use instrukt_screening::{SafeOutcome, is_safe};
 use serde_json::{Value, json};
 
 use super::_error::WorkError;
@@ -1346,12 +1346,11 @@ fn screen_context_window(
                 });
             }
             ContextTrust::Outside => {
-                match is_safe_metered(
+                match is_safe(
                     admission,
                     &comment.stripped_body,
                     gate,
-                    meter,
-                    "work.github_mentions",
+                    Some((meter, "work.github_mentions")),
                     CallerWait::Within(Duration::ZERO),
                     &|| false,
                 ) {

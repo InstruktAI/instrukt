@@ -1433,12 +1433,7 @@ pub(crate) fn verify_bound(
     session: &SessionRef,
     thread: &Thread,
 ) -> Result<(), SessionsError> {
-    if &thread.session != session
-        || thread
-            .semantic_key
-            .as_ref()
-            .is_some_and(|key| key != &request.key)
-    {
+    if &thread.session != session {
         return Err(conflict(&request.key, [session, &thread.session]));
     }
     adapter.verify_placement(request, thread)?;
@@ -1974,12 +1969,6 @@ mod tests {
             ) -> Result<(), DispatchError> {
                 Ok(())
             }
-            fn read_conversation(
-                &self,
-                _session: &SessionRef,
-            ) -> Result<crate::runtime::Conversation, RuntimeError> {
-                Err(RuntimeError::Refused("unused".into()))
-            }
             fn send(&self, _session: &SessionRef, _text: &str) -> Result<(), RuntimeError> {
                 Ok(())
             }
@@ -1999,7 +1988,6 @@ mod tests {
                     session: session.clone(),
                     project_id: Some("proj-1".into()),
                     title: Some("Conversation".into()),
-                    semantic_key: None,
                     worktree: None,
                     branch: None,
                     provider: None,
@@ -2016,7 +2004,6 @@ mod tests {
                         active_turn,
                     )?,
                     recent_turns: Vec::new(),
-                    native_details: serde_json::Value::Null,
                 })
             }
         }

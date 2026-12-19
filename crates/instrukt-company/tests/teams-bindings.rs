@@ -42,10 +42,10 @@ use instrukt_runner::interfaces::{
     CompanyPorts, CompanyStart, ConversationConsumerContext, ConversationPublisher,
 };
 use instrukt_runner::runtime::{
-    Capability, Conversation as RuntimeConversation, DeliveryRealization, DispatchError,
-    ExecutionRootMode, ExecutionRootStatus, Presence, ProviderSnapshot, RuntimeAdapter,
-    RuntimeError, RuntimeFactory, RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence,
-    SessionState, Thread, ThreadLifecycle, TurnFile,
+    Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+    Presence, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory, RuntimeRegistry,
+    RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread, ThreadLifecycle,
+    TurnFile,
 };
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{mpsc, watch};
@@ -441,7 +441,6 @@ impl ConversationPublisher for NoopPublisher {
 struct MultiSessionAdapter {
     next_id: AtomicUsize,
     created: Mutex<Vec<SessionRef>>,
-    keys: Mutex<std::collections::HashMap<SessionRef, String>>,
     sent: Mutex<Vec<(SessionRef, String)>>,
     on_dispatched: Mutex<Option<watch::Sender<bool>>>,
 }
@@ -451,7 +450,6 @@ impl MultiSessionAdapter {
         Self {
             next_id: AtomicUsize::new(1),
             created: Mutex::new(Vec::new()),
-            keys: Mutex::new(std::collections::HashMap::new()),
             sent: Mutex::new(Vec::new()),
             on_dispatched: Mutex::new(None),
         }
@@ -533,9 +531,6 @@ impl RuntimeAdapter for MultiSessionAdapter {
         if let Ok(mut list) = self.created.lock() {
             list.push(session.clone());
         }
-        if let Ok(mut map) = self.keys.lock() {
-            map.insert(session.clone(), request.key.clone());
-        }
         self.signal_dispatched();
         Ok(session)
     }
@@ -599,16 +594,10 @@ impl RuntimeAdapter for MultiSessionAdapter {
         Ok(())
     }
     fn read_state(&self, session: &SessionRef) -> Result<Thread, RuntimeError> {
-        let semantic_key = self
-            .keys
-            .lock()
-            .ok()
-            .and_then(|map| map.get(session).cloned());
         Ok(Thread {
             session: session.clone(),
             project_id: Some("proj-1".into()),
             title: Some("Acme".into()),
-            semantic_key,
             lifecycle: ThreadLifecycle::from_observation(
                 SessionState::InputReady,
                 Presence::Present,
@@ -626,19 +615,10 @@ impl RuntimeAdapter for MultiSessionAdapter {
             run_id: Some("run-1".to_owned()),
             recent_turns: Vec::new(),
             activity: None,
-            native_details: serde_json::Value::Null,
         })
     }
     fn read_state_within(&self, session: &SessionRef, _: Duration) -> Result<Thread, RuntimeError> {
         self.read_state(session)
-    }
-    fn read_conversation(&self, session: &SessionRef) -> Result<RuntimeConversation, RuntimeError> {
-        Ok(RuntimeConversation {
-            session: session.clone(),
-            messages: Vec::new(),
-            limit: 0,
-            bounded: false,
-        })
     }
     fn send_certainly_rejected(&self, _: &SessionRef, _: &RuntimeError) -> bool {
         false

@@ -924,12 +924,7 @@ fn check_curation_prerequisites(
 fn to_findings(document: &Path, key_findings: Vec<KeyFinding>) -> Vec<Finding> {
     key_findings
         .into_iter()
-        .map(|finding| Finding {
-            document: document.to_path_buf(),
-            key: finding.key,
-            kind: finding.kind,
-            message: finding.message,
-        })
+        .map(|finding| finding.into_finding(document.to_path_buf()))
         .collect()
 }
 

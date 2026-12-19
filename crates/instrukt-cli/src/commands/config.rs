@@ -294,6 +294,7 @@ pub(crate) fn review_readiness_finding(
         key: config::REVIEW_AUTOMATIC_KEY.to_owned(),
         kind: config::FindingKind::AutomaticReviewNotReady,
         message,
+        door: config::FindingDoor::ConfigValidate,
     }))
 }
 

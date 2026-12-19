@@ -29,10 +29,10 @@ use instrukt_runner::interfaces::{
     CompanyPorts, CompanyStart, ConversationConsumerContext, ConversationPublisher,
 };
 use instrukt_runner::runtime::{
-    Capability, Conversation as RuntimeConversation, DeliveryRealization, DispatchError,
-    ExecutionRootMode, ExecutionRootStatus, ObservedTurn, Presence, ProviderSnapshot,
-    RuntimeAdapter, RuntimeError, RuntimeFactory, RuntimeRegistry, RuntimeStart,
-    SelectionOperation, SendEvidence, SessionState, Thread, ThreadLifecycle, TurnState,
+    Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+    ObservedTurn, Presence, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory,
+    RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread,
+    ThreadLifecycle, TurnState,
 };
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{mpsc, watch};
@@ -298,14 +298,6 @@ impl RuntimeAdapter for StubAdapter {
     ) -> Result<Thread, RuntimeError> {
         self.read_state(session)
     }
-    fn read_conversation(&self, session: &SessionRef) -> Result<RuntimeConversation, RuntimeError> {
-        Ok(RuntimeConversation {
-            session: session.clone(),
-            messages: Vec::new(),
-            limit: 0,
-            bounded: false,
-        })
-    }
     fn send_certainly_rejected(&self, _session: &SessionRef, error: &RuntimeError) -> bool {
         matches!(error, RuntimeError::CommandPreviouslyRejected { .. })
     }
@@ -403,7 +395,6 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
         session: session.clone(),
         project_id: None,
         title: Some("Acme".into()),
-        semantic_key: None,
         lifecycle: ThreadLifecycle::from_observation(
             SessionState::InputReady,
             Presence::Present,
@@ -428,7 +419,6 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
             },
         }],
         activity: None,
-        native_details: serde_json::Value::Null,
     };
     let adapter: Arc<dyn RuntimeAdapter> = Arc::new(StubAdapter { thread });
     let runtimes = RuntimeRegistry::new().with(Arc::new(StubRuntimeFactory { adapter }));

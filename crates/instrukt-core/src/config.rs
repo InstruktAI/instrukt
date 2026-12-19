@@ -93,7 +93,7 @@ pub use _disk_headroom::{
     MIN_DISK_HEADROOM_FLOOR_GIB, RUNNER_DISK_HEADROOM_FLOOR_KEY,
 };
 pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
-pub use _error::{ConfigError, Finding, FindingKind, Findings};
+pub use _error::{ConfigError, Finding, FindingDoor, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};
 pub use _feedback::{
     FEEDBACK_KEY, FEEDBACK_OFF, FEEDBACK_UPSTREAM, FeedbackAdmission, FeedbackCurationConfig,

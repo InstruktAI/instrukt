@@ -897,7 +897,7 @@ pub(crate) fn conditional_get(
                         Ok(resp) => resp,
                         Err(e) => {
                             if let Some(m) = &meter_inner
-                                && instrukt_outside::http::octocrab_error_reached_wire(&e)
+                                && crate::github::octocrab_error_reached_wire(&e)
                             {
                                 m.record_transport_failure(&call_key_inner, m.now());
                             }

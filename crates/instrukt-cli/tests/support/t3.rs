@@ -192,7 +192,8 @@ def sync_inputs(updated: Thread | None = None) -> None:
         connection.execute('CREATE TABLE IF NOT EXISTS projection_projects(project_id TEXT PRIMARY KEY,workspace_root TEXT NOT NULL,deleted_at TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_command_receipts (command_id TEXT PRIMARY KEY, aggregate_kind TEXT, aggregate_id TEXT, command_type TEXT, status TEXT)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,payload_json TEXT)')
-        connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs (run_id TEXT,thread_id TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id))')
+        connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs (run_id TEXT,thread_id TEXT,status TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id))')
+        connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,ordinal INTEGER NOT NULL DEFAULT 0,type TEXT NOT NULL DEFAULT \'\',status TEXT NOT NULL DEFAULT \'completed\',updated_at TEXT NOT NULL DEFAULT \'\',payload_json TEXT NOT NULL)')
         connection.execute('CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,project_id TEXT,title TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT)')
         def upsert(table, values):
             columns=[row[1] for row in connection.execute('PRAGMA table_info('+table+')') if row[1] in values]
@@ -976,7 +977,7 @@ impl FakeT3 {
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,project_id TEXT,title TEXT,created_at TEXT,updated_at TEXT,archived_at TEXT,deleted_at TEXT,payload_json TEXT);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_turn_items(turn_item_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,ordinal INTEGER NOT NULL DEFAULT 0,type TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'completed',updated_at TEXT NOT NULL DEFAULT '',payload_json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_messages(message_id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,payload_json TEXT);
-             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs(run_id TEXT,thread_id TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id));
+             CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runs(run_id TEXT,thread_id TEXT,status TEXT,payload_json TEXT,PRIMARY KEY(thread_id,run_id));
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_runtime_requests(runtime_request_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,status TEXT NOT NULL,payload_json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_subagents(subagent_id TEXT PRIMARY KEY,thread_id TEXT,child_thread_id TEXT,status TEXT,updated_at TEXT,payload_json TEXT);
              CREATE TABLE IF NOT EXISTS orchestration_v2_projection_context_transfers(context_transfer_id TEXT PRIMARY KEY,source_thread_id TEXT,target_thread_id TEXT,type TEXT,status TEXT,payload_json TEXT);

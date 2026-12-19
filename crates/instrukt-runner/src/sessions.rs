@@ -14,8 +14,8 @@ pub use instrukt_runtime::{ExecutionRootCause, RUNTIME_COMMAND_TIMEOUT, SessionS
 use crate::keyed;
 use crate::process::ProcessError;
 use crate::runtime::{
-    Capability, Conversation, Presence, RuntimeAdapter, RuntimeError, RuntimeRegistry,
-    RuntimeStart, WorktreeRequest,
+    Capability, Presence, RuntimeAdapter, RuntimeError, RuntimeRegistry, RuntimeStart,
+    WorktreeRequest,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,7 +381,7 @@ impl<'c> Sessions<'c> {
             selection: None,
             selection_evidence: None,
             checkout,
-            title: crate::runtime::thread_title(request.label, &key),
+            title: request.label.to_owned(),
             key,
             brief: if crate::control::Control::is_control_only(request.message) {
                 request.message.into()
@@ -605,10 +605,6 @@ impl<'c> Sessions<'c> {
                 None
             }
         }
-    }
-
-    pub fn conversation(&self, session: &SessionRef) -> Result<Conversation, SessionsError> {
-        Ok(self.adapter()?.read_conversation(session)?)
     }
 
     pub fn link(&self, a: &SessionRef, b: &SessionRef, remove: bool) -> Result<(), SessionsError> {

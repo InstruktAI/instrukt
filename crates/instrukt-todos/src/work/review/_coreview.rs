@@ -23,7 +23,7 @@ use instrukt_outside::CallerWait;
 use instrukt_runner::events::CoreviewSurface;
 use instrukt_runner::review::{PresenceAnswer, SessionPresence};
 use instrukt_runner::validators::{COREVIEW_PREFIX, RequestValidators};
-use instrukt_screening::{SafeOutcome, is_safe_metered};
+use instrukt_screening::{SafeOutcome, is_safe};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -1311,12 +1311,11 @@ fn assemble_and_screen_context(
                 body: comment.stripped_body.clone(),
             }),
             ContextTrust::Outside => {
-                match is_safe_metered(
+                match is_safe(
                     screening_admission,
                     &comment.stripped_body,
                     screening_gate,
-                    meter,
-                    "work.review.coreview",
+                    Some((meter, "work.review.coreview")),
                     CallerWait::Within(Duration::ZERO),
                     &|| false,
                 ) {

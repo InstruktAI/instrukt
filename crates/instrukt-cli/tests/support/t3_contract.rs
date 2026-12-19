@@ -431,11 +431,6 @@ pub fn observe(adapter: &T3, id: &str) -> Result<Value> {
             == SessionState::Gone,
         "unknown thread meaning"
     );
-    let conversation = adapter.read_conversation(&session)?;
-    ensure!(
-        conversation.messages.len() == 1,
-        "queued input must remain outside the recent transcript"
-    );
     let deferred_run = deferred
         .reference
         .as_deref()
@@ -448,14 +443,6 @@ pub fn observe(adapter: &T3, id: &str) -> Result<Value> {
         deferred_run != queued_run,
         "independent queued input reused the opening run"
     );
-    let messages = conversation
-        .messages
-        .iter()
-        .map(|message| -> Result<Value> {
-            Ok(json!({"role": message.role, "text": message.text,
-            "run": canonical_run(message.run_id.as_deref(), deferred_run, queued_run)?}))
-        })
-        .collect::<Result<Vec<_>>>()?;
     let inputs = json!({
         "deferred": {"state": input_state(deferred.state), "run": canonical_run(deferred.reference.as_deref(), deferred_run, queued_run)?},
         "queued": {"state": input_state(queued.state), "run": canonical_run(queued.reference.as_deref(), deferred_run, queued_run)?}
@@ -465,7 +452,6 @@ pub fn observe(adapter: &T3, id: &str) -> Result<Value> {
         "title_present":state.title.is_some(),"project_present":state.project_id.is_some(),
         "activity_present":state.activity.is_some(),"provider":state.provider,"model":state.model,
         "settled":state.settled,"worktree_present":state.worktree.is_some(),"branch_present":state.branch.is_some(),"title":state.title,
-        "transcript":{"session":conversation.session.to_string(),"limit":conversation.limit,"bounded":conversation.bounded,"messages":messages},
         "inputs":inputs,"relationships":input_relationships(id,deferred_run,queued_run)?}),
     )
 }

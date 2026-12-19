@@ -103,12 +103,11 @@ comes from or what its caller does with an unsafe verdict.
   - CLI command: `instrukt is-safe [<file>] [--json]` (reads stdin by default
     or when `<file>` is `-`; reads `<file>` when supplied; stateless, read-only).
   - Internal Rust functions of `instrukt-screening`:
-    - `call` takes the capability-free form of `LlmAdmission`, prompt,
-      answer bound, host gate, caller wait and stop signal. It returns
-      `Result<CallOutcome, CallDefect>`.
-    - `is_safe` takes the same admission and execution controls with text
-      in place of prompt and bound. It returns `Result<SafeOutcome, CallDefect>`.
-      Both operations have asynchronous and metered entry points.
+    - `is_safe` and `is_safe_async` take the capability-free form of
+      `LlmAdmission`, text, host gate, optional call meter and caller name,
+      caller wait, and stop signal, returning `Result<SafeOutcome, CallDefect>`.
+      Each invokes the crate-internal capability-free call client over the
+      admitted endpoints.
 - **Allowed dependencies** include `instrukt-core` for the typed
   capability-free admission and `instrukt-outside` for ordered calls,
   the HTTP adapter and client, metering and the runtime bridge.

@@ -2404,7 +2404,6 @@ dependencies = [
  "httpdate",
  "hyper-util",
  "jiff 0.2.39",
- "octocrab",
  "reqwest",
  "rustls",
  "thiserror 2.0.21",
