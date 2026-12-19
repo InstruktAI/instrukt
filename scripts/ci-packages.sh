@@ -51,6 +51,33 @@ elif [ -n "$mode" ] && [ "$mode" != workspace ]; then
     echo "::warning::unknown CI_RUST_MODE '$mode'; falling back to --workspace" >&2
 fi
 
+hostile_git_config=""
+cleanup() {
+    if [ -n "$hostile_git_config" ]; then
+        rm -f "$hostile_git_config"
+    fi
+}
+
+run_with_hostile_git_config() {
+    trap cleanup EXIT
+    trap 'cleanup; exit 129' HUP
+    trap 'cleanup; exit 130' INT
+    trap 'cleanup; exit 143' TERM
+    tmp_base=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
+    tmp_base=${tmp_base%/}
+    hostile_git_config=$(mktemp "${tmp_base:-/tmp}/instrukt-ci-gitconfig.XXXXXX")
+    cat > "$hostile_git_config" <<'EOF'
+[commit]
+	gpgsign = true
+[tag]
+	gpgsign = true
+[gpg]
+	program = /nonexistent/gpg
+EOF
+    unset GIT_CONFIG_SYSTEM
+    GIT_CONFIG_GLOBAL="$hostile_git_config" GIT_CONFIG_NOSYSTEM=1 "$@"
+}
+
 if [ "$action" = doctest ]; then
     if [ "$use_selected" = true ] && [ -z "$valid_libs" ]; then
         echo "no library targets in selected packages; skipping doctests"
@@ -67,7 +94,8 @@ if [ "$action" = doctest ]; then
     else
         set -- "$@" --workspace
     fi
-    exec "$@" --locked --doc
+    run_with_hostile_git_config "$@" --locked --doc
+    exit 0
 fi
 
 case "$action" in
@@ -96,5 +124,5 @@ clippy)
 nextest-archive)
     exec "$@" --locked --archive-file "$archive_file" ;;
 nextest-run)
-    exec "$@" --locked --profile ci ;;
+    run_with_hostile_git_config "$@" --locked --profile ci ;;
 esac

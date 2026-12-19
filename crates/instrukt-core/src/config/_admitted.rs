@@ -1427,15 +1427,14 @@ mod tests {
 
     fn commit_files(dir: &std::path::Path, files: &[(&str, &str)], message: &str) {
         if !dir.join(".git").exists() {
-            crate::git::run(dir, ["init", "--quiet", "--initial-branch=main"]).unwrap();
-            crate::git::run(dir, ["config", "user.email", "test@example.com"]).unwrap();
-            crate::git::run(dir, ["config", "user.name", "Test"]).unwrap();
+            crate::git::run_test_isolated(dir, ["init", "--quiet", "--initial-branch=main"])
+                .unwrap();
         }
         for (name, content) in files {
             std::fs::write(dir.join(name), content).unwrap();
-            crate::git::run(dir, ["add", *name]).unwrap();
+            crate::git::run_test_isolated(dir, ["add", *name]).unwrap();
         }
-        crate::git::run(dir, ["commit", "--quiet", "-m", message]).unwrap();
+        crate::git::run_test_isolated(dir, ["commit", "--quiet", "-m", message]).unwrap();
     }
 
     #[test]
