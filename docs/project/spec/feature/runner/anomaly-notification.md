@@ -67,7 +67,7 @@ whitespace-free episode key and a concise single-line summary within the
 command's limits.
 
 <!-- planned:external-pr-intake -->
-### Outside pull-request attention (planned)
+### Outside pull-request attention
 
 When contributor pull-request intake finishes Stages 1–3 for an open, undecided
 outside pull request (`project/instrukt/spec/feature/runner/contributor-pull-requests`),
