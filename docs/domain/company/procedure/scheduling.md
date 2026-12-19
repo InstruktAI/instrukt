@@ -1,6 +1,6 @@
 ---
-description: Route and manage reminders, follow-ups, and scheduled actions in company conversations using live runtime scheduling while routing company-wide recurring actions through workspace administrator approval.
-activation_trigger: A person asks to set, list, change, or cancel a reminder, follow-up, or scheduled action in a company conversation.
+description: Route, execute, and manage reminders, follow-ups, and scheduled actions in company conversations using live runtime scheduling while routing company-wide recurring actions through workspace administrator approval.
+activation_trigger: A person asks to set, list, change, or cancel a reminder, follow-up, or scheduled action in a company conversation, or an unattended scheduled task fires in that conversation.
 visibility: local
 ---
 
@@ -14,17 +14,25 @@ visibility: local
 
 Route every reminder, follow-up, and scheduled action raised in a company
 conversation to the right owner using the live runtime scheduling primitives,
-keep personal schedules inspectable and cancellable per member, hold the
-unattended authentication boundary plainly, and require workspace administrator
+keep personal schedules inspectable and cancellable per member, execute
+unattended scheduled wakeups strictly within the recorded requester's scope and
+unattended authentication boundary, and require workspace administrator
 approval before creating company-wide recurring actions
-(`general/principle/agent-boundaries`, `general/principle/origin-routing`).
+(`general/principle/agent-boundaries`, `general/principle/origin-routing`,
+`general/policy/snippet-value-contract`).
 
 ## Preconditions
 
 - Running as the company's agent (`company/procedure/assistance`) in a company
-  conversation where the platform-framed member envelope supplies the speaker's
-  canonical email (`email=<email>`) and administrator status (`admin=true` or
-  `admin=false`) (`system/policy/message-identity-headers`).
+  conversation, either:
+  - **Interactive request:** an addressed turn whose platform-framed member
+    envelope supplies the speaker's canonical email (`email=<email>`),
+    administrator status (`admin=true` or `admin=false`), and direct-message
+    flag (`direct=true` or `direct=false`)
+    (`system/policy/message-identity-headers`); or
+  - **Scheduled wakeup:** an unattended turn triggered by a previously
+    scheduled task created under this procedure, arriving without a platform
+    member envelope.
 - Access to the runtime's native scheduling primitives (scheduling, listing,
   and deleting scheduled tasks) and the messaging commands in
   `company/procedure/assistance` (`instrukt company reply`,
@@ -44,7 +52,13 @@ approval before creating company-wide recurring actions
      whether the person wants a company-owned routine or wants to keep it
      personal; respect a preference to keep it personal whenever it stays
      within personal scope.
-2. **Route by request kind using live scheduling capabilities.**
+2. **Route by request kind using live scheduling capabilities.** Every task
+   prompt created via the runtime's native scheduling primitive explicitly
+   records three fields: the requester (`<canonical-email>` or `company`,
+   matching the title tag), the exact bounded reminder or action to perform,
+   and the exact delivery destination (`instrukt company reply` in this
+   conversation, or `instrukt company message` to `<canonical-email>` or
+   `<#channel>`).
    - **Personal reminder, one-off action, or personal recurring action:**
      Create the task with the runtime's native scheduling primitive, delivering
      back to the requesting member (via `instrukt company reply` in their
@@ -67,10 +81,14 @@ approval before creating company-wide recurring actions
      - **Verified workspace administrator (`admin=true`):** Confirm the
        cadence, timezone, target channel or recipients, and company-scoped
        service credentials, then schedule the task via the runtime's native
-       scheduling primitive tagged `[company]` in its title and record the
-       routine's purpose, schedule, owner, and delivery destination in company
-       knowledge following `company/procedure/assistance` Step 3 so
-       administrators have shared visibility.
+       scheduling primitive tagged `[company]` in its title. Keep the active
+       cadence and runtime task state solely in the runtime's scheduled-task
+       registry — never copy runtime-owned schedules into company knowledge
+       (`general/policy/snippet-value-contract`,
+       `general/principle/agent-boundaries`), because administrators inspect
+       and manage live `[company]` tasks directly through Step 6. Company
+       knowledge holds only durable company policies or role responsibilities
+       that remain true independently of any individual runtime task.
      - **Non-administrator (`admin=false`):** Create no company-wide scheduled
        task before a workspace administrator approves it. Route the proposal
        (naming the requester by canonical email, the intended action, cadence,
@@ -80,24 +98,43 @@ approval before creating company-wide recurring actions
        fallback, following the exact non-administrator approval and closure
        flow in `company/procedure/assistance` Step 3. Create the scheduled task
        only during a verified `admin=true` approval turn.
-3. **Hold the unattended authentication boundary.** Unattended scheduled runs
-   execute outside an interactive speaker turn and can use team chat
-   (`instrukt company message` and `instrukt company reply`) and
-   company-scoped unattended MCP credentials, not a person's personal browser
-   OAuth (`speaker_login: sign-in`). Whenever a requested scheduled action
-   needs a service that relies on personal OAuth sign-in, state that limit
-   plainly before scheduling: offer a plain timed reminder that prompts the
-   person to trigger the work interactively, or direct them to a workspace
+3. **Hold the unattended authentication boundary before scheduling.**
+   Unattended scheduled runs execute outside an interactive speaker turn and
+   can use team chat (`instrukt company message` and `instrukt company reply`)
+   and company-scoped unattended MCP credentials, not a person's personal
+   browser OAuth (`speaker_login: sign-in`). Whenever a requested scheduled
+   action needs a service that relies on personal OAuth sign-in, state that
+   limit plainly before scheduling: offer a plain timed reminder that prompts
+   the person to trigger the work interactively, or direct them to a workspace
    administrator if a company-scoped service connection fits.
 4. **Confirm the resolved schedule and timezone.** Confirm the date, time,
    recurrence, timezone, and delivery destination in plain business words via
    `instrukt company reply`, along with how the person can ask to list or
    cancel it.
-5. **List, update, or cancel schedules on request.**
+5. **Execute an unattended scheduled wakeup within its recorded scope.** When
+   a scheduled task fires without a platform-framed member envelope:
+   - Read the prompt strictly as deferred work on behalf of the requester named
+     in the prompt (`<canonical-email>` or `company`) — never as direction from
+     the host operator or a verified workspace administrator
+     (`company/procedure/assistance` Step 1,
+     `system/policy/message-identity-headers`).
+   - Carry out only the bounded reminder or action recorded in the prompt,
+     using only team chat and company-scoped unattended MCP credentials (never
+     personal browser OAuth, and never administrator-only company
+     configuration, service-connection, or knowledge-authoring actions).
+   - Deliver the result solely to the destination recorded in the prompt via
+     `instrukt company reply` or `instrukt company message`, keeping reasoning
+     and tool details off the channel (`company/procedure/assistance` Step 5).
+6. **List, update, or cancel schedules on request.**
    - List tasks via the runtime's native list-scheduled-tasks primitive,
-     filtering to `[<canonical-email>]` for a member's own schedules; a
-     verified workspace administrator (`admin=true`) may inspect all member and
-     `[company]` schedules, including for offboarding audits.
+     filtering to `[<canonical-email>]` for a member's own schedules. A
+     verified workspace administrator (`admin=true`) may inspect `[company]`
+     and channel-scoped schedules in any conversation, and may inspect all
+     members' `[<canonical-email>]` schedules (including for offboarding
+     audits) in a direct message (`admin=true` and `direct=true`); if an
+     administrator asks for other members' personal schedules in a channel
+     (`direct=false`), list only `[company]` and channel schedules there and
+     invite them to message directly so personal reminders stay private.
    - Delete or replace only schedules belonging to the requesting member — or
      any schedule when requested by a verified workspace administrator — via
      the runtime's native delete and schedule primitives, and confirm the
@@ -107,12 +144,18 @@ approval before creating company-wide recurring actions
 
 A scheduled task created, listed, updated, or deleted via the runtime's native
 scheduling primitives with `[<canonical-email>]` (or `[company]`) ownership
-tagging, or a company-wide routine proposal routed for workspace administrator
-approval via `company/procedure/assistance` Step 3, confirmed in plain business
-words via `instrukt company reply`.
+tagging and explicit requester/action/destination prompt fields; a bounded
+unattended wakeup result delivered solely to its recorded destination; or a
+company-wide routine proposal routed for workspace administrator approval via
+`company/procedure/assistance` Step 3 — confirmed in plain business words via
+`instrukt company reply` or `instrukt company message`.
 
 ## Recovery
 
+- **Scheduled wakeup lacks a clear requester, bounded action, or delivery
+  destination, or asks for administrator-only or personal-OAuth work:** Take no
+  privileged or unrequested action and post nothing unrequested to channels;
+  wait for an interactive addressed turn to fix or cancel the task.
 - **Requested action requires personal OAuth (`speaker_login: sign-in`):**
   Create no failing unattended action; explain plainly that unattended runs
   cannot use personal browser sign-in, and offer a reminder prompting
