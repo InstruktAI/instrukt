@@ -2283,6 +2283,7 @@ dependencies = [
  "instrukt-outside",
  "instrukt-runner",
  "instrukt-runtime",
+ "instrukt-test-support",
  "jiff 0.2.39",
  "reqwest",
  "serde",

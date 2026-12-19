@@ -30,7 +30,6 @@ use instrukt_core::config::{
     install_connector_declarations, install_runtime_declarations,
 };
 use instrukt_core::fsx;
-use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
@@ -47,6 +46,7 @@ use instrukt_runner::runtime::{
     RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread, ThreadLifecycle,
     TurnFile,
 };
+use instrukt_test_support::repo;
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{mpsc, watch};
 
@@ -219,14 +219,12 @@ fn write_teams_home(home: &Home, company: &ProjectSlug, spec: TeamsHomeSpec<'_>)
         )?;
     }
     if !company_dir.join(".git").exists() {
-        git::run(&company_dir, ["init", "--quiet", "--initial-branch=main"])?;
-        git::run(&company_dir, ["config", "user.email", "test@example.com"])?;
-        git::run(&company_dir, ["config", "user.name", "Test"])?;
+        repo::git(&company_dir, ["init", "--quiet", "--initial-branch=main"])?;
     }
-    git::run(&company_dir, ["add", COMPANY_DOCUMENT])?;
-    let staged = git::run(&company_dir, ["diff", "--cached", "--name-only"])?;
+    repo::git(&company_dir, ["add", COMPANY_DOCUMENT])?;
+    let staged = repo::git(&company_dir, ["diff", "--cached", "--name-only"])?;
     if !staged.trim().is_empty() {
-        git::run(&company_dir, ["commit", "--quiet", "-m", "update company"])?;
+        repo::git(&company_dir, ["commit", "--quiet", "-m", "update company"])?;
     }
     fsx::write(
         home.index_file(),

@@ -33,5 +33,6 @@ workspace = true
 [dev-dependencies]
 insta.workspace = true
 instrukt-connector-teams.workspace = true
+instrukt-test-support.workspace = true
 tempfile.workspace = true
 tiny_http.workspace = true

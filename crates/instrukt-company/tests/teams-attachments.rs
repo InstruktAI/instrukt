@@ -30,7 +30,6 @@ use instrukt_core::config::{
     install_connector_declarations, install_runtime_declarations,
 };
 use instrukt_core::fsx;
-use instrukt_core::git;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
@@ -45,6 +44,7 @@ use instrukt_runner::runtime::{
     RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread, ThreadLifecycle,
     TurnFile,
 };
+use instrukt_test_support::repo;
 use jiff::Timestamp;
 use serde_json::json;
 use tiny_http::{Header, Response, Server};
@@ -615,11 +615,9 @@ fn deliver_group_turn(
             std::fs::Permissions::from_mode(0o600),
         )?;
     }
-    git::run(&company_dir, ["init", "--quiet", "--initial-branch=main"])?;
-    git::run(&company_dir, ["config", "user.email", "test@example.com"])?;
-    git::run(&company_dir, ["config", "user.name", "Test"])?;
-    git::run(&company_dir, ["add", COMPANY_DOCUMENT])?;
-    git::run(&company_dir, ["commit", "--quiet", "-m", "init"])?;
+    repo::git(&company_dir, ["init", "--quiet", "--initial-branch=main"])?;
+    repo::git(&company_dir, ["add", COMPANY_DOCUMENT])?;
+    repo::git(&company_dir, ["commit", "--quiet", "-m", "init"])?;
     fsx::write(
         home.index_file(),
         "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
