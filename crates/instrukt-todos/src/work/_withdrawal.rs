@@ -337,50 +337,21 @@ pub(super) fn delete_released_branch(root: &Path, branch: &ReleasedBranch) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::process::Command;
+    use instrukt_core::ids::CommitSha;
+    use instrukt_test_support::repo::TestRepo;
 
-    fn git_ok(dir: &Path, args: impl IntoIterator<Item = &'static str>) -> String {
-        let args: Vec<&str> = args.into_iter().collect();
-        let out = Command::new("git")
-            .args(&args)
-            .current_dir(dir)
-            .output()
-            .expect("git");
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    }
+    use super::{ReleasedBranch, delete_released_branch, ref_tip};
 
     #[test]
     fn compare_and_delete_preserves_branch_that_advanced_past_recorded_head() {
-        let temp = tempfile::tempdir().unwrap();
-        let repo = temp.path();
-        git_ok(repo, ["init", "-q", "-b", "main"]);
-        git_ok(repo, ["config", "user.email", "test@example.com"]);
-        git_ok(repo, ["config", "user.name", "Test"]);
-        std::fs::write(repo.join("a.txt"), "1\n").unwrap();
-        git_ok(repo, ["add", "."]);
-        git_ok(repo, ["commit", "-q", "-m", "init"]);
+        let fixture = TestRepo::new().unwrap();
+        fixture.commit("init").unwrap();
+        fixture.git(["checkout", "-q", "-b", "feat/work"]).unwrap();
+        let recorded = CommitSha::parse(&fixture.commit("recorded").unwrap()).unwrap();
+        let newer = CommitSha::parse(&fixture.commit("newer").unwrap()).unwrap();
+        fixture.git(["checkout", "-q", "main"]).unwrap();
 
-        git_ok(repo, ["checkout", "-q", "-b", "feat/work"]);
-        std::fs::write(repo.join("b.txt"), "2\n").unwrap();
-        git_ok(repo, ["add", "."]);
-        git_ok(repo, ["commit", "-q", "-m", "recorded"]);
-        let recorded =
-            instrukt_core::ids::CommitSha::parse(&git_ok(repo, ["rev-parse", "HEAD"])).unwrap();
-
-        std::fs::write(repo.join("c.txt"), "3\n").unwrap();
-        git_ok(repo, ["add", "."]);
-        git_ok(repo, ["commit", "-q", "-m", "newer"]);
-        let newer =
-            instrukt_core::ids::CommitSha::parse(&git_ok(repo, ["rev-parse", "HEAD"])).unwrap();
-        git_ok(repo, ["checkout", "-q", "main"]);
-
+        let repo = fixture.path();
         delete_released_branch(
             repo,
             &ReleasedBranch {
