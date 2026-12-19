@@ -379,30 +379,49 @@ fn run_clean_git(dir: &Path, args: &[&str]) -> Result<String, Box<dyn std::error
 /// Compiled version identity: workspace SemVer on stable builds,
 /// `<version>+edge.<sha12>` when `INSTRUKT_EDGE_SHA` is set, or
 /// `<version>+local.<sha40>` when `INSTRUKT_LOCAL_SHA` is set.
+/// Also emits `INSTRUKT_SOURCE_COMMIT` (40-char hex or empty) from
+/// `INSTRUKT_LOCAL_SHA`, `INSTRUKT_EDGE_SHA`, or optional `INSTRUKT_SOURCE_SHA`.
 fn build_version() -> Result<SourceIdentity, Box<dyn std::error::Error>> {
     const EDGE_SHA: &str = "INSTRUKT_EDGE_SHA";
     const LOCAL_SHA: &str = "INSTRUKT_LOCAL_SHA";
+    const SOURCE_SHA: &str = "INSTRUKT_SOURCE_SHA";
     writeln!(io::stdout(), "cargo::rerun-if-env-changed={EDGE_SHA}")?;
     writeln!(io::stdout(), "cargo::rerun-if-env-changed={LOCAL_SHA}")?;
+    writeln!(io::stdout(), "cargo::rerun-if-env-changed={SOURCE_SHA}")?;
 
     let version =
         env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
     let edge = read_optional_sha(EDGE_SHA)?;
     let local = read_optional_sha(LOCAL_SHA)?;
+    let explicit_source = read_optional_sha(SOURCE_SHA)?;
 
-    let (source, reported) = match (edge, local) {
+    let (source, reported, commit) = match (edge, local) {
         (Some(_), Some(_)) => {
             return Err(format!("{EDGE_SHA} and {LOCAL_SHA} cannot both be set").into());
         }
         (Some(sha), None) => {
+            if let Some(src) = explicit_source.as_deref()
+                && src != sha
+            {
+                return Err(
+                    format!("{SOURCE_SHA} ({src}) does not match {EDGE_SHA} ({sha})").into(),
+                );
+            }
             let reported = format!("{version}+edge.{}", &sha[..12]);
-            (SourceIdentity::Edge, reported)
+            (SourceIdentity::Edge, reported, Some(sha))
         }
         (None, Some(sha)) => {
+            if let Some(src) = explicit_source.as_deref()
+                && src != sha
+            {
+                return Err(
+                    format!("{SOURCE_SHA} ({src}) does not match {LOCAL_SHA} ({sha})").into(),
+                );
+            }
             let reported = format!("{version}+local.{sha}");
-            (SourceIdentity::Local(sha), reported)
+            (SourceIdentity::Local(sha.clone()), reported, Some(sha))
         }
-        (None, None) => (SourceIdentity::Stable, version),
+        (None, None) => (SourceIdentity::Stable, version, explicit_source),
     };
 
     if reported.is_empty()
@@ -418,6 +437,11 @@ fn build_version() -> Result<SourceIdentity, Box<dyn std::error::Error>> {
     writeln!(
         io::stdout(),
         "cargo::rustc-env=INSTRUKT_BUILD_VERSION={reported}"
+    )?;
+    writeln!(
+        io::stdout(),
+        "cargo::rustc-env=INSTRUKT_SOURCE_COMMIT={}",
+        commit.as_deref().unwrap_or("")
     )?;
     Ok(source)
 }

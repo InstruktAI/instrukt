@@ -8,6 +8,7 @@ instrukt: workspace envelope at [TMP]/home/.instrukt/workspaces/global/legacy/.m
 
 ---
 Install --check:
+reused: platform docs | [TMP]/home/.instrukt/docs | projects: instrukt-release | instrukt release 0.1.0 platform docs current
 unmet: workspace envelope ([TMP]/home/.instrukt/workspaces/.removed/global/old-work/content/.meta.yaml): schema_version 1 is older than this build's 2; run `instrukt install` to back it up and migrate it
 unmet: workspace envelope ([TMP]/home/.instrukt/workspaces/global/legacy/.meta.yaml): schema_version 1 is older than this build's 2; run `instrukt install` to back it up and migrate it
 ---

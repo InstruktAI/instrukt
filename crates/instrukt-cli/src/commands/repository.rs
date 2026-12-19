@@ -251,6 +251,10 @@ fn claims_lines(claims: &ClaimsPreview) -> Vec<String> {
         let what = match status {
             ClaimStatus::Free => "free; the sync claims it".to_owned(),
             ClaimStatus::Ours => "already owned by this project".to_owned(),
+            ClaimStatus::Release { version } => match version {
+                Some(v) => format!("held by instrukt release {v}; the sync supersedes it"),
+                None => "held by release platform docs; the sync supersedes it".to_owned(),
+            },
             ClaimStatus::OwnedBy(owner) => {
                 format!("owned by project `{owner}`; the sync would be refused")
             }

@@ -286,20 +286,43 @@ fn the_installed_wake_up_runs_due_work_under_its_missed_run_policy() {
     let mut settings: serde_yaml_ng::Value = serde_yaml_ng::from_str(&config).unwrap();
     settings["modules"]["history"] = false.into();
     std::fs::write(&config_file, serde_yaml_ng::to_string(&settings).unwrap()).unwrap();
+    crate::common::t3_readiness::update(&project.env, |snapshot| {
+        if let Some(providers) = snapshot.get_mut("providers").and_then(|v| v.as_array_mut()) {
+            providers.retain(|p| {
+                !matches!(
+                    p.get("driver").and_then(|d| d.as_str()),
+                    Some("antigravity" | "cursor" | "grok")
+                )
+            });
+        }
+    });
     project.env.run(project.env.home(), ["install"]).success();
     let calls = std::fs::read_to_string(stubs.join("calls")).unwrap();
     let registered = registered(&project.env, &calls);
 
     // The scheduler fires the registered wake-up with nobody at a runner:
-    // at 09:05 nothing is due; the computer is then off until 11:05, past
-    // several occurrences, and one catch-up run wakes the preparer in place.
+    // at 09:05 nothing is due (only the standing `integrator` published by
+    // `instrukt install` may start once for the todos project); the computer
+    // is then off until 11:05, past several occurrences, and one catch-up run
+    // wakes the preparer in place without starting another session.
     run_registered(
         &project.env,
         &registered,
         project.env.home(),
         "2030-01-06T09:05:00Z",
     );
-    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    let started_after_early = project.rt.started_count();
+    assert!(
+        project
+            .rt
+            .calls()
+            .iter()
+            .filter(|call| call.starts_with("thread start "))
+            .all(|call| call.contains("A developer conversation.")
+                || call.contains("--title integrator")),
+        "unexpected thread start at 09:05: {:?}",
+        project.rt.calls()
+    );
     assert_eq!(project.rt.sent_count(&preparer), 0);
     run_registered(
         &project.env,
@@ -307,7 +330,12 @@ fn the_installed_wake_up_runs_due_work_under_its_missed_run_policy() {
         project.env.home(),
         "2030-01-06T11:05:00Z",
     );
-    assert_eq!(project.rt.started_count(), 1, "{:?}", project.rt.calls());
+    assert_eq!(
+        project.rt.started_count(),
+        started_after_early,
+        "{:?}",
+        project.rt.calls()
+    );
     assert_eq!(project.rt.sent_count(&preparer), 1);
     insta::assert_snapshot!(
         "installed-catch-up",

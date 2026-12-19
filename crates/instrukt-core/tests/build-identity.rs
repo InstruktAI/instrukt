@@ -106,6 +106,7 @@ impl Probe {
         for key in [
             "INSTRUKT_EDGE_SHA",
             "INSTRUKT_LOCAL_SHA",
+            "INSTRUKT_SOURCE_SHA",
             "INSTRUKT_RELEASE_BUILD",
             "INSTRUKT_LOCAL_SOURCE_ROOT",
             "CARGO_CFG_DEBUG_ASSERTIONS",
@@ -144,6 +145,16 @@ fn emitted_version(output: &Output) -> String {
         .into_iter()
         .find_map(|line| {
             line.strip_prefix("cargo::rustc-env=INSTRUKT_BUILD_VERSION=")
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+}
+
+fn emitted_source_commit(output: &Output) -> String {
+    stdout_lines(output)
+        .into_iter()
+        .find_map(|line| {
+            line.strip_prefix("cargo::rustc-env=INSTRUKT_SOURCE_COMMIT=")
                 .map(str::to_owned)
         })
         .unwrap_or_default()
@@ -459,5 +470,65 @@ fn local_release_intent_rejects_named_branch_checkout() -> TestResult {
         ],
     )?;
     assert!(!out.status.success());
+    Ok(())
+}
+
+#[test]
+fn source_commit_follows_source_edge_and_local_shas_and_rejects_mismatch() -> TestResult {
+    let probe = Probe::new()?;
+    let sha_a = "a".repeat(40);
+    let sha_b = "b".repeat(40);
+
+    // Stable build with INSTRUKT_SOURCE_SHA emits the source commit without changing BUILD_VERSION.
+    let stable = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_SOURCE_SHA", OsString::from(&sha_a)),
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("1")),
+        ],
+    )?;
+    assert!(stable.status.success());
+    assert_eq!(emitted_version(&stable), "0.1.0");
+    assert_eq!(emitted_source_commit(&stable), sha_a);
+
+    // Edge build emits the full 40-char edge SHA as INSTRUKT_SOURCE_COMMIT.
+    let edge = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_EDGE_SHA", OsString::from(&sha_a)),
+            ("INSTRUKT_RELEASE_BUILD", OsString::from("1")),
+        ],
+    )?;
+    assert!(edge.status.success());
+    assert_eq!(emitted_source_commit(&edge), sha_a);
+
+    // Mismatched INSTRUKT_SOURCE_SHA and INSTRUKT_EDGE_SHA is refused.
+    let edge_mismatch = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_EDGE_SHA", OsString::from(&sha_a)),
+            ("INSTRUKT_SOURCE_SHA", OsString::from(&sha_b)),
+        ],
+    )?;
+    assert!(!edge_mismatch.status.success());
+
+    // Mismatched INSTRUKT_SOURCE_SHA and INSTRUKT_LOCAL_SHA is refused.
+    let local_mismatch = probe.run(
+        "release",
+        "0.1.0",
+        &[
+            ("INSTRUKT_LOCAL_SHA", OsString::from(&sha_a)),
+            ("INSTRUKT_SOURCE_SHA", OsString::from(&sha_b)),
+        ],
+    )?;
+    assert!(!local_mismatch.status.success());
+
+    // Plain development build without any SHA emits an empty INSTRUKT_SOURCE_COMMIT.
+    let dev = probe.run("debug", "0.1.0", &[])?;
+    assert!(dev.status.success());
+    assert_eq!(emitted_source_commit(&dev), "");
     Ok(())
 }

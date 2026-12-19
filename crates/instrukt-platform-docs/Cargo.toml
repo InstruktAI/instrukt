@@ -1,0 +1,14 @@
+[package]
+name = "instrukt-platform-docs"
+description = "Release-carried platform documentation embedded into the instrukt binary."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+include_dir.workspace = true
+
+[lints]
+workspace = true

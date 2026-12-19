@@ -58,6 +58,14 @@ pub const BUILD: BuildIdentity = if cfg!(instrukt_release_build) {
 /// `<version>+local.<sha40>` when compiled with `INSTRUKT_LOCAL_SHA`.
 pub const BUILD_VERSION: &str = env!("INSTRUKT_BUILD_VERSION");
 
+/// The 40-character lowercase hexadecimal source commit this binary was
+/// compiled from, when provided at build time (`INSTRUKT_LOCAL_SHA`,
+/// `INSTRUKT_EDGE_SHA`, or `INSTRUKT_SOURCE_SHA`).
+pub const BUILD_SOURCE_COMMIT: Option<&str> = match option_env!("INSTRUKT_SOURCE_COMMIT") {
+    Some(sha) if !sha.is_empty() => Some(sha),
+    _ => None,
+};
+
 /// The installer command printed when stored state requires a newer release.
 pub const INSTALLER_COMMAND: &str =
     "curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh";

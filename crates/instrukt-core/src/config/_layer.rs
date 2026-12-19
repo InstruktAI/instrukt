@@ -556,6 +556,15 @@ impl LayerInspection {
             return Ok(None);
         };
         let text = value.as_str().unwrap_or_default();
+        if text == crate::ids::RELEASE_OWNER {
+            return Err(ConfigError::InvalidValue {
+                key: "project".into(),
+                message: format!(
+                    "`{}` is reserved for release-carried platform documentation",
+                    crate::ids::RELEASE_OWNER
+                ),
+            });
+        }
         ProjectSlug::parse(text)
             .map(Some)
             .map_err(|source| ConfigError::Slug {

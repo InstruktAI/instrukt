@@ -719,3 +719,19 @@ pub trait OutsideCallsStanding: Send + Sync {
         now: jiff::Timestamp,
     ) -> Result<OutsideCallsReport, OutsideCallsStandingError>;
 }
+
+/// Release-carried platform documentation convergence and inspection port
+/// supplied by the CLI binary (which links the compiled platform docs crate)
+/// and invoked by `instrukt install` / `instrukt install --check`.
+pub trait ReleaseDocs: Send + Sync {
+    fn converge(
+        &self,
+        home: &crate::home::Home,
+        now: jiff::Timestamp,
+    ) -> Result<crate::publication::ReleaseDocsReport, crate::publication::SyncError>;
+
+    fn inspect(
+        &self,
+        home: &crate::home::Home,
+    ) -> Result<crate::publication::ReleaseDocsInspection, crate::publication::PublicationError>;
+}

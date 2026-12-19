@@ -15,7 +15,9 @@ use crate::home::Home;
 /// Inspects the committed tree's compressed units under `Lens::Current`,
 /// returning `Some(Refusal::Units(report))` whenever any in-scope unit is
 /// stale, missing, orphaned, or carries a finding.
-pub(super) fn check_units(committed: &Committed) -> Result<Option<Refusal>, PublicationError> {
+pub(in crate::publication) fn check_units(
+    committed: &Committed,
+) -> Result<Option<Refusal>, PublicationError> {
     let report = _units::inspect(committed, Lens::Current)?;
     Ok((report.outcome() != UnitsOutcome::NothingToCompress).then_some(Refusal::Units(report)))
 }
@@ -27,7 +29,7 @@ pub(super) fn check_units(committed: &Committed) -> Result<Option<Refusal>, Publ
 /// Checking all capped destinations regardless of whether each runtime is
 /// locally installed guarantees that over-cap `docs/system/` never publishes
 /// silently in CI or on machines lacking that runtime.
-pub(super) fn check_global_budgets(
+pub(in crate::publication) fn check_global_budgets(
     home: &Home,
     renderer: &Renderer<'_>,
 ) -> Result<Result<BTreeMap<String, GlobalFile>, Refusal>, PublicationError> {

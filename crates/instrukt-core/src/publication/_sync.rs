@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-mod _gates;
+pub(super) mod _gates;
 mod _project_docs;
 
 use super::_agents::{MergeRefusal, merge_key, targets};
@@ -30,13 +30,13 @@ use crate::index::GlobalIndex;
 use crate::interfaces::{Answer, CoreWiring};
 
 /// How long a sync waits for another sync to release the docs lock.
-const DOCS_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
+pub(super) const DOCS_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The docs lock's file name below the home's lock directory.
-const DOCS_LOCK: &str = "docs.lock";
+pub(super) const DOCS_LOCK: &str = "docs.lock";
 
 /// Generated collection output retired by the index-format transition.
-const RETIRED_COLLECTION: &str = "third-party";
+pub(super) const RETIRED_COLLECTION: &str = "third-party";
 
 /// What one sync is asked to do.
 #[derive(Clone, Copy)]
@@ -359,14 +359,14 @@ struct Prepared {
 }
 
 /// One global agent file a sync writes.
-struct GlobalWrite {
+pub(super) struct GlobalWrite {
     /// Where it is written: its home's folders resolved through their links.
-    at: PathBuf,
+    pub(super) at: PathBuf,
     /// Its path as the runtime's home names it.
-    path: PathBuf,
-    runtime: String,
-    instances: Vec<String>,
-    text: String,
+    pub(super) path: PathBuf,
+    pub(super) runtime: String,
+    pub(super) instances: Vec<String>,
+    pub(super) text: String,
 }
 
 fn publish(
@@ -495,7 +495,13 @@ fn publish(
     let holds_system = held
         .iter()
         .any(|d| Position::of_domain(d) == Position::System);
-    let cached_globals = if holds_system {
+    let release_owns_system = !holds_system
+        && owners.iter().any(|(d, owner)| {
+            Position::of_domain(d) == Position::System
+                && owner.is_release_owner()
+                && indexes.contains_key(d)
+        });
+    let cached_globals = if holds_system || (!home.is_development() && release_owns_system) {
         match _gates::check_global_budgets(home, &renderer)? {
             Ok(cached) => cached,
             Err(refusal) => return Ok(refused(refusal)),
@@ -509,7 +515,7 @@ fn publish(
         settings,
         links,
         findings,
-    } = if !home.is_development() && holds_system {
+    } = if !home.is_development() && (holds_system || release_owns_system) {
         let answer = wiring
             .configured_runtimes
             .as_ref()
@@ -701,12 +707,12 @@ pub(super) fn committed_index(
 /// What a publishing sync writes for the agent programs installed here, and
 /// what it reports about them without refusing.
 #[derive(Default)]
-struct GlobalPlan {
-    global: Vec<GlobalWrite>,
-    copies: Files<String>,
-    settings: Files<Vec<u8>>,
-    links: Vec<(PathBuf, PathBuf)>,
-    findings: Vec<SyncFinding>,
+pub(super) struct GlobalPlan {
+    pub(super) global: Vec<GlobalWrite>,
+    pub(super) copies: Files<String>,
+    pub(super) settings: Files<Vec<u8>>,
+    pub(super) links: Vec<(PathBuf, PathBuf)>,
+    pub(super) findings: Vec<SyncFinding>,
 }
 
 /// The global agent files of the agent runtimes the selected runtime
@@ -722,7 +728,7 @@ struct GlobalPlan {
 /// unit names its uncompressed copy, rendered with every source in prose and
 /// written once per runtime file name into the home's `rendered/` folder; a
 /// unit held in prose for a finding is reported.
-fn global_files(
+pub(super) fn global_files(
     home: &Home,
     renderer: &Renderer<'_>,
     answer: Option<Answer>,
@@ -980,7 +986,7 @@ fn remote_url(dir: &Path) -> Result<Option<String>, PublicationError> {
 }
 
 /// `path` relative to `root`, which contains it.
-fn relative_to(root: &Path, path: &Path) -> Result<PathBuf, PublicationError> {
+pub(super) fn relative_to(root: &Path, path: &Path) -> Result<PathBuf, PublicationError> {
     path.strip_prefix(root)
         .map(Path::to_path_buf)
         .map_err(|_| PublicationError::Unconfined {

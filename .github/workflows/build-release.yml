@@ -73,6 +73,9 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           # crates/instrukt-core/build.rs compiles it into instrukt --version.
           INSTRUKT_EDGE_SHA: ${{ inputs.edge_sha }}
+          # Exact commit compiled into BUILD_SOURCE_COMMIT (for release-carried
+          # platform docs provenance and eval fingerprints on stable builds).
+          INSTRUKT_SOURCE_SHA: ${{ github.sha }}
           # Marks a CI release build (one of the two lawful live-home release
           # sources under project/instrukt/policy/deployment-authority); macOS
           # and Linux x86-64 compile here while Linux ARM64 compiles in the
@@ -84,6 +87,7 @@ jobs:
         env:
           DEBIAN_IMAGE_CACHE_FILE: ${{ runner.temp }}/debian-12-slim.tar
           INSTRUKT_EDGE_SHA: ${{ inputs.edge_sha }}
+          INSTRUKT_SOURCE_SHA: ${{ github.sha }}
           INSTRUKT_RELEASE_BUILD: "1"
         run: scripts/build-linux-arm64-gnu.sh
       - name: package

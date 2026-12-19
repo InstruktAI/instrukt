@@ -684,6 +684,21 @@ pub(crate) fn judge(
             .and_then(Value::as_u64)
             .and_then(|found| schema_version_finding(found, kind)),
     );
+    if kind == LayerKind::Project
+        && value
+            .get("project")
+            .and_then(Value::as_str)
+            .is_some_and(|slug| slug == crate::ids::RELEASE_OWNER)
+    {
+        found.push(KeyFinding::new(
+            "project",
+            FindingKind::InvalidValue,
+            format!(
+                "`{}` is reserved for release-carried platform documentation; choose another project slug",
+                crate::ids::RELEASE_OWNER
+            ),
+        ));
+    }
     let effective = match kind {
         LayerKind::Global => effective_value(Some(value), None),
         LayerKind::Project => effective_value(global, Some(value)),

@@ -21,6 +21,9 @@ pub enum ClaimStatus {
     Free,
     /// This project owns it already.
     Ours,
+    /// Release-carried platform documentation holds it: a checkout sync
+    /// supersedes the release copy cleanly.
+    Release { version: Option<String> },
     /// Another project owns it: the sync would be refused.
     OwnedBy(ProjectSlug),
 }
@@ -84,9 +87,13 @@ pub fn preview_claims(
     runtimes: Option<&dyn ConfiguredAgentRuntimes>,
 ) -> Result<ClaimsPreview, PublicationError> {
     let owners = _tree::claims(home)?;
+    let release_version = super::ReleaseRecord::load(home)?.map(|r| r.version);
     let status = |domain: &DomainName| match owners.get(domain) {
         None => ClaimStatus::Free,
         Some(owner) if owner == project => ClaimStatus::Ours,
+        Some(owner) if owner.is_release_owner() => ClaimStatus::Release {
+            version: release_version.clone(),
+        },
         Some(owner) => ClaimStatus::OwnedBy(owner.clone()),
     };
     let mut positions = Vec::new();

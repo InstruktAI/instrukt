@@ -340,6 +340,24 @@ where
         Err(error) => return Err(error),
     };
     let runtimes = crate::runtimes::registry();
+    let release_docs = CompiledReleaseDocs {
+        caller_identity: match caller_lookup(ctx) {
+            Ok(identity) => identity,
+            Err(error) if check => {
+                tracing::debug!(event = "release_docs_inspection_without_caller", %error);
+                None
+            }
+            Err(error) => return Err(error),
+        },
+        configured_runtimes: match configured_runtimes(ctx) {
+            Ok(configured) => configured,
+            Err(error) if check => {
+                tracing::debug!(event = "release_docs_inspection_without_runtimes", %error);
+                None
+            }
+            Err(error) => return Err(error),
+        },
+    };
     action(&installation::Request {
         home: &ctx.home,
         cwd: &ctx.cwd,
@@ -361,8 +379,54 @@ where
         migrated: false,
         defer_runner_restart: false,
         meter: &ctx.meter,
+        release_docs: Some(&release_docs),
     })
     .map_err(Into::into)
+}
+
+struct CompiledReleaseDocs {
+    caller_identity: Option<Arc<dyn instrukt_core::interfaces::CallerIdentityLookup>>,
+    configured_runtimes: Option<Arc<dyn instrukt_core::interfaces::ConfiguredAgentRuntimes>>,
+}
+
+impl instrukt_core::interfaces::ReleaseDocs for CompiledReleaseDocs {
+    fn converge(
+        &self,
+        home: &instrukt_core::home::Home,
+        now: jiff::Timestamp,
+    ) -> Result<instrukt_core::publication::ReleaseDocsReport, instrukt_core::publication::SyncError>
+    {
+        let source = instrukt_core::publication::ReleaseDocsSource::from_entries(
+            instrukt_platform_docs::files()
+                .iter()
+                .map(|(path, bytes)| (path.as_str(), *bytes)),
+            instrukt_core::BUILD_VERSION,
+            instrukt_core::BUILD_SOURCE_COMMIT,
+        )?;
+        let wiring = CoreWiring {
+            caller_identity: self.caller_identity.clone(),
+            configured_runtimes: self.configured_runtimes.clone(),
+            ..CoreWiring::default()
+        };
+        instrukt_core::publication::converge_release_docs(home, &source, &wiring, now)
+    }
+
+    fn inspect(
+        &self,
+        home: &instrukt_core::home::Home,
+    ) -> Result<
+        instrukt_core::publication::ReleaseDocsInspection,
+        instrukt_core::publication::PublicationError,
+    > {
+        let source = instrukt_core::publication::ReleaseDocsSource::from_entries(
+            instrukt_platform_docs::files()
+                .iter()
+                .map(|(path, bytes)| (path.as_str(), *bytes)),
+            instrukt_core::BUILD_VERSION,
+            instrukt_core::BUILD_SOURCE_COMMIT,
+        )?;
+        instrukt_core::publication::inspect_release_docs(home, &source)
+    }
 }
 
 /// This `instrukt` binary.

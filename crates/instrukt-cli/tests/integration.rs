@@ -132,6 +132,8 @@ mod project_publication;
 mod pull_request_review;
 #[path = "cases/release-installer.rs"]
 mod release_installer;
+#[path = "cases/release-platform-docs.rs"]
+mod release_platform_docs;
 #[path = "cases/review-conversation.rs"]
 mod review_conversation;
 #[path = "cases/roles-and-capabilities.rs"]
