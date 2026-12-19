@@ -7,8 +7,9 @@ use super::_cold_history::{membership, packet_for};
 use super::_delivery::{opening_procedure, opening_procedure_for_role};
 use super::_ephemeral::EphemeralTracker;
 use super::_store::{
-    AttemptStatus, DispatchedTurn, TurnKey, TurnRecord, mark_replied, mark_retry_pending,
-    mark_settled, prune_settled_turns, record_dispatched,
+    AttemptStatus, DispatchedTurn, TurnKey, TurnRecord, ensure_binding, mark_replied,
+    mark_retry_pending, mark_settled, prune_settled_turns, record_dispatched, set_binding_request,
+    set_binding_session,
 };
 use super::_turns::{TurnObservation, UNOBSERVED_SENT_GRACE, classify_turn};
 use super::{
@@ -16,7 +17,9 @@ use super::{
     effective_since, split,
 };
 use instrukt_connector::{RefusalReason, Status};
-use instrukt_core::config::{AgentSelection, Agents, COMPANY_AGENT_ROLE, Env, SHIPPED_AGENTS};
+use instrukt_core::config::{
+    AgentSelection, Agents, COMPANY_AGENT_ROLE, Env, SHIPPED_AGENTS, SessionScope,
+};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{InputId, ProjectSlug, RoleName, RunId, SessionRef};
 use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
@@ -31,19 +34,53 @@ use instrukt_runner::state::RunnerState;
 use jiff::{SignedDuration, Timestamp};
 
 struct StubAdapter {
-    thread: Mutex<Result<Thread, RuntimeError>>,
+    thread: Option<Mutex<Result<Thread, RuntimeError>>>,
+    accepted_start: bool,
+    supports: bool,
+    resolve_project_id: Option<String>,
+    fail_first_create: Mutex<bool>,
+    presence: Mutex<(Presence, SessionState)>,
+    created_files: Mutex<Vec<Vec<instrukt_runner::runtime::TurnFile>>>,
+    dispatched_files: Mutex<Vec<Vec<instrukt_runner::runtime::TurnFile>>>,
+    next_session: Mutex<Option<SessionRef>>,
 }
 
 impl StubAdapter {
+    fn base() -> Self {
+        Self {
+            thread: None,
+            accepted_start: true,
+            supports: false,
+            resolve_project_id: None,
+            fail_first_create: Mutex::new(false),
+            presence: Mutex::new((Presence::Present, SessionState::InputReady)),
+            created_files: Mutex::new(Vec::new()),
+            dispatched_files: Mutex::new(Vec::new()),
+            next_session: Mutex::new(None),
+        }
+    }
+
     fn with_thread(thread: Thread) -> Self {
         Self {
-            thread: Mutex::new(Ok(thread)),
+            thread: Some(Mutex::new(Ok(thread))),
+            ..Self::base()
         }
     }
 
     fn with_error(error: RuntimeError) -> Self {
         Self {
-            thread: Mutex::new(Err(error)),
+            thread: Some(Mutex::new(Err(error))),
+            ..Self::base()
+        }
+    }
+
+    fn recording(fail_first_create: bool) -> Self {
+        Self {
+            accepted_start: false,
+            supports: true,
+            resolve_project_id: Some("proj-1".into()),
+            fail_first_create: Mutex::new(fail_first_create),
+            ..Self::base()
         }
     }
 }
@@ -78,17 +115,40 @@ impl RuntimeAdapter for StubAdapter {
         request: &RuntimeStart,
         _existing: Option<&SessionRef>,
     ) -> Result<RuntimeStart, RuntimeError> {
-        Ok(request.clone())
+        let mut out = request.clone();
+        if let Some(project_id) = &self.resolve_project_id
+            && let Some(n) = out.native_launch.as_mut()
+        {
+            n.project_id = project_id.clone();
+        }
+        Ok(out)
     }
     fn accepted_start(&self, _request: &RuntimeStart) -> Result<bool, RuntimeError> {
-        Ok(true)
+        Ok(self.accepted_start)
     }
     fn create_thread(
         &self,
-        _request: &RuntimeStart,
-        _files: &[instrukt_runner::runtime::TurnFile],
+        request: &RuntimeStart,
+        files: &[instrukt_runner::runtime::TurnFile],
     ) -> Result<SessionRef, RuntimeError> {
-        Err(RuntimeError::Refused("stub".into()))
+        if self.thread.is_some() {
+            return Err(RuntimeError::Refused("stub".into()));
+        }
+        self.created_files.lock().unwrap().push(files.to_vec());
+        let mut fail = self.fail_first_create.lock().unwrap();
+        if *fail {
+            *fail = false;
+            return Err(RuntimeError::Unavailable {
+                cause: instrukt_runner::runtime::NativeCause::Unrecognized,
+            });
+        }
+        let session = SessionRef::parse(&format!(
+            "t3:{}",
+            request.native_launch.as_ref().unwrap().thread_id
+        ))
+        .unwrap();
+        *self.next_session.lock().unwrap() = Some(session.clone());
+        Ok(session)
     }
     fn verify_start(&self, _request: &RuntimeStart, _thread: &Thread) -> Result<(), RuntimeError> {
         Ok(())
@@ -113,13 +173,19 @@ impl RuntimeAdapter for StubAdapter {
         _root: &Path,
         _mode: ExecutionRootMode,
     ) -> Result<ExecutionRootStatus, RuntimeError> {
-        Err(RuntimeError::Refused("stub".into()))
+        match &self.resolve_project_id {
+            Some(project_id) => Ok(ExecutionRootStatus {
+                project_id: Some(project_id.clone()),
+                created: false,
+            }),
+            None => Err(RuntimeError::Refused("stub".into())),
+        }
     }
     fn delivery_realization(&self) -> DeliveryRealization {
         DeliveryRealization::Queued
     }
     fn supports(&self, _capability: Capability) -> bool {
-        false
+        self.supports
     }
     fn observe_send(
         &self,
@@ -137,22 +203,54 @@ impl RuntimeAdapter for StubAdapter {
         _session: &SessionRef,
         _command_id: &str,
         _message: &str,
-        _files: &[instrukt_runner::runtime::TurnFile],
+        files: &[instrukt_runner::runtime::TurnFile],
         before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
     ) -> Result<(), DispatchError> {
+        self.dispatched_files.lock().unwrap().push(files.to_vec());
         before_frame().map_err(DispatchError::BeforeFrame)?;
         Ok(())
     }
     fn send(&self, _session: &SessionRef, _text: &str) -> Result<(), RuntimeError> {
         Ok(())
     }
-    fn read_state(&self, _session: &SessionRef) -> Result<Thread, RuntimeError> {
-        self.thread
+    fn read_state(&self, session: &SessionRef) -> Result<Thread, RuntimeError> {
+        if let Some(fixed) = &self.thread {
+            return fixed
+                .lock()
+                .unwrap()
+                .as_ref()
+                .cloned()
+                .map_err(|err| RuntimeError::Refused(err.to_string()));
+        }
+        let is_next = self
+            .next_session
             .lock()
             .unwrap()
             .as_ref()
-            .cloned()
-            .map_err(|err| RuntimeError::Refused(err.to_string()))
+            .is_some_and(|s| s == session);
+        let (presence, state) = if is_next {
+            (Presence::Present, SessionState::Running)
+        } else {
+            *self.presence.lock().unwrap()
+        };
+        Ok(Thread {
+            session: session.clone(),
+            project_id: self.resolve_project_id.clone(),
+            title: Some("Acme".into()),
+            lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(state, presence, None)
+                .unwrap(),
+            branch: None,
+            worktree: None,
+            provider: None,
+            model: None,
+            interrupted: false,
+            settled: false,
+            settled_at: None,
+            native_status: state.as_str().to_owned(),
+            run_id: None,
+            recent_turns: Vec::new(),
+            activity: None,
+        })
     }
     fn read_state_within(
         &self,
@@ -398,16 +496,24 @@ fn the_limit_counts_characters_not_bytes() {
 fn bound_before_start(session: &SessionRef) -> (tempfile::TempDir, Home) {
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
     let home = Home::at_user_home(root.path().to_path_buf());
+    let state = RunnerState::new(&home);
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+    let binding = ensure_binding(
+        &state,
+        &acme,
+        "slack",
+        "C1",
+        None,
+        &role,
+        SessionScope::Conversation,
+    )
+    .unwrap();
     let mut db = StateDb::open(&home).unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
         tx.execute(
-            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,role,session_scope) VALUES ('acme','slack','C1','company:acme:slack:C1','company-agent','conversation')",
-            [],
-        )
-        .unwrap();
-        tx.execute(
-            "INSERT INTO runtime_bindings(runtime,semantic_key,kind,subject,session,checkout,accepted,generation) VALUES ('t3','company:acme:slack:C1','conversation','company:acme:slack:C1',?1,'/h/companies/acme',0,1)",
-            [session.to_string()],
+            "INSERT INTO runtime_bindings(runtime,semantic_key,kind,subject,session,checkout,accepted,generation) VALUES ('t3',?1,'conversation',?1,?2,'/h/companies/acme',0,1)",
+            [binding.semantic_key.as_str(), session.to_string().as_str()],
         )
         .unwrap();
         Ok(())
@@ -484,30 +590,54 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
     });
     let real_packet = packet_for(&real_frame, boundary).unwrap();
 
+    let state = RunnerState::new(&home);
+    let acme = ProjectSlug::parse("acme").unwrap();
+    let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+    let binding = ensure_binding(
+        &state,
+        &acme,
+        "slack",
+        "C1",
+        None,
+        &role,
+        SessionScope::Conversation,
+    )
+    .unwrap();
+    set_binding_session(&state, &binding, &active_session, false).unwrap();
     let mut db = StateDb::open(&home).unwrap();
     db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
         tx.execute(
-            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role,session_scope)
-             VALUES ('acme','slack','C1','company:acme:slack:C1',?1,'company-agent','conversation')",
-            [active_session.to_string()],
-        )
-        .unwrap();
-        tx.execute(
             "INSERT INTO runtime_generations(runtime,semantic_key,generation,session,checkout,accepted)
-             VALUES ('t3','company:acme:slack:C1',1,?1,'/h/companies/acme',1)",
-            [retired_session.to_string()],
-        )
-        .unwrap();
-        tx.execute(
-            "INSERT INTO conversation_turns(company,connector,conversation,message,sender,sender_name,sender_email,sender_is_admin,is_direct,attempt_status,dispatch_command_id,boundary,packet_ref,updated_at)
-             VALUES ('acme','slack','C1','m1','U1','Ada','ada@acme.example',1,1,'dispatched','cmd-1',?1,?2,'2026-11-20T10:00:00Z')",
-            [boundary, real_packet.as_str()],
+             VALUES ('t3',?1,1,?2,'/h/companies/acme',1)",
+            [binding.semantic_key.as_str(), retired_session.to_string().as_str()],
         )
         .unwrap();
         Ok(())
     })
     .unwrap();
     drop(db);
+    record_dispatched(
+        &state,
+        &DispatchedTurn {
+            key: TurnKey {
+                company: &acme,
+                connector: "slack",
+                conversation: "C1",
+                message: "m1",
+            },
+            sender: "U1",
+            sender_name: "Ada",
+            sender_email: Some("ada@acme.example"),
+            sender_is_admin: true,
+            is_direct: true,
+            dispatch_command_id: Some("cmd-1"),
+            boundary,
+            packet_ref: Some(real_packet.as_str()),
+            reply_reference: None,
+            now: "2026-11-20T10:00:00Z".parse().unwrap(),
+        },
+    )
+    .unwrap();
 
     // Retired generation fails closed deterministically.
     let retired_adapter =
@@ -791,6 +921,41 @@ fn ephemeral_tracker_dedupes_refusals_and_rearms_outage_notices_on_recovery() {
     );
 }
 
+fn seed_dispatched<'a>(
+    state: &RunnerState,
+    company: &'a ProjectSlug,
+    message: &'a str,
+    cmd_id: &'a str,
+    packet_ref: Option<&'a str>,
+    is_direct: bool,
+    now: Timestamp,
+) -> TurnKey<'a> {
+    let key = TurnKey {
+        company,
+        connector: "slack",
+        conversation: "C1",
+        message,
+    };
+    record_dispatched(
+        state,
+        &DispatchedTurn {
+            key: key.clone(),
+            sender: "U1",
+            sender_name: "Ada",
+            sender_email: None,
+            sender_is_admin: false,
+            is_direct,
+            dispatch_command_id: Some(cmd_id),
+            boundary: "0123456789abcdef0123456789abcdef",
+            packet_ref,
+            reply_reference: None,
+            now,
+        },
+    )
+    .unwrap();
+    key
+}
+
 #[test]
 fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unsettled() {
     let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
@@ -801,96 +966,62 @@ fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unse
     let recent = now - SignedDuration::from_hours(2 * 24);
 
     let state = RunnerState::new(&home);
-    let mut db = StateDb::open(&home).unwrap();
-    db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
-        tx.execute(
-            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,session,role,session_scope)
-             VALUES ('acme','slack','C1','company:acme:slack:C1','t3:s1','company-agent','conversation')",
-            [],
-        )
-        .unwrap();
-        Ok(())
-    })
+    let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+    let binding = ensure_binding(
+        &state,
+        &acme,
+        "slack",
+        "C1",
+        None,
+        &role,
+        SessionScope::Conversation,
+    )
     .unwrap();
-    drop(db);
+    set_binding_session(&state, &binding, &"t3:s1".parse().unwrap(), false).unwrap();
+
+    // Exact ±1s cutoff edge cases: cutoff - 1s is pruned; cutoff + 1s and unsettled retry_pending survive.
+    let cutoff = now - SignedDuration::from_hours(30 * 24);
+    let second = SignedDuration::from_secs(1);
+    for (msg, settled_at, retry_pending) in [
+        ("m-cutoff-old", Some(cutoff - second), false),
+        ("m-cutoff-young", Some(cutoff + second), false),
+        ("m-retry-pending", None, true),
+    ] {
+        let key = seed_dispatched(
+            &state,
+            &acme,
+            msg,
+            msg,
+            None,
+            true,
+            settled_at.unwrap_or(now),
+        );
+        if let Some(ts) = settled_at {
+            mark_settled(&state, &key, None, ts).unwrap();
+        } else if retry_pending {
+            mark_retry_pending(&state, &key, "transient", now).unwrap();
+        }
+    }
 
     // Insert 120 old settled turns, 1 recent settled turn, and 1 unsettled old turn.
     for i in 0..120 {
         let msg = format!("m-old-{i:03}");
+        let cmd = format!("cmd-old-{i:03}");
         let ts = old + SignedDuration::from_secs(i);
-        let key = TurnKey {
-            company: &acme,
-            connector: "slack",
-            conversation: "C1",
-            message: &msg,
-        };
-        record_dispatched(
-            &state,
-            &DispatchedTurn {
-                key: key.clone(),
-                sender: "U1",
-                sender_name: "Ada",
-                sender_email: None,
-                sender_is_admin: false,
-                is_direct: false,
-                dispatch_command_id: Some(&format!("cmd-old-{i:03}")),
-                boundary: "0123456789abcdef0123456789abcdef",
-                packet_ref: None,
-                reply_reference: None,
-                now: ts,
-            },
-        )
-        .unwrap();
+        let key = seed_dispatched(&state, &acme, &msg, &cmd, None, false, ts);
         mark_settled(&state, &key, None, ts).unwrap();
     }
-    let recent_key = TurnKey {
-        company: &acme,
-        connector: "slack",
-        conversation: "C1",
-        message: "m-recent",
-    };
-    record_dispatched(
-        &state,
-        &DispatchedTurn {
-            key: recent_key.clone(),
-            sender: "U1",
-            sender_name: "Ada",
-            sender_email: None,
-            sender_is_admin: false,
-            is_direct: false,
-            dispatch_command_id: Some("cmd-recent"),
-            boundary: "0123456789abcdef0123456789abcdef",
-            packet_ref: None,
-            reply_reference: None,
-            now: recent,
-        },
-    )
-    .unwrap();
+    let recent_key = seed_dispatched(&state, &acme, "m-recent", "cmd-recent", None, false, recent);
     mark_settled(&state, &recent_key, None, recent).unwrap();
-
-    let unsettled_key = TurnKey {
-        company: &acme,
-        connector: "slack",
-        conversation: "C1",
-        message: "m-unsettled",
-    };
-    record_dispatched(
+    seed_dispatched(
         &state,
-        &DispatchedTurn {
-            key: unsettled_key,
-            sender: "U1",
-            sender_name: "Ada",
-            sender_email: None,
-            sender_is_admin: false,
-            is_direct: false,
-            dispatch_command_id: Some("cmd-unsettled"),
-            boundary: "0123456789abcdef0123456789abcdef",
-            packet_ref: None,
-            reply_reference: None,
-            now: old,
-        },
-    )
-    .unwrap();
+        &acme,
+        "m-unsettled",
+        "cmd-unsettled",
+        None,
+        false,
+        old,
+    );
 
     // First pass deletes a bounded batch of 100 and marks turns_pruned = 1.
     let first_deleted = prune_settled_turns(&home, now).unwrap();
@@ -908,9 +1039,9 @@ fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unse
         .unwrap();
     assert_eq!(turns_pruned, 1);
 
-    // Second pass deletes the remaining 20 old settled rows and preserves recent + unsettled.
+    // Second pass deletes the remaining 21 old settled rows (20 old + 1 cutoff-1s) and preserves cutoff+1s, recent, retry_pending, and unsettled.
     let second_deleted = prune_settled_turns(&home, now).unwrap();
-    assert_eq!(second_deleted, 20);
+    assert_eq!(second_deleted, 21);
     let remaining: Vec<String> = state
         .read(|conn, path| {
             let mut stmt = conn
@@ -923,7 +1054,15 @@ fn prune_settled_turns_batches_old_settled_rows_sets_turns_pruned_and_keeps_unse
         })
         .unwrap()
         .unwrap();
-    assert_eq!(remaining, vec!["m-recent", "m-unsettled"]);
+    assert_eq!(
+        remaining,
+        vec![
+            "m-cutoff-young",
+            "m-recent",
+            "m-retry-pending",
+            "m-unsettled"
+        ]
+    );
 }
 
 #[test]
@@ -942,7 +1081,7 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
     let now: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
 
     let state = RunnerState::new(&home);
-    let mut db = StateDb::open(&home).unwrap();
+    let db = StateDb::open(&home).unwrap();
     let start_req = serde_json::to_string(&RuntimeStart {
         selection: None,
         selection_evidence: None,
@@ -961,41 +1100,22 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
         candidates: None,
     })
     .unwrap();
-    db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
-        tx.execute(
-            "INSERT INTO connected_conversations(company,connector,conversation,semantic_key,request,session,role,session_scope,turns_pruned)
-             VALUES ('acme','slack','C1','company:acme:slack:C1',?1,?2,'company-agent','conversation',0)",
-            [start_req.as_str(), &session.to_string()],
-        )
-        .unwrap();
-        Ok(())
-    })
-    .unwrap();
-    drop(db);
-
-    let key = TurnKey {
-        company: &acme,
-        connector: "slack",
-        conversation: "C1",
-        message: "m1",
-    };
-    record_dispatched(
+    let role = RoleName::parse(COMPANY_AGENT_ROLE).unwrap();
+    let binding = ensure_binding(
         &state,
-        &DispatchedTurn {
-            key: key.clone(),
-            sender: "U1",
-            sender_name: "Ada",
-            sender_email: None,
-            sender_is_admin: false,
-            is_direct: false,
-            dispatch_command_id: Some("cmd-1"),
-            boundary: "0123456789abcdef0123456789abcdef",
-            packet_ref: Some("pkt-1"),
-            reply_reference: None,
-            now,
-        },
+        &acme,
+        "slack",
+        "C1",
+        None,
+        &role,
+        SessionScope::Conversation,
     )
     .unwrap();
+    set_binding_request(&state, &binding, "C1", "m1", start_req.as_str()).unwrap();
+    set_binding_session(&state, &binding, &session, false).unwrap();
+    drop(db);
+
+    let key = seed_dispatched(&state, &acme, "m1", "cmd-1", Some("pkt-1"), false, now);
 
     // Complete binding with retry_count == 0 and turns_pruned == 0: known is Confirmed, unknown is NotMember.
     let snap = membership(&home).unwrap();
@@ -1078,9 +1198,8 @@ fn stored_states_read_back_as_their_variants() {
 }
 
 mod turn_file_flow {
-    use std::path::Path;
     use std::sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicUsize, Ordering},
     };
 
@@ -1090,19 +1209,14 @@ mod turn_file_flow {
         ContextSelector, FetchedAttachment, Inbox, Incoming, Limits, Place, Sender,
     };
     use instrukt_core::config::{
-        Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Env,
-        GLOBAL_SCHEMA_VERSION, MediaTypeByteLimit, NativeCapabilities, RuntimeDeclaration,
-        TurnFileLimits, install_runtime_declarations,
+        Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, GLOBAL_SCHEMA_VERSION,
+        MediaTypeByteLimit, NativeCapabilities, RuntimeDeclaration, TurnFileLimits,
+        install_runtime_declarations,
     };
     use instrukt_core::home::Home;
     use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
-    use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
     use instrukt_core::state_db::StateDb;
-    use instrukt_runner::runtime::{
-        Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
-        NativeCause, Presence, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeStart,
-        SelectionOperation, SendEvidence, SessionState, Thread, TurnFile,
-    };
+    use instrukt_runner::runtime::{Presence, SessionState, TurnFile};
     use instrukt_runner::state::RunnerState;
     use jiff::Timestamp;
     use tokio::sync::watch;
@@ -1252,163 +1366,6 @@ mod turn_file_flow {
         }
     }
 
-    struct RecordingAdapter {
-        fail_first_create: Mutex<bool>,
-        presence: Mutex<(Presence, SessionState)>,
-        created_files: Mutex<Vec<Vec<TurnFile>>>,
-        dispatched_files: Mutex<Vec<Vec<TurnFile>>>,
-        next_session: Mutex<Option<SessionRef>>,
-    }
-    impl CallerIdentityLookup for RecordingAdapter {
-        fn caller_variables(&self) -> &'static [&'static str] {
-            &[]
-        }
-        fn lookup_caller(&self, _: &Env) -> Option<CallerIdentity> {
-            None
-        }
-    }
-    impl RuntimeAdapter for RecordingAdapter {
-        fn runtime_name(&self) -> &'static str {
-            "t3"
-        }
-        fn provider_snapshot(&self, _: &Home) -> Result<ProviderSnapshot, RuntimeError> {
-            Err(RuntimeError::Refused("stub".into()))
-        }
-        fn selection_realization(&self, _: SelectionOperation) -> String {
-            "stub".into()
-        }
-        fn native_selection(&self, s: &AgentSelection) -> AgentSelection {
-            s.clone()
-        }
-        fn launch_scope(&self, _: &Home) -> String {
-            "stub".into()
-        }
-        fn resolve_launch(
-            &self,
-            r: &RuntimeStart,
-            _: Option<&SessionRef>,
-        ) -> Result<RuntimeStart, RuntimeError> {
-            let mut out = r.clone();
-            if let Some(n) = out.native_launch.as_mut() {
-                n.project_id = "proj-1".into();
-            }
-            Ok(out)
-        }
-        fn accepted_start(&self, _: &RuntimeStart) -> Result<bool, RuntimeError> {
-            Ok(false)
-        }
-        fn create_thread(
-            &self,
-            request: &RuntimeStart,
-            files: &[TurnFile],
-        ) -> Result<SessionRef, RuntimeError> {
-            self.created_files.lock().unwrap().push(files.to_vec());
-            let mut fail = self.fail_first_create.lock().unwrap();
-            if *fail {
-                *fail = false;
-                return Err(RuntimeError::Unavailable {
-                    cause: NativeCause::Unrecognized,
-                });
-            }
-            let session = SessionRef::parse(&format!(
-                "t3:{}",
-                request.native_launch.as_ref().unwrap().thread_id
-            ))
-            .unwrap();
-            *self.next_session.lock().unwrap() = Some(session.clone());
-            Ok(session)
-        }
-        fn verify_start(&self, _: &RuntimeStart, _: &Thread) -> Result<(), RuntimeError> {
-            Ok(())
-        }
-        fn verify_placement(&self, _: &RuntimeStart, _: &Thread) -> Result<(), RuntimeError> {
-            Ok(())
-        }
-        fn verify_thread_project(
-            &self,
-            _: &Path,
-            _: &Thread,
-            _: Option<&str>,
-        ) -> Result<(), RuntimeError> {
-            Ok(())
-        }
-        fn execution_root(
-            &self,
-            _: &Path,
-            _: ExecutionRootMode,
-        ) -> Result<ExecutionRootStatus, RuntimeError> {
-            Ok(ExecutionRootStatus {
-                project_id: Some("proj-1".into()),
-                created: false,
-            })
-        }
-        fn delivery_realization(&self) -> DeliveryRealization {
-            DeliveryRealization::Queued
-        }
-        fn supports(&self, _: Capability) -> bool {
-            true
-        }
-        fn observe_send(
-            &self,
-            _: &SessionRef,
-            _: &str,
-            _: Option<&str>,
-        ) -> Result<SendEvidence, RuntimeError> {
-            Ok(SendEvidence::Unresolved)
-        }
-        fn list(&self, _: &Path) -> Result<Vec<Thread>, RuntimeError> {
-            Ok(Vec::new())
-        }
-        fn dispatch_send(
-            &self,
-            _: &SessionRef,
-            _: &str,
-            _: &str,
-            files: &[TurnFile],
-            before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
-        ) -> Result<(), DispatchError> {
-            self.dispatched_files.lock().unwrap().push(files.to_vec());
-            before_frame().map_err(DispatchError::BeforeFrame)?;
-            Ok(())
-        }
-        fn send(&self, _: &SessionRef, _: &str) -> Result<(), RuntimeError> {
-            Ok(())
-        }
-        fn read_state(&self, session: &SessionRef) -> Result<Thread, RuntimeError> {
-            let is_next = self
-                .next_session
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|s| s == session);
-            let (presence, state) = if is_next {
-                (Presence::Present, SessionState::Running)
-            } else {
-                *self.presence.lock().unwrap()
-            };
-            Ok(Thread {
-                session: session.clone(),
-                project_id: Some("proj-1".into()),
-                title: Some("Acme".into()),
-                lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
-                    state, presence, None,
-                )
-                .unwrap(),
-                branch: None,
-                worktree: None,
-                provider: None,
-                model: None,
-                interrupted: false,
-                settled: false,
-                settled_at: None,
-                native_status: state.as_str().to_owned(),
-                run_id: None,
-                recent_turns: Vec::new(),
-                activity: None,
-            })
-        }
-    }
-
     struct Fixture {
         _root: tempfile::TempDir,
         home: Home,
@@ -1421,7 +1378,7 @@ mod turn_file_flow {
         sender: Sender,
         framed: FramedDelivery,
         files: Vec<TurnFile>,
-        adapter: RecordingAdapter,
+        adapter: super::StubAdapter,
     }
 
     impl Fixture {
@@ -1456,9 +1413,12 @@ mod turn_file_flow {
             instrukt_core::git::run(&company_dir, ["add", COMPANY_DOCUMENT]).unwrap();
             instrukt_core::git::run(&company_dir, ["commit", "--quiet", "-m", "init company"])
                 .unwrap();
+            let index_version = instrukt_core::index::GlobalIndex::default().schema_version;
             instrukt_core::fsx::write(
                 home.index_file(),
-                "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
+                format!(
+                    "schema_version: {index_version}\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n"
+                ),
             )
             .unwrap();
             let admitted = Admitted::load(&home).unwrap().generation;
@@ -1532,13 +1492,7 @@ mod turn_file_flow {
             };
             let framed =
                 frame_delivery(&state, &binding, &incoming, &sender, &captured, &prepared).unwrap();
-            let adapter = RecordingAdapter {
-                fail_first_create: Mutex::new(fail_first_create),
-                presence: Mutex::new((Presence::Present, SessionState::InputReady)),
-                created_files: Mutex::new(Vec::new()),
-                dispatched_files: Mutex::new(Vec::new()),
-                next_session: Mutex::new(None),
-            };
+            let adapter = super::StubAdapter::recording(fail_first_create);
             Self {
                 _root: root,
                 home,

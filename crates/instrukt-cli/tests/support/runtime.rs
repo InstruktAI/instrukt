@@ -107,6 +107,12 @@ impl FakeRuntime {
     pub fn sent(&self, id: &str, n: usize) -> String {
         self.fake.message(id, n)
     }
+    pub fn active_command_id(&self, id: &str) -> Option<String> {
+        self.fake.active_command_id(id)
+    }
+    pub fn message_by_command_id(&self, id: &str, command_id: &str) -> Option<String> {
+        self.fake.message_by_command_id(id, command_id)
+    }
     pub fn state_dir(&self) -> &Path {
         self.fake.state_dir()
     }

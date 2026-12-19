@@ -1586,27 +1586,7 @@ impl Gr8Fixture {
         let expected =
             instrukt_runner::github_mention::input_id(&self.todo_id("gr8-todo"), comment_key);
         let is_active = || -> bool {
-            let active_cmd = {
-                let t: Value = serde_json::from_slice(
-                    &std::fs::read(
-                        self.project
-                            .rt
-                            .state_dir()
-                            .join(format!("{native_session}.json")),
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-                t["messages"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .rev()
-                    .find(|m| m["role"] == "user" && m["queued"] != true)
-                    .and_then(|m| m["id"].as_str())
-                    .map(str::to_owned)
-            };
-            let Some(cmd) = active_cmd else {
+            let Some(cmd) = self.project.rt.active_command_id(native_session) else {
                 return false;
             };
             let db = instrukt_core::state_db::rusqlite::Connection::open(
@@ -1676,6 +1656,8 @@ impl Gr8Fixture {
     }
 }
 
+// spec: project/instrukt/spec/feature/work/github-record UC-GR8
+#[test]
 fn gr8_retired_slash_commands_provenance_and_negative_guards() {
     let fx = Gr8Fixture::new(
         "Version 1 PRD awaiting human approval.",
@@ -1986,6 +1968,8 @@ fn gr8_retired_slash_commands_provenance_and_negative_guards() {
     insta::assert_snapshot!("gr8-show-after-request-changes", show_after_req);
 }
 
+// spec: project/instrukt/spec/feature/workflow/preparation UC-PR2
+#[test]
 fn gr8_post_delivery_edit_approval_and_immutability() {
     let fx = Gr8Fixture::new(
         "Version 1 PRD awaiting human approval.",
@@ -2135,6 +2119,7 @@ fn gr8_post_delivery_edit_approval_and_immutability() {
     );
 }
 
+#[test]
 fn gr8_cited_earlier_owner_comment_with_edited_trigger() {
     // (6) Citing an earlier handed-over owner comment (`listed_approver`) during a later
     // owner turn (`admin_user`) whose triggering comment was edited after delivery.
@@ -2282,6 +2267,7 @@ fn gr8_cited_earlier_owner_comment_with_edited_trigger() {
     );
 }
 
+#[test]
 fn gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation() {
     // (10) An already-entered mention whose interrupted-turn replay is refused
     // (`entered -> failed`, preserving `accepted_at` and `entered_run`) must still block
@@ -2504,18 +2490,6 @@ fn gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation()
         "earlier-cited entered->failed comment must be admitted as historical handover source"
     );
     assert_eq!(*v3_actor, serde_json::json!({"github": "listed_approver"}));
-}
-
-// spec: project/instrukt/spec/feature/work/github-record UC-GR8
-// spec: project/instrukt/spec/feature/workflow/preparation UC-PR2
-#[test]
-fn github_owner_decisions_verify_provenance_writers_immutability_and_retire_slash_commands() {
-    std::thread::scope(|scope| {
-        scope.spawn(gr8_retired_slash_commands_provenance_and_negative_guards);
-        scope.spawn(gr8_post_delivery_edit_approval_and_immutability);
-        scope.spawn(gr8_cited_earlier_owner_comment_with_edited_trigger);
-        scope.spawn(gr8_entered_failed_interrupted_replay_blocks_rehandover_and_allows_citation);
-    });
 }
 
 /// Removes the board reference from the project layer at `repo`.
@@ -3895,19 +3869,10 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
                 |r| r.get(0),
             )
             .unwrap();
-        let t: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(project.rt.state_dir().join(format!("{native_s1}.json"))).unwrap(),
-        )
-        .unwrap();
-        t["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["id"].as_str() == Some(cmd_id.as_str()))
-            .expect("mention must land in runtime fake messages")["text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        project
+            .rt
+            .message_by_command_id(&native_s1, &cmd_id)
+            .expect("mention must land in runtime fake messages")
     };
 
     // (2) Edit existing unaddressed comment to add `@instruktai-author` while parent `/issues/{n}`
@@ -4694,7 +4659,6 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         raw.replace(boundary, "<boundary>")
             .replace(&github_base, "http://github.test")
     };
-    let rt_state_dir = project.rt.state_dir().to_path_buf();
     let latest_delivered_mention = || -> String {
         let cmd_id: String = db
             .query_row(
@@ -4703,19 +4667,10 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
                 |r| r.get(0),
             )
             .unwrap();
-        let t: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(rt_state_dir.join(format!("{native_s1}.json"))).unwrap(),
-        )
-        .unwrap();
-        t["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["id"].as_str() == Some(cmd_id.as_str()))
-            .expect("mention must land in runtime fake messages")["text"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        project
+            .rt
+            .message_by_command_id(&native_s1, &cmd_id)
+            .expect("mention must land in runtime fake messages")
     };
     let project_bot_comments = || -> Vec<String> {
         project

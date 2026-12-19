@@ -170,9 +170,12 @@ fn setup_home(
     if let Some(parent) = home.index_file().parent() {
         fsx::create_dir_all(parent)?;
     }
+    let index_version = instrukt_core::index::GlobalIndex::default().schema_version;
     fsx::write(
         home.index_file(),
-        "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
+        format!(
+            "schema_version: {index_version}\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n"
+        ),
     )?;
     Ok((dir, home))
 }

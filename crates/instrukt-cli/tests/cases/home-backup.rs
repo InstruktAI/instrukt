@@ -6,11 +6,11 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::common::TestEnv;
-use crate::fixtures::s3::FakeS3;
 use age::secrecy::ExposeSecret as _;
 use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
 use instrukt_core::fsx::LockGuard;
 use instrukt_core::state_db::rusqlite::Connection;
+use instrukt_test_support::s3::FakeS3;
 
 struct BackupFixture {
     env: TestEnv,

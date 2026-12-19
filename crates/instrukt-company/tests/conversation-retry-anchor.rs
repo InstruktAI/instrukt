@@ -2,7 +2,6 @@
 //! scheduling samples `scheduled_at` strictly before committing the observable
 //! `retry_count` increment in SQLite.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,24 +14,19 @@ use instrukt_connector::{
     ContextSelector, Declaration, Declared, Inbox, Incoming, Kind, Limits, Place, SecretResolver,
 };
 use instrukt_core::config::{
-    Admitted, AgentSelection, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, Env,
-    GLOBAL_SCHEMA_VERSION, NativeCapabilities, RuntimeDeclaration, install_connector_declarations,
+    Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, Env, GLOBAL_SCHEMA_VERSION,
+    NativeCapabilities, RuntimeDeclaration, install_connector_declarations,
     install_runtime_declarations,
 };
 use instrukt_core::home::Home;
 use instrukt_core::ids::{InputId, ProjectSlug, RunId, SessionRef};
-use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
 use instrukt_core::state_db::StateDb;
 use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::consumers::{KeyedDelivery, KeyedOutcome};
-use instrukt_runner::interfaces::{
-    CompanyPorts, CompanyStart, ConversationConsumerContext, ConversationPublisher,
-};
+use instrukt_runner::interfaces::{CompanyPorts, CompanyStart, ConversationConsumerContext};
 use instrukt_runner::runtime::{
-    Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
-    ObservedTurn, Presence, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory,
-    RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread,
-    ThreadLifecycle, TurnState,
+    ObservedTurn, Presence, RuntimeAdapter, RuntimeRegistry, SessionState, Thread, ThreadLifecycle,
+    TurnState,
 };
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{mpsc, watch};
@@ -177,145 +171,15 @@ fn build_stub_kind(
     Ok(Box::new(StubKind))
 }
 
-struct NoopPublisher;
+#[path = "support/index.rs"]
+mod index;
+#[path = "support/publisher.rs"]
+mod publisher;
+#[path = "support/runtime.rs"]
+mod runtime;
 
-impl ConversationPublisher for NoopPublisher {
-    fn publish(&self, _msg_id: &str, _payload: Vec<u8>) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-struct StubAdapter {
-    thread: Thread,
-}
-
-impl CallerIdentityLookup for StubAdapter {
-    fn caller_variables(&self) -> &'static [&'static str] {
-        &[]
-    }
-
-    fn lookup_caller(&self, _env: &Env) -> Option<CallerIdentity> {
-        None
-    }
-}
-
-impl RuntimeAdapter for StubAdapter {
-    fn runtime_name(&self) -> &'static str {
-        "t3"
-    }
-    fn provider_snapshot(&self, _home: &Home) -> Result<ProviderSnapshot, RuntimeError> {
-        Err(RuntimeError::Refused("stub".into()))
-    }
-    fn selection_realization(&self, _operation: SelectionOperation) -> String {
-        "stub".into()
-    }
-    fn native_selection(&self, selection: &AgentSelection) -> AgentSelection {
-        selection.clone()
-    }
-    fn launch_scope(&self, _home: &Home) -> String {
-        "stub".into()
-    }
-    fn resolve_launch(
-        &self,
-        request: &RuntimeStart,
-        _existing: Option<&SessionRef>,
-    ) -> Result<RuntimeStart, RuntimeError> {
-        Ok(request.clone())
-    }
-    fn accepted_start(&self, _request: &RuntimeStart) -> Result<bool, RuntimeError> {
-        Ok(true)
-    }
-    fn create_thread(
-        &self,
-        _request: &RuntimeStart,
-        _files: &[instrukt_runner::runtime::TurnFile],
-    ) -> Result<SessionRef, RuntimeError> {
-        Err(RuntimeError::Refused("stub".into()))
-    }
-    fn verify_start(&self, _request: &RuntimeStart, _thread: &Thread) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn verify_placement(
-        &self,
-        _request: &RuntimeStart,
-        _thread: &Thread,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn verify_thread_project(
-        &self,
-        _checkout: &Path,
-        _thread: &Thread,
-        _key: Option<&str>,
-    ) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn execution_root(
-        &self,
-        _root: &Path,
-        _mode: ExecutionRootMode,
-    ) -> Result<ExecutionRootStatus, RuntimeError> {
-        Err(RuntimeError::Refused("stub".into()))
-    }
-    fn delivery_realization(&self) -> DeliveryRealization {
-        DeliveryRealization::Queued
-    }
-    fn supports(&self, _capability: Capability) -> bool {
-        false
-    }
-    fn observe_send(
-        &self,
-        _session: &SessionRef,
-        _input: &str,
-        _command_id: Option<&str>,
-    ) -> Result<SendEvidence, RuntimeError> {
-        Ok(SendEvidence::Unresolved)
-    }
-    fn list(&self, _checkout: &Path) -> Result<Vec<Thread>, RuntimeError> {
-        Ok(Vec::new())
-    }
-    fn dispatch_send(
-        &self,
-        _session: &SessionRef,
-        _command_id: &str,
-        _message: &str,
-        _files: &[instrukt_runner::runtime::TurnFile],
-        before_frame: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
-    ) -> Result<(), DispatchError> {
-        before_frame().map_err(DispatchError::BeforeFrame)?;
-        Ok(())
-    }
-    fn send(&self, _session: &SessionRef, _text: &str) -> Result<(), RuntimeError> {
-        Ok(())
-    }
-    fn read_state(&self, _session: &SessionRef) -> Result<Thread, RuntimeError> {
-        Ok(self.thread.clone())
-    }
-    fn read_state_within(
-        &self,
-        session: &SessionRef,
-        _timeout: Duration,
-    ) -> Result<Thread, RuntimeError> {
-        self.read_state(session)
-    }
-    fn send_certainly_rejected(&self, _session: &SessionRef, error: &RuntimeError) -> bool {
-        matches!(error, RuntimeError::CommandPreviouslyRejected { .. })
-    }
-}
-
-struct StubRuntimeFactory {
-    adapter: Arc<dyn RuntimeAdapter>,
-}
-
-impl RuntimeFactory for StubRuntimeFactory {
-    fn runtime_name(&self) -> &'static str {
-        "t3"
-    }
-
-    fn create(&self, _env: &Env) -> Arc<dyn RuntimeAdapter> {
-        Arc::clone(&self.adapter)
-    }
-}
+use publisher::NoopPublisher;
+use runtime::{FakeRuntimeAdapter, FakeRuntimeConfig, StubRuntimeFactory};
 
 #[test]
 fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pending() {
@@ -347,11 +211,7 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
     instrukt_core::git::run(&company_dir, ["config", "user.name", "Test"]).unwrap();
     instrukt_core::git::run(&company_dir, ["add", COMPANY_DOCUMENT]).unwrap();
     instrukt_core::git::run(&company_dir, ["commit", "--quiet", "-m", "init company"]).unwrap();
-    instrukt_core::fsx::write(
-        home.index_file(),
-        "schema_version: 3\nsnippets:\n- id: company/procedure/assistance\n  description: Assist.\n  type: procedure\n  scope: global\n  domain: company\n  path: company/procedure/assistance.md\n  source_project: demo\n  role: company-agent\n",
-    )
-    .unwrap();
+    index::write_assistance_index(&home).unwrap();
 
     let candidate = Admitted::load(&home).unwrap();
     assert!(
@@ -420,7 +280,14 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
         }],
         activity: None,
     };
-    let adapter: Arc<dyn RuntimeAdapter> = Arc::new(StubAdapter { thread });
+    let adapter: Arc<dyn RuntimeAdapter> = Arc::new(FakeRuntimeAdapter::new(FakeRuntimeConfig {
+        fixed_thread: Some(thread),
+        accepted_start: true,
+        supports_capabilities: false,
+        resolve_project_id: None,
+        refuse_create: true,
+        ..FakeRuntimeConfig::default()
+    }));
     let runtimes = RuntimeRegistry::new().with(Arc::new(StubRuntimeFactory { adapter }));
 
     // Reactive clock: returns t0 while retry_count == 0 and jumps +10 min the

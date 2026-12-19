@@ -265,10 +265,9 @@ pub fn notify(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::sync::{Arc, Mutex};
 
     use instrukt_core::config::{
-        Admitted, AgentSelection, Configuration, ConnectorNotify, Env, GLOBAL_SCHEMA_VERSION,
+        AgentSelection, Configuration, ConnectorNotify, Env, GLOBAL_SCHEMA_VERSION,
     };
     use instrukt_core::fsx;
     use instrukt_core::home::Home;
@@ -285,74 +284,8 @@ mod tests {
         DeliveryOutcome, OperatorAlert, best_effort_thread_link, deliver, format_connector_message,
         shell_operands,
     };
-    use crate::interfaces::{
-        CompanyError, CompanyPorts, CompanyStart, CompanySupervision, ConversationConsumerContext,
-        ProposalSource, ProposalStoreCondition, UnestablishedProposal,
-    };
     use crate::standing::BindingHome;
-
-    struct RecordingCompany {
-        sent: Mutex<Vec<(ConnectorNotify, String)>>,
-        fail: Option<String>,
-    }
-
-    impl CompanyPorts for RecordingCompany {
-        fn demand(&self, _: &Admitted) -> bool {
-            false
-        }
-        fn start(&self, _: CompanyStart<'_>) -> Result<Box<dyn CompanySupervision>, CompanyError> {
-            Err(CompanyError("unused in test".into()))
-        }
-        fn conversation_handler(
-            &self,
-            _: ConversationConsumerContext,
-        ) -> Result<Arc<dyn crate::consumers::KeyedHandler>, CompanyError> {
-            Err(CompanyError("unused in test".into()))
-        }
-        fn status(&self, _: &Home, _: Timestamp) -> Result<serde_json::Value, CompanyError> {
-            Ok(serde_json::json!({}))
-        }
-        fn admitted_proposal(
-            &self,
-            _: &Home,
-            _: &Path,
-            _: &instrukt_core::ids::CommitSha,
-            _: ProposalSource,
-        ) -> Result<bool, CompanyError> {
-            Ok(false)
-        }
-        fn unestablished_proposals(
-            &self,
-            _: &Home,
-            _: &Path,
-        ) -> Result<Vec<UnestablishedProposal>, CompanyError> {
-            Ok(Vec::new())
-        }
-        fn proposal_store(
-            &self,
-            _: &Home,
-            _: &Path,
-        ) -> Result<ProposalStoreCondition, CompanyError> {
-            Ok(ProposalStoreCondition::Usable)
-        }
-        fn send_operator_alert(
-            &self,
-            _: &Home,
-            _: &Env,
-            target: &ConnectorNotify,
-            text: &str,
-            _: Timestamp,
-        ) -> Result<(), CompanyError> {
-            if let Some(err) = &self.fail {
-                return Err(CompanyError(err.clone()));
-            }
-            self.sent
-                .lock()
-                .unwrap()
-                .push((target.clone(), text.to_owned()));
-            Ok(())
-        }
-    }
+    use crate::test_doubles::FakeCompanyPorts;
 
     struct LinkStubAdapter {
         link_result: Result<Option<String>, RuntimeError>,
@@ -538,10 +471,7 @@ mod tests {
         let (_dir, home, cfg) = config_with(
             "runner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
         );
-        let company = RecordingCompany {
-            sent: Mutex::new(Vec::new()),
-            fail: None,
-        };
+        let company = FakeCompanyPorts::new();
         assert_eq!(
             deliver(
                 &home,
@@ -554,7 +484,7 @@ mod tests {
             .unwrap(),
             DeliveryOutcome::Delivered
         );
-        let sent = company.sent.lock().unwrap();
+        let sent = company.sent_alerts();
         assert_eq!(sent.len(), 1);
         assert_eq!(
             sent[0].0,
@@ -578,10 +508,7 @@ mod tests {
         let (_dir, home, cfg) = config_with(
             "runner:\n  notify:\n    company: acme\n    connector: slack\n    target: operator@example.test\n",
         );
-        let failing = RecordingCompany {
-            sent: Mutex::new(Vec::new()),
-            fail: Some("slack ratelimited".into()),
-        };
+        let failing = FakeCompanyPorts::new().with_failing_alert("slack ratelimited");
         assert!(
             deliver(
                 &home,
