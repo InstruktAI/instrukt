@@ -12,9 +12,19 @@ visibility: local
 
 ## Goal
 
+<!-- planned-change:company-chat-scheduled-messages -->
 Route every reminder, follow-up, and scheduled action raised in a company
 conversation to the right owner using the live runtime scheduling primitives,
 keep personal schedules inspectable and cancellable per member, execute
+<!-- change:company-chat-scheduled-messages -->
+Route every reminder, follow-up, and scheduled action raised in a company
+conversation to the right owner — preferring native zero-token scheduled chat
+messages (`instrukt company message --at` and
+`instrukt company scheduled list|cancel`) for one-off no-action reminders when
+supported by the connector and falling back to live runtime scheduling
+primitives otherwise — keep personal schedules inspectable and cancellable per
+member, execute
+<!-- /planned-change:company-chat-scheduled-messages -->
 unattended scheduled wakeups strictly within the recorded requester's scope and
 unattended authentication boundary, and require workspace administrator
 approval before creating company-wide recurring actions
@@ -33,11 +43,21 @@ approval before creating company-wide recurring actions
   - **Scheduled wakeup:** an unattended turn triggered by a previously
     scheduled task created under this procedure, arriving without a platform
     member envelope.
+<!-- planned-change:company-chat-scheduled-messages -->
 - Access to the runtime's native scheduling primitives (scheduling, listing,
   and deleting scheduled tasks) and the messaging commands in
   `company/procedure/assistance` (`instrukt company reply`,
   `instrukt company message`, `instrukt company channels`,
   `instrukt company members`).
+<!-- change:company-chat-scheduled-messages -->
+- Access to native scheduled chat messaging (`instrukt company message --at`,
+  `instrukt company scheduled list`, `instrukt company scheduled cancel`) when
+  supported by the connector, the runtime's native scheduling primitives
+  (scheduling, listing, and deleting scheduled tasks), and the messaging
+  commands in `company/procedure/assistance` (`instrukt company reply`,
+  `instrukt company message`, `instrukt company channels`,
+  `instrukt company members`).
+<!-- /planned-change:company-chat-scheduled-messages -->
 
 ## Steps
 
@@ -59,6 +79,7 @@ approval before creating company-wide recurring actions
    and the exact delivery destination (`instrukt company reply` in this
    conversation, or `instrukt company message` to `<canonical-email>` or
    `<#channel>`).
+<!-- planned-change:company-chat-scheduled-messages -->
    - **Personal reminder, one-off action, or personal recurring action:**
      Create the task with the runtime's native scheduling primitive, delivering
      back to the requesting member (via `instrukt company reply` in their
@@ -74,6 +95,36 @@ approval before creating company-wide recurring actions
      (`[#channel]` or `[<canonical-email>]`). For recurring team reminders
      that need no agent action, also mention the chat platform's native
      `/remind` option so the person can use it directly if they prefer.
+<!-- change:company-chat-scheduled-messages -->
+   - **One-off personal reminder without action:** Prefer
+     `instrukt company message --to <canonical-email> --text <text> --at <ISO-8601>`
+     (using an explicit UTC `Z` or numeric timezone offset so zero agent tokens
+     are burned at fire time). If the connector refuses native scheduled
+     messages as unsupported or the time exceeds the connector's scheduling
+     window (for example, 120 days on Slack), fall back cleanly to the
+     runtime's native scheduling primitive delivering back to the requesting
+     member with title prefix `[<canonical-email>]`.
+   - **One-off team reminder without action:** Verify the target `#channel` is
+     reachable with `instrukt company channels`, then prefer
+     `instrukt company message --to <#channel> --text <text> --at <ISO-8601>`
+     (explicit offset, zero agent tokens at fire time). If the connector
+     refuses native scheduled messages as unsupported or the time exceeds the
+     connector's scheduling window, fall back cleanly to the runtime's native
+     scheduling primitive (posting via `instrukt company message`) with a clear
+     ownership tag in the title (`[#channel]` or `[<canonical-email>]`). For
+     recurring team reminders that need no agent action, use the runtime's
+     native scheduling primitive or mention the chat platform's native
+     `/remind` option so the person can use it directly if they prefer.
+   - **One-off action or personal recurring action:** Create the task with the
+     runtime's native scheduling primitive (native scheduled chat messages
+     cannot execute actions or recur), delivering back to the requesting member
+     (via `instrukt company reply` in their direct conversation or
+     `instrukt company message` to their canonical email). Prefix the task
+     title with `[<canonical-email>]` (for example,
+     `[<canonical-email>] Weekly invoice check`) so members can list and cancel
+     their own schedules and administrators can audit or remove schedules
+     during offboarding.
+<!-- /planned-change:company-chat-scheduled-messages -->
    - **Company-wide recurring action (reaches others, is business-critical,
      mutates shared company state, or needs shared administrator control):**
      Surface company ownership plainly. Company-wide recurring actions require
@@ -126,6 +177,7 @@ approval before creating company-wide recurring actions
      `instrukt company reply` or `instrukt company message`, keeping reasoning
      and tool details off the channel (`company/procedure/assistance` Step 5).
 6. **List, update, or cancel schedules on request.**
+<!-- planned-change:company-chat-scheduled-messages -->
    - List tasks via the runtime's native list-scheduled-tasks primitive,
      filtering to `[<canonical-email>]` for a member's own schedules. A
      verified workspace administrator (`admin=true`) may inspect `[company]`
@@ -139,12 +191,42 @@ approval before creating company-wide recurring actions
      any schedule when requested by a verified workspace administrator — via
      the runtime's native delete and schedule primitives, and confirm the
      outcome via `instrukt company reply`.
+<!-- change:company-chat-scheduled-messages -->
+   - Inspect both native scheduled chat messages (via
+     `instrukt company scheduled list [--to <target>]`, skipping silently when
+     the connector reports native scheduled messages unsupported) and runtime
+     scheduled tasks (via the runtime's native list-scheduled-tasks primitive):
+     filter to `--to <canonical-email>` and `[<canonical-email>]` for a
+     member's own schedules. A verified workspace administrator (`admin=true`)
+     may inspect channel-scoped native schedules and `[company]` runtime
+     schedules in any conversation, and may inspect all pending native
+     scheduled messages (unfiltered `instrukt company scheduled list`) and all
+     members' `[<canonical-email>]` runtime tasks (including for offboarding
+     audits) in a direct message (`admin=true` and `direct=true`); if an
+     administrator asks for other members' personal schedules in a channel
+     (`direct=false`), list only `[company]` and channel schedules there and
+     invite them to message directly so personal reminders stay private.
+   - Delete or replace only schedules belonging to the requesting member — or
+     any schedule when requested by a verified workspace administrator — via
+     `instrukt company scheduled cancel --id <id> [--conversation <conversation>]`
+     for native scheduled messages and the runtime's native delete and schedule
+     primitives for runtime tasks, and confirm the outcome via
+     `instrukt company reply`.
+<!-- /planned-change:company-chat-scheduled-messages -->
 
 ## Outputs
 
+<!-- planned-change:company-chat-scheduled-messages -->
 A scheduled task created, listed, updated, or deleted via the runtime's native
 scheduling primitives with `[<canonical-email>]` (or `[company]`) ownership
 tagging and explicit requester/action/destination prompt fields; a bounded
+<!-- change:company-chat-scheduled-messages -->
+A native scheduled chat message created, listed, or cancelled via
+`instrukt company message --at` and `instrukt company scheduled list|cancel`;
+a scheduled task created, listed, updated, or deleted via the runtime's native
+scheduling primitives with `[<canonical-email>]` (or `[company]`) ownership
+tagging and explicit requester/action/destination prompt fields; a bounded
+<!-- /planned-change:company-chat-scheduled-messages -->
 unattended wakeup result delivered solely to its recorded destination; or a
 company-wide routine proposal routed for workspace administrator approval via
 `company/procedure/assistance` Step 3 — confirmed in plain business words via
@@ -170,3 +252,13 @@ company-wide routine proposal routed for workspace administrator approval via
   2's administrator approval flow).
 - **Timezone is missing or ambiguous:** Ask the person to confirm the intended
   timezone in plain words before creating the schedule.
+<!-- planned:company-chat-scheduled-messages -->
+- **Connector refuses native scheduled messages as unsupported or the delivery
+  time exceeds its scheduling window:** Fall back cleanly to the runtime's
+  native scheduling primitive under Step 2 without exposing internal connector
+  errors to the member.
+- **Native scheduled message cannot be cancelled inside the provider's
+  pre-delivery lock window (for example, within 60 seconds on Slack):** Explain
+  plainly in business words that the reminder is about to fire and can no
+  longer be cancelled.
+<!-- /planned:company-chat-scheduled-messages -->

@@ -34,8 +34,16 @@ an optional short progress update while working on an active addressed turn,
 `instrukt company members` to list full workspace members with their canonical
 email addresses and admin status on demand, `instrukt company channels` to list
 reachable joined channels with their canonical `#channel` addresses and privacy
+<!-- planned-change:company-chat-scheduled-messages -->
 on demand, `instrukt company message` to send direct outreach to a workspace
 member by canonical email or to a reachable `#channel`, `instrukt docs get` for
+<!-- change:company-chat-scheduled-messages -->
+on demand, `instrukt company message` to send direct outreach (or schedule a
+future message with `--at <ISO-8601>`) to a workspace member by canonical email
+or to a reachable `#channel`, `instrukt company scheduled list|cancel` to list
+or cancel native scheduled chat messages under `company/procedure/scheduling`,
+`instrukt docs get` for
+<!-- /planned-change:company-chat-scheduled-messages -->
 your procedure and its documents (including
 `company/procedure/onboarding/service-connection` during an admin direct message,
 `company/procedure/ingestion` when taking in handed company material, and
