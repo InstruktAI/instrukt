@@ -191,6 +191,7 @@ adapter; an actor as JSON text, one of
   is one migration.
 - A database below the baseline is refused for reading and writing; the
   refusal names the file and its version.
+<!-- planned-change:simplify-core-config-and-fs-guards -->
 - A database at or above the baseline and older than the current version is
   refused for reading and writing, before a writer waits for the writer lock,
   except for the caller resolution below; nothing in it or beside it changes,
@@ -258,6 +259,49 @@ adapter; an actor as JSON text, one of
 - A process that has opened the database through SQLite, such as the runner,
   reads it through SQLite from then on, also where another reader takes an
   image of the store.
+<!-- change:simplify-core-config-and-fs-guards -->
+- A database at or above the baseline and older than the current version is
+  refused for reading and writing, before a writer waits for the writer lock,
+  except for the caller resolution below; the database and its WAL stay
+  unchanged, and the refusal names both versions and directs to
+  `instrukt install`.
+  When such a database also holds the rollback journal of an interrupted
+  write, diagnostic and quiet reads (`StoreAccess::ReadOnly`) refuse it with
+  the `instrukt install` door (`SQLITE_READONLY_ROLLBACK`), while ordinary
+  reads (`StoreAccess::RecoverRollback`) and writers let SQLite roll the
+  journal back to the last committed state before admitting the schema version.
+  Readers take no writer lock, open through SQLite with
+  `SQLITE_OPEN_READ_ONLY`, `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, and
+  `PRAGMA query_only = ON`, and never migrate or checkpoint.
+- Migrating such a database belongs to the upgrade boundary alone:
+  `instrukt install`, and `instrukt backup restore` into the live home
+  (`project/instrukt/spec/feature/runner/module-installation`, which owns the
+  backup taken first). Each pending migration runs in its own transaction
+  under the writer lock and sets `user_version` in that same transaction.
+- Every command resolves its caller's recorded assignment from such a
+  database as found, before it does anything else
+  (`project/instrukt/spec/feature/configuration/roles-and-capabilities`):
+  using SQLite's read-only connection without taking the writer lock or
+  migrating. Assignment resolution reads only what every version from the
+  baseline on holds unchanged.
+- A database whose version is newer than the running instrukt knows is
+  refused for reading and writing; the refusal names both versions and prints
+  the command that installs the current instrukt.
+- `instrukt status`, `instrukt events status` and `instrukt install --check`
+  report an older database with the `instrukt install` door, a newer one with
+  the installer command, and one below the baseline naming its file and
+  version, while still reporting the sections other stores answer. None of
+  them takes the writer lock, migrates, checkpoints, or alters durable
+  database or WAL data (SQLite manages its own transient shared-memory read
+  marks). `instrukt ticks status`, a diagnostic read of the machine's
+  configuration (`project/instrukt/spec/feature/configuration/owned-files`),
+  reports no store: it refuses an older database as every other read does.
+- Documentation reads — `instrukt docs validate`, `docs get`, `docs index`
+  and `docs schema`, with their caller's admission, the todo-existence lookup
+  and a `--target` lookup — take no writer lock and leave durable database
+  and WAL data unchanged; an older database is refused for them as for every
+  read.
+<!-- /planned-change:simplify-core-config-and-fs-guards -->
 
 ### Work tables
 

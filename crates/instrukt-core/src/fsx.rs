@@ -13,11 +13,9 @@
 
 mod _fence;
 
-use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 pub use _fence::{
@@ -85,7 +83,7 @@ pub fn fence_active() -> bool {
 /// [`std::fs::write`], admitted at the fence.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
-    _fence::admit_in_place(path.as_ref())?;
+    _fence::admit(path.as_ref())?;
     std::fs::write(path, contents)
 }
 
@@ -139,14 +137,14 @@ pub fn set_permissions(
     path: impl AsRef<Path>,
     permissions: std::fs::Permissions,
 ) -> io::Result<()> {
-    _fence::admit_in_place(path.as_ref())?;
+    _fence::admit(path.as_ref())?;
     std::fs::set_permissions(path, permissions)
 }
 
 /// [`File::create`], admitted at the fence.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn create(path: impl AsRef<Path>) -> io::Result<File> {
-    _fence::admit_in_place(path.as_ref())?;
+    _fence::admit(path.as_ref())?;
     File::create(path)
 }
 
@@ -154,7 +152,7 @@ pub fn create(path: impl AsRef<Path>) -> io::Result<File> {
 /// no admission: [`File::open`] reads.
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn open(options: &OpenOptions, path: impl AsRef<Path>) -> io::Result<File> {
-    _fence::admit_in_place(path.as_ref())?;
+    _fence::admit(path.as_ref())?;
     options.open(path)
 }
 
@@ -210,22 +208,16 @@ pub fn temp_dir(builder: &tempfile::Builder<'_, '_>) -> io::Result<tempfile::Tem
 }
 
 /// Opens the SQLite database at `path` with `flags`, admitted at the fence
-/// by what the open can do to files: one that may write or create the
-/// database is admitted with its journal and write-ahead sidecars; a
-/// read-only one, when the database keeps a write-ahead log (whose shared
-/// memory a reader creates and changes), with those sidecars. Reading a
-/// database that keeps no write-ahead log touches no file and is not
-/// admitted.
-///
-/// The open is recorded first: from then on this process never copies the
-/// file from outside SQLite ([`outside_sqlite`]).
+/// by what the open can touch: write-capable opens admit the database and its
+/// journal/WAL/SHM sidecars; read-only opens conservatively admit the WAL and
+/// SHM sidecars (without opening an external file descriptor on the database,
+/// which would release POSIX advisory locks held by SQLite connections).
 #[allow(clippy::disallowed_methods, reason = "admitted at the fence")]
 pub fn open_database(
     path: impl AsRef<Path>,
     flags: rusqlite::OpenFlags,
 ) -> rusqlite::Result<rusqlite::Connection> {
     admit_database(path.as_ref(), flags)?;
-    record_sqlite_open(path.as_ref());
     rusqlite::Connection::open_with_flags(path, flags)
 }
 
@@ -241,51 +233,10 @@ pub fn open_database_uri(
         .map_err(|()| rusqlite::Error::InvalidPath(path.to_path_buf()))?;
     uri.set_query(Some(query));
     admit_database(path, flags)?;
-    record_sqlite_open(path);
     rusqlite::Connection::open_with_flags(
         uri.as_str(),
         flags | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )
-}
-
-/// The files this process has opened through SQLite, each by its resolved
-/// path. Transient: rebuilt as the process opens files, never stored.
-static SQLITE_OPENED: RwLock<BTreeSet<PathBuf>> = RwLock::new(BTreeSet::new());
-
-/// Records that this process opens the file at `path` through SQLite. The
-/// write lock is taken only for a file not yet recorded, so it waits for a
-/// copy of that file in flight ([`outside_sqlite`]) and an open of a
-/// recorded file waits for nothing.
-fn record_sqlite_open(path: &Path) {
-    let key = _fence::resolved(path).path;
-    let recorded = SQLITE_OPENED
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains(&key);
-    if !recorded {
-        SQLITE_OPENED
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(key);
-    }
-}
-
-/// Runs `copy`, which opens the file at `path` outside SQLite, unless this
-/// process has opened that file through SQLite: then `None`, and the file is
-/// read through SQLite instead. A process's `fcntl` locks on a file belong
-/// to the process, and closing any descriptor of the file releases all of
-/// them; SQLite defers that close only for descriptors it opened itself, so
-/// a copy would release the locks this process's connections still count
-/// on. A first SQLite open of `path` waits for the copy to end.
-pub fn outside_sqlite<T>(path: &Path, copy: impl FnOnce() -> T) -> Option<T> {
-    let key = _fence::resolved(path).path;
-    let opened = SQLITE_OPENED.read().unwrap_or_else(PoisonError::into_inner);
-    if opened.contains(&key) {
-        return None;
-    }
-    let copied = copy();
-    drop(opened);
-    Some(copied)
 }
 
 /// Admits what opening the database at `path` with `flags` can write.
@@ -296,7 +247,7 @@ fn admit_database(path: &Path, flags: rusqlite::OpenFlags) -> rusqlite::Result<(
     if !_fence::active() {
         return Ok(());
     }
-    let real = _fence::resolved(path).path;
+    let real = _fence::resolved_path(path);
     let sidecar = |suffix: &str| {
         let mut name = real.as_os_str().to_owned();
         name.push(suffix);
@@ -305,15 +256,20 @@ fn admit_database(path: &Path, flags: rusqlite::OpenFlags) -> rusqlite::Result<(
     let writes = flags.intersects(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_CREATE,
     );
-    let mut touched = Vec::new();
+    let wal = sidecar("-wal");
+    let shm = sidecar("-shm");
+    let mut touched = Vec::with_capacity(4);
     if writes {
-        touched.extend([path.to_path_buf(), sidecar("-journal")]);
-    }
-    if writes || keeps_write_ahead_log(&real, &sidecar("-wal")) {
-        touched.extend([sidecar("-wal"), sidecar("-shm")]);
+        touched.extend([path.to_path_buf(), sidecar("-journal"), wal, shm]);
+    } else if (_fence::is_fenced(&wal) || _fence::is_fenced(&shm))
+        && keeps_write_ahead_log(&real, &wal)
+    {
+        // Only inspect the header when the target actually lies inside a fenced
+        // root (never for live non-fenced databases, avoiding POSIX lock drops).
+        touched.extend([wal, shm]);
     }
     for file in touched {
-        _fence::admit_in_place(&file).map_err(|error| {
+        _fence::admit(&file).map_err(|error| {
             rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_PERM),
                 Some(error.to_string()),

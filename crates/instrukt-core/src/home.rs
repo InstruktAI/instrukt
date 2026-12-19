@@ -61,14 +61,18 @@ pub enum OlderDocuments {
     ConvertInMemory,
 }
 
-/// How a lock-free read reaches an owned store's file.
+/// How a lock-free read handles an interrupted write's rollback journal on an
+/// owned SQLite store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreAccess {
-    /// Through SQLite on disk, seeing later commits.
-    Live,
-    /// Through an in-memory image that leaves the file and its side files as
-    /// found.
-    Snapshot,
+    /// Strict read-only SQLite open (`SQLITE_OPEN_READ_ONLY`,
+    /// `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`, `PRAGMA query_only = ON`).
+    /// Refuses a hot rollback journal with `RollbackPending`.
+    ReadOnly,
+    /// Read-only SQLite open that recovers an interrupted write's hot rollback
+    /// journal when SQLite reports `SQLITE_READONLY_ROLLBACK`, then reopens
+    /// read-only.
+    RecoverRollback,
 }
 
 impl Opening {
@@ -81,8 +85,8 @@ impl Opening {
 
     pub fn store_access(self) -> StoreAccess {
         match self {
-            Self::Quiet | Self::Diagnostic => StoreAccess::Snapshot,
-            Self::Write | Self::Read | Self::Boundary => StoreAccess::Live,
+            Self::Quiet | Self::Diagnostic => StoreAccess::ReadOnly,
+            Self::Write | Self::Read | Self::Boundary => StoreAccess::RecoverRollback,
         }
     }
 }
