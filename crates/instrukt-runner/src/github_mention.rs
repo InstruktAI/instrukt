@@ -10,7 +10,7 @@ use std::time::Duration;
 use instrukt_core::config::Env;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{SessionRef, TodoSlug};
-use instrukt_core::state_db::rusqlite::{OptionalExtension, Transaction, params};
+use instrukt_core::state_db::rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use crate::interfaces::{GitHubContextEntry, GitHubContextEnvelope, PendingGitHubMention};
@@ -120,45 +120,12 @@ pub fn is_mention_handed_over(
     Ok(found.unwrap_or(false))
 }
 
-/// Lock-free WAL check whether `(todo_id, comment_key)` already has a live or
-/// historically delivered `github_mention` row in `runtime_inputs`
-/// (`state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`),
-/// deduplicating typo edits and rollover races before waking or screening while
-/// keeping never-delivered `failed` rows retryable (`SC-6`, `SC-8`, `F-4`).
-pub fn is_mention_already_enqueued(
-    home: &Home,
-    todo_id: &str,
-    comment_key: &str,
-) -> Result<bool, StateError> {
-    let key = input_id(todo_id, comment_key);
-    let found = RunnerState::new(home).read(|conn, path| {
-        conn.query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM runtime_inputs
-                WHERE kind = 'github_mention'
-                  AND input_id = ?1
-                  AND (
-                      state != 'failed'
-                      OR accepted_at IS NOT NULL
-                      OR entered_run IS NOT NULL
-                  )
-             )",
-            params![key],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(state::sql(path))
-    })?;
-    Ok(found.unwrap_or(false))
-}
-
-/// Atomic defense-in-depth variant of [`is_mention_already_enqueued`] inside an
-/// active `state/writer.lock` transaction.
-pub(crate) fn is_mention_already_enqueued_in_tx(
-    tx: &Transaction<'_>,
+fn is_mention_already_enqueued_on(
+    conn: &Connection,
     path: &Path,
     input_id: &str,
 ) -> Result<bool, StateError> {
-    tx.query_row(
+    conn.query_row(
         "SELECT EXISTS(
             SELECT 1 FROM runtime_inputs
             WHERE kind = 'github_mention'
@@ -173,6 +140,32 @@ pub(crate) fn is_mention_already_enqueued_in_tx(
         |row| row.get::<_, bool>(0),
     )
     .map_err(state::sql(path))
+}
+
+/// Lock-free WAL check whether `(todo_id, comment_key)` already has a live or
+/// historically delivered `github_mention` row in `runtime_inputs`
+/// (`state != 'failed' OR accepted_at IS NOT NULL OR entered_run IS NOT NULL`),
+/// deduplicating typo edits and rollover races before waking or screening while
+/// keeping never-delivered `failed` rows retryable (`SC-6`, `SC-8`, `F-4`).
+pub fn is_mention_already_enqueued(
+    home: &Home,
+    todo_id: &str,
+    comment_key: &str,
+) -> Result<bool, StateError> {
+    let key = input_id(todo_id, comment_key);
+    let found = RunnerState::new(home)
+        .read(|conn, path| is_mention_already_enqueued_on(conn, path, &key))?;
+    Ok(found.unwrap_or(false))
+}
+
+/// Atomic defense-in-depth variant of [`is_mention_already_enqueued`] inside an
+/// active `state/writer.lock` transaction.
+pub(crate) fn is_mention_already_enqueued_in_tx(
+    tx: &Transaction<'_>,
+    path: &Path,
+    input_id: &str,
+) -> Result<bool, StateError> {
+    is_mention_already_enqueued_on(tx, path, input_id)
 }
 
 /// Confirmed active GitHub-mention turn provenance.
@@ -335,21 +328,6 @@ pub fn extract_boundary(selected_content: &str) -> Option<&str> {
         .rsplit('\n')
         .next()
         .filter(|tok| tok.len() >= 16 && tok.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-/// Replaces the random hex `<boundary>` token in an already-framed
-/// `selected_content` string with a fresh random hex token distinct from any
-/// substring in `selected_content`, leaving every other byte unchanged
-/// (`F-1` / `L-1`).
-pub fn rotate_boundary(selected_content: &str) -> Result<String, SessionsError> {
-    let old_boundary = extract_boundary(selected_content).ok_or_else(|| {
-        SessionsError::Refused(
-            "cannot rotate GitHub-mention boundary token: closing boundary line is malformed"
-                .to_owned(),
-        )
-    })?;
-    let new_boundary = mint_distinct_boundary(&[selected_content, old_boundary])?;
-    Ok(selected_content.replace(old_boundary, &new_boundary))
 }
 
 /// Determines active-turn provenance for `session` against `runtime_inputs`
@@ -583,15 +561,10 @@ mod tests {
             .expect("framed envelope must end on a random hex boundary token")
             .to_owned();
 
-        let rotated = rotate_boundary(&framed).unwrap();
-        let new_boundary = extract_boundary(&rotated)
-            .expect("rotated envelope must end on a random hex boundary token")
-            .to_owned();
+        let reframed = format_turn_avoiding(&payload, &[&old_boundary]).unwrap();
+        let new_boundary = extract_boundary(&reframed)
+            .expect("reframed envelope must end on a random hex boundary token");
         assert_ne!(old_boundary, new_boundary);
-
-        let reframed = format_turn_avoiding(&payload, &[&new_boundary]).unwrap();
-        let third_boundary = extract_boundary(&reframed).unwrap();
-        assert_ne!(third_boundary, new_boundary);
         assert_eq!(
             input_id(&payload.todo_id, &payload.comment_key),
             "github-mention:11111111111111111111111111111111:issue-comment:101"

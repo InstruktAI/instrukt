@@ -886,7 +886,13 @@ fn v63_upgrade_retires_unbound_drivers_migrates_bound_driver_and_preserves_resum
 
     fn downgrade_to_v62(db: &Connection) {
         db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS standing_bindings (procedure TEXT NOT NULL, project TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (procedure, project));
+            "ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+             CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+             CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+             DROP TABLE agent_availability;
+             CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+             CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+             CREATE TABLE IF NOT EXISTS standing_bindings (procedure TEXT NOT NULL, project TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (procedure, project));
              CREATE TABLE IF NOT EXISTS standing_starts (procedure TEXT NOT NULL, project TEXT NOT NULL, begun_at TEXT NOT NULL, reported INTEGER NOT NULL, PRIMARY KEY (procedure, project));
              CREATE TABLE IF NOT EXISTS conversation_links (id TEXT PRIMARY KEY, source_identity TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, active INTEGER NOT NULL, failure TEXT);
              CREATE TABLE IF NOT EXISTS conversation_relay_positions (link TEXT NOT NULL REFERENCES conversation_links(id), source TEXT NOT NULL, target TEXT NOT NULL, position_json TEXT NOT NULL, seen_json TEXT NOT NULL, pending_json TEXT NOT NULL, delivered_turn TEXT, receipts_json TEXT NOT NULL DEFAULT '{}', failure TEXT, PRIMARY KEY(link,source));

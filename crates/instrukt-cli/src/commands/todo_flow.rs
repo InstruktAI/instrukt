@@ -11,7 +11,6 @@ use instrukt_core::ids::TodoSlug;
 use instrukt_todos::evidence::TodoStatus;
 use instrukt_todos::workflow::{Pickup, WorkEntry, Workflow};
 
-use crate::commands::not_built;
 use crate::context::Ctx;
 use crate::wiring::{work_evidence, work_ports};
 
@@ -38,9 +37,8 @@ pub enum FlowCommand {
 /// ledger (text or `--json`).
 pub fn run(command: FlowCommand, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     let FlowCommand::Work(args) = command;
-    let (Some(evidence), Some(ports)) = (work_evidence(ctx)?, work_ports(ctx)?) else {
-        return not_built("todo work");
-    };
+    let evidence = work_evidence(ctx)?;
+    let ports = work_ports(ctx)?;
     let env = crate::wiring::environment(ctx)?;
     let workflow = Workflow::new(ctx.home.clone(), evidence, env.clone());
     let config = instrukt_core::config::Configuration::load_at(&ctx.home, &ctx.cwd)?;

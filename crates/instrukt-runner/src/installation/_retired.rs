@@ -122,4 +122,50 @@ impl MigrationParticipant for Retired {
 
         Ok(())
     }
+
+    fn cleanup(&self, home: &Home, notices: &mut Vec<String>) {
+        // An earlier release's service identity record: nothing reads it.
+        let record = home.runner_service_file();
+        let meta = match std::fs::symlink_metadata(&record) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => {
+                tracing::warn!(
+                    event = "runner_service_record_kept",
+                    path = %record.display(),
+                    %error,
+                    "cannot inspect earlier release's runner service record; leaving it untouched"
+                );
+                return;
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            tracing::warn!(
+                event = "runner_service_record_kept",
+                path = %record.display(),
+                "refusing to remove non-regular runner service record path"
+            );
+            return;
+        }
+        match fsx::remove_file(&record) {
+            Ok(()) => {
+                tracing::info!(
+                    event = "retired_runner_service_record_removed",
+                    path = %record.display(),
+                    "removed earlier release's runner service record"
+                );
+                notices.push(format!(
+                    "removed retired runner service record {}",
+                    record.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(
+                event = "runner_service_record_kept",
+                path = %record.display(),
+                %error,
+                "the earlier release's runner service record could not be removed"
+            ),
+        }
+    }
 }

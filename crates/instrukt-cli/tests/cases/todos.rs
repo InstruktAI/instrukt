@@ -822,7 +822,13 @@ fn updating_a_migrated_task_keeps_its_pin_as_evidence_only() {
     let path = p.env.instrukt_home().join("state/instrukt.db");
     let db = instrukt_core::state_db::rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
-        "ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
+        "ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+        CREATE TABLE poll_deferrals (project TEXT NOT NULL PRIMARY KEY, until TEXT NOT NULL, cause TEXT);
+        CREATE TABLE runtime_key_locks (runtime TEXT NOT NULL, semantic_key TEXT NOT NULL, project TEXT, owner TEXT NOT NULL, acquired_at TEXT NOT NULL, PRIMARY KEY (runtime, semantic_key));
+        DROP TABLE agent_availability;
+        CREATE TABLE agent_availability (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+        CREATE TABLE agent_quota (agent TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, status_until TEXT, reason TEXT, PRIMARY KEY (agent, model));
+        ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
         UPDATE todos SET agent='personal',tier='strong' WHERE slug='daily';
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;

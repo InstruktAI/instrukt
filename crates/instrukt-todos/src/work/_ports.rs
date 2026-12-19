@@ -106,9 +106,7 @@ impl Pickup for Work {
             out.push(ActiveTodoSummary {
                 id: record.id.as_str().to_owned(),
                 slug: record.slug.clone(),
-                kind: record.kind,
                 claimed_session: record.claim.as_ref().and_then(|c| c.session.clone()),
-                has_claim: record.claim.is_some(),
             });
         }
         Ok(out)

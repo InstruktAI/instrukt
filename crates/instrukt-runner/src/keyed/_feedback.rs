@@ -21,23 +21,13 @@ use crate::sessions::SessionsError;
 use crate::state::{self, RunnerState, StateError};
 
 /// Semantic key prefix for runner-owned feedback curation starts.
-pub const FEEDBACK_KEY_PREFIX: &str = "instrukt:feedback:";
+pub use instrukt_core::capabilities::{FEEDBACK_KEY_PREFIX, is_valid_feedback_key};
 
 /// Binding kind reserved for runner-owned feedback curation starts.
 pub(crate) const FEEDBACK_KIND: &str = "feedback";
 
 /// Delivered procedure executed by the feedback curator thread.
 pub const FEEDBACK_CURATION_PROCEDURE: &str = "general/procedure/feedback-curation";
-
-/// Whether `key` is a valid `instrukt:feedback:<64 lowercase hex>` semantic key.
-pub fn is_valid_feedback_key(key: &str) -> bool {
-    key.strip_prefix(FEEDBACK_KEY_PREFIX).is_some_and(|digest| {
-        digest.len() == 64
-            && digest
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    })
-}
 
 /// Construct a validated `instrukt:feedback:<digest>` semantic key.
 pub fn feedback_key(digest_hex: &str) -> Result<String, SessionsError> {
@@ -55,6 +45,7 @@ pub fn feedback_key(digest_hex: &str) -> Result<String, SessionsError> {
 pub(crate) struct FeedbackStartOwner {
     key: String,
     platform_root: PathBuf,
+    attempt_at: Timestamp,
 }
 
 impl FeedbackStartOwner {
@@ -62,10 +53,15 @@ impl FeedbackStartOwner {
         &self.key
     }
 
+    pub(super) fn attempt_at(&self) -> Timestamp {
+        self.attempt_at
+    }
+
     pub(super) fn verify(
         home: &Home,
         request: &RuntimeStart,
         project: Option<&str>,
+        attempt_at: Timestamp,
     ) -> Result<Self, SessionsError> {
         if !is_valid_feedback_key(&request.key) {
             return Err(SessionsError::Refused(format!(
@@ -93,6 +89,7 @@ impl FeedbackStartOwner {
         Ok(Self {
             key: request.key.clone(),
             platform_root,
+            attempt_at,
         })
     }
 
@@ -158,8 +155,28 @@ pub fn start_feedback(
         assignment.invocation.home(),
         assignment.request,
         assignment.project,
+        assignment.now,
     )?;
-    let guard = KeyGuard::claim_feedback(assignment.invocation, adapter, owner, assignment.now)?;
+    let guard = KeyGuard::claim_feedback(assignment.invocation, adapter, owner)?;
+    // Refresh `last_start_attempt_at` on any already-recorded feedback binding
+    // under the exact key OS lock so genuine start retries (including re-entering
+    // an accepted binding before `persist_in`) preserve accurate retirement age,
+    // while maintenance sweeps never touch it.
+    guard.state.write::<_, StateError>(|tx| {
+        tx.execute(
+            "UPDATE runtime_bindings
+             SET last_start_attempt_at = ?3
+             WHERE runtime = ?1 AND semantic_key = ?2 AND kind = ?4",
+            params![
+                adapter.runtime_name(),
+                assignment.request.key,
+                assignment.now.to_string(),
+                FEEDBACK_KIND,
+            ],
+        )
+        .map_err(state::sql(&state::db_path(tx)))?;
+        Ok(())
+    })?;
     let result = start_with_work(adapter, assignment, &guard, None);
     note(
         &guard.state,
@@ -287,31 +304,33 @@ fn check_age_on(
     now: Timestamp,
     min_age: SignedDuration,
 ) -> Result<bool, StateError> {
-    let acquired_raw: Option<String> = conn
+    let attempted_raw: Option<String> = conn
         .query_row(
-            "SELECT acquired_at FROM runtime_key_locks WHERE runtime=?1 AND semantic_key=?2",
-            params![runtime, semantic_key],
-            |row| row.get(0),
+            "SELECT last_start_attempt_at FROM runtime_bindings
+             WHERE runtime=?1 AND semantic_key=?2 AND kind=?3",
+            params![runtime, semantic_key, FEEDBACK_KIND],
+            |row| row.get::<_, Option<String>>(0),
         )
         .optional()
-        .map_err(state::sql(path))?;
-    let Some(acquired_raw) = acquired_raw else {
+        .map_err(state::sql(path))?
+        .flatten();
+    let Some(attempted_raw) = attempted_raw else {
         return Ok(false);
     };
-    let acquired = match acquired_raw.parse::<Timestamp>() {
-        Ok(acquired) => acquired,
+    let attempted = match attempted_raw.parse::<Timestamp>() {
+        Ok(attempted) => attempted,
         Err(error) => {
             tracing::warn!(
                 event = "feedback_retirement_deferred",
                 runtime,
                 key = semantic_key,
-                reason = "corrupt_acquired_at",
+                reason = "corrupt_last_start_attempt_at",
                 %error,
             );
             return Ok(false);
         }
     };
-    if now.duration_since(acquired) < min_age {
+    if now.duration_since(attempted) < min_age {
         return Ok(false);
     }
     if let Some(arrived) = crate::inputs::latest_arrived_at_on(conn, path, session)?
@@ -342,7 +361,7 @@ fn is_old_enough(
 /// Runs on the existing sweep cadence even after `feedback.curation.enabled: false`
 /// while the original runtime adapter is available. Never copies retired rows to
 /// `runtime_generations`, never deletes native threads, and never refreshes
-/// `runtime_key_locks.acquired_at`.
+/// `runtime_bindings.last_start_attempt_at`.
 pub(crate) fn maintain_obsolete_feedback_starts(
     home: &Home,
     env: &Env,
@@ -703,12 +722,6 @@ fn maintain_obsolete_feedback_starts_with_limit(
                 "DELETE FROM runtime_bindings
                  WHERE runtime=?1 AND semantic_key=?2 AND kind=?3 AND generation=?4",
                 params![row.runtime, row.semantic_key, FEEDBACK_KIND, cur_gen],
-            )
-            .map_err(state::sql(&path))?;
-            tx.execute(
-                "DELETE FROM runtime_key_locks
-                 WHERE runtime=?1 AND semantic_key=?2 AND owner IS NULL",
-                params![row.runtime, row.semantic_key],
             )
             .map_err(state::sql(&path))?;
             Ok(true)

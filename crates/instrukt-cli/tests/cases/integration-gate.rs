@@ -526,7 +526,7 @@ fn failed_app_issuance_never_attempts_anonymous_ci_observation() {
 }
 
 #[test]
-fn app_issuance_retry_deadlines_defer_credentials_and_ci_requests_across_ticks() {
+fn app_issuance_rate_limit_refuses_anonymous_ci_reads_and_resumes_when_clear() {
     let mut project = observation_only();
     let until: jiff::Timestamp = "2030-01-01T00:05:00Z".parse().unwrap();
     project
@@ -552,8 +552,9 @@ fn app_issuance_retry_deadlines_defer_credentials_and_ci_requests_across_ticks()
     };
     assert!(observations(&project).is_empty());
     project.github.clear_requests().unwrap();
-    project.tick_at("2030-01-01T00:01:00Z").success();
-    assert!(project.github.requests().unwrap().is_empty());
+    // Source pacing lives in the runner process's outside gate rather than in
+    // `state/instrukt.db`, so a subsequent `tick` process resumes observation
+    // once GitHub stops rate-limiting token issuance.
     project.tick_at("2030-01-01T00:05:01Z").success();
     let head = project.repo.head();
     let mut reads = observations(&project);

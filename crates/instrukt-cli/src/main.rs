@@ -183,10 +183,11 @@ fn run() -> ExitCode {
     if let Some(code) = unloadable_machine_layer(&matches) {
         return code;
     }
-    let opening = match authorization::opening(&matches) {
-        Ok(opening) => opening,
+    let command_spec = match authorization::describe(&matches) {
+        Ok(spec) => spec,
         Err(error) => return report(&error),
     };
+    let opening = command_spec.opening;
     if opening.older_documents() == instrukt_core::home::OlderDocuments::Refuse {
         let home = match instrukt_core::home::Home::from_env() {
             Ok(home) => home,
@@ -236,8 +237,8 @@ fn run() -> ExitCode {
     } else {
         None
     };
-    if !authorization::strict_inspection(&matches)
-        && !authorization::untraced(&matches)
+    if !command_spec.strict_inspection
+        && !command_spec.untraced
         && let Err(err) = init_tracing(&cli.command)
     {
         return report(&err);
@@ -254,7 +255,7 @@ fn run() -> ExitCode {
     // Adding a company reads no working directory and converges nothing
     // before its caller is admitted (`project-initialization`, Adding a
     // company).
-    let company_init = authorization::company_init(&matches);
+    let company_init = command_spec.company_init;
     let mut ctx = match activated.take().map_or_else(|| Ctx::open(opening), Ok) {
         Ok(ctx) => ctx,
         Err(err) => return report(&err),
@@ -271,7 +272,7 @@ fn run() -> ExitCode {
     // the agents file report a recognised copy of earlier shipped defaults,
     // which the next writing command removes.
     let diagnostic = opening == Opening::Diagnostic && !matches!(&cli.command, Command::Install(_));
-    let shows_agents = authorization::read_only(&matches)
+    let shows_agents = command_spec.read_only
         && matches.subcommand().is_some_and(|(name, args)| {
             name == "agents"
                 || (name == "config"
@@ -294,7 +295,7 @@ fn run() -> ExitCode {
             // A read naming its owning project reads that project's layer,
             // wherever the caller stands; one this computer does not record is
             // refused by the command itself.
-            let root = match authorization::named_project(&matches) {
+            let root = match authorization::named_project(&command_spec, &matches) {
                 Some(named) => {
                     instrukt_core::publication::PublishedRecord::load(&ctx.home, &named)?
                         .map(|record| record.checkout)
@@ -325,7 +326,7 @@ fn run() -> ExitCode {
         match notice_result {
             Ok(()) => {}
             Err(error)
-                if authorization::strict_inspection(&matches)
+                if command_spec.strict_inspection
                     || matches.subcommand_name() == Some("company") =>
             {
                 tracing::debug!(event = "inspection_notice_unavailable", %error);
@@ -333,12 +334,12 @@ fn run() -> ExitCode {
             Err(error) => return report(&error),
         }
     }
-    let mut governed = authorization::governed_classification(&matches);
+    let mut governed = authorization::governed_classification(&command_spec, &matches);
     // As for `instrukt status`: an inspection whose caller cannot be
     // determined still runs, and a refused permission still refuses it.
     let (caller_session, caller_recorded) = match authorization::caller_identity(&ctx) {
         Ok(identity) => identity,
-        Err(error) if authorization::strict_inspection(&matches) => {
+        Err(error) if command_spec.strict_inspection => {
             tracing::debug!(event = "inspection_caller_undetermined", %error);
             (None, None)
         }
@@ -359,10 +360,8 @@ fn run() -> ExitCode {
             return report(&error);
         }
     };
-    if let Some(cmd) = governed.as_mut()
-        && authorization::discard_curator_alert_subject(&matches, caller_recorded.as_ref())
-    {
-        cmd.subject = None;
+    if let Some(cmd) = governed.as_mut() {
+        authorization::populate_alert_subject(cmd, &matches, caller_recorded.as_ref());
     }
     let admission = match &workspace_scope {
         Some(scope) => authorization::check_workspace_with_caller(
@@ -376,7 +375,7 @@ fn run() -> ExitCode {
     match admission {
         Ok(()) => {}
         Err(error)
-            if authorization::strict_inspection(&matches)
+            if command_spec.strict_inspection
                 && !error.is::<authorization::PermissionRefused>() =>
         {
             tracing::debug!(event = "inspection_caller_undetermined", %error);

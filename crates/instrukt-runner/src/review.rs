@@ -70,6 +70,7 @@ pub(crate) struct ReviewPass<'a> {
     pub env: &'a instrukt_core::config::Env,
     pub runtimes: &'a crate::runtime::RuntimeRegistry,
     pub meter: &'a instrukt_outside::CallMeter,
+    pub gate: &'a instrukt_outside::Gate,
     pub credentials: Option<&'a dyn crate::interfaces::GitHubCredentials>,
 }
 
@@ -95,6 +96,7 @@ pub(crate) fn pass(
     repository: &str,
     prepared: PreparedReview,
     trigger: &mut crate::runner::RoundTrigger<'_>,
+    gate: &instrukt_outside::Gate,
     clock: &dyn Fn() -> Timestamp,
 ) -> bool {
     let project = &considered.project;
@@ -123,6 +125,7 @@ pub(crate) fn pass(
         env: cx.env,
         runtimes: &cx.wiring.runtimes,
         meter: cx.meter,
+        gate,
         credentials: cx.wiring.github_credentials.as_deref(),
     };
     match observe(&pass, prepared, trigger) {
@@ -166,18 +169,27 @@ pub(crate) fn observe(
     let pulls = if need_listing {
         let mut interval = None;
         let listed = _observation::open_pulls(
-            pass.state,
-            project,
-            pass.api_url,
-            pass.repository,
-            pass.token,
+            &_observation::OpenPullsRequest {
+                state: pass.state,
+                project,
+                api_url: pass.api_url,
+                repository: pass.repository,
+                token: pass.token,
+                gate: pass.gate,
+                meter: pass.meter,
+            },
             &mut interval,
-            pass.meter,
         );
         if let Some(seconds) = interval
-            && let Err(error) = crate::ci::defer_polling(pass.state, project, seconds, pass.now)
+            && let Ok(until) = pass
+                .now
+                .checked_add(jiff::SignedDuration::from_secs(seconds))
         {
-            tracing::warn!(event = "ci_observation_state_failed", error = %error);
+            pass.gate.pace_until(
+                &crate::ci::source_gate_key(project),
+                instrukt_outside::Reason::RateLimited,
+                until,
+            );
         }
         match listed {
             Ok(pulls) => {

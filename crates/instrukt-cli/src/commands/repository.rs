@@ -721,8 +721,7 @@ fn reclaim(ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             reclaim_door(Some(&assignment))
         );
     };
-    let work = crate::wiring::work_ports(ctx)?
-        .ok_or_else(|| anyhow::anyhow!("the todos module is not available in this build"))?;
+    let work = crate::wiring::work_ports(ctx)?;
     let todo = instrukt_core::ids::TodoId::parse(todo).ok_or_else(|| {
         anyhow::anyhow!(
             "the assignment {} records `{todo}`, which is no todo identity",

@@ -151,9 +151,9 @@ An event's read and the sweep cover only active subjects: a waiting integrate
 candidate, remote canonical main's head commit, dependency-update heads, local
 items on this computer and configured watched upstreams. All check-run pages
 are read before classification and failure delivery. Each page participates
-in the existing conditional-request cache and source deferral, and API
-requests reuse the previous ETag. Where GitHub sends `X-Poll-Interval`, the
-sweep never reads that source faster.
+in the existing conditional-request cache and the runner process's outside-gate
+source wait, and API requests reuse the previous ETag. Where GitHub sends
+`X-Poll-Interval`, the runner process never reads that source faster.
 
 A round asks GitHub for a project's App credentials and automatic-review
 readiness only when it owes that project a GitHub read or write: a notice, a

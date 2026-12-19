@@ -42,6 +42,7 @@ pub(crate) struct RoundTrigger<'a> {
 struct CiPlan {
     read_heads: BTreeMap<(ReadSubjectKind, String), CommitSha>,
     dependencies: Option<Vec<(String, CommitSha)>>,
+    active_commits: BTreeSet<CommitSha>,
     wanted: BTreeSet<CommitSha>,
 }
 
@@ -95,7 +96,7 @@ fn plan_ci_reads(
     }
 
     let wanted: BTreeSet<CommitSha> = if trigger.sweep {
-        active_commits
+        active_commits.clone()
     } else {
         trigger
             .notices
@@ -110,8 +111,16 @@ fn plan_ci_reads(
     CiPlan {
         read_heads,
         dependencies,
+        active_commits,
         wanted,
     }
+}
+
+pub(super) struct PassRuntime<'a> {
+    pub(super) state: &'a RunnerState,
+    pub(super) log: &'a DbEventLog,
+    pub(super) gate: &'a instrukt_outside::Gate,
+    pub(super) clock: &'a dyn Fn() -> Timestamp,
 }
 
 /// The project's GitHub pass: canonical, candidate and dependency heads read
@@ -120,13 +129,17 @@ fn plan_ci_reads(
 /// deferral.
 pub(super) fn github_pass(
     cx: &RunnerContext<'_>,
-    state: &RunnerState,
-    log: &DbEventLog,
+    runtime: &PassRuntime<'_>,
     considered: &Considered,
     candidate_obs: CandidateObservation<'_>,
     trigger: &mut RoundTrigger<'_>,
-    clock: &dyn Fn() -> Timestamp,
 ) -> bool {
+    let PassRuntime {
+        state,
+        log,
+        gate,
+        clock,
+    } = *runtime;
     let now = log.now();
     let observed = candidate_obs.observed;
     let gate_hold = candidate_obs.gate_hold;
@@ -153,19 +166,6 @@ pub(super) fn github_pass(
             return false;
         }
     };
-    match ci::credential_deferral(state, &project.slug, now) {
-        Ok(Some(until)) => {
-            trigger.owed.retain_notices(trigger.notices, trigger.sweep);
-            tracing::debug!(event="ci_app_deferred",project=%project.slug,until=%until);
-            return false;
-        }
-        Ok(None) => {}
-        Err(error) => {
-            trigger.owed.retain_notices(trigger.notices, trigger.sweep);
-            tracing::warn!(event="ci_observation_state_failed",error=%error);
-            return false;
-        }
-    }
     // Canonical/candidate CI still progresses when dependency discovery fails;
     // keep `None` distinct from an empty list so a read failure never prunes
     // dependency `read_heads` or drops owed dependency commits.
@@ -202,8 +202,8 @@ pub(super) fn github_pass(
     let review_owed = prepared_review
         .as_ref()
         .is_some_and(|prepared| prepared.github_owed);
-    if considered.review && !ci_owed && !review_owed {
-        let unmet = trigger.owed.review_readiness_unmet;
+    if !ci_owed && !review_owed {
+        let unmet = considered.review && trigger.owed.review_readiness_unmet;
         let ci_ok = ci_read(
             cx,
             state,
@@ -211,15 +211,16 @@ pub(super) fn github_pass(
             considered,
             observed,
             ci_plan,
-            !unmet,
+            considered.review && !unmet,
             gate_hold,
             trigger,
             &api_url,
             &repository,
+            gate,
             clock,
             now,
         );
-        let review_ok = if unmet {
+        let review_ok = if !considered.review || unmet {
             true
         } else if let Some(prepared) = prepared_review {
             crate::review::pass(
@@ -233,12 +234,45 @@ pub(super) fn github_pass(
                 &repository,
                 prepared,
                 trigger,
+                gate,
                 clock,
             )
         } else {
             true
         };
         return ci_ok && review_ok;
+    }
+    if let Some(wait) = gate.waiting(&ci::source_gate_key(&project.slug)) {
+        trigger.owed.retain_notices(trigger.notices, trigger.sweep);
+        trigger
+            .owed
+            .ci_commits
+            .extend(ci_plan.wanted.iter().cloned());
+        // Still allow purely local candidate reassessment against cached state
+        // without issuing any GitHub credentials or requests.
+        let local_plan = CiPlan {
+            wanted: BTreeSet::new(),
+            ..ci_plan
+        };
+        let unmet = considered.review && trigger.owed.review_readiness_unmet;
+        let _ = ci_read(
+            cx,
+            state,
+            log,
+            considered,
+            observed,
+            local_plan,
+            considered.review && !unmet,
+            gate_hold,
+            trigger,
+            &api_url,
+            &repository,
+            gate,
+            clock,
+            now,
+        );
+        tracing::debug!(event = "ci_app_deferred", project = %project.slug, until = %wait.at());
+        return false;
     }
 
     // An opted-in project's admission is asked once, before CI is read: a
@@ -266,6 +300,7 @@ pub(super) fn github_pass(
         trigger,
         &api_url,
         &repository,
+        gate,
         clock,
         now,
     );
@@ -296,6 +331,7 @@ pub(super) fn github_pass(
                     &repository,
                     prepared,
                     trigger,
+                    gate,
                     clock,
                 )
             } else {
@@ -308,10 +344,6 @@ pub(super) fn github_pass(
             true
         }
         Some(instrukt_core::interfaces::ReviewReadiness::CannotAsk(cause)) => {
-            // Recorded after the CI read, which would otherwise clear it.
-            if let Err(error) = ci::record_source_cause(state, &project.slug, &cause, clock()) {
-                tracing::warn!(event = "ci_observation_state_failed", error = %error);
-            }
             trigger
                 .owed
                 .retain_review_notices(trigger.notices, trigger.sweep);
@@ -433,6 +465,7 @@ fn ci_read(
     trigger: &mut RoundTrigger<'_>,
     api_url: &str,
     repository: &str,
+    gate: &instrukt_outside::Gate,
     clock: &dyn Fn() -> Timestamp,
     now: Timestamp,
 ) -> bool {
@@ -449,6 +482,7 @@ fn ci_read(
     let CiPlan {
         read_heads,
         dependencies,
+        active_commits,
         mut wanted,
     } = plan;
     // Prune durable `read_heads` only when loaded rows contain a subject key
@@ -486,6 +520,21 @@ fn ci_read(
             )
         {
             tracing::warn!(event = "read_heads_prune_failed", project = %project.slug, kind = ReadSubjectKind::Dependency.as_str(), error = %error);
+        }
+        // Only prune commit validators when dependency discovery succeeded so a
+        // failed discovery never evicts active dependency commit caches.
+        if let Err(error) = ci::prune_inactive_commit_validators(
+            state,
+            &project.slug,
+            api_url,
+            repository,
+            &active_commits,
+        ) {
+            tracing::warn!(
+                event = "ci_validators_prune_failed",
+                project = %project.slug,
+                error = %error
+            );
         }
     }
     if candidate.is_none() && head.is_none() && dependencies.as_ref().is_some_and(Vec::is_empty) {
@@ -622,9 +671,12 @@ fn ci_read(
     let credential = match credentials.credential(repository, github::Operation::Observe, clock()) {
         Ok(credential) => credential,
         Err(error) => {
-            if let Err(save) = ci::record_credential_failure(state, &project.slug, &error, clock())
-            {
-                tracing::warn!(event="ci_observation_state_failed",error=%save);
+            if let github::AppError::RateLimited { until: Some(until) } = &error {
+                gate.pace_until(
+                    &ci::source_gate_key(&project.slug),
+                    instrukt_outside::Reason::RateLimited,
+                    *until,
+                );
             }
             tracing::warn!(event="ci_app_unavailable",project=%project.slug,error=%error);
             trigger.owed.ci_commits.extend(wanted);
@@ -637,6 +689,7 @@ fn ci_read(
         credential.token().to_owned(),
         state,
         &project.slug,
+        gate,
     )
     .with_meter(cx.meter);
     if let Some(reviewer) = reviewer.clone() {
