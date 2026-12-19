@@ -18,6 +18,7 @@ use std::sync::{Arc, RwLock};
 
 use serde_yaml_ng::Value;
 
+use super::_company::DeclaredScheduledProcedure;
 use super::_connectors::DeclaredConnector;
 use super::_conversation_routes::AdmittedConversationRoute;
 use super::_error::{ConfigError, Finding, FindingKind};
@@ -91,6 +92,11 @@ pub struct AdmittedCompany {
     pub dir: PathBuf,
     /// The connectors it declared, as its document declares them.
     pub connectors: Vec<DeclaredConnector>,
+    /// Optional committed IANA timezone identifier for scheduled procedures.
+    pub timezone: Option<String>,
+    /// Committed recurring scheduled procedures declared in `company.yaml`,
+    /// sorted by entry key.
+    pub procedures: Vec<DeclaredScheduledProcedure>,
     /// Each `${NAME}` reference its connectors make, resolved from its own
     /// secrets file by the read admission validated.
     pub secrets: AdmittedSecrets,
@@ -225,6 +231,7 @@ impl Admitted {
             projects: Some(&read_layers),
             secrets: None,
             admit_routes_separately: true,
+            skip_procedure_publication_check: true,
         };
         let mut findings = Vec::new();
         let mut thread_retention = super::_thread_retention::admitted(global_layer.as_ref());
@@ -704,6 +711,12 @@ fn admit_company(
     let connectors = config
         .connectors()
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
+    let timezone = config
+        .timezone()
+        .map_err(|error| vec![unreadable(document.clone(), &error)])?;
+    let procedures = config
+        .scheduled_procedures()
+        .map_err(|error| vec![unreadable(document.clone(), &error)])?;
     let mut resolved = std::collections::BTreeMap::new();
     for declared in &connectors {
         let Some(kind) = super::_connectors::declaration(&declared.kind) else {
@@ -732,6 +745,8 @@ fn admit_company(
         home_config,
         dir,
         connectors,
+        timezone,
+        procedures,
         secrets: AdmittedSecrets(resolved),
     }))
 }
@@ -1202,6 +1217,7 @@ mod tests {
             projects: None,
             secrets: None,
             admit_routes_separately: false,
+            skip_procedure_publication_check: false,
         };
         let (admitted, _) = admit_project(
             &home,

@@ -53,6 +53,25 @@ pub(super) fn render(capabilities: &CompanyCapabilities) -> Option<String> {
         blocks.push(lines.join("\n"));
     }
 
+    if !capabilities.scheduled_procedures.is_empty() {
+        let mut lines = vec!["### Scheduled Procedures".to_owned(), String::new()];
+        if let Some(timezone) = &capabilities.timezone {
+            lines.push(format!("Timezone: {}", inline_code(timezone)));
+            lines.push(String::new());
+        }
+        for entry in &capabilities.scheduled_procedures {
+            let key = inline_code(entry.key.as_str());
+            let procedure = inline_code(entry.procedure.as_str());
+            let schedule = inline_code(&entry.schedule);
+            let catch_up = inline_code(entry.catch_up.as_str());
+            let status = if entry.enabled { "enabled" } else { "paused" };
+            lines.push(format!(
+                "- {key} — {procedure} ({schedule}, catch_up {catch_up}, {status})"
+            ));
+        }
+        blocks.push(lines.join("\n"));
+    }
+
     Some(blocks.join("\n\n"))
 }
 
@@ -108,6 +127,7 @@ mod tests {
     #[test]
     fn renders_ordered_subsections_omits_empty_groups_and_fences_handles() {
         let caps = CompanyCapabilities {
+            timezone: None,
             connectors: vec![
                 ProjectedConnector {
                     key: "agent".to_owned(),
@@ -127,6 +147,7 @@ mod tests {
                 },
             ],
             services: Vec::new(),
+            scheduled_procedures: Vec::new(),
         };
 
         let rendered = render(&caps).expect("non-empty capabilities render");
@@ -147,12 +168,14 @@ mod tests {
     #[test]
     fn renders_connected_services_with_url_and_description() {
         let caps = CompanyCapabilities {
+            timezone: None,
             connectors: Vec::new(),
             services: vec![ProjectedService {
                 name: ProjectSlug::parse("erp").unwrap(),
                 url: "https://erp.acme.test/mcp".to_owned(),
                 description: "ERPNext\nrecords".to_owned(),
             }],
+            scheduled_procedures: Vec::new(),
         };
         let rendered = render(&caps).unwrap();
         insta::assert_snapshot!(rendered, @r"
@@ -161,6 +184,46 @@ mod tests {
         ### Connected Services
 
         - `erp` (`https://erp.acme.test/mcp`) — ERPNext records
+        ");
+    }
+
+    #[test]
+    fn renders_scheduled_procedures_with_timezone_and_status() {
+        let caps = CompanyCapabilities {
+            timezone: Some("Europe/Lisbon".to_owned()),
+            connectors: Vec::new(),
+            services: Vec::new(),
+            scheduled_procedures: vec![
+                crate::config::ProjectedScheduledProcedure {
+                    key: ProjectSlug::parse("overdue").unwrap(),
+                    procedure: crate::ids::SnippetId::parse("erpnext/procedure/overdue-digest")
+                        .unwrap(),
+                    schedule: "0 9 * * 1".to_owned(),
+                    catch_up: crate::cron::CatchUp::Once,
+                    enabled: true,
+                },
+                crate::config::ProjectedScheduledProcedure {
+                    key: ProjectSlug::parse("timesheet").unwrap(),
+                    procedure: crate::ids::SnippetId::parse(
+                        "project/company-acme/procedure/timesheet-nudge",
+                    )
+                    .unwrap(),
+                    schedule: "0 14 * * 5".to_owned(),
+                    catch_up: crate::cron::CatchUp::Skip,
+                    enabled: false,
+                },
+            ],
+        };
+        let rendered = render(&caps).unwrap();
+        insta::assert_snapshot!(rendered, @r"
+        ## Company Capabilities
+
+        ### Scheduled Procedures
+
+        Timezone: `Europe/Lisbon`
+
+        - `overdue` — `erpnext/procedure/overdue-digest` (`0 9 * * 1`, catch_up `once`, enabled)
+        - `timesheet` — `project/company-acme/procedure/timesheet-nudge` (`0 14 * * 5`, catch_up `skip`, paused)
         ");
     }
 }

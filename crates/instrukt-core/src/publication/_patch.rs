@@ -149,6 +149,8 @@ fn entry(project: &ProjectSlug, snippet: &Snippet, domains: &[DomainName]) -> Op
             })
             .collect(),
         interruptible: procedure.interruptible,
+        default_schedule: procedure.default_schedule.clone(),
+        default_catch_up: procedure.default_catch_up,
         content_sha256: None,
         compressed_source_sha256: None,
         compressed_content_sha256: None,
@@ -344,6 +346,8 @@ mod tests {
             required_reads: Vec::new(),
             parameters: Vec::new(),
             interruptible: false,
+            default_schedule: None,
+            default_catch_up: None,
             content_sha256: None,
             compressed_source_sha256: None,
             compressed_content_sha256: None,
