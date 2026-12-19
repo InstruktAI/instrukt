@@ -3,10 +3,14 @@
 //! `docs/_compressed/` unit trees) for release publication
 //! (`project/instrukt/spec/domain/publication`).
 
+use std::collections::BTreeSet;
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
 
 const SYSTEM: &str = "docs/system";
 const DOMAINS: &str = "docs/domain";
@@ -21,7 +25,12 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = manifest_dir.join("../..");
 
     let mut paths = Vec::new();
+    let mut positions = BTreeSet::new();
+    let before_system = paths.len();
     inventory_dir(&root, SYSTEM, &mut paths)?;
+    if paths.len() > before_system {
+        positions.insert("system".to_owned());
+    }
     let has_compressed_system = track_optional_dir(&root, COMPRESSED_SYSTEM, &mut paths)?;
 
     let domains_dir = root.join(DOMAINS);
@@ -82,18 +91,37 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => return Err(source_error(COMPRESSED_DOMAINS, error).into()),
     };
     for domain in &domains {
+        let before = paths.len();
         inventory_dir(&root, &format!("{DOMAINS}/{domain}"), &mut paths)?;
+        if paths.len() > before {
+            positions.insert(domain.clone());
+        }
         if has_compressed_domains {
             track_optional_dir(&root, &format!("{COMPRESSED_DOMAINS}/{domain}"), &mut paths)?;
         }
     }
 
     paths.sort();
+    // Precompute the length-framed SHA-256 inventory digest at build time
+    // (matching `instrukt_core::publication::_company_base::inventory_digest`)
+    // so `instrukt install --check` and unchanged `instrukt install` perform
+    // zero runtime hashing or file cloning.
+    let mut hash = Sha256::new();
     for path in &paths {
         let full = root.join(path);
-        fs::read(&full).map_err(|error| source_error(path, error))?;
+        let bytes = fs::read(&full).map_err(|error| source_error(path, error))?;
+        hash.update((path.len() as u64).to_be_bytes());
+        hash.update(path.as_bytes());
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(&bytes);
         track(&full)?;
     }
+    let digest_bytes = hash.finalize();
+    let mut digest = String::with_capacity(digest_bytes.len() * 2);
+    for byte in digest_bytes {
+        let _ = write!(digest, "{byte:02x}");
+    }
+    let joined_positions: String = positions.into_iter().collect::<Vec<_>>().join(",");
 
     writeln!(
         io::stdout(),
@@ -102,6 +130,14 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     writeln!(
         io::stdout(),
         "cargo::rustc-check-cfg=cfg(platform_compressed_domains)"
+    )?;
+    writeln!(
+        io::stdout(),
+        "cargo::rustc-env=INSTRUKT_PLATFORM_DOCS_DIGEST={digest}"
+    )?;
+    writeln!(
+        io::stdout(),
+        "cargo::rustc-env=INSTRUKT_PLATFORM_DOCS_POSITIONS={joined_positions}"
     )?;
     writeln!(
         io::stdout(),

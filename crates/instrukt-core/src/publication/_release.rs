@@ -47,6 +47,12 @@ pub struct ReleaseRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<CommitSha>,
     pub digest: String,
+    /// Set when `instrukt-release` holds `system` on a non-development home
+    /// and global agent files could not be rendered during the last install
+    /// (e.g., runtime unreachable), so a subsequent `instrukt install` retries
+    /// rendering them without paying that cost on already-converged installs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub globals_pending: bool,
 }
 
 impl ReleaseRecord {
@@ -65,6 +71,72 @@ impl ReleaseRecord {
     }
 }
 
+/// Lightweight metadata for release-carried platform documentation.
+///
+/// Constructed from compile-time constants (`version`, `commit`, `digest`,
+/// `positions`) with zero embedded-file copying or runtime hashing so
+/// `instrukt install --check` and already-current `instrukt install` stay fast.
+#[derive(Debug, Clone)]
+pub struct ReleaseDocsManifest {
+    pub positions: Vec<DomainName>,
+    pub version: String,
+    pub commit: Option<CommitSha>,
+    pub digest: String,
+}
+
+impl ReleaseDocsManifest {
+    /// Builds a manifest from compile-time position names, version, optional
+    /// 40-hex source commit, and precomputed length-framed SHA-256 digest.
+    pub fn from_metadata(
+        positions: &[&str],
+        version: &str,
+        commit: Option<&str>,
+        digest: &str,
+    ) -> Result<Self, PublicationError> {
+        let mut parsed = Vec::with_capacity(positions.len());
+        for raw in positions {
+            let domain = DomainName::parse(raw).map_err(|err| PublicationError::Rendering {
+                file: "INSTRUKT_PLATFORM_DOCS_POSITIONS".to_owned(),
+                reason: err.to_string(),
+            })?;
+            parsed.push(domain);
+        }
+        parsed.sort();
+        parsed.dedup();
+        let commit = parse_optional_commit(commit)?;
+        Ok(Self {
+            positions: parsed,
+            version: version.to_owned(),
+            commit,
+            digest: digest.to_owned(),
+        })
+    }
+
+    /// Derives a manifest from an already-materialized [`ReleaseDocsSource`].
+    pub fn from_source(source: &ReleaseDocsSource) -> Self {
+        Self {
+            positions: source.positions.clone(),
+            version: source.version.clone(),
+            commit: source.commit.clone(),
+            digest: source.digest.clone(),
+        }
+    }
+}
+
+fn parse_optional_commit(commit: Option<&str>) -> Result<Option<CommitSha>, PublicationError> {
+    match commit {
+        Some(raw) if !raw.is_empty() => {
+            CommitSha::parse(raw)
+                .map(Some)
+                .map_err(|err| PublicationError::Rendering {
+                    file: "INSTRUKT_SOURCE_COMMIT".to_owned(),
+                    reason: err.to_string(),
+                })
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Decoded release-carried platform documentation supplied by the binary.
 #[derive(Debug, Clone)]
 pub struct ReleaseDocsSource {
@@ -77,7 +149,7 @@ pub struct ReleaseDocsSource {
 
 impl ReleaseDocsSource {
     /// Constructs a release source from canonical repo-relative `(path, bytes)`
-    /// entries, the binary's `BUILD_VERSION`, and optional 40-hex source commit.
+    /// entries, computing the inventory digest at runtime.
     pub fn from_entries<'a, P: AsRef<str>>(
         files: impl IntoIterator<Item = (P, &'a [u8])>,
         version: &str,
@@ -91,17 +163,31 @@ impl ReleaseDocsSource {
             owned.insert(key, bytes.to_vec());
         }
         let digest = inventory_digest(&raw_slices);
-        let commit = match commit {
-            Some(raw) if !raw.is_empty() => {
-                Some(
-                    CommitSha::parse(raw).map_err(|err| PublicationError::Rendering {
-                        file: "INSTRUKT_SOURCE_COMMIT".to_owned(),
-                        reason: err.to_string(),
-                    })?,
-                )
-            }
-            _ => None,
-        };
+        Self::finish(owned, version, commit, digest)
+    }
+
+    /// Constructs a release source using a compile-time precomputed inventory
+    /// digest, skipping runtime SHA-256 hashing over the embedded tree.
+    pub fn from_entries_with_digest<'a, P: AsRef<str>>(
+        files: impl IntoIterator<Item = (P, &'a [u8])>,
+        version: &str,
+        commit: Option<&str>,
+        digest: &str,
+    ) -> Result<Self, PublicationError> {
+        let mut owned: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        for (path, bytes) in files {
+            owned.insert(path.as_ref().to_owned(), bytes.to_vec());
+        }
+        Self::finish(owned, version, commit, digest.to_owned())
+    }
+
+    fn finish(
+        owned: BTreeMap<String, Vec<u8>>,
+        version: &str,
+        commit: Option<&str>,
+        digest: String,
+    ) -> Result<Self, PublicationError> {
+        let commit = parse_optional_commit(commit)?;
         let committed = Committed::from_files(owned);
         let (positions, reserved) = _tree::held_positions(&committed);
         if !reserved.is_empty() {
@@ -242,17 +328,17 @@ pub struct ReleaseDocsReport {
 /// Read-only, lock-free inspection of release-carried platform docs in `home`.
 pub fn inspect_release_docs(
     home: &Home,
-    source: &ReleaseDocsSource,
+    manifest: &ReleaseDocsManifest,
 ) -> Result<ReleaseDocsInspection, PublicationError> {
     let owners = _tree::claims(home)?;
     let record = ReleaseRecord::load(home)?;
     let index_present = home.index_file().is_file();
     let record_current = record.as_ref().is_some_and(|r| {
-        r.digest == source.digest && r.version == source.version && r.commit == source.commit
+        r.digest == manifest.digest && r.version == manifest.version && r.commit == manifest.commit
     });
-    let carried: BTreeSet<&DomainName> = source.positions.iter().collect();
+    let carried: BTreeSet<&DomainName> = manifest.positions.iter().collect();
     let mut positions = Vec::new();
-    for domain in &source.positions {
+    for domain in &manifest.positions {
         let status = match owners.get(domain) {
             Some(owner) if !owner.is_release_owner() => ReleasePositionStatus::Superseded {
                 owner: owner.clone(),
@@ -276,7 +362,7 @@ pub fn inspect_release_docs(
         }
     }
     Ok(ReleaseDocsInspection {
-        version: source.version.clone(),
+        version: manifest.version.clone(),
         recorded_version: record.map(|r| r.version),
         positions,
     })
@@ -290,12 +376,29 @@ pub fn converge_release_docs(
     wiring: &CoreWiring,
     now: jiff::Timestamp,
 ) -> Result<ReleaseDocsReport, SyncError> {
+    let manifest = ReleaseDocsManifest::from_source(source);
+    converge_release_docs_lazy(home, &manifest, || Ok(source.clone()), wiring, now)
+}
+
+/// Like [`converge_release_docs`], but checks `Superseded` and `Unchanged`
+/// fast-paths against `manifest` before invoking `load_source` so already-
+/// current installs perform zero file cloning, corpus parsing, or runtime RPCs.
+pub fn converge_release_docs_lazy<F>(
+    home: &Home,
+    manifest: &ReleaseDocsManifest,
+    load_source: F,
+    wiring: &CoreWiring,
+    now: jiff::Timestamp,
+) -> Result<ReleaseDocsReport, SyncError>
+where
+    F: FnOnce() -> Result<ReleaseDocsSource, PublicationError>,
+{
     config::bring_current(home, &Layer::Global).map_err(PublicationError::from)?;
     let _lock = LockGuard::acquire(&home.locks_dir().join(DOCS_LOCK), DOCS_LOCK_TIMEOUT)
         .map_err(PublicationError::from)?;
     let mut leftovers = sweep(home.root())?;
 
-    let attempt = converge_locked(home, source, wiring, now, &mut leftovers);
+    let attempt = converge_locked(home, manifest, load_source, wiring, now, &mut leftovers);
     match attempt {
         Ok(report) => Ok(report),
         Err(error) => Err(SyncError {
@@ -305,21 +408,25 @@ pub fn converge_release_docs(
     }
 }
 
-fn converge_locked(
+fn converge_locked<F>(
     home: &Home,
-    source: &ReleaseDocsSource,
+    manifest: &ReleaseDocsManifest,
+    load_source: F,
     wiring: &CoreWiring,
     now: jiff::Timestamp,
     leftovers: &mut Vec<PathBuf>,
-) -> Result<ReleaseDocsReport, PublicationError> {
+) -> Result<ReleaseDocsReport, PublicationError>
+where
+    F: FnOnce() -> Result<ReleaseDocsSource, PublicationError>,
+{
     let release_owner = ProjectSlug::release_owner();
     let owners = _tree::claims(home)?;
     let previous_record = ReleaseRecord::load(home)?;
-    let carried: BTreeSet<&DomainName> = source.positions.iter().collect();
+    let carried: BTreeSet<&DomainName> = manifest.positions.iter().collect();
 
     let mut held = Vec::new();
     let mut superseded = Vec::new();
-    for domain in &source.positions {
+    for domain in &manifest.positions {
         match owners.get(domain) {
             Some(owner) if !owner.is_release_owner() => {
                 superseded.push((domain.clone(), owner.clone()));
@@ -349,8 +456,8 @@ fn converge_locked(
             outcome: ReleaseDocsOutcome::Superseded {
                 positions: superseded.iter().map(|(d, _)| d.clone()).collect(),
             },
-            version: source.version.clone(),
-            commit: source.commit.clone(),
+            version: manifest.version.clone(),
+            commit: manifest.commit.clone(),
             leftovers: std::mem::take(leftovers),
             global_files: Vec::new(),
             links: Vec::new(),
@@ -360,7 +467,7 @@ fn converge_locked(
     }
 
     let record_matches = previous_record.as_ref().is_some_and(|r| {
-        r.digest == source.digest && r.version == source.version && r.commit == source.commit
+        r.digest == manifest.digest && r.version == manifest.version && r.commit == manifest.commit
     });
     let holds_system = held
         .iter()
@@ -371,16 +478,20 @@ fn converge_locked(
             .is_some_and(ProjectSlug::is_release_owner)
             && home.domain_dir(domain).is_dir()
     });
+    let globals_current = !holds_system
+        || home.is_development()
+        || wiring.configured_runtimes.is_none()
+        || !previous_record.as_ref().is_some_and(|r| r.globals_pending);
     if record_matches
         && retired.is_empty()
         && all_held_present
         && home.index_file().is_file()
-        && (!holds_system || home.is_development() || wiring.configured_runtimes.is_none())
+        && globals_current
     {
         return Ok(ReleaseDocsReport {
             outcome: ReleaseDocsOutcome::Unchanged { positions: held },
-            version: source.version.clone(),
-            commit: source.commit.clone(),
+            version: manifest.version.clone(),
+            commit: manifest.commit.clone(),
             leftovers: std::mem::take(leftovers),
             global_files: Vec::new(),
             links: Vec::new(),
@@ -388,6 +499,8 @@ fn converge_locked(
             superseded,
         });
     }
+
+    let source = load_source()?;
 
     let (index, undigested, retire_collection) = GlobalIndex::load_for_publication(home)?
         .unwrap_or_else(|| (GlobalIndex::default(), Vec::new(), true));
@@ -457,6 +570,12 @@ fn converge_locked(
     } else {
         GlobalPlan::default()
     };
+    let globals_pending = holds_system
+        && !home.is_development()
+        && (wiring.configured_runtimes.is_none()
+            || global_findings
+                .iter()
+                .any(|f| matches!(f, SyncFinding::RuntimeUnreachable { .. })));
     findings.extend(global_findings);
 
     // Preflight every home-owned target before entering the transaction.
@@ -575,6 +694,7 @@ fn converge_locked(
                     version: source.version.clone(),
                     commit: source.commit.clone(),
                     digest: source.digest.clone(),
+                    globals_pending,
                 };
                 let text = serde_yaml_ng::to_string(&record).map_err(PublicationError::Render)?;
                 tx.write(
@@ -668,5 +788,121 @@ mod tests {
             .unwrap();
         assert_eq!(current.project.as_str(), "instrukt-release");
         assert_eq!(current.commit.as_str(), sha);
+    }
+
+    const SYSTEM_SAMPLE_FILES: &[(&str, &[u8])] = &[
+        (
+            "docs/system/index.yaml",
+            b"compression: off\nexpanded:\n  - system/policy/rule\n",
+        ),
+        (
+            "docs/system/policy/rule.md",
+            b"---\ndescription: System rule.\n---\n\n# Rule\n\nFollow rule.\n",
+        ),
+    ];
+
+    struct CountingRuntimes {
+        calls: std::sync::atomic::AtomicUsize,
+        reachable: bool,
+    }
+
+    impl crate::interfaces::ConfiguredAgentRuntimes for CountingRuntimes {
+        fn configured(&self, _home: &Home, _env: &crate::config::Env) -> crate::interfaces::Answer {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.reachable {
+                crate::interfaces::Answer::Reported(Vec::new())
+            } else {
+                crate::interfaces::Answer::Unreachable {
+                    runtime: "t3".to_owned(),
+                    cause: "offline".to_owned(),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unchanged_fast_path_skips_file_load_and_runtime_query_unless_globals_pending() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let now = jiff::Timestamp::from_second(1_770_000_000).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        let source =
+            ReleaseDocsSource::from_entries(SYSTEM_SAMPLE_FILES.iter().copied(), "0.1.0", None)
+                .unwrap();
+        let manifest = ReleaseDocsManifest::from_source(&source);
+
+        // First install with unreachable runtime marks `globals_pending = true`.
+        let offline = Arc::new(CountingRuntimes {
+            calls: AtomicUsize::new(0),
+            reachable: false,
+        });
+        let offline_wiring = CoreWiring {
+            configured_runtimes: Some(offline.clone()),
+            ..CoreWiring::default()
+        };
+        let first = converge_release_docs_lazy(
+            &home,
+            &manifest,
+            || Ok(source.clone()),
+            &offline_wiring,
+            now,
+        )
+        .unwrap();
+        assert!(matches!(
+            first.outcome,
+            ReleaseDocsOutcome::Published { .. }
+        ));
+        assert_eq!(offline.calls.load(Ordering::SeqCst), 1);
+        assert!(ReleaseRecord::load(&home).unwrap().unwrap().globals_pending);
+
+        // Next install with reachable runtime retries global rendering and clears `globals_pending`.
+        let online = Arc::new(CountingRuntimes {
+            calls: AtomicUsize::new(0),
+            reachable: true,
+        });
+        let online_wiring = CoreWiring {
+            configured_runtimes: Some(online.clone()),
+            ..CoreWiring::default()
+        };
+        let loads = AtomicUsize::new(0);
+        let second = converge_release_docs_lazy(
+            &home,
+            &manifest,
+            || {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok(source.clone())
+            },
+            &online_wiring,
+            now,
+        )
+        .unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert_eq!(online.calls.load(Ordering::SeqCst), 1);
+        assert!(!ReleaseRecord::load(&home).unwrap().unwrap().globals_pending);
+        assert!(matches!(
+            second.outcome,
+            ReleaseDocsOutcome::Published { .. }
+        ));
+
+        // Subsequent install hits the `Unchanged` fast-path: zero file loads, zero runtime queries.
+        let third = converge_release_docs_lazy(
+            &home,
+            &manifest,
+            || {
+                loads.fetch_add(1, Ordering::SeqCst);
+                Ok(source.clone())
+            },
+            &online_wiring,
+            now,
+        )
+        .unwrap();
+        assert!(matches!(
+            third.outcome,
+            ReleaseDocsOutcome::Unchanged { .. }
+        ));
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
+        assert_eq!(online.calls.load(Ordering::SeqCst), 1);
     }
 }

@@ -137,7 +137,7 @@ pub fn preview_claims(
         }
     }
     let mut release_owns_system = false;
-    if !home.is_development() {
+    if !home.is_development() && !positions.is_empty() {
         for (domain, owner) in &owners {
             if Position::of_domain(domain) == Position::System
                 && owner.is_release_owner()

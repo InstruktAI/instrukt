@@ -396,19 +396,33 @@ impl instrukt_core::interfaces::ReleaseDocs for CompiledReleaseDocs {
         now: jiff::Timestamp,
     ) -> Result<instrukt_core::publication::ReleaseDocsReport, instrukt_core::publication::SyncError>
     {
-        let source = instrukt_core::publication::ReleaseDocsSource::from_entries(
-            instrukt_platform_docs::files()
-                .iter()
-                .map(|(path, bytes)| (path.as_str(), *bytes)),
+        let manifest = instrukt_core::publication::ReleaseDocsManifest::from_metadata(
+            instrukt_platform_docs::positions(),
             instrukt_core::BUILD_VERSION,
             instrukt_core::BUILD_SOURCE_COMMIT,
+            instrukt_platform_docs::INVENTORY_DIGEST,
         )?;
         let wiring = CoreWiring {
             caller_identity: self.caller_identity.clone(),
             configured_runtimes: self.configured_runtimes.clone(),
             ..CoreWiring::default()
         };
-        instrukt_core::publication::converge_release_docs(home, &source, &wiring, now)
+        instrukt_core::publication::converge_release_docs_lazy(
+            home,
+            &manifest,
+            || {
+                instrukt_core::publication::ReleaseDocsSource::from_entries_with_digest(
+                    instrukt_platform_docs::files()
+                        .iter()
+                        .map(|(path, bytes)| (path.as_str(), *bytes)),
+                    instrukt_core::BUILD_VERSION,
+                    instrukt_core::BUILD_SOURCE_COMMIT,
+                    instrukt_platform_docs::INVENTORY_DIGEST,
+                )
+            },
+            &wiring,
+            now,
+        )
     }
 
     fn inspect(
@@ -418,14 +432,13 @@ impl instrukt_core::interfaces::ReleaseDocs for CompiledReleaseDocs {
         instrukt_core::publication::ReleaseDocsInspection,
         instrukt_core::publication::PublicationError,
     > {
-        let source = instrukt_core::publication::ReleaseDocsSource::from_entries(
-            instrukt_platform_docs::files()
-                .iter()
-                .map(|(path, bytes)| (path.as_str(), *bytes)),
+        let manifest = instrukt_core::publication::ReleaseDocsManifest::from_metadata(
+            instrukt_platform_docs::positions(),
             instrukt_core::BUILD_VERSION,
             instrukt_core::BUILD_SOURCE_COMMIT,
+            instrukt_platform_docs::INVENTORY_DIGEST,
         )?;
-        instrukt_core::publication::inspect_release_docs(home, &source)
+        instrukt_core::publication::inspect_release_docs(home, &manifest)
     }
 }
 

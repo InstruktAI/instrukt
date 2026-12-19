@@ -421,6 +421,27 @@ fn embedded_platform_docs_match_workspace_platform_trees() {
         .map(|(path, _)| path.as_str())
         .collect();
     assert_eq!(actual, expected);
+
+    // Precomputed compile-time digest and position list must match runtime
+    // decoding of the embedded tree byte-for-byte.
+    let runtime_source = instrukt_core::publication::ReleaseDocsSource::from_entries(
+        instrukt_platform_docs::files()
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), *bytes)),
+        instrukt_core::BUILD_VERSION,
+        instrukt_core::BUILD_SOURCE_COMMIT,
+    )
+    .unwrap();
+    assert_eq!(
+        instrukt_platform_docs::INVENTORY_DIGEST,
+        runtime_source.inventory_digest()
+    );
+    let runtime_positions: Vec<&str> = runtime_source
+        .positions()
+        .iter()
+        .map(|d| d.as_str())
+        .collect();
+    assert_eq!(instrukt_platform_docs::positions(), runtime_positions);
 }
 
 #[test]

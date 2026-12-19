@@ -17,6 +17,22 @@ static COMPRESSED_DOMAINS: Dir<'static> = include_dir!("$INSTRUKT_PLATFORM_COMPR
 
 const EXCLUDED_DOMAIN: &str = "company-base";
 
+/// Length-framed SHA-256 digest of the sorted embedded inventory, computed at
+/// compile time so inspection and unchanged installs perform no runtime hashing.
+pub const INVENTORY_DIGEST: &str = env!("INSTRUKT_PLATFORM_DOCS_DIGEST");
+
+/// Sorted platform position names carried by this binary (e.g. `company`,
+/// `general`, `marketing`, `sdlc`, `system`), precomputed at compile time.
+pub fn positions() -> &'static [&'static str] {
+    static POSITIONS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    POSITIONS.get_or_init(|| {
+        env!("INSTRUKT_PLATFORM_DOCS_POSITIONS")
+            .split(',')
+            .filter(|name| !name.is_empty())
+            .collect()
+    })
+}
+
 /// Every release-carried platform documentation file, sorted by canonical
 /// repository-relative POSIX path.
 pub fn files() -> &'static [(String, &'static [u8])] {
@@ -58,12 +74,25 @@ fn collect_all(prefix: &str, dir: &Dir<'static>, out: &mut Vec<(String, &'static
 
 #[cfg(test)]
 mod tests {
-    use super::files;
+    use super::{INVENTORY_DIGEST, files, positions};
 
     #[test]
     fn embedded_inventory_is_sorted_unique_and_holds_core_platform_positions() {
         let files = files();
         assert!(!files.is_empty());
+        assert_eq!(INVENTORY_DIGEST.len(), 64);
+        assert!(
+            INVENTORY_DIGEST
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        for expected in ["company", "general", "marketing", "sdlc", "system"] {
+            assert!(
+                positions().contains(&expected),
+                "expected position `{expected}` in {:?}",
+                positions()
+            );
+        }
         for pair in files.windows(2) {
             assert!(
                 pair[0].0 < pair[1].0,
@@ -83,6 +112,7 @@ mod tests {
 
     #[test]
     fn embedded_inventory_excludes_company_base_and_project_docs() {
+        assert!(!positions().contains(&"company-base"));
         for (path, _) in files() {
             assert!(
                 !path.starts_with("docs/domain/company-base/"),
