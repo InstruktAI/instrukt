@@ -127,6 +127,23 @@ impl T3 {
         )
     }
 
+    fn fetch_family(
+        &self,
+        session: &SessionRef,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, RuntimeError> {
+        if session.runtime.as_str() != "t3" {
+            return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
+        }
+        crate::_t3_readiness::get_thread_family(
+            &self.operation_home()?,
+            &self.env,
+            self.read_lease.as_deref(),
+            session.id.as_str(),
+            timeout,
+        )
+    }
+
     fn show(&self, session: &SessionRef, limit: usize) -> Result<Shown, RuntimeError> {
         self.show_within(session, limit, self.timeout)
             .map_err(ShowError::into_runtime)
@@ -525,14 +542,27 @@ impl RuntimeAdapter for T3 {
         text: &str,
         command_id: Option<&str>,
     ) -> Result<SendEvidence, RuntimeError> {
-        match self.fetch_projection(session, self.default_read_timeout()) {
-            Ok(projection) => {
-                _projection::decode_send_evidence(projection, session, text, command_id)
-            }
+        let timeout = self.default_read_timeout();
+        let started = std::time::Instant::now();
+        let projection = match self.fetch_projection(session, timeout) {
+            Ok(projection) => projection,
             Err(RuntimeError::ThreadNotFound { .. }) => {
-                Ok(SendEvidence::Presence(Presence::Absent))
+                return Ok(SendEvidence::Presence(Presence::Absent));
             }
-            Err(error) => Err(error),
+            Err(error) => return Err(error),
+        };
+        match _projection::decode_send_from_projection(projection, session, text, command_id)? {
+            _projection::SendRead::Decided(evidence) => Ok(evidence),
+            _projection::SendRead::NeedsShell(pending) => {
+                let remaining = timeout.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(RuntimeError::Observation(
+                        "timed out before reading T3 thread family shell".into(),
+                    ));
+                }
+                let family = self.fetch_family(session, remaining)?;
+                pending.into_send_evidence_with_family(family)
+            }
         }
     }
 
@@ -626,28 +656,44 @@ impl RuntimeAdapter for T3 {
         session: &SessionRef,
         timeout: Duration,
     ) -> Result<Thread, RuntimeError> {
-        match self.fetch_projection(session, timeout) {
-            Ok(projection) => _projection::decode_thread(projection, session),
-            Err(RuntimeError::ThreadNotFound { .. }) => Ok(Thread {
-                session: session.clone(),
-                project_id: None,
-                title: None,
-                semantic_key: None,
-                lifecycle: instrukt_runtime::ThreadLifecycle::Absent,
-                branch: None,
-                worktree: None,
-                provider: None,
-                model: None,
-                interrupted: false,
-                settled: false,
-                settled_at: None,
-                native_status: "gone".into(),
-                run_id: None,
-                recent_turns: Vec::new(),
-                activity: None,
-                native_details: serde_json::Value::Null,
-            }),
-            Err(error) => Err(error),
+        let started = std::time::Instant::now();
+        let projection = match self.fetch_projection(session, timeout) {
+            Ok(projection) => projection,
+            Err(RuntimeError::ThreadNotFound { .. }) => {
+                return Ok(Thread {
+                    session: session.clone(),
+                    project_id: None,
+                    title: None,
+                    semantic_key: None,
+                    lifecycle: instrukt_runtime::ThreadLifecycle::Absent,
+                    branch: None,
+                    worktree: None,
+                    provider: None,
+                    model: None,
+                    interrupted: false,
+                    settled: false,
+                    settled_at: None,
+                    native_status: "gone".into(),
+                    run_id: None,
+                    recent_turns: Vec::new(),
+                    activity: None,
+                    native_details: serde_json::Value::Null,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        match _projection::decode_projection(projection, session)? {
+            _projection::ProjectionRead::NonPresent(thread) => Ok(thread),
+            _projection::ProjectionRead::Present(present) => {
+                let remaining = timeout.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return Err(RuntimeError::Observation(
+                        "timed out before reading T3 thread family shell".into(),
+                    ));
+                }
+                let family = self.fetch_family(session, remaining)?;
+                present.into_thread_with_family(family)
+            }
         }
     }
 
