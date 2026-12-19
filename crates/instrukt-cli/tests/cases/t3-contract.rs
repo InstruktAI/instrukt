@@ -55,6 +55,12 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                     &["thread", "send", "--", "contract-thread", "-"],
                     Some("contract queued input"),
                 )?;
+                let mut read_token = release::Token::scoped(&["orchestration:read"])?;
+                release::verify_projection_and_family_wire_parity(
+                    &read_token.secret,
+                    "contract-thread",
+                )?;
+                read_token.revoke()?;
                 let result = release::observe(&adapter, "contract-thread")?;
                 let websocket = release::websocket_dispatch(&adapter, "contract-thread")?;
                 let shown: Value = serde_json::from_str(&release::cli(

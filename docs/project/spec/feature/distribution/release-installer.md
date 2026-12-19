@@ -115,10 +115,12 @@ intact download of what that release published, not who published it.
 - The binary is written as `<dir>/instrukt`, by copying into a temporary name
   in that directory and renaming it over the old one, so a command running
   the old binary meanwhile never sees a partial file.
-- The installer writes nothing else: no shell profile, no `~/.instrukt`, no
-  agent configuration, no scheduler registration, and no local git working
-  tree. It requires neither a Rust toolchain nor a local git checkout on the
-  target computer, and never asks for elevated rights.
+- The installer writes nothing else: no shell profile, no `~/.instrukt`
+  configuration, secrets file, database, or published docs (on macOS only, live
+  installation maintains the dedicated machine-local code-signing store
+  `~/.instrukt/signing/`), no agent configuration, no scheduler registration,
+  and no local git working tree. It requires neither a Rust toolchain nor a
+  local git checkout on the target computer, and never asks for elevated rights.
 - When the directory is not on the caller's `PATH`, the installer says so and
   prints the line that would add it; it changes no file to do that.
 - For a `stable` or pinned SemVer release, it ends by naming the installed
@@ -127,6 +129,55 @@ intact download of what that release published, not who published it.
   CLIs (`npx skills add InstruktAI/instrukt@v<version> --skill instrukt -g -y`).
   For a rolling `edge` build, it names the installed build and path and
   `instrukt -h` without emitting a non-existent SemVer tag reference.
+
+### macOS stable code identity
+
+On macOS, every live release installation — whether performed by `install.sh`
+or by automatic self-update (`project/instrukt/spec/feature/runner/self-update`)
+— signs the verified candidate binary before atomic replacement so macOS grants
+(Full Disk Access, firewall, keychain) survive rebuilds and updates
+(`sdlc/procedure/macos-stable-code-signing`):
+
+- **Signing authority and store:** One machine-local self-signed Code Signing
+  certificate (`InstruktAI Local Code Signing`) and private key stored in a
+  dedicated keychain (`~/.instrukt/signing/code-signing.keychain-db`) opened
+  for a bounded run window by a machine-generated `0600` unlock secret
+  (`~/.instrukt/signing/unlock-secret`) stored outside that keychain, with a
+  creation-time encrypted PKCS#12 backup (`authority-backup.p12` and
+  `authority-backup.passphrase`, both `0600`, proven readable at creation) and
+  cross-process serialization (`signing.lock`). The signing store is strictly
+  machine-local and excluded from home backup and cross-machine restore.
+- **Stable identifier:** Every signed `instrukt` executable carries the
+  explicit lifetime reverse-DNS signing identifier `ai.instrukt.cli` and
+  hardened runtime (`--options runtime --timestamp=none`), selected by the
+  authority's exact certificate fingerprint.
+- **Unattended readiness and no silent recreation:** Authority creation happens
+  only when the dedicated store holds no authority and no duplicate certificate
+  with the authority name exists in the user's keychain search list. If the
+  dedicated keychain is absent from the user's keychain search list, it is
+  appended without removing or reordering existing entries or changing the
+  default keychain. Every keychain, OpenSSL, and `codesign` invocation carries
+  its own bounded deadline; signing never waits for a person. A locked store is
+  unlocked with its stored secret; a missing or rejected secret, duplicate
+  certificate, expired certificate, missing private key, unauthorized ACL,
+  search-list error, or timeout fails closed and preserves both the signing
+  store and the previously active binary.
+- **Verify before replace:** On macOS, the verified candidate is staged on the
+  destination filesystem, confirmed to be a regular Mach-O executable, signed
+  with the dedicated keychain and fingerprint, strictly verified with
+  `codesign --verify --strict`, `codesign -dvvv` (exact `Identifier`, exact
+  `Authority`, non-adhoc, non-empty `CDHash`), and `codesign -d -r-` (exact
+  leaf certificate fingerprint), and re-verified runnable (`--version`) before
+  atomic rename. On `install.sh`, the verified downloaded release binary
+  performs this stage-sign-verify-replace step itself through its narrow
+  release-only self-installation bootstrap before ordinary configuration or home
+  admission; development builds and isolated test destinations never touch the
+  live signing store.
+- **Outcome reporting:** Successful macOS installation reports the signing
+  authority fingerprint, identifier (`ai.instrukt.cli`), and whether the
+  authority was created or reused (noting when a newly created authority
+  replaced a previously signed binary with a different authority so grants must
+  be renewed).
 
 ### Upgrade
 
@@ -139,9 +190,12 @@ or version the installer installs the latest `stable` release; selecting
 `edge` installs the current rolling `edge` build; with `--version` it installs
 that explicit `stable` release, older or newer. When the binary in the install
 directory already matches the target `stable` version or current rolling
-`edge` build, the installer says so and changes nothing; when a newer green
-`main` revision has refreshed `edge`, re-running for `edge` replaces the older
-binary atomically. A failed upgrade leaves the previous binary in place.
+`edge` build (and on macOS already carries a valid strict signature with
+identifier `ai.instrukt.cli` and authority `InstruktAI Local Code Signing`),
+the installer says so and changes nothing; when a newer green `main` revision
+has refreshed `edge` (or an existing matching macOS binary lacks that stable
+signature), re-running replaces the older binary atomically. A failed upgrade
+leaves the previous binary in place.
 
 ## Use cases
 
@@ -209,6 +263,17 @@ Given a developer on a supported computer
 And both a stable SemVer release and a rolling edge build are published
 When they run instrukt's release installer without selecting edge
 Then the latest stable SemVer release is installed and the rolling edge build is not pulled
+```
+
+### UC-RI7: An operator installs or updates instrukt on macOS with a stable code identity
+
+```gherkin
+Given an operator's macOS computer installs or updates a live instrukt release binary unattended
+When the first verified binary is installed and later replaced by a different verified build
+Then both installed binaries carry a strict valid signature with identifier `ai.instrukt.cli` and the same machine-local signing authority fingerprint
+And each installation reports the signing authority fingerprint and whether it was created or reused
+But when signing or signature verification fails
+Then the previously active binary remains untouched and the failure is reported
 ```
 
 ## Known caveats

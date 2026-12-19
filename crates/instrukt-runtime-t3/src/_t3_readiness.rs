@@ -14,7 +14,9 @@ use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
 pub(crate) use _projects::{exact_project_id, launch, resolve_launch};
-pub(crate) use _rpc::{RpcFailure, dispatch, get_thread_family, get_thread_projection, rpc_within};
+pub(crate) use _rpc::{
+    ReadSession, RpcFailure, dispatch, get_thread_family, get_thread_projection, rpc_within,
+};
 pub(crate) use _snapshot::{configured, snapshot};
 
 use _rpc::Token;

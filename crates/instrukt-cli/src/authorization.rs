@@ -159,7 +159,7 @@ pub fn action(path: &[&str]) -> Option<Action> {
         ["ticks", "status"] | ["backup", "list"] | ["fleet", "members" | "check-removal"] => {
             InstallationRead
         }
-        ["install"] | ["backup", "run" | "restore"] => InstallationWrite,
+        ["install"] | ["install-self"] | ["backup", "run" | "restore"] => InstallationWrite,
         ["run"] | ["tick"] | ["hooks", "worker"] | ["blueprint", "worker"] | ["webhooks", ..] => {
             RunnerExecute
         }

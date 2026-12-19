@@ -222,6 +222,9 @@ pub enum PreflightCheck {
     },
     /// Staging and destination volume free-space statistics must be readable.
     VolumeHeadroom,
+    /// Machine-local macOS code-signing store must be ready for unattended
+    /// live binary signing (`project/instrukt/spec/feature/distribution/release-installer`).
+    CodeSigning,
 }
 
 /// Typed cause of a failed or blocked local canonical `main` build attempt.
