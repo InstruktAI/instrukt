@@ -1,4 +1,4 @@
-//! Bound sidecar-free inspection without teaching history SQLite/WAL recovery.
+//! Bound read-only inspection without teaching history SQLite/WAL recovery.
 use super::{_db, HistoryError};
 use instrukt_core::{
     home::{Home, Opening},

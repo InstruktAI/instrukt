@@ -4,8 +4,8 @@
 //! history lock, the store's write-isolation unit. Only the upgrade boundary
 //! (`migrate`) brings an earlier schema forward and reclaims schema-freed
 //! space; ongoing maintenance opens current stores only, and reads use
-//! sidecar-free snapshots without migrating. No history read or write opens
-//! the state database or takes its writer lock.
+//! native SQLite read-only connections without migrating. No history read or
+//! write opens the state database or takes its writer lock.
 #[cfg(test)]
 use super::RetainedMessage;
 use super::{

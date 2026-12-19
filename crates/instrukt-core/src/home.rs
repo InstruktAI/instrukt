@@ -39,12 +39,13 @@ pub enum Opening {
     Write,
     /// A command that only reads, live: refuses what is behind, writes nothing.
     Read,
-    /// A read that leaves stores and their side files as found: refuses what
-    /// is behind and reads stores from a sidecar-free image. A command that
+    /// A read that performs no writes or migrations: refuses what is behind
+    /// and reads stores via native read-only SQLite access. A command that
     /// learns after admission that it writes turns writing then.
     Quiet,
     /// The diagnostic reads: older machine-owned documents read converted in
-    /// memory, stores from a sidecar-free image; nothing is ever migrated.
+    /// memory, stores via native read-only SQLite access; nothing is ever
+    /// migrated.
     Diagnostic,
     /// The upgrade boundary (`instrukt install`, `instrukt backup restore`):
     /// reads older documents converted in memory until it has migrated them,

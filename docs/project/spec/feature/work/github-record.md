@@ -162,12 +162,21 @@ rules:
   or whitespace-only after HTML comment stripping carry no visible words, are
   omitted without calling `instrukt-screening::is_safe`, and produce no
   escalation.
+<!-- planned-change:simplify-core-config-and-fs-guards -->
 - **Lock-free screening & direct GitHub SDK writes**: all GitHub REST/GraphQL
   calls (`octocrab`) and per-comment safety screening calls
   (`instrukt_screening::is_safe` with no pause between attempts via
   `CallerWait::Within(Duration::ZERO)` through the host-supplied outside gate)
   run outside `state/writer.lock`; `reflection.lock` is also released before
   invoking `instrukt_screening::is_safe`. All outside comments in a candidate's
+<!-- change:simplify-core-config-and-fs-guards -->
+- **Lock-free screening & direct GitHub SDK writes**: all GitHub REST/GraphQL
+  calls (`octocrab`) and per-comment safety screening calls
+  (`instrukt_screening::is_safe` with no pause between attempts via
+  `OrderedBudget::SinglePass` through the host-supplied outside gate)
+  run outside `state/writer.lock`; `reflection.lock` is also released before
+  invoking `instrukt_screening::is_safe`. All outside comments in a candidate's
+<!-- /planned-change:simplify-core-config-and-fs-guards -->
   context window are screened before any escalation notice is posted: `Waiting`
   holds the mention, escalation, and surface cursor for retry on the next tick
   without delivering unscreened text or dropping the mention; non-transient

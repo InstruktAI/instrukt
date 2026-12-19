@@ -3,7 +3,7 @@
 //! one SQLite file in WAL mode, serialized under `state/activity.lock`, holding
 //! governed actions, runner session attributions, and compact runtime activity.
 //!
-//! Reads use lock-free sidecar-free snapshots (`StoreAccess::Snapshot`). Hot
+//! Reads use native SQLite read-only connections (`StoreAccess::ReadOnly`). Hot
 //! writes (governed actions and session attribution) open with `SyncMode::Normal`
 //! and a bounded 250 ms lock and busy wait; background capture batches and
 //! upgrade-boundary migrations open with `SyncMode::Full` and a 5 s lock wait.

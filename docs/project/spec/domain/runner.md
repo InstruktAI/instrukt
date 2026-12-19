@@ -569,6 +569,7 @@ distinct:
   compacting on read; explicit `instrukt history extract` executes that
   pruning and reclamation synchronously under `state/history.lock`.
 
+<!-- planned-change:simplify-core-config-and-fs-guards -->
 History commands and hosted-home reads classify their home opening under the
 CLI opening contract (`project/instrukt/spec/feature/configuration/owned-files`):
 `search`, `show` and hosted company handles open with `Opening::Quiet`
@@ -583,6 +584,25 @@ without conversation content while read-only store and home inspection remains
 sidecar-free. Retention execution reads likewise use `Opening::Quiet`, whereas
 diagnostic `events status` keeps its caller's `Opening::Diagnostic`. This
 writer and opening separation follows `sdlc/policy/state-storage`.
+<!-- change:simplify-core-config-and-fs-guards -->
+History commands and hosted-home reads classify their home opening under the
+CLI opening contract (`project/instrukt/spec/feature/configuration/owned-files`):
+`search`, `show` and hosted company handles open with `Opening::Quiet`
+(refusing older machine-owned configuration and behind stores, reading stores
+via native SQLite `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON` without
+taking writer locks or migrating); `extract` and private `maintain` enter with
+`Opening::Quiet` so a disabled module refuses without touching files or locks,
+and transition to `Opening::Write` only once admitted with `modules.history`
+on. None of these commands suppresses the history tracing destination (outside
+`strict_inspection`), so extraction and private maintenance emit contracted
+operation summaries and failure diagnostics without conversation content while
+read-only store and home inspection performs no writes or migrations (SQLite
+may create or reuse its transient `-shm`/`-wal` sidecar files when opening a
+WAL database read-only). Retention execution reads likewise use
+`Opening::Quiet`, whereas diagnostic `events status` keeps its caller's
+`Opening::Diagnostic`. This writer and opening separation follows
+`sdlc/policy/state-storage`.
+<!-- /planned-change:simplify-core-config-and-fs-guards -->
 
 ### Capture confirmation
 
@@ -709,6 +729,7 @@ together; native runtime stores remain read-only. Post-pruning or resumed
 compaction holds only the history unit and runs in maintenance, outside caller
 waits. No history path opens the state database or uses work's writer lock.
 
+<!-- planned-change:simplify-core-config-and-fs-guards -->
 Host search obtains company-scoped locations opened with `Opening::Quiet`
 through company's host catalog and uses the sidecar-free snapshot reader from
 the state-store infrastructure (`Store::read(StoreAccess::Snapshot)` under
@@ -724,6 +745,25 @@ over-budget stores separately. Snapshot acquisition reads the database and
 committed WAL; it does not use immutable mode on a changing live database.
 Snapshot cost is proportional to that store's database and WAL, not only to the
 returned matches.
+<!-- change:simplify-core-config-and-fs-guards -->
+Host search obtains company-scoped locations opened with `Opening::Quiet`
+through company's host catalog and opens each store via native SQLite
+read-only access from the state-store infrastructure
+(`Store::read(StoreAccess::ReadOnly)` under bounded concurrency and time
+budgets, wrapping compound reads in a read transaction). It applies the
+store's uniform schema admission rules before querying — reporting an older
+schema or pending rollback journal (`SQLITE_READONLY_ROLLBACK`) with the
+owner-side `instrukt install` door, a newer or below-baseline schema with its
+upgrade/unsupported door, and a current-schema store with unfinished
+dialogue-selection pruning or pending reclamation with the owner-maintenance
+door — performs no in-memory or on-disk migration, and opens no writing
+history path. It processes companies individually under a bounded resource and
+caller budget, reporting unavailable, incompatible or over-budget stores
+separately. Read-only access uses `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only
+= ON` (never immutable mode on a changing live database), so SQLite may create
+or reuse transient `-shm`/`-wal` sidecar files without modifying durable
+database state.
+<!-- /planned-change:simplify-core-config-and-fs-guards -->
 
 ### Role-bearing assignments
 
@@ -888,7 +928,11 @@ Samples and the decision expire with the wake (`sdlc/policy/state-storage`).
 | Nature | Authoritative computer-local record of active submitted ad-hoc worktrees awaiting integration or post-merge reclamation. |
 | Owner | The runner (runner table in `state/instrukt.db`, schema migration 48). |
 | Loss cost | Pending submitted ad-hoc worktrees lose automatic waiting-output reclamation and post-merge cleanup until re-submitted with `instrukt repo submit`; no git history, commit, work record, or already-published event is lost. |
+<!-- planned-change:simplify-core-config-and-fs-guards -->
 | Medium | Table `worktree_submissions` in `state/instrukt.db` (SQLite WAL, `synchronous = FULL`), inheriting the backup-first upgrade boundary (`instrukt install`, `instrukt backup restore`), home backup, and sidecar-free non-migrating reader contract without a separate SQLite store. |
+<!-- change:simplify-core-config-and-fs-guards -->
+| Medium | Table `worktree_submissions` in `state/instrukt.db` (SQLite WAL, `synchronous = FULL`), inheriting the backup-first upgrade boundary (`instrukt install`, `instrukt backup restore`), home backup, and native read-only non-migrating reader contract without a separate SQLite store. |
+<!-- /planned-change:simplify-core-config-and-fs-guards -->
 | Write isolation | Shares `state/writer.lock` with `events` so `instrukt repo submit` commits the submission fact and `runner.worktree_submitted` in one atomic transaction (`project/instrukt/design/architecture/homes`). Both reclamation passes use non-blocking `state/ad-hoc-release.lock` outside `state/writer.lock`. The pressure pass may reclaim waiting output under the invocation’s `state/runner.lock` before taking the runtime dispatch lock. Deferred release stays outside `state/runner.lock`. Only its conditional retirement takes `state/writer.lock` briefly in `ad-hoc-release` → `writer` order (`project/instrukt/spec/feature/work/state-database`). |
 | Scope | One home (`~/.instrukt`). |
 | Durability | Persisted across invocations, crashes, and restarts until superseded or retired on post-merge settlement. |
