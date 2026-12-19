@@ -95,6 +95,8 @@ pub(super) fn governed_action_for_path(
         ["company", "reply"] => CompanyReply,
         ["company", "status"] => CompanyStatus,
         ["company", "message"] => CompanyMessage,
+        ["company", "scheduled", "list"] => CompanyScheduledList,
+        ["company", "scheduled", "cancel"] => CompanyScheduledCancel,
         ["company", "members"] => CompanyMembers,
         ["company", "channels"] => CompanyChannels,
         ["sessions", "list"] => SessionsList,
@@ -253,9 +255,9 @@ fn extract_subject(
             }
         }
         McpListTools | McpSignOut => raw_first(leaf, "name"),
-        CompanyReply | CompanyStatus | CompanyMessage | CompanyMembers | CompanyChannels => {
-            raw_first(leaf, "company").or_else(|| parent_arg(matches, "company"))
-        }
+        CompanyReply | CompanyStatus | CompanyMessage | CompanyScheduledList | CompanyMembers
+        | CompanyChannels => raw_first(leaf, "company").or_else(|| parent_arg(matches, "company")),
+        CompanyScheduledCancel => raw_first(leaf, "id"),
         ConfigGet => raw_first(leaf, "key"),
         SecretsSet | SecretsGenerate => raw_first(leaf, "key").or_else(|| raw_first(leaf, "name")),
         EvalQuery => raw_first(leaf, "lens"),

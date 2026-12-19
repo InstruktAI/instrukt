@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/conversations.rs
+expression: "format!(\"[message-at:outside]\\n{}\\n[scheduled-list:unbound]\\n{}\\n[scheduled-cancel:unbound]\\n{}\",\nString::from_utf8_lossy(&outside_at.get_output().stderr).trim(),\nString::from_utf8_lossy(&unbound_list.get_output().stderr).trim(),\nString::from_utf8_lossy(&unbound_cancel.get_output().stderr).trim(),)"
+---
+[message-at:outside]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: `instrukt company message` requires a recognized active company conversation session
+[scheduled-list:unbound]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: conversation: this session is not bound to an active company conversation
+[scheduled-cancel:unbound]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: conversation: this session is not bound to an active company conversation

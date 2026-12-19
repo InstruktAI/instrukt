@@ -14,3 +14,11 @@ instrukt: role `builder` (focused) cannot perform company-reply on company chann
 instrukt: conversation: this session is not bound to an active company conversation
 [message:builder]
 instrukt: role `builder` (focused) cannot perform company-reply on company message with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact
+[scheduled-list:company-agent]
+instrukt: conversation: this session is not bound to an active company conversation
+[scheduled-list:builder]
+instrukt: role `builder` (focused) cannot perform company-reply on company scheduled list with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact
+[scheduled-cancel:company-agent]
+instrukt: conversation: this session is not bound to an active company conversation
+[scheduled-cancel:builder]
+instrukt: role `builder` (focused) cannot perform company-reply on company scheduled cancel with its ungranted scope; return the required action to the dispatcher in your own output or assigned artifact

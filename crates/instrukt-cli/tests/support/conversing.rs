@@ -711,6 +711,75 @@ impl Company {
         cmd
     }
 
+    /// Schedules a native chat message via `instrukt company message --at`.
+    pub fn message_at_cmd(
+        &self,
+        session: Option<&str>,
+        to: &str,
+        text: &str,
+        at: &str,
+        json: bool,
+    ) -> assert_cmd::Command {
+        let here = self.env.path("");
+        let mut cmd = self.env.instrukt(&here);
+        if let Some(session) = session {
+            let native = self.runtime.native_id(session);
+            cmd.env("T3CODE_THREAD_ID", &native);
+        }
+        cmd.args(["company", "message", "--to", to, "--text", text, "--at", at]);
+        if json {
+            cmd.arg("--json");
+        }
+        cmd
+    }
+
+    /// Lists pending native scheduled chat messages via `instrukt company scheduled list`.
+    pub fn scheduled_list_cmd(
+        &self,
+        session: Option<&str>,
+        to: Option<&str>,
+        json: bool,
+    ) -> assert_cmd::Command {
+        let here = self.env.path("");
+        let mut cmd = self.env.instrukt(&here);
+        if let Some(session) = session {
+            let native = self.runtime.native_id(session);
+            cmd.env("T3CODE_THREAD_ID", &native);
+        }
+        cmd.args(["company", "scheduled", "list"]);
+        if let Some(target) = to {
+            cmd.args(["--to", target]);
+        }
+        if json {
+            cmd.arg("--json");
+        }
+        cmd
+    }
+
+    /// Cancels a pending native scheduled chat message via `instrukt company scheduled cancel`.
+    pub fn scheduled_cancel_cmd(
+        &self,
+        session: Option<&str>,
+        id: &str,
+        conversation: Option<&str>,
+        json: bool,
+    ) -> assert_cmd::Command {
+        let here = self.env.path("");
+        let mut cmd = self.env.instrukt(&here);
+        if let Some(session) = session {
+            let native = self.runtime.native_id(session);
+            cmd.env("T3CODE_THREAD_ID", &native);
+        }
+        cmd.args(["company", "scheduled", "cancel", "--id", id]);
+        if let Some(conv) = conversation {
+            cmd.args(["--conversation", conv]);
+        }
+        if json {
+            cmd.arg("--json");
+        }
+        cmd
+    }
+
     /// Sets the active turn's curated member-visible status line via
     /// `instrukt company status` while acting as `session`.
     pub fn set_status_line(&self, session: &str, conversation: Option<&str>, text: &str) {

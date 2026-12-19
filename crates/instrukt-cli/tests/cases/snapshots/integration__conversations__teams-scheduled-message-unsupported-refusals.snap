@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/conversations.rs
+expression: "format!(\"[teams:message-at]\\n{}\\n[teams:scheduled-list]\\n{}\\n[teams:scheduled-cancel]\\n{}\",\nString::from_utf8_lossy(&teams_at.get_output().stderr).trim(),\nString::from_utf8_lossy(&teams_list.get_output().stderr).trim(),\nString::from_utf8_lossy(&teams_cancel.get_output().stderr).trim(),)"
+---
+[teams:message-at]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: conversation: this connector does not support scheduled messages
+[teams:scheduled-list]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: conversation: this connector does not support scheduled messages
+[teams:scheduled-cancel]
+instrukt: clock overridden to 2026-12-19T10:00:00Z
+instrukt: conversation: this connector does not support scheduled messages
