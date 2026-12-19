@@ -9,11 +9,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Maximum `conversations.history` API calls (at 200 messages/page = 10,000
-/// parent messages) allowed per channel during a single reconnect read-back
-/// pass. Preserves recovery of recent replies to older parent threads (e.g.
-/// 100-day-old parents) while preventing unbounded history pagination; hitting
-/// the cap with more pages remaining fails the read-back visibly so the
-/// watermark is not advanced past unread history.
+/// most recent parent messages, newest first) allowed per channel during a
+/// single reconnect read-back pass. Preserves recovery of recent replies to
+/// older parent threads (e.g. 100-day-old parents in ordinary channels) while
+/// strictly bounding reconnect cost; when a large channel has older history
+/// beyond this bound, pagination for that channel stops cleanly with a warning
+/// so all recovered items from those pages and all other channels still
+/// complete and advance the reconnect watermark.
 pub const MAX_HISTORY_PAGES_PER_CHANNEL: usize = 50;
 
 #[derive(Serialize, Deserialize)]
@@ -77,7 +79,17 @@ impl Slack {
         } = &request.listing
             && *pages_fetched >= max_history_pages
         {
-            return Err(history_cap_exceeded(channel, max_history_pages));
+            tracing::warn!(
+                target: "instrukt_connector_slack::read_back",
+                event = "history_page_cap_reached",
+                connector = %self.api.connector,
+                channel = %channel,
+                max_history_pages,
+            );
+            return Ok(ReadBackPage {
+                items: Vec::new(),
+                next: continuation(&pending)?,
+            });
         }
         let oldest = format!(
             "{}.{:06}",
@@ -125,7 +137,17 @@ impl Slack {
                 } = &request.listing
                     && pages_fetched.saturating_add(history_calls) >= max_history_pages
                 {
-                    return Err(history_cap_exceeded(channel, max_history_pages));
+                    tracing::warn!(
+                        target: "instrukt_connector_slack::read_back",
+                        event = "history_page_cap_reached",
+                        connector = %self.api.connector,
+                        channel = %channel,
+                        max_history_pages,
+                    );
+                    return Ok(ReadBackPage {
+                        items: Vec::new(),
+                        next: continuation(&pending)?,
+                    });
                 }
                 history_calls += 1;
                 form.pop();
@@ -231,16 +253,23 @@ impl Slack {
                 } => {
                     let updated_pages = pages_fetched.saturating_add(history_calls);
                     if updated_pages >= max_history_pages {
-                        return Err(history_cap_exceeded(&channel, max_history_pages));
+                        tracing::warn!(
+                            target: "instrukt_connector_slack::read_back",
+                            event = "history_page_cap_reached",
+                            connector = %self.api.connector,
+                            channel = %channel,
+                            max_history_pages,
+                        );
+                    } else {
+                        pending.push(Request {
+                            listing: Listing::History {
+                                channel,
+                                direct,
+                                pages_fetched: updated_pages,
+                            },
+                            cursor: next.to_owned(),
+                        });
                     }
-                    pending.push(Request {
-                        listing: Listing::History {
-                            channel,
-                            direct,
-                            pages_fetched: updated_pages,
-                        },
-                        cursor: next.to_owned(),
-                    });
                 }
                 other => {
                     pending.push(Request {
@@ -256,12 +285,6 @@ impl Slack {
             next: continuation(&pending)?,
         })
     }
-}
-
-fn history_cap_exceeded(channel: &str, cap: usize) -> ReadBackError {
-    failed(format!(
-        "Slack read-back exceeded {cap} conversations.history pages for channel {channel}; watermark left unadvanced"
-    ))
 }
 
 fn continuation(pending: &[Request]) -> Result<Option<String>, ReadBackError> {
@@ -594,39 +617,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn history_page_fails_visibly_when_more_pages_remain_at_cap() {
+    async fn history_page_bounds_over_cap_channel_and_completes_other_channels() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
         let from = ts_time("1700000000.000000").unwrap();
-        let (slack, server) = mock_slack(|method, payload| match method {
+        let c1_hits = Arc::new(AtomicUsize::new(0));
+        let c1_counter = Arc::clone(&c1_hits);
+        let (slack, server) = mock_slack(move |method, payload| match method {
             "auth.test" => json!({"ok": true, "user_id": "UAGENT", "bot_id": "BAGENT", "team_id": "T1"}),
-            "users.conversations" => json!({"ok": true, "channels": [{"id": "C1", "is_im": false}], "response_metadata": {"next_cursor": ""}}),
-            "conversations.history" if payload.contains("cursor=p2") => json!({
+            "users.conversations" => json!({
                 "ok": true,
-                "messages": [{"ts": "1700000001.000100", "user": "U1", "text": "<@UAGENT> page 2"}],
-                "response_metadata": {"next_cursor": "p3"}
+                "channels": [
+                    {"id": "C1", "is_im": false},
+                    {"id": "C2", "is_im": false}
+                ],
+                "response_metadata": {"next_cursor": ""}
             }),
-            "conversations.history" => json!({
+            "conversations.history" if payload.contains("channel=C1") => {
+                c1_counter.fetch_add(1, Ordering::SeqCst);
+                if payload.contains("cursor=p2") {
+                    json!({
+                        "ok": true,
+                        "messages": [{"ts": "1700000001.000100", "user": "U1", "text": "<@UAGENT> C1 page 2"}],
+                        "response_metadata": {"next_cursor": "p3"}
+                    })
+                } else {
+                    json!({
+                        "ok": true,
+                        "messages": [{"ts": "1700000002.000100", "user": "U1", "text": "<@UAGENT> C1 page 1"}],
+                        "response_metadata": {"next_cursor": "p2"}
+                    })
+                }
+            }
+            "conversations.history" if payload.contains("channel=C2") => json!({
                 "ok": true,
-                "messages": [{"ts": "1700000002.000100", "user": "U1", "text": "<@UAGENT> page 1"}],
-                "response_metadata": {"next_cursor": "p2"}
+                "messages": [{"ts": "1700000003.000100", "user": "U1", "text": "<@UAGENT> C2 page 1"}],
+                "response_metadata": {"next_cursor": ""}
             }),
             other => panic!("unexpected Slack method {other}"),
         })
         .await;
 
-        let p0 = slack.history_page_with_cap(from, None, 2).await.unwrap();
-        let p1 = slack.history_page_with_cap(from, p0.next, 2).await.unwrap();
-        let err = slack
-            .history_page_with_cap(from, p1.next, 2)
-            .await
-            .unwrap_err();
+        let mut pos = None;
+        let mut recovered = Vec::new();
+        loop {
+            let page = slack.history_page_with_cap(from, pos, 2).await.unwrap();
+            recovered.extend(page.items.into_iter().map(|(inc, _)| inc.text));
+            match page.next {
+                Some(next) => pos = Some(next),
+                None => break,
+            }
+        }
         server.abort();
-        assert!(
-            err.cause.contains("exceeded 2 conversations.history pages")
-                && err.cause.contains("C1"),
-            "unexpected error: {}",
-            err.cause
+        assert_eq!(c1_hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            recovered,
+            vec![
+                "<@UAGENT> C1 page 1",
+                "<@UAGENT> C1 page 2",
+                "<@UAGENT> C2 page 1"
+            ]
         );
-        assert!(err.wait.is_none());
     }
 
     #[tokio::test]
@@ -639,8 +691,15 @@ mod tests {
         let hits = Arc::clone(&history_hits);
         let (slack, server) = mock_slack(move |method, payload| match method {
             "auth.test" => json!({"ok": true, "user_id": "UAGENT", "bot_id": "BAGENT", "team_id": "T1"}),
-            "users.conversations" => json!({"ok": true, "channels": [{"id": "C1", "is_im": false}], "response_metadata": {"next_cursor": ""}}),
-            "conversations.history" => {
+            "users.conversations" => json!({
+                "ok": true,
+                "channels": [
+                    {"id": "C1", "is_im": false},
+                    {"id": "C2", "is_im": false}
+                ],
+                "response_metadata": {"next_cursor": ""}
+            }),
+            "conversations.history" if payload.contains("channel=C1") => {
                 let n = hits.fetch_add(1, Ordering::SeqCst);
                 if payload.contains("cursor=bad") {
                     json!({"ok": false, "error": "invalid_cursor"})
@@ -658,35 +717,64 @@ mod tests {
                     })
                 }
             }
+            "conversations.history" if payload.contains("channel=C2") => json!({
+                "ok": true,
+                "messages": [{"ts": "1700000003.000100", "user": "U1", "text": "<@UAGENT> C2 ok"}],
+                "response_metadata": {"next_cursor": ""}
+            }),
             other => panic!("unexpected Slack method {other}"),
         })
         .await;
 
-        // With cap=2: page 1 uses 1 call; page 2 hits invalid_cursor (2nd call) and
-        // refuses the fallback retry without issuing a 3rd call.
+        // With cap=2: C1 page 1 uses 1 call; page 2 hits invalid_cursor (2nd call),
+        // stops C1 without issuing a 3rd call, and continues cleanly to C2.
         let p0 = slack.history_page_with_cap(from, None, 2).await.unwrap();
         let p1 = slack
             .history_page_with_cap(from, p0.next.clone(), 2)
             .await
             .unwrap();
-        let err = slack
+        let p2 = slack
             .history_page_with_cap(from, p1.next.clone(), 2)
             .await
-            .unwrap_err();
-        assert!(err.cause.contains("exceeded 2 conversations.history pages"));
+            .unwrap();
+        assert!(p2.items.is_empty());
         assert_eq!(history_hits.load(Ordering::SeqCst), 2);
+        let p3 = slack.history_page_with_cap(from, p2.next, 2).await.unwrap();
+        assert_eq!(
+            p3.items
+                .into_iter()
+                .map(|(i, _)| i.text)
+                .collect::<Vec<_>>(),
+            vec!["<@UAGENT> C2 ok"]
+        );
+        assert!(p3.next.is_none());
 
         // With cap=3: starting from the saved p1.next (pages_fetched=1), invalid_cursor
-        // (call #2) + fallback retry (call #3) reaches cap=3 and still rejects further cursor "more".
-        let err3 = slack
-            .history_page_with_cap(from, p1.next, 3)
-            .await
-            .unwrap_err();
-        server.abort();
-        assert!(
-            err3.cause
-                .contains("exceeded 3 conversations.history pages")
+        // (call #2) + fallback retry (call #3) recovers the retried page, stops C1 despite
+        // cursor "more", and still leaves C2 pending to complete cleanly.
+        let p2_cap3 = slack.history_page_with_cap(from, p1.next, 3).await.unwrap();
+        assert_eq!(
+            p2_cap3
+                .items
+                .into_iter()
+                .map(|(i, _)| i.text)
+                .collect::<Vec<_>>(),
+            vec!["<@UAGENT> retried"]
         );
         assert_eq!(history_hits.load(Ordering::SeqCst), 4);
+        let p3_cap3 = slack
+            .history_page_with_cap(from, p2_cap3.next, 3)
+            .await
+            .unwrap();
+        server.abort();
+        assert_eq!(
+            p3_cap3
+                .items
+                .into_iter()
+                .map(|(i, _)| i.text)
+                .collect::<Vec<_>>(),
+            vec!["<@UAGENT> C2 ok"]
+        );
+        assert!(p3_cap3.next.is_none());
     }
 }
