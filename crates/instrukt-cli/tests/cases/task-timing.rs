@@ -1303,6 +1303,9 @@ fn unresolved_prior_executor_task_binding_stalls_without_launching_replacement()
 #[test]
 fn company_scheduled_procedures_evaluate_in_company_timezone_independently_of_todos() {
     let mut env = TestEnv::new();
+    // Pin host timezone to UTC so the Europe/Amsterdam company schedule strictly proves
+    // company-timezone evaluation even on machines whose local zone is Europe/Amsterdam.
+    env.set_env("TZ", "UTC");
     let here = env.path("");
     let nats = crate::common::nats::NatsServer::new();
     let _store = crate::fixtures::history::T3Store::create(&env);
