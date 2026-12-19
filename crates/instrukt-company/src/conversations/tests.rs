@@ -198,7 +198,6 @@ fn sample_turn(dispatch_id: &str, replied_at: Option<Timestamp>) -> TurnRecord {
         sender_email: Some("ada@acme.example".into()),
         sender_is_admin: true,
         attempt_status: AttemptStatus::Dispatched,
-        retry_count: 0,
         dispatch_command_id: Some(dispatch_id.into()),
         observed_run_id: None,
         boundary: Some("0123456789abcdef0123456789abcdef".into()),
@@ -1111,8 +1110,7 @@ mod turn_file_flow {
     use super::super::_context::Captured;
     use super::super::_delivery::{
         DeliveryContext, DispatchStep, FramedDelivery, ReplaySend, dispatch_once_blocking,
-        execute_rollover, execute_succeed, frame_delivery, replay_dispatched_send,
-        start_conversation_session,
+        execute_succeed, frame_delivery, replay_dispatched_send, start_conversation_session,
     };
     use super::super::_store::{Conversation, TurnKey, ensure_binding, reread};
     use super::super::_transcribe::{AudioInput, TranscribeError, Transcriber};
@@ -1614,8 +1612,7 @@ mod turn_file_flow {
     {
         let f = Fixture::new(false).await;
         let new_session: SessionRef = "t3:s-successor".parse().unwrap();
-        super::super::_store::set_binding_session(&f.state, &f.binding, &new_session, false)
-            .unwrap();
+        super::super::_store::set_binding_session(&f.state, &f.binding, &new_session).unwrap();
         let step = dispatch_once_blocking(&f.delivery_ctx());
         assert!(matches!(step, DispatchStep::ReceiverChanged));
         assert!(f.adapter.created_files.lock().unwrap().is_empty());
@@ -1626,8 +1623,7 @@ mod turn_file_flow {
     async fn dispatch_returns_receiver_changed_when_binding_switches_session_after_framing() {
         let mut f = Fixture::new(false).await;
         let new_session: SessionRef = "t3:s-successor".parse().unwrap();
-        super::super::_store::set_binding_session(&f.state, &f.binding, &new_session, false)
-            .unwrap();
+        super::super::_store::set_binding_session(&f.state, &f.binding, &new_session).unwrap();
         f.binding.session = Some("t3:s-old".parse().unwrap());
         let step = dispatch_once_blocking(&f.delivery_ctx());
         assert!(matches!(step, DispatchStep::ReceiverChanged));
@@ -1683,29 +1679,6 @@ mod turn_file_flow {
             f.adapter.dispatched_files.lock().unwrap().as_slice(),
             &[f.files]
         );
-    }
-
-    #[tokio::test]
-    async fn rollover_launches_successor_with_empty_turn_files() {
-        let f = Fixture::new(false).await;
-        let _ = start_conversation_session(&f.delivery_ctx()).unwrap();
-        let bound = reread(&f.state, &f.binding).unwrap().unwrap();
-        *f.adapter.next_session.lock().unwrap() = None;
-        *f.adapter.presence.lock().unwrap() = (Presence::Present, SessionState::InputReady);
-        execute_rollover(
-            &f.home,
-            &f.admitted,
-            &f.adapter,
-            &f.state,
-            &bound,
-            f.now,
-            None,
-        )
-        .unwrap();
-
-        let created = f.adapter.created_files.lock().unwrap();
-        assert_eq!(created.len(), 2);
-        assert!(created[1].is_empty());
     }
 
     #[tokio::test]

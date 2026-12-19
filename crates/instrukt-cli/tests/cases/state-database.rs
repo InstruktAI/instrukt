@@ -338,7 +338,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 64);
+    assert_eq!(current, 65);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -1426,8 +1426,8 @@ fn seed_v55_with_plaintext_credentials(
     )
     .unwrap();
     conn.execute(
-        "INSERT INTO mcp_sign_ins (state_digest, company, person, server, return_id, resource, scopes, generation, connector, conversation, message, recipient, code_verifier, nonce, link, created_at, expires_at, state, issuer_proof, issuer)
-         VALUES ('sd7-digest', 'acme', 'alice@example.com', 'drive', 'ret-sd7', 'https://drive.example/mcp', 'openid email', 0, 'slack', 'D1', 'm1', 'UALICE', ?1, 'n1', 'https://auth.example/authorize', '2026-12-01T00:00:00Z', '2099-01-01T00:00:00Z', 'open', 'named_return', 'https://issuer.example')",
+        "INSERT INTO mcp_sign_ins (state_digest, company, person, server, return_id, resource, scopes, generation, connector, conversation, message, recipient, code_verifier, nonce, link, link_sent_at, created_at, expires_at, state, issuer_proof, issuer)
+         VALUES ('sd7-digest', 'acme', 'alice@example.com', 'drive', 'ret-sd7', 'https://drive.example/mcp', 'openid email', 0, 'slack', 'D1', 'm1', 'UALICE', ?1, 'n1', NULL, '2026-12-01T00:00:01Z', '2026-12-01T00:00:00Z', '2099-01-01T00:00:00Z', 'open', 'named_return', 'https://issuer.example')",
         [verifier],
     )
     .unwrap();
@@ -1519,7 +1519,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 64; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 65; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);

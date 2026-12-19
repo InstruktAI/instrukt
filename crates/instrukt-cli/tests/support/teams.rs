@@ -885,18 +885,9 @@ impl TeamsCompany {
         let runner = Running::spawn(&mut run_cmd);
 
         wait_condition("Teams connector Connected", WAIT_BOUND, || {
-            let Ok(Some(read)) = StateRead::open(&home) else {
-                return false;
-            };
-            let state: Option<String> = read
-                .conn()
-                .query_row(
-                    "SELECT state FROM connector_states WHERE company = ?1 AND connector = 'teams'",
-                    [COMPANY],
-                    |r| r.get(0),
-                )
-                .ok();
-            state.as_deref() == Some("connected")
+            instrukt_runner::runner::hosted(&home).iter().any(|entry| {
+                entry.company == COMPANY && entry.connector == "teams" && entry.state == "connected"
+            })
         })?;
 
         // Start real `instrukt webhooks serve` and wait for loopback TCP listener.
@@ -946,18 +937,11 @@ impl TeamsCompany {
             "Teams connector Connected after restart",
             WAIT_BOUND,
             || {
-                let Ok(Some(read)) = StateRead::open(&home) else {
-                    return false;
-                };
-                let state: Option<String> = read
-                .conn()
-                .query_row(
-                    "SELECT state FROM connector_states WHERE company = ?1 AND connector = 'teams'",
-                    [COMPANY],
-                    |r| r.get(0),
-                )
-                .ok();
-                state.as_deref() == Some("connected")
+                instrukt_runner::runner::hosted(&home).iter().any(|entry| {
+                    entry.company == COMPANY
+                        && entry.connector == "teams"
+                        && entry.state == "connected"
+                })
             },
         )?;
 

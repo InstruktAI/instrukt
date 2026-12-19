@@ -63,8 +63,7 @@ pub use _speaker::{
     speaker_within,
 };
 pub use _status::{
-    ConnectionState, ConnectorStatus, ConversationStatus, FailureStatus, Status, connector_state,
-    status, status_at,
+    ConnectionState, ConnectorStatus, ConversationStatus, FailureStatus, Status, status, status_at,
 };
 pub use _store::{
     AttemptStatus, COMPANY_SCOPE_CONVERSATION, MAX_SETTLED_TURNS_PER_BINDING,

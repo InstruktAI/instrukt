@@ -476,7 +476,6 @@ pub(super) fn start_with_work(
                 work,
                 guard,
                 assignment.request,
-                false,
             );
         }
     }
@@ -507,7 +506,6 @@ pub(super) fn start_with_work(
                 work,
                 guard,
                 assignment.request,
-                false,
             );
         }
     }
@@ -821,7 +819,6 @@ pub fn succeed(
         assignment.bindings,
         &guard,
         assignment.request,
-        assignment.replace_brief,
     );
     note(
         &guard.state,
@@ -831,122 +828,6 @@ pub fn succeed(
         result.as_ref().map(|_| ()),
     );
     result
-}
-
-/// Retires a present, idle runtime binding into `runtime_generations` and
-/// launches one successor generation with `assignment.request`'s newly rendered
-/// opening brief (never copying `conversation_assignment_prefix` from the
-/// prior generation). Refuses if the session is absent/archived or has an
-/// active turn (`active_turn.is_some()` or `Running`/`NeedsInput`).
-pub fn rollover_present_idle(
-    adapter: &dyn RuntimeAdapter,
-    assignment: &crate::runtime::FollowupAssignment<'_>,
-) -> Result<Launch, SessionsError> {
-    let invocation = assignment.invocation;
-    let key = &assignment.request.key;
-    _feedback::reject_feedback_key(key)?;
-    let now = assignment.now;
-    let guard = KeyGuard::claim(invocation, adapter, key, assignment.project, now)?;
-    let result = rollover_present_idle_claimed(invocation, adapter, assignment, &guard);
-    note(
-        &guard.state,
-        adapter.runtime_name(),
-        key,
-        now,
-        result.as_ref().map(|_| ()),
-    );
-    result
-}
-
-fn rollover_present_idle_claimed(
-    invocation: &RuntimeInvocation,
-    adapter: &dyn RuntimeAdapter,
-    assignment: &crate::runtime::FollowupAssignment<'_>,
-    guard: &KeyGuard,
-) -> Result<Launch, SessionsError> {
-    let key = guard.key.as_str();
-    let recorded = record(&guard.state, &guard.runtime, key)?;
-    let session = recorded
-        .bound
-        .as_ref()
-        .ok_or_else(|| SessionsError::Refused(format!("`{key}` has no bound native ID")))?;
-    if session != assignment.session {
-        return Err(stopped_mismatch(key, assignment.session));
-    }
-    let checkout = guard.state.read(|conn, path| {
-        conn.query_row(
-            "SELECT checkout FROM runtime_bindings WHERE runtime=?1 AND semantic_key=?2",
-            params![guard.runtime, key],
-            |row| row.get::<_, String>(0),
-        )
-        .map_err(state::sql(path))
-    })?;
-    if assignment.request.key != key || checkout.as_deref() != assignment.request.checkout.to_str()
-    {
-        return Err(SessionsError::ChangedRequest(key.into()));
-    }
-    let thread = adapter.read_state(session)?;
-    if thread.presence() != Presence::Present {
-        return Err(SessionsError::Gone(session.clone()));
-    }
-    let is_idle = thread.active_turn().is_none()
-        && matches!(
-            thread.state(),
-            crate::sessions::SessionState::InputReady | crate::sessions::SessionState::EndedFailed
-        );
-    if !is_idle {
-        return Err(SessionsError::Refused(format!(
-            "thread {session} is not idle and cannot roll over yet"
-        )));
-    }
-    let mut request = assignment.request.clone();
-    request.launch_modes = None;
-    let generation = recorded
-        .generation
-        .checked_add(1)
-        .ok_or_else(|| SessionsError::Refused("generation exhausted".into()))?;
-    let native = native_identity(
-        invocation.home(),
-        adapter,
-        &request,
-        generation,
-        assignment.worktree_path,
-    )?;
-    request.native_launch = Some(native);
-    request = crate::agents::prepare_start(invocation.home(), adapter, &request, assignment.now)?;
-    request = adapter.resolve_launch(&request, None)?;
-    guard.state.write::<_, SessionsError>(|tx| {
-        retire_in(tx, &guard.runtime, key)?;
-        persist_in(
-            tx,
-            guard,
-            &request,
-            recorded.project.as_deref(),
-            generation,
-            Some(session),
-        )?;
-        crate::inputs::close_unowned_events_on_succession(tx, session, key)?;
-        tx.execute(
-            "UPDATE runtime_inputs SET state='failed',waiting=0,failure='explicit-frontstage rollover; retired generation' WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted')",
-            params![session.runtime.as_str(), session.id.as_str()],
-        )
-        .map_err(state::sql(&state::db_path(tx)))?;
-        Ok(())
-    })?;
-    start_with_work(
-        adapter,
-        &RuntimeAssignment {
-            bindings: None,
-            invocation,
-            project: recorded.project.as_deref(),
-            request: &request,
-            existing_worktree: None,
-            turn_files: &[],
-            now: assignment.now,
-        },
-        guard,
-        assignment.bindings,
-    )
 }
 
 fn succeed_claimed(
@@ -956,7 +837,6 @@ fn succeed_claimed(
     work: Option<&dyn crate::interfaces::SessionBindings>,
     guard: &KeyGuard,
     replacement: &RuntimeStart,
-    replace_brief: bool,
 ) -> Result<Launch, SessionsError> {
     let key = guard.key.as_str();
     let recorded = record(&guard.state, &guard.runtime, key)?;
@@ -1041,12 +921,8 @@ fn succeed_claimed(
             .map_err(|e| SessionsError::Refused(e.to_string()))?;
     }
     if kind(key) == "conversation" {
-        if replace_brief {
-            request.brief = replacement.brief.clone();
-        } else {
-            request.brief = conversation_assignment_prefix(&request.brief)
-                .ok_or_else(|| SessionsError::Refused("missing conversation assignment".into()))?;
-        }
+        request.brief = conversation_assignment_prefix(&request.brief)
+            .ok_or_else(|| SessionsError::Refused("missing conversation assignment".into()))?;
     }
     request.title = replacement.title.clone();
     request.launch_modes = None;
@@ -1779,34 +1655,32 @@ mod tests {
     }
 
     #[test]
-    fn rollover_present_idle_retires_active_binding_launches_new_generation_and_refuses_busy() {
+    fn start_replays_turn_files_without_persisting_bytes_and_succeed_clears_files() {
         use std::path::Path;
         use std::sync::Mutex;
         use std::time::Duration;
 
         use crate::runtime::{
             ActiveTurn, Capability, DeliveryRealization, DispatchError, ExecutionRootMode,
-            ExecutionRootStatus, FollowupAssignment, InputObservation, InputState, OpeningInput,
-            Presence, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeStart,
-            SelectionOperation, SendEvidence, SessionState, Thread, TurnFile,
+            ExecutionRootStatus, FollowupAssignment, InputObservation, InputState, Presence,
+            ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation,
+            SendEvidence, SessionState, Thread, TurnFile,
         };
-        use crate::sessions::SessionsError;
         use instrukt_core::config::{AgentSelection, Env};
         use instrukt_core::home::Home;
-        use instrukt_core::ids::{InputId, RunId, SessionRef};
+        use instrukt_core::ids::SessionRef;
         use instrukt_core::interfaces::CallerIdentityLookup;
         use instrukt_core::state_db::StateDb;
-        use instrukt_core::state_db::rusqlite::params;
         use jiff::Timestamp;
 
-        struct StubRolloverAdapter {
+        struct StubTurnFilesAdapter {
             state: Mutex<(Presence, SessionState, Option<ActiveTurn>)>,
             created: Mutex<Vec<(RuntimeStart, Vec<TurnFile>)>>,
             next_session: Mutex<Option<SessionRef>>,
             fail_create_once: Mutex<bool>,
         }
 
-        impl CallerIdentityLookup for StubRolloverAdapter {
+        impl CallerIdentityLookup for StubTurnFilesAdapter {
             fn lookup_caller(
                 &self,
                 _env: &Env,
@@ -1818,7 +1692,7 @@ mod tests {
             }
         }
 
-        impl RuntimeAdapter for StubRolloverAdapter {
+        impl RuntimeAdapter for StubTurnFilesAdapter {
             fn runtime_name(&self) -> &'static str {
                 "t3"
             }
@@ -1983,17 +1857,13 @@ mod tests {
             }
         }
 
-        // A fresh generation consults execution capacity for the configured runtime.
         crate::history::install_test_runtime();
         let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
         let home = Home::at_user_home(root.path().to_path_buf());
         let checkout = home.company_dir(&instrukt_core::ids::ProjectSlug::parse("acme").unwrap());
         instrukt_core::fsx::create_dir_all(&checkout).unwrap();
-        let mut db = StateDb::open(&home).unwrap();
-        let key = "instrukt:conversation:acme:slack:C1";
-        let old_session: SessionRef = "t3:old-gen-1".parse().unwrap();
+        let _db = StateDb::open(&home).unwrap();
         let now: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
-
         let selection = AgentSelection {
             profile: instrukt_core::ids::ProfileName::parse("default").unwrap(),
             kind: instrukt_core::config::HarnessKind::Codex,
@@ -2002,132 +1872,11 @@ mod tests {
             effort: None,
             options: std::collections::BTreeMap::new(),
         };
-        let old_request = RuntimeStart {
-            key: key.into(),
-            checkout: checkout.clone(),
-            worktree: None,
-            brief: "old turn_output brief".into(),
-            title: "Old".into(),
-            selection: Some(selection.clone()),
-            selection_evidence: None,
-            launch_modes: None,
-            native_launch: None,
-            candidates: None,
-        };
-        db.write::<_, instrukt_core::state_db::StateDbError>(|tx| {
-            tx.execute(
-                "INSERT INTO runtime_bindings(runtime,semantic_key,kind,subject,session,checkout,accepted,request,generation)
-                 VALUES ('t3',?1,'conversation',?1,?2,?3,1,?4,1)",
-                params![
-                    key,
-                    old_session.to_string(),
-                    checkout.to_string_lossy(),
-                    serde_json::to_string(&old_request).unwrap(),
-                ],
-            )
-            .unwrap();
-            Ok(())
-        })
-        .unwrap();
-        drop(db);
-
-        let fresh_request = RuntimeStart {
-            key: key.into(),
-            checkout: checkout.clone(),
-            worktree: None,
-            brief: "fresh explicit-frontstage opening brief".into(),
-            title: "Fresh".into(),
-            selection: Some(selection.clone()),
-            selection_evidence: None,
-            launch_modes: None,
-            native_launch: None,
-            candidates: Some(vec![selection.clone()]),
-        };
-
         let invocation = super::RuntimeInvocation::acquire(&home, Duration::from_secs(5)).unwrap();
-        let assignment = FollowupAssignment {
-            invocation: &invocation,
-            bindings: None,
-            original_request: None,
-            session: &old_session,
-            request: &fresh_request,
-            project: None,
-            worktree_path: None,
-            replace_brief: true,
-            now,
-        };
 
-        // 1. Busy session (Running with active_turn) is refused without retiring.
-        let busy_adapter = StubRolloverAdapter {
-            state: Mutex::new((
-                Presence::Present,
-                SessionState::Running,
-                Some(ActiveTurn {
-                    run_id: RunId::parse("run-1").unwrap(),
-                    input_id: Some(InputId::parse("cmd-1").unwrap()),
-                    started_at: now,
-                    opening_input: OpeningInput::from_text(Some("busy")),
-                }),
-            )),
-            created: Mutex::new(Vec::new()),
-            next_session: Mutex::new(None),
-            fail_create_once: Mutex::new(false),
-        };
-        let err = super::rollover_present_idle(&busy_adapter, &assignment).unwrap_err();
-        assert!(
-            matches!(err, SessionsError::Refused(_)),
-            "expected not-idle refusal, got: {err:?}"
-        );
-        assert!(busy_adapter.created.lock().unwrap().is_empty());
-
-        // 2. Absent session returns Gone without retiring.
-        *busy_adapter.state.lock().unwrap() = (Presence::Absent, SessionState::Gone, None);
-        let err = super::rollover_present_idle(&busy_adapter, &assignment).unwrap_err();
-        assert!(
-            matches!(err, SessionsError::Gone(_)),
-            "expected Gone, got: {err:?}"
-        );
-
-        // 3. Present + InputReady + no active_turn retires gen 1 into runtime_generations
-        //    and launches gen 2 with the fresh opening brief verbatim and no turn files.
-        *busy_adapter.state.lock().unwrap() = (Presence::Present, SessionState::InputReady, None);
-        let successor = super::rollover_present_idle(&busy_adapter, &assignment).unwrap();
-        assert_ne!(successor.thread.session, old_session);
-        let created = busy_adapter.created.lock().unwrap();
-        assert_eq!(created.len(), 1);
-        assert_eq!(
-            created[0].0.brief,
-            "fresh explicit-frontstage opening brief"
-        );
-        assert!(created[0].1.is_empty());
-        drop(created);
-
-        let check = StateDb::open(&home).unwrap();
-        let (active_session, active_gen, replaced): (String, u64, Option<String>) = check
-            .conn()
-            .query_row(
-                "SELECT session, generation, replaced_session FROM runtime_bindings WHERE runtime='t3' AND semantic_key=?1",
-                [key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .unwrap();
-        assert_eq!(active_session, successor.thread.session.to_string());
-        assert_eq!(active_gen, 2);
-        assert_eq!(replaced.as_deref(), Some("t3:old-gen-1"));
-
-        let retired_gen: u64 = check
-            .conn()
-            .query_row(
-                "SELECT generation FROM runtime_generations WHERE runtime='t3' AND semantic_key=?1 AND session='t3:old-gen-1'",
-                [key],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(retired_gen, 1);
-
-        // 4. Keyed start passes turn_files on initial attempt AND on captured-request replay
-        //    after transient create_thread failure, without persisting file bytes/paths in SQLite,
-        //    and succeed() launches the successor with empty turn_files.
+        // Keyed start passes turn_files on initial attempt AND on captured-request replay
+        // after transient create_thread failure, without persisting file bytes/paths in SQLite,
+        // and succeed() launches the successor with empty turn_files.
         let file_key = "instrukt:conversation:acme:slack:C2";
         let sentinel_bytes: std::sync::Arc<[u8]> =
             std::sync::Arc::from(b"SENSITIVE_PDF_PAYLOAD_BYTES".as_slice());
@@ -2148,7 +1897,7 @@ mod tests {
             native_launch: None,
             candidates: Some(vec![selection]),
         };
-        let start_adapter = StubRolloverAdapter {
+        let start_adapter = StubTurnFilesAdapter {
             state: Mutex::new((Presence::Present, SessionState::Running, None)),
             created: Mutex::new(Vec::new()),
             next_session: Mutex::new(None),
@@ -2165,7 +1914,7 @@ mod tests {
         };
         // First attempt fails transiently after capturing request.
         let first_err = super::start(&start_adapter, &start_assignment).unwrap_err();
-        assert!(matches!(first_err, SessionsError::Runtime(_)));
+        assert!(matches!(first_err, super::SessionsError::Runtime(_)));
         // Replay on second attempt reuses captured request and still forwards turn_files.
         let started = super::start(&start_adapter, &start_assignment).unwrap();
         {
@@ -2204,7 +1953,6 @@ mod tests {
             request: &start_request,
             project: None,
             worktree_path: None,
-            replace_brief: false,
             now,
         };
         let succeeded = super::succeed(&start_adapter, &succeed_assignment).unwrap();
@@ -2221,7 +1969,10 @@ mod tests {
             .conn()
             .query_row(
                 "SELECT request FROM runtime_generations WHERE runtime='t3' AND semantic_key=?1 AND session=?2",
-                params![file_key, started.thread.session.to_string()],
+                instrukt_core::state_db::rusqlite::params![
+                    file_key,
+                    started.thread.session.to_string()
+                ],
                 |r| r.get(0),
             )
             .unwrap();

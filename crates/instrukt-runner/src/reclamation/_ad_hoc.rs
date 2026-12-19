@@ -1,7 +1,7 @@
 //! Waiting and post-merge mechanical reclamation for submitted ad-hoc worktrees
 //! (`project/instrukt/spec/feature/runner/worktree-reclamation`).
-//! Runs strictly on the deferred path under non-blocking `state/ad-hoc-release.lock`
-//! (`ad-hoc-release` -> `writer` lock order, outside `state/runner.lock`).
+//! Runs strictly on the deferred path under non-blocking `state/worktree-release.lock`
+//! (`worktree-release` -> `writer` lock order, outside `state/runner.lock`).
 
 use std::ffi::OsStr;
 use std::path::Path;

@@ -49,8 +49,8 @@ pub(super) struct ValidatorOp {
     /// When `target_number` changed on a surface, prune older keys under this
     /// prefix (`surface:mention:<todo_id>:<surface_kind>:`) before updating.
     pub stale_prefix: Option<String>,
-    /// `Some(etag)` upserts guarded on live todo existence + no open
-    /// `withdrawal_intents`; `None` deletes the key.
+    /// `Some(etag)` upserts guarded on live todo existence; `None` deletes the
+    /// key.
     pub put_etag: Option<String>,
 }
 

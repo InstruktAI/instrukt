@@ -41,18 +41,30 @@ pub(crate) use _github_pass::RoundTrigger;
 mod _holder;
 mod _readiness;
 
+/// Live connection diagnostic published per hosted connector inside
+/// `state/runner-hosts.json` (replacing the retired `connector_states` SQLite
+/// table).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HostedConnector {
+    pub company: String,
+    pub connector: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+
 /// What a running `instrukt run` publishes about the connectors it hosts.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Hosting {
     pid: u32,
     started: String,
-    /// Each hosted connector, as its company and connector key.
-    connectors: Vec<(String, String)>,
+    /// Each hosted connector, with its live connection state and failure.
+    connectors: Vec<HostedConnector>,
 }
 
-/// Publishes the connectors this `instrukt run` hosts, with this process's
-/// incarnation, for `instrukt events status`.
-pub fn publish_hosted(home: &Home, connectors: &[(String, String)]) -> std::io::Result<()> {
+/// Publishes the connectors this `instrukt run` hosts (with live connection
+/// state and failure) and this process's incarnation for `instrukt events status`.
+pub fn publish_hosted(home: &Home, connectors: &[HostedConnector]) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     let record = Hosting {
         pid: std::process::id(),
@@ -72,7 +84,7 @@ pub fn publish_hosted(home: &Home, connectors: &[(String, String)]) -> std::io::
 /// believed only while that same process incarnation holds the runner lock
 /// as a run, the service's or one started by hand. Nothing is hosted
 /// otherwise.
-pub fn hosted(home: &Home) -> Vec<(String, String)> {
+pub fn hosted(home: &Home) -> Vec<HostedConnector> {
     let Some((holder, pid, started)) = _holder::live_holder(&home.runner_lock_file()) else {
         return Vec::new();
     };

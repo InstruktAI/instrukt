@@ -180,6 +180,7 @@ pub(super) const SCHEMA: Schema = Schema {
         Migration::Sql("ALTER TABLE reflections ADD COLUMN native_issue TEXT;"),
         Migration::Step(migrate_v63_subtract_drift),
         Migration::Step(migrate_v64_subtract_runner_drift),
+        Migration::Step(migrate_v65_simplify_withdrawal_and_company_outbox),
     ],
 };
 
@@ -1250,5 +1251,109 @@ fn migrate_v64_subtract_runner_drift(tx: &rusqlite::Transaction<'_>) -> rusqlite
          DROP TABLE agent_availability;
          ALTER TABLE agent_availability_v64 RENAME TO agent_availability;
          DROP TABLE agent_quota;",
+    )
+}
+
+/// Version 65: drop retired `withdrawal_intents` (refusing upgrade if any
+/// in-flight intent remains so callers settle active withdrawals first) and
+/// `connector_states` (live connector diagnostics moved to
+/// `state/runner-hosts.json`); forward-migrate any remaining pre-v45
+/// `connected_conversations.needs_explicit_rollover != 0` rows by archiving
+/// their `runtime_bindings` into `runtime_generations`, failing pending
+/// `runtime_inputs`, clearing their conversation session/request/opening
+/// columns, and dropping `needs_explicit_rollover`; close legacy unsent open
+/// company `mcp_sign_ins` as `undelivered` before dropping the retired outbox
+/// columns (`link`, `link_sent_at`, `told_at`).
+fn migrate_v65_simplify_withdrawal_and_company_outbox(
+    tx: &rusqlite::Transaction<'_>,
+) -> rusqlite::Result<()> {
+    let open_withdrawals: i64 =
+        tx.query_row("SELECT count(*) FROM withdrawal_intents", [], |row| {
+            row.get(0)
+        })?;
+    if open_withdrawals > 0 {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ABORT),
+            Some(format!(
+                "cannot migrate state database to schema version 65 while {open_withdrawals} \
+                 open withdrawal intent(s) remain in withdrawal_intents; settle or finish \
+                 in-flight todo withdrawals before upgrading"
+            )),
+        ));
+    }
+
+    let now = jiff::Timestamp::now().to_string();
+    tx.execute(
+        "UPDATE mcp_sign_ins
+         SET state = 'undelivered',
+             closed_at = COALESCE(closed_at, ?1),
+             failure = COALESCE(failure, 'sign-in link was never delivered before schema v65 migration'),
+             code_verifier = NULL,
+             nonce = NULL,
+             link = NULL
+         WHERE state = 'open'
+           AND connector != ''
+           AND link_sent_at IS NULL
+           AND link IS NOT NULL",
+        params![now],
+    )?;
+
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS withdrawal_intents;
+         DROP TABLE IF EXISTS connector_states;
+
+         UPDATE runtime_inputs
+         SET state = 'failed',
+             waiting = 0,
+             failure = 'retired during schema v65 explicit rollover migration'
+         WHERE state IN ('pending', 'selected', 'accepted')
+           AND (
+               (runtime || ':' || session) IN (
+                   SELECT b.session
+                   FROM runtime_bindings b
+                   JOIN connected_conversations c ON c.semantic_key = b.semantic_key
+                   WHERE c.needs_explicit_rollover != 0
+               )
+               OR (runtime || ':' || session) IN (
+                   SELECT session
+                   FROM connected_conversations
+                   WHERE needs_explicit_rollover != 0
+                     AND session IS NOT NULL
+               )
+           );
+
+         INSERT OR IGNORE INTO runtime_generations (
+             runtime, semantic_key, generation, session, request, project_id, checkout,
+             worktree, branch, base_head, accepted, display_title, start_key,
+             replaced_session, legacy_modes
+         )
+         SELECT runtime, semantic_key, generation, session, request, project_id, checkout,
+                worktree, branch, base_head, accepted, display_title, start_key,
+                replaced_session, legacy_modes
+         FROM runtime_bindings
+         WHERE semantic_key IN (
+             SELECT semantic_key
+             FROM connected_conversations
+             WHERE needs_explicit_rollover != 0
+         );
+
+         DELETE FROM runtime_bindings
+         WHERE semantic_key IN (
+             SELECT semantic_key
+             FROM connected_conversations
+             WHERE needs_explicit_rollover != 0
+         );
+
+         UPDATE connected_conversations
+         SET session = NULL,
+             request = NULL,
+             opening = NULL,
+             opening_conversation = NULL
+         WHERE needs_explicit_rollover != 0;
+
+         ALTER TABLE connected_conversations DROP COLUMN needs_explicit_rollover;
+         ALTER TABLE mcp_sign_ins DROP COLUMN link;
+         ALTER TABLE mcp_sign_ins DROP COLUMN link_sent_at;
+         ALTER TABLE mcp_sign_ins DROP COLUMN told_at;",
     )
 }

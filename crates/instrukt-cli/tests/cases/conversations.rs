@@ -4591,7 +4591,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     {
       "company": "acme",
       "connector": "slack",
-      "state": "unavailable",
+      "state": "connected",
       "failure": {
         "unavailable": true
       }
@@ -4606,7 +4606,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     }
   ],
   "conversations": null,
-  "state_database": "the state database at [DB] is at schema version 63, older than the 64 this instrukt requires; migrate it with `instrukt install`"
+  "state_database": "the state database at [DB] is at schema version 64, older than the 65 this instrukt requires; migrate it with `instrukt install`"
 }
 "#);
 }

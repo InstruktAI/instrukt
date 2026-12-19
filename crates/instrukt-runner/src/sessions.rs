@@ -433,7 +433,6 @@ impl<'c> Sessions<'c> {
                     session,
                     worktree_path: path,
                     project: Some(project.as_str()),
-                    replace_brief: false,
                     now: request.now,
                 },
             )?;
@@ -457,7 +456,6 @@ impl<'c> Sessions<'c> {
                 session,
                 worktree_path: path,
                 project: Some(project.as_str()),
-                replace_brief: false,
                 now: request.now,
             },
         )?;

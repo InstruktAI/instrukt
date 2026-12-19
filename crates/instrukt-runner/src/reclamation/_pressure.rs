@@ -56,7 +56,7 @@ pub struct PressureReport {
     pub todo_remnants_deleted: usize,
     /// Number of declared paths moved and swept from waiting submitted ad-hoc worktrees.
     pub ad_hoc_paths_moved: usize,
-    /// True when `ad-hoc-release.lock` was already held by another pass.
+    /// True when `worktree-release.lock` was already held by another pass.
     pub ad_hoc_busy: bool,
     /// True when the wall-clock budget expired before all candidates finished.
     pub budget_exhausted: bool,
@@ -69,7 +69,7 @@ pub struct PressureReport {
 ///    and immediately sweeps verified todo staging remnants outside work's
 ///    section (never releasing delivered worktrees);
 /// 2. reclaims waiting submitted ad-hoc worktrees' admitted regenerable output
-///    under non-blocking `state/ad-hoc-release.lock` (never running merged
+///    under non-blocking `state/worktree-release.lock` (never running merged
 ///    worktree release, branch removal, remote operations, or submission
 ///    retirement);
 /// 3. never emits reclamation maintenance observations (which remain owned by

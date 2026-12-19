@@ -3029,7 +3029,29 @@ mod tests {
 
     fn rewind_v63_to_v62(conn: &rusqlite::Connection) {
         conn.execute_batch(
-            "ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
+            "CREATE TABLE withdrawal_intents (
+                 todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE,
+                 branch TEXT,
+                 branch_head TEXT,
+                 worktrees TEXT NOT NULL,
+                 workspace_path TEXT NOT NULL,
+                 workspace TEXT NOT NULL,
+                 branch_state TEXT NOT NULL DEFAULT 'pending',
+                 started_at TEXT NOT NULL
+             );
+             CREATE TABLE connector_states (
+                 company TEXT NOT NULL,
+                 connector TEXT NOT NULL,
+                 state TEXT NOT NULL,
+                 failure TEXT,
+                 updated_at TEXT NOT NULL,
+                 PRIMARY KEY (company, connector)
+             );
+             ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE mcp_sign_ins ADD COLUMN link TEXT;
+             ALTER TABLE mcp_sign_ins ADD COLUMN link_sent_at TEXT;
+             ALTER TABLE mcp_sign_ins ADD COLUMN told_at TEXT;
+             ALTER TABLE runtime_bindings DROP COLUMN last_start_attempt_at;
              CREATE TABLE poll_deferrals (
                  project TEXT NOT NULL PRIMARY KEY,
                  until TEXT NOT NULL,
