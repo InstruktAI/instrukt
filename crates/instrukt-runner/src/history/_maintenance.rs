@@ -372,10 +372,9 @@ pub(super) mod tests {
         ProposalStoreCondition, UnestablishedProposal,
     };
     use crate::runtime::{
-        Capability, Conversation, DeliveryRealization, DispatchError, ExecutionRootMode,
-        ExecutionRootStatus, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory,
-        RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, Thread,
-        cold_text::SourceError,
+        Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+        ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory, RuntimeRegistry,
+        RuntimeStart, SelectionOperation, SendEvidence, Thread, cold_text::SourceError,
     };
     use instrukt_core::{
         config::{AgentSelection, GLOBAL_SCHEMA_VERSION},
@@ -552,10 +551,6 @@ pub(super) mod tests {
         }
 
         fn read_state(&self, _session: &SessionRef) -> Result<Thread, RuntimeError> {
-            Err(RuntimeError::Refused("unused".into()))
-        }
-
-        fn read_conversation(&self, _session: &SessionRef) -> Result<Conversation, RuntimeError> {
             Err(RuntimeError::Refused("unused".into()))
         }
     }

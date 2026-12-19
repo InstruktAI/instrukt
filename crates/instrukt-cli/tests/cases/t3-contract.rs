@@ -355,11 +355,6 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         let emulated: Value =
             serde_json::from_slice(&fs::read(fake_env.path("fake.json")).unwrap()).unwrap();
         manifest["controlled_admission_refusals"] = emulated["admission_refusals"].clone();
-        manifest["operation"] = json!("fake thread show transcript comparison");
-        assert!(
-            real["adapter"]["transcript"] == emulated["adapter"]["transcript"],
-            "fake thread show transcript differs in content or native run relationships"
-        );
         manifest["operation"] = json!("fake persisted input/run relationship comparison");
         assert!(
             real["adapter"]["relationships"] == emulated["adapter"]["relationships"],
@@ -450,7 +445,6 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         let mut observed = real["adapter"].clone();
         let mut fake_observed = emulated["adapter"].clone();
         for value in [&mut observed, &mut fake_observed] {
-            value.as_object_mut().unwrap().remove("transcript");
             value.as_object_mut().unwrap().remove("relationships");
         }
         assert!(
@@ -466,12 +460,6 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         assert!(
             real["readiness"]["revoked_denied"] == emulated["readiness"]["revoked_denied"],
             "fake revoked credential denial differs"
-        );
-        observed["transcript_messages_compared"] = json!(
-            real["adapter"]["transcript"]["messages"]
-                .as_array()
-                .unwrap()
-                .len()
         );
         observed["input_relationships_compared"] =
             json!(real["adapter"]["relationships"].as_array().unwrap().len());

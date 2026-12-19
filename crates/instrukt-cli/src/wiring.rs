@@ -124,7 +124,7 @@ pub fn core_wiring(ctx: &Ctx) -> anyhow::Result<CoreWiring> {
         configured_runtimes: None,
         proposal_recording: Some(Arc::new(instrukt_company::proposals::Recording::new(
             ctx.clock.shared(),
-            crate::runtimes::registry(),
+            ctx.runtimes.clone(),
         ))),
     })
 }
@@ -176,7 +176,7 @@ pub fn runner_wiring(ctx: &Ctx) -> anyhow::Result<RunnerWiring> {
             _work::behavioral_extraction(ctx)?,
         ),
         session_attribution: Some(_work::session_attribution(ctx)),
-        runtimes: crate::runtimes::registry(),
+        runtimes: ctx.runtimes.clone(),
         github_credentials: Some(ctx.github.clone()),
         review: Some(_work::review(ctx)?),
         work: _work::ports(ctx)?,
@@ -339,12 +339,11 @@ where
         }
         Err(error) => return Err(error),
     };
-    let runtimes = crate::runtimes::registry();
     action(&installation::Request {
         home: &ctx.home,
         cwd: &ctx.cwd,
         env: &env,
-        runtimes: &runtimes,
+        runtimes: &ctx.runtimes,
         scheduler: Scheduler::detect(Some(&path_env)),
         wake: WakeUp {
             home: &ctx.home,

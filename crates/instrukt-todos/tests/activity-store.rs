@@ -31,9 +31,9 @@ use instrukt_runtime::behavioral::{
 use instrukt_runtime::cold_text::{SourceError, SourceIncarnation};
 use instrukt_runtime::purge::ExecutionRevision;
 use instrukt_runtime::{
-    Capability, Conversation, DeliveryRealization, DispatchError, ExecutionRootMode,
-    ExecutionRootStatus, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory,
-    RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, Thread,
+    Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+    ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory, RuntimeRegistry, RuntimeStart,
+    SelectionOperation, SendEvidence, Thread,
 };
 use instrukt_todos::activity::{
     ActionOutcome, ActivityStore, CaptureBatchWrite, CapturePositionUpdate, CapturedSessionRow,
@@ -465,9 +465,6 @@ impl RuntimeAdapter for FakeBehavioralAdapter {
         Err(RuntimeError::UnknownRuntime("stub".into()))
     }
     fn read_state(&self, _session: &SessionRef) -> Result<Thread, RuntimeError> {
-        Err(RuntimeError::UnknownRuntime("stub".into()))
-    }
-    fn read_conversation(&self, _session: &SessionRef) -> Result<Conversation, RuntimeError> {
         Err(RuntimeError::UnknownRuntime("stub".into()))
     }
 }

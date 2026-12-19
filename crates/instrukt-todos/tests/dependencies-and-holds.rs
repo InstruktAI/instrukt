@@ -23,9 +23,9 @@ use instrukt_runner::interfaces::{
     TodoWorkspaceOwnership as _, TodoWorktree, WorktreeReclamation as _, WorktreeStanding,
 };
 use instrukt_runtime::{
-    Capability, Conversation, DeliveryRealization, DispatchError, ExecutionRootMode,
-    ExecutionRootStatus, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory,
-    RuntimeRegistry, RuntimeStart, SelectionOperation, SendEvidence, Thread, TurnFile,
+    Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+    ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeFactory, RuntimeRegistry, RuntimeStart,
+    SelectionOperation, SendEvidence, Thread, TurnFile,
 };
 use instrukt_todos::evidence::{
     ApprovalGate, ListedResources, TaskResult, TodoStatus, WorkEvidence as _, artifact_names,
@@ -171,10 +171,6 @@ impl RuntimeAdapter for InterleavingAdapter {
         {
             hook();
         }
-        Err(RuntimeError::UnknownRuntime("stub".into()))
-    }
-
-    fn read_conversation(&self, _session: &SessionRef) -> Result<Conversation, RuntimeError> {
         Err(RuntimeError::UnknownRuntime("stub".into()))
     }
 }

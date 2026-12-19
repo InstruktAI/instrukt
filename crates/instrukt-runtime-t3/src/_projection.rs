@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use instrukt_core::ids::{InputId, RunId, SessionRef};
 use instrukt_runtime::{
-    ActiveTurn, AssignmentEvidence, InputObservation, InputState, NativeActivity, ObservedTurn,
-    OpeningInput, Presence, RuntimeError, SendEvidence, SessionState, Thread, TurnState,
+    ActiveTurn, InputObservation, InputState, NativeActivity, ObservedTurn, OpeningInput, Presence,
+    RuntimeError, SendEvidence, SessionState, Thread, TurnState,
 };
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -144,8 +144,6 @@ struct ProjectionThread {
     active_run_id: Option<String>,
     latest_run_id: Option<String>,
     updated_at: Option<String>,
-    #[serde(flatten)]
-    details: serde_json::Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -464,7 +462,6 @@ fn decode_envelope_thread(
         session,
         project_id: env.thread.project_id.clone(),
         title: env.thread.title.clone(),
-        semantic_key: None,
         lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
             state,
             presence,
@@ -485,7 +482,6 @@ fn decode_envelope_thread(
         run_id,
         recent_turns,
         activity,
-        native_details: Value::Object(env.thread.details.clone()),
     })
 }
 
@@ -583,66 +579,6 @@ pub(crate) fn decode_input_observation(
         state,
         reference,
         source: "T3 thread projection".into(),
-        observed_at: now,
-    })
-}
-
-fn unwrap_control_frame(text: &str) -> &str {
-    for tag in ["Instrukt Notification", "Instrukt Assignment"] {
-        let open = format!("[{tag}]\n");
-        let close = format!("\n[/{tag}]");
-        if let Some(rest) = text.strip_prefix(&open)
-            && let Some((body, tail)) = rest.split_once(&close)
-            && (tail.is_empty() || tail.starts_with('\n'))
-        {
-            return body;
-        }
-    }
-    text
-}
-
-/// Evaluates `assignment_evidence` from a live `orchestration.getThreadProjection`.
-pub(crate) fn decode_assignment_evidence(
-    raw: Value,
-    session: &SessionRef,
-    now: Timestamp,
-) -> Result<AssignmentEvidence, RuntimeError> {
-    let env = decode_envelope(raw)?;
-    let _thread = decode_envelope_thread(&env, session)?;
-    let opening = env
-        .messages
-        .iter()
-        .filter(|m| m.role == "user")
-        .find(|m| {
-            m.text
-                .lines()
-                .any(|line| line.starts_with("Assignment facts: "))
-        })
-        .ok_or_else(|| RuntimeError::Failed {
-            runtime: "t3".into(),
-            operation: "assignment recovery".into(),
-            detail: "bounded recent conversation has no initialization evidence".into(),
-        })?
-        .text
-        .clone();
-
-    let mut waiting = None;
-    for msg in env.messages.iter().rev().filter(|m| m.role == "user") {
-        let state = message_input_state(msg, &env.runs)?;
-        let body = unwrap_control_frame(&msg.text);
-        if state != InputState::Consumed
-            && (body.starts_with("instrukt delivery log\n")
-                || body.starts_with("instrukt system-origin procedure assignment\n"))
-        {
-            waiting = Some(msg.text.clone());
-            break;
-        }
-    }
-
-    Ok(AssignmentEvidence {
-        opening,
-        waiting,
-        source: "T3 thread projection: bounded attributed initialization input".into(),
         observed_at: now,
     })
 }

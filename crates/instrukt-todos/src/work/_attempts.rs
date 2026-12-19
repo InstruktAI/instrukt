@@ -505,10 +505,7 @@ impl Work {
             role: role.clone(),
             attempt: number,
             semantic_key: key.clone(),
-            title: instrukt_runner::runtime::thread_title(
-                &format!("{role} · {}", record.slug),
-                &key,
-            ),
+            title: format!("{role} · {}", record.slug),
             worktree: worktree.clone(),
             branch: branch.clone(),
             base: base.clone(),
@@ -1212,9 +1209,7 @@ impl Work {
             .driver
             .and_then(|b| b.attempt.native_placement.as_ref())
             .map(|p| p.title.clone())
-            .unwrap_or_else(|| {
-                instrukt_runner::runtime::thread_title(&format!("{role} · {todo}"), &entry.key)
-            });
+            .unwrap_or_else(|| format!("{role} · {todo}"));
         let EntryAdmission {
             admission,
             number,

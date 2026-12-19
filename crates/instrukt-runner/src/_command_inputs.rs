@@ -869,38 +869,6 @@ pub(crate) fn handle_waiting_task(
         }
         Ok(SendEvidence::Unresolved) => Ok(()),
         Err(error) => Err(SessionsError::Runtime(error)),
-        Ok(SendEvidence::Rejected) => {
-            if row.status == "accepted" {
-                return Ok(());
-            }
-            let policy = TaskPolicy {
-                gate: task_gate,
-                meta: &meta,
-                target: row.target,
-                now: row.now,
-            };
-            let rejection = policy.on_rejected("previous command rejected before acceptance")?;
-            let Some(new_cmd) = apply_command_rejection(state, row.target, row.id, rejection)?
-            else {
-                return Ok(());
-            };
-            if !row.dispatch {
-                return Ok(());
-            }
-            dispatch_task_if_ready(
-                state,
-                adapter,
-                task_gate,
-                &CommandSend {
-                    target: row.target,
-                    input_id: row.id,
-                    dispatch_command_id: &new_cmd,
-                    content: row.content,
-                    now: row.now,
-                },
-                &meta,
-            )
-        }
         Ok(SendEvidence::IdleWithoutInput | SendEvidence::Presence(Presence::Present)) => {
             if row.status == "accepted" {
                 mark_unconfirmed_if_expired(state, row.target, row.id, row.accepted_at, row.now)?;

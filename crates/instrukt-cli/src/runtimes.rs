@@ -13,7 +13,7 @@ pub static DECLARATIONS: [&RuntimeDeclaration; 1] = [&T3_DECLARATION];
 
 /// Build the `RuntimeRegistry` holding every compiled runtime factory.
 pub fn registry() -> RuntimeRegistry {
-    RuntimeRegistry::new().with(Arc::new(T3Factory) as Arc<dyn RuntimeFactory>)
+    RuntimeRegistry::new().with(Arc::new(T3Factory::new()) as Arc<dyn RuntimeFactory>)
 }
 
 /// Construct a one-shot adapter for `runtime_name` under `env`.

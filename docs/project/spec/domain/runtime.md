@@ -73,8 +73,13 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
   progressive capabilities):
   - Idempotent start and send keys (caller-captured command/session keys and
     live reconciliation of accepted, rejected, or absent attempts).
+<!-- planned-change:subtract-runtime-and-blueprint-bloat -->
   - Input consumption and assignment observation (live API evidence without
     reading a runtime's internal database).
+<!-- change:subtract-runtime-and-blueprint-bloat -->
+  - Input consumption observation (live API evidence without reading a
+    runtime's internal database).
+<!-- /planned-change:subtract-runtime-and-blueprint-bloat -->
   - Quota-aware model selection and readiness (model/option translation and
     background readiness/usage facts).
   - Configured agent runtimes (enabled agent harnesses and their instruction

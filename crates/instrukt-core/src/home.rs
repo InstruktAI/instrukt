@@ -122,6 +122,17 @@ impl Home {
         )
     }
 
+    /// The home resolved from a captured [`crate::config::Env`] snapshot
+    /// rather than ambient process environment variables.
+    pub fn from_config_env(env: &crate::config::Env) -> Result<Self, HomeError> {
+        Self::from_env_with(
+            crate::BUILD,
+            env.get("HOME").map(PathBuf::from),
+            env.get("INSTRUKT_HOME").map(PathBuf::from),
+            env.get("INSTRUKT_DEVELOPMENT") == Some("1"),
+        )
+    }
+
     fn from_env_with(
         build: crate::BuildIdentity,
         home: Option<PathBuf>,

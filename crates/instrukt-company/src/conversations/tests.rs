@@ -23,10 +23,9 @@ use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
 use instrukt_core::state_db::StateDb;
 use instrukt_runner::interfaces::Membership;
 use instrukt_runner::runtime::{
-    ActiveTurn, Capability, Conversation as RuntimeConversation, DeliveryRealization,
-    DispatchError, ExecutionRootMode, ExecutionRootStatus, ObservedTurn, OpeningInput, Presence,
-    ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence,
-    SessionState, Thread, TurnState,
+    ActiveTurn, Capability, DeliveryRealization, DispatchError, ExecutionRootMode,
+    ExecutionRootStatus, ObservedTurn, OpeningInput, Presence, ProviderSnapshot, RuntimeAdapter,
+    RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread, TurnState,
 };
 use instrukt_runner::state::RunnerState;
 use jiff::{SignedDuration, Timestamp};
@@ -162,14 +161,6 @@ impl RuntimeAdapter for StubAdapter {
     ) -> Result<Thread, RuntimeError> {
         self.read_state(session)
     }
-    fn read_conversation(&self, session: &SessionRef) -> Result<RuntimeConversation, RuntimeError> {
-        Ok(RuntimeConversation {
-            session: session.clone(),
-            messages: Vec::new(),
-            limit: 0,
-            bounded: false,
-        })
-    }
     fn send_certainly_rejected(&self, _session: &SessionRef, error: &RuntimeError) -> bool {
         matches!(error, RuntimeError::CommandPreviouslyRejected { .. })
     }
@@ -180,7 +171,6 @@ fn stub_thread(session: &SessionRef, state: SessionState) -> Thread {
         session: session.clone(),
         project_id: None,
         title: Some("Acme".into()),
-        semantic_key: None,
         lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
             state,
             Presence::Present,
@@ -198,7 +188,6 @@ fn stub_thread(session: &SessionRef, state: SessionState) -> Thread {
         run_id: None,
         recent_turns: Vec::new(),
         activity: None,
-        native_details: serde_json::Value::Null,
     }
 }
 
@@ -1110,10 +1099,9 @@ mod turn_file_flow {
     use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
     use instrukt_core::state_db::StateDb;
     use instrukt_runner::runtime::{
-        Capability, Conversation as RuntimeConversation, DeliveryRealization, DispatchError,
-        ExecutionRootMode, ExecutionRootStatus, NativeCause, Presence, ProviderSnapshot,
-        RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionState,
-        Thread, TurnFile,
+        Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
+        NativeCause, Presence, ProviderSnapshot, RuntimeAdapter, RuntimeError, RuntimeStart,
+        SelectionOperation, SendEvidence, SessionState, Thread, TurnFile,
     };
     use instrukt_runner::state::RunnerState;
     use jiff::Timestamp;
@@ -1402,7 +1390,6 @@ mod turn_file_flow {
                 session: session.clone(),
                 project_id: Some("proj-1".into()),
                 title: Some("Acme".into()),
-                semantic_key: None,
                 lifecycle: instrukt_runtime::ThreadLifecycle::from_observation(
                     state, presence, None,
                 )
@@ -1418,15 +1405,6 @@ mod turn_file_flow {
                 run_id: None,
                 recent_turns: Vec::new(),
                 activity: None,
-                native_details: serde_json::Value::Null,
-            })
-        }
-        fn read_conversation(&self, s: &SessionRef) -> Result<RuntimeConversation, RuntimeError> {
-            Ok(RuntimeConversation {
-                session: s.clone(),
-                messages: Vec::new(),
-                limit: 0,
-                bounded: false,
             })
         }
     }

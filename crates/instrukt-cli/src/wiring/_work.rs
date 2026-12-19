@@ -151,7 +151,7 @@ pub(super) fn behavioral_extraction(
             ctx.home.clone(),
             super::environment(ctx)?,
             ctx.clock.shared(),
-            crate::runtimes::registry(),
+            ctx.runtimes.clone(),
         ),
     ))
 }
@@ -165,7 +165,7 @@ pub(super) fn evaluation(
         ctx.home.clone(),
         super::environment(ctx)?,
         ctx.clock.shared(),
-        crate::runtimes::registry(),
+        ctx.runtimes.clone(),
     )))
 }
 
@@ -182,7 +182,7 @@ pub(crate) fn work(ctx: &Ctx) -> anyhow::Result<Work> {
         ctx.home.clone(),
         super::environment(ctx)?,
         ctx.clock.shared(),
-        crate::runtimes::registry(),
+        ctx.runtimes.clone(),
     )
     .with_github(ctx.github.clone())
     .with_screening_gate(ctx.screening_gate.clone()))

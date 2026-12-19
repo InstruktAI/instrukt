@@ -1,0 +1,854 @@
+//! T3 WebSocket RPC transport, token issuance/revocation, and command dispatch.
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use instrukt_core::config::Env;
+use instrukt_core::home::Home;
+use instrukt_core::process::{Finished, Invocation, ProcessError};
+use instrukt_runtime::DispatchError::{self, AfterFrame, BeforeFrame, BeforeWrite};
+use instrukt_runtime::{RuntimeError, TurnFile};
+use serde::Deserialize;
+use serde_json::json;
+use tungstenite::{Message, client::IntoClientRequest};
+
+use super::{REVOKE_TIMEOUT, ReadTokenLease, TIMEOUT, TOKEN_LIFETIME, refused, server_endpoint};
+
+const RPC_REQUEST_ID: &str = "instrukt-readiness";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommandFailure {
+    Launch,
+    Timeout,
+    Io,
+    Exit,
+}
+
+impl CommandFailure {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Launch => "launch",
+            Self::Timeout => "timeout",
+            Self::Io => "io",
+            Self::Exit => "exit",
+        }
+    }
+}
+
+fn command_failure(error: ProcessError) -> CommandFailure {
+    match error {
+        ProcessError::Spawn { .. } => CommandFailure::Launch,
+        ProcessError::Timeout { .. } => CommandFailure::Timeout,
+        ProcessError::Io { .. } => CommandFailure::Io,
+    }
+}
+
+fn command_output(outcome: Result<Finished, ProcessError>) -> Result<String, CommandFailure> {
+    match outcome {
+        Ok(out) if out.success => Ok(out.stdout),
+        Ok(_) => Err(CommandFailure::Exit),
+        Err(error) => Err(command_failure(error)),
+    }
+}
+
+fn command_within(
+    args: &[&str],
+    operation: &'static str,
+    timeout: Duration,
+) -> Result<String, RuntimeError> {
+    match command_output(Invocation::program("t3", args).run(timeout)) {
+        Ok(stdout) => Ok(stdout),
+        Err(failure) => {
+            tracing::warn!(
+                event = "t3_readiness_command_failed",
+                operation,
+                category = failure.as_str()
+            );
+            Err(RuntimeError::Unavailable {
+                cause: instrukt_runtime::NativeCause::CommandFailed {
+                    operation,
+                    category: failure.as_str(),
+                },
+            })
+        }
+    }
+}
+
+pub(super) struct Token {
+    pub(super) secret: String,
+    session: String,
+    revoked: bool,
+}
+
+impl Token {
+    pub(super) fn issue() -> Result<Self, RuntimeError> {
+        Self::issue_scoped_within("orchestration:read", "instrukt-readiness", TIMEOUT)
+    }
+
+    pub(super) fn issue_scoped(scope: &str, label: &str) -> Result<Self, RuntimeError> {
+        Self::issue_scoped_within(scope, label, TIMEOUT)
+    }
+
+    pub(super) fn issue_scoped_within(
+        scope: &str,
+        label: &str,
+        timeout: Duration,
+    ) -> Result<Self, RuntimeError> {
+        let secret = command_within(
+            &[
+                "auth",
+                "session",
+                "issue",
+                "--scope",
+                scope,
+                "--ttl",
+                TOKEN_LIFETIME,
+                "--token-only",
+                "--label",
+                label,
+            ],
+            if scope == "orchestration:read" {
+                "cannot issue read-scoped token"
+            } else {
+                "cannot issue operate-scoped token"
+            },
+            timeout,
+        )?
+        .trim()
+        .to_owned();
+        let (payload, signature) = secret
+            .split_once('.')
+            .ok_or_else(|| refused("unrecognized issued token envelope"))?;
+        if signature.is_empty() || signature.contains('.') {
+            return Err(refused("unrecognized issued token envelope"));
+        }
+        #[derive(Deserialize)]
+        struct Claims {
+            v: u64,
+            kind: String,
+            sid: String,
+        }
+        let claims: Claims = URL_SAFE_NO_PAD
+            .decode(payload)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .ok_or_else(|| {
+                refused(
+                    "unrecognized issued token payload; short-lived session may require manual revocation",
+                )
+            })?;
+        if claims.sid.is_empty() {
+            return Err(refused("issued token has no revocable session identity"));
+        }
+        let mut issued = Self {
+            secret,
+            session: claims.sid,
+            revoked: false,
+        };
+        if !matches!(claims.v, 1 | 2) || claims.kind != "session" {
+            issued.revoke()?;
+            return Err(refused("unrecognized issued token payload"));
+        }
+        Ok(issued)
+    }
+
+    /// Runs one synchronous revoke attempt, marking `revoked = true` BEFORE
+    /// invoking the subprocess so `Drop` never attempts a second revoke.
+    pub(super) fn revoke_with_timeout(&mut self, timeout: Duration) -> Result<(), RuntimeError> {
+        if self.revoked {
+            return Ok(());
+        }
+        self.revoked = true;
+        command_within(
+            &["auth", "session", "revoke", "--", &self.session],
+            "cannot revoke readiness session",
+            timeout,
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn revoke(&mut self) -> Result<(), RuntimeError> {
+        self.revoke_with_timeout(TIMEOUT)
+    }
+
+    pub(super) fn revoke_quick(&mut self) -> Result<(), RuntimeError> {
+        self.revoke_with_timeout(REVOKE_TIMEOUT)
+    }
+}
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        if !self.revoked && self.revoke_quick().is_err() {
+            tracing::error!(
+                event = "readiness_token_cleanup_failed",
+                message = "readiness session revocation failed; its five-minute TTL remains"
+            );
+        }
+    }
+}
+
+struct FrameStream {
+    stream: TcpStream,
+    written: usize,
+}
+
+impl std::io::Read for FrameStream {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        std::io::Read::read(&mut self.stream, bytes)
+    }
+}
+
+impl std::io::Write for FrameStream {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = std::io::Write::write(&mut self.stream, bytes)?;
+        self.written += written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.stream)
+    }
+}
+
+pub(crate) enum RpcFailure {
+    Unauthorized(RuntimeError),
+    /// T3 returned a complete non-`Success` `Exit` frame (answered refusal/error;
+    /// nothing was claimed, so pending uploads may be deleted immediately).
+    ServerExit(RuntimeError),
+    Dispatch(DispatchError),
+}
+
+impl RpcFailure {
+    pub(crate) fn into_dispatch(self) -> DispatchError {
+        match self {
+            Self::Unauthorized(err) => BeforeFrame(err),
+            Self::ServerExit(err) => AfterFrame(err),
+            Self::Dispatch(err) => err,
+        }
+    }
+}
+
+pub(super) enum AttachmentsPlacement {
+    TopLevel,
+    InitialMessage,
+}
+
+pub(super) struct OperateRpc<'a> {
+    pub(super) home: &'a Home,
+    pub(super) env: &'a Env,
+    pub(super) token_label: &'a str,
+    pub(super) rpc_tag: &'static str,
+    pub(super) operation: &'a str,
+    pub(super) placement: AttachmentsPlacement,
+    pub(super) cleanup_event: &'static str,
+}
+
+pub(super) enum OperateOutcome {
+    PreRpc(RuntimeError),
+    Rpc(Result<serde_json::Value, RpcFailure>),
+}
+
+pub(super) fn operate_rpc_with_files(
+    spec: OperateRpc<'_>,
+    mut payload: serde_json::Value,
+    files: &[TurnFile],
+    before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+) -> OperateOutcome {
+    if let Err(error) = crate::_t3_attachments::validate_turn_files(files) {
+        return OperateOutcome::PreRpc(error);
+    }
+    let endpoint = match server_endpoint(spec.home, spec.env) {
+        Ok(endpoint) => endpoint,
+        Err(error) => return OperateOutcome::PreRpc(error),
+    };
+    let mut token = match Token::issue_scoped("orchestration:operate", spec.token_label) {
+        Ok(token) => token,
+        Err(error) => return OperateOutcome::PreRpc(error),
+    };
+    let uploaded = if files.is_empty() {
+        Vec::new()
+    } else {
+        match crate::_t3_attachments::upload_all(&endpoint, &token.secret, files) {
+            Ok(uploaded) => {
+                let items = serde_json::Value::Array(
+                    uploaded
+                        .iter()
+                        .map(crate::_t3_attachments::UploadedAttachment::to_chat_attachment_json)
+                        .collect(),
+                );
+                match spec.placement {
+                    AttachmentsPlacement::TopLevel => payload["attachments"] = items,
+                    AttachmentsPlacement::InitialMessage => {
+                        payload["initialMessage"]["attachments"] = items;
+                    }
+                }
+                uploaded
+            }
+            Err(error) => {
+                if let Err(cleanup) = token.revoke_quick() {
+                    tracing::warn!(event = spec.cleanup_event, %cleanup);
+                }
+                return OperateOutcome::PreRpc(error);
+            }
+        }
+    };
+    let timeout = crate::_t3_attachments::attachment_command_timeout(files.len());
+    let rpc_result = rpc_within(
+        &endpoint,
+        &token.secret,
+        spec.rpc_tag,
+        spec.operation,
+        payload,
+        timeout,
+        before_write,
+    );
+    if !uploaded.is_empty() && crate::_t3_attachments::should_delete_uploads(&rpc_result) {
+        crate::_t3_attachments::delete_best_effort(&endpoint, &token.secret, &uploaded);
+    }
+    if let Err(error) = token.revoke_quick() {
+        tracing::warn!(event = spec.cleanup_event, %error);
+    }
+    OperateOutcome::Rpc(rpc_result)
+}
+
+pub(crate) fn dispatch(
+    home: &Home,
+    env: &Env,
+    label: &str,
+    operation: &str,
+    payload: serde_json::Value,
+    files: &[TurnFile],
+    before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+) -> Result<(), DispatchError> {
+    let rpc_result = match operate_rpc_with_files(
+        OperateRpc {
+            home,
+            env,
+            token_label: label,
+            rpc_tag: "orchestration.dispatchCommand",
+            operation,
+            placement: AttachmentsPlacement::TopLevel,
+            cleanup_event: "t3_dispatch_token_cleanup_failed",
+        },
+        payload,
+        files,
+        before_write,
+    ) {
+        OperateOutcome::PreRpc(error) => return Err(BeforeFrame(error)),
+        OperateOutcome::Rpc(result) => result,
+    };
+    rpc_result
+        .map_err(RpcFailure::into_dispatch)
+        .and_then(|value| {
+            value["sequence"]
+                .as_u64()
+                .map(|_| ())
+                .ok_or_else(|| AfterFrame(refused("invalid dispatch receipt")))
+        })
+}
+
+/// Calls `orchestration.getThreadProjection` over a held `ReadTokenLease` (in long-lived mode)
+/// or a short-lived one-shot `orchestration:read` token bounded to `timeout`.
+pub(crate) fn get_thread_projection(
+    home: &Home,
+    env: &Env,
+    lease: Option<&ReadTokenLease>,
+    thread_id: &str,
+    timeout: Duration,
+) -> Result<serde_json::Value, RuntimeError> {
+    read_rpc_with_lease(
+        home,
+        env,
+        lease,
+        NativeRead {
+            tag: "orchestration.getThreadProjection",
+            operation: "thread projection",
+            payload: json!({ "threadId": thread_id }),
+            timeout,
+        },
+    )
+}
+
+struct NativeRead {
+    tag: &'static str,
+    operation: &'static str,
+    payload: serde_json::Value,
+    timeout: Duration,
+}
+
+/// Calls `orchestration.getThreadFamily` over a held `ReadTokenLease` (in long-lived mode)
+/// or a short-lived one-shot `orchestration:read` token bounded to `timeout`.
+pub(crate) fn get_thread_family(
+    home: &Home,
+    env: &Env,
+    lease: Option<&ReadTokenLease>,
+    thread: &str,
+    timeout: Duration,
+) -> Result<serde_json::Value, RuntimeError> {
+    read_rpc_with_lease(
+        home,
+        env,
+        lease,
+        NativeRead {
+            tag: "orchestration.getThreadFamily",
+            operation: "thread family",
+            payload: json!({ "threadId": thread }),
+            timeout,
+        },
+    )
+}
+
+fn read_rpc_with_lease(
+    home: &Home,
+    env: &Env,
+    lease: Option<&ReadTokenLease>,
+    request: NativeRead,
+) -> Result<serde_json::Value, RuntimeError> {
+    let endpoint = server_endpoint(home, env)?;
+    if let Some(lease) = lease {
+        let token = lease.get_or_issue(request.timeout)?;
+        match rpc_within(
+            &endpoint,
+            &token,
+            request.tag,
+            request.operation,
+            request.payload.clone(),
+            request.timeout,
+            &mut || Ok(()),
+        ) {
+            Ok(value) => return Ok(value),
+            Err(RpcFailure::Unauthorized(_)) => {
+                lease.invalidate_if_matching(&token);
+                let fresh = lease.get_or_issue(request.timeout)?;
+                return rpc_within(
+                    &endpoint,
+                    &fresh,
+                    request.tag,
+                    request.operation,
+                    request.payload,
+                    request.timeout,
+                    &mut || Ok(()),
+                )
+                .map_err(|err| err.into_dispatch().into_inner());
+            }
+            Err(err) => return Err(err.into_dispatch().into_inner()),
+        }
+    }
+    one_shot_read(&endpoint, request)
+}
+
+fn one_shot_read(
+    endpoint: &url::Url,
+    request: NativeRead,
+) -> Result<serde_json::Value, RuntimeError> {
+    let NativeRead {
+        tag,
+        operation,
+        payload,
+        timeout,
+    } = request;
+    // Reserve REVOKE_TIMEOUT for cleanup, clamped with issue/RPC to the caller budget.
+    let deadline = Instant::now() + timeout;
+    let revoke_reserve = REVOKE_TIMEOUT.min(timeout / 3);
+    let rpc_budget = timeout
+        .saturating_sub(revoke_reserve)
+        .max(Duration::from_millis(250));
+    let mut token =
+        Token::issue_scoped_within("orchestration:read", "instrukt-thread-read", rpc_budget)?;
+    let remaining_for_rpc = deadline
+        .saturating_duration_since(Instant::now())
+        .saturating_sub(revoke_reserve)
+        .max(Duration::from_millis(200));
+    let result = rpc_within(
+        endpoint,
+        &token.secret,
+        tag,
+        operation,
+        payload,
+        remaining_for_rpc,
+        &mut || Ok(()),
+    )
+    .map_err(|err| err.into_dispatch().into_inner());
+    let revoke_bound = deadline
+        .saturating_duration_since(Instant::now())
+        .min(REVOKE_TIMEOUT)
+        .max(Duration::from_millis(100));
+    if let Err(error) = token.revoke_with_timeout(revoke_bound) {
+        tracing::warn!(event = "t3_thread_read_token_cleanup_failed", %error);
+    }
+    result
+}
+
+fn decode_rpc_exit_error(
+    tag: &str,
+    operation: &str,
+    payload: &serde_json::Value,
+    exit: &serde_json::Value,
+) -> RuntimeError {
+    if matches!(
+        tag,
+        "orchestration.dispatchCommand"
+            | "orchestration.launchThread"
+            | "orchestration.getThreadProjection"
+            | "orchestration.getThreadFamily"
+            | "attachments.createUploadUrl"
+            | "attachments.delete"
+    ) {
+        let detail = exit
+            .pointer("/cause/0/error/detail")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                exit.pointer("/cause/0/error/message")
+                    .and_then(serde_json::Value::as_str)
+            })
+            .or_else(|| {
+                exit.pointer("/cause/0/defect/message")
+                    .and_then(serde_json::Value::as_str)
+            })
+            .unwrap_or("T3 refused the WebSocket dispatch");
+        // Schema.Defect serializes nested native errors by name and cause,
+        // while the outer RPC error retains its tagged schema and identities.
+        for cause in std::iter::successors(
+            exit.pointer("/cause/0/error")
+                .or_else(|| exit.pointer("/cause/0/defect")),
+            |cause| cause.get("cause"),
+        ) {
+            let error_tag = cause
+                .get("_tag")
+                .or_else(|| cause.get("name"))
+                .and_then(serde_json::Value::as_str);
+            if error_tag == Some("ProjectionStoreThreadNotFoundError") {
+                let thread_id = exit
+                    .pointer("/cause/0/error/threadId")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| payload.get("threadId").and_then(serde_json::Value::as_str))
+                    .unwrap_or_default()
+                    .to_owned();
+                return RuntimeError::ThreadNotFound { thread_id };
+            }
+            if error_tag == Some("OrchestratorCommandPreviouslyRejectedError") {
+                let command_id = exit
+                    .pointer("/cause/0/error/commandId")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| payload.get("commandId").and_then(serde_json::Value::as_str))
+                    .unwrap_or_default()
+                    .to_owned();
+                return RuntimeError::CommandPreviouslyRejected {
+                    command_id,
+                    detail: detail.into(),
+                };
+            }
+            if matches!(
+                error_tag,
+                Some("AttachmentClaimError" | "ParseError" | "SchemaError")
+            ) {
+                return RuntimeError::Refused(detail.into());
+            }
+        }
+        return RuntimeError::Failed {
+            runtime: "t3".into(),
+            operation: operation.into(),
+            detail: detail.into(),
+        };
+    }
+    refused("unrecognized or refused snapshot response")
+}
+
+pub(crate) fn rpc_within(
+    endpoint: &url::Url,
+    token: &str,
+    tag: &str,
+    operation: &str,
+    payload: serde_json::Value,
+    timeout: Duration,
+    before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+) -> Result<serde_json::Value, RpcFailure> {
+    let addresses = endpoint.socket_addrs(|| None).map_err(|_| {
+        RpcFailure::Dispatch(BeforeFrame(refused("cannot resolve local server address")))
+    })?;
+    let deadline = Instant::now() + timeout;
+    let mut connected = None;
+    for address in addresses {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        if let Ok(stream) = TcpStream::connect_timeout(&address, remaining) {
+            connected = Some(stream);
+            break;
+        }
+    }
+    let stream = connected.ok_or_else(|| {
+        RpcFailure::Dispatch(BeforeFrame(refused("cannot connect to local server")))
+    })?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|()| stream.set_write_timeout(Some(timeout)))
+        .map_err(|_| {
+            RpcFailure::Dispatch(BeforeFrame(refused("cannot bound readiness transport")))
+        })?;
+    let mut request = endpoint.as_str().into_client_request().map_err(|_| {
+        RpcFailure::Dispatch(BeforeFrame(refused("invalid readiness upgrade request")))
+    })?;
+    request.headers_mut().insert(
+        "Authorization",
+        format!("Bearer {token}").parse().map_err(|_| {
+            RpcFailure::Dispatch(BeforeFrame(refused("invalid issued bearer token")))
+        })?,
+    );
+    let (mut socket, _) = tungstenite::client(request, FrameStream { stream, written: 0 })
+        .map_err(|err| {
+            let unauthorized = matches!(
+                err,
+                tungstenite::handshake::HandshakeError::Failure(tungstenite::Error::Http(ref resp))
+                    if resp.status().as_u16() == 401
+            );
+            let error = refused("WebSocket upgrade refused or protocol version unsupported");
+            if unauthorized {
+                RpcFailure::Unauthorized(error)
+            } else {
+                RpcFailure::Dispatch(BeforeFrame(error))
+            }
+        })?;
+    socket.set_config(|config| {
+        config.max_message_size = Some(8 * 1024 * 1024);
+        config.max_frame_size = Some(8 * 1024 * 1024);
+    });
+    let frame = json!({
+        "_tag": "Request",
+        "id": RPC_REQUEST_ID,
+        "tag": tag,
+        "payload": &payload,
+        "headers": []
+    })
+    .to_string();
+    before_write().map_err(|err| RpcFailure::Dispatch(BeforeWrite(err)))?;
+    socket.get_mut().written = 0;
+    if socket.send(Message::Text(frame.into())).is_err() {
+        let error = refused("RPC request write failed");
+        return Err(RpcFailure::Dispatch(if socket.get_mut().written != 0 {
+            AfterFrame(error)
+        } else {
+            BeforeFrame(error)
+        }));
+    }
+    for _ in 0..32 {
+        socket
+            .get_mut()
+            .stream
+            .set_read_timeout(Some(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .max(Duration::from_millis(1)),
+            ))
+            .map_err(|_| RpcFailure::Dispatch(AfterFrame(refused("cannot bound snapshot read"))))?;
+        let message = socket.read().map_err(|_| {
+            RpcFailure::Dispatch(AfterFrame(refused("snapshot response failed or timed out")))
+        })?;
+        let Message::Text(text) = message else {
+            if matches!(message, Message::Ping(_) | Message::Pong(_)) {
+                continue;
+            }
+            return Err(RpcFailure::Dispatch(AfterFrame(refused(
+                "unexpected snapshot frame",
+            ))));
+        };
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|_| RpcFailure::Dispatch(AfterFrame(refused("unrecognized RPC response"))))?;
+        let frames = if let Some(frames) = value.as_array() {
+            frames.clone()
+        } else {
+            vec![value]
+        };
+        for frame in frames {
+            if frame["_tag"] == "Ping" {
+                socket
+                    .send(Message::Text(json!({"_tag":"Pong"}).to_string().into()))
+                    .map_err(|_| {
+                        RpcFailure::Dispatch(AfterFrame(refused("RPC keepalive failed")))
+                    })?;
+                continue;
+            }
+            if frame["_tag"] != "Exit" || frame["requestId"] != RPC_REQUEST_ID {
+                return Err(RpcFailure::Dispatch(AfterFrame(refused(
+                    "unrecognized RPC response",
+                ))));
+            }
+            let _ = socket.close(None);
+            if frame["exit"]["_tag"] == "Success" {
+                return Ok(frame["exit"]["value"].clone());
+            }
+            return Err(RpcFailure::ServerExit(decode_rpc_exit_error(
+                tag,
+                operation,
+                &payload,
+                &frame["exit"],
+            )));
+        }
+    }
+    Err(RpcFailure::Dispatch(AfterFrame(refused(
+        "RPC response did not complete",
+    ))))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::time::Duration;
+
+    use instrukt_core::process::{Finished, ProcessError};
+    use instrukt_runtime::RuntimeError;
+    use serde_json::json;
+
+    use super::{CommandFailure, command_output, decode_rpc_exit_error};
+
+    #[test]
+    fn decode_rpc_exit_error_classifies_attachment_claim_error_as_refused() {
+        let claim_exit = json!({
+            "_tag": "Failure",
+            "cause": [{
+                "_tag": "Fail",
+                "error": {
+                    "_tag": "AttachmentClaimError",
+                    "message": "Total image attachments exceed 80 MiB"
+                }
+            }]
+        });
+        assert!(matches!(
+            decode_rpc_exit_error(
+                "orchestration.dispatchCommand",
+                "send",
+                &json!({}),
+                &claim_exit,
+            ),
+            RuntimeError::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn decode_rpc_exit_error_classifies_parse_error_defect_as_refused() {
+        let parse_exit = json!({
+            "_tag": "Failure",
+            "cause": [{
+                "_tag": "Defect",
+                "defect": {
+                    "_tag": "ParseError",
+                    "message": "name must be non-empty"
+                }
+            }]
+        });
+        assert!(matches!(
+            decode_rpc_exit_error(
+                "attachments.createUploadUrl",
+                "upload",
+                &json!({}),
+                &parse_exit,
+            ),
+            RuntimeError::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn decode_rpc_exit_error_classifies_delete_failure_as_failed_cleanup() {
+        let delete_err = json!({
+            "_tag": "Failure",
+            "cause": [{
+                "_tag": "Fail",
+                "error": {
+                    "message": "pending attachment missing"
+                }
+            }]
+        });
+        assert!(matches!(
+            decode_rpc_exit_error(
+                "attachments.delete",
+                "attachment cleanup",
+                &json!({}),
+                &delete_err,
+            ),
+            RuntimeError::Failed { operation, .. } if operation == "attachment cleanup"
+        ));
+    }
+
+    #[test]
+    fn missing_projection_is_recognized_through_the_native_defect_chain() {
+        let error = decode_rpc_exit_error(
+            "orchestration.getThreadProjection",
+            "thread projection",
+            &json!({"threadId":"thr-1"}),
+            &json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{
+                "_tag":"OrchestrationV2GetThreadProjectionError","threadId":"thr-1","message":"Failed to load projection",
+                "cause":{"name":"OrchestratorProjectionError","message":"Failed to load projection",
+                    "cause":{"name":"ProjectionStoreThreadNotFoundError","message":"Projection does not exist"}}
+            }}]}),
+        );
+        assert!(
+            matches!(error, RuntimeError::ThreadNotFound { ref thread_id } if thread_id == "thr-1")
+        );
+    }
+
+    #[test]
+    fn rejected_command_is_recognized_through_the_native_dispatch_wrapper() {
+        let error = decode_rpc_exit_error(
+            "orchestration.dispatchCommand",
+            "send",
+            &json!({"commandId":"cmd-9"}),
+            &json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{
+                "_tag":"OrchestrationV2DispatchCommandError","commandId":"cmd-9","commandType":"message.dispatch",
+                "detail":"previously rejected","message":"previously rejected",
+                "cause":{"name":"OrchestratorCommandPreviouslyRejectedError","message":"Command was previously rejected"}
+            }}]}),
+        );
+        assert!(
+            matches!(error, RuntimeError::CommandPreviouslyRejected { ref command_id, ref detail } if command_id == "cmd-9" && !detail.is_empty())
+        );
+    }
+
+    #[test]
+    fn a_projection_read_error_is_not_absence_even_when_its_message_mentions_missing_data() {
+        let error = decode_rpc_exit_error(
+            "orchestration.getThreadProjection",
+            "thread projection",
+            &json!({"threadId":"thr-1"}),
+            &json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{
+                "_tag":"OrchestrationV2GetThreadProjectionError","threadId":"thr-1","message":"Failed to load projection",
+                "cause":{"name":"OrchestratorProjectionError",
+                    "cause":{"name":"ProjectionStoreReadError","message":"ProjectionStoreThreadNotFoundError"}}
+            }}]}),
+        );
+        assert!(matches!(error, RuntimeError::Failed { .. }));
+    }
+
+    #[test]
+    fn command_failure_categories_preserve_safe_classification() {
+        assert_eq!(
+            command_output(Err(ProcessError::Spawn {
+                program: "t3".into(),
+                source: io::Error::new(io::ErrorKind::NotFound, "private detail"),
+            })),
+            Err(CommandFailure::Launch)
+        );
+        assert_eq!(
+            command_output(Err(ProcessError::Timeout {
+                program: "t3".into(),
+                timeout: Duration::from_secs(10),
+            })),
+            Err(CommandFailure::Timeout)
+        );
+        assert_eq!(
+            command_output(Err(ProcessError::Io {
+                program: "t3".into(),
+                source: io::Error::other("private detail"),
+            })),
+            Err(CommandFailure::Io)
+        );
+        assert_eq!(
+            command_output(Ok(Finished {
+                success: false,
+                stdout: "private stdout".into(),
+                stderr: "private stderr".into(),
+            })),
+            Err(CommandFailure::Exit)
+        );
+    }
+}
