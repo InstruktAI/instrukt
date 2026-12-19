@@ -419,7 +419,9 @@ impl GitHub {
     }
 
     /// A GraphQL document with its variables; returns `data` or a typed
-    /// [`graphql_failure`] when `errors` is non-empty.
+    /// [`graphql_failure`] when `errors` is non-empty. Classifies GraphQL
+    /// rate-limit errors inside the shared [`instrukt_outside::Gate`] attempt
+    /// so throttled GraphQL responses arm host-wide gate waits.
     pub fn graphql(&self, document: &str, variables: &Value) -> Result<Value, GitHubError> {
         let (crab, route) = match self.api.strip_suffix("/api/v3") {
             Some(host) => {
@@ -432,28 +434,41 @@ impl GitHub {
         let payload = serde_json::json!({ "query": document, "variables": variables });
         let meter = self.meter();
         let call_key = self.call_key();
+        let token = self.token.borrow().clone();
+        let clock = self.clock;
         let started = Instant::now();
-        let (status, headers, answer) = self.call("POST", "/graphql", async move {
+        let (status, data) = self.call_evaluated("POST", "/graphql", async move {
+            let map_err = |err: octocrab::Error| {
+                let now = clock.checked_now().unwrap_or(Timestamp::MAX);
+                map_octocrab_error(err, "POST", "/graphql", now, &token)
+            };
             let response =
-                meter_raw_response(&meter, &call_key, crab._post(route, Some(&payload)).await)?;
+                meter_raw_response(&meter, &call_key, crab._post(route, Some(&payload)).await)
+                    .map_err(map_err)?;
             let status = response.status().as_u16();
             let headers = response.headers().clone();
-            let response = octocrab::map_github_error(response).await?;
-            Ok((status, headers, crab.body_to_string(response).await?))
+            let response = octocrab::map_github_error(response)
+                .await
+                .map_err(map_err)?;
+            let answer = crab.body_to_string(response).await.map_err(map_err)?;
+            let value = decode("/graphql", &answer)?;
+            if let Some(errors) = value["errors"].as_array().filter(|e| !e.is_empty()) {
+                let now = clock.checked_now().ok_or_else(|| GitHubError::Decode {
+                    path: "App".into(),
+                    message: "credential clock is out of range".into(),
+                })?;
+                return Err(graphql_failure(
+                    errors,
+                    status,
+                    &Limits::read(&headers),
+                    now,
+                    &token,
+                ));
+            }
+            Ok((status, value["data"].clone()))
         })?;
         log(status, "POST", "/graphql", started);
-        let value = decode("/graphql", &answer)?;
-        if let Some(errors) = value["errors"].as_array().filter(|e| !e.is_empty()) {
-            let now = self.current_time()?;
-            return Err(graphql_failure(
-                errors,
-                status,
-                &Limits::read(&headers),
-                now,
-                self.token.borrow().as_str(),
-            ));
-        }
-        Ok(value["data"].clone())
+        Ok(data)
     }
 
     pub(super) fn call<T, F>(
@@ -466,10 +481,28 @@ impl GitHub {
         F: Future<Output = octocrab::Result<T>> + Send,
         T: Send,
     {
-        let key = instrukt_outside::Key::new("github", [self.api.as_str()])
-            .item(format!("{method} {path}"));
         let token = self.token.borrow().clone();
         let clock = self.clock;
+        self.call_evaluated(method, path, async move {
+            future.await.map_err(|err| {
+                let now = clock.checked_now().unwrap_or(Timestamp::MAX);
+                map_octocrab_error(err, method, path, now, &token)
+            })
+        })
+    }
+
+    fn call_evaluated<T, F>(
+        &self,
+        method: &'static str,
+        path: &str,
+        future: F,
+    ) -> Result<T, GitHubError>
+    where
+        F: Future<Output = Result<T, GitHubError>> + Send,
+        T: Send,
+    {
+        let key = instrukt_outside::Key::new("github", [self.api.as_str()])
+            .item(format!("{method} {} {path}", self.repository));
         let gate = self.gate.clone();
         let meter = self.meter.clone();
         let call_key = self.call_key();
@@ -479,10 +512,7 @@ impl GitHub {
             || async move {
                 let outcome = match tokio::time::timeout(REQUEST_TIMEOUT, future).await {
                     Ok(Ok(value)) => return instrukt_outside::Tried::Done(value),
-                    Ok(Err(err)) => {
-                        let now = clock.checked_now().unwrap_or(Timestamp::MAX);
-                        map_octocrab_error(err, method, path, now, &token)
-                    }
+                    Ok(Err(err)) => err,
                     Err(_) => {
                         meter.record_transport_failure(&call_key, meter.now());
                         GitHubError::TransportInterrupted("request timed out".to_owned())
@@ -967,5 +997,43 @@ mod tests {
             mapped_status.to_string(),
             @"GitHub answered GET /repos/o/r with 500: rejected <credential>"
         );
+    }
+
+    #[test]
+    fn graphql_rate_limit_arms_shared_scope_gate_blocking_subsequent_rest_calls() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_bg = hits.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            hits_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = std::io::Read::read(&mut stream, &mut buf);
+            let body =
+                r#"{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nRetry-After: 120\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            std::io::Write::write_all(&mut stream, reply.as_bytes()).unwrap();
+        });
+
+        let gh = GitHub::new(&format!("http://{addr}"), "acme/demo", "tok".into());
+        let first = gh.graphql("query { viewer { login } }", &serde_json::json!({}));
+        assert!(
+            matches!(first, Err(GitHubError::RateLimited { until: Some(_) })),
+            "GraphQL RATE_LIMITED must return GitHubError::RateLimited: {first:?}"
+        );
+        server.join().unwrap();
+
+        // A different REST endpoint on the same API origin must immediately be
+        // gated at scope extent without sending another HTTP request.
+        let second = gh.read("/issues/1");
+        assert!(
+            matches!(second, Err(GitHubError::RateLimited { until: Some(_) })),
+            "shared scope gate must suppress subsequent REST calls: {second:?}"
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

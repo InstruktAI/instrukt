@@ -198,14 +198,14 @@ fn parse_worktrees(listing: &str) -> Vec<ListedWorktree> {
 }
 
 /// The todo's work branch: the one its record names, else the branch of
-/// its latest work- or preparation-lane attempt that was given one.
+/// its latest work-lane attempt that was given one.
 fn work_branch(evidence: &TodoEvidence) -> Option<&str> {
     evidence.branch.as_deref().or_else(|| {
         evidence
             .bindings
             .iter()
             .rev()
-            .filter(|binding| matches!(binding.attempt.lane, Some(Lane::Work | Lane::Prepare)))
+            .filter(|binding| binding.attempt.lane == Some(Lane::Work))
             .find_map(|binding| binding.attempt.branch.as_deref())
     })
 }

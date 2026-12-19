@@ -1278,11 +1278,11 @@ mod tests {
             .unwrap();
         assert_eq!(idx_exists, 3);
 
-        // Exactly one compact `work`-owned cursor table exists with ON DELETE CASCADE,
+        // Unified `github_surface_cursors` replaces retired `github_mention_cursors`,
         // and the three rejected tables do not exist.
         let cursor_table: u64 = conn
             .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name = 'github_mention_cursors'",
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name = 'github_surface_cursors'",
                 [],
                 |r| r.get(0),
             )
@@ -1291,6 +1291,7 @@ mod tests {
         let rejected_tables: u64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN (
+                    'github_mention_cursors',
                     'github_mention_surfaces',
                     'github_mentions_seen',
                     'github_mention_dedupe'
@@ -1300,32 +1301,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rejected_tables, 0);
-        assert!(has_col("github_mention_cursors", "todo_id"));
-        assert!(has_col("github_mention_cursors", "scope_key"));
-        assert!(has_col("github_mention_cursors", "target_number"));
-        assert!(has_col("github_mention_cursors", "last_comment_key"));
-        assert!(has_col("github_mention_cursors", "last_comment_at"));
-        assert!(!has_col("github_mention_cursors", "updated_at"));
-
-        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
-        conn.execute_batch(
-            "INSERT INTO github_mention_cursors (todo_id, scope_key, target_number, last_comment_key, last_comment_at)
-             VALUES
-               ('t1', 'surface:issue_comments', 7, 'issue-comment:1', '2026-11-01T00:01:00Z'),
-               ('t1', 'thread:issue:7', 7, 'issue-comment:1', '2026-11-01T00:01:00Z');",
-        )
-        .unwrap();
-        conn.execute("DELETE FROM todos WHERE id = 't1'", [])
-            .unwrap();
-        let remaining: u64 = conn
-            .query_row("SELECT count(*) FROM github_mention_cursors", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(
-            remaining, 0,
-            "deleting todos row must ON DELETE CASCADE github_mention_cursors"
-        );
+        assert!(has_col("github_surface_cursors", "project"));
+        assert!(has_col("github_surface_cursors", "number"));
+        assert!(has_col("github_surface_cursors", "scope_key"));
+        assert!(has_col("github_surface_cursors", "last_comment_key"));
+        assert!(has_col("github_surface_cursors", "last_comment_at"));
+        assert!(!has_col("github_surface_cursors", "updated_at"));
     }
 
     #[test]
@@ -2040,12 +2021,12 @@ mod tests {
             .unwrap();
         assert_eq!(preserved, 1);
 
-        // All four co-review tables exist with zero FKs to `todos` or `reflections`.
+        // All four co-review/surface tables exist with zero FKs to `todos` or `reflections`.
         for table in [
             "review_gates",
             "review_owner_approvals",
             "review_pull_heads",
-            "review_input_cursors",
+            "github_surface_cursors",
         ] {
             let fk_count: u64 = conn
                 .query_row(
@@ -2110,8 +2091,8 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO review_input_cursors (project, pull_request, scope_key, last_comment_key, last_comment_at)
-             VALUES ('demo', 42, 'surface:pr_reviews', 'pr-review:9', '2026-12-01T00:00:00Z')",
+            "INSERT INTO github_surface_cursors (project, number, scope_key, last_comment_key, last_comment_at)
+             VALUES ('demo', 42, 'review:surface:pr_reviews', 'pr-review:9', '2026-12-01T00:00:00Z')",
             [],
         )
         .unwrap();
@@ -2531,7 +2512,20 @@ mod tests {
                 "ALTER TABLE todos RENAME COLUMN retired_agent TO agent;
         ALTER TABLE todos RENAME COLUMN retired_tier TO tier;
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
-        ALTER TABLE reflections DROP COLUMN native_issue;",
+        ALTER TABLE reflections DROP COLUMN native_issue;
+        ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
+        DROP TABLE github_surface_cursors;
+        CREATE TABLE github_mention_cursors (
+            todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE,
+            scope_key TEXT NOT NULL, target_number INTEGER NOT NULL,
+            last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
+            PRIMARY KEY (todo_id, scope_key)
+        );
+        CREATE TABLE review_input_cursors (
+            project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL,
+            last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL,
+            PRIMARY KEY (project, pull_request, scope_key)
+        );",
             )
             .unwrap();
         plain.pragma_update(None, "user_version", 55).unwrap();
@@ -2735,5 +2729,279 @@ mod tests {
             )
             .unwrap();
         assert_eq!(stored.as_deref(), Some("{\"v\":1}"));
+    }
+
+    fn at_version_62() -> Connection {
+        let mut conn = at_version_58();
+        {
+            let tx = conn.transaction().unwrap();
+            let baseline = _schema::SCHEMA.baseline.get();
+            for (index, migration) in _schema::SCHEMA.migrations.iter().enumerate() {
+                let target_version = baseline + index as u32 + 1;
+                if (59..=62).contains(&target_version) {
+                    match migration {
+                        Migration::Sql(script) => tx.execute_batch(script).unwrap(),
+                        Migration::Step(step) => step(&tx).unwrap(),
+                        Migration::StepWithContext(step) => {
+                            step(&tx, &StateMigrationContext::default()).unwrap()
+                        }
+                    }
+                    tx.pragma_update(None, "user_version", target_version)
+                        .unwrap();
+                }
+            }
+            tx.commit().unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn version_63_drops_dead_tables_unifies_surface_cursors_and_normalizes_retired_drivers() {
+        let mut conn = at_version_62();
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 62);
+
+        conn.execute_batch(
+            "INSERT INTO todos (id, project, slug, kind, status, created_at, created_by, revision, catch_up, sequence)
+             VALUES
+               ('t-alpha', 'demo', 'alpha', 'change', 'active', '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1),
+               ('t-beta',  'demo', 'beta',  'change', 'active', '2026-12-01T00:00:00Z', '{\"person\":\"dev\"}', 1, 'skip', 1);
+
+             -- Seed dead tables & columns that v63 drops.
+             INSERT INTO standing_bindings VALUES ('p', 'demo', 't3:s');
+             INSERT INTO standing_starts VALUES ('p', 'demo', '2026-12-01T00:00:00Z', 0);
+             INSERT INTO conversation_links VALUES ('l1', 'src', 'a', 'b', 1, NULL);
+             INSERT INTO conversation_relay_positions VALUES ('l1', 'a', 'b', '{}', '[]', '[]', NULL, '{}', NULL);
+             INSERT INTO provider_deferrals VALUES ('demo', '2026-12-10T00:00:00Z');
+
+             -- Seed both old cursor tables and obsolete ETag validators (plus one kept validator).
+             INSERT INTO github_mention_cursors VALUES
+               ('t-alpha', 'surface:issue_comments', 11, 'issue-comment:5', '2026-12-05T10:00:00Z'),
+               ('t-alpha', 'thread:issue:11', 11, 'issue-comment:5', '2026-12-05T10:00:00Z');
+             INSERT INTO review_input_cursors VALUES
+               ('demo', 42, 'surface:pr_reviews', 'pr-review:9', '2026-12-05T11:00:00Z');
+             INSERT INTO request_validators VALUES
+               ('demo', 'mentions:t-alpha:issue_comments:11', '\"e1\"', ''),
+               ('demo', 'coreview:42:pr_reviews', '\"e2\"', ''),
+               ('demo', 'review:pulls:page:1', '\"e3\"', '[]');
+
+             -- Seed retired driver bindings with PK collision & prepare lane:
+             -- 1. Unreleased prepare-orchestrator driver -> released in place, lane normalized to work.
+             INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, branch, evidence)
+             VALUES (
+               't-alpha', 'prepare-orchestrator', 1, 't3', 'instrukt:todo:demo/t-alpha:prepare-orchestrator:1',
+               't3:prep-1', 'alpha/prepare',
+               '{\"role\":\"prepare-orchestrator\",\"attempt\":1,\"assignment\":\"driver\",\"lane\":\"prepare\",\"semantic_key\":\"instrukt:todo:demo/t-alpha:prepare-orchestrator:1\",\"session\":\"t3:prep-1\",\"released_at\":null}'
+             );
+             -- 2. Bound work-orchestrator attempt 1 (collides with existing todo-owner attempt 1) -> todo-owner attempt 1, existing todo-owner bumped to attempt 2.
+             INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, branch, evidence)
+             VALUES (
+               't-alpha', 'work-orchestrator', 1, 't3', 'instrukt:todo:demo/t-alpha:work-orchestrator:1',
+               't3:work-1', 'alpha/work',
+               '{\"role\":\"work-orchestrator\",\"attempt\":1,\"assignment\":\"driver\",\"lane\":\"work\",\"semantic_key\":\"instrukt:todo:demo/t-alpha:work-orchestrator:1\",\"session\":\"t3:work-1\",\"released_at\":\"2026-12-02T00:00:00Z\"}'
+             );
+             INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, branch, evidence)
+             VALUES (
+               't-alpha', 'todo-owner', 1, 't3', 'instrukt:todo:demo/t-alpha:todo-owner:1',
+               't3:owner-1', 'alpha/work',
+               '{\"role\":\"todo-owner\",\"attempt\":1,\"assignment\":\"driver\",\"lane\":\"work\",\"semantic_key\":\"instrukt:todo:demo/t-alpha:todo-owner:1\",\"session\":\"t3:owner-1\",\"released_at\":null}'
+             );
+             -- 3. Unbound unstarted todo-orchestrator (no runtime_bindings) -> released in place, keeps retired role so it does not shadow resumable drivers.
+             INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, branch, evidence)
+             VALUES (
+               't-beta', 'todo-orchestrator', 1, 't3', 'instrukt:todo:demo/t-beta:todo-orchestrator:1',
+               NULL, 'beta/work',
+               '{\"role\":\"todo-orchestrator\",\"attempt\":1,\"assignment\":\"driver\",\"lane\":\"work\",\"semantic_key\":\"instrukt:todo:demo/t-beta:todo-orchestrator:1\",\"session\":null,\"released_at\":null}'
+             );
+             -- 4. Unbound todo-orchestrator WITH runtime_bindings start evidence -> migrated to todo-owner so reconciliation stays required.
+             INSERT INTO runtime_bindings (runtime, semantic_key, kind, project, subject, session, checkout, accepted)
+             VALUES ('t3', 'instrukt:todo:demo/t-beta:todo-orchestrator:2', 'todo', 'demo', 't-beta', 't3:pending-2', '/tmp/ws', 0);
+             INSERT INTO session_bindings (todo_id, role, attempt, runtime, semantic_key, session, branch, evidence)
+             VALUES (
+               't-beta', 'todo-orchestrator', 2, 't3', 'instrukt:todo:demo/t-beta:todo-orchestrator:2',
+               NULL, 'beta/work',
+               '{\"role\":\"todo-orchestrator\",\"attempt\":2,\"assignment\":\"driver\",\"lane\":\"work\",\"semantic_key\":\"instrukt:todo:demo/t-beta:todo-orchestrator:2\",\"session\":null,\"released_at\":null}'
+             );
+
+             -- Seed executions rows including retired collision and prepare-orchestrator.
+             INSERT INTO executions VALUES
+               ('demo', 't-alpha', 'prepare-orchestrator', 't3:prep-1', 'prep', 0, 0),
+               ('demo', 't-alpha', 'work-orchestrator', 't3:work-1', 'work', 1, 0),
+               ('demo', 't-alpha', 'todo-owner', 't3:owner-1', 'work', 0, 1),
+               ('demo', 't-beta',  'todo-orchestrator', 't3:beta-1', 'work', 1, 0);",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        // Dead tables and legacy_evidence column are gone.
+        for dropped in [
+            "standing_bindings",
+            "standing_starts",
+            "conversation_links",
+            "conversation_relay_positions",
+            "provider_deferrals",
+            "github_mention_cursors",
+            "review_input_cursors",
+        ] {
+            let count: u64 = conn
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [dropped],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "{dropped} must be dropped at v63");
+        }
+        let has_legacy_evidence: u64 = conn
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('runtime_generations') WHERE name='legacy_evidence'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_legacy_evidence, 0);
+
+        // Unified github_surface_cursors carries both migrated mention and review scopes.
+        let cursors: Vec<(String, u64, String, String)> = conn
+            .prepare(
+                "SELECT project, number, scope_key, last_comment_key
+                 FROM github_surface_cursors
+                 ORDER BY project, number, scope_key",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            cursors,
+            vec![
+                (
+                    "demo".into(),
+                    11,
+                    "mention:t-alpha:surface:issue_comments".into(),
+                    "issue-comment:5".into(),
+                ),
+                (
+                    "demo".into(),
+                    11,
+                    "mention:t-alpha:thread:issue:11".into(),
+                    "issue-comment:5".into(),
+                ),
+                (
+                    "demo".into(),
+                    42,
+                    "review:surface:pr_reviews".into(),
+                    "pr-review:9".into(),
+                ),
+            ]
+        );
+
+        // Obsolete mentions:/coreview: validators dropped; review: validator preserved.
+        let validators: Vec<String> = conn
+            .prepare("SELECT request FROM request_validators ORDER BY request")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(validators, vec!["review:pulls:page:1".to_owned()]);
+
+        // Verify t-alpha session_bindings normalized in rowid order with semantic keys intact.
+        let alpha_rows: Vec<(String, i64, String, Option<String>, String)> = conn
+            .prepare(
+                "SELECT role, attempt, semantic_key, released_at, evidence
+                 FROM session_bindings
+                 WHERE todo_id='t-alpha'
+                 ORDER BY rowid ASC",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(alpha_rows.len(), 3);
+        // 1. prepare-orchestrator released in place, lane rewritten to work.
+        assert_eq!(alpha_rows[0].0, "prepare-orchestrator");
+        assert!(alpha_rows[0].3.is_some());
+        let ev0: serde_json::Value = serde_json::from_str(&alpha_rows[0].4).unwrap();
+        assert_eq!(ev0["lane"], "work");
+        assert!(ev0["released_at"].is_string());
+        // 2. work-orchestrator -> todo-owner attempt 1, semantic_key preserved.
+        assert_eq!(alpha_rows[1].0, "todo-owner");
+        assert_eq!(alpha_rows[1].1, 1);
+        assert_eq!(
+            alpha_rows[1].2,
+            "instrukt:todo:demo/t-alpha:work-orchestrator:1"
+        );
+        let ev1: serde_json::Value = serde_json::from_str(&alpha_rows[1].4).unwrap();
+        assert_eq!(ev1["role"], "todo-owner");
+        assert_eq!(ev1["attempt"], 1);
+        // 3. existing todo-owner bumped to attempt 2 cleanly without PK conflict.
+        assert_eq!(alpha_rows[2].0, "todo-owner");
+        assert_eq!(alpha_rows[2].1, 2);
+        assert_eq!(alpha_rows[2].2, "instrukt:todo:demo/t-alpha:todo-owner:1");
+        let ev2: serde_json::Value = serde_json::from_str(&alpha_rows[2].4).unwrap();
+        assert_eq!(ev2["role"], "todo-owner");
+        assert_eq!(ev2["attempt"], 2);
+
+        // Verify t-beta: unstarted unbound retired released in place; runtime-backed migrated to todo-owner.
+        let beta_rows: Vec<(String, i64, Option<String>)> = conn
+            .prepare(
+                "SELECT role, attempt, released_at
+                 FROM session_bindings
+                 WHERE todo_id='t-beta'
+                 ORDER BY rowid ASC",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(beta_rows[0].0, "todo-orchestrator");
+        assert!(beta_rows[0].2.is_some());
+        assert_eq!(beta_rows[1].0, "todo-owner");
+        assert_eq!(beta_rows[1].1, 2);
+        assert!(beta_rows[1].2.is_none());
+
+        // Verify executions migrated cleanly with flags merged and prepare-orchestrator removed.
+        let execs: Vec<(String, String, String, i64, i64)> = conn
+            .prepare(
+                "SELECT todo_id, role, session, recovery_sent, anomaly_raised
+                 FROM executions
+                 ORDER BY todo_id, role",
+            )
+            .unwrap()
+            .query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            execs,
+            vec![
+                (
+                    "t-alpha".into(),
+                    "todo-owner".into(),
+                    "t3:owner-1".into(),
+                    1,
+                    1
+                ),
+                (
+                    "t-beta".into(),
+                    "todo-owner".into(),
+                    "t3:beta-1".into(),
+                    1,
+                    0
+                ),
+            ]
+        );
     }
 }

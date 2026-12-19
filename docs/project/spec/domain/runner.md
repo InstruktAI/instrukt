@@ -2621,7 +2621,8 @@ For GitHub todo mentions, workflow supplies `WorkflowMentionStanding` over
 local state so reflection and dispatch distinguish non-waking states from
 todos in their orchestrator's hands; runner publishes its unified
 conditional-request validator contract (`RequestValidators` over
-`request_validators`, isolating both `mentions:` (`MENTIONS_PREFIX`) and
+`request_validators`, isolating both `surface:` (`SURFACE_PREFIX`, covering
+both mention and co-review surface reads under disjoint consumer scopes) and
 `review:` (`REVIEW_PREFIX`) namespaces from CI polling via literal prefix
 exclusion) for work's per-surface mention ETags, lifecycle pruning, and review
 observation/recognition conditional responses; work hands

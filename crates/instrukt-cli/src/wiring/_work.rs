@@ -8,12 +8,21 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use instrukt_core::config::{self, Module};
 use instrukt_core::git;
-use instrukt_core::interfaces::{CommitExemption, InterfaceError, TodoExistence};
+use instrukt_core::interfaces::{
+    CommitExemption, InterfaceError, TodoExistence, TodoTargetWorkspace,
+};
 use instrukt_runner::interfaces::WorkPorts;
 use instrukt_todos::evidence::WorkEvidence;
 use instrukt_todos::work::{Work, WorkError, WorkExistence};
 
 use crate::context::Ctx;
+
+/// Core's target-todo workspace lookup for targeted documentation reads.
+pub(super) fn todo_target_workspace(
+    ctx: &Ctx,
+) -> anyhow::Result<Option<Arc<dyn TodoTargetWorkspace>>> {
+    Ok(Some(Arc::new(work(ctx)?)))
+}
 
 /// Core's todo-existence question (docs pending slugs, repository
 /// `Todo:` trailers), for the project the caller stands in.

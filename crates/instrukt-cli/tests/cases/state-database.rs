@@ -338,7 +338,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
             .unwrap(),
         current
     );
-    assert_eq!(current, 62);
+    assert_eq!(current, 63);
     assert_eq!(
         db.query_row("SELECT count(*) FROM retained", [], |row| row
             .get::<_, u32>(0))
@@ -374,7 +374,13 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          DROP TABLE IF EXISTS review_gates;
          DROP TABLE IF EXISTS review_owner_approvals;
          DROP TABLE IF EXISTS review_pull_heads;
-         DROP TABLE IF EXISTS review_input_cursors;
+         DROP TABLE IF EXISTS github_surface_cursors;
+         CREATE TABLE standing_bindings (procedure TEXT NOT NULL, project TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (procedure, project));
+         CREATE TABLE standing_starts (procedure TEXT NOT NULL, project TEXT NOT NULL, begun_at TEXT NOT NULL, reported INTEGER NOT NULL, PRIMARY KEY (procedure, project));
+         CREATE TABLE conversation_links (id TEXT PRIMARY KEY, source_identity TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, active INTEGER NOT NULL, failure TEXT);
+         CREATE TABLE conversation_relay_positions (link TEXT NOT NULL REFERENCES conversation_links(id), source TEXT NOT NULL, target TEXT NOT NULL, position_json TEXT NOT NULL, seen_json TEXT NOT NULL, pending_json TEXT NOT NULL, delivered_turn TEXT, receipts_json TEXT NOT NULL DEFAULT '{}', failure TEXT, PRIMARY KEY(link,source));
+         CREATE TABLE provider_deferrals (project TEXT PRIMARY KEY, until TEXT NOT NULL);
+         ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
          ALTER TABLE reflections DROP COLUMN sign_off_reflected;
          ALTER TABLE reflections DROP COLUMN native_issue;
          DROP TABLE IF EXISTS conversation_turns;
@@ -417,7 +423,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        62
+        instrukt_core::state_db::schema_version()
     );
     assert_eq!(
         db.query_row(
@@ -456,14 +462,14 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     );
     let cursors_present: u32 = db
         .query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'github_mention_cursors'",
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'github_surface_cursors'",
             [],
             |row| row.get(0),
         )
         .unwrap();
     assert_eq!(
         cursors_present, 1,
-        "v49 migration must create github_mention_cursors inside state/instrukt.db"
+        "v63 migration must unify surface cursors into github_surface_cursors inside state/instrukt.db"
     );
     let mention_index_present: u32 = db
         .query_row(
@@ -542,7 +548,14 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          DROP TABLE IF EXISTS review_gates;
          DROP TABLE IF EXISTS review_owner_approvals;
          DROP TABLE IF EXISTS review_pull_heads;
-         DROP TABLE IF EXISTS review_input_cursors;
+         DROP TABLE IF EXISTS github_surface_cursors;
+         CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
+         CREATE TABLE standing_bindings (procedure TEXT NOT NULL, project TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY (procedure, project));
+         CREATE TABLE standing_starts (procedure TEXT NOT NULL, project TEXT NOT NULL, begun_at TEXT NOT NULL, reported INTEGER NOT NULL, PRIMARY KEY (procedure, project));
+         CREATE TABLE conversation_links (id TEXT PRIMARY KEY, source_identity TEXT NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL, active INTEGER NOT NULL, failure TEXT);
+         CREATE TABLE conversation_relay_positions (link TEXT NOT NULL REFERENCES conversation_links(id), source TEXT NOT NULL, target TEXT NOT NULL, position_json TEXT NOT NULL, seen_json TEXT NOT NULL, pending_json TEXT NOT NULL, delivered_turn TEXT, receipts_json TEXT NOT NULL DEFAULT '{}', failure TEXT, PRIMARY KEY(link,source));
+         CREATE TABLE provider_deferrals (project TEXT PRIMARY KEY, until TEXT NOT NULL);
+         ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
          ALTER TABLE reflections DROP COLUMN sign_off_reflected;
          ALTER TABLE reflections DROP COLUMN native_issue;
          DROP TABLE IF EXISTS conversation_turns;
@@ -599,7 +612,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        62
+        instrukt_core::state_db::schema_version()
     );
     for retired in [
         "conversation_messages",
@@ -688,6 +701,10 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
          CREATE INDEX holds_todo ON holds (todo_id);
          ALTER TABLE conversation_turns DROP COLUMN reply_reference;
          ALTER TABLE reflections DROP COLUMN native_issue;
+         ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
+         DROP TABLE IF EXISTS github_surface_cursors;
+         CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
+         CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
          PRAGMA user_version=57;",
     )
     .unwrap();
@@ -715,7 +732,7 @@ fn status_reports_a_differing_schema_and_install_brings_an_older_one_current() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
             .unwrap(),
-        62
+        instrukt_core::state_db::schema_version()
     );
     #[derive(Debug, PartialEq, Eq)]
     struct MigratedHold {
@@ -1484,7 +1501,7 @@ fn upgrading_state_database_encrypts_stored_credentials_in_place_and_in_backups(
         .collect();
     insta::assert_json_snapshot!(upgrade_findings, @r#"
     [
-      "the state database ([DB]): schema version 55 is older than this build's 62; run `instrukt install` to back it up and migrate it",
+      "the state database ([DB]): schema version 55 is older than this build's 63; run `instrukt install` to back it up and migrate it",
       "pre-migration backup ([EARLIER_BACKUP]): holds plaintext stored credentials from a pre-schema-56 release; run `instrukt install` to encrypt them in place"
     ]
     "#);

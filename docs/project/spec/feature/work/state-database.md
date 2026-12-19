@@ -47,16 +47,18 @@ meaning and the writes of the conversation tables.
   `project/instrukt/spec/feature/runner/pull-request-review`).
 
 - **Pull-request co-review state lives inside it:** Work-owned `review_gates`,
-  `review_owner_approvals`, `review_pull_heads`, and `review_input_cursors`
+  `review_owner_approvals`, `review_pull_heads`, and shared
+  `github_surface_cursors` (`review:…` scopes alongside `mention:…` scopes)
   live in `state/instrukt.db` under `state/writer.lock` in short WAL
   transactions (no satellite SQLite store, no extra lock file, and no local
   pre-effect outbox; `project/instrukt/adr/0003-two-store-sqlite-ceiling`,
   `sdlc/policy/state-storage`). None carries a foreign key to `todos` or
   `reflections`, keeping todo and automatic pull-request co-review
   forge-agnostic and decoupled from optional GitHub reflection. Conditional
-  ETag validators for co-review surface reads reuse Runner-owned
-  `request_validators` under the disjoint `coreview:` prefix
-  (`coreview:<pull_request>:<surface_kind>`) via `RequestValidators`.
+  ETag validators for both mention and co-review surface reads reuse
+  Runner-owned `request_validators` under the unified `surface:` prefix
+  (`surface:mention:<todo_id>:<surface_kind>:<target_number>` and
+  `surface:review:<pull_request>:<surface_kind>`) via `RequestValidators`.
 
 
 
@@ -400,7 +402,7 @@ to `project/instrukt/spec/feature/work/github-record`.
 | `pull_number` | The linked pull request. |
 | `published_head` | The work-branch commit the last publication left on the remote; `NULL` before the first. |
 | `publication_outstanding` | Why the work branch's local head is not on the remote — the remote branch moved where the local one cannot fast-forward it, or no remote is tracked — as the last publication found it; `NULL` once a publication leaves the local head there or none is owed. |
-| `etag` | The issue's `ETag` at its last read, for conditional `/issues/{number}` metadata and `/issues/{number}/events` label-action reads only (never gating comment or pull-request reads). Schema migration v49 drops the retired `comments_since` column; per-surface comment and review conditional validators (`issue_comments`, `pr_issue_comments`, `pr_reviews`, `pr_review_comments`) live in runner's `request_validators` table (`mentions:<todo_id>:<surface_kind>:<target_number>`) via `RequestValidators`, and their monotonic polling watermarks live in `github_mention_cursors` in this database. |
+| `etag` | The issue's `ETag` at its last read, for conditional `/issues/{number}` metadata and `/issues/{number}/events` label-action reads only (never gating comment or pull-request reads). Schema migration v49 drops the retired `comments_since` column; per-surface comment and review conditional validators (`issue_comments`, `pr_issue_comments`, `pr_reviews`, `pr_review_comments`) live in runner's `request_validators` table (`surface:mention:<todo_id>:<surface_kind>:<target_number>`) via `RequestValidators`, and their monotonic polling watermarks live in `github_surface_cursors` in this database. |
 | `events_page`, `events_last` | The page of the issue's events holding the last event read before the first bidirectional-label action still outstanding (the last event read when none is), and that event's identity: the next read starts at that page. When that page no longer holds that event the events are read once in full. |
 | `reviews` | The build verdicts whose review is on the pull request, by their stamps' record order, as JSON. Each verdict is reflected on its own: one not yet reflected, or refused, holds back no other. |
 | `sign_off_reflected` | Whether the last accepted issue update reflected an active irreversibility sign-off wait (`0` or `1`, added with default `0` by schema migration v52), so mid-flight `workflow.irreversible_sign_off` changes flush the issue body and `needs-sign-off` label independently of board state and without bypassing `If-None-Match` conditional reads. |
@@ -411,36 +413,51 @@ to `project/instrukt/spec/feature/work/github-record`.
 command tracking completely under `sdlc/policy/backward-compatibility-hygiene`,
 preserving `schema-v45.sql` baseline and shipped migrations v46–v48).
 
-GitHub mention observation keeps a single compact `work`-owned cursor table in
-`state/instrukt.db` added by schema migration v49 (`sdlc/policy/state-storage`,
-Persistence is earned, not default; `project/instrukt/adr/0003-two-store-sqlite-ceiling`),
-with no satellite database, no extra lock file, no per-comment receipt table,
-no notice dedupe table, and no pre-effect intent table or local outbox.
-Conditional HTTP `ETag` validators reuse runner's existing `request_validators`
-table through runner's published `RequestValidators` contract (`mentions:%`
-namespace isolated from CI polling), and waking mention delivery deduplication
-and earlier-cited handover admission reuse runner's existing `runtime_inputs`
-table (`kind = 'github_mention'`, indexed by `runtime_inputs_github_mention_id`).
+GitHub mention and pull-request co-review observation share one compact
+`work`-owned cursor table in `state/instrukt.db` unified by schema migration
+v63 (`sdlc/policy/state-storage`, Persistence is earned, not default;
+`project/instrukt/adr/0003-two-store-sqlite-ceiling`), with no satellite
+database, no extra lock file, no per-comment receipt table, no notice dedupe
+table, and no pre-effect intent table or local outbox. Conditional HTTP `ETag`
+validators reuse runner's existing `request_validators` table through runner's
+published `RequestValidators` contract (`surface:` namespace isolated from CI
+polling, with disjoint `surface:mention:…` and `surface:review:…` consumer
+scopes), and waking mention delivery deduplication and earlier-cited handover
+admission reuse runner's existing `runtime_inputs` table
+(`kind = 'github_mention'`, indexed by `runtime_inputs_github_mention_id`).
 Every reflection read runs lock-free via WAL snapshot, and every write runs in
 a short local transaction under `state/writer.lock` that never spans GitHub
 REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
 
-- **`github_mention_cursors`** — Nature: `External bookkeeping` (compact
+- **`github_surface_cursors`** — Nature: `External bookkeeping` (compact
   correlation bookmark); Owner: `work`; Loss cost: `a conditional cold re-read`
   (re-scans comments once; thread context falls back to the bounded recent
-  window on the next mention). Key: `(todo_id, scope_key)` where `todo_id`
-  references `todos (id) ON DELETE CASCADE` and `scope_key` belongs to one of
-  two disjoint families:
-  - Per-surface monotonic polling watermarks: `surface:issue_comments`,
-    `surface:pr_issue_comments`, `surface:pr_reviews`, or
-    `surface:pr_review_comments`.
-  - Per-thread waking context boundaries: `thread:issue:<number>`,
-    `thread:pr:<number>`, or `thread:pr-thread:<number>:<top_level_comment_id>`.
-  Columns: `todo_id`, `scope_key`, `target_number`, `last_comment_key`,
+  window on the next mention; duplicate co-review wake events are deduplicated
+  by deterministic occurrence ID in `events` and NATS JetStream). Key:
+  `(project, number, scope_key)` with no foreign key to `todos` or
+  `reflections` so both todo and automatic pull requests share one cursor home
+  while keeping independent consumer progress across three disjoint `scope_key`
+  families:
+  - Per-todo mention surface polling watermarks:
+    `mention:<todo_id>:surface:issue_comments`,
+    `mention:<todo_id>:surface:pr_issue_comments`,
+    `mention:<todo_id>:surface:pr_reviews`, or
+    `mention:<todo_id>:surface:pr_review_comments`.
+  - Per-todo waking thread context boundaries:
+    `mention:<todo_id>:thread:issue:<number>`,
+    `mention:<todo_id>:thread:pr:<number>`, or
+    `mention:<todo_id>:thread:pr-thread:<number>:<top_level_comment_id>`.
+  - Per-pull-request co-review surface polling watermarks:
+    `review:surface:pr_issue_comments`, `review:surface:pr_reviews`, or
+    `review:surface:pr_review_comments`.
+  Columns: `project`, `number`, `scope_key`, `last_comment_key`,
   `last_comment_at` (zero non-essential metadata columns). Scope: per home
-  (`INSTRUKT_HOME`); bounded to at most 4 `surface:*` rows plus active
-  `thread:*` rows per live reflected todo, pruned atomically on todo delivery
-  and withdrawal completion, and cascaded on todo deletion. Project-App replies
+  (`INSTRUKT_HOME`); bounded to at most 4 mention surface rows plus active
+  thread rows per live reflected todo (pruned atomically on todo delivery,
+  withdrawal completion, and purge, and replaced when a todo's target number
+  changes) and at most 3 review surface rows per observed active pull request
+  (pruned when the pull request closes or its head reaches the canonical
+  branch without touching `mention:` rows). Project-App replies
   and notices post directly through the GitHub SDK (`octocrab`) outside
   `state/writer.lock` without local receipt or dedupe tables (relying on
   authenticated project-App comment checks on GitHub for once-per-person
@@ -492,17 +509,8 @@ satellite database, no extra lock file, and no local pre-effect outbox;
   canonical branch per project, pruned once commits reach the canonical branch.
   Key: `(project, pull_request, head_commit)`. Columns: `todo_id` (nullable
   correlation id, no FK), `observed_at`.
-- **`review_input_cursors`** — Nature: `External bookkeeping` (per-pull-request
-  monotonic surface watermarks for co-review observation across both todo and
-  automatic pull requests, decoupled from `github_mention_cursors`'s `todos.id`
-  FK); Owner: `work`; Loss cost: `a conditional cold re-read` (duplicate wake
-  events are deduplicated by deterministic occurrence ID in `events` and NATS
-  JetStream); Scope: per home (`INSTRUKT_HOME`); Bound and retirement: at most
-  3 `surface:*` rows (`surface:pr_issue_comments`, `surface:pr_reviews`,
-  `surface:pr_review_comments`) per observed active pull request, pruned when
-  the pull request closes or its head reaches the canonical branch. Key:
-  `(project, pull_request, scope_key)`. Columns: `last_comment_key`,
-  `last_comment_at`.
+  Co-review surface watermarks share `github_surface_cursors` under the
+  disjoint `review:surface:*` scope family described above.
 
 Every co-review write commits in a short local WAL transaction under
 `state/writer.lock` strictly outside GitHub, Git, screening, and runtime I/O.
@@ -519,8 +527,13 @@ together in one transaction under `state/writer.lock`. Reflection-originated out
 are recognized separately and do not become inbound commands. A snapshot alone
 supplies no new action identity or attribution.
 
-**`provider_deferrals`** — per project, the time until which GitHub deferred
-requests (rate limiting). Key: `project`.
+**`provider_deferrals`** (along with dead tables `standing_bindings`,
+`standing_starts`, `conversation_links`, `conversation_relay_positions`, and
+dead column `runtime_generations.legacy_evidence`) is dropped by schema
+migration v63; GitHub rate-limit waits live in the shared host-lifetime
+`instrukt_outside::Gate` (`project/instrukt/design/architecture/outside-gate`)
+rather than a work-local SQLite table (which resets across separate CLI
+invocations or daemon restarts by design).
 
 **`project_boards`** — per project, the GitHub project board
 (`<owner>/<number>`) reflection set up or found when the project layer names
@@ -554,7 +567,7 @@ still kept while the row exists. A runner reflection read of the issue or pull
 request while the row exists hands over no GitHub mention, posts no fixed reply
 or escalation notice, and applies no label action it finds there: each stays
 outstanding. Because `todos`, `withdrawal_intents`, `github_label_actions`,
-`runtime_inputs`, `request_validators`, and `github_mention_cursors` all live
+`runtime_inputs`, `request_validators`, and `github_surface_cursors` all live
 in `state/instrukt.db`, each reflection boundary enforces the guard matching
 its effect: state-mutating label-action commits under `state/writer.lock`
 verify atomically that the todo's live record is still the one it was decided
@@ -565,31 +578,32 @@ live non-retired todo status and absence of a `withdrawal_intents` row before
 handing a mention to `runtime_inputs`; surface validator updates in
 `request_validators` (via runner's `RequestValidators`) verify atomically that
 the owning `todos` row exists and has no `withdrawal_intents` row; and
-monotonic cursor advances in `github_mention_cursors` (`surface:*` after
-completed non-waking or confirmed waking items, and `thread:*` strictly after
-confirmed waking handovers) check only live `todos` row existence (surviving
-unrelated concurrent `todos.revision` changes so already-processed comments
-and confirmed handovers are not processed again).
-Read positions (`events_page`/`events_last` in `reflections` and `surface:*`
-rows in `github_mention_cursors`) never move past a mention or label action
-left outstanding. Whenever one is left outstanding this way, and when the
-`withdrawal_intents` row is removed or a withdrawn todo is reactivated,
-`reflections.etag` and the todo's `mentions:<todo_id>:%` entries in
-`request_validators` (via `RequestValidators::delete_prefix_in_tx`) are cleared
-together in the same `state/instrukt.db` transaction. Once the withdrawal
-commits, the todo is withdrawn and the runner stops reading its issue and pull
-request (`project/instrukt/spec/feature/work/github-record`, Reading GitHub),
-so actions or mentions that arrived meanwhile do not change the withdrawn
-record; if a refusal removes the row and leaves the todo live, or if the todo
-is later reactivated, the cleared `reflections.etag` and
-`request_validators` (`mentions:<todo_id>:%`) entries ensure the runner's next
-reflection read finds every outstanding label action and mention rather than
-receiving `304 Not Modified`, even when the issue or pull request has not
-changed again since. Delivery, withdrawal completion, and withdrawal purge
-likewise prune the todo's `mentions:<todo_id>:%` rows from `request_validators`
-(via `RequestValidators::delete_prefix_in_tx`) and its rows from
-`github_mention_cursors` (and `ON DELETE CASCADE` on purge) in the same
-`state/instrukt.db` transaction.
+monotonic cursor advances in `github_surface_cursors` (`mention:<todo_id>:surface:*`
+after completed non-waking or confirmed waking items, and
+`mention:<todo_id>:thread:*` strictly after confirmed waking handovers) check
+only live `todos` row existence (surviving unrelated concurrent `todos.revision`
+changes so already-processed comments and confirmed handovers are not processed
+again).
+Read positions (`events_page`/`events_last` in `reflections` and
+`mention:<todo_id>:surface:*` rows in `github_surface_cursors`) never move past
+a mention or label action left outstanding. Whenever one is left outstanding
+this way, and when the `withdrawal_intents` row is removed or a withdrawn todo
+is reactivated, `reflections.etag` and the todo's
+`surface:mention:<todo_id>:%` entries in `request_validators` (via
+`RequestValidators::delete_prefix_in_tx`) are cleared together in the same
+`state/instrukt.db` transaction. Once the withdrawal commits, the todo is
+withdrawn and the runner stops reading its issue and pull request
+(`project/instrukt/spec/feature/work/github-record`, Reading GitHub), so
+actions or mentions that arrived meanwhile do not change the withdrawn record;
+if a refusal removes the row and leaves the todo live, or if the todo is later
+reactivated, the cleared `reflections.etag` and `request_validators`
+(`surface:mention:<todo_id>:%`) entries ensure the runner's next reflection
+read finds every outstanding label action and mention rather than receiving
+`304 Not Modified`, even when the issue or pull request has not changed again
+since. Delivery, withdrawal completion, and withdrawal purge likewise prune the
+todo's `surface:mention:<todo_id>:%` rows from `request_validators` (via
+`RequestValidators::delete_prefix_in_tx`) and its `mention:<todo_id>:%` rows
+from `github_surface_cursors` in the same `state/instrukt.db` transaction.
 Dispatch admission refuses while the row exists, in the same read that
 confirms the reservation, claim and status. The row is updated as each step
 whose outcome must be recognized
@@ -1092,17 +1106,18 @@ key in one transaction.
 reuses for CI polling and review observation/recognition reads — and that
 review recognition reuses on any non-sweep round for eligible heads that no
 GitHub change names, without issuing a GitHub request — or `''` for ETag-only
-GitHub-mention and co-review surface reads). GitHub-mention surface validators use the `mentions:` key prefix
-(`MENTIONS_PREFIX`, `mentions:<todo_id>:<surface_kind>:<target_number>`),
-co-review surface validators use the `coreview:` key prefix (`COREVIEW_PREFIX`,
-`coreview:<pull_request>:<surface_kind>`), and review observation/recognition
+GitHub-mention and co-review surface reads). Both GitHub-mention and co-review
+surface validators use the unified `surface:` key prefix (`SURFACE_PREFIX`),
+with disjoint consumer scopes underneath (`surface:mention:<todo_id>:<surface_kind>:<target_number>`
+for mentions and `surface:review:<pull_request>:<surface_kind>` under
+`SURFACE_REVIEW_PREFIX` for co-review), and review observation/recognition
 validators use the `review:` key prefix (`REVIEW_PREFIX`), all accessed
 exclusively through runner's unified `RequestValidators` contract, while CI
-polling excludes `mentions:`, `coreview:`, and `review:` prefixes via literal
-prefix checks. Mention validator entries are pruned transactionally with todo
-delivery, withdrawal completion, purge, `forget_etag`, reactivation, and
-target-number changes; co-review and review validator entries are pruned by
-prefix as active pull requests and heads change.
+polling excludes `surface:` and `review:` prefixes via literal prefix checks.
+Mention validator entries are pruned transactionally with todo delivery,
+withdrawal completion, purge, `forget_etag`, reactivation, and target-number
+changes; co-review and review validator entries are pruned by prefix as active
+pull requests and heads change.
 
 **`poll_deferrals`** — per project, the earliest time the next poll of a
 source may run, from `X-Poll-Interval` or an App-issuance retry boundary. Key:

@@ -1,12 +1,13 @@
 ---
 source: crates/instrukt-cli/tests/cases/work-dispatch.rs
+assertion_line: 1322
 expression: "work::redact(&format!(\"{held}---\\n{released}---\\n{resumed}\"))"
 ---
 gated-change · change · active
 identity: <id 1>
 record status: held
 created: <time> by Test Developer
-revision: 7
+revision: 6
 intent:
   Prepare automatically and pause before build.
 reflection: pending: not yet reflected
@@ -24,11 +25,8 @@ artifacts:
     <digest 1> by Test Developer at <time>
   implementation-plan (1 version)
     <digest 2> by session t3:instrukt:launch:<event 1> at <time>
-  plan-review-findings (1 version)
-    <digest 3> by session t3:instrukt:launch:<event 1> at <time>
 stamps:
-  #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:instrukt:launch:<event 1> as todo-owner, model antigravity gemini-4-neon, eval <digest 4>
-  #5 <time> work gate held — plan <digest 2> — by session t3:instrukt:launch:<event 1> as todo-owner, model antigravity gemini-4-neon, eval <digest 4>
+  #3 <time> work gate held — plan <digest 2> — by session t3:instrukt:launch:<event 1> as todo-owner, model antigravity gemini-4-neon, eval <digest 3>
 workspace:
   branch: gated-change/work
   worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1> (clean)
@@ -38,7 +36,7 @@ gated-change · change · active
 identity: <id 1>
 record status: active
 created: <time> by Test Developer
-revision: 8
+revision: 7
 intent:
   Prepare automatically and pause before build.
 reflection: pending: not yet reflected
@@ -58,12 +56,9 @@ artifacts:
     <digest 1> by Test Developer at <time>
   implementation-plan (1 version)
     <digest 2> by session t3:instrukt:launch:<event 1> at <time>
-  plan-review-findings (1 version)
-    <digest 3> by session t3:instrukt:launch:<event 1> at <time>
 stamps:
-  #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:instrukt:launch:<event 1> as todo-owner, model antigravity gemini-4-neon, eval <digest 4>
-  #5 <time> work gate held — plan <digest 2> — by session t3:instrukt:launch:<event 1> as todo-owner, model antigravity gemini-4-neon, eval <digest 4>
-  #6 <time> work gate released — plan <digest 2> — by Test Developer, eval <digest 4>
+  #3 <time> work gate held — plan <digest 2> — by session t3:instrukt:launch:<event 1> as todo-owner, model antigravity gemini-4-neon, eval <digest 3>
+  #4 <time> work gate released — plan <digest 2> — by Test Developer, eval <digest 3>
 workspace:
   branch: gated-change/work
   worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1> (clean)
@@ -73,7 +68,7 @@ gated-change · change · active
 identity: <id 1>
 record status: active
 created: <time> by Test Developer
-revision: 11
+revision: 10
 intent:
   Prepare automatically and pause before build.
 reflection: reflected to GitHub
@@ -92,12 +87,9 @@ artifacts:
     <digest 1> by Test Developer at <time>
   implementation-plan (1 version)
     <digest 2> by session t3:instrukt:launch:<event 1> at <time>
-  plan-review-findings (1 version)
-    <digest 3> by session t3:instrukt:launch:<event 1> at <time>
 stamps:
-  #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:instrukt:launch:<event 1> as todo-owner, model antigravity gemini-4-neon, eval <digest 4>
-  #5 <time> work gate held — plan <digest 2> — by session t3:instrukt:launch:<event 1> as todo-owner, model antigravity gemini-4-neon, eval <digest 4>
-  #6 <time> work gate released — plan <digest 2> — by Test Developer, eval <digest 4>
+  #3 <time> work gate held — plan <digest 2> — by session t3:instrukt:launch:<event 1> as todo-owner, model antigravity gemini-4-neon, eval <digest 3>
+  #4 <time> work gate released — plan <digest 2> — by Test Developer, eval <digest 3>
 workspace:
   branch: gated-change/work
   worktree: [TMP]/t3-state/worktrees/instrukt:launch:<event 1> (clean)

@@ -1,11 +1,13 @@
-//! Per-surface GitHub REST & GraphQL primitives for mention observation,
-//! writer/edit-history verification, thread context assembly, and native
-//! inline review replies.
+//! Per-surface GitHub REST & GraphQL primitives and shared surface observer
+//! for mention observation, pull-request co-review observation, writer/edit-history
+//! verification, thread context assembly, and native inline review replies.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Instant;
 
+use instrukt_runner::events::CoreviewSurface;
 use serde_json::{Value, json};
 
 use super::_github::{
@@ -833,6 +835,304 @@ pub(crate) fn compare_entry_timestamps(a: &str, b: &str) -> std::cmp::Ordering {
         (Ok(ta), Ok(tb)) => ta.cmp(&tb),
         _ => a.cmp(b),
     }
+}
+
+/// Strict total ordering between `(a_at, a_key)` and `(b_at, b_key)`:
+/// chronological RFC 3339 instant first, then numeric [`CommentKey`] ID.
+pub(crate) fn compare_cursor_tuple(a_at: &str, a_key: &str, b_at: &str, b_key: &str) -> Ordering {
+    compare_entry_timestamps(a_at, b_at).then_with(|| {
+        match (CommentKey::parse(a_key), CommentKey::parse(b_key)) {
+            (Some(ak), Some(bk)) => ak.cmp(&bk),
+            _ => a_key.cmp(b_key),
+        }
+    })
+}
+
+/// Later of two RFC 3339 timestamps (falling back to lexicographic order).
+pub(crate) fn max_timestamp(a: &str, b: &str) -> String {
+    if compare_entry_timestamps(a, b) == Ordering::Less {
+        b.to_owned()
+    } else {
+        a.to_owned()
+    }
+}
+
+/// Whether a surface's latest observed timestamp moved strictly past the
+/// `since` watermark that was sent on the conditional list request.
+pub(crate) fn cursor_at_changed(fetched_since: &Option<String>, new_at: Option<&str>) -> bool {
+    match (fetched_since.as_deref(), new_at) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(old), Some(new)) => compare_entry_timestamps(new, old) == Ordering::Greater,
+    }
+}
+
+/// Comment or review surface polled by either GitHub-mention or PR co-review
+/// observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum ObservedSurface {
+    IssueComments,
+    PrIssueComments,
+    PrReviews,
+    PrReviewComments,
+}
+
+impl ObservedSurface {
+    pub(crate) fn from_coreview(surface: CoreviewSurface) -> Self {
+        match surface {
+            CoreviewSurface::PrIssueComments => Self::PrIssueComments,
+            CoreviewSurface::PrReviews => Self::PrReviews,
+            CoreviewSurface::PrReviewComments => Self::PrReviewComments,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::IssueComments => "issue_comments",
+            Self::PrIssueComments => "pr_issue_comments",
+            Self::PrReviews => "pr_reviews",
+            Self::PrReviewComments => "pr_review_comments",
+        }
+    }
+
+    pub(crate) fn supports_since(self) -> bool {
+        !matches!(self, Self::PrReviews)
+    }
+}
+
+/// Typed item decoded from a GitHub comment or review surface, carrying the
+/// union of mention thread coordinates and pull-request co-review metadata.
+pub(crate) struct ObservedSurfaceItem {
+    pub(crate) key: CommentKey,
+    pub(crate) target_label: String,
+    pub(crate) thread_key: String,
+    pub(crate) thread_ref: ThreadRef,
+    pub(crate) top_level_comment_id: Option<u64>,
+    pub(crate) in_reply_to_id: Option<u64>,
+    pub(crate) pull_request_review_id: Option<u64>,
+    pub(crate) diff_path: Option<String>,
+    pub(crate) diff_line: Option<u64>,
+    pub(crate) review_state: Option<String>,
+    pub(crate) review_commit_id: Option<String>,
+    pub(crate) node_id: String,
+    pub(crate) html_url: String,
+    pub(crate) body: String,
+    pub(crate) author_login: String,
+    pub(crate) created_at: String,
+    pub(crate) effective_at: String,
+}
+
+/// Fresh conditional fetch result for one GitHub comment/review surface, with
+/// `PullRequestReview.updatedAt` already resolved via batched GraphQL before
+/// sorting or cursor comparison.
+pub(crate) struct SurfaceFetch {
+    pub(crate) items: Vec<ObservedSurfaceItem>,
+    pub(crate) raw_json: Vec<Value>,
+    pub(crate) etag: Option<String>,
+    pub(crate) multi_page: bool,
+    pub(crate) incomplete: bool,
+}
+
+/// Shared conditional fetch + decoding + batched GraphQL `PullRequestReview.updatedAt`
+/// resolution used by both mention observation and pull-request co-review.
+pub(crate) fn fetch_surface(
+    gh: &GitHub,
+    surface: ObservedSurface,
+    target_number: u64,
+    etag: Option<&str>,
+    since: Option<&str>,
+) -> Result<Option<SurfaceFetch>, GitHubError> {
+    let response = match surface {
+        ObservedSurface::IssueComments | ObservedSurface::PrIssueComments => {
+            gh.list_issue_comments_conditional(target_number, etag, since)?
+        }
+        ObservedSurface::PrReviews => gh.list_pr_reviews_conditional(target_number, etag)?,
+        ObservedSurface::PrReviewComments => {
+            gh.list_pr_review_comments_conditional(target_number, etag, since)?
+        }
+    };
+    let ConditionalList::Fresh {
+        items,
+        etag,
+        multi_page,
+        incomplete,
+    } = response
+    else {
+        return Ok(None);
+    };
+    let mut parsed: Vec<ObservedSurfaceItem> = items
+        .iter()
+        .filter_map(|item| decode_surface_item(surface, target_number, item))
+        .collect();
+    // On `pr_reviews` `200 OK`, resolve batched GraphQL `updatedAt` strictly
+    // BEFORE cursor filtering and sorting. Fails closed on any GraphQL error
+    // or omitted review node.
+    if surface == ObservedSurface::PrReviews && !parsed.is_empty() {
+        let node_ids: Vec<String> = parsed.iter().map(|r| r.node_id.clone()).collect();
+        let updated_map = gh.fetch_pr_review_updated_at(&node_ids)?;
+        for review in &mut parsed {
+            let Some(updated_at) = updated_map.get(&review.node_id) else {
+                return Err(GitHubError::Decode {
+                    path: "/graphql".to_owned(),
+                    message: format!(
+                        "PullRequestReview GraphQL nodes omitted updatedAt for `{}`",
+                        review.node_id
+                    ),
+                });
+            };
+            review.effective_at = max_timestamp(&review.created_at, updated_at);
+        }
+    }
+    Ok(Some(SurfaceFetch {
+        items: parsed,
+        raw_json: items,
+        etag,
+        multi_page,
+        incomplete,
+    }))
+}
+
+fn decode_surface_item(
+    surface: ObservedSurface,
+    target_number: u64,
+    value: &Value,
+) -> Option<ObservedSurfaceItem> {
+    let id = value["id"].as_u64()?;
+    let node_id = value["node_id"]
+        .as_str()
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let html_url = value["html_url"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| value["url"].as_str())?
+        .to_owned();
+    let author_login = value["user"]["login"]
+        .as_str()
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let body = value["body"].as_str().unwrap_or_default().to_owned();
+    let created_at = value["created_at"]
+        .as_str()
+        .or_else(|| value["submitted_at"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    let effective_at = value["updated_at"]
+        .as_str()
+        .or_else(|| value["submitted_at"].as_str())
+        .unwrap_or(&created_at)
+        .to_owned();
+    match surface {
+        ObservedSurface::IssueComments => Some(ObservedSurfaceItem {
+            key: CommentKey::IssueComment(id),
+            target_label: format!("issue #{target_number}"),
+            thread_key: format!("issue:{target_number}"),
+            thread_ref: ThreadRef::Issue(target_number),
+            top_level_comment_id: None,
+            in_reply_to_id: None,
+            pull_request_review_id: None,
+            diff_path: None,
+            diff_line: None,
+            review_state: None,
+            review_commit_id: None,
+            node_id,
+            html_url,
+            body,
+            author_login,
+            created_at,
+            effective_at,
+        }),
+        ObservedSurface::PrIssueComments => Some(ObservedSurfaceItem {
+            key: CommentKey::IssueComment(id),
+            target_label: format!("PR #{target_number}"),
+            thread_key: format!("pr:{target_number}"),
+            thread_ref: ThreadRef::PullConversation(target_number),
+            top_level_comment_id: None,
+            in_reply_to_id: None,
+            pull_request_review_id: None,
+            diff_path: None,
+            diff_line: None,
+            review_state: None,
+            review_commit_id: None,
+            node_id,
+            html_url,
+            body,
+            author_login,
+            created_at,
+            effective_at,
+        }),
+        ObservedSurface::PrReviews => Some(ObservedSurfaceItem {
+            key: CommentKey::PrReview(id),
+            target_label: format!("PR #{target_number} review"),
+            thread_key: format!("pr:{target_number}"),
+            thread_ref: ThreadRef::PullConversation(target_number),
+            top_level_comment_id: None,
+            in_reply_to_id: None,
+            pull_request_review_id: None,
+            diff_path: None,
+            diff_line: None,
+            review_state: value["state"].as_str().map(str::to_owned),
+            review_commit_id: value["commit_id"].as_str().map(str::to_owned),
+            node_id,
+            html_url,
+            body,
+            author_login,
+            created_at,
+            effective_at,
+        }),
+        ObservedSurface::PrReviewComments => {
+            let in_reply_to_id = value["in_reply_to_id"].as_u64();
+            let top_level = in_reply_to_id.unwrap_or(id);
+            Some(ObservedSurfaceItem {
+                key: CommentKey::PrReviewComment(id),
+                target_label: format!("PR #{target_number} review thread"),
+                thread_key: format!("pr-thread:{target_number}:{top_level}"),
+                thread_ref: ThreadRef::PullReviewThread {
+                    pr_number: target_number,
+                    top_level_comment_id: top_level,
+                },
+                top_level_comment_id: Some(top_level),
+                in_reply_to_id,
+                pull_request_review_id: value["pull_request_review_id"].as_u64(),
+                diff_path: value["path"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                diff_line: value["line"]
+                    .as_u64()
+                    .or_else(|| value["original_line"].as_u64()),
+                review_state: None,
+                review_commit_id: value["commit_id"].as_str().map(str::to_owned),
+                node_id,
+                html_url,
+                body,
+                author_login,
+                created_at,
+                effective_at,
+            })
+        }
+    }
+}
+
+/// Ensures collaborator permission entries exist in `cache` for every non-bot
+/// writer.
+pub(crate) fn ensure_roles(
+    gh: &GitHub,
+    writers: &[CommentWriter],
+    cache: &mut BTreeMap<String, CollaboratorRole>,
+) -> Result<(), GitHubError> {
+    for writer in writers {
+        if writer.is_bot {
+            continue;
+        }
+        let lower = writer.login.to_ascii_lowercase();
+        if cache.contains_key(&lower) {
+            continue;
+        }
+        let role = gh.collaborator_role(&writer.login)?;
+        cache.insert(lower, role);
+    }
+    Ok(())
 }
 
 fn encode_query_value(value: &str) -> String {

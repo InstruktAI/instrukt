@@ -3,7 +3,9 @@
 //! existence.
 
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
-use instrukt_core::interfaces::{InterfaceError, TodoExistence};
+use instrukt_core::interfaces::{
+    InterfaceError, TodoExistence, TodoTargetRecord, TodoTargetWorkspace,
+};
 use instrukt_runner::interfaces::{
     ActiveSessionBinding, ActiveTaskBinding, ActiveTodoSummary, AssignmentKind, AutomaticHolds,
     ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover, FleetRecord, HoldCause,
@@ -337,12 +339,6 @@ pub(super) fn admitted(
     Ok(())
 }
 
-pub(super) fn matches_driver_role(bound: &RoleName, requested: &RoleName) -> bool {
-    bound == requested
-        || (requested.as_str() == instrukt_core::config::TODO_OWNER_ROLE
-            && matches!(bound.as_str(), "todo-orchestrator" | "work-orchestrator"))
-}
-
 fn replacement_todo(s: &Session<'_>, key: &str) -> Result<TodoSlug, WorkError> {
     let mut owners = s.items.iter().filter(|item| {
         item.record
@@ -453,7 +449,7 @@ impl SessionBindings for Work {
             .iter()
             .rev()
             .find(|b| {
-                matches_driver_role(&b.role, role)
+                &b.role == role
                     && b.attempt.assignment == AssignmentKind::Driver
                     && b.attempt.lane == Some(*lane)
                     && b.session.is_some()
@@ -561,7 +557,7 @@ impl SessionBindings for Work {
         )
         .map_err(|e| WorkError::refused(e.to_string()))?;
         if record.bindings.iter().any(|b| {
-            matches_driver_role(&b.role, role)
+            &b.role == role
                 && b.attempt.released_at.is_none()
                 && b.attempt
                     .runtime
@@ -570,14 +566,11 @@ impl SessionBindings for Work {
         }) {
             return Err(WorkError::refused("retained dispatch belongs to another runtime; reconcile that assignment before retrying").into());
         }
-        let is_legacy_driver_pending = |b: &Binding| -> bool {
-            role.as_str() == instrukt_core::config::TODO_OWNER_ROLE
-                && instrukt_core::config::RETIRED_ORCHESTRATOR_ROLES.contains(&b.role.as_str())
-                && b.attempt.assignment == AssignmentKind::Driver
-        };
-        if let Some(pending) = record.bindings.iter().find(|b| {
-            b.attempt.released_at.is_none() && b.session.is_none() && !is_legacy_driver_pending(b)
-        }) {
+        if let Some(pending) = record
+            .bindings
+            .iter()
+            .find(|b| b.attempt.released_at.is_none() && b.session.is_none())
+        {
             if &pending.role != role || pending.attempt.occurrence.is_some() {
                 return Err(WorkError::refused(format!(
                     "unresolved assignment `{}` must be reconciled first",
@@ -594,7 +587,7 @@ impl SessionBindings for Work {
             .bindings
             .iter()
             .rev()
-            .find(|b| matches_driver_role(&b.role, role) && b.attempt.released_at.is_none())
+            .find(|b| &b.role == role && b.attempt.released_at.is_none())
             && let Some(session) = &active.session
         {
             return Ok(DispatchReservation::Existing(SessionBinding {
@@ -646,27 +639,8 @@ impl SessionBindings for Work {
                 ..Default::default()
             },
         };
-        let now = s.now;
         s.commit("dispatch reserved", |s| {
-            let record = &mut s.items[index].record;
-            // Retire any legacy prepare-orchestrator driver binding (and any
-            // unbound legacy todo-orchestrator / work-orchestrator reservation)
-            // when `todo-owner` takes over on `<slug>/work`.
-            if role.as_str() == instrukt_core::config::TODO_OWNER_ROLE {
-                for b in &mut record.bindings {
-                    if b.attempt.assignment == AssignmentKind::Driver
-                        && b.attempt.released_at.is_none()
-                        && (b.role.as_str() == "prepare-orchestrator"
-                            || (matches!(
-                                b.role.as_str(),
-                                "todo-orchestrator" | "work-orchestrator"
-                            ) && b.session.is_none()))
-                    {
-                        b.attempt.released_at = Some(now);
-                    }
-                }
-            }
-            record.bindings.push(binding);
+            s.items[index].record.bindings.push(binding);
             Ok(())
         })?;
         admitted(&s, index, &machine, |b| {
@@ -699,7 +673,7 @@ impl SessionBindings for Work {
             .bindings
             .into_iter()
             .rev()
-            .find(|b| matches_driver_role(&b.role, role))
+            .find(|b| &b.role == role)
             .map(|b| b.binding))
     }
 
@@ -854,7 +828,7 @@ impl SessionBindings for Work {
                 .runtime
                 .as_ref()
                 .is_some_and(|runtime| runtime != &dispatch.binding.session.runtime)
-                || !matches_driver_role(&binding.role, &dispatch.role)
+                || binding.role != dispatch.role
                 || binding.attempt.occurrence.is_some()
                 || binding.attempt.released_at.is_some()
                 || binding
@@ -1210,10 +1184,88 @@ impl TodoExistence for WorkExistence {
                 "cannot tell whether todo `{slug}` exists: this computer holds no work record"
             )));
         }
-        let (items, _) = _store::read_existence_state(self.work.home(), &self.project.slug)
+        let items = _store::read_items_quiet(self.work.home(), &self.project.slug)
             .map_err(|e| failed(e.to_string()))?;
         Ok(_session::find_in(&items, slug, true)
             .is_some_and(|i| items[i].record.status != TodoStatus::Removed))
+    }
+}
+
+impl TodoTargetWorkspace for Work {
+    fn target_workspace(
+        &self,
+        project: &ProjectSlug,
+        slug: &TodoSlug,
+    ) -> Result<Option<TodoTargetRecord>, InterfaceError> {
+        use instrukt_core::state_db::{
+            StateDbError, StateRead,
+            rusqlite::{OptionalExtension, params},
+        };
+        let failed = |message: String| InterfaceError {
+            module: "todos",
+            message,
+        };
+        // A documentation read inspects the work record; it never migrates it.
+        let Some(state) = StateRead::open(&self.home().opened(instrukt_core::home::Opening::Quiet))
+            .map_err(|e| failed(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let Some((todo_id, delivered_commit)): Option<(String, Option<String>)> = state
+            .conn()
+            .query_row(
+                "SELECT id, delivered_commit
+                 FROM todos
+                 WHERE project = ?1 AND slug = ?2
+                 ORDER BY CASE WHEN status IN ('active', 'iceboxed', 'structural_holder') THEN 0 ELSE 1 END, rowid DESC
+                 LIMIT 1",
+                params![project.as_str(), slug.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(StateDbError::sqlite(state.path()))
+            .map_err(|e| failed(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let branch: Option<String> = state
+            .conn()
+            .query_row(
+                "SELECT json_extract(evidence, '$.branch')
+                 FROM session_bindings
+                 WHERE todo_id = ?1
+                   AND json_extract(evidence, '$.assignment') = 'driver'
+                   AND json_extract(evidence, '$.lane') = 'work'
+                 ORDER BY attempt DESC
+                 LIMIT 1",
+                params![todo_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(StateDbError::sqlite(state.path()))
+            .map_err(|e| failed(e.to_string()))?
+            .flatten();
+        let mut stmt = state
+            .conn()
+            .prepare("SELECT slug FROM todo_aliases WHERE todo_id = ?1 ORDER BY rowid")
+            .map_err(StateDbError::sqlite(state.path()))
+            .map_err(|e| failed(e.to_string()))?;
+        let raw_slugs: Vec<String> = stmt
+            .query_map(params![todo_id], |row| row.get::<_, String>(0))
+            .map_err(StateDbError::sqlite(state.path()))
+            .map_err(|e| failed(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StateDbError::sqlite(state.path()))
+            .map_err(|e| failed(e.to_string()))?;
+        let prior_slugs = raw_slugs
+            .into_iter()
+            .map(|alias| TodoSlug::parse(&alias).map_err(|e| failed(e.to_string())))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(TodoTargetRecord {
+            branch,
+            delivered_commit,
+            prior_slugs,
+        }))
     }
 }
 

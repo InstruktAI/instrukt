@@ -160,6 +160,10 @@ fn lost_start_result_recovers_the_same_orchestrator_and_its_phase_worktree() {
         UPDATE runtime_bindings SET request=json_set(request,'$.preferences',json('[{\"agent\":\"claude\"}]'));
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
         ALTER TABLE reflections DROP COLUMN native_issue;
+        ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
+        DROP TABLE IF EXISTS github_surface_cursors;
+        CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
+        CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
         PRAGMA user_version=56;").unwrap();
     drop(db);
     p.env.upgrade().success();

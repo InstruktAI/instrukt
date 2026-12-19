@@ -26,17 +26,11 @@ holder or an ancestor holder, including through a simultaneous group change.
 `instrukt todo update <slug> --after <dependencies>` replaces the whole set.
 An empty set clears prerequisites; omitting the option leaves them unchanged.
 
-| Dependent's next lane | Prerequisite needed |
-| --- | --- |
-| Preparation, with a repository-work prerequisite | Current prepared evidence or delivery. |
-| Preparation, with a task prerequisite | Delivery of the task's result. |
-| Implementation or task execution | Delivery of every prerequisite. |
-
-The workflow consumes these readiness facts both on initial pickup and on
-later selection. A blocked todo does not prevent selection of other ready
-work. Prepared evidence whose plan review has been invalidated no longer
-satisfies preparation readiness. Changing dependency edges changes ordering;
-it does not by itself rewrite prepared artifacts or establish drift.
+Every prerequisite must be delivered before a dependent todo's work can
+proceed. The workflow consumes these readiness facts both on initial pickup
+and on later selection. A blocked todo does not prevent selection of other
+ready work. Changing dependency edges changes ordering; it does not by itself
+rewrite prepared artifacts or establish drift.
 
 An active todo may depend on iceboxed work. The mutation succeeds with a
 warning identifying the parked prerequisite. It remains blocked until the
@@ -115,14 +109,13 @@ failed task, unresolved diagnosis, or completed preparation with
 An automatic build-entry hold is placed only when required human preparation
 approvals (PRD approval and, when enabled and classified irreversible,
 irreversibility sign-off) are already satisfied, so a todo waiting on a human
-approval gate is not prematurely placed on `on-hold`. When a todo already
-ready for build (approved `implementation-plan` or current
-`irreversibility_wait`, with PRD approval satisfied and not yet in active build
-or previously build-entry released) receives its irreversibility sign-off
-through any door or clears its irreversible classification while
-`runner.autostart.work` is disabled for its kind, the same transaction places
-the automatic build-entry hold (`work_gate_held` + `on-hold`) and releases the
-execution claim. An automatic build-entry
+approval gate is not prematurely placed on `on-hold`. When a todo already at
+build entry (current `irreversibility_wait`, with PRD approval satisfied and
+not yet in active build or previously build-entry released) receives its
+irreversibility sign-off through any door or clears its irreversible
+classification while `runner.autostart.work` is disabled for its kind, the
+same transaction places the automatic build-entry hold (`work_gate_held` +
+`on-hold`) and releases the execution claim. An automatic build-entry
 hold also records a build-entry hold stamp bound to the current preparation and
 releases the todo's active execution claim so work stops cleanly; releasing that
 hold (via `--release` or removing the GitHub `on-hold` label) records release

@@ -310,12 +310,6 @@ impl Home {
         self.state_dir().join("hook-runs").join(key)
     }
 
-    /// `~/.instrukt/state/hooks/` — where an earlier release kept hook runs
-    /// per project; the first hook run that finds it removes it.
-    pub fn retired_hook_records_dir(&self) -> PathBuf {
-        self.state_dir().join("hooks")
-    }
-
     /// `~/.instrukt/state/instrukt.db` — the state database: the local
     /// work record and the runner's state (`state-database`).
     pub fn state_db_file(&self) -> PathBuf {
@@ -578,7 +572,6 @@ mod tests {
             home.publication_outputs_dir(),
             home.claims_dir(),
             home.hook_runs_dir("0123456789abcdef"),
-            home.retired_hook_records_dir(),
             home.state_db_file(),
             home.writer_lock_file(),
             home.reflection_lock_file(),

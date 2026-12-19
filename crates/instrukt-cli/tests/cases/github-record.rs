@@ -3946,18 +3946,19 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
             r.get(0)
         })
         .unwrap();
+    let surface_scope = format!("mention:{main_todo_id}:surface:issue_comments");
     let surface_before_typo: (String, String) = db
         .query_row(
-            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key='surface:issue_comments'",
-            [&main_todo_id],
+            "SELECT last_comment_key, last_comment_at FROM github_surface_cursors WHERE project='demo' AND scope_key=?1",
+            [&surface_scope],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    let thread_scope = format!("thread:issue:{main_issue}");
+    let thread_scope = format!("mention:{main_todo_id}:thread:issue:{main_issue}");
     let thread_before_typo: (String, String) = db
         .query_row(
-            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key=?2",
-            [&main_todo_id, &thread_scope],
+            "SELECT last_comment_key, last_comment_at FROM github_surface_cursors WHERE project='demo' AND scope_key=?1",
+            [&thread_scope],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
@@ -3980,15 +3981,15 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     );
     let surface_after_typo: (String, String) = db
         .query_row(
-            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key='surface:issue_comments'",
-            [&main_todo_id],
+            "SELECT last_comment_key, last_comment_at FROM github_surface_cursors WHERE project='demo' AND scope_key=?1",
+            [&surface_scope],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
     let thread_after_typo: (String, String) = db
         .query_row(
-            "SELECT last_comment_key, last_comment_at FROM github_mention_cursors WHERE todo_id=?1 AND scope_key=?2",
-            [&main_todo_id, &thread_scope],
+            "SELECT last_comment_key, last_comment_at FROM github_surface_cursors WHERE project='demo' AND scope_key=?1",
+            [&thread_scope],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
@@ -4499,10 +4500,10 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
 
     let started_before_non_waking = project.rt.started_count();
     let mentions_before_non_waking = mention_count();
-    let cursors_before_non_waking: Vec<(String, String, Option<String>)> = {
+    let cursors_before_non_waking: Vec<(u64, String, Option<String>)> = {
         let mut stmt = db
             .prepare(
-                "SELECT todo_id, scope_key, last_comment_key FROM github_mention_cursors WHERE scope_key LIKE 'thread:%' ORDER BY todo_id, scope_key",
+                "SELECT number, scope_key, last_comment_key FROM github_surface_cursors WHERE scope_key LIKE 'mention:%:thread:%' ORDER BY number, scope_key",
             )
             .unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -4550,10 +4551,10 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         mentions_before_non_waking,
         "held todo with live claim must still post fixed reply and never hand over"
     );
-    let cursors_after_non_waking: Vec<(String, String, Option<String>)> = {
+    let cursors_after_non_waking: Vec<(u64, String, Option<String>)> = {
         let mut stmt = db
             .prepare(
-                "SELECT todo_id, scope_key, last_comment_key FROM github_mention_cursors WHERE scope_key LIKE 'thread:%' ORDER BY todo_id, scope_key",
+                "SELECT number, scope_key, last_comment_key FROM github_surface_cursors WHERE scope_key LIKE 'mention:%:thread:%' ORDER BY number, scope_key",
             )
             .unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -4563,7 +4564,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
     };
     assert_eq!(
         cursors_after_non_waking, cursors_before_non_waking,
-        "non-waking fixed replies must never advance thread cursors in github_mention_cursors"
+        "non-waking fixed replies must never advance thread cursors in github_surface_cursors"
     );
     let child_issue = issue_num_of("gr17-child");
     let second_child_issue = issue_num_of("gr17-second-child");
@@ -4860,20 +4861,20 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
     );
     // Drain the second same-tick mention from the single-entry runtime queue before step (3).
     // First tick absorbs the newly posted bot escalation notice (advancing `?since=`);
-    // second quiet tick persists the surface ETag in shared `request_validators` under `mentions:%`.
+    // second quiet tick persists the surface ETag in shared `request_validators` under `surface:mention:%`.
     project.rt.consume("s1");
     project.tick_sweep();
     project.tick_sweep();
     let mention_validators: i64 = db
         .query_row(
-            "SELECT count(*) FROM request_validators WHERE request LIKE 'mentions:%'",
+            "SELECT count(*) FROM request_validators WHERE request LIKE 'surface:mention:%'",
             [],
             |r| r.get(0),
         )
         .unwrap();
     assert!(
         mention_validators >= 1,
-        "mention surface ETags must live in shared request_validators under mentions:%"
+        "mention surface ETags must live in shared request_validators under surface:mention:%"
     );
 
     // (3) Screening `503` (`Waiting`) holds mention + surface cursor + withholds/deletes ETag
@@ -4935,10 +4936,11 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
         enqueued_during_outage, 0,
         "503 screening outage must NOT enqueue the mention in runtime_inputs"
     );
+    let surface_scope = format!("mention:{todo_id}:surface:issue_comments");
     let surface_key_during_outage: Option<String> = db
         .query_row(
-            "SELECT last_comment_key FROM github_mention_cursors WHERE todo_id=?1 AND scope_key='surface:issue_comments'",
-            [&todo_id],
+            "SELECT last_comment_key FROM github_surface_cursors WHERE project='demo' AND scope_key=?1",
+            [&surface_scope],
             |r| r.get(0),
         )
         .ok();
@@ -4950,7 +4952,7 @@ fn flagged_outside_context_withholds_and_escalates_once_and_screening_outage_hol
     let issue_surface_etag_during_outage: i64 = db
         .query_row(
             "SELECT count(*) FROM request_validators WHERE request LIKE ?1",
-            [&format!("mentions:%:issue_comments:{issue_num}")],
+            [&format!("surface:mention:%:issue_comments:{issue_num}")],
             |r| r.get(0),
         )
         .unwrap();

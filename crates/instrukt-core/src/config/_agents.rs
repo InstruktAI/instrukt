@@ -85,25 +85,9 @@ pub const SDLC_COORDINATOR_ROLE: &str = "sdlc-coordinator";
 /// The role that drives a todo end-to-end as its continuing engineering owner.
 pub const TODO_OWNER_ROLE: &str = "todo-owner";
 
-/// The retired unified driver role superseded by [`TODO_OWNER_ROLE`].
+/// The retired unified driver role normalized at the `agents.yaml` ingestion
+/// boundary onto [`TODO_OWNER_ROLE`].
 pub(super) const LEGACY_TODO_ORCHESTRATOR_ROLE: &str = "todo-orchestrator";
-
-/// The retired driver roles [`TODO_OWNER_ROLE`] stands for.
-pub const RETIRED_ORCHESTRATOR_ROLES: [&str; 3] = [
-    LEGACY_TODO_ORCHESTRATOR_ROLE,
-    "work-orchestrator",
-    "prepare-orchestrator",
-];
-
-/// The role whose `agents.yaml` entry governs work recorded under `role`: a
-/// retired todo driver's is [`TODO_OWNER_ROLE`]'s; any other role is its own.
-pub fn current_role(role: &str) -> &str {
-    if RETIRED_ORCHESTRATOR_ROLES.contains(&role) {
-        TODO_OWNER_ROLE
-    } else {
-        role
-    }
-}
 
 /// Normalizes a retired `roles.todo-orchestrator` override onto `roles.todo-owner`
 /// at the `agents.yaml` ingestion boundary; refuses files explicitly naming both.
@@ -300,7 +284,7 @@ impl Agents {
         role: &str,
     ) -> Result<crate::capabilities::Capabilities, ConfigError> {
         use crate::capabilities::{Allowance, Capabilities};
-        let entry = self.roles.get(current_role(role)).unwrap_or(&self.default);
+        let entry = self.roles.get(role).unwrap_or(&self.default);
         let mut grants = std::collections::BTreeSet::new();
         for allowance in &entry.can {
             match allowance {
@@ -399,7 +383,7 @@ impl Agents {
         home_order: Option<&[ProfileName]>,
     ) -> Result<Vec<AgentSelection>, ConfigError> {
         let choices = &role
-            .and_then(|r| self.roles.get(current_role(r)))
+            .and_then(|r| self.roles.get(r))
             .unwrap_or(&self.default)
             .candidates;
         let Some(order) = home_order else {
@@ -1058,10 +1042,6 @@ mod tests {
         let owner = shipped.select(Some(super::TODO_OWNER_ROLE), None).unwrap();
         assert_eq!(owner.len(), 3);
         assert!(owner.iter().all(|c| c.effort == Some(super::Effort::High)));
-        assert_eq!(
-            shipped.select(Some("todo-orchestrator"), None).unwrap(),
-            owner
-        );
         let architect = shipped.select(Some("architect"), None).unwrap();
         assert!(architect.iter().all(|c| c.model != "claude-fable-5-2"));
         assert!(architect.iter().any(|c| c.model == "claude-opus-5-5"));
@@ -1078,10 +1058,6 @@ mod tests {
         assert_eq!(
             loaded.roles["todo-owner"].github_app.as_deref(),
             Some("author")
-        );
-        assert_eq!(
-            loaded.select(Some("todo-orchestrator"), None).unwrap(),
-            owner
         );
         let reduced = super::overrides_only(serde_yaml_ng::from_str(yaml).unwrap()).unwrap();
         assert!(reduced["roles"].get("todo-orchestrator").is_none());

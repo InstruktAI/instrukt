@@ -213,8 +213,10 @@ recorded by publication.
   and domain-read unit resolution/legend contract; configuration's project identity,
   local interpolation and read-only shipped skill-value resolver; work's
   todo-existence interface and workflow's declared-role interface wired by CLI
-  when the owning modules are enabled. Docs imports no rendering internals to
-  decide its standalone reference boundary.
+  when the owning modules are enabled; and work's narrow `TodoTargetWorkspace`
+  interface wired by CLI for `--target` retrieval. Docs imports no rendering
+  internals to decide its standalone reference boundary and reads no work
+  tables directly.
 - **Implementation roots** — the docs module of the `instrukt-core` crate;
   its module layout is set by the architecture design.
 

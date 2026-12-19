@@ -509,7 +509,7 @@ impl Work {
             recorded_stamp = Some(stamp.clone());
             record.stamps.push(stamp);
             if is_irreversibility_approval {
-                super::_ops::maybe_place_work_gate_hold(
+                super::_ops::place_work_gate_hold_after_sign_off(
                     record,
                     &autostart,
                     irreversible_sign_off,
@@ -706,7 +706,7 @@ impl Work {
 }
 
 fn is_driver_role(role: &str) -> bool {
-    role == TODO_OWNER_ROLE || role == "todo-orchestrator"
+    role == TODO_OWNER_ROLE
 }
 
 fn is_active_orchestrator(record: &TodoRecord, caller: &SessionRef) -> bool {

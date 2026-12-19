@@ -80,8 +80,8 @@ pub use _model::{
     TodoId, TodoRecord, TodoRef, Version,
 };
 pub use _ops::{
-    CreateRequest, ListEntry, Listing, ManualHold, Outcome, PrerequisiteView, RecordedWork,
-    Selection, StampOptions, TodoView, UpdateReport, UpdateRequest,
+    CreateRequest, ListEntry, ListPhase, Listing, ManualHold, Outcome, PrerequisiteView,
+    RecordedWork, Selection, StampOptions, TodoView, UpdateReport, UpdateRequest,
 };
 pub use _ports::WorkExistence;
 pub(crate) use _ports::waits_on_person;

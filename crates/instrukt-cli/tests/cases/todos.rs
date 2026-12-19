@@ -378,6 +378,23 @@ fn the_open_bugs_of_a_project_are_listed_and_nothing_else() {
     fix-render-loses-a-heading | active | not started
     fix-index-skips-a-domain | iceboxed | not started
     ");
+    // An active bug with preparation evidence stays in `preparation` until build starts,
+    // then transitions to `work` via workflow-derived phase (never branch suffix heuristics).
+    project.ok([
+        "artifacts",
+        "write",
+        "fix-sync-drops-a-domain",
+        "diagnosis",
+        "Root cause established.",
+    ]);
+    project.ok(["stamp", "fix-sync-drops-a-domain", "--diagnosis-settled"]);
+    project.ok(["stamp", "fix-render-loses-a-heading", "--build-started"]);
+    let phased = bugs(&project, project.env.home(), &["list", "--project", "demo"]).success();
+    insta::assert_snapshot!(stdout(&phased), @r"
+    fix-sync-drops-a-domain | active | preparation
+    fix-render-loses-a-heading | active | work
+    fix-index-skips-a-domain | iceboxed | not started
+    ");
     // `--project` combines with every listing filter of the work.
     let mut filtered = Vec::new();
     for filter in ["--iceboxed", "--removed", "--delivered"] {
@@ -810,6 +827,10 @@ fn updating_a_migrated_task_keeps_its_pin_as_evidence_only() {
         UPDATE todos SET agent='personal',tier='strong' WHERE slug='daily';
         ALTER TABLE conversation_turns DROP COLUMN reply_reference;
         ALTER TABLE reflections DROP COLUMN native_issue;
+        ALTER TABLE runtime_generations ADD COLUMN legacy_evidence TEXT;
+        DROP TABLE IF EXISTS github_surface_cursors;
+        CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
+        CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
         PRAGMA user_version=56;",
     )
     .unwrap();

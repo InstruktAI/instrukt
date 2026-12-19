@@ -902,14 +902,9 @@ pub enum WorkflowInterfaceError {
 }
 
 /// The dispatch lane for a todo (`work-dispatch`, "Todo pickup").
-///
-/// `Prepare` is retained for deserializing legacy bindings and envelopes;
-/// all new todo orchestrator dispatches use `Work`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Lane {
-    /// Legacy preparation lane (deserialization compatibility only).
-    Prepare,
     /// Unified todo driver lane (`todo-owner`).
     Work,
     /// An authorized task ready to wake its preparing session when due

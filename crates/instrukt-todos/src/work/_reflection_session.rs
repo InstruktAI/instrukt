@@ -22,14 +22,13 @@ use instrukt_runner::interfaces::{
     ConfirmedCoreviewWake, ConfirmedMentionHandover, GitHubReach, InboundPull, MentionStandingMap,
     PendingCoreviewWake, ProjectRef, ReflectionReport,
 };
-use jiff::Timestamp;
 
 use super::_apps::Clock;
 use super::_error::WorkError;
 use super::_github::{GitHub, GitHubError};
 use super::_reflect;
 use super::_session::{PendingReason, ReflectionStatus, Session, describe, status_of};
-use super::_store::{self, ProviderState, ReflectionLock};
+use super::_store::{self, ReflectionLock};
 use super::Work;
 use crate::evidence::TodoStatus;
 
@@ -505,8 +504,7 @@ impl<'w> ReflectionSession<'w> {
         if self.remote.is_some() {
             return Ok(());
         }
-        let provider = self.session.store.provider()?;
-        let remote = match unavailable(self.session.work, &provider, self.session.now) {
+        let remote = match unavailable(self.session.work) {
             Some(reason) => Remote::Unavailable(reason),
             None => match GitHub::for_app(
                 self.session.work.github.clone(),
@@ -964,20 +962,9 @@ impl<'w> ReflectionSession<'w> {
         Ok(())
     }
 
-    /// Records that GitHub stopped answering; a rate limit is remembered
-    /// across ticks until the provider permits requests again.
+    /// Records that GitHub stopped answering during this pass; host-lifetime
+    /// rate-limit waits live in the shared `instrukt_outside::Gate`.
     pub(super) fn note(&mut self, err: GitHubError) {
-        if let GitHubError::RateLimited { until: Some(until) }
-        | GitHubError::App(github::AppError::RateLimited { until: Some(until) }) = &err
-        {
-            let saved = self.session.store.provider().and_then(|mut state| {
-                state.deferred_until = Some(*until);
-                self.session.store.save_provider(&state)
-            });
-            if let Err(save) = saved {
-                tracing::warn!(event = "work_rate_limit_unsaved", error = %save, "cannot remember GitHub's rate limit");
-            }
-        }
         if err.is_reach() {
             tracing::warn!(
                 event = "work_github_unavailable",
@@ -999,18 +986,14 @@ impl<'w> ReflectionSession<'w> {
     }
 }
 
-/// Why GitHub cannot be reached for `work` at `now`, read from this
-/// computer alone: a rate limit GitHub set, or App credentials that cannot
-/// be used. `None` when a client can be built.
-fn unavailable(work: &Work, provider: &ProviderState, now: Timestamp) -> Option<PendingReason> {
-    match provider.deferred_until {
-        Some(until) if until > now => Some(PendingReason::RateLimited { until: Some(until) }),
-        _ => work
-            .github
-            .validate()
-            .err()
-            .map(|err| reason_of(&GitHubError::from(err))),
-    }
+/// Why GitHub cannot be reached for `work`, read from this computer alone
+/// (App credentials that cannot be used). `None` when a client can be built;
+/// runtime rate-limit waits are enforced by `instrukt_outside::Gate`.
+fn unavailable(work: &Work) -> Option<PendingReason> {
+    work.github
+        .validate()
+        .err()
+        .map(|err| reason_of(&GitHubError::from(err)))
 }
 
 fn reason_of(err: &GitHubError) -> PendingReason {

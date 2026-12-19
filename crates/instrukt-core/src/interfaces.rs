@@ -53,6 +53,28 @@ pub trait TodoExistence: Send + Sync {
     fn todo_exists(&self, project: &ProjectSlug, slug: &TodoSlug) -> Result<bool, InterfaceError>;
 }
 
+/// Work-recorded workspace facts for a target todo whose pending
+/// documentation is being read (`project/instrukt/spec/feature/docs/progressive-retrieval`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoTargetRecord {
+    /// Recorded driver branch, when one exists (`<slug>/work`).
+    pub branch: Option<String>,
+    /// Delivered commit on the canonical branch, when integrated.
+    pub delivered_commit: Option<String>,
+    /// Prior slugs from rename aliases, in recorded order.
+    pub prior_slugs: Vec<TodoSlug>,
+}
+
+/// Work's read-only lookup of a target todo's workspace facts for targeted
+/// documentation retrieval (`instrukt docs index|get --target <slug>`).
+pub trait TodoTargetWorkspace: Send + Sync {
+    fn target_workspace(
+        &self,
+        project: &ProjectSlug,
+        slug: &TodoSlug,
+    ) -> Result<Option<TodoTargetRecord>, InterfaceError>;
+}
+
 /// Records a commit's exemption from independent review through work's
 /// admission of review evidence (`project/instrukt/spec/feature/work/github-apps`,
 /// Admission of review evidence), for the project the caller stands in. Used
@@ -251,6 +273,7 @@ pub struct CoreWiring {
     pub github_actors: Option<Arc<dyn GitHubActors>>,
     pub session_role: Option<Arc<dyn SessionRoleLookup>>,
     pub todo_existence: Option<Arc<dyn TodoExistence>>,
+    pub todo_target_workspace: Option<Arc<dyn TodoTargetWorkspace>>,
     pub commit_exemption: Option<Arc<dyn CommitExemption>>,
     pub flavor_roles: Option<Arc<dyn FlavorRoles>>,
     pub flavor_schema: Option<Arc<dyn FlavorSchema>>,
@@ -266,6 +289,10 @@ impl std::fmt::Debug for CoreWiring {
             .field("github_actors", &self.github_actors.is_some())
             .field("session_role", &self.session_role.is_some())
             .field("todo_existence", &self.todo_existence.is_some())
+            .field(
+                "todo_target_workspace",
+                &self.todo_target_workspace.is_some(),
+            )
             .field("commit_exemption", &self.commit_exemption.is_some())
             .field("flavor_roles", &self.flavor_roles.is_some())
             .field("flavor_schema", &self.flavor_schema.is_some())

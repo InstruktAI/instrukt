@@ -1264,27 +1264,14 @@ fn prep_only_autostart_holds_at_build_entry_and_resumes_on_release() {
             "Step 1: implement the change.",
         ],
     );
-    project.todo_in_session(
-        "s1",
-        [
-            "artifacts",
-            "write",
-            "gated-change",
-            "plan-review-findings",
-            "Approved.",
-        ],
-    );
-    project.todo_in_session(
-        "s1",
-        [
-            "stamp",
-            "gated-change",
-            "--verdict",
-            "approve",
-            "--phase",
-            "plan_review",
-        ],
-    );
+    project.env.set_env("T3CODE_THREAD_ID", "s1");
+    project
+        .env
+        .instrukt(project.repo.path())
+        .args(["todo", "stamp", "gated-change", "--build-started"])
+        .assert()
+        .failure();
+    project.env.remove_env("T3CODE_THREAD_ID");
 
     let held = project.todo(["show", "gated-change"]);
 

@@ -86,21 +86,7 @@ fn create_work_phase_change(project: &Tracked, slug: &str) {
         "implementation-plan",
         "Step 1: implement the planned work.",
     ]);
-    project.todo([
-        "artifacts",
-        "write",
-        slug,
-        "plan-review-findings",
-        "Approved.",
-    ]);
-    project.todo([
-        "stamp",
-        slug,
-        "--verdict",
-        "approve",
-        "--phase",
-        "plan_review",
-    ]);
+    project.todo(["stamp", slug, "--build-started"]);
 }
 
 /// Creates a held `Idle` todo whose `<slug>/work` worktree exists on disk with

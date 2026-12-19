@@ -500,7 +500,7 @@ impl ReflectionSession<'_> {
                 at: at.into(),
                 outcome: "accepted".into(),
             });
-            super::_ops::maybe_place_work_gate_hold(
+            super::_ops::place_work_gate_hold_after_sign_off(
                 record,
                 &autostart,
                 irreversible_sign_off,
