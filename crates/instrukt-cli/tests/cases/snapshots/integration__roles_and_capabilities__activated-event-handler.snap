@@ -30,6 +30,7 @@ Commands:
   events     Discover producer-declared event types and their schemas
   history    Extract and search retained conversations across computers
   webhooks   Internal signed loopback webhook receiver (installation is separate)
+  ingress    Operator-side Cloudflare Tunnel provisioning and revocation for isolated company guests
   run        Run the runner until stopped
   tick       One runner wake-up, as the OS scheduler invokes it
   ticks      Scheduled tick status

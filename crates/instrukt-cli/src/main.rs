@@ -27,7 +27,8 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{
     agents, backup, blueprint, bugs, company, config, docs, eval, events, feedback, fleet, history,
-    is_safe, mcp, repository, review, runner, secrets, specs, sync, todo, webhooks, workspace,
+    ingress, is_safe, mcp, repository, review, runner, secrets, specs, sync, todo, webhooks,
+    workspace,
 };
 use crate::context::Ctx;
 use instrukt_core::home::Opening;
@@ -96,6 +97,8 @@ enum Command {
     History(history::HistoryArgs),
     /// Internal signed loopback webhook receiver (installation is separate).
     Webhooks(webhooks::WebhooksArgs),
+    /// Operator-side Cloudflare Tunnel provisioning and revocation for isolated company guests.
+    Ingress(ingress::IngressArgs),
     /// Run the runner until stopped.
     Run(runner::RunArgs),
     /// One runner wake-up, as the OS scheduler invokes it.
@@ -463,6 +466,7 @@ fn run() -> ExitCode {
         ),
         Command::History(args) => history::run(args, &mut ctx),
         Command::Webhooks(args) => webhooks::run(args, &mut ctx),
+        Command::Ingress(args) => ingress::run(args, &mut ctx),
         Command::Run(args) => runner::run_run(args, &mut ctx),
         Command::Tick(args) => runner::run_tick(args, &mut ctx),
         Command::Ticks(args) => runner::run_ticks(args, &mut ctx),
@@ -670,6 +674,7 @@ fn init_tracing(command: &Command) -> anyhow::Result<()> {
         Command::Events(_) => "events",
         Command::History(_) => "history",
         Command::Webhooks(_) => "webhooks",
+        Command::Ingress(_) => "ingress",
         Command::Run(_) => "run",
         Command::Tick(_) => "tick",
         Command::Ticks(_) => "ticks",

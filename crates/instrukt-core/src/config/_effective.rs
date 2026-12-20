@@ -59,6 +59,7 @@ fn lookup(value: &Value, path: Option<&str>, env: &Env) -> Result<Value, ConfigE
     super::_webhooks::redact(&mut value);
     super::_conversation_routes::redact(&mut value);
     super::_backup::redact(&mut value);
+    super::_tunnel::redact(&mut value);
     super::_llm::redact(&mut value);
     super::_feedback::redact(&mut value);
     if let Some(apps) = value

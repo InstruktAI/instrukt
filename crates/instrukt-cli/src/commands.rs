@@ -13,6 +13,7 @@ pub mod events;
 pub mod feedback;
 pub mod fleet;
 pub mod history;
+pub mod ingress;
 pub mod is_safe;
 pub mod mcp;
 pub mod repository;

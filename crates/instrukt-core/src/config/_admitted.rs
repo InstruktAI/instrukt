@@ -59,6 +59,8 @@ pub struct Admitted {
     thread_retention: Option<jiff::SignedDuration>,
     /// Whether global `backup` findings withheld home backup admission.
     backup_withheld: bool,
+    /// Whether global `ingress.tunnel` findings withheld outbound tunnel admission.
+    tunnel_withheld: bool,
     /// Whether global `llm` / `llm.screening` findings withheld screening admission.
     llm_screening_withheld: bool,
     /// Whether global `llm` / `llm.transcription` findings withheld transcription admission.
@@ -239,6 +241,7 @@ impl Admitted {
         let mut findings = Vec::new();
         let mut thread_retention = super::_thread_retention::admitted(global_layer.as_ref());
         let mut backup_withheld = false;
+        let mut tunnel_withheld = false;
         let mut llm_screening_withheld = false;
         let mut llm_transcription_withheld = false;
         let mut feedback_withheld = false;
@@ -252,6 +255,7 @@ impl Admitted {
                     findings: found,
                     thread_retention: withhold_retention,
                     backup: withhold_backup,
+                    tunnel: withhold_tunnel,
                     llm_screening: withhold_llm_screening,
                     llm_transcription: withhold_llm_transcription,
                     feedback: withhold_feedback,
@@ -262,6 +266,7 @@ impl Admitted {
                         thread_retention = None;
                     }
                     backup_withheld = withhold_backup;
+                    tunnel_withheld = withhold_tunnel;
                     llm_screening_withheld = withhold_llm_screening;
                     llm_transcription_withheld = withhold_llm_transcription;
                     feedback_withheld = withhold_feedback;
@@ -403,6 +408,7 @@ impl Admitted {
                 conversation_routes,
                 thread_retention,
                 backup_withheld,
+                tunnel_withheld,
                 llm_screening_withheld,
                 llm_transcription_withheld,
                 llm_transcription,
@@ -430,6 +436,13 @@ impl Admitted {
     /// generation while leaving the rest of the global layer admitted.
     pub fn backup_withheld(&self) -> bool {
         self.backup_withheld
+    }
+
+    /// Whether global `ingress.tunnel` findings withheld outbound tunnel
+    /// admission in this generation while leaving the rest of the global layer
+    /// admitted.
+    pub fn tunnel_withheld(&self) -> bool {
+        self.tunnel_withheld
     }
 
     /// Whether global `llm` / `llm.screening` findings withheld screening
@@ -597,6 +610,7 @@ enum MachineLayer {
         findings: Vec<Finding>,
         thread_retention: bool,
         backup: bool,
+        tunnel: bool,
         llm_screening: bool,
         llm_transcription: bool,
         feedback: bool,
@@ -621,6 +635,7 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
     } else if found.iter().all(|f| {
         super::withholds_thread_retention(f)
             || super::withholds_backup(f)
+            || super::withholds_tunnel(f)
             || super::withholds_llm(f)
             || super::withholds_feedback(f)
             || super::withholds_todos(f)
@@ -628,6 +643,7 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
     }) {
         let thread_retention = found.iter().any(super::withholds_thread_retention);
         let backup = found.iter().any(super::withholds_backup);
+        let tunnel = found.iter().any(super::withholds_tunnel);
         let llm_screening = found.iter().any(super::withholds_llm_screening);
         let llm_transcription = found.iter().any(super::withholds_llm_transcription);
         let feedback = found.iter().any(super::withholds_feedback);
@@ -637,6 +653,7 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
             findings: found,
             thread_retention,
             backup,
+            tunnel,
             llm_screening,
             llm_transcription,
             feedback,
@@ -1076,6 +1093,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
     }
@@ -1094,6 +1112,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
         assert_eq!(
@@ -1107,6 +1126,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
     }
@@ -1125,6 +1145,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
         let transcription_finding = finding("llm.transcription.url");
@@ -1139,6 +1160,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
         let root_finding = finding("llm");
@@ -1153,6 +1175,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
     }
@@ -1174,6 +1197,7 @@ mod tests {
                 feedback: false,
                 todos: true,
                 events: false,
+                tunnel: false,
             }
         );
     }
@@ -1195,6 +1219,26 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: true,
+                tunnel: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_machine_layer_with_tunnel_findings_only_withholds_tunnel_alone() {
+        let tunnel_finding = finding("ingress.tunnel.token");
+        assert_eq!(
+            admit_machine_layer(vec![tunnel_finding.clone()]),
+            MachineLayer::Withheld {
+                findings: vec![tunnel_finding],
+                thread_retention: false,
+                backup: false,
+                llm_screening: false,
+                llm_transcription: false,
+                feedback: false,
+                todos: false,
+                events: false,
+                tunnel: true,
             }
         );
     }
@@ -1309,6 +1353,7 @@ mod tests {
             conversation_routes: BTreeMap::new(),
             thread_retention: None,
             backup_withheld: false,
+            tunnel_withheld: false,
             llm_screening_withheld: false,
             llm_transcription_withheld: false,
             llm_transcription: LlmAdmission::Unconfigured,

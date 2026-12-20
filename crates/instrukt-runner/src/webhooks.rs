@@ -881,10 +881,14 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
         return fail_config();
     };
     let signature = header(request, source.signature_header());
-    let mut bytes = Vec::new();
-    if request.as_reader().read_to_end(&mut bytes).is_err() {
-        return (400, "invalid body\n".into());
-    }
+    let bytes = match _protocol::read_bounded_body(
+        request.body_length(),
+        request.as_reader(),
+        _protocol::MAX_SIGNED_WEBHOOK_BODY_BYTES,
+    ) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     if !_protocol::verify(&bytes, signature.as_deref(), &secrets, protocol) {
         return (401, "signature required or invalid\n".into());
     }

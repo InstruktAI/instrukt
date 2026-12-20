@@ -286,11 +286,17 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             .and_then(serde_yaml_ng::Value::as_str)
             .map(str::to_owned)
     };
+    let tunnel = super::_tunnel::events_status_json(request.home, request.env);
+    let ingress_json = if tunnel.is_null() {
+        serde_json::json!({"computer": setting("computer"), "reactions": setting("reactions")})
+    } else {
+        serde_json::json!({"computer": setting("computer"), "reactions": setting("reactions"), "tunnel": tunnel})
+    };
     Ok(merge_status(
         status,
         serde_json::json!({
             "computer": computer,
-            "ingress": {"computer": setting("computer"), "reactions": setting("reactions")},
+            "ingress": ingress_json,
             "enabled_projects": demand.events,
             "github_sweep_only_projects": github_sweep_only_projects,
             "transport": readers,
