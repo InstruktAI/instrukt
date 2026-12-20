@@ -21,8 +21,12 @@ use serde_yaml_ng::Value;
 use super::_company::DeclaredCompanyProcedure;
 use super::_connectors::DeclaredConnector;
 use super::_conversation_routes::AdmittedConversationRoute;
+use super::_email::{EmailAdmission, withholds_email};
 use super::_error::{ConfigError, Finding, FindingKind};
-use super::_layer::{Layer, inspected, read_committed_root_document, read_usable};
+use super::_layer::{
+    Layer, inspected, read_committed_root_document, read_committed_root_document_with_head,
+    read_usable,
+};
 use super::_llm::LlmAdmission;
 use super::_module::Module;
 use super::_secrets::SecretSnapshot;
@@ -90,6 +94,10 @@ pub struct AdmittedCompany {
     pub home_config: Configuration,
     /// The company's home directory.
     pub dir: PathBuf,
+    /// The exact canonical default-branch commit SHA admitted for this company
+    /// home (matching the `company.yaml` read), used to pin committed template
+    /// overrides to the same revision.
+    pub committed_head: Option<String>,
     /// The connectors it declared, as its document declares them.
     pub connectors: Vec<DeclaredConnector>,
     /// Optional committed IANA timezone identifier for scheduled procedures.
@@ -97,6 +105,10 @@ pub struct AdmittedCompany {
     /// Committed company procedures declared in `company.yaml`,
     /// sorted by entry key.
     pub procedures: Vec<DeclaredCompanyProcedure>,
+    /// Outbound transactional SMTP admission for this company home, kept
+    /// separate from [`AdmittedCompany::secrets`] so SMTP key rotation or
+    /// withholding never restarts or affects messaging connectors.
+    pub email: EmailAdmission,
     /// Optional per-company jailed runtime configuration (`jailed_runtime`).
     pub jailed_runtime: Option<super::JailedRuntimeConfig>,
     /// Each `${NAME}` reference its connectors make, resolved from its own
@@ -319,7 +331,8 @@ impl Admitted {
                 None => admit_company(home, &name, &agents, given),
             };
             match admitted {
-                Ok(Some(mut company)) => {
+                Ok(Some((mut company, company_findings))) => {
+                    findings.extend(company_findings);
                     if !company.connectors.is_empty()
                         && let Some(finding) = super::_validate::connector_nats_finding(
                             home,
@@ -659,18 +672,18 @@ fn admit_company(
     name: &ProjectSlug,
     agents: &Arc<Agents>,
     given: Given<'_>,
-) -> Result<Option<AdmittedCompany>, Vec<Finding>> {
+) -> Result<Option<(AdmittedCompany, Vec<Finding>)>, Vec<Finding>> {
     let dir = home.company_dir(name);
     let layer = Layer::company(name.clone());
     let document = layer.path(home);
-    let value = read_committed_root_document(&dir, super::COMPANY_DOCUMENT)
+    let loaded = read_committed_root_document_with_head(&dir, super::COMPANY_DOCUMENT)
         .and_then(|found| {
             found
-                .map(|doc| inspected(&layer, &document, doc.value))
+                .map(|(head, doc)| Ok((head, inspected(&layer, &document, doc.value)?)))
                 .transpose()
         })
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
-    let Some(value) = value else {
+    let Some((committed_head, value)) = loaded else {
         return Ok(None);
     };
     let secrets = SecretSnapshot::read(home, &SecretSource::Company(name.clone()));
@@ -679,12 +692,19 @@ fn admit_company(
         ..given
     };
     // Every finding the document has is reported together, the secrets it
-    // references among them.
+    // references among them. Invalid `email` findings withhold outbound email
+    // alone without rejecting unrelated connectors, MCP servers, or procedures.
     let found = findings_given(home, &layer, &document, &value, given)
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
-    if !found.is_empty() {
-        return Err(found);
+    let (email_findings, other_findings): (Vec<Finding>, Vec<Finding>) =
+        found.into_iter().partition(withholds_email);
+    if !other_findings.is_empty() {
+        let mut all = other_findings;
+        all.extend(email_findings);
+        return Err(all);
     }
+    let email = super::_email::admit_company_email(&value, &email_findings, &secrets)
+        .map_err(|error| vec![unreadable(document.clone(), &error)])?;
     let config = Configuration::company_from_value(home, name, &value)
         .map_err(|error| vec![unreadable(document.clone(), &error)])?
         .pinned(agents);
@@ -726,13 +746,6 @@ fn admit_company(
         .jailed_runtime()
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
     let mut resolved = std::collections::BTreeMap::new();
-    if let Some(jailed) = jailed_runtime.as_ref() {
-        for candidate in &jailed.candidates {
-            if let Ok(secret) = secrets.resolve(&candidate.api_key) {
-                resolved.insert(candidate.api_key.clone(), secret);
-            }
-        }
-    }
     for declared in &connectors {
         let Some(kind) = super::_connectors::declaration(&declared.kind) else {
             continue;
@@ -754,17 +767,22 @@ fn admit_company(
             }
         }
     }
-    Ok(Some(AdmittedCompany {
-        name: name.clone(),
-        config,
-        home_config,
-        dir,
-        connectors,
-        timezone,
-        procedures,
-        jailed_runtime,
-        secrets: AdmittedSecrets(resolved),
-    }))
+    Ok(Some((
+        AdmittedCompany {
+            name: name.clone(),
+            config,
+            home_config,
+            dir,
+            committed_head: Some(committed_head),
+            connectors,
+            timezone,
+            procedures,
+            email,
+            jailed_runtime,
+            secrets: AdmittedSecrets(resolved),
+        },
+        email_findings,
+    )))
 }
 
 /// The published project of `record`, whose layer read `value` (`None`:

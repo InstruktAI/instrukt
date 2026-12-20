@@ -5,6 +5,7 @@
 //! `speaker` for `instrukt mcp`.
 pub mod connector_host;
 pub mod conversations;
+pub mod mail;
 pub mod proposals;
 
 /// How a connector kind is built once for a process, from its environment,

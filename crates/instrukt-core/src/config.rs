@@ -15,6 +15,7 @@ mod _autostart;
 mod _backup;
 mod _capabilities;
 mod _channel;
+mod _committed;
 mod _company;
 mod _company_document;
 mod _connectors;
@@ -22,6 +23,7 @@ mod _conversation_routes;
 mod _disk_headroom;
 mod _edit;
 mod _effective;
+mod _email;
 mod _error;
 mod _features;
 mod _feedback;
@@ -75,6 +77,7 @@ pub use _capabilities::{
     ProjectedService, committed_company_capabilities,
 };
 pub use _channel::{CHANNEL_KEY, ReleaseChannel};
+pub use _committed::committed_tree_blob;
 pub use _company::{DeclaredCompanyProcedure, Member, Members};
 pub use _company_document::{COMPANY_DOCUMENT, write_company_settings};
 pub use _connectors::{
@@ -93,6 +96,10 @@ pub use _disk_headroom::{
     MIN_DISK_HEADROOM_FLOOR_GIB, RUNNER_DISK_HEADROOM_FLOOR_KEY,
 };
 pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
+pub use _email::{
+    DEFAULT_EMAIL_TLS, EMAIL_KEY, EmailAdmission, EmailConfig, EmailTlsMode, has_control_chars,
+    parse_mailbox, withholds_email,
+};
 pub use _error::{ConfigError, Finding, FindingDoor, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};
 pub use _feedback::{

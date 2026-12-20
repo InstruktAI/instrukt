@@ -452,6 +452,16 @@ in `project/instrukt/spec/domain/configuration`. The admitted thresholds
 apply to `project/instrukt/spec/feature/runner/host-resource-admission`
 independently of backup settings.
 
+`email` (required `host`, `port`, `username`, `${NAME}` `password` resolved
+strictly from the company home's `secrets.env`, and `from`; optional `tls:
+starttls | implicit` defaulting to `starttls`, and optional `reply_to`) is
+**company home only** (`project/instrukt/spec/feature/configuration/company-homes`,
+`project/instrukt/spec/feature/company/mail-delivery`). Company settings schema
+version `9` adds `email` while reading older supported company documents in
+memory without rewriting them. Invalid `email` settings or an unresolved
+`email.password` withhold outbound email admission alone while leaving unrelated
+company connectors, MCP servers, and procedures admitted.
+
 `github.org` (the login of a GitHub organisation) is global only. It names the
 organisation that owns the company home repositories this computer adds, and
 what it may hold is stated with company home generation
@@ -497,8 +507,8 @@ Scheduled procedures;
 `project/instrukt/spec/feature/runner/procedure-subscription-routing`).
 
 <!-- planned:jailed-runtime -->
-`jailed_runtime` (company home only, introduced in company schema v9; additive
-forward conversion from v7/v8) declares a company's ordered `candidates` list
+`jailed_runtime` (company home only, introduced in company schema v10; additive
+forward conversion from v7/v8/v9) declares a company's ordered `candidates` list
 of API-key provider/model entries (`provider`, `model`, `${NAME}` `api_key`
 resolved strictly from that company's protected `secrets.env`, optional
 `base_url`), optional `image`, and optional trusted guest `cli_tools`

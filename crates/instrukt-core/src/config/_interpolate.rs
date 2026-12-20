@@ -24,6 +24,7 @@ pub(super) fn stored_reference(path: &str) -> bool {
         "ingress.conversations",
         "members",
         "connectors",
+        "email",
         "mcp",
         "mcp_clients",
         "backup",

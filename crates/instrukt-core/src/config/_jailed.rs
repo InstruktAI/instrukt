@@ -539,6 +539,25 @@ pub(super) fn jailed_runtime_schema() -> serde_json::Value {
     })
 }
 
+/// Redacts any literal (non-`${NAME}` reference) `api_key` values under
+/// `jailed_runtime.candidates` before config inspection output.
+pub(super) fn redact(value: &mut Value) {
+    let Some(candidates) = value
+        .get_mut(JAILED_RUNTIME_KEY)
+        .and_then(|j| j.get_mut("candidates"))
+        .and_then(Value::as_sequence_mut)
+    else {
+        return;
+    };
+    for candidate in candidates {
+        if let Some(api_key) = candidate.get_mut("api_key")
+            && !api_key.as_str().is_some_and(super::is_secret_reference)
+        {
+            *api_key = Value::String("[redacted]".into());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
