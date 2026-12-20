@@ -359,6 +359,10 @@ pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
         ["run"] => D::excluded(A::RunnerExecute, Write, false),
         ["tick"] => D::excluded(A::RunnerExecute, Write, false),
         ["webhooks", "serve"] => D::excluded(A::RunnerExecute, Read, true),
+        ["ingress", "provision"] => {
+            D::write(A::InstallationWrite, G::IngressProvision).opening(Quiet)
+        }
+        ["ingress", "revoke"] => D::write(A::InstallationWrite, G::IngressRevoke).opening(Quiet),
         _ => return None,
     })
 }

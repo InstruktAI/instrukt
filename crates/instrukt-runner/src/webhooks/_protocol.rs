@@ -131,6 +131,30 @@ fn strict_form(body: &[u8]) -> Result<Map<String, Value>, ()> {
     serde_json::from_str(&fields[0].1).map_err(|_| ())
 }
 
+/// Maximum request body size accepted by generic signed webhook endpoints before
+/// HMAC verification (`single-ingress-webhook-termination`).
+pub const MAX_SIGNED_WEBHOOK_BODY_BYTES: usize = 5 * 1024 * 1024;
+
+pub(super) fn read_bounded_body(
+    declared_length: Option<usize>,
+    reader: &mut dyn std::io::Read,
+    max_bytes: usize,
+) -> Result<Vec<u8>, (u16, String)> {
+    use std::io::Read as _;
+    if declared_length.is_some_and(|len| len > max_bytes) {
+        return Err((413, "payload too large\n".into()));
+    }
+    let mut bytes = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    if reader.take(limit).read_to_end(&mut bytes).is_err() {
+        return Err((400, "invalid body\n".into()));
+    }
+    if bytes.len() > max_bytes {
+        return Err((413, "payload too large\n".into()));
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SigningSecrets, WebhookProtocol, WebhookSource, decode, strict_form, verify};
@@ -247,5 +271,28 @@ mod tests {
         ]
         "#);
         Ok(())
+    }
+
+    #[test]
+    fn read_bounded_body_rejects_declared_and_streamed_oversize_payloads() {
+        let mut exact = std::io::Cursor::new(vec![b'a'; 8]);
+        assert_eq!(
+            super::read_bounded_body(Some(8), &mut exact, 8)
+                .unwrap()
+                .len(),
+            8
+        );
+
+        let mut declared_over = std::io::Cursor::new(vec![b'a'; 4]);
+        assert_eq!(
+            super::read_bounded_body(Some(9), &mut declared_over, 8),
+            Err((413, "payload too large\n".into()))
+        );
+
+        let mut streamed_over = std::io::Cursor::new(vec![b'a'; 9]);
+        assert_eq!(
+            super::read_bounded_body(None, &mut streamed_over, 8),
+            Err((413, "payload too large\n".into()))
+        );
     }
 }

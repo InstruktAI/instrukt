@@ -418,7 +418,10 @@ fn discover_under(
                 .map(|port| receiver_unit(&request, port))
                 .collect(),
             // Graphify, runtime projects, and platform docs are no services of any scheduler.
-            ResourceKind::Graphify | ResourceKind::RuntimeProject | ResourceKind::PlatformDocs => {
+            ResourceKind::Graphify
+            | ResourceKind::RuntimeProject
+            | ResourceKind::PlatformDocs
+            | ResourceKind::Tunnel => {
                 vec![]
             }
         };

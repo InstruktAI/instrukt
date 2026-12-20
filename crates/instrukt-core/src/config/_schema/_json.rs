@@ -675,5 +675,6 @@ fn json_shape(shape: Shape, layer: LayerKind) -> serde_json::Value {
         Shape::Feedback => super::super::_feedback::json_schema(),
         Shape::ReleaseChannel => super::super::_channel::json_schema(),
         Shape::RunnerNotify => super::super::_notify::json_schema(),
+        Shape::IngressTunnel => super::super::_tunnel::json_schema(),
     }
 }

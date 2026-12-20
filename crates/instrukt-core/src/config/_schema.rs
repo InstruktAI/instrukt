@@ -224,6 +224,8 @@ enum Shape {
     ReleaseChannel,
     /// Anomaly and standing-wait notification route (`runner.notify`).
     RunnerNotify,
+    /// Outbound-only Cloudflare Tunnel settings (`ingress.tunnel`).
+    IngressTunnel,
 }
 
 enum Node {
@@ -319,6 +321,7 @@ fn schema() -> Node {
                 ("reactions", Leaf(GlobalOnly, Shape::MachineId)),
                 ("url", Leaf(GlobalOnly, Shape::IngressUrl)),
                 ("conversations", Leaf(GlobalOnly, Shape::ConversationRoutes)),
+                ("tunnel", Leaf(GlobalOnly, Shape::IngressTunnel)),
             ]),
         ),
         (
@@ -724,6 +727,7 @@ fn check_shape(
         Shape::Feedback => super::_feedback::check(value, path, out),
         Shape::ReleaseChannel => super::_channel::check(value, path, out),
         Shape::RunnerNotify => super::_notify::check(value, path, out),
+        Shape::IngressTunnel => super::_tunnel::check(value, path, out),
         Shape::WatchList => match value.as_sequence() {
             Some(seq) => {
                 for (i, item) in seq.iter().enumerate() {

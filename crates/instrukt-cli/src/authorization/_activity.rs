@@ -161,6 +161,11 @@ fn extract_subject(
         SpecsReserve => raw_first(leaf, "slug"),
         BugsSuppress | BugsUnsuppress => raw_first(leaf, "id").or_else(|| raw_first(leaf, "key")),
         RepoCommit => raw_first(leaf, "todo"),
+        IngressProvision | IngressRevoke => raw_first(leaf, "hostname").or_else(|| {
+            let company = raw_first(leaf, "company")?;
+            let zone = raw_first(leaf, "zone")?;
+            Some(format!("{company}@{zone}"))
+        }),
         _ => None,
     }
 }

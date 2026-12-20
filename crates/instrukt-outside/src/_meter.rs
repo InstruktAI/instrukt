@@ -56,13 +56,17 @@ pub enum ChargeRule {
     /// while counting every status (including `304 Not Modified`) as charged per
     /// GitHub's conditional-request documentation.
     GitHubUnauthenticated,
+    /// Cloudflare v4 API: every request is charged; parses IETF `ratelimit` /
+    /// `ratelimit-policy` headers (`"policy";r=<remaining>;t=<reset_secs>` and
+    /// `"policy";q=<quota>;w=<window_secs>`) when present.
+    Cloudflare,
 }
 
 impl ChargeRule {
     /// Whether an HTTP response with `status` is charged under this rule.
     pub const fn is_charged(self, status: u16) -> bool {
         match self {
-            Self::AllCharged | Self::GitHubUnauthenticated => true,
+            Self::AllCharged | Self::GitHubUnauthenticated | Self::Cloudflare => true,
             Self::GitHub => status != 304,
         }
     }
@@ -207,6 +211,7 @@ impl CallMeter {
             ChargeRule::GitHub | ChargeRule::GitHubUnauthenticated => {
                 parse_github_allowance(headers, &key.caller, now)
             }
+            ChargeRule::Cloudflare => parse_cloudflare_allowance(headers, &key.caller, now),
             ChargeRule::AllCharged => (String::new(), None),
         };
         let hour_utc = format_hour_utc(now);
@@ -366,6 +371,76 @@ fn parse_github_allowance(
         marked_at: now.to_string(),
     };
     (resource, Some((reset_ts.to_string(), mark)))
+}
+
+/// Extracts Cloudflare's IETF `ratelimit` / `ratelimit-policy` headers
+/// (`"default";r=<remaining>;t=<seconds>` and `"default";q=<limit>;w=<seconds>`)
+/// and marks the allowance window when remaining capacity meets
+/// [`ALLOWANCE_ALERT_DIVISOR`].
+fn parse_cloudflare_allowance(
+    headers: &HeaderMap,
+    caller: &str,
+    now: Timestamp,
+) -> (String, Option<(String, AllowanceValue)>) {
+    let Some(rl) = header_str(headers, "ratelimit") else {
+        return (String::new(), None);
+    };
+    let Some(policy) = header_str(headers, "ratelimit-policy") else {
+        return (String::new(), None);
+    };
+    let (resource, remaining, reset_delta) = parse_ietf_ratelimit(rl);
+    let (_, limit_total, _) = parse_ietf_ratelimit(policy);
+    let (Some(limit_total), Some(remaining), Some(reset_delta)) =
+        (limit_total, remaining, reset_delta)
+    else {
+        return (resource, None);
+    };
+    let Ok(delta) = i64::try_from(reset_delta) else {
+        return (resource, None);
+    };
+    let Some(reset_secs) = now.as_second().checked_add(delta) else {
+        return (resource, None);
+    };
+    let Ok(reset_ts) = Timestamp::from_second(reset_secs) else {
+        return (resource, None);
+    };
+    if limit_total == 0 || remaining.saturating_mul(ALLOWANCE_ALERT_DIVISOR) > limit_total {
+        return (resource, None);
+    }
+    let mark = AllowanceValue {
+        limit_total,
+        remaining,
+        trigger_caller: caller.to_owned(),
+        marked_at: now.to_string(),
+    };
+    (resource, Some((reset_ts.to_string(), mark)))
+}
+
+/// Parses `"policy";r=120;t=45` or `"policy";q=1200;w=300` into `(policy, r_or_q, t_or_w)`.
+fn parse_ietf_ratelimit(raw: &str) -> (String, Option<u64>, Option<u64>) {
+    let first_item = raw.split(',').next().unwrap_or(raw).trim();
+    let mut parts = first_item.split(';');
+    let resource = parts
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches('"')
+        .to_owned();
+    let mut count = None;
+    let mut seconds = None;
+    for param in parts {
+        let Some((k, v)) = param.trim().split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim().parse::<u64>().ok();
+        match key {
+            "r" | "q" => count = val,
+            "t" | "w" => seconds = val,
+            _ => {}
+        }
+    }
+    (resource, count, seconds)
 }
 
 fn merge_allowance(
@@ -559,5 +634,41 @@ mod tests {
         assert_eq!(snap.counts[0].hour_utc, "2026-12-08T14:00:00Z");
         assert!(snap.counts[0].charged);
         assert_eq!(snap.counts[0].count, 1);
+    }
+
+    #[test]
+    fn cloudflare_allowance_parses_ietf_ratelimit_headers_within_threshold() {
+        let meter = CallMeter::new();
+        let key = CallKey::new(
+            "cloudflare",
+            "https://api.cloudflare.com",
+            "ingress.provision",
+        );
+        let t1 = ts("2026-12-20T14:00:00.123456789Z");
+        let t2 = ts("2026-12-20T14:00:00.987654321Z");
+        let t3 = ts("2026-12-20T14:00:01.250000000Z");
+
+        for (now, rem, reset_delta) in [(t1, 200, 120), (t2, 199, 120), (t3, 198, 119)] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "ratelimit-policy",
+                HeaderValue::from_static("\"default\";q=1200;w=300"),
+            );
+            headers.insert(
+                "ratelimit",
+                HeaderValue::from_str(&format!("\"default\";r={rem};t={reset_delta}")).unwrap(),
+            );
+            meter.record_http_response(&key, ChargeRule::Cloudflare, 200, &headers, now);
+        }
+
+        let snap = meter.drain();
+        assert_eq!(snap.counts.len(), 1);
+        assert_eq!(snap.counts[0].resource, "default");
+        assert_eq!(snap.counts[0].count, 3);
+        assert!(snap.counts[0].charged);
+        assert_eq!(snap.allowances.len(), 1);
+        assert_eq!(snap.allowances[0].limit_total, 1200);
+        assert_eq!(snap.allowances[0].remaining, 198);
+        assert_eq!(snap.allowances[0].reset_at, "2026-12-20T14:02:00Z");
     }
 }

@@ -50,6 +50,7 @@ mod _secrets;
 mod _skill_values;
 mod _sweep;
 mod _thread_retention;
+mod _tunnel;
 mod _url;
 mod _validate;
 mod _webhooks;
@@ -163,6 +164,10 @@ pub use _schema::{
 pub use _skill_values::SkillValues;
 pub use _sweep::{DEFAULT_SWEEP, MIN_SWEEP, RUNNER_SWEEP_KEY, SweepRefusal, default_sweep_text};
 pub use _thread_retention::withholds_thread_retention;
+pub use _tunnel::{
+    DEFAULT_TUNNEL_IMAGE, DEFAULT_TUNNEL_METRICS_PORT, INGRESS_TUNNEL_KEY, TunnelAdmission,
+    TunnelConfig, inspect_global_tunnel, withholds_tunnel,
+};
 pub use _validate::{
     connector_nats_finding, connector_procedure_finding, connector_role_procedure_finding,
     validate, validate_local,

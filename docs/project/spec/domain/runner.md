@@ -2449,6 +2449,8 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 - **Independent retained reactions** — `project/instrukt/spec/feature/runner/event-consumers`.
 - **Signed project and company sources** — `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`.
 - **Single cluster intake** — `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`.
+
+- **Outbound tunnel ingress** — [project/instrukt/spec/feature/runner/outbound-tunnel-ingress](../feature/runner/outbound-tunnel-ingress.md) — per-company outbound-only Cloudflare Tunnel provisioning, fail-closed loopback routing, revocation, and guest tunnel health visibility without inbound ports.
 - **GitHub provider translation** — `project/instrukt/spec/feature/runner/github-webhook-normalization`.
 - **Enablement-driven infrastructure** — `project/instrukt/spec/feature/runner/module-installation`.
 - **Continuing procedure responsibility** — `project/instrukt/spec/feature/runner/procedure-standing-agent`.

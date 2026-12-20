@@ -581,6 +581,25 @@ the destination and provider registration in
 that request only. Event reaction placement is independent. A connector
 that opens its own connection requires no route.
 
+Global-only `ingress.tunnel` configures an isolated Linux ingress guest's
+outbound-only Cloudflare Tunnel
+(`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`):
+
+- `ingress.tunnel.token` (required): exact `${NAME}` reference resolved from
+  the machine's owner-only `~/.instrukt/secrets.env` (never a literal value;
+  literal values are rejected by validation and redacted in effective display).
+- `ingress.tunnel.image` (optional): pinned multi-architecture `cloudflared`
+  container image reference with an explicit non-`:latest` tag or digest.
+- `ingress.tunnel.metrics_port` (optional): non-zero loopback (`127.0.0.1`)
+  port for `cloudflared` readiness checks (`GET /ready`).
+
+`ingress.tunnel` requires `ingress.computer`, `ingress.port` (TCP port
+`1..=65535`, matching `--receiver-port` on `instrukt ingress provision`,
+default `8787`), and a strictly `https://` `ingress.url` without credentials,
+path, query, or fragment. A finding under `ingress.tunnel` withholds tunnel
+admission alone while leaving unrelated machine capabilities and modules
+admitted.
+
 Project identities and checkouts and company homes needed for activation must
 exist on the activating computer: the emitting computer for its own events, the
 reacting computer for external facts. The ingress needs each declaring home's

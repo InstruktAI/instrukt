@@ -153,7 +153,8 @@ fn findings_in_scope(
         let fb_secrets = value
             .get(super::_feedback::FEEDBACK_KEY)
             .is_some_and(super::_feedback::needs_secret_snapshot);
-        let machine_secrets = (backup.is_some() || llm.is_some() || fb_secrets)
+        let tunnel_secrets = super::_tunnel::needs_secret_snapshot(value);
+        let machine_secrets = (backup.is_some() || llm.is_some() || fb_secrets || tunnel_secrets)
             .then(|| super::_secrets::SecretSnapshot::read(home, &super::SecretSource::Machine));
         if let Some(secrets) = machine_secrets.as_ref() {
             if let Some(backup) = backup {
@@ -161,6 +162,9 @@ fn findings_in_scope(
             }
             if let Some(llm) = llm {
                 super::_llm::check_secrets(llm, secrets, &mut found);
+            }
+            if tunnel_secrets {
+                super::_tunnel::check_prerequisites(value, secrets, &mut found);
             }
         }
         super::_feedback::check_global_prerequisites(

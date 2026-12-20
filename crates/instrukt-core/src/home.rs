@@ -533,6 +533,13 @@ impl Home {
         self.root.join("locks")
     }
 
+    /// `~/.instrukt/state/tunnel.token` — `0600` regenerable single-token file
+    /// bind-mounted read-only into the guest's `cloudflared` container via
+    /// `--token-file` (never mounted from the full `secrets.env`).
+    pub fn tunnel_token_file(&self) -> PathBuf {
+        self.state_dir().join("tunnel.token")
+    }
+
     /// `~/.instrukt/state/publication/outputs/` — where an earlier release
     /// kept a record per project; the first sync that publishes a project
     /// deletes its record there unparsed.
@@ -578,6 +585,7 @@ mod tests {
             home.backup_staleness_notified_file(),
             home.self_update_state_file(),
             home.self_update_lock_file(),
+            home.tunnel_token_file(),
             home.signing_dir(),
             home.signing_keychain_file(),
             home.signing_unlock_secret_file(),

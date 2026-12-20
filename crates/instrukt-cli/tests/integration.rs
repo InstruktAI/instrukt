@@ -108,6 +108,8 @@ mod mcp_access;
 mod message_attachments;
 #[path = "cases/module-installation.rs"]
 mod module_installation;
+#[path = "cases/outbound-tunnel-ingress.rs"]
+mod outbound_tunnel_ingress;
 #[path = "cases/outside-calls.rs"]
 mod outside_calls;
 #[path = "cases/owned-files.rs"]

@@ -44,6 +44,17 @@ content out of access logs (`sdlc/policy/security-awareness`). An unavailable
 verification or handoff returns a temporary failure. An authenticated
 activity that addresses nobody needs no handoff.
 
+For an isolated company guest (`project/instrukt/design/architecture/company-hosting`),
+the public edge role may be fulfilled by an outbound-only managed Cloudflare
+Tunnel (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`) instead
+of a local host reverse proxy. In that topology, Cloudflare's edge terminates
+TLS and supplies zone-level abuse and rate protection, the tunnel's allowlisted
+ingress rules forward only `/hooks/inbound/*` (and any explicitly declared
+public connector prefixes) with authorization headers and bodies intact while
+closing all other paths as not found, the loopback receiver continues enforcing
+request size, concurrency, and duration limits inside the guest, and neither
+tunnel logs nor edge logging record authorization headers or message payloads.
+
 The admitted service manager holds the listening socket across receiver restarts
 and passes it to each process. Connections queue during restart within provider
 timeouts. The receiver outlives stopped/restarting `run` or scheduled tick;

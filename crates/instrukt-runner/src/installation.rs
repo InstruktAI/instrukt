@@ -16,6 +16,7 @@ pub(crate) mod _rotation;
 mod _services;
 mod _stores;
 mod _transcription;
+mod _tunnel;
 mod _upgrade;
 use crate::install::{Scheduler, WakeUp};
 pub use _demand::CommandDemand;
@@ -87,6 +88,8 @@ pub enum ResourceKind {
     RuntimeProject,
     #[serde(rename = "platform docs")]
     PlatformDocs,
+    #[serde(rename = "outbound tunnel")]
+    Tunnel,
 }
 impl ResourceKind {
     pub fn name(self) -> &'static str {
@@ -100,6 +103,7 @@ impl ResourceKind {
             Self::Runner => "runner service",
             Self::RuntimeProject => "runtime project",
             Self::PlatformDocs => "platform docs",
+            Self::Tunnel => "outbound tunnel",
         }
     }
 }
@@ -452,10 +456,11 @@ pub fn converge(request: &Request<'_>) -> Result<Report, InstallationError> {
             );
         }
     }
-    if !matches!(request.scope, InstallScope::Todos | InstallScope::History)
-        && let Err(error) = receiver(request, &demand, &mut report)
-    {
-        report.finding("receiver", error);
+    if !matches!(request.scope, InstallScope::Todos | InstallScope::History) {
+        if let Err(error) = receiver(request, &demand, &mut report) {
+            report.finding("receiver", error);
+        }
+        _tunnel::converge(request, demand.complete, &mut report);
     }
     fleet_permissions(request, &demand, &mut report);
     if request.scope == InstallScope::All
