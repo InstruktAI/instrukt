@@ -97,7 +97,7 @@ pub use _disk_headroom::{
 pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
 pub use _email::{
     DEFAULT_EMAIL_TLS, EMAIL_KEY, EmailAdmission, EmailConfig, EmailTlsMode, has_control_chars,
-    inspect_company_email, parse_mailbox, withholds_email,
+    parse_mailbox, withholds_email,
 };
 pub use _error::{ConfigError, Finding, FindingDoor, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};

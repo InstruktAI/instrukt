@@ -10,11 +10,8 @@ use serde_yaml_ng::Value;
 
 use super::_error::{ConfigError, Finding, FindingDoor, FindingKind};
 use super::_interpolate::{join, key_text};
-use super::_layer::{Layer, inspected, read_committed_root_document_with_head};
 use super::_schema::{KeyFinding, NON_BLANK_PATTERN, PortWire, company_secret_field, schema_for};
-use super::_secrets::{SecretSnapshot, SecretSource, SecretValue, reference};
-use crate::home::Home;
-use crate::ids::ProjectSlug;
+use super::_secrets::{SecretSnapshot, SecretValue, reference};
 
 /// The top-level company-home key holding outbound SMTP configuration.
 pub const EMAIL_KEY: &str = "email";
@@ -411,38 +408,6 @@ pub(super) fn admit_company_email(
         None => EmailAdmission::Unconfigured,
     };
     Ok((value.clone(), admission))
-}
-
-/// Inspects a company home's committed `email` declaration directly against its
-/// company-home `secrets.env`.
-pub fn inspect_company_email(
-    home: &Home,
-    company: &ProjectSlug,
-) -> Result<EmailAdmission, ConfigError> {
-    let dir = home.company_dir(company);
-    let layer = Layer::company(company.clone());
-    let path = layer.path(home);
-    let Some((_, doc)) = read_committed_root_document_with_head(&dir, super::COMPANY_DOCUMENT)?
-    else {
-        return Ok(EmailAdmission::Unconfigured);
-    };
-    let inspected_doc = inspected(&layer, &path, doc.value)?;
-    let Some(raw) = inspected_doc.get(EMAIL_KEY).filter(|v| !v.is_null()) else {
-        return Ok(EmailAdmission::Unconfigured);
-    };
-    let secrets = SecretSnapshot::read(home, &SecretSource::Company(company.clone()));
-    let mut key_findings = Vec::new();
-    check(raw, EMAIL_KEY, &mut key_findings);
-    check_secrets(raw, &secrets, &mut key_findings);
-    if !key_findings.is_empty() {
-        let findings = key_findings
-            .into_iter()
-            .map(|finding| finding.into_finding(path.clone()))
-            .collect();
-        return Ok(EmailAdmission::Withheld(findings));
-    }
-    let config = parse_with_secrets(raw, &secrets)?;
-    Ok(EmailAdmission::Admitted(Box::new(config)))
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]

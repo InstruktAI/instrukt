@@ -186,9 +186,6 @@ pub(crate) fn read(path: &Path) -> Result<Option<Document>, ConfigError> {
     Ok(Some(Document { bytes, value }))
 }
 
-/// The mode git records a symbolic link with.
-const LINK_MODE: &str = "120000";
-
 /// Returns the canonicalized `git rev-parse --git-common-dir` of `dir`, or
 /// `None` when `dir` is outside any git repository.
 fn git_common_dir(dir: &Path) -> Result<Option<PathBuf>, ConfigError> {
@@ -321,62 +318,17 @@ pub(crate) fn committed_root_document_with_head(
             source: std::io::Error::other(format!("canonical branch `{reference}` has no commit")),
         });
     }
-    let listing = git::run_bytes(repo_root, ["ls-tree", "-z", tip, "--", file_name])?;
-    if listing.is_empty() {
-        return Ok(None);
-    }
-    let mut blob_object: Option<String> = None;
-    for record in listing.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-        let record = std::str::from_utf8(record).map_err(|_| ConfigError::Read {
-            path: path.clone(),
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "non-UTF-8 git ls-tree output",
-            ),
-        })?;
-        let Some((meta, entry_path)) = record.split_once('\t') else {
-            continue;
-        };
-        if entry_path != file_name {
-            continue;
-        }
-        let mut parts = meta.split(' ');
-        let (Some(mode), Some(kind), Some(object)) = (parts.next(), parts.next(), parts.next())
-        else {
-            return Err(ConfigError::Read {
-                path,
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("malformed git ls-tree entry for `{file_name}`"),
-                ),
-            });
-        };
-        if mode == LINK_MODE {
-            return Err(if file_name == _company_document::COMPANY_DOCUMENT {
+    let bytes = super::_committed::committed_tree_blob(repo_root, tip, file_name).map_err(
+        |err| match err {
+            ConfigError::LinkedDocument { path }
+                if file_name == _company_document::COMPANY_DOCUMENT =>
+            {
                 ConfigError::LinkedCompanyDocument { path }
-            } else {
-                ConfigError::LinkedDocument { path }
-            });
-        }
-        if kind != "blob" || !matches!(mode, "100644" | "100755") || object.is_empty() {
-            return Err(ConfigError::Read {
-                path,
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!(
-                        "committed `{file_name}` in `{reference}` is not a regular file (`{mode} {kind}`)"
-                    ),
-                ),
-            });
-        }
-        blob_object = Some(object.to_owned());
-        break;
-    }
-    let Some(object) = blob_object else {
-        return Ok(None);
-    };
-    let bytes = git::run_bytes(repo_root, ["cat-file", "blob", &object])?;
-    Ok(Some((tip.to_owned(), bytes)))
+            }
+            other => other,
+        },
+    )?;
+    Ok(bytes.map(|b| (tip.to_owned(), b)))
 }
 
 /// Reads a root configuration file (`file_name`, such as `instrukt.yaml` or
