@@ -142,12 +142,12 @@ human follow-up, or verified:
 
 - **Shipped public help-desk procedure:** Instrukt ships a delivered jailed
   public help-desk procedure available to every company home declaring public
-  documentation listing and retrieval (`docs: index` and `docs: get`) as its
-  sole allowed proxy tools under
-  `project/instrukt/spec/feature/runner/procedure-isolation`, answering only
-  from `public` knowledge
-  (`project/instrukt/spec/feature/docs/progressive-retrieval`) and any
-  guest-supplied verified customer context.
+  documentation listing and retrieval (`docs: index` and `docs: get`) alongside
+  the explicit deterministic human hand-over action as its sole default allowed
+  proxy tools under `project/instrukt/spec/feature/runner/procedure-isolation`
+  — exposing no non-public documentation (`project/instrukt/spec/feature/docs/progressive-retrieval`)
+  and no other company or customer-scoped tools by default — answering only
+  from `public` knowledge and any guest-supplied verified customer context.
 - **Company-authored elevated procedures:** A company may configure a public
   connector to run its own company-authored jailed procedure (or local
   override) declaring additional allowlisted guest tools for authenticated
