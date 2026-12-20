@@ -124,6 +124,13 @@ be absent outside that runtime and does not change runtime selection.
   global `llm.screening` and resolved optional `api_key` secret);
   global `llm.transcription` admission (withheld alone when invalid, keeping
   `llm.screening`, `modules.todos`, and company conversations unaffected);
+<!-- planned:outbound-email -->
+  company-only `email` outbound SMTP configuration and company-home
+  `secrets.env` password resolution (`EmailAdmission`, withheld alone when
+  invalid or unresolved so unrelated connectors, MCP, and procedures remain
+  admitted, keeping `email.password` out of connector secret maps and redacting
+  any literal value on read);
+<!-- /planned:outbound-email -->
   schema versions and migration; the effective configuration;
   revisions and safe patching; interpolation (keeping `backup` secret references
   as stored references and redacting non-reference credentials); validation of

@@ -224,6 +224,36 @@ onboarded company runs step 11, then step 7, then step 10.
    When the company's messaging app has no kind there, the company cannot be
    reached in its messaging yet: report that as unfinished and continue with
    the services.
+<!-- planned:outbound-email -->
+   - **Configure outbound transactional email (when platform flows need it).**
+     Deterministic platform flows (such as public help-desk email-wall
+     verification links, late website-widget replies, or owner notifications
+     for companies without a messaging platform) send email through the company
+     home's `email` SMTP settings rather than an agent email service (agents
+     send ordinary business email through the company's own Google Workspace or
+     Microsoft 365 MCP under a dedicated company agent seat). Run `instrukt
+     config schema --company <key> email` for the exact fields:
+     - **Trial setup (Brevo relay):** Generate a dedicated per-company SMTP key
+       in our Brevo account, have the operator store it in the company home's
+       private secrets via `instrukt secrets set --company <key> BREVO_SMTP_KEY
+       --from-file <file>`, and patch `email` in `company.yaml` with `host:
+       smtp-relay.brevo.com`, `port: 587`, `tls: starttls`, the Brevo SMTP
+       login username, `password: "${BREVO_SMTP_KEY}"`, and a distinct
+       per-company `instrukt.ai` sender identity (such as
+       `"<Company> via Instrukt <<key>@instrukt.ai>"`). Trial companies need
+       zero custom template files; `instrukt` renders shipped default
+       transactional templates automatically.
+     - **Graduation swap (company's own SMTP):** When the company graduates to
+       its own domain and mailbox provider (such as its own Brevo, Google
+       Workspace, or Microsoft 365 SMTP relay), store the company's own SMTP
+       credential in its `secrets.env`, update `email` in `company.yaml` (host,
+       port, `tls`, username, password reference, sender `from`, and optional
+       `reply_to`), optionally commit custom provider-neutral template
+       overrides under `email-templates/<name>.yaml`, validate with `instrukt
+       config validate --company <key>`, and carry the change through step 8.
+       Revoking or rotating one company's SMTP key affects no other company,
+       and calling platform flows require no changes.
+<!-- /planned:outbound-email -->
 6. **Connect the services.** For each service the company uses that needs
    setting up for the company first, run that service's own procedure. Then
    read `company/procedure/onboarding/service-connection` (and any

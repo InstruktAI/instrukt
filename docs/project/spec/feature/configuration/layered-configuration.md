@@ -452,6 +452,18 @@ in `project/instrukt/spec/domain/configuration`. The admitted thresholds
 apply to `project/instrukt/spec/feature/runner/host-resource-admission`
 independently of backup settings.
 
+<!-- planned:outbound-email -->
+`email` (required `host`, `port`, `username`, `${NAME}` `password` resolved
+strictly from the company home's `secrets.env`, and `from`; optional `tls:
+starttls | implicit` defaulting to `starttls`, and optional `reply_to`) is
+**company home only** (`project/instrukt/spec/feature/configuration/company-homes`,
+`project/instrukt/spec/feature/company/mail-delivery`). Company settings schema
+version `9` adds `email` while reading older supported company documents in
+memory without rewriting them. Invalid `email` settings or an unresolved
+`email.password` withhold outbound email admission alone while leaving unrelated
+company connectors, MCP servers, and procedures admitted.
+<!-- /planned:outbound-email -->
+
 `github.org` (the login of a GitHub organisation) is global only. It names the
 organisation that owns the company home repositories this computer adds, and
 what it may hold is stated with company home generation

@@ -160,6 +160,15 @@ Two-channel release distribution adds one crossing from the CLI composition root
 | --- | --- | --- |
 | CLI binary (`instrukt-cli`) → distribution | Published language | `instrukt --version`, the version or edge build identity the installer compares with the release |
 
+<!-- planned:outbound-email -->
+Company outbound transactional email adds one crossing inside the existing
+configuration → company relationship (`project/instrukt/spec/feature/company/mail-delivery`):
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → company | Customer / Supplier | Admitted per-company `email` SMTP settings (`EmailAdmission`, withheld alone on finding without disturbing connectors or exposing SMTP passwords in `AdmittedCompany.secrets`), pinned `committed_head`, and symlink-refusing committed-tree blob lookup for `email-templates/<name>.yaml` overrides |
+<!-- /planned:outbound-email -->
+
 Automatic review adds these crossings; their composition is the review gate in
 `project/instrukt/design/architecture/overview`.
 
