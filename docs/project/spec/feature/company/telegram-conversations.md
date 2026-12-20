@@ -178,46 +178,26 @@ gate (`sdlc/policy/outside-call-cost`).
 ```gherkin
 Given an operator has declared a company's Telegram connector with its bot token secret
 When the runner is running
-Then private messages sent to that bot reach the company's conversation lane without exposing a public inbound address on the computer
+Then the connector connects to Telegram outward and reports connected in operator status without exposing a public inbound address on the computer
 But when Telegram refuses the declared bot token or reports a conflicting consumer
 Then that connector's failure is visible to the operator and the company's other work continues
-```
-
-### UC-TG2: Translate private Telegram messages and ignore non-private or non-message traffic
-
-```gherkin
-Given a company's Telegram connector is connected to its bot
-When a person sends a private message to the bot, including an initial start message
-Then the connector translates the message as addressed without requiring a bot mention and preserves the sender's stable numeric Telegram identity, display name, and private-chat conversation identity
-When they edit an earlier message, another bot sends a message, or someone writes in a group chat
-Then none of those is translated as an addressed message
 ```
 
 ### UC-TG3: Fail closed under current company admission policies
 
 ```gherkin
 Given a company's Telegram connector operates under current members-only or administrators-only admission
-When any Telegram user sends a private message to the bot
-Then the connector treats the sender as not one of the company's own
-And no agent session starts and no attachments on that message are fetched
-```
-
-### UC-TG4: Deliver formatted replies, split long messages, and fetch attachments safely
-
-```gherkin
-Given the conversation core posts a reply to a private Telegram chat or fetches an attachment from an admitted private message
-When the reply carries formatting or exceeds Telegram's per-message length limit
-Then the answer posts only to that private chat with formatting rendered cleanly or fallen back safely to plain text and long replies split in order within Telegram's limit
-When a voice message, audio file, document, or photo is fetched for an admitted message
-Then the connector retrieves its bytes from Telegram within size caps without exposing the bot token in stored locators or diagnostics
+When a Telegram user sends a private message with an attachment to the bot
+Then the connector refuses the sender as not one of the company's own
+And no attachment on that message is fetched from Telegram
 ```
 
 ### UC-TG5: Host multiple named Telegram bots in one company home with isolated identities and rate limits
 
 ```gherkin
-Given a company home declares two named Telegram connectors with distinct bot tokens
+Given an operator declares two named Telegram connectors with distinct bot tokens in one company home
 When both connectors receive private messages and one encounters a Telegram rate limit
-Then each connector keeps its own bot identity and rate-limit waits and replies through its own Telegram bot without colliding with the other
+Then each connector keeps its own bot identity and rate-limit waits and posts through its own Telegram bot without colliding with the other
 ```
 
 ## See Also
