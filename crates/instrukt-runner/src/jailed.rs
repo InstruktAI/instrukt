@@ -25,6 +25,7 @@ use instrukt_core::docs::{GetRequest, JailSpec, ReadAccess};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SnippetId};
 use instrukt_core::index::{GlobalIndex, IndexEntry, IndexScope};
+use instrukt_outside::CallMeter;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -32,19 +33,20 @@ use sha2::{Digest, Sha256};
 pub use _activity::{
     ActivityEvent, ActivitySink, JAILED_ACTIVITY_STREAM, JAILED_ACTIVITY_SUBJECT_PATTERN,
     NatsActivitySink, NullActivitySink, RecordingActivitySink, activity_subject,
-    prepare_activity_stream,
+    connect_local_activity_sink, prepare_activity_stream,
 };
 pub use _container::{
     AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec, ContainerDriver,
-    DockerContainerDriver, HistoryEntry, container_name, docker_run_args,
+    DockerContainerDriver, HistoryEntry, build_jailed_image, container_name, docker_run_args,
 };
 pub use _gateway::{
     GatewayError, GatewayFailureKind, GatewayRequest, GatewayResponse, canonical_origin,
-    classify_http_status, enforce_openrouter_no_training, forward_request, resolve_upstream_url,
+    classify_http_status, enforce_openrouter_no_training, forward_request, forward_request_metered,
+    forward_request_streaming, resolve_upstream_url,
 };
 pub use _proxy::{
-    CompanyMcpToolExecutor, McpToolExecutor, ProxyCallRequest, ProxyCallResponse, ProxyContext,
-    VerifiedCustomer, dispatch_tool_call,
+    CompanyMcpToolExecutor, McpToolCallRequest, McpToolExecutor, ProxyCallRequest,
+    ProxyCallResponse, ProxyContext, VerifiedCustomer, dispatch_tool_call,
 };
 pub use _store::{
     FailureEpisode, FailureEpisodeKind, JailedConversationRecord, JailedStepRecord,
@@ -52,7 +54,7 @@ pub use _store::{
 };
 
 use crate::state::RunnerState;
-use _activity::now_iso;
+use _activity::{FanoutActivitySink, now_iso};
 use _proxy::describe_allowed_tools;
 use _store::{
     NewConversation, NewFailureEpisode, close_failure_episode, complete_turn, create_turn,
@@ -144,6 +146,8 @@ pub enum JailedError {
     UnauthorizedConversation(String),
     #[error("jailed turn request `{0}` is already running")]
     TurnInFlight(String),
+    #[error("jailed container runtime unavailable: {0}")]
+    ContainerRuntime(String),
     #[error("all configured jailed API-key candidates failed for company `{0}`")]
     AllCandidatesExhausted(ProjectSlug),
     #[error("configuration error: {0}")]
@@ -162,6 +166,7 @@ pub struct JailedRuntime {
     env: Env,
     driver: Arc<dyn ContainerDriver>,
     mcp_executor: Arc<dyn McpToolExecutor>,
+    meter: Option<CallMeter>,
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
 }
 
@@ -172,6 +177,7 @@ impl JailedRuntime {
             env,
             driver: Arc::new(DockerContainerDriver::default()),
             mcp_executor: Arc::new(CompanyMcpToolExecutor),
+            meter: None,
             clock: Arc::new(Timestamp::now),
         }
     }
@@ -183,6 +189,11 @@ impl JailedRuntime {
 
     pub fn with_mcp_executor(mut self, mcp_executor: Arc<dyn McpToolExecutor>) -> Self {
         self.mcp_executor = mcp_executor;
+        self
+    }
+
+    pub fn with_meter(mut self, meter: CallMeter) -> Self {
+        self.meter = Some(meter);
         self
     }
 
@@ -318,6 +329,8 @@ impl JailedRuntime {
         let secret_source = SecretSource::Company(admission.company.clone());
         let mut last_failure_summary = String::from("all configured jailed candidates failed");
         let total_candidates = runtime_config.candidates.len();
+        let fanout = FanoutActivitySink::new(activity, connect_local_activity_sink(&self.home));
+        let activity: &dyn ActivitySink = &fanout;
 
         for (index, candidate) in runtime_config.candidates.iter().enumerate() {
             let attempt = attempt_offset + (index as u32) + 1;
@@ -346,7 +359,7 @@ impl JailedRuntime {
                         "Jailed API key for company `{}` provider `{}` (`{}`) is missing or unreadable. Update it via `instrukt secrets set --company {}`.",
                         admission.company, candidate.provider, candidate.api_key, admission.company
                     );
-                    let _ = open_failure_episode(
+                    if let Err(error) = open_failure_episode(
                         &self.home,
                         &state,
                         &NewFailureEpisode {
@@ -357,7 +370,15 @@ impl JailedRuntime {
                             summary: &summary,
                             now: (self.clock)(),
                         },
-                    );
+                    ) {
+                        tracing::warn!(
+                            event = "jailed_failure_episode_open_failed",
+                            company = %admission.company,
+                            slot_key = %slot_key,
+                            error = %error,
+                            "failed to record jailed auth-failure episode"
+                        );
+                    }
                     last_failure_summary = summary;
                     continue;
                 }
@@ -379,6 +400,7 @@ impl JailedRuntime {
                 model: &candidate.model,
                 verified_customer: admission.verified_customer.as_ref(),
                 mcp_executor: &self.mcp_executor,
+                meter: self.meter.as_ref(),
                 activity,
                 clock: self.clock.as_ref(),
             };
@@ -402,25 +424,42 @@ impl JailedRuntime {
                 tool_description: &tool_description,
                 history: &history,
                 input: input_text,
+                meter: self.meter.as_ref(),
             };
 
             match self.driver.run_attempt(&spec, &mut callbacks) {
                 Ok(result) => {
                     let done_at = (self.clock)();
-                    let _ = close_failure_episode(
+                    if let Err(error) = close_failure_episode(
                         &state,
                         &admission.company,
                         &slot_key,
                         FailureEpisodeKind::AuthFailure,
                         done_at,
-                    );
-                    let _ = close_failure_episode(
+                    ) {
+                        tracing::warn!(
+                            event = "jailed_failure_episode_close_failed",
+                            company = %admission.company,
+                            slot_key = %slot_key,
+                            error = %error,
+                            "failed to close jailed auth-failure episode"
+                        );
+                    }
+                    if let Err(error) = close_failure_episode(
                         &state,
                         &admission.company,
                         "all",
                         FailureEpisodeKind::CandidatesExhausted,
                         done_at,
-                    );
+                    ) {
+                        tracing::warn!(
+                            event = "jailed_failure_episode_close_failed",
+                            company = %admission.company,
+                            slot_key = "all",
+                            error = %error,
+                            "failed to close jailed candidates-exhausted episode"
+                        );
+                    }
                     complete_turn(
                         &state,
                         &turn_id,
@@ -453,6 +492,22 @@ impl JailedRuntime {
                 }
                 Err(failure) => {
                     let fail_at = (self.clock)();
+                    if failure.is_container_runtime {
+                        fail_turn(
+                            &state,
+                            &turn_id,
+                            conversation_id.as_str(),
+                            &failure.summary,
+                            fail_at,
+                        )?;
+                        activity.emit(ActivityEvent::Failed {
+                            conversation_id: conversation_id.0.clone(),
+                            turn_id: turn_id.clone(),
+                            summary: failure.summary.clone(),
+                            timestamp: now_iso(fail_at),
+                        });
+                        return Err(JailedError::ContainerRuntime(failure.summary));
+                    }
                     if failure.kind == GatewayFailureKind::AuthFailure {
                         let summary = format!(
                             "Jailed API key authentication failed for company `{}` provider `{}` (`{}`). Replace the key via `instrukt secrets set --company {}`.",
@@ -461,7 +516,7 @@ impl JailedRuntime {
                             candidate.api_key,
                             admission.company
                         );
-                        let _ = open_failure_episode(
+                        if let Err(error) = open_failure_episode(
                             &self.home,
                             &state,
                             &NewFailureEpisode {
@@ -472,7 +527,15 @@ impl JailedRuntime {
                                 summary: &summary,
                                 now: fail_at,
                             },
-                        );
+                        ) {
+                            tracing::warn!(
+                                event = "jailed_failure_episode_open_failed",
+                                company = %admission.company,
+                                slot_key = %slot_key,
+                                error = %error,
+                                "failed to record jailed auth-failure episode"
+                            );
+                        }
                     }
                     if failure.streamed_any_text && (index + 1) < total_candidates {
                         activity.emit(ActivityEvent::AttemptReset {
@@ -493,7 +556,7 @@ impl JailedRuntime {
             "All configured jailed API-key candidates ({total_candidates}) are unavailable for company `{}`. Inspect credentials with `instrukt config validate --company {}` and `instrukt events status`.",
             admission.company, admission.company
         );
-        let _ = open_failure_episode(
+        if let Err(error) = open_failure_episode(
             &self.home,
             &state,
             &NewFailureEpisode {
@@ -504,7 +567,15 @@ impl JailedRuntime {
                 summary: &exhausted_summary,
                 now: exhausted_at,
             },
-        );
+        ) {
+            tracing::warn!(
+                event = "jailed_failure_episode_open_failed",
+                company = %admission.company,
+                slot_key = "all",
+                error = %error,
+                "failed to record jailed candidates-exhausted episode"
+            );
+        }
         fail_turn(
             &state,
             &turn_id,
@@ -632,10 +703,12 @@ fn load_procedure_prompt(
 ) -> Result<String, JailedError> {
     let company_dir = home.company_dir(company);
     let ids = vec![entry.id.as_str().to_owned()];
-    // Read the jailed procedure body itself for the system prompt (using
-    // Company access so an internal company-authored jailed procedure's own
-    // instructions can be loaded into its system prompt while every runtime
-    // `docs` proxy call remains strictly `ReadAccess::PublicOnly`).
+    // Read the jailed procedure body on the guest (using Company access so an
+    // internal company-authored jailed procedure's own instructions can be
+    // loaded), then strip all `docs::get` wrapper headers (`# WARNING:`,
+    // `# Required reads (not loaded):`, YAML metadata containing `source:`)
+    // and any `## Required reads` section so zero guest checkout paths,
+    // non-public snippet IDs, or host diagnostics enter Docker's system prompt.
     let reading = instrukt_core::docs::get(&GetRequest {
         env,
         home,
@@ -646,7 +719,65 @@ fn load_procedure_prompt(
         target_workspace: None,
         access: ReadAccess::Company(company.clone()),
     })?;
-    Ok(reading.text)
+    Ok(sanitize_procedure_prompt(&reading.text))
+}
+
+fn sanitize_procedure_prompt(rendered: &str) -> String {
+    let mut lines = rendered.lines();
+    let mut saw_open_delim = false;
+    for line in lines.by_ref() {
+        if line.trim() == "---" {
+            if saw_open_delim {
+                break;
+            }
+            saw_open_delim = true;
+        }
+    }
+    let body: Vec<&str> = if saw_open_delim {
+        lines.collect()
+    } else {
+        rendered
+            .lines()
+            .filter(|l| {
+                !l.starts_with("# WARNING:")
+                    && !l.starts_with("# instrukt docs get:")
+                    && !l.starts_with("source:")
+            })
+            .collect()
+    };
+
+    // Strip any `## Required reads` / `# Required reads` section and any host
+    // warning lines so non-public prerequisite IDs and guest metadata never
+    // leak into the untrusted container prompt.
+    let mut out = Vec::with_capacity(body.len());
+    let mut skipping_required_reads = false;
+    for line in body {
+        let trimmed = line.trim();
+        if trimmed.starts_with("# WARNING:") || trimmed.starts_with("source:") {
+            continue;
+        }
+        if let Some(heading) = trimmed.strip_prefix("# ") {
+            if heading
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("required reads")
+            {
+                skipping_required_reads = true;
+                continue;
+            }
+            skipping_required_reads = false;
+        } else if let Some(heading) = trimmed.strip_prefix("## ") {
+            if heading.trim().eq_ignore_ascii_case("Required reads") {
+                skipping_required_reads = true;
+                continue;
+            }
+            skipping_required_reads = false;
+        }
+        if !skipping_required_reads {
+            out.push(line);
+        }
+    }
+    out.join("\n").trim().to_owned()
 }
 
 fn build_history_entries(turns: &[JailedTurnRecord]) -> Vec<HistoryEntry> {

@@ -1780,6 +1780,7 @@ fn jailed_command_proxy_retrieves_only_public_docs_and_suppresses_local_paths() 
         model: "google/gemini-2.5-flash",
         verified_customer: None,
         mcp_executor: &mcp_exec,
+        meter: None,
         activity: &sink,
         clock: &clock,
     };

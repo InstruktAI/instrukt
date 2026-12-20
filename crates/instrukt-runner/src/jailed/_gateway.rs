@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use instrukt_core::config::{JailedProviderCandidate, SecretValue};
+use instrukt_outside::{CallKey, CallMeter, ChargeRule};
 use reqwest::Client;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Map, Value};
@@ -165,12 +166,21 @@ pub fn classify_http_status(status: u16) -> Option<GatewayFailureKind> {
     }
 }
 
-/// Executes one proxied provider HTTP request on the guest side.
-pub fn forward_request(
+/// Executes one proxied provider HTTP request on the guest side, streaming
+/// response headers and body chunks incrementally via callbacks so Pi and live
+/// activity subscribers receive assistant output while generation is in flight.
+pub fn forward_request_streaming<H, C>(
     candidate: &JailedProviderCandidate,
     api_key: &SecretValue,
     req: &GatewayRequest,
-) -> Result<GatewayResponse, GatewayError> {
+    meter: Option<&CallMeter>,
+    mut on_head: H,
+    mut on_chunk: C,
+) -> Result<Option<GatewayFailureKind>, GatewayError>
+where
+    H: FnMut(u16, &BTreeMap<String, String>) -> Result<(), String> + Send,
+    C: FnMut(&[u8]) -> Result<(), String> + Send,
+{
     let url = resolve_upstream_url(candidate, &req.path)?;
     let method = reqwest::Method::from_bytes(req.method.as_bytes())
         .map_err(|_| GatewayError::InvalidMethod(req.method.clone()))?;
@@ -237,6 +247,12 @@ pub fn forward_request(
         }
     }
 
+    let call_key = CallKey::new(
+        &candidate.provider,
+        instrukt_outside::http::origin_scope(url.as_str()),
+        "jailed.gateway",
+    );
+
     instrukt_outside::http::ensure_crypto_provider();
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -244,36 +260,98 @@ pub fn forward_request(
         .build()
         .map_err(|e| GatewayError::Transport(e.to_string()))?;
 
-    let (status, resp_headers, resp_body) = instrukt_outside::runtime::block_on(async {
-        let response = client
+    let status = instrukt_outside::runtime::block_on(async {
+        let mut response = match client
             .request(method, url)
             .headers(headers)
             .body(body)
             .send()
             .await
-            .map_err(|e| GatewayError::Transport(sanitize_transport_error(&e)))?;
+        {
+            Ok(resp) => resp,
+            Err(e) => {
+                if let Some(m) = meter {
+                    m.record_transport_failure(&call_key, m.now());
+                }
+                return Err(GatewayError::Transport(sanitize_transport_error(&e)));
+            }
+        };
 
         let status = response.status().as_u16();
+        if let Some(m) = meter {
+            m.record_http_response(
+                &call_key,
+                ChargeRule::AllCharged,
+                status,
+                response.headers(),
+                m.now(),
+            );
+        }
+
         let mut resp_headers = BTreeMap::new();
         for (name, val) in response.headers() {
             if let Ok(text) = val.to_str() {
                 resp_headers.insert(name.as_str().to_owned(), text.to_owned());
             }
         }
-        let resp_body = response
-            .bytes()
+        on_head(status, &resp_headers).map_err(GatewayError::Transport)?;
+
+        while let Some(chunk) = response
+            .chunk()
             .await
             .map_err(|e| GatewayError::Transport(sanitize_transport_error(&e)))?
-            .to_vec();
-        Ok::<_, GatewayError>((status, resp_headers, resp_body))
+        {
+            if !chunk.is_empty() {
+                on_chunk(&chunk).map_err(GatewayError::Transport)?;
+            }
+        }
+        Ok::<_, GatewayError>(status)
     })
     .map_err(|e| GatewayError::Transport(e.to_string()))??;
 
+    Ok(classify_http_status(status))
+}
+
+/// Executes one proxied provider HTTP request on the guest side, collecting the
+/// response body (used by callers and tests that inspect the complete payload).
+pub fn forward_request(
+    candidate: &JailedProviderCandidate,
+    api_key: &SecretValue,
+    req: &GatewayRequest,
+) -> Result<GatewayResponse, GatewayError> {
+    forward_request_metered(candidate, api_key, req, None)
+}
+
+/// Metered collecting variant of [`forward_request`].
+pub fn forward_request_metered(
+    candidate: &JailedProviderCandidate,
+    api_key: &SecretValue,
+    req: &GatewayRequest,
+    meter: Option<&CallMeter>,
+) -> Result<GatewayResponse, GatewayError> {
+    let mut captured_status = 0u16;
+    let mut captured_headers = BTreeMap::new();
+    let mut captured_body = Vec::new();
+    let failure_kind = forward_request_streaming(
+        candidate,
+        api_key,
+        req,
+        meter,
+        |status, headers| {
+            captured_status = status;
+            captured_headers = headers.clone();
+            Ok(())
+        },
+        |chunk| {
+            captured_body.extend_from_slice(chunk);
+            Ok(())
+        },
+    )?;
     Ok(GatewayResponse {
-        status,
-        headers: resp_headers,
-        body: resp_body,
-        failure_kind: classify_http_status(status),
+        status: captured_status,
+        headers: captured_headers,
+        body: captured_body,
+        failure_kind,
     })
 }
 

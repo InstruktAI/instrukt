@@ -732,7 +732,7 @@ pub(crate) fn open_failure_episode(
             project_owner: EventHomeOwner::Unresolved,
             caller_session: None,
         };
-        if let Ok(envelope) = (OperatorAttentionRequested {
+        match (OperatorAttentionRequested {
             session: None,
             role: None,
             home: Some(BindingHome::Company(company.clone())),
@@ -743,8 +743,20 @@ pub(crate) fn open_failure_episode(
         })
         .envelope(&context)
         {
-            let _ = crate::event_log::record_on(tx, &envelope, EventScope::Local, now)
-                .map_err(|e| state::invalid(&path, e))?;
+            Ok(envelope) => {
+                let _ = crate::event_log::record_on(tx, &envelope, EventScope::Local, now)
+                    .map_err(|e| state::invalid(&path, e))?;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    event = "jailed_failure_episode_envelope_failed",
+                    company = %company,
+                    slot_key = %slot_key,
+                    kind = %kind.as_str(),
+                    error = %error,
+                    "failed to build OperatorAttentionRequested envelope for jailed failure episode"
+                );
+            }
         }
         Ok(Some(new_generation))
     })

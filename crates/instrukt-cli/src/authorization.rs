@@ -290,6 +290,7 @@ pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
         ["events", "dead-letters"] => D::excluded(A::EventsRead, Quiet, true).strict_inspection(),
         ["jail", "status"] => D::excluded(A::EventsRead, Diagnostic, true).strict_inspection(),
         ["jail", "audit"] => D::excluded(A::EventsRead, Quiet, true).strict_inspection(),
+        ["jail", "build-image"] => D::excluded(A::RunnerExecute, Write, false),
         ["jail", "run"] => D::excluded(A::RunnerExecute, Write, false),
         ["agents", "list"] => D::read(A::AgentsRead, G::AgentsList),
         ["agents", "availability"] => D::read(A::AgentsRead, G::AgentsAvailability),

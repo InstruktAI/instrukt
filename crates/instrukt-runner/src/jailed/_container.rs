@@ -12,18 +12,30 @@
 //!   `tool_call` frames to the guest Command Proxy.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use base64::Engine as _;
-use instrukt_core::config::{JailedProviderCandidate, SecretValue};
+use instrukt_core::config::{DEFAULT_JAILED_IMAGE, JailedProviderCandidate, SecretValue};
+use instrukt_core::fsx;
 use instrukt_core::ids::{ProjectSlug, SnippetId};
+use instrukt_outside::CallMeter;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::_gateway::{GatewayFailureKind, GatewayRequest, forward_request};
+use super::_gateway::{GatewayFailureKind, GatewayRequest, forward_request_streaming};
 use super::_proxy::{ProxyCallRequest, ProxyCallResponse};
+
+const EMBEDDED_DOCKERFILE: &str = include_str!("../../assets/jailed-runtime/Dockerfile");
+const EMBEDDED_PACKAGE_JSON: &str = include_str!("../../assets/jailed-runtime/package.json");
+const EMBEDDED_PACKAGE_LOCK: &str = include_str!("../../assets/jailed-runtime/package-lock.json");
+const EMBEDDED_PI_ENTRY: &str = include_str!("../../assets/jailed-runtime/jailed-pi-entry.mjs");
+
+/// Maximum bytes retained from `docker exec` stderr for diagnostics.
+const MAX_STDERR_CAPTURE_BYTES: usize = 8 * 1024;
 
 /// Structured history item hydrated into Pi's in-memory session on every attempt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +56,7 @@ pub struct AttemptSpec<'a> {
     pub tool_description: &'a str,
     pub history: &'a [HistoryEntry],
     pub input: &'a str,
+    pub meter: Option<&'a CallMeter>,
 }
 
 /// Result of one provider attempt inside the procedure's jail container.
@@ -60,6 +73,20 @@ pub struct AttemptFailure {
     pub kind: GatewayFailureKind,
     pub summary: String,
     pub streamed_any_text: bool,
+    /// True when the container runtime / Docker image failed before any
+    /// provider call ran (must not be reported as API-key exhaustion).
+    pub is_container_runtime: bool,
+}
+
+impl AttemptFailure {
+    pub fn container_runtime(summary: impl Into<String>) -> Self {
+        Self {
+            kind: GatewayFailureKind::ProviderError,
+            summary: summary.into(),
+            streamed_any_text: false,
+            is_container_runtime: true,
+        }
+    }
 }
 
 /// Callbacks supplied by the guest turn coordinator for tool calls and live
@@ -137,6 +164,16 @@ impl DockerContainerDriver {
                 .status();
         }
 
+        if !docker_image_exists(image)? {
+            if image == DEFAULT_JAILED_IMAGE {
+                build_jailed_image(image)?;
+            } else {
+                return Err(format!(
+                    "configured jail image `{image}` is not present in local Docker; build or load it (or run `instrukt jail build-image --tag {image}`)"
+                ));
+            }
+        }
+
         let run_args = docker_run_args(&name, company, procedure_id, image);
         let output = Command::new("docker")
             .args(&run_args)
@@ -207,6 +244,47 @@ pub fn docker_run_args(
     ]
 }
 
+fn docker_image_exists(image: &str) -> Result<bool, String> {
+    let output = Command::new("docker")
+        .args(["image", "inspect", image])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("docker image inspect failed: {e}"))?;
+    Ok(output.status.success())
+}
+
+/// Builds the pinned jailed Pi Docker image from the release-embedded assets
+/// (`Dockerfile`, `package.json`, `package-lock.json`, `jailed-pi-entry.mjs`)
+/// without requiring a source checkout on the company guest.
+pub fn build_jailed_image(tag: &str) -> Result<(), String> {
+    let context_dir = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-jailed-image-"))
+        .map_err(|e| format!("failed creating temporary jail image build context: {e}"))?;
+    let root = context_dir.path();
+    fsx::write(root.join("Dockerfile"), EMBEDDED_DOCKERFILE)
+        .map_err(|e| format!("failed writing embedded jail Dockerfile: {e}"))?;
+    fsx::write(root.join("package.json"), EMBEDDED_PACKAGE_JSON)
+        .map_err(|e| format!("failed writing embedded jail package.json: {e}"))?;
+    fsx::write(root.join("package-lock.json"), EMBEDDED_PACKAGE_LOCK)
+        .map_err(|e| format!("failed writing embedded jail package-lock.json: {e}"))?;
+    fsx::write(root.join("jailed-pi-entry.mjs"), EMBEDDED_PI_ENTRY)
+        .map_err(|e| format!("failed writing embedded jail Pi entrypoint: {e}"))?;
+
+    let output = Command::new("docker")
+        .args(["build", "-t", tag])
+        .arg(root)
+        .output()
+        .map_err(|e| format!("failed running `docker build` for `{tag}`: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "docker build failed for jail image `{tag}`: {}",
+            sanitize_attempt_error(stderr.trim())
+        ));
+    }
+    Ok(())
+}
+
 fn inspect_container(name: &str) -> Result<Option<(String, bool)>, String> {
     let output = Command::new("docker")
         .args(["inspect", "--format", "{{.Id}} {{.State.Running}}", name])
@@ -232,11 +310,7 @@ impl ContainerDriver for DockerContainerDriver {
     ) -> Result<AttemptResult, AttemptFailure> {
         let container_id = self
             .ensure_container_running(spec.company, spec.procedure_id, spec.image)
-            .map_err(|summary| AttemptFailure {
-                kind: GatewayFailureKind::ProviderError,
-                summary,
-                streamed_any_text: false,
-            })?;
+            .map_err(AttemptFailure::container_runtime)?;
         let name = self.container_name_for(spec.company, spec.procedure_id);
 
         let mut child = Command::new("docker")
@@ -245,34 +319,43 @@ impl ContainerDriver for DockerContainerDriver {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| AttemptFailure {
-                kind: GatewayFailureKind::ProviderError,
-                summary: format!("failed to exec Pi inside jail container: {e}"),
-                streamed_any_text: false,
+            .map_err(|e| {
+                AttemptFailure::container_runtime(format!(
+                    "failed to exec Pi inside jail container: {e}"
+                ))
             })?;
 
-        let Some(mut stdin) = child.stdin.take() else {
+        let Some(stdin_raw) = child.stdin.take() else {
             let _ = child.kill();
-            return Err(AttemptFailure {
-                kind: GatewayFailureKind::ProviderError,
-                summary: "jail container stdin unavailable".into(),
-                streamed_any_text: false,
-            });
+            return Err(AttemptFailure::container_runtime(
+                "jail container stdin unavailable",
+            ));
         };
         let Some(stdout) = child.stdout.take() else {
             let _ = child.kill();
-            return Err(AttemptFailure {
-                kind: GatewayFailureKind::ProviderError,
-                summary: "jail container stdout unavailable".into(),
-                streamed_any_text: false,
-            });
+            return Err(AttemptFailure::container_runtime(
+                "jail container stdout unavailable",
+            ));
         };
+        let stderr_handle = child.stderr.take().map(|stderr| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = stderr
+                    .take(MAX_STDERR_CAPTURE_BYTES as u64)
+                    .read_to_end(&mut buf);
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        });
+
+        let stdin_shared: Arc<Mutex<Option<ChildStdin>>> = Arc::new(Mutex::new(Some(stdin_raw)));
+        let observed_gateway_failure: Arc<Mutex<Option<GatewayFailureKind>>> =
+            Arc::new(Mutex::new(None));
+        let mut http_workers: Vec<thread::JoinHandle<()>> = Vec::new();
 
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
         let mut streamed_any_text = false;
         let mut tools_verified = false;
-        let mut observed_gateway_failure: Option<GatewayFailureKind> = None;
         let mut reply_text: Option<String> = None;
         let mut turn_error: Option<String> = None;
 
@@ -305,7 +388,7 @@ impl ContainerDriver for DockerContainerDriver {
                         "history": spec.history,
                         "input": spec.input,
                     });
-                    if write_frame(&mut stdin, &start).is_err() {
+                    if write_shared_frame(&stdin_shared, &start).is_err() {
                         turn_error = Some("failed sending start_turn to jail container".into());
                         break;
                     }
@@ -355,42 +438,61 @@ impl ContainerDriver for DockerContainerDriver {
                         headers,
                         body,
                     };
-                    match forward_request(spec.candidate, spec.api_key, &gw_req) {
-                        Ok(resp) => {
-                            if let Some(kind) = resp.failure_kind {
-                                observed_gateway_failure = Some(kind);
-                            }
-                            let head = serde_json::json!({
-                                "type": "http_response_head",
-                                "id": id,
-                                "status": resp.status,
-                                "headers": resp.headers,
-                            });
-                            let _ = write_frame(&mut stdin, &head);
-                            if !resp.body.is_empty() {
+                    let candidate_owned = spec.candidate.clone();
+                    let api_key_owned = SecretValue::new(spec.api_key.expose().to_owned());
+                    let meter_owned = spec.meter.cloned();
+                    let stdin_clone = Arc::clone(&stdin_shared);
+                    let fail_clone = Arc::clone(&observed_gateway_failure);
+                    http_workers.push(thread::spawn(move || {
+                        let res = forward_request_streaming(
+                            &candidate_owned,
+                            &api_key_owned,
+                            &gw_req,
+                            meter_owned.as_ref(),
+                            |status, resp_headers| {
+                                let head = serde_json::json!({
+                                    "type": "http_response_head",
+                                    "id": id,
+                                    "status": status,
+                                    "headers": resp_headers,
+                                });
+                                write_shared_frame(&stdin_clone, &head).map_err(|e| e.to_string())
+                            },
+                            |chunk_bytes| {
                                 let chunk = serde_json::json!({
                                     "type": "http_response_chunk",
                                     "id": id,
-                                    "chunk_b64": base64::engine::general_purpose::STANDARD.encode(&resp.body),
+                                    "chunk_b64": base64::engine::general_purpose::STANDARD.encode(chunk_bytes),
                                 });
-                                let _ = write_frame(&mut stdin, &chunk);
+                                write_shared_frame(&stdin_clone, &chunk).map_err(|e| e.to_string())
+                            },
+                        );
+                        match res {
+                            Ok(failure_kind) => {
+                                if let Some(kind) = failure_kind
+                                    && let Ok(mut guard) = fail_clone.lock()
+                                {
+                                    *guard = Some(kind);
+                                }
+                                let end = serde_json::json!({
+                                    "type": "http_response_end",
+                                    "id": id,
+                                });
+                                let _ = write_shared_frame(&stdin_clone, &end);
                             }
-                            let end = serde_json::json!({
-                                "type": "http_response_end",
-                                "id": id,
-                            });
-                            let _ = write_frame(&mut stdin, &end);
+                            Err(err) => {
+                                if let Ok(mut guard) = fail_clone.lock() {
+                                    *guard = Some(GatewayFailureKind::ProviderError);
+                                }
+                                let err_frame = serde_json::json!({
+                                    "type": "http_response_error",
+                                    "id": id,
+                                    "error": err.to_string(),
+                                });
+                                let _ = write_shared_frame(&stdin_clone, &err_frame);
+                            }
                         }
-                        Err(err) => {
-                            observed_gateway_failure = Some(GatewayFailureKind::ProviderError);
-                            let err_frame = serde_json::json!({
-                                "type": "http_response_error",
-                                "id": id,
-                                "error": err.to_string(),
-                            });
-                            let _ = write_frame(&mut stdin, &err_frame);
-                        }
-                    }
+                    }));
                 }
                 Some("tool_call") => {
                     let id = frame.get("id").and_then(Value::as_u64).unwrap_or(0);
@@ -416,7 +518,7 @@ impl ContainerDriver for DockerContainerDriver {
                         "ok": res.ok,
                         "output": res.output,
                     });
-                    if write_frame(&mut stdin, &reply).is_err() {
+                    if write_shared_frame(&stdin_shared, &reply).is_err() {
                         turn_error = Some("failed sending tool_result to jail container".into());
                         break;
                     }
@@ -451,31 +553,54 @@ impl ContainerDriver for DockerContainerDriver {
             }
         }
 
-        drop(stdin);
+        if let Ok(mut guard) = stdin_shared.lock() {
+            guard.take();
+        }
         let status = child.wait();
+        for handle in http_workers {
+            let _ = handle.join();
+        }
+        let stderr_tail = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let observed_failure = observed_gateway_failure.lock().ok().and_then(|g| *g);
 
         if let Some(msg) = turn_error {
             return Err(AttemptFailure {
-                kind: observed_gateway_failure.unwrap_or(GatewayFailureKind::ProviderError),
+                kind: observed_failure.unwrap_or(GatewayFailureKind::ProviderError),
                 summary: sanitize_attempt_error(&msg),
                 streamed_any_text,
+                is_container_runtime: false,
             });
         }
         if !tools_verified {
-            return Err(AttemptFailure {
-                kind: GatewayFailureKind::ProviderError,
-                summary: "jail container did not confirm single-tool invariant".into(),
-                streamed_any_text,
-            });
+            let detail = if stderr_tail.trim().is_empty() {
+                "jail container did not confirm single-tool invariant".to_owned()
+            } else {
+                format!(
+                    "jail container did not confirm single-tool invariant: {}",
+                    sanitize_attempt_error(&stderr_tail)
+                )
+            };
+            return Err(AttemptFailure::container_runtime(detail));
         }
         if let Ok(exit) = status
             && !exit.success()
             && reply_text.is_none()
         {
+            let summary = if stderr_tail.trim().is_empty() {
+                format!("jail Pi process exited with {exit}")
+            } else {
+                format!(
+                    "jail Pi process exited with {exit}: {}",
+                    sanitize_attempt_error(&stderr_tail)
+                )
+            };
             return Err(AttemptFailure {
-                kind: observed_gateway_failure.unwrap_or(GatewayFailureKind::ProviderError),
-                summary: format!("jail Pi process exited with {exit}"),
+                kind: observed_failure.unwrap_or(GatewayFailureKind::ProviderError),
+                summary,
                 streamed_any_text,
+                is_container_runtime: observed_failure.is_none(),
             });
         }
         match reply_text {
@@ -485,15 +610,28 @@ impl ContainerDriver for DockerContainerDriver {
                 streamed_any_text,
             }),
             None => Err(AttemptFailure {
-                kind: observed_gateway_failure.unwrap_or(GatewayFailureKind::ProviderError),
+                kind: observed_failure.unwrap_or(GatewayFailureKind::ProviderError),
                 summary: "jail Pi process ended without completing turn".into(),
                 streamed_any_text,
+                is_container_runtime: false,
             }),
         }
     }
 }
 
-fn write_frame(stdin: &mut std::process::ChildStdin, value: &Value) -> std::io::Result<()> {
+fn write_shared_frame(
+    stdin_shared: &Arc<Mutex<Option<ChildStdin>>>,
+    value: &Value,
+) -> std::io::Result<()> {
+    let mut guard = stdin_shared
+        .lock()
+        .map_err(|_| std::io::Error::other("jail stdin lock poisoned"))?;
+    let Some(stdin) = guard.as_mut() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "jail stdin closed",
+        ));
+    };
     let line = serde_json::to_string(value).unwrap_or_else(|_| "{}".into());
     stdin.write_all(line.as_bytes())?;
     stdin.write_all(b"\n")?;

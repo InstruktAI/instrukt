@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_nats::jetstream::stream;
+use instrukt_core::config::Configuration;
+use instrukt_core::home::Home;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -17,8 +19,9 @@ use crate::transport::{EventScope, EventTransport, NatsError};
 /// Bounded local-only JetStream stream holding live jailed turn activity.
 pub const JAILED_ACTIVITY_STREAM: &str = "INSTRUKT_JAILED_ACTIVITY";
 
-/// Subject wildcard owned by `INSTRUKT_JAILED_ACTIVITY`.
-pub const JAILED_ACTIVITY_SUBJECT_PATTERN: &str = "instrukt.local.jailed.>.activity";
+/// Subject wildcard owned by `INSTRUKT_JAILED_ACTIVITY` (single-token wildcard
+/// matching `instrukt.local.jailed.<conversation-id>.activity`).
+pub const JAILED_ACTIVITY_SUBJECT_PATTERN: &str = "instrukt.local.jailed.*.activity";
 
 /// Retention window for ephemeral live activity messages (reload reads SQLite).
 const ACTIVITY_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -205,6 +208,60 @@ impl ActivitySink for NatsActivitySink {
                 "failed to publish jailed activity frame to local NATS"
             );
         }
+    }
+}
+
+/// Connects to the local NATS JetStream endpoint configured on `home`,
+/// ensures `INSTRUKT_JAILED_ACTIVITY` exists, and returns a [`NatsActivitySink`].
+/// Returns `None` when the home does not configure local NATS; logs a warning
+/// and returns `None` if local NATS is configured but momentarily unreachable.
+pub fn connect_local_activity_sink(home: &Home) -> Option<NatsActivitySink> {
+    let config = Configuration::load_global(home).ok()?;
+    let declared = config.nats_declaration().ok()??;
+    declared.local_url.as_ref()?;
+    let transport = match EventTransport::from_config(&config) {
+        Ok(t) => t,
+        Err(error) => {
+            tracing::warn!(
+                event = "jailed_activity_nats_config_error",
+                error = %error,
+                "could not initialize local NATS transport for INSTRUKT_JAILED_ACTIVITY"
+            );
+            return None;
+        }
+    };
+    match prepare_activity_stream(&transport) {
+        Ok(client) => Some(NatsActivitySink::new(client)),
+        Err(error) => {
+            tracing::warn!(
+                event = "jailed_activity_nats_unavailable",
+                error = %error,
+                "local NATS unavailable; live jailed activity events will not stream to INSTRUKT_JAILED_ACTIVITY for this turn"
+            );
+            None
+        }
+    }
+}
+
+/// Forwards each activity event to a primary caller sink and an optional
+/// local NATS JetStream sink.
+pub(crate) struct FanoutActivitySink<'a> {
+    primary: &'a dyn ActivitySink,
+    nats: Option<NatsActivitySink>,
+}
+
+impl<'a> FanoutActivitySink<'a> {
+    pub(crate) fn new(primary: &'a dyn ActivitySink, nats: Option<NatsActivitySink>) -> Self {
+        Self { primary, nats }
+    }
+}
+
+impl ActivitySink for FanoutActivitySink<'_> {
+    fn emit(&self, event: ActivityEvent) {
+        if let Some(nats) = self.nats.as_ref() {
+            nats.emit(event.clone());
+        }
+        self.primary.emit(event);
     }
 }
 

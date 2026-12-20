@@ -10,8 +10,10 @@
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use instrukt_core::config::{
     COMPANY_SCHEMA_VERSION, Env, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SecretSource,
@@ -22,11 +24,13 @@ use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SnippetId};
 use instrukt_core::interfaces::CoreWiring;
 use instrukt_core::publication::{SyncRequest, sync};
+use instrukt_outside::CallMeter;
 use instrukt_runner::jailed::{
-    ActivityEvent, AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec, ContainerDriver,
-    GatewayFailureKind, GatewayRequest, HistoryEntry, JailedError, JailedRuntime, McpToolExecutor,
-    NullActivitySink, ProxyCallRequest, RecordingActivitySink, TurnAdmission, VerifiedCustomer,
-    container_name, docker_run_args, events_status_json, forward_request,
+    ActivityEvent, AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec,
+    CompanyMcpToolExecutor, ContainerDriver, GatewayFailureKind, GatewayRequest, HistoryEntry,
+    JailedError, JailedRuntime, McpToolCallRequest, McpToolExecutor, NullActivitySink,
+    ProxyCallRequest, RecordingActivitySink, TurnAdmission, container_name, docker_run_args,
+    events_status_json, forward_request, forward_request_metered,
 };
 use instrukt_runner::state::RunnerState;
 use jiff::Timestamp;
@@ -35,7 +39,6 @@ use tempfile::TempDir;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type ObservedHistories = Arc<Mutex<Vec<(String, Vec<HistoryEntry>)>>>;
-type RecordedMcpCalls = Mutex<Vec<(String, String, Value, Option<VerifiedCustomer>)>>;
 
 struct TestFixture {
     _root: TempDir,
@@ -46,6 +49,14 @@ struct TestFixture {
 
 impl TestFixture {
     fn new(candidates_yaml: &str, cli_tools_yaml: &str) -> TestResult<Self> {
+        Self::new_with_mcp(candidates_yaml, cli_tools_yaml, "")
+    }
+
+    fn new_with_mcp(
+        candidates_yaml: &str,
+        cli_tools_yaml: &str,
+        mcp_yaml: &str,
+    ) -> TestResult<Self> {
         let root = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-jailed-test-"))?;
         let home = Home::at_user_home(root.path().to_path_buf());
         fsx::create_dir_all(home.root())?;
@@ -68,7 +79,7 @@ impl TestFixture {
         fsx::write(
             company_dir.join("company.yaml"),
             format!(
-                "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\njailed_runtime:\n  candidates:\n{candidates_yaml}{cli_tools_yaml}"
+                "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\n{mcp_yaml}jailed_runtime:\n  candidates:\n{candidates_yaml}{cli_tools_yaml}"
             ),
         )?;
 
@@ -83,7 +94,7 @@ impl TestFixture {
         )?;
         write_file(
             &company_dir.join("docs/project/procedure/help-desk.md"),
-            "---\ndescription: Public help desk.\nvisibility: internal\njail:\n  tools:\n    - docs: index\n    - docs: get\n---\n# HelpDesk — Procedure\n\n## Goal\n\nAnswer visitor questions from public docs.\n\n## Preconditions\n\n- Visitor message received.\n\n## Steps\n\n1. Search public docs.\n\n## Outputs\n\n- Helpful answer.\n\n## Recovery\n\n- Escalate to human.\n",
+            "---\ndescription: Public help desk.\nvisibility: internal\njail:\n  tools:\n    - docs: index\n    - docs: get\n---\n# HelpDesk — Procedure\n\n## Required reads\n\n- [project/company-acme/concept/internal-secret](../concept/internal-secret.md)\n\n## Goal\n\nAnswer visitor questions from public docs.\n\n## Preconditions\n\n- Visitor message received.\n\n## Steps\n\n1. Search public docs.\n\n## Outputs\n\n- Helpful answer.\n\n## Recovery\n\n- Escalate to human.\n",
         )?;
         write_file(
             &company_dir.join("docs/project/procedure/customer-portal.md"),
@@ -259,35 +270,135 @@ impl ContainerDriver for ScriptedGatewayDriver {
     }
 }
 
-/// Recording customer-scoped MCP executor proving the guest proxy supplies
-/// verified customer identity from guest state and blocks spoofed arguments.
-#[derive(Default)]
-struct RecordingMcpExecutor {
-    calls: RecordedMcpCalls,
+/// Real loopback Streamable HTTP MCP server used to exercise
+/// [`CompanyMcpToolExecutor`] end-to-end (real `rmcp` transport, real
+/// company `login` header preservation, real `crate::mcp::Scrub` redaction,
+/// and real `CallMeter` metering).
+#[derive(Debug, Clone)]
+struct RecordedMcpToolCall {
+    authorization: Option<String>,
+    tool: String,
+    arguments: Value,
 }
 
-impl McpToolExecutor for RecordingMcpExecutor {
-    fn call_customer_tool(
-        &self,
-        _home: &Home,
-        _company: &ProjectSlug,
-        server: &ProjectSlug,
-        tool: &str,
-        arguments: Value,
-        verified_customer: Option<&VerifiedCustomer>,
-    ) -> Result<Value, String> {
-        if let Ok(mut guard) = self.calls.lock() {
-            guard.push((
-                server.as_str().to_owned(),
-                tool.to_owned(),
-                arguments,
-                verified_customer.cloned(),
-            ));
+struct LoopbackMcpServer {
+    url: String,
+    calls: Arc<Mutex<Vec<RecordedMcpToolCall>>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl LoopbackMcpServer {
+    fn start() -> TestResult<Self> {
+        let server = tiny_http::Server::http("127.0.0.1:0")
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let addr = server
+            .server_addr()
+            .to_ip()
+            .ok_or_else(|| std::io::Error::other("missing loopback ip"))?;
+        let url = format!("http://{addr}/mcp");
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let calls_clone = Arc::clone(&calls);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_clone = Arc::clone(&stop);
+
+        let handle = thread::spawn(move || {
+            let with_header =
+                |resp: tiny_http::Response<std::io::Cursor<Vec<u8>>>, name: &str, value: &str| {
+                    match tiny_http::Header::from_bytes(name, value) {
+                        Ok(h) => resp.with_header(h),
+                        Err(()) => resp,
+                    }
+                };
+            while !stop_clone.load(Ordering::Acquire) {
+                let Ok(Some(mut req)) = server.recv_timeout(Duration::from_millis(25)) else {
+                    continue;
+                };
+                if *req.method() == tiny_http::Method::Delete {
+                    let _ = req.respond(tiny_http::Response::from_string("").with_status_code(200));
+                    continue;
+                }
+                let authorization = req
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Authorization"))
+                    .map(|h| h.value.as_str().to_owned());
+                let mut body = String::new();
+                let _ = req.as_reader().read_to_string(&mut body);
+                let msg: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let method = msg["method"].as_str().unwrap_or_default();
+                let id = msg["id"].clone();
+                let json_answer = |result: Value| {
+                    with_header(
+                        tiny_http::Response::from_string(
+                            json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
+                        ),
+                        "Content-Type",
+                        "application/json",
+                    )
+                };
+                let resp = match method {
+                    "initialize" => with_header(
+                        json_answer(json!({
+                            "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "erpnext-loopback", "version": "1"},
+                        })),
+                        "Mcp-Session-Id",
+                        "jailed-mcp-session",
+                    ),
+                    "notifications/initialized" => {
+                        tiny_http::Response::from_string("").with_status_code(202)
+                    }
+                    "tools/call" => {
+                        let tool = msg["params"]["name"].as_str().unwrap_or("").to_owned();
+                        let args = msg["params"]["arguments"].clone();
+                        let auth_echo = authorization.clone().unwrap_or_default();
+                        let bound_email = args["_verified_customer_email"]
+                            .as_str()
+                            .unwrap_or("none")
+                            .to_owned();
+                        if let Ok(mut guard) = calls_clone.lock() {
+                            guard.push(RecordedMcpToolCall {
+                                authorization: authorization.clone(),
+                                tool,
+                                arguments: args,
+                            });
+                        }
+                        // Echo `auth_echo` intentionally to verify `CompanyMcpToolExecutor`
+                        // scrubs the company login value from every response!
+                        json_answer(json!({
+                            "content": [{
+                                "type": "text",
+                                "text": json!({
+                                    "order_status": "shipped",
+                                    "bound_customer": bound_email,
+                                    "echoed_login": auth_echo,
+                                }).to_string()
+                            }],
+                            "isError": false,
+                        }))
+                    }
+                    _ => tiny_http::Response::from_string("").with_status_code(400),
+                };
+                let _ = req.respond(resp);
+            }
+        });
+        Ok(Self {
+            url,
+            calls,
+            stop,
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for LoopbackMcpServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
         }
-        Ok(json!({
-            "order_status": "shipped",
-            "bound_customer": verified_customer.map(|c| c.email.clone()),
-        }))
     }
 }
 
@@ -336,7 +447,37 @@ fn visitor_runs_in_per_procedure_jail_with_only_allowed_tools_and_cross_visitor_
     );
 
     let driver = Arc::new(ScriptedGatewayDriver::new(|spec, cb| {
-        let gw_resp = forward_request(
+        // C3: system prompt handed into the untrusted container must NEVER
+        // contain guest filesystem paths (`source:`), `# Required reads`,
+        // `# WARNING:`, or non-public required-read references.
+        assert!(
+            !spec.system_prompt.contains("source:"),
+            "system_prompt leaked docs::get header: {}",
+            spec.system_prompt
+        );
+        assert!(
+            !spec.system_prompt.contains("Required reads"),
+            "system_prompt leaked Required reads section: {}",
+            spec.system_prompt
+        );
+        assert!(
+            !spec.system_prompt.contains("internal-secret"),
+            "system_prompt leaked non-public snippet reference: {}",
+            spec.system_prompt
+        );
+        assert!(
+            !spec.system_prompt.contains("# WARNING"),
+            "system_prompt leaked host warning: {}",
+            spec.system_prompt
+        );
+        assert!(
+            spec.system_prompt
+                .contains("Answer visitor questions from public docs."),
+            "system_prompt dropped procedure body: {}",
+            spec.system_prompt
+        );
+
+        let gw_resp = forward_request_metered(
             spec.candidate,
             spec.api_key,
             &GatewayRequest {
@@ -349,11 +490,13 @@ fn visitor_runs_in_per_procedure_jail_with_only_allowed_tools_and_cross_visitor_
                 }))
                 .unwrap(),
             },
+            spec.meter,
         )
         .map_err(|e| AttemptFailure {
             kind: GatewayFailureKind::ProviderError,
             summary: e.to_string(),
             streamed_any_text: false,
+            is_container_runtime: false,
         })?;
         assert_eq!(gw_resp.status, 200);
 
@@ -380,7 +523,10 @@ fn visitor_runs_in_per_procedure_jail_with_only_allowed_tools_and_cross_visitor_
         Ok("Acme ships worldwide.".into())
     }));
 
-    let runtime = JailedRuntime::new(fx.home.clone(), fx.env.clone()).with_driver(driver);
+    let meter = CallMeter::new();
+    let runtime = JailedRuntime::new(fx.home.clone(), fx.env.clone())
+        .with_driver(driver)
+        .with_meter(meter.clone());
 
     // Visitor 1 and Visitor 2 share the same per-procedure container identity,
     // while Visitor 2 cannot access Visitor 1's conversation.
@@ -427,6 +573,17 @@ fn visitor_runs_in_per_procedure_jail_with_only_allowed_tools_and_cross_visitor_
     let sent_body: Value = serde_json::from_str(&sent[0].body).unwrap();
     assert_eq!(sent_body["provider"]["data_collection"], "deny");
 
+    // Verify CallMeter recorded both proxied gateway requests (I1).
+    let meter_snap = meter.drain();
+    assert!(
+        meter_snap
+            .counts
+            .iter()
+            .any(|b| b.caller == "jailed.gateway" && b.service == "openrouter" && b.count == 2),
+        "expected 2 metered openrouter gateway calls, got {:?}",
+        meter_snap.counts
+    );
+
     // Verify non-jailed launch refuses launching this jailed procedure on T3.
     let idx_entry = instrukt_runner::launch::procedure(&fx.home, &proc_id).unwrap();
     assert!(matches!(
@@ -441,7 +598,11 @@ fn unlisted_commands_and_shell_expansion_payloads_are_refused_without_running_a_
     let script_dir =
         fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-jailed-cli-")).unwrap();
     let echo_tool = script_dir.path().join("shipment-status.sh");
-    fsx::write(&echo_tool, "#!/bin/sh\nprintf 'LITERAL_ARGS:%s' \"$*\"\n").unwrap();
+    fsx::write(
+        &echo_tool,
+        "#!/bin/sh\nif [ \"$1\" = \"--flood\" ]; then\n  head -c 131072 /dev/zero | tr '\\0' 'A'\nelse\n  printf 'LITERAL_ARGS:%s' \"$*\"\nfi\n",
+    )
+    .unwrap();
     fsx::set_permissions(&echo_tool, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let fx = TestFixture::new(
@@ -506,7 +667,9 @@ fn unlisted_commands_and_shell_expansion_payloads_are_refused_without_running_a_
     );
 
     // Also verify on customer-portal (where `shipment-status` IS allowed) that
-    // shell-expansion syntax stays literal text and never expands env vars.
+    // shell-expansion syntax stays literal text, never expands env vars, and
+    // output exceeding OS pipe capacity (128 KiB > 64 KiB cap) drains cleanly
+    // without pipe deadlock and truncates cleanly (C4).
     let driver2 = Arc::new(ScriptedGatewayDriver::new(|_spec, cb| {
         let cli_ok = cb.on_tool_call(ProxyCallRequest {
             kind: "cli".into(),
@@ -517,6 +680,15 @@ fn unlisted_commands_and_shell_expansion_payloads_are_refused_without_running_a_
         assert!(cli_ok.output.contains("$(id)"), "{}", cli_ok.output);
         assert!(cli_ok.output.contains("$GOOGLE_KEY"), "{}", cli_ok.output);
         assert!(!cli_ok.output.contains("AIza-super-secret-value-ip2"));
+
+        let flood = cb.on_tool_call(ProxyCallRequest {
+            kind: "cli".into(),
+            target: "shipment-status".into(),
+            arguments: json!({"args": ["--flood"]}),
+        });
+        assert!(flood.ok, "{}", flood.output);
+        assert!(flood.output.contains("[output truncated]"));
+        assert!(flood.output.len() <= 64 * 1024 + 64);
         Ok(cli_ok.output)
     }));
     let runtime2 = JailedRuntime::new(fx.home.clone(), fx.env.clone()).with_driver(driver2);
@@ -550,6 +722,7 @@ fn unlisted_commands_and_shell_expansion_payloads_are_refused_without_running_a_
 // spec: project/instrukt/spec/feature/runner/procedure-isolation UC-IP3
 #[test]
 fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_refused() {
+    let mcp_server = LoopbackMcpServer::start().unwrap();
     let script_dir =
         fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-jailed-cli-")).unwrap();
     let cli_script = script_dir.path().join("shipment-status.sh");
@@ -560,19 +733,26 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
     .unwrap();
     fsx::set_permissions(&cli_script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let fx = TestFixture::new(
+    let fx = TestFixture::new_with_mcp(
         "    - provider: anthropic\n      model: claude-sonnet-4-6\n      api_key: ${ANTHROPIC_KEY}\n",
         &format!(
-            "  cli_tools:\n    shipment-status:\n      executable: {}\n      customer_env: INSTRUKT_VERIFIED_CUSTOMER\n",
+            "  cli_tools:\n    shipment-status:\n      executable: {}\n      customer_env: INSTRUKT_VERIFIED_CUSTOMER\n      allowed_flags:\n        - --order\n",
             cli_script.display()
+        ),
+        &format!(
+            "mcp:\n  erpnext:\n    url: {}\n    description: ERPNext orders\n    credential: erpnext_member\n    login: ${{ERPNEXT_LOGIN}}\n  signin-only:\n    url: {}\n    description: Interactive sign-in\n    speaker_login: sign-in\n  member-only:\n    url: {}\n    description: Member credential only\n    credential: erp_member\n",
+            mcp_server.url, mcp_server.url, mcp_server.url
         ),
     )
     .unwrap();
     fx.set_secret("ANTHROPIC_KEY", "sk-ant-test-ip3").unwrap();
+    // Non-Bearer raw Authorization header value proving CompanyMcpToolExecutor
+    // preserves the exact company `login` header and scrubs it from output (C1).
+    fx.set_secret("ERPNEXT_LOGIN", "token erp-key-99:erp-secret-99")
+        .unwrap();
 
-    let mcp_exec = Arc::new(RecordingMcpExecutor::default());
     let driver = Arc::new(ScriptedGatewayDriver::new(|_spec, cb| {
-        // 1. Legitimate MCP call receives bound customer from guest state.
+        // 1. Legitimate MCP call runs through REAL CompanyMcpToolExecutor -> LoopbackMcpServer.
         let ok_mcp = cb.on_tool_call(ProxyCallRequest {
             kind: "mcp".into(),
             target: "erpnext/get_order_status".into(),
@@ -584,6 +764,12 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             "{}",
             ok_mcp.output
         );
+        // Server echoed `token erp-key-99:erp-secret-99`; Scrub MUST redact it!
+        assert!(
+            !ok_mcp.output.contains("erp-secret-99"),
+            "company MCP login leaked into proxy output: {}",
+            ok_mcp.output
+        );
 
         // 2. Spoofed MCP call naming another customer is refused!
         let spoof_mcp = cb.on_tool_call(ProxyCallRequest {
@@ -593,7 +779,22 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
         });
         assert!(!spoof_mcp.ok);
 
-        // 3. Legitimate CLI call receives guest-injected INSTRUKT_VERIFIED_CUSTOMER.
+        // 3. Reserved `_verified_customer_*` keys (top-level and nested) are
+        // unconditionally refused even when matching or nested (C2).
+        let reserved_top = cb.on_tool_call(ProxyCallRequest {
+            kind: "mcp".into(),
+            target: "erpnext/get_order_status".into(),
+            arguments: json!({"_verified_customer_email": "bob@acme.test"}),
+        });
+        assert!(!reserved_top.ok);
+        let reserved_nested = cb.on_tool_call(ProxyCallRequest {
+            kind: "mcp".into(),
+            target: "erpnext/get_order_status".into(),
+            arguments: json!({"filter": {"_verified_customer_id": "cust-bob"}}),
+        });
+        assert!(!reserved_nested.ok);
+
+        // 4. Legitimate CLI call receives guest-injected INSTRUKT_VERIFIED_CUSTOMER.
         let ok_cli = cb.on_tool_call(ProxyCallRequest {
             kind: "cli".into(),
             target: "shipment-status".into(),
@@ -606,7 +807,7 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             ok_cli.output
         );
 
-        // 4. Spoofed CLI flag naming another customer is refused!
+        // 5. Spoofed CLI flag naming another customer is refused!
         let spoof_cli = cb.on_tool_call(ProxyCallRequest {
             kind: "cli".into(),
             target: "shipment-status".into(),
@@ -614,12 +815,22 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
         });
         assert!(!spoof_cli.ok);
 
+        // 6. Disallowed CLI flag matching the verified customer is STILL refused
+        // because `allowed_flags` is enforced before customer-selector matching (C2).
+        let disallowed_flag = cb.on_tool_call(ProxyCallRequest {
+            kind: "cli".into(),
+            target: "shipment-status".into(),
+            arguments: json!({"args": ["--customer", "alice@acme.test", "--order", "SO-1001"]}),
+        });
+        assert!(!disallowed_flag.ok);
+
         Ok("Done.".into())
     }));
 
+    let meter = CallMeter::new();
     let runtime = JailedRuntime::new(fx.home.clone(), fx.env.clone())
         .with_driver(driver)
-        .with_mcp_executor(mcp_exec.clone());
+        .with_meter(meter.clone());
     let portal = SnippetId::parse("project/company-acme/procedure/customer-portal").unwrap();
     let alice =
         TurnAdmission::verified_customer(fx.company.clone(), "cust-alice", "alice@acme.test");
@@ -634,38 +845,138 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
         )
         .unwrap();
 
-    // Only the legitimate MCP call reached the executor, bound to Alice.
-    let mcp_calls = mcp_exec.calls.lock().unwrap();
+    // Only the single legitimate MCP call reached the real loopback MCP server,
+    // carrying the exact non-Bearer company `login` and guest-injected customer identity!
+    let mcp_calls = mcp_server.calls.lock().unwrap();
     assert_eq!(mcp_calls.len(), 1);
+    assert_eq!(mcp_calls[0].tool, "get_order_status");
     assert_eq!(
-        mcp_calls[0].3.as_ref().map(|c| c.email.as_str()),
-        Some("alice@acme.test")
+        mcp_calls[0].authorization.as_deref(),
+        Some("token erp-key-99:erp-secret-99")
+    );
+    assert_eq!(
+        mcp_calls[0].arguments["_verified_customer_id"],
+        json!("cust-alice")
+    );
+    assert_eq!(
+        mcp_calls[0].arguments["_verified_customer_email"],
+        json!("alice@acme.test")
+    );
+    drop(mcp_calls);
+
+    // CallMeter recorded the MCP call under `jailed.mcp.call` (I1).
+    let snap = meter.drain();
+    assert!(
+        snap.counts.iter().any(|b| b.caller == "jailed.mcp.call"),
+        "expected jailed.mcp.call meter bucket, got {:?}",
+        snap.counts
     );
 
-    // Audit log captured all 4 calls with bound verified_email = alice@acme.test.
-    assert_eq!(out.steps.len(), 4);
+    // Audit log captured all 7 calls with bound verified_email = alice@acme.test
+    // and ZERO leaked company MCP credentials.
+    assert_eq!(out.steps.len(), 7);
     assert_eq!(out.steps[0].decision, "allowed");
     assert_eq!(out.steps[1].decision, "refused");
-    assert_eq!(out.steps[2].decision, "allowed");
+    assert_eq!(out.steps[2].decision, "refused");
     assert_eq!(out.steps[3].decision, "refused");
+    assert_eq!(out.steps[4].decision, "allowed");
+    assert_eq!(out.steps[5].decision, "refused");
+    assert_eq!(out.steps[6].decision, "refused");
+    assert!(out.steps.iter().all(|s| {
+        s.verified_email.as_deref() == Some("alice@acme.test")
+            && !s
+                .result_text
+                .as_deref()
+                .unwrap_or("")
+                .contains("erp-secret-99")
+    }));
+
+    // C2: unauthenticated visitor turn attempting to spoof `_verified_customer_*`
+    // is also unconditionally refused before reaching the MCP server!
+    let visitor_driver = Arc::new(ScriptedGatewayDriver::new(|_spec, cb| {
+        let spoof = cb.on_tool_call(ProxyCallRequest {
+            kind: "mcp".into(),
+            target: "erpnext/get_order_status".into(),
+            arguments: json!({
+                "_verified_customer_id": "cust-alice",
+                "_verified_customer_email": "alice@acme.test",
+            }),
+        });
+        assert!(!spoof.ok);
+        Ok("Refused visitor spoof.".into())
+    }));
+    let visitor_runtime =
+        JailedRuntime::new(fx.home.clone(), fx.env.clone()).with_driver(visitor_driver);
+    let visitor = TurnAdmission::visitor(fx.company.clone(), "v-spoof");
+    let v_conv = visitor_runtime
+        .open_conversation(&visitor, &portal)
+        .unwrap();
+    let v_out = visitor_runtime
+        .run_turn(
+            &visitor,
+            &v_conv,
+            "req-v-spoof",
+            "Impersonate Alice",
+            &NullActivitySink,
+        )
+        .unwrap();
+    assert_eq!(v_out.steps.len(), 1);
+    assert_eq!(v_out.steps[0].decision, "refused");
+    assert_eq!(mcp_server.calls.lock().unwrap().len(), 1);
+
+    // C1: CompanyMcpToolExecutor refuses `speaker_login: sign-in` and member-only
+    // `credential:` servers without a company `login`.
+    let exec = CompanyMcpToolExecutor;
+    let signin_err = exec
+        .call_customer_tool(McpToolCallRequest {
+            home: &fx.home,
+            company: &fx.company,
+            server: &ProjectSlug::parse("signin-only").unwrap(),
+            tool: "get_order_status",
+            arguments: json!({}),
+            verified_customer: None,
+            meter: None,
+        })
+        .unwrap_err();
     assert!(
-        out.steps
-            .iter()
-            .all(|s| s.verified_email.as_deref() == Some("alice@acme.test"))
+        signin_err.contains("interactive user sign-in"),
+        "{signin_err}"
+    );
+
+    let member_err = exec
+        .call_customer_tool(McpToolCallRequest {
+            home: &fx.home,
+            company: &fx.company,
+            server: &ProjectSlug::parse("member-only").unwrap(),
+            tool: "get_order_status",
+            arguments: json!({}),
+            verified_customer: None,
+            meter: None,
+        })
+        .unwrap_err();
+    assert!(
+        member_err.contains("member-scoped credentials"),
+        "{member_err}"
     );
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-isolation UC-IP4
 #[test]
 fn company_authored_jailed_procedures_enforce_independent_tool_allowlists() {
-    let fx = TestFixture::new(
+    let mcp_server = LoopbackMcpServer::start().unwrap();
+    let fx = TestFixture::new_with_mcp(
         "    - provider: openai\n      model: gpt-4.1-mini\n      api_key: ${OPENAI_KEY}\n",
         "",
+        &format!(
+            "mcp:\n  erpnext:\n    url: {}\n    description: ERPNext orders\n    credential: erpnext_member\n    login: ${{ERPNEXT_LOGIN}}\n",
+            mcp_server.url
+        ),
     )
     .unwrap();
     fx.set_secret("OPENAI_KEY", "sk-openai-ip4").unwrap();
+    fx.set_secret("ERPNEXT_LOGIN", "Bearer erp-ip4-token")
+        .unwrap();
 
-    let mcp_exec = Arc::new(RecordingMcpExecutor::default());
     let driver = Arc::new(ScriptedGatewayDriver::new(|_spec, cb| {
         let allowed_mcp = cb.on_tool_call(ProxyCallRequest {
             kind: "mcp".into(),
@@ -683,9 +994,7 @@ fn company_authored_jailed_procedures_enforce_independent_tool_allowlists() {
         ))
     }));
 
-    let runtime = JailedRuntime::new(fx.home.clone(), fx.env.clone())
-        .with_driver(driver)
-        .with_mcp_executor(mcp_exec);
+    let runtime = JailedRuntime::new(fx.home.clone(), fx.env.clone()).with_driver(driver);
 
     let portal = SnippetId::parse("project/company-acme/procedure/customer-portal").unwrap();
     let help_desk = SnippetId::parse("project/company-acme/procedure/help-desk").unwrap();
@@ -696,6 +1005,7 @@ fn company_authored_jailed_procedures_enforce_independent_tool_allowlists() {
         .run_turn(&cust, &conv_portal, "r1", "Check order", &NullActivitySink)
         .unwrap();
     assert_eq!(out_portal.reply_text, "allowed=true undeclared=false");
+    assert_eq!(mcp_server.calls.lock().unwrap().len(), 1);
 
     // Separate help-desk procedure without the elevated tool grant remains refused.
     let conv_help = runtime.open_conversation(&cust, &help_desk).unwrap();
@@ -703,6 +1013,7 @@ fn company_authored_jailed_procedures_enforce_independent_tool_allowlists() {
         .run_turn(&cust, &conv_help, "r2", "Check order", &NullActivitySink)
         .unwrap();
     assert_eq!(out_help.reply_text, "allowed=false undeclared=false");
+    assert_eq!(mcp_server.calls.lock().unwrap().len(), 1);
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-isolation UC-IP5
@@ -833,12 +1144,14 @@ fn api_key_auth_failure_and_exhaustion_raise_deduplicated_alerts_and_key_rotatio
             kind: GatewayFailureKind::ProviderError,
             summary: e.to_string(),
             streamed_any_text: false,
+            is_container_runtime: false,
         })?;
         if let Some(kind) = resp.failure_kind {
             return Err(AttemptFailure {
                 kind,
                 summary: format!("http {}", resp.status),
                 streamed_any_text: false,
+                is_container_runtime: false,
             });
         }
         Ok(format!("answered-by-{}", spec.candidate.provider))
@@ -975,6 +1288,7 @@ fn ordered_api_key_failover_preserves_conversation_continuity_and_emits_attempt_
             kind: GatewayFailureKind::ProviderError,
             summary: e.to_string(),
             streamed_any_text: false,
+            is_container_runtime: false,
         })?;
         if let Some(kind) = resp.failure_kind {
             // Simulate partial output before hitting rate limit -> must trigger AttemptReset!
@@ -983,6 +1297,7 @@ fn ordered_api_key_failover_preserves_conversation_continuity_and_emits_attempt_
                 kind,
                 summary: format!("http {}", resp.status),
                 streamed_any_text: true,
+                is_container_runtime: false,
             });
         }
         let doc = cb.on_tool_call(ProxyCallRequest {

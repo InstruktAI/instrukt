@@ -8,9 +8,11 @@
 use std::io::Read as _;
 use std::process::ExitCode;
 
+use instrukt_core::config::DEFAULT_JAILED_IMAGE;
 use instrukt_core::ids::{ProjectSlug, SnippetId};
 use instrukt_runner::jailed::{
-    ConversationId, JailedRuntime, RecordingActivitySink, TurnAdmission, events_status_json,
+    ConversationId, JailedRuntime, RecordingActivitySink, TurnAdmission, build_jailed_image,
+    events_status_json,
 };
 
 use crate::context::Ctx;
@@ -37,6 +39,12 @@ enum JailCommand {
         procedure: Option<SnippetId>,
         #[arg(long)]
         json: bool,
+    },
+    /// Build the pinned jailed Pi Docker image from release-embedded assets.
+    BuildImage {
+        /// Docker image tag to build (defaults to `instrukt-jailed-pi:1.10.0`).
+        #[arg(long, default_value = DEFAULT_JAILED_IMAGE)]
+        tag: String,
     },
     /// Execute one unauthenticated visitor turn against a jailed procedure,
     /// reading the visitor message from stdin.
@@ -76,7 +84,7 @@ pub fn run(args: JailArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             json,
         } => {
             let env = wiring::environment(ctx)?;
-            let runtime = JailedRuntime::new(ctx.home.clone(), env);
+            let runtime = JailedRuntime::new(ctx.home.clone(), env).with_meter(ctx.meter.clone());
             let records = runtime.audit_log(&company, procedure.as_ref())?;
             if json {
                 ctx.out.json(&records)?;
@@ -98,6 +106,11 @@ pub fn run(args: JailArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        JailCommand::BuildImage { tag } => {
+            build_jailed_image(&tag).map_err(|e| anyhow::anyhow!(e))?;
+            ctx.out.line(&format!("built jailed image {tag}"))?;
+            Ok(ExitCode::SUCCESS)
+        }
         JailCommand::Run {
             company,
             procedure,
@@ -113,7 +126,7 @@ pub fn run(args: JailArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 anyhow::bail!("visitor message on stdin must not be empty");
             }
             let env = wiring::environment(ctx)?;
-            let runtime = JailedRuntime::new(ctx.home.clone(), env);
+            let runtime = JailedRuntime::new(ctx.home.clone(), env).with_meter(ctx.meter.clone());
             let admission = TurnAdmission::visitor(company, visitor);
             let conv_id = match conversation {
                 Some(id) => ConversationId(id),

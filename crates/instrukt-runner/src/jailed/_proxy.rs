@@ -9,19 +9,22 @@
 //! activity frames.
 
 use std::collections::BTreeSet;
+use std::io::Read as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use instrukt_core::config::{
-    DEFAULT_REJECTED_CUSTOMER_FLAGS, Env, JailedCliTool, JailedRuntimeConfig,
+    DEFAULT_REJECTED_CUSTOMER_FLAGS, Env, JailedCliTool, JailedRuntimeConfig, SpeakerLogin,
 };
 use instrukt_core::docs::{
     DomainRequest, GetRequest, IndexRequest, JailDocsOp, JailSpec, JailTool, ReadAccess, Taxonomy,
 };
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SnippetId};
+use instrukt_outside::CallMeter;
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 
@@ -31,6 +34,10 @@ use crate::state::RunnerState;
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Reserved guest-injected verified-identity keys that an untrusted jailed
+/// agent is NEVER permitted to supply at any nesting depth on any turn.
+const RESERVED_IDENTITY_KEYS: [&str; 2] = ["_verified_customer_id", "_verified_customer_email"];
 
 /// Standard JSON argument keys treated as customer-identity selectors on
 /// customer-scoped MCP tool invocations.
@@ -61,19 +68,22 @@ impl VerifiedCustomer {
     }
 }
 
+/// Request handed to [`McpToolExecutor::call_customer_tool`].
+pub struct McpToolCallRequest<'a> {
+    pub home: &'a Home,
+    pub company: &'a ProjectSlug,
+    pub server: &'a ProjectSlug,
+    pub tool: &'a str,
+    pub arguments: Value,
+    pub verified_customer: Option<&'a VerifiedCustomer>,
+    pub meter: Option<&'a CallMeter>,
+}
+
 /// Guest-side execution port for allowlisted `mcp` tool calls.
 /// Implementations receive the verified customer identity solely from trusted
 /// guest state — never from operator/member logins or interactive sign-in.
 pub trait McpToolExecutor: Send + Sync {
-    fn call_customer_tool(
-        &self,
-        home: &Home,
-        company: &ProjectSlug,
-        server: &ProjectSlug,
-        tool: &str,
-        arguments: Value,
-        verified_customer: Option<&VerifiedCustomer>,
-    ) -> Result<Value, String>;
+    fn call_customer_tool(&self, req: McpToolCallRequest<'_>) -> Result<Value, String>;
 }
 
 /// Default production MCP executor resolving company-declared static/service
@@ -83,15 +93,16 @@ pub trait McpToolExecutor: Send + Sync {
 pub struct CompanyMcpToolExecutor;
 
 impl McpToolExecutor for CompanyMcpToolExecutor {
-    fn call_customer_tool(
-        &self,
-        home: &Home,
-        company: &ProjectSlug,
-        server: &ProjectSlug,
-        tool: &str,
-        arguments: Value,
-        verified_customer: Option<&VerifiedCustomer>,
-    ) -> Result<Value, String> {
+    fn call_customer_tool(&self, req: McpToolCallRequest<'_>) -> Result<Value, String> {
+        let McpToolCallRequest {
+            home,
+            company,
+            server,
+            tool,
+            arguments,
+            verified_customer,
+            meter,
+        } = req;
         let config = instrukt_core::config::Configuration::load_company(home, company)
             .map_err(|e| format!("company configuration unavailable: {e}"))?;
         let servers = config
@@ -102,22 +113,35 @@ impl McpToolExecutor for CompanyMcpToolExecutor {
                 "MCP server `{server}` is not declared for company `{company}`"
             ));
         };
-        if declared.sign_in.is_some() {
-            return Err(format!(
-                "MCP server `{server}` requires interactive user sign-in and cannot run inside a jailed visitor turn"
-            ));
-        }
-        let authorization = match declared.credential.as_deref() {
+        let (authorization, scrub) = match declared.login.as_deref() {
             Some(reference) => {
                 let raw = instrukt_core::config::resolve_secret_from(
                     home,
                     &instrukt_core::config::SecretSource::Company(company.clone()),
                     reference,
                 )
-                .map_err(|_| format!("MCP server `{server}` credential is unavailable"))?;
-                Some(format!("Bearer {}", raw.trim()))
+                .map_err(|_| format!("MCP server `{server}` company login is unavailable"))?;
+                let trimmed = raw.trim().to_owned();
+                if trimmed.is_empty() {
+                    return Err(format!("MCP server `{server}` company login is blank"));
+                }
+                let scrub =
+                    crate::mcp::Scrub::for_secret(format!("[{server} login]"), trimmed.clone());
+                (Some(trimmed), scrub)
             }
-            None => None,
+            None => {
+                if declared.speaker_login == SpeakerLogin::SignIn || declared.sign_in.is_some() {
+                    return Err(format!(
+                        "MCP server `{server}` requires interactive user sign-in with no company `login` and cannot run inside a jailed turn"
+                    ));
+                }
+                if declared.credential.is_some() {
+                    return Err(format!(
+                        "MCP server `{server}` uses member-scoped credentials with no company `login` and cannot run inside a jailed turn"
+                    ));
+                }
+                (None, crate::mcp::Scrub::default())
+            }
         };
         let mut bound_args = match arguments {
             Value::Object(map) => map,
@@ -138,11 +162,13 @@ impl McpToolExecutor for CompanyMcpToolExecutor {
             name: declared.name.as_str(),
             url: &declared.url,
             authorization: authorization.as_deref(),
-            meter: None,
+            meter,
             caller: "jailed.mcp.call",
         };
-        crate::mcp::call(&target, tool, Value::Object(bound_args))
-            .map_err(|e| format!("MCP call failed: {e}"))
+        match crate::mcp::call(&target, tool, Value::Object(bound_args)) {
+            Ok(value) => Ok(scrub.json(value)),
+            Err(e) => Err(scrub.text(&format!("MCP call failed: {e}"))),
+        }
     }
 }
 
@@ -178,6 +204,7 @@ pub struct ProxyContext<'a> {
     pub model: &'a str,
     pub verified_customer: Option<&'a VerifiedCustomer>,
     pub mcp_executor: &'a Arc<dyn McpToolExecutor>,
+    pub meter: Option<&'a CallMeter>,
     pub activity: &'a dyn ActivitySink,
     pub clock: &'a dyn Fn() -> Timestamp,
 }
@@ -196,7 +223,7 @@ pub fn dispatch_tool_call(
 
     // Helper to durably record a refusal and emit ToolCompleted.
     let refuse = |reason: String| -> ProxyCallResponse {
-        let step_id = insert_step_audit(
+        let step_id = match insert_step_audit(
             ctx.state,
             &NewStepAudit {
                 conversation_id: ctx.conversation_id,
@@ -216,8 +243,25 @@ pub fn dispatch_tool_call(
                 result_text: Some(&reason),
                 now,
             },
-        )
-        .unwrap_or(-1);
+        ) {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::warn!(
+                    event = "jailed_refusal_audit_write_failed",
+                    company = %ctx.company,
+                    conversation_id = %ctx.conversation_id,
+                    turn_id = %ctx.turn_id,
+                    tool_kind = %req.kind,
+                    tool_target = %req.target,
+                    error = %error,
+                    "failed to persist jailed refusal audit row"
+                );
+                return ProxyCallResponse {
+                    ok: false,
+                    output: format!("{reason} (audit log write failed: {error})"),
+                };
+            }
+        };
         ctx.activity.emit(ActivityEvent::ToolCompleted {
             conversation_id: ctx.conversation_id.to_owned(),
             turn_id: ctx.turn_id.to_owned(),
@@ -291,7 +335,17 @@ pub fn dispatch_tool_call(
     };
 
     let finished_at = (ctx.clock)();
-    let _ = finish_step_audit(ctx.state, step_id, outcome, &output, finished_at);
+    if let Err(error) = finish_step_audit(ctx.state, step_id, outcome, &output, finished_at) {
+        tracing::warn!(
+            event = "jailed_step_audit_finish_failed",
+            company = %ctx.company,
+            conversation_id = %ctx.conversation_id,
+            turn_id = %ctx.turn_id,
+            step_id,
+            error = %error,
+            "failed to update jailed step audit completion"
+        );
+    }
 
     ctx.activity.emit(ActivityEvent::ToolCompleted {
         conversation_id: ctx.conversation_id.to_owned(),
@@ -470,6 +524,11 @@ fn check_customer_selector_tampering(
         Value::Object(map) => {
             for (k, v) in map {
                 let lower = k.to_ascii_lowercase();
+                if RESERVED_IDENTITY_KEYS.contains(&lower.as_str()) {
+                    return Err(format!(
+                        "refused: reserved verified-identity argument `{k}` cannot be supplied by the jailed agent"
+                    ));
+                }
                 if CUSTOMER_SELECTOR_KEYS.contains(&lower.as_str()) {
                     let supplied = match v {
                         Value::String(s) => s.as_str(),
@@ -548,6 +607,15 @@ fn validate_cli_args(
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
+        if arg.starts_with('-') && !allowed.is_empty() {
+            let flag_head = arg.split_once('=').map_or(arg.as_str(), |(f, _)| f);
+            if !allowed.contains(flag_head) {
+                return Err(format!(
+                    "refused: CLI flag `{flag_head}` is not in tool `{}`'s allowed_flags",
+                    tool.name
+                ));
+            }
+        }
         if let Some((flag_name, inline_val)) = arg.split_once('=')
             && rejected.contains(flag_name)
         {
@@ -564,14 +632,6 @@ fn validate_cli_args(
                 ));
             }
             i += 1;
-        } else if arg.starts_with('-') && !allowed.is_empty() {
-            let flag_head = arg.split_once('=').map_or(arg.as_str(), |(f, _)| f);
-            if !allowed.contains(flag_head) {
-                return Err(format!(
-                    "refused: CLI flag `{flag_head}` is not in tool `{}`'s allowed_flags",
-                    tool.name
-                ));
-            }
         }
         i += 1;
     }
@@ -634,20 +694,28 @@ fn execute_authorized(ctx: &ProxyContext<'_>, call: AuthorizedCall<'_>) -> Resul
             tool,
             arguments,
         } => {
-            let result = ctx.mcp_executor.call_customer_tool(
-                ctx.home,
-                ctx.company,
-                &server,
-                &tool,
+            let result = ctx.mcp_executor.call_customer_tool(McpToolCallRequest {
+                home: ctx.home,
+                company: ctx.company,
+                server: &server,
+                tool: &tool,
                 arguments,
-                ctx.verified_customer,
-            )?;
+                verified_customer: ctx.verified_customer,
+                meter: ctx.meter,
+            })?;
             serde_json::to_string_pretty(&result).map_err(|e| e.to_string())
         }
         AuthorizedCall::CliExec { tool, args } => {
             run_cli_no_shell(tool, &args, ctx.verified_customer)
         }
     }
+}
+
+fn drain_bounded<R: std::io::Read>(mut reader: R, limit: usize) -> Vec<u8> {
+    let mut captured = Vec::new();
+    let _ = (&mut reader).take(limit as u64).read_to_end(&mut captured);
+    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    captured
 }
 
 fn run_cli_no_shell(
@@ -668,33 +736,51 @@ fn run_cli_no_shell(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("failed to launch `{}`: {e}", tool.name))?;
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|s| thread::spawn(move || drain_bounded(s, MAX_TOOL_OUTPUT_BYTES + 1)));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|s| thread::spawn(move || drain_bounded(s, MAX_TOOL_OUTPUT_BYTES + 1)));
+
     let deadline = Instant::now() + CLI_TIMEOUT;
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     return Err(format!("tool `{}` timed out", tool.name));
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                thread::sleep(Duration::from_millis(20));
             }
             Err(e) => return Err(format!("failed waiting for `{}`: {e}", tool.name)),
         }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("failed collecting output of `{}`: {e}", tool.name))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-    if output.status.success() {
+    };
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+    if status.success() {
         Ok(stdout)
     } else {
         Err(format!(
             "tool `{}` exited with status {}: {}",
             tool.name,
-            output.status,
+            status,
             stderr.trim()
         ))
     }
