@@ -110,31 +110,39 @@ address through company transactional mail
 ### Email-verification landing and same-chat resume
 
 - The connector exposes an email-verification landing endpoint on the company's
-  public tunnel hostname for verification links sent by the public help-desk
-  email wall.
-- Completing a valid verification link binds the verified email address to the
-  originating visitor conversation, immediately signals the active conversation
-  over its live SSE stream (and updates persisted session state for
-  reconnecting browsers), and displays a clear confirmation page telling the
-  visitor they may return to their open chat.
-- Because the open chat panel receives the live verification signal over its
-  existing stream, the conversation transitions into the verified state and
-  begins answering in the same open chat without a manual page reload, even
-  when the visitor opened the email link in another tab, email application, or
-  device.
-- Invalid, expired, or already-consumed verification links fail closed with a
-  clear non-disclosing notice and leave every conversation's state unchanged.
+  public tunnel hostname for verification links issued by the channel-neutral
+  help-desk email wall.
+- The email wall owns issuing verification links, checking token validity,
+  expiry, and single-use consumption, and storing the verified email address
+  for each conversation (`project/instrukt/principle/one-home-per-concern`).
+  The website chat connector owns strictly the browser-facing handoff boundary:
+  - It delegates incoming verification requests to the active email-wall
+    verifier contract. When no email-wall verifier is active (such as before
+    the channel-neutral help desk is enabled) or when the verifier rejects the
+    link, the landing endpoint fails closed with a clear non-disclosing notice
+    and emits no stream update.
+  - When the verifier accepts the link and names the verified visitor
+    conversation, the landing endpoint displays a clear confirmation page
+    inviting the visitor back to their open chat, pushes a live
+    verification-completed update over that conversation's active SSE stream,
+    and triggers the verified-conversation resume handoff so the AI begins
+    answering in that same open chat.
+  - Because the open chat panel receives the live update over its existing SSE
+    stream (and reconnecting browsers read updated state from the verifier
+    contract), the chat resumes in place without a manual page reload even when
+    the visitor opened the email link in another tab, email application, or
+    device.
 
 ### Late-reply email delivery
 
 - When an answer is posted to a website chat conversation while no visitor
-  stream is actively connected and the conversation has a verified visitor
-  email address on record, the connector delivers that reply to the verified
-  email address through company transactional mail
-  (`project/instrukt/spec/feature/company/mail-delivery`).
+  stream is actively connected, the connector checks the email-wall /
+  conversation contract for a verified visitor email address for that
+  conversation (keeping no duplicate connector-owned verified-email store) and,
+  when one is supplied, delivers that reply to that address through company
+  transactional mail (`project/instrukt/spec/feature/company/mail-delivery`).
 - When a visitor is actively connected on the live stream, or when no verified
-  email address is on record for that conversation, no late-reply email is
-  sent.
+  email address is supplied for that conversation, no late-reply email is sent.
 
 ### Admission boundary
 
@@ -193,23 +201,23 @@ And when an agent sends an HTML preview in a reply
 Then the widget renders the preview exclusively inside a locked-down sandboxed iframe that cannot access the host page or the visitor's chat credentials
 ```
 
-### UC-EMC5: Complete email verification and resume the same open chat
+### UC-EMC5: Hand off email-verification landing to resume the same open chat
 
 ```gherkin
-Given a visitor has an open website chat awaiting email verification and a valid verification link has been issued for that conversation
-When the visitor opens the verification link in another tab or on another device
-Then the landing page confirms verification, binds the verified email to that conversation, and notifies the active chat stream so the already-open chat immediately transitions to verified without a manual page reload
-But when a caller opens an invalid, expired, or already-used verification link
-Then the connector refuses verification with a non-disclosing notice and leaves conversation state unchanged
+Given a visitor has an open website chat subscribed to the live event stream and an email-wall verifier contract is active for the company
+When the visitor opens a verification link on the connector's landing endpoint in another tab or on another device and the email-wall verifier accepts it for that conversation
+Then the landing page confirms verification, the connector pushes a live verification-completed update over that conversation's active event stream without requiring a page reload, and the connector hands off verification completion so the AI begins answering in that same open chat
+But when no email-wall verifier is active or the email-wall verifier rejects the link
+Then the landing endpoint fails closed with a non-disclosing notice and emits no stream update or resume handoff
 ```
 
 ### UC-EMC6: Deliver late replies to a departed visitor's verified email address
 
 ```gherkin
-Given a website chat conversation has a verified visitor email address on record and the visitor has closed the browser tab so no live stream is connected
+Given a website chat conversation has no active connected visitor stream and the email-wall contract supplies a verified visitor email address for that conversation
 When a reply is posted to that conversation
 Then the connector delivers the reply to that verified email address through company transactional mail
-And when the visitor is actively connected to the live stream or no verified email address is on record
+And when the visitor is actively connected to the live stream or no verified email address is supplied for that conversation
 Then no late-reply email is sent
 ```
 
