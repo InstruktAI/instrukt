@@ -1,6 +1,6 @@
 ---
-source_sha256: f9bf97b5476adc43aaa3e37c7a6e531c5073507f731830c59c1bb72c755b90cc
-model: claude-fable-5-2
+source_sha256: 05217ec1884bca03e7756bc9e00915fdf8cba9050db768af5cf450acb292eeb9
+model: gemini-4-neon
 ---
 - Required reads = [general/policy/onboarding](../../general/policy/onboarding.md).
 - goal = stand up one isolated Linux guest for a single company on a host box (standard Linux, systemd, native Docker, `instrukt`, local NATS, agent runtime, private remote access) with verified filesystem and network isolation, ready for `company/procedure/onboarding/overview`; uniform `Host Box -> 1 Linux guest per company` across operator workstation, company owner machine, and cloud host.
@@ -22,6 +22,12 @@ model: claude-fable-5-2
 - company's own account (optional) = guest runtime signed in to one cloud account at a time, on company guest that account is company's; technical company owner wanting direct visibility and steering signs own company's guest in to own account (e.g. `t3 connect`), reaching that guest alone with zero host/sibling reach; holder of unrestricted access to guest runtime = trusted administrator of that guest and of credentials stored in it.
 - ending operator access = company appoints another administrator -> MUST end operator access in guest's own list of authorized clients (e.g. `t3 auth session`): revoke operator's link and every client and environment paired into guest through it -- each holds own session outliving link; company | its new administrator then confirms list holds only what they granted.
 6. MUST confirm inside guest `instrukt status` reports configured global settings with no findings, `instrukt install` check passes, and operator reaches guest from runtime UI; then read and run `company/procedure/onboarding/overview` inside guest.
+## Optional outbound public ingress
+- when company guest needs public HTTPS reachability (push webhooks, MCP sign-in returns, or embeddable public connectors), enable outbound-only Cloudflare Tunnel ingress (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`) with zero inbound ports on host box or guest:
+1. provision off-guest on operator machine using operator `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` (kept strictly off guest): run `instrukt ingress provision --company <key> --zone <zone> --token-out <staging-file>` (default `in-<key>.instrukt.ai`, or `--hostname <host>` for graduated domain; add `--route <prefix>=<port>` for declared public connectors); verify zone enforces HTTPS, rate limits, and cache bypass on streaming paths (e.g. SSE).
+2. transfer `<staging-file>` over private operator channel, import via `instrukt secrets set CLOUDFLARE_TUNNEL_TOKEN --from-file <path>`, delete staging file on both host and guest; NEVER print/log token or store Cloudflare account API credentials inside guest.
+3. inside guest set global `ingress.computer` (guest `machine-id`), `ingress.url` (`https://<hostname>`), and `ingress.tunnel.token: ${CLOUDFLARE_TUNNEL_TOKEN}` via `instrukt config patch --global`, run `instrukt config validate --global` and `instrukt install`, and confirm `instrukt install --check` and `instrukt events status` report tunnel container running and ready (`ready: true`) without disclosing credentials; on non-nested Linux VPS verify `--network host` loopback reachability from a test container before admitting public ingress.
+4. revocation = off-guest `instrukt ingress revoke --company <key> --zone <zone>` (removes only that company's DNS record and tunnel); graduation to company domain/Cloudflare account = replace only `ingress.url` and `CLOUDFLARE_TUNNEL_TOKEN` and rerun `instrukt install`.
 ## Outputs
 - running isolated Linux guest for `<key>` with verified filesystem isolation, egress blocking, systemd, native container execution (when software building admitted), single-company `instrukt`/runtime linked, company BYOS sign-in complete, offsite backup configured, ready for company onboarding.
 ## Recovery

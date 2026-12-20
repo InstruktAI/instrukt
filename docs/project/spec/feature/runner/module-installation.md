@@ -332,6 +332,36 @@ agent session.
   unfiltered `instrukt install` withdraws the owned timer without deleting
   local state, credentials, or remote backups.
 
+<!-- planned:guest-public-ingress -->
+### Outbound Cloudflare Tunnel container
+
+While the global layer carries an admitted `ingress.tunnel` declaration
+(`project/instrukt/spec/feature/configuration/layered-configuration`) and this
+Linux computer's machine ID matches `ingress.computer`, installation (under
+default or `events` scope) converges one home-qualified Docker container
+(`instrukt-tunnel-<hash>`) running `cloudflared` with `--restart unless-stopped`
+as the sole supervisor (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`):
+
+- The container runs with `--network host`, zero published inbound ports,
+  `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
+  and `--user <uid>:<gid>` matching the guest user.
+- The resolved scoped tunnel token is written atomically with mode `0600` to
+  `~/.instrukt/state/tunnel.token`, bind-mounted read-only into the container
+  at `/run/cloudflared/token`, and passed via `--token-file` (never via
+  environment variables, `--env-file`, or CLI arguments). Only a SHA-256 digest
+  label tracks token drift so `instrukt install` recreates the container on
+  token, image, or metrics-port changes without disclosing the token.
+- Metrics bind explicitly to `127.0.0.1:<metrics_port>`. `instrukt install
+  --check` and `instrukt events status` combine owned-container inspection with
+  a bounded direct loopback `GET /ready` probe, reporting active readiness or
+  actionable recovery guidance without disclosing the token.
+- Removing `ingress.tunnel` or moving `ingress.computer` withdraws the owned
+  container and removes `~/.instrukt/state/tunnel.token` on the next install
+  without implicitly revoking remote Cloudflare resources. Withheld or invalid
+  `ingress.tunnel` declarations preserve any last valid container. Machines
+  without `ingress.tunnel` incur zero Docker dependency.
+<!-- /planned:guest-public-ingress -->
+
 ### Runner service
 
 A connector is served only by a running `instrukt run`
