@@ -27,6 +27,9 @@ thread, where the runtime shows that input is needed.
 | A caller explicitly requests operator attention, or the runner observes a bound standing procedure waiting for input | The runner records a local occurrence. Delivery to the configured route requires admitted event transport and a retained operator notification reader processing that occurrence. |
 | An outside pull request passes mechanical checks, screening, and tool-less assessment and awaits an owner decision (`project/instrukt/spec/feature/runner/contributor-pull-requests`) | The runner records a local `OperatorAttentionRequested` occurrence (`outside-pr:<project>/<pr>:<40-hex-head>:<digest8>`) delivered by the retained `operator-alert` consumer with retry, and lists open, undecided assessed heads in `instrukt events status` under `outside_pull_requests` whether or not `runner.notify` is configured. |
 | An outside service says an allowance instrukt spends from is nearly spent (`project/instrukt/design/architecture/outside-gate`, Counting calls) | An anomaly eligible for runner notification (notified on runner wakes once per allowance and window, naming the service, the caller that spent it and the top spenders, and surfaced on `instrukt status`, `project/instrukt/spec/domain/runner`). |
+<!-- planned:jailed-runtime -->
+| A guest's central Claude Code long-lived token for jailed procedures approaches expiry or fails authentication (`project/instrukt/spec/feature/runner/procedure-isolation`) | An anomaly eligible for runner notification (deduplicated per expiry/failure episode, naming the condition and renewal door without disclosing any token value, and surfaced on `instrukt events status`). |
+<!-- /planned:jailed-runtime -->
 
 ### Disk pressure
 

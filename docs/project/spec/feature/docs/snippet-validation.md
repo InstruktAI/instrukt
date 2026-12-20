@@ -92,6 +92,16 @@ boundary:
   `subscriptions`, or each other, and do not change launch-root or
   index-selection rules.
 
+<!-- planned:jailed-runtime -->
+Jailed execution front-matter declarations (`project/instrukt/spec/feature/runner/procedure-isolation`) follow the same structural validation boundary:
+
+- Jailed execution and allowed-tool declarations are accepted only on
+  `procedure` snippets (never on non-procedure snippet types).
+- A jailed procedure must declare a non-empty, well-formed list of allowed
+  tools/commands; empty, malformed, or unrecognized jail declarations are
+  reported as front-matter findings and fail validation non-zero.
+<!-- /planned:jailed-runtime -->
+
 Procedure `dispatch` is removed from frontmatter. Selection is validated in
 `agents.yaml` under `project/instrukt/spec/feature/configuration/agent-selection`;
 model names are open, never checked against a compiled adapter catalogue. `requires` is not snippet frontmatter: it is the project
@@ -324,6 +334,18 @@ Then validation accepts the advisory metadata without treating it as an activati
 But when default_subscriptions appears in docs/system/, on a non-procedure snippet, or with an empty list or malformed event type pattern
 Then validation reports the offending finding and fails non-zero
 ```
+
+<!-- planned:jailed-runtime -->
+### UC-SV12: Validate jailed execution and allowed-tool declarations on procedures
+
+```gherkin
+Given a repository holds a procedure declaring jailed execution with a valid non-empty list of allowed tools
+When a developer or company administrator validates the repository's documentation
+Then validation accepts the jailed procedure declaration
+But when jailed execution metadata appears on a non-procedure snippet, declares an empty or malformed tool list, or carries an invalid jail configuration
+Then validation reports the offending finding naming the file and field and fails non-zero
+```
+<!-- /planned:jailed-runtime -->
 
 ## Known caveats
 
