@@ -1,5 +1,5 @@
 ---
-description: WhatsApp conversations — customers converse with a company's agent through a company's WhatsApp Business number over Meta Cloud API webhooks routed behind outbound tunnel ingress, preserving stable WhatsApp sender identities, voice and file attachments, formatted replies, explicit 24-hour window expiry reporting, and fail-closed admission.
+description: WhatsApp conversations — customers converse with a company's agent through a company's WhatsApp Business number over Meta Cloud API webhooks routed behind outbound tunnel ingress, preserving stable WhatsApp sender identities, voice and file attachments, formatted replies, and fail-closed admission.
 delivered_by:
   - whatsapp-connector
 ---
@@ -53,45 +53,45 @@ business phone number, credentials, route, and rate-limit state.
   fetching admitted media), `app_secret` (Meta App Secret used to verify
   `X-Hub-Signature-256` on inbound webhook deliveries, with optional
   `previous_app_secret` for zero-downtime secret rotation), and `verify_token`
-  (webhook subscription verification token matched during Meta's `GET`
-  handshake). Every secret field must be a `${NAME}` reference into the
-  declaring company home's protected secrets file; literal secrets are rejected
-  by configuration validation and secret values are never printed in setup
-  output, logs, operator status, error diagnostics, attachment locators, or
-  event payloads (`sdlc/policy/security-awareness`).
+  (webhook subscription verification token matched during Meta's webhook
+  verification handshake). Every secret field must be a `${NAME}` reference
+  into the declaring company home's protected secrets file; literal secrets are
+  rejected by configuration validation and secret values are never printed in
+  setup output, logs, operator status, error diagnostics, attachment locators,
+  or event payloads (`sdlc/policy/security-awareness`).
 
-### Webhook verification and intake
+### Provider webhook verification and translation
 
-Inbound Meta Cloud API webhook requests arrive over public HTTPS through the
-company's outbound tunnel at the declared push conversation path
-`/hooks/inbound/conversations/<route>` on the loopback ingress receiver
-(`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`,
-`project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`).
+The runner's push-conversation intake boundary (`project/instrukt/spec/domain/runner`,
+reached behind `project/instrukt/spec/feature/runner/outbound-tunnel-ingress`)
+dispatches inbound requests for declared `whatsapp` conversation routes to the
+company context's WhatsApp verification and translation logic:
 
-- **Subscription verification handshake (`GET`):** Meta verifies callback
-  ownership by issuing `GET /hooks/inbound/conversations/<route>` with
-  `hub.mode=subscribe`, `hub.verify_token`, and `hub.challenge`. The receiver
-  verifies `hub.mode` equals `subscribe`, resolves the route's configured
-  `verify_token` secret, and compares it in constant time. Only on exact match
-  does it return HTTP `200` with the raw `hub.challenge` string as plain text;
-  missing, extra, or invalid parameters fail closed without echoing the
-  challenge or disclosing expected values (`sdlc/policy/security-awareness`).
-- **Signed webhook delivery (`POST`):** Every Meta `POST` delivery must carry
-  `X-Hub-Signature-256` (`sha256=<lowercase-hex>`). The receiver verifies the
-  HMAC-SHA256 digest over the exact raw request body bytes in constant time
-  against the configured `app_secret` (or optional `previous_app_secret`)
-  before parsing or retaining any message. Missing, duplicated, malformed, or
-  invalid signatures fail closed (`401`) without publishing or starting turns.
-- **Phone-number scoping and batch intake:** Only `whatsapp_business_account`
-  changes whose `metadata.phone_number_id` matches the route's declared
-  `phone_number_id` are accepted; payloads for another phone number fail closed
-  without cross-connector leakage. Status callbacks (`statuses` such as sent,
-  delivered, read, and failed), system updates, and unsupported non-message
-  notifications acknowledge cleanly (`200`) without starting turns. A single
-  verified delivery may contain zero, one, or multiple inbound customer
-  messages (`messages[]`); every addressed message is durably retained onto the
-  local conversation lane before acknowledging `200` to Meta, so any retention
-  failure returns a server error and preserves Meta's retry
+- **Subscription verification handshake:** When Meta verifies callback
+  ownership with `hub.mode=subscribe`, `hub.verify_token`, and `hub.challenge`,
+  the WhatsApp verifier confirms `hub.mode` equals `subscribe` and compares
+  `hub.verify_token` in constant time against the route's resolved
+  `verify_token` secret. Only on exact match does it return the raw
+  `hub.challenge` string; missing, extra, or invalid parameters fail closed
+  without echoing the challenge or disclosing expected values
+  (`sdlc/policy/security-awareness`).
+- **Signed webhook delivery verification:** Every Meta webhook payload delivery
+  must carry `X-Hub-Signature-256` (`sha256=<lowercase-hex>`). The WhatsApp
+  verifier checks the HMAC-SHA256 digest over the exact raw request body bytes
+  in constant time against the route's resolved `app_secret` (or optional
+  `previous_app_secret`) before parsing or translating any message. Missing,
+  duplicated, malformed, or invalid signatures fail closed without publishing
+  or starting turns.
+- **Phone-number scoping and batch translation:** Only
+  `whatsapp_business_account` changes whose `metadata.phone_number_id` matches
+  the route's declared `phone_number_id` are accepted; payloads for another
+  phone number fail closed without cross-connector leakage. Status callbacks
+  (`statuses` such as sent, delivered, read, and failed), system updates, and
+  unsupported non-message notifications translate to an ignored outcome without
+  starting turns. A single verified delivery may carry zero, one, or multiple
+  inbound customer messages (`messages[]`), each translated into its own
+  addressed conversation submission for durable retention before the intake
+  boundary acknowledges acceptance to Meta
   (`project/instrukt/spec/feature/company/conversations`).
 
 | Where | A message is addressed when | The conversation is |
@@ -141,7 +141,7 @@ stream bytes with the bearer token strictly within the caller's byte cap and
 Meta's media size limits). A refused sender's media is never fetched
 (`sdlc/policy/security-awareness`).
 
-### Posting, 24-hour customer-service window, formatting, and working indicator
+### Posting, formatting, and working indicator
 
 Explicit replies post strictly into the customer's 1:1 WhatsApp conversation
 through that connector's declared `phone_number_id`
@@ -153,14 +153,10 @@ limit split cleanly and post in order.
 
 - **24-hour customer-service window:** Meta permits free-form business replies
   only within 24 hours of the customer's last inbound message. When Meta
-  rejects an outbound post because the 24-hour customer-service window has
-  closed (Graph API error code `131047`), the connector classifies the error as
-  a distinct, non-retryable window-expired delivery failure rather than a
-  transient outage or generic error. No blind retry runs, and downstream flows
-  (such as late human hand-over replies in the public help desk) can route
-  directly to the customer's verified email address via
-  `project/instrukt/spec/feature/company/mail-delivery` without maintaining
-  per-company Meta message templates.
+  rejects a free-form post because the 24-hour customer-service window has
+  closed (Graph API error code `131047`), the connector treats the refusal as a
+  permanent window-expired failure rather than retrying blindly as a transient
+  transport outage.
 - **Read receipt and typing indicator:** On admitted messages while working,
   the connector issues a best-effort Meta Cloud API mark-as-read request with a
   native text typing indicator against the addressed `wamid` (lasting up to
@@ -189,9 +185,9 @@ as charged under its caller (`sdlc/policy/outside-call-cost`).
   local.
 - **Startup:** At most one lightweight phone-number metadata verification call
   per declared connector at startup admission.
-- **Webhook intake:** `GET` verification handshakes, rejected unsigned
-  requests, phone-number mismatches, and ignored status-only webhook payloads
-  make zero outbound Meta API calls.
+- **Webhook intake:** Verification handshakes, rejected unsigned requests,
+  phone-number mismatches, and ignored status-only webhook payloads make zero
+  outbound Meta API calls.
 - **Per addressed turn:** Zero admission lookup calls, zero history-read calls,
   optional two-step media metadata plus CDN download calls only for attachments
   on admitted messages, one best-effort mark-as-read/typing indicator call
@@ -203,10 +199,8 @@ as charged under its caller (`sdlc/policy/outside-call-cost`).
   pull queue for missed deliveries beyond Meta's own webhook retry window; if
   the company guest or tunnel is unreachable longer than Meta retries, missed
   messages cannot be read back after reconnect.
-- Free-form replies outside Meta's 24-hour customer-service window are rejected
-  by Meta (`131047`) and surfaced as non-retryable window-expired failures
-  rather than sent via pre-approved WhatsApp message templates; late replies
-  rely on an out-of-band channel such as the customer's verified email address.
+- Meta permits free-form business messages only within 24 hours of the
+  customer's last inbound message (`131047` outside the window).
 - Meta's native typing indicator clears automatically after ~25 seconds or when
   a reply posts and does not display custom progress lines; curated progress
   text set via `instrukt company status` does not post extra messages into the
@@ -224,14 +218,14 @@ as charged under its caller (`sdlc/policy/outside-call-cost`).
 
 ## Use cases
 
-### UC-WA1: Verify a company's WhatsApp webhook during Meta setup
+### UC-WA1: Verify a company's WhatsApp webhook subscription during Meta setup
 
 ```gherkin
-Given an operator has declared a company's WhatsApp connector and inbound conversation route with its verify token secret behind the company's public ingress
-When Meta sends a subscription verification request with the matching verify token and a challenge
-Then the endpoint responds with only the challenge value without disclosing any secret
-But when the request omits the required parameters or supplies a non-matching verify token
-Then the endpoint rejects the request without echoing the challenge or disclosing any secret
+Given an operator has declared a company's WhatsApp connector and inbound conversation route with its verify token secret
+When Meta submits a subscription verification handshake with the matching verify token and a challenge
+Then the WhatsApp verifier returns only the challenge value without disclosing any secret
+But when the handshake omits required parameters or supplies a non-matching verify token
+Then the verifier rejects the handshake without echoing the challenge or disclosing any secret
 ```
 
 ### UC-WA2: Accept only authenticated WhatsApp webhook deliveries for the declared business number
@@ -253,14 +247,6 @@ Then the connector refuses the sender as not one of the company's own
 And no attachment on that message is fetched from Meta
 ```
 
-### UC-WA4: Report expired 24-hour customer-service windows cleanly on late replies
-
-```gherkin
-Given a company's WhatsApp connector posts an explicit reply to a customer conversation whose 24-hour customer-service window has closed
-When Meta rejects the free-form message because the customer-service window expired
-Then the connector reports a non-retryable window-expired delivery failure without retrying it as a transient outage
-```
-
 ### UC-WA5: Host multiple named WhatsApp connectors in one company home with isolated identities and rate limits
 
 ```gherkin
@@ -275,9 +261,7 @@ Then each connector authenticates only its own business phone number, isolates i
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
 - [project/instrukt/spec/feature/company/conversations](conversations.md)
 - [project/instrukt/spec/feature/company/message-attachments](message-attachments.md)
-- [project/instrukt/spec/feature/company/mail-delivery](mail-delivery.md)
 - [project/instrukt/spec/feature/company/teams-conversations](teams-conversations.md)
 - [project/instrukt/spec/feature/runner/outbound-tunnel-ingress](../runner/outbound-tunnel-ingress.md)
-- [project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework](../runner/inbound-webhook-endpoint-framework.md)
 - [project/instrukt/design/architecture/outside-gate](../../../design/architecture/outside-gate.md)
 - https://developers.facebook.com/docs/whatsapp/cloud-api — Meta WhatsApp Business Cloud API documentation.

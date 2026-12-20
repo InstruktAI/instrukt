@@ -37,6 +37,7 @@ the reacting computer (`project/instrukt/spec/feature/runner/single-ingress-webh
 | A company home's declared domain | `/hooks/inbound/company/<name>/<domain>` | Company origin; `inbound_source:<domain>:company:<name>` subject |
 | GitHub example | `/hooks/inbound/project/<slug>/github` | Project origin; `inbound_source:github:project:<slug>` subject |
 
+<!-- planned-change:whatsapp-connector -->
 The general path is `/hooks/inbound/<kind>/<slug>/<domain>`: kind and slug
 identify the origin home; domain selects its declared source and event domain.
 Projects and company homes have endpoints. A person home is vocabulary only and
@@ -57,6 +58,30 @@ Declared sources are served only on the designated ingress computer when
 on plain non-runner CLI machines without `runner.runtime` or ingress placement,
 source declarations validate as static configuration and create no NATS or
 receiver demand.
+<!-- change:whatsapp-connector -->
+The general path is `/hooks/inbound/<kind>/<slug>/<domain>`: kind and slug
+identify the origin home; domain selects its declared source and event domain.
+Projects and company homes have endpoints. A person home is vocabulary only and
+has no endpoint. No other path segment or query parameter is accepted;
+secrets never occur in URLs. The reserved conversation path
+`/hooks/inbound/conversations/<route>` uses the push-conversation verification
+boundary in `project/instrukt/spec/domain/runner`, accepting `POST` deliveries
+(with single- or multi-message batch admission) and, for push connector kinds
+that declare a subscription handshake, `GET` verification requests whose query
+parameters are never logged. It never selects a source or publishes a domain
+event. The sign-in path belongs to MCP access
+(`project/instrukt/spec/feature/runner/mcp-access`, The return): the MCP
+sign-in return (`/hooks/inbound/sign-in/<return id>`), which takes a `GET` or a
+same-origin form `POST` from the return page, verifies no webhook signature,
+publishes no event, and never logs its query, form, code, state, or ID token.
+An undeclared domain, an unregistered project or a company without a home has
+no endpoint, even with valid signing material. An empty map creates none.
+Declared sources are served only on the designated ingress computer when
+`runner.runtime` is configured or the computer acts as a receive-only ingress;
+on plain non-runner CLI machines without `runner.runtime` or ingress placement,
+source declarations validate as static configuration and create no NATS or
+receiver demand.
+<!-- /planned-change:whatsapp-connector -->
 
 `verify` defaults to `native`; supported values are `native`, `github` and
 `hmac-sha256`. An unknown scheme such as `stripe` is a validation finding naming
