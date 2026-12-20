@@ -537,6 +537,13 @@ state supply no identity.
     `secrets.env`, `projects/` and `.instrukt/` are ignored and untracked.
     Validation reports an untracked or ignored `company.yaml` and any tracked
     or unignored local-only path.
+
+<!-- planned:jailed-runtime -->
+  - Optional `jailed_runtime:` (company schema v9) declares ordered API-key
+    provider candidates (`${NAME}` secret references in company secrets),
+    optional non-shell guest CLI tool definitions, and container image override
+    for jailed procedures (`project/instrukt/spec/feature/runner/procedure-isolation`).
+<!-- /planned:jailed-runtime -->
 - **Identifier:** the company name, unique among the machine's company homes.
 - **Lifecycle:** generated when the company is added: configuration decides,
   from the company's key, the computer's `github.org` and whether the

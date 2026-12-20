@@ -51,6 +51,7 @@ pub mod history;
 pub mod host_resources;
 pub mod install;
 pub mod interfaces;
+pub mod jailed;
 pub mod keyed;
 pub mod launch;
 pub mod maintenance;

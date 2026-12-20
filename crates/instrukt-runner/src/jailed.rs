@@ -1,0 +1,714 @@
+//! Isolated procedure execution (`project/instrukt/spec/feature/runner/procedure-isolation`).
+//!
+//! Runs stranger-facing procedures in one networkless Docker container per
+//! `(company, procedure)` using Pi over an ordered per-company list of API-key
+//! providers, with raw API keys kept strictly on the guest inside the Provider
+//! Gateway, a single shell-free guest Command Proxy enforcing front-matter
+//! `jail.tools`, `ReadAccess::PublicOnly` docs lookup, verified customer
+//! identity binding, guest-owned durable history & call audit log in
+//! `state/instrukt.db`, local NATS live activity streaming, and deduplicated
+//! `OperatorAttentionRequested` failure episodes.
+
+mod _activity;
+mod _container;
+mod _gateway;
+mod _proxy;
+mod _store;
+
+use std::sync::Arc;
+
+use instrukt_core::config::{
+    Configuration, Env, JailedRuntimeConfig, SecretSource, SecretValue,
+    company_key_from_repository, resolve_secret_from,
+};
+use instrukt_core::docs::{GetRequest, JailSpec, ReadAccess};
+use instrukt_core::home::Home;
+use instrukt_core::ids::{ProjectSlug, SnippetId};
+use instrukt_core::index::{GlobalIndex, IndexEntry, IndexScope};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+pub use _activity::{
+    ActivityEvent, ActivitySink, JAILED_ACTIVITY_STREAM, JAILED_ACTIVITY_SUBJECT_PATTERN,
+    NatsActivitySink, NullActivitySink, RecordingActivitySink, activity_subject,
+    prepare_activity_stream,
+};
+pub use _container::{
+    AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec, ContainerDriver,
+    DockerContainerDriver, HistoryEntry, container_name, docker_run_args,
+};
+pub use _gateway::{
+    GatewayError, GatewayFailureKind, GatewayRequest, GatewayResponse, canonical_origin,
+    classify_http_status, enforce_openrouter_no_training, forward_request, resolve_upstream_url,
+};
+pub use _proxy::{
+    CompanyMcpToolExecutor, McpToolExecutor, ProxyCallRequest, ProxyCallResponse, ProxyContext,
+    VerifiedCustomer, dispatch_tool_call,
+};
+pub use _store::{
+    FailureEpisode, FailureEpisodeKind, JailedConversationRecord, JailedStepRecord,
+    JailedTurnRecord, PrincipalKind, open_failure_episodes,
+};
+
+use crate::state::RunnerState;
+use _activity::now_iso;
+use _proxy::describe_allowed_tools;
+use _store::{
+    NewConversation, NewFailureEpisode, close_failure_episode, complete_turn, create_turn,
+    fail_turn, find_turn_by_request, insert_conversation, load_audit_log, load_conversation,
+    load_steps_for_conversation, load_steps_for_turn, load_turns, open_failure_episode,
+    reopen_failed_turn,
+};
+
+/// Opaque identifier of one jailed conversation stored in `state/instrukt.db`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ConversationId(pub String);
+
+impl ConversationId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Trusted guest-side admission context established by the calling channel
+/// before invoking `jailed-runtime`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnAdmission {
+    pub company: ProjectSlug,
+    pub principal_kind: PrincipalKind,
+    pub principal_id: String,
+    pub verified_customer: Option<VerifiedCustomer>,
+}
+
+impl TurnAdmission {
+    pub fn visitor(company: ProjectSlug, visitor_id: impl Into<String>) -> Self {
+        Self {
+            company,
+            principal_kind: PrincipalKind::Visitor,
+            principal_id: visitor_id.into(),
+            verified_customer: None,
+        }
+    }
+
+    pub fn verified_customer(
+        company: ProjectSlug,
+        customer_id: impl Into<String>,
+        email: impl Into<String>,
+    ) -> Self {
+        let cid = customer_id.into();
+        let em = email.into();
+        Self {
+            company,
+            principal_kind: PrincipalKind::Customer,
+            principal_id: cid.clone(),
+            verified_customer: Some(VerifiedCustomer {
+                customer_id: cid,
+                email: em,
+            }),
+        }
+    }
+}
+
+/// Complete durable conversation record returned for reloads and observers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationHistory {
+    pub conversation: JailedConversationRecord,
+    pub turns: Vec<JailedTurnRecord>,
+    pub steps: Vec<JailedStepRecord>,
+}
+
+/// Outcome of one completed jailed turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnOutcome {
+    pub conversation_id: String,
+    pub turn_id: String,
+    pub container_id: String,
+    pub reply_text: String,
+    pub provider: String,
+    pub model: String,
+    pub attempts: u32,
+    pub steps: Vec<JailedStepRecord>,
+}
+
+/// Errors returned by `jailed-runtime` operations (never containing secrets).
+#[derive(Debug, thiserror::Error)]
+pub enum JailedError {
+    #[error("procedure `{0}` is not a delivered published jailed procedure in company reach")]
+    ProcedureNotJailed(SnippetId),
+    #[error("company `{0}` does not configure `jailed_runtime` in company.yaml")]
+    NotConfigured(ProjectSlug),
+    #[error("jailed conversation `{0}` does not exist")]
+    ConversationNotFound(String),
+    #[error("caller is not authorized to access jailed conversation `{0}`")]
+    UnauthorizedConversation(String),
+    #[error("jailed turn request `{0}` is already running")]
+    TurnInFlight(String),
+    #[error("all configured jailed API-key candidates failed for company `{0}`")]
+    AllCandidatesExhausted(ProjectSlug),
+    #[error("configuration error: {0}")]
+    Config(#[from] instrukt_core::config::ConfigError),
+    #[error("documentation error: {0}")]
+    Docs(#[from] instrukt_core::docs::DocsError),
+    #[error("index error: {0}")]
+    Index(#[from] instrukt_core::index::IndexError),
+    #[error("state error: {0}")]
+    State(#[from] crate::state::StateError),
+}
+
+/// Coordinator executing jailed procedures against one `Home`.
+pub struct JailedRuntime {
+    home: Home,
+    env: Env,
+    driver: Arc<dyn ContainerDriver>,
+    mcp_executor: Arc<dyn McpToolExecutor>,
+    clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+}
+
+impl JailedRuntime {
+    pub fn new(home: Home, env: Env) -> Self {
+        Self {
+            home,
+            env,
+            driver: Arc::new(DockerContainerDriver::default()),
+            mcp_executor: Arc::new(CompanyMcpToolExecutor),
+            clock: Arc::new(Timestamp::now),
+        }
+    }
+
+    pub fn with_driver(mut self, driver: Arc<dyn ContainerDriver>) -> Self {
+        self.driver = driver;
+        self
+    }
+
+    pub fn with_mcp_executor(mut self, mcp_executor: Arc<dyn McpToolExecutor>) -> Self {
+        self.mcp_executor = mcp_executor;
+        self
+    }
+
+    pub fn with_clock(mut self, clock: Arc<dyn Fn() -> Timestamp + Send + Sync>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Opens a new durable jailed conversation bound to `(company, procedure, principal)`.
+    pub fn open_conversation(
+        &self,
+        admission: &TurnAdmission,
+        procedure_id: &SnippetId,
+    ) -> Result<ConversationId, JailedError> {
+        let _ = resolve_jailed_procedure(&self.home, &admission.company, procedure_id)?;
+        let _ = load_company_jailed_config(&self.home, &admission.company)?;
+        let now = (self.clock)();
+        let id = opaque_id(
+            "jconv",
+            &[
+                admission.company.as_str(),
+                procedure_id.as_str(),
+                &admission.principal_id,
+                &now.as_nanosecond().to_string(),
+            ],
+        );
+        let state = RunnerState::new(&self.home);
+        insert_conversation(
+            &state,
+            &NewConversation {
+                id: &id,
+                company: &admission.company,
+                procedure_id,
+                principal_kind: admission.principal_kind,
+                principal_id: &admission.principal_id,
+                verified_email: admission
+                    .verified_customer
+                    .as_ref()
+                    .map(|c| c.email.as_str()),
+                now,
+            },
+        )?;
+        Ok(ConversationId(id))
+    }
+
+    /// Executes one visitor or authenticated-customer turn inside the
+    /// procedure's jail container with ordered API-key provider failover.
+    pub fn run_turn(
+        &self,
+        admission: &TurnAdmission,
+        conversation_id: &ConversationId,
+        request_id: &str,
+        input_text: &str,
+        activity: &dyn ActivitySink,
+    ) -> Result<TurnOutcome, JailedError> {
+        let state = RunnerState::new(&self.home);
+        let conv = load_conversation(&state, conversation_id.as_str())?
+            .ok_or_else(|| JailedError::ConversationNotFound(conversation_id.0.clone()))?;
+        if conv.company != admission.company
+            || conv.principal_kind != admission.principal_kind
+            || conv.principal_id != admission.principal_id
+        {
+            return Err(JailedError::UnauthorizedConversation(
+                conversation_id.0.clone(),
+            ));
+        }
+
+        // Idempotent replay when `request_id` already completed, safe retry if
+        // a previous attempt for the same `request_id` failed, or refusal while
+        // still in flight.
+        let existing_turn = find_turn_by_request(&state, conversation_id.as_str(), request_id)?;
+        if let Some(ref existing) = existing_turn {
+            if existing.status == "completed" {
+                let steps = load_steps_for_turn(&state, &existing.id)?;
+                return Ok(TurnOutcome {
+                    conversation_id: conversation_id.0.clone(),
+                    turn_id: existing.id.clone(),
+                    container_id: String::new(),
+                    reply_text: existing.reply_text.clone().unwrap_or_default(),
+                    provider: existing.provider.clone().unwrap_or_default(),
+                    model: existing.model.clone().unwrap_or_default(),
+                    attempts: 0,
+                    steps,
+                });
+            }
+            if existing.status == "running" {
+                return Err(JailedError::TurnInFlight(request_id.to_owned()));
+            }
+        }
+
+        let (proc_entry, jail) =
+            resolve_jailed_procedure(&self.home, &admission.company, &conv.procedure_id)?;
+        let runtime_config = load_company_jailed_config(&self.home, &admission.company)?;
+        let system_prompt =
+            load_procedure_prompt(&self.home, &self.env, &admission.company, &proc_entry)?;
+        let tool_description = describe_allowed_tools(&jail);
+        let prior_turns = load_turns(&state, conversation_id.as_str())?;
+        let history = build_history_entries(&prior_turns);
+
+        let now = (self.clock)();
+        let (turn_id, attempt_offset) = match existing_turn {
+            Some(existing) => {
+                let offset =
+                    reopen_failed_turn(&state, &existing.id, conversation_id.as_str(), now)?;
+                (existing.id, offset)
+            }
+            None => {
+                let id = opaque_id(
+                    "jturn",
+                    &[
+                        conversation_id.as_str(),
+                        request_id,
+                        &now.as_nanosecond().to_string(),
+                    ],
+                );
+                let _ordinal = create_turn(
+                    &state,
+                    &id,
+                    conversation_id.as_str(),
+                    request_id,
+                    admission
+                        .verified_customer
+                        .as_ref()
+                        .map(|c| c.email.as_str()),
+                    input_text,
+                    now,
+                )?;
+                (id, 0)
+            }
+        };
+
+        let company_dir = self.home.company_dir(&admission.company);
+        let secret_source = SecretSource::Company(admission.company.clone());
+        let mut last_failure_summary = String::from("all configured jailed candidates failed");
+        let total_candidates = runtime_config.candidates.len();
+
+        for (index, candidate) in runtime_config.candidates.iter().enumerate() {
+            let attempt = attempt_offset + (index as u32) + 1;
+            let slot_key = format!(
+                "{}:{}",
+                candidate.provider,
+                sanitize_slot_key(&candidate.api_key)
+            );
+            let attempt_now = (self.clock)();
+            activity.emit(ActivityEvent::Working {
+                conversation_id: conversation_id.0.clone(),
+                turn_id: turn_id.clone(),
+                attempt,
+                provider: candidate.provider.clone(),
+                model: candidate.model.clone(),
+                timestamp: now_iso(attempt_now),
+            });
+
+            // Resolve fresh company secret on every attempt so single-place key
+            // rotation takes effect immediately without rebuilding containers.
+            let api_key = match resolve_secret_from(&self.home, &secret_source, &candidate.api_key)
+            {
+                Ok(raw) => SecretValue::new(raw),
+                Err(_) => {
+                    let summary = format!(
+                        "Jailed API key for company `{}` provider `{}` (`{}`) is missing or unreadable. Update it via `instrukt secrets set --company {}`.",
+                        admission.company, candidate.provider, candidate.api_key, admission.company
+                    );
+                    let _ = open_failure_episode(
+                        &self.home,
+                        &state,
+                        &NewFailureEpisode {
+                            company: &admission.company,
+                            slot_key: &slot_key,
+                            kind: FailureEpisodeKind::AuthFailure,
+                            provider: Some(&candidate.provider),
+                            summary: &summary,
+                            now: (self.clock)(),
+                        },
+                    );
+                    last_failure_summary = summary;
+                    continue;
+                }
+            };
+
+            let proxy_ctx = ProxyContext {
+                home: &self.home,
+                env: &self.env,
+                state: &state,
+                company: &admission.company,
+                company_dir: &company_dir,
+                procedure_id: &conv.procedure_id,
+                jail: &jail,
+                runtime_config: &runtime_config,
+                conversation_id: conversation_id.as_str(),
+                turn_id: &turn_id,
+                attempt,
+                provider: &candidate.provider,
+                model: &candidate.model,
+                verified_customer: admission.verified_customer.as_ref(),
+                mcp_executor: &self.mcp_executor,
+                activity,
+                clock: self.clock.as_ref(),
+            };
+
+            let mut callbacks = CoordinatorCallbacks {
+                proxy_ctx: &proxy_ctx,
+                next_step_ordinal: 1,
+                conversation_id: conversation_id.as_str(),
+                turn_id: &turn_id,
+                attempt,
+                activity,
+            };
+
+            let spec = AttemptSpec {
+                company: &admission.company,
+                procedure_id: &conv.procedure_id,
+                image: &runtime_config.image,
+                candidate,
+                api_key: &api_key,
+                system_prompt: &system_prompt,
+                tool_description: &tool_description,
+                history: &history,
+                input: input_text,
+            };
+
+            match self.driver.run_attempt(&spec, &mut callbacks) {
+                Ok(result) => {
+                    let done_at = (self.clock)();
+                    let _ = close_failure_episode(
+                        &state,
+                        &admission.company,
+                        &slot_key,
+                        FailureEpisodeKind::AuthFailure,
+                        done_at,
+                    );
+                    let _ = close_failure_episode(
+                        &state,
+                        &admission.company,
+                        "all",
+                        FailureEpisodeKind::CandidatesExhausted,
+                        done_at,
+                    );
+                    complete_turn(
+                        &state,
+                        &turn_id,
+                        conversation_id.as_str(),
+                        &result.reply_text,
+                        &candidate.provider,
+                        &candidate.model,
+                        done_at,
+                    )?;
+                    activity.emit(ActivityEvent::Completed {
+                        conversation_id: conversation_id.0.clone(),
+                        turn_id: turn_id.clone(),
+                        attempt,
+                        provider: candidate.provider.clone(),
+                        model: candidate.model.clone(),
+                        reply_text: result.reply_text.clone(),
+                        timestamp: now_iso(done_at),
+                    });
+                    let steps = load_steps_for_turn(&state, &turn_id)?;
+                    return Ok(TurnOutcome {
+                        conversation_id: conversation_id.0.clone(),
+                        turn_id,
+                        container_id: result.container_id,
+                        reply_text: result.reply_text,
+                        provider: candidate.provider.clone(),
+                        model: candidate.model.clone(),
+                        attempts: attempt,
+                        steps,
+                    });
+                }
+                Err(failure) => {
+                    let fail_at = (self.clock)();
+                    if failure.kind == GatewayFailureKind::AuthFailure {
+                        let summary = format!(
+                            "Jailed API key authentication failed for company `{}` provider `{}` (`{}`). Replace the key via `instrukt secrets set --company {}`.",
+                            admission.company,
+                            candidate.provider,
+                            candidate.api_key,
+                            admission.company
+                        );
+                        let _ = open_failure_episode(
+                            &self.home,
+                            &state,
+                            &NewFailureEpisode {
+                                company: &admission.company,
+                                slot_key: &slot_key,
+                                kind: FailureEpisodeKind::AuthFailure,
+                                provider: Some(&candidate.provider),
+                                summary: &summary,
+                                now: fail_at,
+                            },
+                        );
+                    }
+                    if failure.streamed_any_text && (index + 1) < total_candidates {
+                        activity.emit(ActivityEvent::AttemptReset {
+                            conversation_id: conversation_id.0.clone(),
+                            turn_id: turn_id.clone(),
+                            failed_attempt: attempt,
+                            next_attempt: attempt + 1,
+                            timestamp: now_iso(fail_at),
+                        });
+                    }
+                    last_failure_summary = failure.summary;
+                }
+            }
+        }
+
+        let exhausted_at = (self.clock)();
+        let exhausted_summary = format!(
+            "All configured jailed API-key candidates ({total_candidates}) are unavailable for company `{}`. Inspect credentials with `instrukt config validate --company {}` and `instrukt events status`.",
+            admission.company, admission.company
+        );
+        let _ = open_failure_episode(
+            &self.home,
+            &state,
+            &NewFailureEpisode {
+                company: &admission.company,
+                slot_key: "all",
+                kind: FailureEpisodeKind::CandidatesExhausted,
+                provider: None,
+                summary: &exhausted_summary,
+                now: exhausted_at,
+            },
+        );
+        fail_turn(
+            &state,
+            &turn_id,
+            conversation_id.as_str(),
+            &last_failure_summary,
+            exhausted_at,
+        )?;
+        activity.emit(ActivityEvent::Failed {
+            conversation_id: conversation_id.0.clone(),
+            turn_id: turn_id.clone(),
+            summary: exhausted_summary,
+            timestamp: now_iso(exhausted_at),
+        });
+        Err(JailedError::AllCandidatesExhausted(
+            admission.company.clone(),
+        ))
+    }
+
+    /// Reads the complete guest-persisted history (turns + audited tool steps)
+    /// of one jailed conversation for channel reloads and `lead-pickup`.
+    pub fn history(
+        &self,
+        company: &ProjectSlug,
+        conversation_id: &ConversationId,
+    ) -> Result<ConversationHistory, JailedError> {
+        let state = RunnerState::new(&self.home);
+        let conv = load_conversation(&state, conversation_id.as_str())?
+            .ok_or_else(|| JailedError::ConversationNotFound(conversation_id.0.clone()))?;
+        if &conv.company != company {
+            return Err(JailedError::UnauthorizedConversation(
+                conversation_id.0.clone(),
+            ));
+        }
+        let turns = load_turns(&state, conversation_id.as_str())?;
+        let steps = load_steps_for_conversation(&state, conversation_id.as_str())?;
+        Ok(ConversationHistory {
+            conversation: conv,
+            turns,
+            steps,
+        })
+    }
+
+    /// Reads the durable call audit log for one company (optionally filtered to one procedure).
+    pub fn audit_log(
+        &self,
+        company: &ProjectSlug,
+        procedure_id: Option<&SnippetId>,
+    ) -> Result<Vec<JailedStepRecord>, JailedError> {
+        let state = RunnerState::new(&self.home);
+        Ok(load_audit_log(&state, company, procedure_id)?)
+    }
+}
+
+struct CoordinatorCallbacks<'a> {
+    proxy_ctx: &'a ProxyContext<'a>,
+    next_step_ordinal: i64,
+    conversation_id: &'a str,
+    turn_id: &'a str,
+    attempt: u32,
+    activity: &'a dyn ActivitySink,
+}
+
+impl AttemptCallbacks for CoordinatorCallbacks<'_> {
+    fn on_tool_call(&mut self, req: ProxyCallRequest) -> ProxyCallResponse {
+        let ordinal = self.next_step_ordinal;
+        self.next_step_ordinal += 1;
+        dispatch_tool_call(self.proxy_ctx, ordinal, &req)
+    }
+
+    fn on_text_delta(&mut self, delta: &str) {
+        self.activity.emit(ActivityEvent::TextDelta {
+            conversation_id: self.conversation_id.to_owned(),
+            turn_id: self.turn_id.to_owned(),
+            attempt: self.attempt,
+            delta: delta.to_owned(),
+        });
+    }
+}
+
+fn resolve_jailed_procedure(
+    home: &Home,
+    company: &ProjectSlug,
+    procedure_id: &SnippetId,
+) -> Result<(IndexEntry, JailSpec), JailedError> {
+    let Some(index) = GlobalIndex::load_readable(home)? else {
+        return Err(JailedError::ProcedureNotJailed(procedure_id.clone()));
+    };
+    let Some(entry) = index
+        .snippets
+        .into_iter()
+        .find(|e| &e.id == procedure_id && e.taxonomy == "procedure" && e.delivered_by.is_empty())
+    else {
+        return Err(JailedError::ProcedureNotJailed(procedure_id.clone()));
+    };
+    let in_reach = match entry.scope {
+        IndexScope::Global => entry.domain != "system",
+        IndexScope::Local => {
+            company_key_from_repository(&entry.source_project).as_ref() == Some(company)
+        }
+    };
+    if !in_reach {
+        return Err(JailedError::ProcedureNotJailed(procedure_id.clone()));
+    }
+    let Some(jail) = entry.jail.clone() else {
+        return Err(JailedError::ProcedureNotJailed(procedure_id.clone()));
+    };
+    Ok((entry, jail))
+}
+
+fn load_company_jailed_config(
+    home: &Home,
+    company: &ProjectSlug,
+) -> Result<JailedRuntimeConfig, JailedError> {
+    let config = Configuration::load_company(home, company)?;
+    config
+        .jailed_runtime()?
+        .ok_or_else(|| JailedError::NotConfigured(company.clone()))
+}
+
+fn load_procedure_prompt(
+    home: &Home,
+    env: &Env,
+    company: &ProjectSlug,
+    entry: &IndexEntry,
+) -> Result<String, JailedError> {
+    let company_dir = home.company_dir(company);
+    let ids = vec![entry.id.as_str().to_owned()];
+    // Read the jailed procedure body itself for the system prompt (using
+    // Company access so an internal company-authored jailed procedure's own
+    // instructions can be loaded into its system prompt while every runtime
+    // `docs` proxy call remains strictly `ReadAccess::PublicOnly`).
+    let reading = instrukt_core::docs::get(&GetRequest {
+        env,
+        home,
+        cwd: &company_dir,
+        ids: &ids,
+        closure: false,
+        target: None,
+        target_workspace: None,
+        access: ReadAccess::Company(company.clone()),
+    })?;
+    Ok(reading.text)
+}
+
+fn build_history_entries(turns: &[JailedTurnRecord]) -> Vec<HistoryEntry> {
+    let mut out = Vec::new();
+    for turn in turns {
+        if turn.status != "completed" {
+            continue;
+        }
+        let ts = turn
+            .created_at
+            .parse::<Timestamp>()
+            .map(|t| t.as_millisecond())
+            .unwrap_or(0);
+        out.push(HistoryEntry {
+            role: "user".into(),
+            content: turn.input_text.clone(),
+            timestamp: ts,
+        });
+        if let Some(reply) = turn.reply_text.as_ref() {
+            let reply_ts = turn
+                .completed_at
+                .as_deref()
+                .and_then(|s| s.parse::<Timestamp>().ok())
+                .map(|t| t.as_millisecond())
+                .unwrap_or(ts);
+            out.push(HistoryEntry {
+                role: "assistant".into(),
+                content: reply.clone(),
+                timestamp: reply_ts,
+            });
+        }
+    }
+    out
+}
+
+fn sanitize_slot_key(secret_ref: &str) -> String {
+    secret_ref
+        .trim_start_matches("${")
+        .trim_end_matches('}')
+        .to_ascii_lowercase()
+}
+
+fn opaque_id(prefix: &str, parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update([0]);
+    }
+    let digest = hex::encode(hasher.finalize());
+    format!("{prefix}_{}", &digest[..20])
+}
+
+/// Read-only status projection surfaced inside `instrukt events status --json`.
+pub fn events_status_json(home: &Home) -> serde_json::Value {
+    let state = RunnerState::new(home);
+    match open_failure_episodes(&state) {
+        Ok(episodes) => serde_json::json!({
+            "open_failure_episodes": episodes,
+        }),
+        Err(error) => serde_json::json!({
+            "open_failure_episodes": [],
+            "error": error.to_string(),
+        }),
+    }
+}

@@ -408,6 +408,16 @@ REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
   adoption per outside pull request and preventing re-intake after later fork
   pushes. Private `assessment_json` is pruned when an owner adopts or declines.
 
+<!-- planned:jailed-runtime -->
+- **`jailed_conversations`**, **`jailed_turns`**, **`jailed_steps`**, and
+  **`jailed_failure_episodes`** — Nature: `Authoritative operational state`
+  (guest-owned jailed visitor/customer conversation history, pre- and
+  post-execution call audit log, and deduplicated provider auth-failure and
+  candidate-exhaustion alert episodes); Owner: `runner`; added in schema v67
+  (`project/instrukt/spec/feature/runner/procedure-isolation`). Containers
+  never mount or read `state/instrukt.db`.
+<!-- /planned:jailed-runtime -->
+
 - **`github_surface_cursors`** — Nature: `External bookkeeping` (compact
   correlation bookmark); Owner: `work`; Loss cost: `a conditional cold re-read`
   (re-scans comments once; thread context falls back to the bounded recent

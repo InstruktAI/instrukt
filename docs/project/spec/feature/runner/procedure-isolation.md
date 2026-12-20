@@ -144,12 +144,17 @@ invocation attempting to supply a conflicting customer selector is refused.
 
 ### Per-guest API-key management and failure alerting
 
-- **Per-guest isolated API keys:** Each company guest stores its jailed
+- **Per-guest isolated API keys and no-training defaults:** Each company guest stores its jailed
   provider API keys in owner-only local secrets (never committed to git, never
-  baked into container images, and never shared across sibling companies'
-  guests under ADR 0005). Subscription OAuth logins are never used inside the
-  jail, so jailed traffic cannot trigger refresh-token invalidation or
-  subscription enforcement against a company's internal agents.
+  baked into container images, never placed inside the jail container — raw
+  keys remain strictly in the guest-side Provider Gateway — and never shared
+  across sibling companies' guests under ADR 0005). Subscription OAuth logins
+  are never used inside the jail, so jailed traffic cannot trigger
+  refresh-token invalidation or subscription enforcement against a company's
+  internal agents. For OpenRouter candidates, the guest Provider Gateway
+  unconditionally enforces `provider.data_collection: "deny"` on every request;
+  for Google Gemini API keys, `company/procedure/hosting` requires a Paid
+  billing-enabled Google Cloud project.
 - **Auth-failure and exhaustion alerting:** When a configured API key fails
   authentication or every configured candidate in a company's jailed list is
   exhausted/unavailable, the runner raises a deduplicated operator alert

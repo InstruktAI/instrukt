@@ -1,0 +1,226 @@
+//! Live per-conversation activity streaming for jailed turns over local NATS
+//! JetStream (`INSTRUKT_JAILED_ACTIVITY`) and in-process subscribers.
+//!
+//! Security invariant: raw internal model reasoning summaries and credentials
+//! never enter this stream. Tool events are emitted strictly by the guest
+//! command proxy.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_nats::jetstream::stream;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+use crate::transport::{EventScope, EventTransport, NatsError};
+
+/// Bounded local-only JetStream stream holding live jailed turn activity.
+pub const JAILED_ACTIVITY_STREAM: &str = "INSTRUKT_JAILED_ACTIVITY";
+
+/// Subject wildcard owned by `INSTRUKT_JAILED_ACTIVITY`.
+pub const JAILED_ACTIVITY_SUBJECT_PATTERN: &str = "instrukt.local.jailed.>.activity";
+
+/// Retention window for ephemeral live activity messages (reload reads SQLite).
+const ACTIVITY_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Maximum retained activity frames per conversation subject.
+const ACTIVITY_MAX_PER_SUBJECT: i64 = 500;
+
+/// Canonical NATS subject for one jailed conversation's live activity stream.
+pub fn activity_subject(conversation_id: &str) -> String {
+    format!("instrukt.local.jailed.{conversation_id}.activity")
+}
+
+/// One live activity frame emitted during a jailed turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum ActivityEvent {
+    Working {
+        conversation_id: String,
+        turn_id: String,
+        attempt: u32,
+        provider: String,
+        model: String,
+        timestamp: String,
+    },
+    ToolStarted {
+        conversation_id: String,
+        turn_id: String,
+        attempt: u32,
+        step_id: i64,
+        tool_kind: String,
+        tool_target: String,
+        timestamp: String,
+    },
+    ToolCompleted {
+        conversation_id: String,
+        turn_id: String,
+        attempt: u32,
+        step_id: i64,
+        tool_kind: String,
+        tool_target: String,
+        decision: String,
+        outcome: String,
+        output_preview: String,
+        timestamp: String,
+    },
+    TextDelta {
+        conversation_id: String,
+        turn_id: String,
+        attempt: u32,
+        delta: String,
+    },
+    AttemptReset {
+        conversation_id: String,
+        turn_id: String,
+        failed_attempt: u32,
+        next_attempt: u32,
+        timestamp: String,
+    },
+    Completed {
+        conversation_id: String,
+        turn_id: String,
+        attempt: u32,
+        provider: String,
+        model: String,
+        reply_text: String,
+        timestamp: String,
+    },
+    Failed {
+        conversation_id: String,
+        turn_id: String,
+        summary: String,
+        timestamp: String,
+    },
+}
+
+/// Sink receiving real-time jailed turn activity frames.
+pub trait ActivitySink: Send + Sync {
+    fn emit(&self, event: ActivityEvent);
+}
+
+/// No-op sink when callers only need durable SQLite state.
+#[derive(Debug, Default)]
+pub struct NullActivitySink;
+
+impl ActivitySink for NullActivitySink {
+    fn emit(&self, _event: ActivityEvent) {}
+}
+
+/// In-memory recording sink for deterministic tests and CLI JSON output.
+#[derive(Debug, Default, Clone)]
+pub struct RecordingActivitySink {
+    events: Arc<Mutex<Vec<ActivityEvent>>>,
+}
+
+impl RecordingActivitySink {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn snapshot(&self) -> Vec<ActivityEvent> {
+        self.events
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl ActivitySink for RecordingActivitySink {
+    fn emit(&self, event: ActivityEvent) {
+        if let Ok(mut guard) = self.events.lock() {
+            guard.push(event);
+        }
+    }
+}
+
+/// Provisions `INSTRUKT_JAILED_ACTIVITY` on the local NATS JetStream endpoint.
+pub fn prepare_activity_stream(
+    transport: &EventTransport,
+) -> Result<crate::transport::NatsClient, crate::transport::TransportError> {
+    let client = transport.endpoint(EventScope::Local)?;
+    client.ensure_stream(stream::Config {
+        name: JAILED_ACTIVITY_STREAM.into(),
+        subjects: vec![JAILED_ACTIVITY_SUBJECT_PATTERN.into()],
+        max_age: ACTIVITY_MAX_AGE,
+        max_messages_per_subject: ACTIVITY_MAX_PER_SUBJECT,
+        discard: stream::DiscardPolicy::Old,
+        allow_direct: true,
+        ..Default::default()
+    })?;
+    Ok(client)
+}
+
+/// Publishes jailed activity frames onto local NATS JetStream (`INSTRUKT_JAILED_ACTIVITY`).
+#[derive(Clone)]
+pub struct NatsActivitySink {
+    client: crate::transport::NatsClient,
+}
+
+impl NatsActivitySink {
+    pub fn new(client: crate::transport::NatsClient) -> Self {
+        Self { client }
+    }
+
+    pub fn publish_checked(&self, event: &ActivityEvent) -> Result<(), NatsError> {
+        let subject = match event {
+            ActivityEvent::Working {
+                conversation_id, ..
+            }
+            | ActivityEvent::ToolStarted {
+                conversation_id, ..
+            }
+            | ActivityEvent::ToolCompleted {
+                conversation_id, ..
+            }
+            | ActivityEvent::TextDelta {
+                conversation_id, ..
+            }
+            | ActivityEvent::AttemptReset {
+                conversation_id, ..
+            }
+            | ActivityEvent::Completed {
+                conversation_id, ..
+            }
+            | ActivityEvent::Failed {
+                conversation_id, ..
+            } => activity_subject(conversation_id),
+        };
+        let payload = serde_json::to_vec(event).map_err(|e| NatsError::Failed {
+            what: "encode jailed activity event",
+            detail: e.to_string(),
+        })?;
+        self.client
+            .publish(&subject, async_nats::HeaderMap::new(), payload)?;
+        Ok(())
+    }
+}
+
+impl ActivitySink for NatsActivitySink {
+    fn emit(&self, event: ActivityEvent) {
+        if let Err(error) = self.publish_checked(&event) {
+            tracing::warn!(
+                event = "jailed_activity_publish_failed",
+                error = %error,
+                "failed to publish jailed activity frame to local NATS"
+            );
+        }
+    }
+}
+
+/// Formats a bounded preview of tool output for live activity streaming.
+pub(crate) fn preview_output(text: &str) -> String {
+    const MAX_PREVIEW_CHARS: usize = 512;
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= MAX_PREVIEW_CHARS {
+        trimmed.to_owned()
+    } else {
+        let mut s: String = trimmed.chars().take(MAX_PREVIEW_CHARS).collect();
+        s.push('…');
+        s
+    }
+}
+
+pub(crate) fn now_iso(now: Timestamp) -> String {
+    now.to_string()
+}
