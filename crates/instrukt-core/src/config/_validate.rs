@@ -111,6 +111,9 @@ fn findings_in_scope(
             }
         };
         found.extend(connector_secrets(secrets, name, value));
+        if let Some(email) = value.get(super::_email::EMAIL_KEY).filter(|v| !v.is_null()) {
+            super::_email::check_secrets(email, secrets, &mut found);
+        }
         let effective = effective_value(global.as_ref(), None)?;
         found.extend(ingress_signing(
             home,

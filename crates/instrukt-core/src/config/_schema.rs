@@ -28,7 +28,7 @@ pub const PROJECT_SCHEMA_VERSION: u64 = 9;
 
 /// The schema version of a company home's committed document
 /// (`company.yaml`) this instrukt writes. The first is 1.
-pub const COMPANY_SCHEMA_VERSION: u64 = 8;
+pub const COMPANY_SCHEMA_VERSION: u64 = 9;
 
 pub(super) const DEFAULT_DEPENDENCY_BRANCH_PREFIX: &str = "renovate/";
 
@@ -173,6 +173,7 @@ enum Shape {
     Connectors,
     Timezone,
     Procedures,
+    Email,
     Mcp,
     McpClients,
     IngressUrl,
@@ -253,6 +254,10 @@ fn schema() -> Node {
         ("connectors", Leaf(Rule::CompanyOnly, Shape::Connectors)),
         ("timezone", Leaf(Rule::CompanyOnly, Shape::Timezone)),
         ("procedures", Leaf(Rule::CompanyOnly, Shape::Procedures)),
+        (
+            super::_email::EMAIL_KEY,
+            Leaf(Rule::CompanyOnly, Shape::Email),
+        ),
         ("profiles", Leaf(Rule::CompanyOnly, Shape::Profiles)),
         ("mcp", Leaf(Rule::GlobalOrCompany, Shape::Mcp)),
         ("mcp_clients", Leaf(GlobalOnly, Shape::McpClients)),
@@ -562,6 +567,7 @@ fn check_shape(
         Shape::Connectors => super::_company::check_connectors(value, path, out),
         Shape::Timezone => super::_company::check_timezone(value, path, out),
         Shape::Procedures => super::_company::check_procedures(value, path, out),
+        Shape::Email => super::_email::check(value, path, out),
         Shape::Mcp => super::_mcp::check(value, path, layer, out),
         Shape::McpClients => super::_mcp::check_clients(value, path, out),
         Shape::IngressUrl => {

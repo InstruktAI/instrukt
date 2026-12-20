@@ -275,14 +275,15 @@ fn linked_company_worktree(
 
 /// Reads a root configuration file (`file_name`, such as `instrukt.yaml` or
 /// `company.yaml`) strictly from `refs/heads/<default_branch>` of the git
-/// repository at `repo_root` via `git ls-tree` and `git cat-file blob`.
+/// repository at `repo_root` via `git ls-tree` and `git cat-file blob`,
+/// returning both the canonical branch commit SHA and the file bytes.
 ///
 /// Refuses symbolic links (`120000`) fail-closed and returns `Ok(None)` when
 /// the path is absent from that committed canonical tree.
-pub fn committed_root_document(
+pub(crate) fn committed_root_document_with_head(
     repo_root: &Path,
     file_name: &str,
-) -> Result<Option<Vec<u8>>, ConfigError> {
+) -> Result<Option<(String, Vec<u8>)>, ConfigError> {
     let path = repo_root.join(file_name);
     let worktree = git::worktree_root(repo_root)?;
     let is_repo_root = worktree.as_ref().is_some_and(|root| {
@@ -375,7 +376,35 @@ pub fn committed_root_document(
         return Ok(None);
     };
     let bytes = git::run_bytes(repo_root, ["cat-file", "blob", &object])?;
-    Ok(Some(bytes))
+    Ok(Some((tip.to_owned(), bytes)))
+}
+
+/// Reads a root configuration file (`file_name`, such as `instrukt.yaml` or
+/// `company.yaml`) strictly from `refs/heads/<default_branch>` of the git
+/// repository at `repo_root` via `git ls-tree` and `git cat-file blob`.
+///
+/// Refuses symbolic links (`120000`) fail-closed and returns `Ok(None)` when
+/// the path is absent from that committed canonical tree.
+pub fn committed_root_document(
+    repo_root: &Path,
+    file_name: &str,
+) -> Result<Option<Vec<u8>>, ConfigError> {
+    Ok(committed_root_document_with_head(repo_root, file_name)?.map(|(_, bytes)| bytes))
+}
+
+/// Reads and parses a committed root configuration file strictly from
+/// `refs/heads/<default_branch>` of `repo_root`, returning its canonical commit
+/// SHA alongside the parsed document.
+pub(crate) fn read_committed_root_document_with_head(
+    repo_root: &Path,
+    file_name: &str,
+) -> Result<Option<(String, Document)>, ConfigError> {
+    let Some((head, bytes)) = committed_root_document_with_head(repo_root, file_name)? else {
+        return Ok(None);
+    };
+    let path = repo_root.join(file_name);
+    let value = parse(&path, &bytes)?;
+    Ok(Some((head, Document { bytes, value })))
 }
 
 /// Reads and parses a committed root configuration file strictly from
@@ -384,12 +413,7 @@ pub(crate) fn read_committed_root_document(
     repo_root: &Path,
     file_name: &str,
 ) -> Result<Option<Document>, ConfigError> {
-    let Some(bytes) = committed_root_document(repo_root, file_name)? else {
-        return Ok(None);
-    };
-    let path = repo_root.join(file_name);
-    let value = parse(&path, &bytes)?;
-    Ok(Some(Document { bytes, value }))
+    Ok(read_committed_root_document_with_head(repo_root, file_name)?.map(|(_, doc)| doc))
 }
 
 /// Reads `layer`'s document, with the path it was read from: a company's

@@ -61,6 +61,7 @@ fn lookup(value: &Value, path: Option<&str>, env: &Env) -> Result<Value, ConfigE
     super::_backup::redact(&mut value);
     super::_llm::redact(&mut value);
     super::_feedback::redact(&mut value);
+    super::_email::redact(&mut value);
     if let Some(apps) = value
         .get_mut("github")
         .and_then(|g| g.get_mut("apps"))
