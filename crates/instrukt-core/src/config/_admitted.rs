@@ -97,6 +97,8 @@ pub struct AdmittedCompany {
     /// Committed company procedures declared in `company.yaml`,
     /// sorted by entry key.
     pub procedures: Vec<DeclaredCompanyProcedure>,
+    /// Optional per-company jailed runtime configuration (`jailed_runtime`).
+    pub jailed_runtime: Option<super::JailedRuntimeConfig>,
     /// Each `${NAME}` reference its connectors make, resolved from its own
     /// secrets file by the read admission validated.
     pub secrets: AdmittedSecrets,
@@ -720,7 +722,17 @@ fn admit_company(
     let procedures = config
         .company_procedures()
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
+    let jailed_runtime = config
+        .jailed_runtime()
+        .map_err(|error| vec![unreadable(document.clone(), &error)])?;
     let mut resolved = std::collections::BTreeMap::new();
+    if let Some(jailed) = jailed_runtime.as_ref() {
+        for candidate in &jailed.candidates {
+            if let Ok(secret) = secrets.resolve(&candidate.api_key) {
+                resolved.insert(candidate.api_key.clone(), secret);
+            }
+        }
+    }
     for declared in &connectors {
         let Some(kind) = super::_connectors::declaration(&declared.kind) else {
             continue;
@@ -750,6 +762,7 @@ fn admit_company(
         connectors,
         timezone,
         procedures,
+        jailed_runtime,
         secrets: AdmittedSecrets(resolved),
     }))
 }

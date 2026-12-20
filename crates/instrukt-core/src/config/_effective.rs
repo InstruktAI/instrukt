@@ -429,6 +429,11 @@ impl Configuration {
         super::_company::procedures(self.value.get("procedures"), company.as_ref())
     }
 
+    /// Optional jailed-runtime configuration declared by a company document.
+    pub fn jailed_runtime(&self) -> Result<Option<super::JailedRuntimeConfig>, ConfigError> {
+        super::_jailed::parse_jailed_runtime(self.value.get(super::JAILED_RUNTIME_KEY))
+    }
+
     pub fn webhooks(&self) -> Result<super::WebhookSources, ConfigError> {
         super::_webhooks::parse(self.value.get("webhooks"))
     }

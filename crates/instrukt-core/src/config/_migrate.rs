@@ -154,13 +154,13 @@ mcp:
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v7);
 
-        // Pre-commit helper converts and returns v8 bytes.
+        // Pre-commit helper converts and returns current company schema bytes.
         let converted =
             crate::config::converted_company_document(&company_dir, golden_v7.as_bytes())
                 .unwrap()
-                .expect("v7 converts to v8");
+                .expect("v7 converts to current company schema");
         insta::assert_snapshot!(String::from_utf8(converted).unwrap(), @r"
-        schema_version: 8
+        schema_version: 9
         company: acme
         members:
           alex:
@@ -171,6 +171,15 @@ mcp:
             url: https://mcp.linear.app/mcp
             description: Issue tracking
         ");
+
+        // v8 company document also converts cleanly to v9 without requiring jailed_runtime.
+        let golden_v8 = "schema_version: 8\ncompany: acme\n";
+        let upcycled_v8 = upcycle(yaml(golden_v8), LayerKind::Company, None);
+        assert_eq!(
+            upcycled_v8["schema_version"].as_u64(),
+            Some(COMPANY_SCHEMA_VERSION)
+        );
+        assert!(crate::config::_schema::check(&upcycled_v8, LayerKind::Company).is_empty());
     }
 
     #[test]

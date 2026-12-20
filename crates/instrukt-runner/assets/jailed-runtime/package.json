@@ -1,0 +1,9 @@
+{
+  "name": "instrukt-jailed-pi",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0"
+  }
+}

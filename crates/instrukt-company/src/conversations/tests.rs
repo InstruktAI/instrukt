@@ -450,6 +450,7 @@ fn a_technical_coordinator_connector_opens_from_its_own_procedure_not_company_as
                 default_schedule: None,
                 default_catch_up: None,
                 default_subscriptions: Vec::new(),
+                jail: None,
                 content_sha256: None,
                 compressed_source_sha256: None,
                 compressed_content_sha256: None,

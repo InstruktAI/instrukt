@@ -29,6 +29,7 @@ mod _generation;
 mod _github_org;
 mod _identity;
 mod _interpolate;
+mod _jailed;
 mod _layer;
 mod _llm;
 mod _machine;
@@ -110,6 +111,10 @@ pub use _identity::{
     COMPANY_NAME_KEY, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, CompanyName,
     CompanyNameError, IdentityFinding, catalog_owner, company_identity,
     company_key_from_repository,
+};
+pub use _jailed::{
+    DEFAULT_JAILED_IMAGE, DEFAULT_REJECTED_CUSTOMER_FLAGS, JAILED_RUNTIME_KEY, JailedCliTool,
+    JailedProviderCandidate, JailedRuntimeConfig, SUPPORTED_JAILED_PROVIDERS,
 };
 pub use _layer::{
     CONFIG_FILE_NAME, InitOutcome, Layer, LayerInspection, MigrationOutcome, Revision,
