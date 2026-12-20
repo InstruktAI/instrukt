@@ -322,6 +322,19 @@ authorization and derived workflow state.
   `instrukt-runtime-t3`). `instrukt-todos` depends on `instrukt-runner`;
   `instrukt-cli` wires these crates and the concrete runtime adapter together.
 
+The runner also owns in-guest jailed procedure execution
+(`project/instrukt/spec/feature/runner/procedure-isolation`): refusing jailed
+procedures on the general unjailed runtime, running one networkless container
+per `(company, procedure)` backed by Pi over API keys with ordered failover,
+terminating provider HTTP authentication inside the guest Provider Gateway
+(enforcing `provider.data_collection: "deny"` on OpenRouter), enforcing
+procedure `jail.tools` allowlists and verified customer identity binding inside
+the shell-free guest Command Proxy, recording durable conversation/step/audit
+rows and deduplicated failure episodes (`OperatorAttentionRequested`) in
+`state/instrukt.db`, publishing live activity events on bounded local NATS
+JetStream (`INSTRUKT_JAILED_ACTIVITY`), and exposing `instrukt jail` plus the
+`jailed_runtime` summary in `instrukt events status`.
+
 The runner also owns maintenance attention: which facts of its upkeep, and of
 the upkeep outcomes publication, repository, work and the company context
 report to it, are maintenance obstructions, their stuck-state identities and

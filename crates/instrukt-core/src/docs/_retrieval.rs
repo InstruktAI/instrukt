@@ -43,6 +43,10 @@ pub enum ReadAccess {
     /// Company-bound session: full access to global/domain positions and its
     /// own `company-<key>` project, `public`-only across other projects/companies.
     Company(ProjectSlug),
+    /// Jailed/stranger-facing caller: strictly `public` snippets across both
+    /// the company's own repository and global domains, with all local
+    /// checkout source paths suppressed.
+    PublicOnly,
 }
 
 impl ReadAccess {
@@ -65,6 +69,7 @@ impl ReadAccess {
                         || visibility == Visibility::Public
                 }
             },
+            Self::PublicOnly => visibility == Visibility::Public,
         }
     }
 
@@ -75,7 +80,14 @@ impl ReadAccess {
             Self::Company(own_company) => {
                 crate::config::company_key_from_repository(project).as_ref() == Some(own_company)
             }
+            Self::PublicOnly => false,
         }
+    }
+
+    /// Whether this caller may see global-domain local checkout paths,
+    /// pending worktree paths, or dropped-entry internal diagnostics.
+    pub fn may_see_global_sources(&self) -> bool {
+        !matches!(self, Self::PublicOnly)
     }
 }
 
@@ -292,7 +304,7 @@ pub fn index(req: &IndexRequest<'_>) -> Result<String, DocsError> {
 
     target_index(&mut index, target.as_ref(), req.home)?;
     let owners = position_owners(req.home)?;
-    let valid = valid_domains(&index, &owners);
+    let valid = valid_domains(&index, &owners, &req.access);
     let domains = named_domains(req.domains, &valid)?;
     let mut out = vec![
         "# instrukt docs index: snippet ids with their descriptions".to_owned(),
@@ -306,29 +318,31 @@ pub fn index(req: &IndexRequest<'_>) -> Result<String, DocsError> {
                 .join("|")
         ),
     ];
-    out.extend(entry_warnings(&dropped));
-    if let Some(target) = &target {
-        let root = &target.root;
-        out.push(format!(
-            "# Pending source: preparation worktree {}",
-            root.display()
-        ));
-    }
-    for domain in &domains {
-        let owner = owners.get(domain).cloned().or_else(|| {
-            index
-                .snippets
-                .iter()
-                .find(|e| e.scope == IndexScope::Global && e.domain == domain.as_str())
-                .map(|e| e.source_project.clone())
-        });
-        if let Some(owner) = owner {
-            out.extend(source_line(
-                req.home,
-                domain.as_str(),
-                &owner,
-                &Position::of_domain(domain).dir(),
-            )?);
+    if req.access.may_see_global_sources() {
+        out.extend(entry_warnings(&dropped));
+        if let Some(target) = &target {
+            let root = &target.root;
+            out.push(format!(
+                "# Pending source: preparation worktree {}",
+                root.display()
+            ));
+        }
+        for domain in &domains {
+            let owner = owners.get(domain).cloned().or_else(|| {
+                index
+                    .snippets
+                    .iter()
+                    .find(|e| e.scope == IndexScope::Global && e.domain == domain.as_str())
+                    .map(|e| e.source_project.clone())
+            });
+            if let Some(owner) = owner {
+                out.extend(source_line(
+                    req.home,
+                    domain.as_str(),
+                    &owner,
+                    &Position::of_domain(domain).dir(),
+                )?);
+            }
         }
     }
     if caller
@@ -411,11 +425,22 @@ pub fn index(req: &IndexRequest<'_>) -> Result<String, DocsError> {
 }
 
 /// The domain names a listing or a domain read accepts: every claimed
-/// published position and every domain the global index holds.
+/// published position and every domain the global index holds (or, for
+/// [`ReadAccess::PublicOnly`], only domains holding at least one admitted
+/// `public` snippet).
 fn valid_domains(
     index: &GlobalIndex,
     owners: &std::collections::BTreeMap<DomainName, ProjectSlug>,
+    access: &ReadAccess,
 ) -> BTreeSet<String> {
+    if matches!(access, ReadAccess::PublicOnly) {
+        return index
+            .snippets
+            .iter()
+            .filter(|e| e.scope == IndexScope::Global && access.admits(e))
+            .map(|e| e.domain.clone())
+            .collect();
+    }
     owners
         .keys()
         .map(|d| d.as_str().to_owned())
@@ -568,13 +593,15 @@ pub fn get(req: &GetRequest<'_>) -> Result<Reading, DocsError> {
         }
     }
     let mut broken = Vec::new();
-    unknown.retain(|id| {
-        let Some(entry) = dropped.iter().find(|entry| entry.id.as_ref() == Some(id)) else {
-            return true;
-        };
-        broken.push(format!("{id}: {}", entry.reason));
-        false
-    });
+    if req.access.may_see_global_sources() {
+        unknown.retain(|id| {
+            let Some(entry) = dropped.iter().find(|entry| entry.id.as_ref() == Some(id)) else {
+                return true;
+            };
+            broken.push(format!("{id}: {}", entry.reason));
+            false
+        });
+    }
     if !broken.is_empty() {
         return Err(DocsError::PublishedEntriesUnreadable {
             reasons: broken.join("; "),
@@ -613,7 +640,7 @@ pub fn get(req: &GetRequest<'_>) -> Result<Reading, DocsError> {
     } else {
         plain(&reader, req, &requested, warning)?
     };
-    if !dropped.is_empty() {
+    if req.access.may_see_global_sources() && !dropped.is_empty() {
         reading.text = format!("{}\n{}", entry_warnings(&dropped).join("\n"), reading.text);
     }
     tracing::debug!(
@@ -702,7 +729,7 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
     let (index, dropped) = readable_index(req.home)?;
     let index = index.unwrap_or_default();
     let owners = position_owners(req.home)?;
-    let valid = valid_domains(&index, &owners);
+    let valid = valid_domains(&index, &owners, &req.access);
     // One name given, so a successful resolution holds exactly one domain.
     let Some(domain) = named_domains(&[req.domain.to_owned()], &valid)?
         .into_iter()
@@ -723,7 +750,9 @@ pub fn get_domain(req: &DomainRequest<'_>) -> Result<Reading, DocsError> {
         access: &req.access,
     };
     let mut out = vec![format!("# instrukt docs get --domain {domain}")];
-    out.extend(entry_warnings(&dropped));
+    if req.access.may_see_global_sources() {
+        out.extend(entry_warnings(&dropped));
+    }
     let warning = if caller
         .project
         .as_ref()
@@ -1277,8 +1306,9 @@ impl<'i> Reader<'i> {
     /// Where `entry`'s snippet is authored: its file in the checkout its
     /// owner published from, or in its project.
     fn source(&self, entry: &IndexEntry) -> Result<String, DocsError> {
-        if entry.scope == IndexScope::Local
-            && !self.access.may_see_project_source(&entry.source_project)
+        if !self.access.may_see_global_sources()
+            || (entry.scope == IndexScope::Local
+                && !self.access.may_see_project_source(&entry.source_project))
         {
             return Ok(NOT_RECORDED.to_owned());
         }
@@ -1524,6 +1554,7 @@ mod tests {
             default_schedule: None,
             default_catch_up: None,
             default_subscriptions: Vec::new(),
+            jail: None,
             content_sha256: None,
             compressed_source_sha256: None,
             compressed_content_sha256: None,
@@ -1576,5 +1607,27 @@ mod tests {
             entry_rel(&other),
             Err(DocsError::IndexMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn public_only_access_admits_strictly_public_and_suppresses_all_sources() {
+        let mut own_local = entry(
+            "project/company-acme/policy/p",
+            IndexScope::Local,
+            "project/company-acme/policy/p.md",
+        );
+        own_local.source_project = ProjectSlug::parse("company-acme").unwrap();
+        let mut global = entry("help/policy/g", IndexScope::Global, "help/policy/g.md");
+        global.source_project = ProjectSlug::parse("instrukt").unwrap();
+
+        let access = ReadAccess::PublicOnly;
+        assert!(!access.admits_version(&own_local, Visibility::Local));
+        assert!(!access.admits_version(&own_local, Visibility::Internal));
+        assert!(access.admits_version(&own_local, Visibility::Public));
+        assert!(!access.admits_version(&global, Visibility::Local));
+        assert!(!access.admits_version(&global, Visibility::Internal));
+        assert!(access.admits_version(&global, Visibility::Public));
+        assert!(!access.may_see_project_source(&own_local.source_project));
+        assert!(!access.may_see_global_sources());
     }
 }

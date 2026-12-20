@@ -63,6 +63,7 @@ fn lookup(value: &Value, path: Option<&str>, env: &Env) -> Result<Value, ConfigE
     super::_llm::redact(&mut value);
     super::_feedback::redact(&mut value);
     super::_email::redact(&mut value);
+    super::_jailed::redact(&mut value);
     if let Some(apps) = value
         .get_mut("github")
         .and_then(|g| g.get_mut("apps"))
@@ -433,6 +434,11 @@ impl Configuration {
             .and_then(Value::as_str)
             .and_then(|s| ProjectSlug::parse(s).ok());
         super::_company::procedures(self.value.get("procedures"), company.as_ref())
+    }
+
+    /// Optional jailed-runtime configuration declared by a company document.
+    pub fn jailed_runtime(&self) -> Result<Option<super::JailedRuntimeConfig>, ConfigError> {
+        super::_jailed::parse_jailed_runtime(self.value.get(super::JAILED_RUNTIME_KEY))
     }
 
     pub fn webhooks(&self) -> Result<super::WebhookSources, ConfigError> {

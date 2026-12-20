@@ -125,6 +125,9 @@ pub struct IndexEntry {
     /// Optional advisory default event type patterns (`default_subscriptions`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub default_subscriptions: Vec<String>,
+    /// Optional jailed execution declaration (`jail:`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jail: Option<crate::docs::JailSpec>,
     /// The snippet's source digest, from the bytes its owner's sync
     /// published; absent on a pending entry, and on an entry brought forward
     /// whose published file could not be read.
@@ -328,6 +331,15 @@ fn decode_entries(
                             reason: format!(
                                 "invalid visibility `{raw}`: expected `local`, `internal`, or `public`"
                             ),
+                        });
+                        return None;
+                    }
+                    if let Some(jail) = entry.jail.as_ref()
+                        && jail.tools.is_empty()
+                    {
+                        dropped.push(DroppedEntry {
+                            id: Some(entry.id.as_str().to_owned()),
+                            reason: "invalid jail declaration: `tools` must be non-empty".into(),
                         });
                         return None;
                     }

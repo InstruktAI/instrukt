@@ -27,7 +27,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{
     agents, backup, blueprint, bugs, company, config, docs, eval, events, feedback, fleet, history,
-    ingress, is_safe, mcp, repository, review, runner, secrets, specs, sync, todo, webhooks,
+    ingress, is_safe, jail, mcp, repository, review, runner, secrets, specs, sync, todo, webhooks,
     workspace,
 };
 use crate::context::Ctx;
@@ -123,6 +123,8 @@ enum Command {
     IsSafe(is_safe::IsSafeArgs),
     /// Submit one generalized, plain-text product feedback observation to the machine's configured collector (off by default).
     Feedback(feedback::FeedbackArgs),
+    /// Inspect and exercise jailed stranger-facing procedure execution on this guest.
+    Jail(jail::JailArgs),
 }
 
 fn main() -> ExitCode {
@@ -481,6 +483,7 @@ fn run() -> ExitCode {
         Command::Backup(args) => backup::run(args, &mut ctx),
         Command::IsSafe(args) => is_safe::run(args, &mut ctx),
         Command::Feedback(args) => feedback::run(args, &mut ctx),
+        Command::Jail(args) => jail::run(args, &mut ctx),
     };
     let result = outcome.and_then(|code| ctx.out.flush().map(|()| code));
     if !ctx.meter.is_empty()
@@ -684,6 +687,7 @@ fn init_tracing(command: &Command) -> anyhow::Result<()> {
         Command::Backup(_) => "backup",
         Command::IsSafe(_) => "is-safe",
         Command::Feedback(_) => "feedback",
+        Command::Jail(_) => "jail",
     };
     diagnostics::init(
         source,

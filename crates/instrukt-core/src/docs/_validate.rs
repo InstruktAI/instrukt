@@ -360,6 +360,14 @@ fn check_version(
                 Some("default_subscriptions is not permitted in docs/system/".to_owned()),
             );
         }
+        if version.frontmatter().raw.contains_key("jail") {
+            push(
+                out,
+                path,
+                FindingCode::JailMisplaced,
+                Some("jail is not permitted in docs/system/".to_owned()),
+            );
+        }
     }
     if version.frontmatter_valid()
         && class.scope == Scope::Project

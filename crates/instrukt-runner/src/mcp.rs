@@ -497,6 +497,24 @@ impl Scrub {
         }
     }
 
+    /// Builds a scrubber for one resolved credential value (plus its bare
+    /// token when carrying a `Bearer ` prefix).
+    pub(crate) fn for_secret(label: String, value: String) -> Self {
+        let mut logins = Vec::new();
+        if !value.is_empty() {
+            if let Some(bare) = value.strip_prefix("Bearer ")
+                && !bare.is_empty()
+            {
+                logins.push(Login {
+                    label: label.clone(),
+                    value: bare.to_owned(),
+                });
+            }
+            logins.push(Login { label, value });
+        }
+        Self::new(logins)
+    }
+
     /// `text` with every occurrence of a login value replaced by its label:
     /// as written, and inside every JSON string in it, whatever valid JSON
     /// spelling the value has there, Unicode and mixed escapes included. JSON

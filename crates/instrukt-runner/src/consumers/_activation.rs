@@ -437,6 +437,11 @@ fn resolve_company_procedure_entry<'a>(
             "{label} `{procedure}` is outside `{exact_home}` reach"
         ));
     }
+    if entry.jail.is_some() {
+        return Err(format!(
+            "{label} `{procedure}` declares jailed execution and cannot activate on the general runtime"
+        ));
+    }
     Ok(entry)
 }
 

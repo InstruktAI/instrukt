@@ -1,13 +1,13 @@
 //! Authored frontmatter: the typed fields every consumer reads, and the
 //! checks that decide where each field is allowed.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 
 use super::_finding::FindingCode;
 use super::_identity::Taxonomy;
 use crate::cron::CatchUp;
-use crate::ids::TodoSlug;
+use crate::ids::{ProjectSlug, TodoSlug};
 use crate::subscription::{SubscriptionAttendance, SubscriptionHome, SubscriptionIdentity};
 
 /// `visibility`: audience classification enforced across validation,
@@ -48,6 +48,54 @@ pub struct Parameter {
     pub rest: bool,
 }
 
+/// Documentation subcommand permitted through the guest command proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JailDocsOp {
+    Index,
+    Get,
+}
+
+impl JailDocsOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Index => "index",
+            Self::Get => "get",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "index" => Some(Self::Index),
+            "get" => Some(Self::Get),
+            _ => None,
+        }
+    }
+}
+
+/// One typed tool allowlist entry declared inside a procedure's `jail.tools`.
+/// Closed enum: no raw command strings, wildcards, or regexes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum JailTool {
+    /// `instrukt docs index` or `instrukt docs get` under `ReadAccess::PublicOnly`.
+    #[serde(rename = "docs")]
+    Docs(JailDocsOp),
+    /// Exact `(server, tool)` `instrukt mcp call` grant under bound customer identity.
+    #[serde(rename = "mcp")]
+    Mcp { server: ProjectSlug, tool: String },
+    /// Named trusted guest CLI tool defined in `company.yaml` under `jailed_runtime.cli_tools`.
+    #[serde(rename = "cli")]
+    Cli(ProjectSlug),
+}
+
+/// Procedure front-matter `jail:` declaration selecting isolated container execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JailSpec {
+    pub tools: Vec<JailTool>,
+}
+
 /// What a procedure declares about how a session is started into it. Empty
 /// for every other snippet. Fields hold only well-formed values; a
 /// malformed one is absent here and reported by validation.
@@ -64,6 +112,7 @@ pub struct ProcedureEntry {
     pub default_schedule: Option<String>,
     pub default_catch_up: Option<CatchUp>,
     pub default_subscriptions: Vec<String>,
+    pub jail: Option<JailSpec>,
 }
 
 impl ProcedureEntry {
@@ -89,7 +138,7 @@ pub struct Frontmatter {
     pub raw: Mapping,
 }
 
-const PROCEDURE_FIELDS: [&str; 11] = [
+const PROCEDURE_FIELDS: [&str; 12] = [
     "activation_trigger",
     "subscriptions",
     "subscription_home",
@@ -101,6 +150,7 @@ const PROCEDURE_FIELDS: [&str; 11] = [
     "default_schedule",
     "default_catch_up",
     "default_subscriptions",
+    "jail",
 ];
 const CLASSIFICATION_FIELDS: [&str; 4] = ["id", "type", "scope", "domain"];
 
@@ -211,6 +261,7 @@ fn read_entry(raw: &Mapping) -> ProcedureEntry {
         }
         _ => Vec::new(),
     };
+    let jail = get(raw, "jail").and_then(|v| parse_jail(v).ok());
     ProcedureEntry {
         role,
         activation_trigger,
@@ -228,7 +279,100 @@ fn read_entry(raw: &Mapping) -> ProcedureEntry {
         default_schedule,
         default_catch_up,
         default_subscriptions,
+        jail,
     }
+}
+
+/// Validates and parses a procedure's `jail` front-matter mapping.
+pub(crate) fn parse_jail(value: &Value) -> Result<JailSpec, String> {
+    let map = value
+        .as_mapping()
+        .ok_or_else(|| "jail must be a mapping with a non-empty `tools` list".to_owned())?;
+    if let Some(key) = map.keys().find(|k| k.as_str() != Some("tools")) {
+        return Err(format!("unknown key `{}` in jail", yaml_text(key)));
+    }
+    let items = map
+        .get("tools")
+        .and_then(Value::as_sequence)
+        .filter(|items| !items.is_empty())
+        .ok_or_else(|| "jail.tools must be a non-empty list".to_owned())?;
+    let mut tools = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let entry = item
+            .as_mapping()
+            .filter(|m| m.len() == 1)
+            .ok_or_else(|| format!("jail.tools[{index}] must be a single-key tool entry"))?;
+        let Some((key, val)) = entry.iter().next() else {
+            return Err(format!(
+                "jail.tools[{index}] must be a single-key tool entry"
+            ));
+        };
+        let tool = match key.as_str() {
+            Some("docs") => {
+                let raw_op = val
+                    .as_str()
+                    .ok_or_else(|| format!("jail.tools[{index}].docs must be `index` or `get`"))?;
+                let op = JailDocsOp::parse(raw_op).ok_or_else(|| {
+                    format!(
+                        "jail.tools[{index}].docs `{raw_op}` is invalid; expected `index` or `get`"
+                    )
+                })?;
+                JailTool::Docs(op)
+            }
+            Some("mcp") => {
+                let mcp_map = val.as_mapping().ok_or_else(|| {
+                    format!("jail.tools[{index}].mcp must be a mapping of `server` and `tool`")
+                })?;
+                if let Some(extra) = mcp_map
+                    .keys()
+                    .find(|k| !matches!(k.as_str(), Some("server" | "tool")))
+                {
+                    return Err(format!(
+                        "jail.tools[{index}].mcp has unknown key `{}`",
+                        yaml_text(extra)
+                    ));
+                }
+                let server_raw = non_empty_str(mcp_map.get("server")).ok_or_else(|| {
+                    format!("jail.tools[{index}].mcp.server must be a non-empty server slug")
+                })?;
+                let server = ProjectSlug::parse(&server_raw).map_err(|_| {
+                    format!("jail.tools[{index}].mcp.server `{server_raw}` is not a valid slug")
+                })?;
+                let tool = non_empty_str(mcp_map.get("tool")).ok_or_else(|| {
+                    format!("jail.tools[{index}].mcp.tool must be a non-empty tool name")
+                })?;
+                if tool
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || c == '*')
+                {
+                    return Err(format!(
+                        "jail.tools[{index}].mcp.tool `{tool}` must be an exact tool name without whitespace or wildcards"
+                    ));
+                }
+                JailTool::Mcp { server, tool }
+            }
+            Some("cli") => {
+                let cli_raw = non_empty_str(Some(val)).ok_or_else(|| {
+                    format!("jail.tools[{index}].cli must be a non-empty tool slug")
+                })?;
+                let cli = ProjectSlug::parse(&cli_raw).map_err(|_| {
+                    format!("jail.tools[{index}].cli `{cli_raw}` is not a valid tool slug")
+                })?;
+                JailTool::Cli(cli)
+            }
+            _ => {
+                return Err(format!(
+                    "jail.tools[{index}] has unsupported kind `{}`; expected `docs`, `mcp`, or `cli`",
+                    yaml_text(key)
+                ));
+            }
+        };
+        if tools.contains(&tool) {
+            return Err(format!("jail.tools[{index}] duplicates an earlier entry"));
+        }
+        tools.push(tool);
+    }
+    Ok(JailSpec { tools })
 }
 
 /// An event type pattern: an exact dotted name, a whole-segment prefix
@@ -492,6 +636,11 @@ fn check_procedure(raw: &Mapping, issues: &mut Vec<Issue>) {
                 Some(yaml_text(value)),
             )),
         }
+    }
+    if let Some(value) = get(raw, "jail")
+        && let Err(why) = parse_jail(value)
+    {
+        issues.push((FindingCode::JailInvalid, Some(why)));
     }
 }
 
@@ -786,5 +935,57 @@ mod tests {
             codes("description: d\nvisibility: secret\n", Taxonomy::Policy),
             [FindingCode::VisibilityInvalid]
         );
+    }
+
+    #[test]
+    fn jail_declaration_parses_and_rejects_malformed_or_misplaced_entries() {
+        let valid = "\
+description: Help desk procedure.
+jail:
+  tools:
+    - docs: index
+    - docs: get
+    - mcp:
+        server: erpnext
+        tool: get_order_status
+    - cli: shipment-status
+";
+        assert!(codes(valid, Taxonomy::Procedure).is_empty());
+        let fm = Frontmatter::read(map(valid), Some(Taxonomy::Procedure));
+        assert_eq!(
+            fm.entry.jail,
+            Some(JailSpec {
+                tools: vec![
+                    JailTool::Docs(JailDocsOp::Index),
+                    JailTool::Docs(JailDocsOp::Get),
+                    JailTool::Mcp {
+                        server: ProjectSlug::parse("erpnext").unwrap(),
+                        tool: "get_order_status".into(),
+                    },
+                    JailTool::Cli(ProjectSlug::parse("shipment-status").unwrap()),
+                ]
+            })
+        );
+        // Non-procedure snippet with `jail` is rejected as misplaced.
+        assert_eq!(
+            codes(valid, Taxonomy::Policy),
+            [FindingCode::ProcedureFieldMisplaced]
+        );
+        for bad in [
+            "description: d\njail: true\n",
+            "description: d\njail: {}\n",
+            "description: d\njail:\n  tools: []\n",
+            "description: d\njail:\n  tools:\n    - docs: validate\n",
+            "description: d\njail:\n  tools:\n    - mcp: { server: erpnext, tool: 'order*' }\n",
+            "description: d\njail:\n  tools:\n    - bash: ls\n",
+            "description: d\njail:\n  tools:\n    - docs: get\n    - docs: get\n",
+            "description: d\njail:\n  extra: 1\n  tools:\n    - docs: get\n",
+        ] {
+            assert_eq!(
+                codes(bad, Taxonomy::Procedure),
+                [FindingCode::JailInvalid],
+                "expected JailInvalid for:\n{bad}"
+            );
+        }
     }
 }
