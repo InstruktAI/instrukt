@@ -701,10 +701,9 @@ fn admit_company(
         all.extend(email_findings);
         return Err(all);
     }
-    let (config_value, email) =
-        super::_email::admit_company_email(&value, &email_findings, &secrets)
-            .map_err(|error| vec![unreadable(document.clone(), &error)])?;
-    let config = Configuration::company_from_value(home, name, &config_value)
+    let email = super::_email::admit_company_email(&value, &email_findings, &secrets)
+        .map_err(|error| vec![unreadable(document.clone(), &error)])?;
+    let config = Configuration::company_from_value(home, name, &value)
         .map_err(|error| vec![unreadable(document.clone(), &error)])?
         .pinned(agents);
     let project_layer = Layer::Project(dir.clone());

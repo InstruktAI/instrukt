@@ -89,10 +89,15 @@ pub enum EmailAdmission {
     Withheld(Vec<Finding>),
 }
 
+/// Whether a dotted configuration key belongs to the company `email` section.
+pub(super) fn is_email_key(key: &str) -> bool {
+    key == EMAIL_KEY || key.starts_with("email.")
+}
+
 /// Whether `finding` belongs to `email` and therefore withholds only outbound
 /// email admission while leaving unrelated company capabilities admitted.
 pub fn withholds_email(finding: &Finding) -> bool {
-    finding.key == EMAIL_KEY || finding.key.starts_with("email.")
+    is_email_key(&finding.key)
 }
 
 /// Whether `text` contains ASCII control characters (including CR, LF, NUL)
@@ -386,28 +391,21 @@ pub(super) fn parse_with_secrets(
     })
 }
 
-/// Admits or withholds `email` independently during company admission, returning
-/// the sanitized document value (with invalid `email` stripped so unrelated
-/// company settings still pass schema construction) alongside `EmailAdmission`.
+/// Admits or withholds `email` independently during company admission.
 pub(super) fn admit_company_email(
     value: &Value,
     email_findings: &[Finding],
     secrets: &SecretSnapshot,
-) -> Result<(Value, EmailAdmission), ConfigError> {
+) -> Result<EmailAdmission, ConfigError> {
     if !email_findings.is_empty() {
-        let mut stripped = value.clone();
-        if let Some(map) = stripped.as_mapping_mut() {
-            map.remove(EMAIL_KEY);
-        }
-        return Ok((stripped, EmailAdmission::Withheld(email_findings.to_vec())));
+        return Ok(EmailAdmission::Withheld(email_findings.to_vec()));
     }
-    let admission = match value.get(EMAIL_KEY).filter(|v| !v.is_null()) {
-        Some(raw_email) => {
-            EmailAdmission::Admitted(Box::new(parse_with_secrets(raw_email, secrets)?))
-        }
-        None => EmailAdmission::Unconfigured,
-    };
-    Ok((value.clone(), admission))
+    match value.get(EMAIL_KEY).filter(|v| !v.is_null()) {
+        Some(raw_email) => Ok(EmailAdmission::Admitted(Box::new(parse_with_secrets(
+            raw_email, secrets,
+        )?))),
+        None => Ok(EmailAdmission::Unconfigured),
+    }
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]

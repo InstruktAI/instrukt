@@ -1924,61 +1924,113 @@ fn company_outbound_email_validates_patches_isolates_secrets_and_withholds_indep
         );
     }
 
-    // 6. Hand-committed broken `email` (literal password) fails validation and
-    //    `config get` without disclosing the secret, and withholds ONLY `acme`
-    //    outbound email while keeping `acme` and `beta` admitted.
-    std::fs::write(
-        acme_dir.join("company.yaml"),
-        format!(
-            "schema_version: {}\ncompany: acme\nemail:\n  host: smtp.gmail.com\n  port: 587\n  username: support@acme.example\n  password: '{sentinel_literal}'\n  from: 'support@acme.example'\n",
-            instrukt_core::config::COMPANY_SCHEMA_VERSION
+    // 6. Hand-committed broken `email` (literal password or invalid port) fails
+    //    `config validate` without disclosing secrets, redacts `email.password`
+    //    on `config get`, withholds ONLY `acme` outbound email, and keeps
+    //    unrelated company capabilities (`mcp list`, `company list`, non-email
+    //    `config get`, `secrets set`, and `beta`) operational.
+    let secret_file = env.path("rot-secret.txt");
+    std::fs::write(&secret_file, "rotated-secret-value\n").unwrap();
+    for (case_name, email_yaml, expected_key) in [
+        (
+            "literal password",
+            format!(
+                "email:\n  host: smtp.gmail.com\n  port: 587\n  username: support@acme.example\n  password: '{sentinel_literal}'\n  from: 'support@acme.example'\n"
+            ),
+            "email.password",
         ),
-    )
-    .unwrap();
-    env.git(&acme_dir, ["add", "company.yaml"]);
-    env.git(&acme_dir, ["commit", "--quiet", "-m", "break email"]);
-
-    let validate_out = env
-        .run(&here, ["config", "validate", "--company", "acme"])
-        .failure();
-    let validate_combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&validate_out.get_output().stdout),
-        String::from_utf8_lossy(&validate_out.get_output().stderr)
-    );
-    assert!(
-        validate_combined.contains("email.password"),
-        "{validate_combined}"
-    );
-    assert!(
-        !validate_combined.contains(sentinel_literal),
-        "{validate_combined}"
-    );
-
-    let get_out = env
-        .run(
-            &here,
-            ["config", "get", "--company", "acme", "email.password"],
+        (
+            "invalid port",
+            "email:\n  host: smtp.gmail.com\n  port: 0\n  username: support@acme.example\n  password: '${ACME_SMTP_KEY}'\n  from: 'support@acme.example'\n".to_owned(),
+            "email.port",
+        ),
+    ] {
+        std::fs::write(
+            acme_dir.join("company.yaml"),
+            format!(
+                "schema_version: {}\ncompany: acme\nmcp:\n  docs:\n    url: https://docs.acme.example/mcp\n    description: Acme docs\n{email_yaml}",
+                instrukt_core::config::COMPANY_SCHEMA_VERSION
+            ),
         )
-        .failure();
-    let get_combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&get_out.get_output().stdout),
-        String::from_utf8_lossy(&get_out.get_output().stderr)
-    );
-    assert!(!get_combined.contains(sentinel_literal), "{get_combined}");
+        .unwrap();
+        env.git(&acme_dir, ["add", "company.yaml"]);
+        env.git(
+            &acme_dir,
+            ["commit", "--quiet", "-m", &format!("break email ({case_name})")],
+        );
 
-    let withheld_gen = instrukt_core::config::Admitted::load(&home).unwrap();
-    assert!(
-        withheld_gen.complete,
-        "email-only findings must keep generation complete so stale credentials are replaced"
-    );
-    assert!(matches!(
-        withheld_gen.generation.company(&acme_slug).unwrap().email,
-        instrukt_core::config::EmailAdmission::Withheld(_)
-    ));
-    assert!(matches!(
-        withheld_gen.generation.company(&beta_slug).unwrap().email,
-        instrukt_core::config::EmailAdmission::Admitted(_)
-    ));
+        let validate_out = env
+            .run(&here, ["config", "validate", "--company", "acme"])
+            .failure();
+        let validate_combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&validate_out.get_output().stdout),
+            String::from_utf8_lossy(&validate_out.get_output().stderr)
+        );
+        assert!(
+            validate_combined.contains(expected_key),
+            "{case_name}: {validate_combined}"
+        );
+        assert!(
+            !validate_combined.contains(sentinel_literal),
+            "{case_name}: {validate_combined}"
+        );
+
+        // Unrelated company operations remain operational out-of-runner.
+        let mcp_list = crate::common::lossy_stdout(
+            &env.run(&here, ["mcp", "--company", "acme", "list"])
+                .success(),
+        );
+        assert!(mcp_list.contains("docs"), "{case_name}: {mcp_list}");
+
+        let company_list =
+            crate::common::lossy_stdout(&env.run(&here, ["company", "list"]).success());
+        assert!(company_list.contains("acme"), "{case_name}: {company_list}");
+
+        let mcp_get = crate::common::lossy_stdout(
+            &env.run(&here, ["config", "get", "--company", "acme", "mcp"])
+                .success(),
+        );
+        assert!(mcp_get.contains("docs"), "{case_name}: {mcp_get}");
+
+        let pass_get = crate::common::lossy_stdout(
+            &env.run(
+                &here,
+                ["config", "get", "--company", "acme", "email.password"],
+            )
+            .success(),
+        );
+        assert!(!pass_get.contains(sentinel_literal), "{case_name}: {pass_get}");
+        if expected_key == "email.password" {
+            assert_eq!(pass_get.trim(), "[redacted]", "{case_name}: {pass_get}");
+        }
+
+        env.run(
+            &here,
+            [
+                "secrets",
+                "set",
+                "--company",
+                "acme",
+                "ACME_SMTP_KEY",
+                "--from-file",
+                secret_file.to_str().unwrap(),
+            ],
+        )
+        .success();
+
+        let withheld_gen = instrukt_core::config::Admitted::load(&home).unwrap();
+        assert!(
+            withheld_gen.complete,
+            "{case_name}: email-only findings must keep generation complete"
+        );
+        assert!(matches!(
+            withheld_gen.generation.company(&acme_slug).unwrap().email,
+            instrukt_core::config::EmailAdmission::Withheld(_)
+        ));
+        assert!(matches!(
+            withheld_gen.generation.company(&beta_slug).unwrap().email,
+            instrukt_core::config::EmailAdmission::Admitted(_)
+        ));
+    }
 }

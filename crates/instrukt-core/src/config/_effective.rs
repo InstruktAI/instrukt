@@ -216,9 +216,13 @@ impl Configuration {
     ) -> Result<Self, ConfigError> {
         // Only a valid settings document makes its folder a company: the
         // schema and the identity are judged together, here, for every
-        // consumer that serves or executes for the company.
+        // consumer that serves or executes for the company. Structural `email`
+        // findings withhold only outbound email admission (`UC-CH13`) and must
+        // never invalidate unrelated company capabilities (`mcp`, listing,
+        // connectors, `config get`, `secrets set`).
         let mut findings = _schema::check(value, LayerKind::Company);
         findings.extend(super::_validate::company_identity(name, value));
+        findings.retain(|finding| !super::_email::is_email_key(&finding.key));
         if !findings.is_empty() {
             return Err(ConfigError::NotACompany {
                 dir: home.company_dir(name),
