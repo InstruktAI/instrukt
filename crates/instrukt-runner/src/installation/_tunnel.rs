@@ -63,7 +63,7 @@ fn platform_supported(env: &Env) -> bool {
 }
 
 fn token_sha256_hex(token: &str) -> String {
-    hex::encode(Sha256::digest(token.as_bytes()))
+    hex::encode(Sha256::digest(token.trim().as_bytes()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,22 +174,19 @@ fn write_token_file(home: &Home, token: &str) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         fsx::create_dir_all(parent)?;
     }
-    let mut contents = token.as_bytes().to_vec();
-    if !contents.ends_with(b"\n") {
-        contents.push(b'\n');
-    }
+    let contents = token.trim().as_bytes();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fsx::atomic_write_with_permissions(
             &path,
-            &contents,
+            contents,
             std::fs::Permissions::from_mode(0o600),
         )?;
     }
     #[cfg(not(unix))]
     {
-        fsx::atomic_write(&path, &contents)?;
+        fsx::atomic_write(&path, contents)?;
     }
     Ok(())
 }

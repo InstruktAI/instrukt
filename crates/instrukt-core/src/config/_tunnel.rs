@@ -329,7 +329,15 @@ fn parse_with_secrets(
             message: "requires a strictly `https://` `ingress.url`".into(),
         })?
         .to_owned();
-    let token = SecretValue::new(secrets.resolve(&wire.token)?);
+    let raw_token = secrets.resolve(&wire.token)?;
+    let trimmed_token = raw_token.trim();
+    if trimmed_token.is_empty() {
+        return Err(ConfigError::InvalidValue {
+            key: join(INGRESS_TUNNEL_KEY, "token"),
+            message: "resolved tunnel token must not be empty".into(),
+        });
+    }
+    let token = SecretValue::new(trimmed_token.to_owned());
     let image = wire
         .image
         .unwrap_or_else(|| DEFAULT_TUNNEL_IMAGE.to_owned());

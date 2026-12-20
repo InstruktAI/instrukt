@@ -35,12 +35,12 @@ hostname validation pure and pre-API in `crates/instrukt-runner/src/tunnel/_rout
 ## Alternatives Considered
 
 - [`cloudflare` Rust crate (`0.14.1` / `0.14.0`, `cloudflare/cloudflare-rs`)](https://github.com/cloudflare/cloudflare-rs):
-  covers creating, listing, updating, and deleting tunnels plus DNS records,
-  but its `cloudflare/src/endpoints/cfd_tunnel/` module omits all three
-  remaining operations required here: remote tunnel configuration read/write
-  (`/cfd_tunnel/{tid}/configurations`), scoped tunnel token retrieval
-  (`/cfd_tunnel/{tid}/token`), and active-connection cleanup before deletion
-  (`/cfd_tunnel/{tid}/connections`). In addition, its
+  covers creating, listing, updating, and deleting tunnels (including cascade
+  connection deletion) plus DNS records, but its
+  `cloudflare/src/endpoints/cfd_tunnel/` module omits both remaining operations
+  required for remotely managed provisioning: remote tunnel configuration
+  read/write (`/cfd_tunnel/{tid}/configurations`) and scoped tunnel token
+  retrieval (`/cfd_tunnel/{tid}/token`). In addition, its
   `framework::client::async_api::Client::new` builds an internal
   `reqwest 0.12.12` client (the workspace uses `reqwest 0.13.5`) with default
   redirect following and ambient proxy inheritance, accepts no caller-supplied

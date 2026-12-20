@@ -223,6 +223,16 @@ impl MockCloudflare {
                 {
                     response = response.with_header(header);
                 }
+                if let Ok(header) =
+                    tiny_http::Header::from_bytes("Ratelimit-Policy", "\"default\";q=1200;w=300")
+                {
+                    response = response.with_header(header);
+                }
+                if let Ok(header) =
+                    tiny_http::Header::from_bytes("Ratelimit", "\"default\";r=100;t=300")
+                {
+                    response = response.with_header(header);
+                }
                 let _ = req.respond(response);
             }
         });
@@ -346,7 +356,7 @@ fn provision_establishes_tunnel_fail_closed_routes_proxied_dns_and_never_prints_
     assert_eq!(summary["dns_action"], "created");
 
     assert_eq!(
-        std::fs::read_to_string(&token_out)?.trim(),
+        std::fs::read_to_string(&token_out)?,
         "SECRET-TUNNEL-TOKEN-instrukt-company-acme"
     );
     let mode = std::fs::metadata(&token_out)?.permissions().mode() & 0o777;
@@ -388,6 +398,20 @@ fn provision_establishes_tunnel_fail_closed_routes_proxied_dns_and_never_prints_
     assert_eq!(action, "ingress.provision");
     assert_eq!(subject.as_deref(), Some("acme@example.com"));
     assert_eq!(outcome, "completed");
+
+    // Verify multi-request Cloudflare allowance headers collapse into one
+    // per-window row in `state/instrukt.db` (no sub-second reset_at duplicates).
+    if env.instrukt_home().join("state/instrukt.db").exists() {
+        let state_conn = instrukt_core::state_db::rusqlite::Connection::open(
+            env.instrukt_home().join("state/instrukt.db"),
+        )?;
+        let allowance_rows: i64 = state_conn.query_row(
+            "SELECT count(*) FROM outside_allowance_marks WHERE service = 'cloudflare'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(allowance_rows, 1);
+    }
     Ok(())
 }
 
@@ -660,14 +684,24 @@ esac
     let machine_id = "0123456789abcdef0123456789abcdef";
     std::fs::write(home_dir.join("state/machine-id"), format!("{machine_id}\n"))?;
     let token_v1 = "TUNNEL-SECRET-VALUE-V1";
-    std::fs::write(
-        home_dir.join("secrets.env"),
-        format!("CLOUDFLARE_TUNNEL_TOKEN={token_v1}\n"),
-    )?;
-    std::fs::set_permissions(
-        home_dir.join("secrets.env"),
-        std::fs::Permissions::from_mode(0o600),
-    )?;
+    let staged_token = env.path("staged-tunnel.token");
+    // Include a trailing newline to prove `secrets set --from-file` + `install`
+    // converges cleanly without token-hash drift.
+    std::fs::write(&staged_token, format!("{token_v1}\n"))?;
+    std::fs::set_permissions(&staged_token, std::fs::Permissions::from_mode(0o600))?;
+    env.run(
+        env.home(),
+        [
+            "secrets",
+            "set",
+            "CLOUDFLARE_TUNNEL_TOKEN",
+            "--from-file",
+            staged_token
+                .to_str()
+                .context("non-utf8 staged token path")?,
+        ],
+    )
+    .success();
 
     let global_yaml = format!(
         "schema_version: {GLOBAL_SCHEMA_VERSION}\ningress:\n  computer: {machine_id}\n  port: 8787\n  url: https://in-acme.example.com\n  tunnel:\n    token: ${{CLOUDFLARE_TUNNEL_TOKEN}}\n    metrics_port: {}\n",
@@ -706,9 +740,16 @@ esac
         0o600
     );
 
-    // 2. Check healthy status and `install --check`.
+    // 2. Check healthy status, idempotent repeat `install` (no recreation), and `install --check`.
     env.run(env.home(), ["install", "--module", "events", "--check"])
         .success();
+    env.run(env.home(), ["install", "--module", "events"])
+        .success();
+    let log_after_repeat = std::fs::read_to_string(&docker_log)?;
+    assert!(
+        !log_after_repeat.contains("rm -f"),
+        "repeat install must reuse running tunnel container without recreation"
+    );
     let status_ok = env
         .run(env.home(), ["events", "status", "--json"])
         .success();
@@ -721,6 +762,11 @@ esac
         status_json["ingress"]["tunnel"]["url"],
         "https://in-acme.example.com"
     );
+    let tunnel_resource = status_json["infrastructure"]["resources"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|r| r["name"] == "outbound tunnel"))
+        .context("missing outbound tunnel infrastructure resource")?;
+    assert_eq!(tunnel_resource["disposition"], "reused");
 
     // 3. Simulate edge disconnect (`/ready` returns 503): check fails and status reports unhealthy.
     ready.status.store(503, Ordering::Relaxed);

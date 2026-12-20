@@ -398,7 +398,10 @@ fn parse_cloudflare_allowance(
     let Ok(delta) = i64::try_from(reset_delta) else {
         return (resource, None);
     };
-    let Ok(reset_ts) = now.checked_add(jiff::SignedDuration::from_secs(delta)) else {
+    let Some(reset_secs) = now.as_second().checked_add(delta) else {
+        return (resource, None);
+    };
+    let Ok(reset_ts) = Timestamp::from_second(reset_secs) else {
         return (resource, None);
     };
     if limit_total == 0 || remaining.saturating_mul(ALLOWANCE_ALERT_DIVISOR) > limit_total {
@@ -641,25 +644,31 @@ mod tests {
             "https://api.cloudflare.com",
             "ingress.provision",
         );
-        let now = ts("2026-12-20T14:00:00Z");
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            "ratelimit-policy",
-            HeaderValue::from_static("\"default\";q=1200;w=300"),
-        );
-        headers.insert(
-            "ratelimit",
-            HeaderValue::from_static("\"default\";r=200;t=120"),
-        );
+        let t1 = ts("2026-12-20T14:00:00.123456789Z");
+        let t2 = ts("2026-12-20T14:00:00.987654321Z");
+        let t3 = ts("2026-12-20T14:00:01.250000000Z");
 
-        meter.record_http_response(&key, ChargeRule::Cloudflare, 200, &headers, now);
+        for (now, rem, reset_delta) in [(t1, 200, 120), (t2, 199, 120), (t3, 198, 119)] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                "ratelimit-policy",
+                HeaderValue::from_static("\"default\";q=1200;w=300"),
+            );
+            headers.insert(
+                "ratelimit",
+                HeaderValue::from_str(&format!("\"default\";r={rem};t={reset_delta}")).unwrap(),
+            );
+            meter.record_http_response(&key, ChargeRule::Cloudflare, 200, &headers, now);
+        }
+
         let snap = meter.drain();
         assert_eq!(snap.counts.len(), 1);
         assert_eq!(snap.counts[0].resource, "default");
+        assert_eq!(snap.counts[0].count, 3);
         assert!(snap.counts[0].charged);
         assert_eq!(snap.allowances.len(), 1);
         assert_eq!(snap.allowances[0].limit_total, 1200);
-        assert_eq!(snap.allowances[0].remaining, 200);
+        assert_eq!(snap.allowances[0].remaining, 198);
         assert_eq!(snap.allowances[0].reset_at, "2026-12-20T14:02:00Z");
     }
 }

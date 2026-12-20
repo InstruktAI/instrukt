@@ -514,8 +514,7 @@ fn write_token_exclusively(path: &Path, token: &SecretValue) -> Result<(), Tunne
         path: path.to_path_buf(),
         detail: error.to_string(),
     })?;
-    file.write_all(token.expose().as_bytes())
-        .and_then(|()| file.write_all(b"\n"))
+    file.write_all(token.expose().trim().as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|error| TunnelError::TokenWrite {
             path: path.to_path_buf(),
