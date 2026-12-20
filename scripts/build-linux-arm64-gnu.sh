@@ -68,7 +68,7 @@ fi
 
 cargo fetch --locked --target aarch64-unknown-linux-gnu
 
-exec docker run --rm --pull=never --platform linux/arm64 \
+set -- \
     -v "$PWD:/work:ro" \
     -v "$target_dir:/target" \
     -v "$rustup_home:$rustup_home:ro" \
@@ -80,6 +80,12 @@ exec docker run --rm --pull=never --platform linux/arm64 \
     -e "HOST_GID=$host_gid" \
     -e "INSTRUKT_EDGE_SHA=${INSTRUKT_EDGE_SHA:-}" \
     -e "INSTRUKT_SOURCE_SHA=${INSTRUKT_SOURCE_SHA:-}" \
-    -e "INSTRUKT_RELEASE_BUILD=${INSTRUKT_RELEASE_BUILD:-}" \
+    -e "INSTRUKT_RELEASE_BUILD=${INSTRUKT_RELEASE_BUILD:-}"
+if [ -n "${CARGO_BUILD_JOBS:-}" ]; then
+    set -- "$@" -e "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"
+fi
+
+exec docker run --rm --pull=never --platform linux/arm64 \
+    "$@" \
     "$local_tag" \
     /bin/sh /work/scripts/build-linux-arm64-gnu.sh --in-container

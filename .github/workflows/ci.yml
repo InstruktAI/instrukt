@@ -30,13 +30,16 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Dedicated CI runners run one build per host; override `.cargo/config.toml`'s
+  # `build.jobs = 1` multi-worktree memory budget back to Cargo's CPU default.
+  CARGO_BUILD_JOBS: default
   # The rust-cache key of the pinned Graphify and T3 contract jobs. rust-cache
   # hashes member manifests and Cargo.lock but not the virtual root Cargo.toml
-  # that sets the dependency opt-level, so without this key those jobs match
-  # their opt-level 0 caches, rebuild every dependency and save nothing. The
-  # name must not start with a prefix rust-cache hashes into every job's
-  # environment key (CARGO, CC, CFLAGS, CXX, CMAKE, RUST).
-  CONTRACT_CACHE_KEY: dev-opt2
+  # that sets the dev dependency opt-level overrides, so bump this key whenever
+  # those profile settings change. The name must not start with a prefix
+  # rust-cache hashes into every job's environment key (CARGO, CC, CFLAGS, CXX,
+  # CMAKE, RUST).
+  CONTRACT_CACHE_KEY: dev-mem-budget
 
 # A deselection is the literal `false` from a `changes` job that succeeded, and
 # nothing else: a `changes` job that fails, even after writing some outputs,
