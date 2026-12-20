@@ -21,10 +21,11 @@ and implements the company connector contract
 Telegram is a customer conversation channel, not a company-internal workspace
 or owner notification channel. Admitting public strangers through an email wall
 belongs to the downstream help-desk flow; under current company admission
-policies, the connector fails closed and admits only explicitly designated
-Telegram users while preserving every sender's stable Telegram identity so
-returning conversations and future customer-identity binding work without
-changing the Telegram adapter.
+policies (`members` and `admins_only`), because Telegram has no company
+workspace directory and nobody is listed locally, the connector fails closed
+while preserving every sender's stable Telegram identity so returning
+conversations and downstream customer-identity binding work without changing
+the Telegram adapter.
 
 ## Canonical fields
 
@@ -45,11 +46,6 @@ token, identity, and rate-limit state.
   logs, operator status, error diagnostics, or event payloads, even though
   Telegram's Bot API carries the token in request paths
   (`sdlc/policy/security-awareness`).
-- **Designated users for current admission:** Optional sets of numeric
-  Telegram user identifiers distinguishing designated members and designated
-  administrators for current `members` and `admins_only` admission policies.
-  Omitting both sets is valid and admits no sender until either users are
-  designated or a downstream admission policy handles strangers.
 
 ### Connection and intake
 
@@ -88,36 +84,31 @@ Telegram username, no email address, and no company membership. Because
 Telegram provides no email address, canonical email is absent on Telegram
 sender records.
 
-Under current company admission policies (`members` and `admins_only`),
-because Telegram has no company workspace directory:
-
-- A sender whose numeric Telegram user identifier is listed among the
-  connector's designated administrators is admitted as a full member with
-  administrator standing (`is_admin = true`).
-- A sender whose numeric Telegram user identifier is listed among the
-  connector's designated members is admitted as a full member without
-  administrator standing (`is_admin = false`).
-- Any unlisted sender — including when no users are designated — is refused as
-  not one of the company's own, receiving the conversation core's standard
-  fixed refusal with no agent session started
-  (`project/instrukt/spec/feature/company/conversations`).
+Under current company admission policies (`members` and `admins_only`), the
+company conversation contract decides admission strictly from what the
+provider says about company workspace membership and administrator standing,
+with nobody listed locally
+(`project/instrukt/spec/feature/company/conversations`, Who is answered).
+Because Telegram has no company workspace directory or administrator
+membership for a bot, the connector treats every sender as not one of the
+company's own under `members` and `admins_only`: the sender receives the
+conversation core's standard fixed refusal, no agent session starts, and no
+attachments are fetched (`sdlc/policy/security-awareness`). Admitting
+strangers through an email wall belongs to the downstream help-desk flow.
 
 ### Context and attachments
 
 Telegram's Bot API does not allow bots to read past chat history. Each
 addressed private message therefore delivers without a remote history read;
 an empty earlier-message range is valid under
-`project/instrukt/spec/feature/company/conversations`. When a person replies
-directly to a specific message inside their private chat, the connector may
-supply that quoted message as accompanying context when present on the
-inbound update.
+`project/instrukt/spec/feature/company/conversations`.
 
 Voice messages, audio files, documents, and photos carried by an addressed
 private message are handed to the conversation core as provider-neutral
 attachments with credential-free file locators
 (`project/instrukt/spec/feature/company/message-attachments`). The connector
-fetches file bytes from Telegram only after the sender is admitted, strictly
-from Telegram's own file host over HTTPS and within the caller's byte cap and
+fetches file bytes from Telegram only after admission, strictly from
+Telegram's own file host over HTTPS and within the caller's byte cap and
 Telegram's Bot API download ceiling, never exposing the bot token in stored
 locators or logs. A refused sender's attachments are never fetched.
 
@@ -154,11 +145,10 @@ gate (`sdlc/policy/outside-call-cost`).
 - **Idle polling:** One long-poll request per poll window per declared
   connector while waiting for updates; zero background directory or history
   scans.
-- **Per addressed turn:** Zero admission lookup calls (admission checks local
-  declared user identifiers), zero history-read calls, optional file-metadata
-  plus download calls only for attachments on admitted messages, best-effort
-  periodic typing indicator calls while working, and one send call per posted
-  reply part.
+- **Per addressed turn:** Zero admission lookup calls, zero history-read
+  calls, optional file-metadata plus download calls only for attachments on
+  admitted messages, best-effort periodic typing indicator calls while
+  working, and one send call per posted reply part.
 
 ## Known caveats
 
@@ -176,6 +166,10 @@ gate (`sdlc/policy/outside-call-cost`).
   the split; plain-text fallback guarantees delivery if markup is rejected.
 - Group, supergroup, and channel chats are ignored in this scope; only 1:1
   private chats with the bot address the agent.
+- Until the downstream public help-desk flow introduces stranger admission
+  behind the email wall, current `members` and `admins_only` policies refuse
+  every Telegram sender because Telegram provides no company workspace
+  directory.
 
 ## Use cases
 
@@ -184,40 +178,38 @@ gate (`sdlc/policy/outside-call-cost`).
 ```gherkin
 Given an operator has declared a company's Telegram connector with its bot token secret
 When the runner is running
-Then private messages addressed to that bot reach the company's agent without exposing a public inbound address on the computer
+Then private messages sent to that bot reach the company's conversation lane without exposing a public inbound address on the computer
 But when Telegram refuses the declared bot token or reports a conflicting consumer
 Then that connector's failure is visible to the operator and the company's other work continues
 ```
 
-### UC-TG2: Converse privately with the company's agent on Telegram
+### UC-TG2: Translate private Telegram messages and ignore non-private or non-message traffic
 
 ```gherkin
-Given a person is admitted on the company's Telegram connector
-When they send a private message to the company's Telegram bot, including an initial start message
-Then the message addresses the agent without requiring a bot mention and preserves the sender's stable Telegram identity
-And the agent's answer appears only in that private chat with formatting rendered cleanly and long answers split in order within Telegram's message limit
+Given a company's Telegram connector is connected to its bot
+When a person sends a private message to the bot, including an initial start message
+Then the connector translates the message as addressed without requiring a bot mention and preserves the sender's stable numeric Telegram identity, display name, and private-chat conversation identity
 When they edit an earlier message, another bot sends a message, or someone writes in a group chat
-Then none of those starts a turn
+Then none of those is translated as an addressed message
 ```
 
-### UC-TG3: Apply fail-closed admission for Telegram senders under current company policies
+### UC-TG3: Fail closed under current company admission policies
 
 ```gherkin
-Given a company's Telegram connector uses members-only or administrators-only admission with explicitly designated Telegram users or none
-When an unlisted Telegram user sends a private message to the bot
-Then the connector treats the sender as not one of the company's own and no agent session starts
-When a designated administrator sends a private message under administrators-only admission
-Then the connector identifies that speaker as a company administrator and admits the message
+Given a company's Telegram connector operates under current members-only or administrators-only admission
+When any Telegram user sends a private message to the bot
+Then the connector treats the sender as not one of the company's own
+And no agent session starts and no attachments on that message are fetched
 ```
 
-### UC-TG4: Share a voice message or file with the agent on Telegram
+### UC-TG4: Deliver formatted replies, split long messages, and fetch attachments safely
 
 ```gherkin
-Given a person is admitted on the company's Telegram connector
-When they send a voice message or attach a file in their private chat with the bot
-Then the connector makes the attachment available to the conversation core and fetches its content only after admission without exposing the bot token
-But when an unlisted sender attaches a file
-Then the connector never fetches that file
+Given the conversation core posts a reply to a private Telegram chat or fetches an attachment from an admitted private message
+When the reply carries formatting or exceeds Telegram's per-message length limit
+Then the answer posts only to that private chat with formatting rendered cleanly or fallen back safely to plain text and long replies split in order within Telegram's limit
+When a voice message, audio file, document, or photo is fetched for an admitted message
+Then the connector retrieves its bytes from Telegram within size caps without exposing the bot token in stored locators or diagnostics
 ```
 
 ### UC-TG5: Host multiple named Telegram bots in one company home with isolated identities and rate limits
