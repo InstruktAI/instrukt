@@ -30,11 +30,13 @@ Each company guest with public ingress receives one public HTTPS hostname on a
 Cloudflare-active zone managed by the operator (or on the company's own domain
 and Cloudflare account when a company graduates):
 
-- **Operator-hosted zone requirement:** Proxied tunnel DNS records and
-  Cloudflare edge TLS certificates require the hostname's zone to be active on
-  Cloudflare. Standard Cloudflare Universal SSL covers one subdomain label
-  below the zone apex; multi-level labels require Cloudflare Advanced
-  Certificate Manager or a delegated child zone.
+- **Operator-hosted default:** Single-level subdomain `in-<company>.<domain>`
+  (for Instrukt-hosted guests, `in-<company>.instrukt.ai`), where `<company>`
+  is the company's slug and `<domain>` is the operator's Cloudflare-active
+  hosted zone. Using a single label below the apex works under standard
+  Cloudflare Universal SSL without paid multi-level edge certificates and
+  avoids colliding with reserved top-level hostnames (`www`, `api`, `app`,
+  `mail`, `docs`, `erpnext`).
 - **Company-owned graduation:** A company that moves to its own Cloudflare
   account or custom domain replaces only its public hostname and per-company
   tunnel credential; guest routing and connectors remain unchanged.
