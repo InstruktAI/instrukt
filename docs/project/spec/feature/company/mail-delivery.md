@@ -8,7 +8,8 @@ delivered_by: [outbound-email]
 
 Instrukt provides one internal, provider-neutral SMTP sending path for
 deterministic platform transactional emails on behalf of a company — such as
-public help-desk email-wall verification links and late website-widget replies —
+public help-desk email-wall verification links, late website-widget replies,
+and owner notifications for companies without a messaging platform —
 with no host email service, no email MCP service, and no agent-facing email
 sending CLI. Agents sending business email use the company's own mailbox
 service (such as Google Workspace or Microsoft 365) through MCP. A trial

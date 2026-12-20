@@ -382,7 +382,7 @@ outbound SMTP delivery configuration
   email admission alone without affecting unrelated connectors, MCP servers, or
   company procedures.
 - `instrukt config schema --company <name> email` prints the `email` schema
-  contract, and runner/command admission reads `email` from the company home's
+  contract, and runner admission reads `email` from the company home's
   committed configuration alongside its local `secrets.env`.
 <!-- /planned:outbound-email -->
 
