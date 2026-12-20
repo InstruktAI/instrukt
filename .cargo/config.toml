@@ -1,0 +1,9 @@
+# Bound per-worktree Cargo build parallelism so concurrent todo worktrees stay
+# within ~2 GiB peak RSS instead of multiplying rustc workers by hw.ncpu.
+# Only `jobs` is set here so optional host-level `rustc-wrapper` (such as
+# `sccache` in `~/.cargo/config.toml`) merges cleanly without failing on hosts
+# that do not install it.
+# CI, release builds, and interactive single-checkout runs override this with
+# `CARGO_BUILD_JOBS=default` (or `-j <n>`).
+[build]
+jobs = 1

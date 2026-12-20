@@ -134,6 +134,30 @@ reach them; they introduce no separate use cases. Session reuse, availability
 selection and direct-main integration are exercised within the dispatch and
 integration goals.
 
+<!-- planned:cargo-dev-build-memory-budget -->
+### Dev and test build memory budget
+
+- Root `Cargo.toml` keeps `sdlc/policy/rust/core` build-output settings
+  (`[profile.dev] debug = "line-tables-only"`, `incremental = false`,
+  `[profile.dev.package."*"] debug = 0`) and leaves `[profile.dev.package."*"]`
+  at default `opt-level = 0` so heavy non-hot SDK dependencies and future
+  connector SDKs avoid LLVM `-O2` compile-time memory spikes. Only the small
+  CPU-hot runtime primitives exercised heavily by CLI integration test
+  subprocesses (SQLite, compression, cryptography/hashing, serialization,
+  Markdown, and regex) carry explicit `[profile.dev.package]` `opt-level = 2`
+  overrides.
+- `.cargo/config.toml` sets `[build] jobs = 1` alone so each concurrent todo
+  worktree stays within ~2 GiB peak RSS during cold dev/test builds without
+  requiring per-host setup. It omits `rustc-wrapper` and `target-dir` so host
+  `sccache` configuration in `~/.cargo/config.toml` or `RUSTC_WRAPPER` merges
+  cleanly (`sdlc/policy/rust/core`) without breaking hosts that do not install
+  `sccache`.
+- Dedicated CI workflows, CI release builds, and single-checkout interactive
+  runs override the job cap with `CARGO_BUILD_JOBS=default` (or `-j <n>`), and
+  `scripts/build-linux-arm64-gnu.sh` forwards `CARGO_BUILD_JOBS` into its
+  release build container when set.
+<!-- /planned:cargo-dev-build-memory-budget -->
+
 ### Inherited home and isolated application roots
 
 `scripts/check-rust.sh` runs both library and binary unit tests through
@@ -239,6 +263,17 @@ run never started. A macOS-only fault can wait until that check to surface
 in CI. A development host can take a green Linux revision before hosted
 macOS verification finishes. A host-specific build failure leaves the
 active binary in place and surfaces through update standing.
+
+<!-- planned:cargo-dev-build-memory-budget -->
+Compiling every third-party dependency at `opt-level = 2` with Cargo's default
+CPU-count parallelism multiplies LLVM memory across concurrent todo worktrees,
+where large SDK crates and workspace targets each peak at 1–2 GiB RSS even at
+`opt-level = 0`. Defaulting non-hot dependencies to `opt-level = 0` while
+optimizing only small CPU-hot primitives keeps CLI integration test execution
+fast and halves cold build times, and capping repository-default `build.jobs` to
+`1` bounds per-worktree peak RSS below 2 GiB while CI and release builds opt
+back into full runner parallelism via `CARGO_BUILD_JOBS=default`.
+<!-- /planned:cargo-dev-build-memory-budget -->
 
 ## Scope
 
