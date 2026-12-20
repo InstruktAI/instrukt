@@ -315,6 +315,13 @@ fn provision_establishes_tunnel_fail_closed_routes_proxied_dns_and_never_prints_
     let cf = MockCloudflare::start()?;
     let mut env = TestEnv::new();
     configure_cf_env(&mut env, &cf);
+    // Freeze clock deterministically and initialize `state/instrukt.db` (then
+    // immediately release its writer lock) so `record_handover` writes
+    // Cloudflare call counts and per-window allowance marks.
+    env.set_env("INSTRUKT_NOW", "2026-12-20T14:00:00Z");
+    drop(instrukt_core::state_db::StateDb::open(
+        &instrukt_core::home::Home::at_user_home(env.home().to_path_buf()),
+    )?);
     let token_out = env.path("acme-tunnel.token");
     let token_out_str = token_out.to_str().context("non-utf8 token_out path")?;
 
@@ -401,17 +408,16 @@ fn provision_establishes_tunnel_fail_closed_routes_proxied_dns_and_never_prints_
 
     // Verify multi-request Cloudflare allowance headers collapse into one
     // per-window row in `state/instrukt.db` (no sub-second reset_at duplicates).
-    if env.instrukt_home().join("state/instrukt.db").exists() {
-        let state_conn = instrukt_core::state_db::rusqlite::Connection::open(
-            env.instrukt_home().join("state/instrukt.db"),
-        )?;
-        let allowance_rows: i64 = state_conn.query_row(
-            "SELECT count(*) FROM outside_allowance_marks WHERE service = 'cloudflare'",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(allowance_rows, 1);
-    }
+    let state_conn = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/instrukt.db"),
+    )?;
+    let (allowance_rows, reset_at): (i64, String) = state_conn.query_row(
+        "SELECT count(*), min(reset_at) FROM outside_allowance_marks WHERE service = 'cloudflare'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(allowance_rows, 1);
+    assert_eq!(reset_at, "2026-12-20T14:05:00Z");
     Ok(())
 }
 
