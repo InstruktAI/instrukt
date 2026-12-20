@@ -565,6 +565,19 @@ computer validates only its own settings. No shared
 configuration layer exists, and no key routes facts per project, per home or to
 a project's owner computer.
 
+<!-- planned:guest-public-ingress -->
+Optional global-only `ingress.tunnel` declares an outbound-only tunnel for this
+computer (`provider: cloudflare`, required raw `${NAME}` `token` reference
+resolved solely from owner-only machine-local `~/.instrukt/secrets.env`, and
+optional pinned container `image`). Declaring `ingress.tunnel` requires
+`ingress.computer` and a strictly `https` `ingress.url` (never plaintext
+`http://`), refuses literal token values, unsupported providers, unresolved or
+blank secret references, unknown keys, and any declaration in a project layer
+or company home. An invalid `ingress.tunnel` declaration is reported by
+`config validate`, refused by `config patch`, and withholds tunnel admission
+without disclosing secret values or withholding unrelated modules.
+<!-- /planned:guest-public-ingress -->
+
 Global `ingress.conversations` pairs each inbound conversation route with
 the destination and provider registration in
 `project/instrukt/spec/domain/configuration`. Its target selects a home for
@@ -1092,6 +1105,18 @@ Then configuration accepts and admits the endpoints in their declared order
 But when the declaration is not a list, is an empty list, contains an invalid endpoint entry or unresolved secret reference, or is placed in a project layer or company home
 Then validation reports the offending declaration without disclosing credentials, configuration writes refuse it, and admission for that purpose is withheld
 ```
+
+<!-- planned:guest-public-ingress -->
+### UC-CL19: Configure an outbound tunnel globally with a protected token reference
+
+```gherkin
+Given an operator configures a designated ingress computer with a public HTTPS ingress address and a tunnel token stored in machine-local protected secrets
+When the operator declares a Cloudflare outbound tunnel referencing that protected token in global configuration
+Then configuration accepts and admits the tunnel declaration without exposing the secret value
+But when the declaration carries a literal token, an unresolved secret reference, an unsupported provider, a missing or non-HTTPS ingress address, or is placed in a project layer or company home
+Then validation reports the offending declaration without disclosing secret values, configuration writes refuse it, and tunnel admission is withheld without affecting unrelated modules
+```
+<!-- /planned:guest-public-ingress -->
 
 ## Known caveats
 

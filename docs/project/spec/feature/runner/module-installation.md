@@ -604,6 +604,35 @@ submits an observation. Disabling intake removes only its demand. Pending
 observations remain subject to `project/instrukt/spec/domain/runner`
 (`sdlc/policy/state-storage`).
 
+<!-- planned:guest-public-ingress -->
+### Outbound tunnel service
+
+When global `ingress.tunnel` is admitted on the designated `ingress.computer`
+(`project/instrukt/spec/feature/configuration/layered-configuration`,
+`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`), installation
+converges an owned outbound `cloudflared` Docker container managed under the
+computer's owned service lifecycle:
+
+- Resolves the tunnel token solely from machine-local `~/.instrukt/secrets.env`
+  and writes it to an owner-only (`0600`) runtime environment file consumed by
+  the container, never passing the token on the command line or in logs.
+- Launches the container with Linux loopback access (`--network host`), pinned
+  image reference, hardened non-root/read-only/dropped-capabilities defaults,
+  and restart-on-failure supervision so it reaches `127.0.0.1:<ingress.port>`
+  and any declared loopback connector port without opening inbound ports.
+- `install --check` verifies the container runtime prerequisite, confirms the
+  owned tunnel container is running and matches the configured image and token
+  digest without printing the token, and reports drift or a stopped container
+  without mutating state.
+- Non-ingress computers never install the tunnel container. Removing
+  `ingress.tunnel` (or losing ingress placement) causes the next `instrukt
+  install` to stop and remove the owned tunnel container, its unit, and its
+  owner-only runtime environment file.
+- Stopping instrukt's owned services during a quiesced migration stops the
+  tunnel container cleanly so source and destination guests never attach to the
+  same tunnel concurrently.
+<!-- /planned:guest-public-ingress -->
+
 ### Owned units without a login
 
 On Linux every owned unit is a systemd user unit that has to run without a
@@ -878,6 +907,21 @@ Then installation reports that prerequisite and claims no success
 When the server has stopped or its model is missing
 Then checking the installation reports it unmet without changing anything, and installing repairs it
 ```
+
+<!-- planned:guest-public-ingress -->
+### UC-MI21: Converge, verify, and withdraw the owned outbound tunnel container on the designated ingress
+
+```gherkin
+Given a designated ingress computer has a valid outbound tunnel declared with its token stored in machine-local protected secrets and a working container runtime
+When the operator converges installation
+Then installation writes an owner-only runtime secret file and runs the hardened outbound tunnel container without exposing the token in command arguments or output
+And checking the installation confirms the tunnel container is running and current without changing state
+When the tunnel container stops or the container runtime is unavailable
+Then checking the installation reports the tunnel unmet and installing repairs a stopped container
+When the outbound tunnel declaration is removed and installation runs again
+Then installation stops and removes the owned tunnel container and deletes its runtime secret file
+```
+<!-- /planned:guest-public-ingress -->
 
 ## Known caveats
 
