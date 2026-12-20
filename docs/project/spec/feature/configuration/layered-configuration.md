@@ -584,10 +584,12 @@ outbound-only Cloudflare Tunnel
 - `ingress.tunnel.metrics_port` (optional): non-zero loopback (`127.0.0.1`)
   port for `cloudflared` readiness checks (`GET /ready`).
 
-`ingress.tunnel` requires `ingress.computer` and a strictly `https://`
-`ingress.url` without credentials, path, query, or fragment. A finding under
-`ingress.tunnel` withholds tunnel admission alone while leaving unrelated
-machine capabilities and modules admitted.
+`ingress.tunnel` requires `ingress.computer`, `ingress.port` (TCP port
+`1..=65535`, matching `--receiver-port` on `instrukt ingress provision`,
+default `8787`), and a strictly `https://` `ingress.url` without credentials,
+path, query, or fragment. A finding under `ingress.tunnel` withholds tunnel
+admission alone while leaving unrelated machine capabilities and modules
+admitted.
 <!-- /planned:guest-public-ingress -->
 
 Project identities and checkouts and company homes needed for activation must

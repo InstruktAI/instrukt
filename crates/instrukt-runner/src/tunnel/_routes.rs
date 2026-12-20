@@ -46,9 +46,11 @@ impl ConnectorRoute {
         Ok(route)
     }
 
-    /// Anchored, segment-bounded Cloudflare Go-regex for this literal prefix.
+    /// Anchored, segment-bounded Cloudflare Go-regex for this literal prefix,
+    /// escaping literal dots so `.` never acts as a regex wildcard.
     pub fn path_regex(&self) -> String {
-        format!("^{}(/|$)", self.prefix)
+        let escaped = self.prefix.replace('.', r"\.");
+        format!("^{escaped}(/|$)")
     }
 
     /// Strict guest-loopback origin URL for this connector port.
@@ -225,7 +227,7 @@ pub fn merge_ingress_rules(
                     "existing tunnel configuration contains unrecognized path rule `{path}`"
                 )));
             };
-            if connector_map.insert(prefix.to_owned(), port).is_some() {
+            if connector_map.insert(prefix.clone(), port).is_some() {
                 return Err(TunnelError::UnexpectedRemoteRule(format!(
                     "existing tunnel configuration contains duplicate connector prefix `{prefix}`"
                 )));
@@ -352,9 +354,22 @@ fn parse_loopback_service_port(service: &str) -> Option<u16> {
     (port != 0).then_some(port)
 }
 
-fn parse_connector_path_regex(path: &str) -> Option<&str> {
-    let prefix = path.strip_prefix('^')?.strip_suffix("(/|$)")?;
-    validate_literal_prefix(prefix).ok()?;
+pub(super) fn parse_connector_path_regex(path: &str) -> Option<String> {
+    let raw = path.strip_prefix('^')?.strip_suffix("(/|$)")?;
+    // Reject unescaped `.` and any backslash escape other than `\.`.
+    let mut prefix = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('.') => prefix.push('.'),
+                _ => return None,
+            },
+            '.' => return None,
+            other => prefix.push(other),
+        }
+    }
+    validate_literal_prefix(&prefix).ok()?;
     Some(prefix)
 }
 
@@ -405,6 +420,14 @@ mod tests {
         let valid = ConnectorRoute::parse_spec("/chat=8790").unwrap();
         assert_eq!(valid.path_regex(), "^/chat(/|$)");
         assert_eq!(valid.loopback_service(), "http://127.0.0.1:8790");
+
+        let dotted = ConnectorRoute::parse_spec("/v1.0/chat=8791").unwrap();
+        assert_eq!(dotted.path_regex(), r"^/v1\.0/chat(/|$)");
+        assert_eq!(
+            parse_connector_path_regex(&dotted.path_regex()).as_deref(),
+            Some("/v1.0/chat")
+        );
+        assert!(parse_connector_path_regex("^/v1.0/chat(/|$)").is_none());
     }
 
     #[test]

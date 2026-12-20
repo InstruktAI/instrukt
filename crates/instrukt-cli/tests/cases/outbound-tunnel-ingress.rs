@@ -374,6 +374,20 @@ fn provision_establishes_tunnel_fail_closed_routes_proxied_dns_and_never_prints_
     assert_eq!(dname, "in-acme.example.com");
     assert_eq!(dcontent, &format!("{tid}.cfargotunnel.com"));
     assert!(*proxied);
+
+    // Verify `ingress.provision` is recorded in `state/activity.db` with a
+    // pointer-only subject and zero token material.
+    let activity_conn = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/activity.db"),
+    )?;
+    let (action, subject, outcome): (String, Option<String>, String) = activity_conn.query_row(
+        "SELECT action, subject, outcome FROM governed_actions WHERE action = 'ingress.provision' ORDER BY id DESC LIMIT 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    assert_eq!(action, "ingress.provision");
+    assert_eq!(subject.as_deref(), Some("acme@example.com"));
+    assert_eq!(outcome, "completed");
     Ok(())
 }
 
@@ -540,6 +554,19 @@ fn revoking_one_company_removes_its_dns_and_tunnel_without_touching_siblings() -
             .values()
             .any(|(_, name, _, _)| name == "in-beta.example.com")
     );
+
+    // Verify `ingress.revoke` is recorded in `state/activity.db`.
+    let activity_conn = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/activity.db"),
+    )?;
+    let (action, subject, outcome): (String, Option<String>, String) = activity_conn.query_row(
+        "SELECT action, subject, outcome FROM governed_actions WHERE action = 'ingress.revoke' ORDER BY id DESC LIMIT 1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    assert_eq!(action, "ingress.revoke");
+    assert_eq!(subject.as_deref(), Some("acme@example.com"));
+    assert_eq!(outcome, "completed");
     Ok(())
 }
 
@@ -643,7 +670,7 @@ esac
     )?;
 
     let global_yaml = format!(
-        "schema_version: {GLOBAL_SCHEMA_VERSION}\ningress:\n  computer: {machine_id}\n  url: https://in-acme.example.com\n  tunnel:\n    token: ${{CLOUDFLARE_TUNNEL_TOKEN}}\n    metrics_port: {}\n",
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\ningress:\n  computer: {machine_id}\n  port: 8787\n  url: https://in-acme.example.com\n  tunnel:\n    token: ${{CLOUDFLARE_TUNNEL_TOKEN}}\n    metrics_port: {}\n",
         ready.port
     );
     std::fs::write(home_dir.join("instrukt.yaml"), &global_yaml)?;

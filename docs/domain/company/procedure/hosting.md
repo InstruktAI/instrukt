@@ -69,25 +69,29 @@ without opening any inbound port on the host box or guest:
 1. **Provision off-guest on the operator machine:** Using operator Cloudflare
    API credentials (`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, kept
    strictly off the company guest), run `instrukt ingress provision --company
-   <key> --zone <zone> --token-out <staging-file>` (default hosted hostname
-   `in-<key>.instrukt.ai`, or pass `--hostname <host>` for a graduated company
-   domain; add `--route <prefix>=<port>` for declared public connector
-   listeners). Verify the host zone enforces HTTPS, rate limits, and cache
-   bypass on streaming paths (such as SSE).
+   <key> --zone <zone> --receiver-port <port> --token-out <staging-file>`
+   (default hosted hostname `in-<key>.instrukt.ai`, default `--receiver-port`
+   `8787`, or pass `--hostname <host>` for a graduated company domain; add
+   `--route <prefix>=<port>` for declared public connector listeners). Verify
+   the host zone enforces HTTPS, rate limits, and cache bypass on streaming
+   paths (such as SSE).
 2. **Deliver only the scoped tunnel token into the guest:** Transfer
    `<staging-file>` over the private operator channel, import it via
    `instrukt secrets set CLOUDFLARE_TUNNEL_TOKEN --from-file <path>`, and
    delete the staging file on both host and guest. Never print or log the token
    and never store Cloudflare account API credentials inside the guest.
 3. **Configure and converge inside the guest:** Set global `ingress.computer`
-   (the guest's `machine-id`), `ingress.url` (`https://<hostname>`), and
-   `ingress.tunnel.token: ${CLOUDFLARE_TUNNEL_TOKEN}` via `instrukt config
-   patch --global`, validate with `instrukt config validate --global`, run
-   `instrukt install`, and confirm `instrukt install --check` and `instrukt
-   events status` report the tunnel container running and ready (`ready: true`)
-   while disclosing no credentials. On non-nested Linux VPS hosts, verify
-   `--network host` loopback reachability from a test container before
-   admitting public ingress.
+   (the guest's `machine-id`), `ingress.port` (matching the `--receiver-port`
+   passed to `instrukt ingress provision`, default `8787`, so the loopback
+   webhook receiver listens on the exact port the tunnel routes `/hooks/inbound/*`
+   to), `ingress.url` (`https://<hostname>`), and `ingress.tunnel.token:
+   ${CLOUDFLARE_TUNNEL_TOKEN}` via `instrukt config patch --global`, validate
+   with `instrukt config validate --global`, run `instrukt install`, and
+   confirm `instrukt install --check` and `instrukt events status` report both
+   the loopback receiver and the tunnel container running and ready
+   (`ready: true`) while disclosing no credentials. On non-nested Linux VPS
+   hosts, verify `--network host` loopback reachability from a test container
+   before admitting public ingress.
 4. **Revocation and graduation:** Revoke a company's public ingress off-guest
    with `instrukt ingress revoke --company <key> --zone <zone>` (removes only
    that company's DNS record and tunnel). When a company graduates to its own

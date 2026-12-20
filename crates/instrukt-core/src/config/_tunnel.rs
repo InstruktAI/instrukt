@@ -33,6 +33,7 @@ const OPTIONAL_FIELDS: [&str; 2] = ["image", "metrics_port"];
 #[derive(Clone, PartialEq, Eq)]
 pub struct TunnelConfig {
     pub computer: MachineId,
+    pub port: u16,
     pub url: String,
     pub token: SecretValue,
     pub image: String,
@@ -43,6 +44,7 @@ impl fmt::Debug for TunnelConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TunnelConfig")
             .field("computer", &self.computer)
+            .field("port", &self.port)
             .field("url", &self.url)
             .field("token", &self.token)
             .field("image", &self.image)
@@ -188,8 +190,8 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
     }
 }
 
-/// Checks prerequisites (`ingress.computer`, strict `https://` `ingress.url`)
-/// and machine-local secret resolution for `ingress.tunnel`.
+/// Checks prerequisites (`ingress.computer`, `ingress.port`, strict `https://`
+/// `ingress.url`) and machine-local secret resolution for `ingress.tunnel`.
 pub(super) fn check_prerequisites(
     global: &Value,
     secrets: &SecretSnapshot,
@@ -215,6 +217,17 @@ pub(super) fn check_prerequisites(
             INGRESS_TUNNEL_KEY,
             FindingKind::Missing,
             "requires `ingress.computer` naming the designated ingress computer",
+        ));
+    }
+    if ingress
+        .get("port")
+        .and_then(Value::as_u64)
+        .is_none_or(|n| n == 0 || u16::try_from(n).is_err())
+    {
+        out.push(KeyFinding::new(
+            INGRESS_TUNNEL_KEY,
+            FindingKind::Missing,
+            "requires `ingress.port` (TCP port 1 to 65535, matching `--receiver-port` on `instrukt ingress provision`, default 8787) so the loopback webhook receiver listens behind the tunnel",
         ));
     }
     let url_ok = ingress
@@ -296,6 +309,16 @@ fn parse_with_secrets(
             key: INGRESS_TUNNEL_KEY.into(),
             message: "requires `ingress.computer`".into(),
         })?;
+    let port = global
+        .get("ingress")
+        .and_then(|ingress| ingress.get("port"))
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+        .and_then(|n| u16::try_from(n).ok())
+        .ok_or_else(|| ConfigError::InvalidValue {
+            key: INGRESS_TUNNEL_KEY.into(),
+            message: "requires `ingress.port` (1 to 65535)".into(),
+        })?;
     let url = global
         .get("ingress")
         .and_then(|ingress| ingress.get("url"))
@@ -313,6 +336,7 @@ fn parse_with_secrets(
     let metrics_port = wire.metrics_port.unwrap_or(DEFAULT_TUNNEL_METRICS_PORT);
     Ok(TunnelConfig {
         computer,
+        port,
         url,
         token,
         image,
@@ -323,22 +347,12 @@ fn parse_with_secrets(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_home(label: &str) -> Home {
-        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join("test-tunnel-config")
-            .join(format!("{label}-{}-{id}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let home = Home::at_user_home(dir);
+    fn temp_home() -> (tempfile::TempDir, Home) {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
         std::fs::create_dir_all(home.root()).unwrap();
-        home
+        (dir, home)
     }
 
     fn write_secret(home: &Home, name: &str, value: &str) {
@@ -384,7 +398,7 @@ mod tests {
 
     #[test]
     fn inspect_global_tunnel_returns_unconfigured_when_absent() {
-        let home = temp_home("unconfigured");
+        let (_dir, home) = temp_home();
         assert!(matches!(
             inspect_global_tunnel(&home).unwrap(),
             TunnelAdmission::Unconfigured
@@ -402,12 +416,12 @@ mod tests {
 
     #[test]
     fn inspect_global_tunnel_admits_valid_declaration_and_redacts_debug() {
-        let home = temp_home("admitted");
+        let (_dir, home) = temp_home();
         write_secret(&home, "CF_TUNNEL_TOKEN", "secret-tunnel-token-xyz");
         std::fs::write(
             home.global_config(),
             format!(
-                "schema_version: {}\ningress:\n  computer: 0123456789abcdef0123456789abcdef\n  url: https://in-acme.example.com\n  tunnel:\n    token: ${{CF_TUNNEL_TOKEN}}\n",
+                "schema_version: {}\ningress:\n  computer: 0123456789abcdef0123456789abcdef\n  port: 8787\n  url: https://in-acme.example.com\n  tunnel:\n    token: ${{CF_TUNNEL_TOKEN}}\n",
                 super::super::GLOBAL_SCHEMA_VERSION
             ),
         )
@@ -416,6 +430,7 @@ mod tests {
             panic!("expected admitted tunnel config");
         };
         assert_eq!(cfg.computer.as_str(), "0123456789abcdef0123456789abcdef");
+        assert_eq!(cfg.port, 8787);
         assert_eq!(cfg.url, "https://in-acme.example.com");
         assert_eq!(cfg.token.expose(), "secret-tunnel-token-xyz");
         assert_eq!(cfg.image, DEFAULT_TUNNEL_IMAGE);
@@ -426,7 +441,7 @@ mod tests {
 
     #[test]
     fn inspect_global_tunnel_withholds_missing_prerequisites_and_unresolved_secret() {
-        let home = temp_home("withheld");
+        let (_dir, home) = temp_home();
         std::fs::write(
             home.global_config(),
             format!(
@@ -446,5 +461,11 @@ mod tests {
         );
         assert!(keys.contains(&"ingress.tunnel.token"), "keys: {keys:?}");
         assert!(keys.contains(&"ingress.tunnel"), "keys: {keys:?}");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.message.contains("`ingress.port`")),
+            "expected missing ingress.port finding: {findings:?}"
+        );
     }
 }

@@ -229,15 +229,18 @@ onboarded company runs step 11, then step 7, then step 10.
    For an isolated company guest that needs a public HTTPS address (push
    conversation webhooks, signed webhooks, MCP sign-in returns, or a public
    connector endpoint), provision its outbound-only Cloudflare Tunnel off-guest
-   via `instrukt ingress provision --company <key> --zone <zone>` (default
-   hosted hostname `in-<key>.instrukt.ai`, or a graduated company domain via
+   via `instrukt ingress provision --company <key> --zone <zone>
+   --receiver-port <port>` (default hosted hostname `in-<key>.instrukt.ai`,
+   default `--receiver-port` `8787`, or a graduated company domain via
    `--hostname`), store only the scoped tunnel token inside the guest with
    `instrukt secrets set CLOUDFLARE_TUNNEL_TOKEN --from-file <file>`, declare
-   `ingress.computer`, `ingress.url`, and `ingress.tunnel` in global
-   configuration, and keep Cloudflare account credentials off the guest
+   `ingress.computer`, `ingress.port` (matching `--receiver-port`, default
+   `8787`), `ingress.url`, and `ingress.tunnel` in global configuration, and
+   keep Cloudflare account credentials off the guest
    (`company/procedure/hosting`). When verifying in step 9, confirm `instrukt
-   events status` reports the outbound tunnel ready (`ready: true`) without
-   disclosing credentials alongside the live external HTTPS endpoint proof.
+   events status` reports both the loopback receiver and the outbound tunnel
+   ready (`ready: true`) without disclosing credentials alongside the live
+   external HTTPS endpoint proof.
 <!-- /planned:guest-public-ingress -->
 6. **Connect the services.** For each service the company uses that needs
    setting up for the company first, run that service's own procedure. Then

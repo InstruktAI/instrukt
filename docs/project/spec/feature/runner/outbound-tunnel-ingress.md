@@ -158,3 +158,4 @@ Then status reports the tunnel unhealthy with actionable recovery guidance and s
 - [project/instrukt/spec/feature/runner/single-ingress-webhook-termination](single-ingress-webhook-termination.md)
 - [project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework](inbound-webhook-endpoint-framework.md)
 - [project/instrukt/design/architecture/outside-gate](../../../design/architecture/outside-gate.md)
+- [project/instrukt/adr/0012-direct-cloudflare-tunnel-rest-client](../../../adr/0012-direct-cloudflare-tunnel-rest-client.md)

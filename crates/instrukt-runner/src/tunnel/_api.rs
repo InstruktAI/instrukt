@@ -1,5 +1,6 @@
 //! Metered Cloudflare v4 API client for operator-side company tunnel
-//! provisioning and revocation (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`).
+//! provisioning and revocation (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`,
+//! `project/instrukt/adr/0012-direct-cloudflare-tunnel-rest-client`).
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -17,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::_routes::{
-    ConnectorRoute, IngressRule, merge_ingress_rules, resolve_hostname, tunnel_name_for_company,
-    validate_connector_routes, validate_port,
+    ConnectorRoute, IngressRule, merge_ingress_rules, parse_connector_path_regex, resolve_hostname,
+    tunnel_name_for_company, validate_connector_routes, validate_port,
 };
 use super::{
     DnsAction, ProvisionRequest, ProvisionResult, RevokeRequest, RevokeResult, TunnelError,
@@ -571,16 +572,13 @@ pub fn provision(
             .iter()
             .filter_map(|rule| {
                 let path = rule.path.as_deref()?;
-                let prefix = path.strip_prefix('^')?.strip_suffix("(/|$)")?;
+                let prefix = parse_connector_path_regex(path)?;
                 let port: u16 = rule
                     .service
                     .strip_prefix("http://127.0.0.1:")?
                     .parse()
                     .ok()?;
-                Some(ConnectorRoute {
-                    prefix: prefix.to_owned(),
-                    port,
-                })
+                Some(ConnectorRoute { prefix, port })
             })
             .collect();
 
