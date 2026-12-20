@@ -6,8 +6,9 @@ mod common;
 use std::path::Path;
 
 use instrukt_core::config::{
-    Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, CONFIG_FILE_NAME, ConfigError, Env,
-    FindingKind, Layer, PROJECT_SCHEMA_VERSION, committed_root_document,
+    Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, CONFIG_FILE_NAME, ConfigError,
+    EmailAdmission, Env, FindingKind, Layer, PROJECT_SCHEMA_VERSION, SecretSource,
+    committed_root_document, committed_tree_blob, set_secret_in,
 };
 use instrukt_core::fsx;
 use instrukt_core::home::{Home, Opening};
@@ -249,6 +250,97 @@ fn committed_root_document_returns_none_when_absent_and_company_at_resolves_link
     fsx::create_dir_all(&unrelated)?;
     let from_other = Layer::company_at(&home, &company, &unrelated)?;
     assert_eq!(from_other, Layer::company(company));
+
+    Ok(())
+}
+
+#[test]
+fn committed_tree_blob_rejects_symlink_ancestors_and_email_secret_rotation_leaves_connector_secrets_untouched()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(dir.path().join("home")).opened(Opening::Diagnostic);
+    let acme = ProjectSlug::parse("acme")?;
+    let company_home = home.company_dir(&acme);
+    fsx::create_dir_all(&company_home)?;
+
+    commit_files(
+        &company_home,
+        &[
+            (
+                COMPANY_DOCUMENT,
+                &format!(
+                    "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nemail:\n  host: smtp-relay.brevo.com\n  port: 587\n  username: acme@smtp.example\n  password: '${{BREVO_SMTP_KEY}}'\n  from: 'acme@instrukt.ai'\n"
+                ),
+            ),
+            (
+                CONFIG_FILE_NAME,
+                &format!(
+                    "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\n"
+                ),
+            ),
+        ],
+        "init acme",
+    )?;
+    set_secret_in(
+        &home,
+        &SecretSource::Company(acme.clone()),
+        "BREVO_SMTP_KEY",
+        "key-v1",
+    )?;
+
+    let gen1 = Admitted::load(&home)?;
+    assert!(gen1.complete, "{:?}", gen1.findings);
+    let comp1 = gen1.generation.company(&acme).ok_or("missing acme")?;
+    assert_eq!(
+        comp1.secrets.resolve("${BREVO_SMTP_KEY}"),
+        None,
+        "SMTP password must NOT populate AdmittedCompany.secrets (connector identity map)"
+    );
+    let head = comp1
+        .committed_head
+        .as_deref()
+        .ok_or("expected pinned committed_head")?;
+    assert_eq!(
+        committed_tree_blob(&company_home, head, "email-templates/verification.yaml")?,
+        None
+    );
+
+    // Rotating the SMTP key updates `email` while keeping `secrets` untouched.
+    set_secret_in(
+        &home,
+        &SecretSource::Company(acme.clone()),
+        "BREVO_SMTP_KEY",
+        "key-v2",
+    )?;
+    let gen2 = Admitted::load(&home)?;
+    let comp2 = gen2.generation.company(&acme).ok_or("missing acme")?;
+    assert_eq!(comp1.secrets, comp2.secrets);
+    match &comp2.email {
+        EmailAdmission::Admitted(cfg) => assert_eq!(cfg.password.expose(), "key-v2"),
+        other => return Err(format!("expected admitted email, got {other:?}").into()),
+    }
+
+    // A symlinked ancestor directory (`email-templates -> outside`) must fail closed
+    // even when querying a missing descendant beneath it.
+    #[cfg(unix)]
+    {
+        let outside = dir.path().join("outside-templates");
+        fsx::create_dir_all(&outside)?;
+        fsx::symlink(&outside, company_home.join("email-templates"))?;
+        common::git(&company_home, ["add", "email-templates"])?;
+        common::git(&company_home, ["commit", "--quiet", "-m", "symlink dir"])?;
+        let sym_head = common::git(&company_home, ["rev-parse", "HEAD"])?;
+        let err = committed_tree_blob(
+            &company_home,
+            sym_head.trim(),
+            "email-templates/verification.yaml",
+        )
+        .expect_err("symlink ancestor must fail closed rather than look absent");
+        assert!(
+            err.to_string().contains("symbolic link"),
+            "unexpected error: {err}"
+        );
+    }
 
     Ok(())
 }

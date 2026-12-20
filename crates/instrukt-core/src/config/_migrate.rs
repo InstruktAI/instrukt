@@ -154,13 +154,13 @@ mcp:
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v7);
 
-        // Pre-commit helper converts and returns v8 bytes.
+        // Pre-commit helper converts and returns v9 bytes.
         let converted =
             crate::config::converted_company_document(&company_dir, golden_v7.as_bytes())
                 .unwrap()
-                .expect("v7 converts to v8");
+                .expect("v7 converts to v9");
         insta::assert_snapshot!(String::from_utf8(converted).unwrap(), @r"
-        schema_version: 8
+        schema_version: 9
         company: acme
         members:
           alex:
@@ -171,6 +171,45 @@ mcp:
             url: https://mcp.linear.app/mcp
             description: Issue tracking
         ");
+    }
+
+    #[test]
+    fn golden_v8_company_migrates_to_v9_preserving_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf());
+        let company = crate::ids::ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&company);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        let golden_v8 = "\
+schema_version: 8
+company: acme
+timezone: Europe/Lisbon
+members:
+  alex:
+    name: Alex
+    email: alex@acme.test
+";
+        let path = company_dir.join(crate::config::COMPANY_DOCUMENT);
+        std::fs::write(&path, golden_v8).unwrap();
+
+        let upcycled = upcycle(yaml(golden_v8), LayerKind::Company, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(COMPANY_SCHEMA_VERSION)
+        );
+        assert_eq!(upcycled["timezone"].as_str(), Some("Europe/Lisbon"));
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Company).is_empty());
+
+        let converted =
+            crate::config::converted_company_document(&company_dir, golden_v8.as_bytes())
+                .unwrap()
+                .expect("v8 converts to v9");
+        assert!(
+            String::from_utf8(converted)
+                .unwrap()
+                .starts_with("schema_version: 9\n")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v8);
     }
 
     #[test]

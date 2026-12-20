@@ -16,6 +16,8 @@ instrukt-outside.workspace = true
 instrukt-runner.workspace = true
 instrukt-runtime.workspace = true
 jiff.workspace = true
+lettre = { workspace = true, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
+minijinja.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -26,6 +28,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true
@@ -34,5 +37,8 @@ workspace = true
 insta.workspace = true
 instrukt-connector-teams.workspace = true
 instrukt-test-support.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
 tempfile.workspace = true
 tiny_http.workspace = true
+tokio-rustls.workspace = true

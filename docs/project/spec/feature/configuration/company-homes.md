@@ -355,6 +355,35 @@ the entry key, schedule, subscriptions, or pause state. Runner admission reads
 `procedures` exclusively from the committed canonical default branch of the
 company repository.
 
+### Outbound email
+
+`email` is an optional section in `company.yaml` declaring the company's single
+outbound SMTP delivery configuration
+(`project/instrukt/spec/feature/company/mail-delivery`):
+
+| Field | Contract |
+| --- | --- |
+| `email.host` | Required non-blank SMTP relay hostname (for example `smtp-relay.brevo.com`). |
+| `email.port` | Required valid TCP port number (`1..=65535`, typically `587` for STARTTLS or `465` for implicit TLS). |
+| `email.tls` | Optional transport security mode: `starttls` (default) or `implicit`. |
+| `email.username` | Required non-blank SMTP login username. |
+| `email.password` | Required `${NAME}` secret reference resolved strictly from this company home's `secrets.env` (never a literal value and never resolved from global or another company's secrets). |
+| `email.from` | Required valid sender email address (with optional display name) used as the outbound `From` identity. |
+| `email.reply_to` | Optional valid reply-to email address. |
+
+- `email` is permitted only in a company home's `company.yaml`; declaring it in
+  the global or project configuration layer is a validation finding and is
+  refused on configuration writes.
+- A missing required field, invalid port or TLS mode, malformed address,
+  literal password instead of a `${NAME}` reference, unresolved or blank secret
+  in the home's `secrets.env`, or unknown field under `email` is a validation
+  finding naming the company and the offending field, and withholds outbound
+  email admission alone without affecting unrelated connectors, MCP servers, or
+  company procedures.
+- `instrukt config schema --company <name> email` prints the `email` schema
+  contract, and runner admission reads `email` from the company home's
+  committed configuration alongside its local `secrets.env`.
+
 ## Use cases
 
 ### UC-CH1: Add a company to a computer
@@ -480,6 +509,17 @@ When they declare a procedure entry referencing a delivered domain procedure or 
 Then validation and configuration writes accept the declaration and patching enabled, subscriptions, or procedure updates only the changed field
 But when an entry declares neither schedule nor subscriptions, declares catch_up without schedule, or supplies an empty or malformed subscription pattern list
 Then validation reports the offending field and configuration writes refuse it
+```
+
+### UC-CH13: Configure a company's outbound SMTP email in its settings document
+
+```gherkin
+Given an operator configures a company home's settings document
+When they declare valid outbound email SMTP host, port, username, sender address, optional reply-to and TLS mode, and a secret reference resolved from that company home's secrets file
+Then validation and configuration writes accept and admit the company's outbound email configuration
+And changing only the company's email settings and secret swaps the SMTP relay and sender identity without affecting other companies
+But when email is declared in a global or project layer, supplies a literal password or unresolved secret reference, omits a required field, or supplies an invalid address, port, TLS mode, or unknown key
+Then validation reports the offending field without disclosing secrets, configuration writes refuse it, and only outbound email admission is withheld
 ```
 
 ## Known caveats

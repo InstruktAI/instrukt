@@ -1689,3 +1689,348 @@ fn company_event_subscribed_and_hybrid_procedures_validate_patch_pause_and_overr
         .failure();
     }
 }
+
+// spec: project/instrukt/spec/feature/configuration/company-homes UC-CH13
+#[test]
+fn company_outbound_email_validates_patches_isolates_secrets_and_withholds_independently() {
+    let env = TestEnv::new();
+    let here = env.path("");
+
+    // 1. Schema documents company-only `email` without requiring an existing home.
+    let schema = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "schema", "--company", "acme", "email"])
+            .success(),
+    );
+    for key in [
+        "host", "port", "tls", "username", "password", "from", "reply_to",
+    ] {
+        assert!(schema.contains(key), "missing `{key}` in schema: {schema}");
+    }
+
+    // 2. Global and project layers refuse `email`.
+    env.run(&here, ["config", "init", "--global"]).success();
+    let global_rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--global", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--global",
+            "--revision",
+            global_rev.trim(),
+            "--yaml",
+            "email:\n  host: smtp-relay.brevo.com\n  port: 587\n  username: u\n  password: '${BREVO_SMTP_KEY}'\n  from: 'a@instrukt.ai'\n",
+        ],
+    )
+    .failure();
+
+    let project = env.git_repo("demo");
+    project.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {}\nproject: demo\nmodules: {{todos: false}}\n",
+            instrukt_core::config::PROJECT_SCHEMA_VERSION
+        ),
+    );
+    project.commit("init project");
+    let proj_rev = crate::common::lossy_stdout(
+        &env.run(project.path(), ["config", "get", "--revision"])
+            .success(),
+    );
+    env.run(
+        project.path(),
+        [
+            "config",
+            "patch",
+            "--revision",
+            proj_rev.trim(),
+            "--yaml",
+            "email:\n  host: smtp-relay.brevo.com\n  port: 587\n  username: u\n  password: '${BREVO_SMTP_KEY}'\n  from: 'a@instrukt.ai'\n",
+        ],
+    )
+    .failure();
+
+    // 3. Initialize two companies (`acme` and `beta`), each with its own committed repo
+    //    and its own `secrets.env` using the SAME `${BREVO_SMTP_KEY}` reference name.
+    for (slug, title, key_val, sender) in [
+        (
+            "acme",
+            "Acme",
+            "xsmtpsib-acme-trial-secret-111",
+            "Acme via Instrukt <acme@instrukt.ai>",
+        ),
+        (
+            "beta",
+            "Beta",
+            "xsmtpsib-beta-trial-secret-222",
+            "Beta via Instrukt <beta@instrukt.ai>",
+        ),
+    ] {
+        env.run(&here, ["config", "init", "--company", slug])
+            .success();
+        let company_dir = env.instrukt_home().join(format!("companies/{slug}"));
+        std::fs::write(
+            company_dir.join("instrukt.yaml"),
+            format!(
+                "schema_version: {}\nproject: company-{slug}\ncompany_repository: true\ncompany_name: {title}\nmodules: {{todos: false}}\n",
+                instrukt_core::config::PROJECT_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        env.git(&company_dir, ["init", "--quiet", "--initial-branch=main"]);
+        env.git(&company_dir, ["add", "."]);
+        env.git(&company_dir, ["commit", "--quiet", "-m", "init company"]);
+
+        let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf())
+            .opened(instrukt_core::home::Opening::Diagnostic);
+        let company_slug = instrukt_core::ids::ProjectSlug::parse(slug).unwrap();
+        instrukt_core::config::set_secret_in(
+            &home,
+            &instrukt_core::config::SecretSource::Company(company_slug),
+            "BREVO_SMTP_KEY",
+            key_val,
+        )
+        .unwrap();
+
+        let rev = crate::common::lossy_stdout(
+            &env.run(&here, ["config", "get", "--company", slug, "--revision"])
+                .success(),
+        );
+        env.run(
+            &here,
+            [
+                "config",
+                "patch",
+                "--company",
+                slug,
+                "--revision",
+                rev.trim(),
+                "--yaml",
+                &format!(
+                    "email:\n  host: smtp-relay.brevo.com\n  port: 587\n  tls: starttls\n  username: {slug}@smtp-brevo.example\n  password: '${{BREVO_SMTP_KEY}}'\n  from: '{sender}'\n"
+                ),
+            ],
+        )
+        .success();
+        env.run(&here, ["config", "validate", "--company", slug])
+            .success();
+        env.git(&company_dir, ["add", "company.yaml"]);
+        env.git(&company_dir, ["commit", "--quiet", "-m", "configure email"]);
+    }
+
+    // `config get` preserves the `${BREVO_SMTP_KEY}` reference without expanding env vars.
+    let shown_pass = crate::common::lossy_stdout(
+        &env.run(
+            &here,
+            ["config", "get", "--company", "acme", "email.password"],
+        )
+        .success(),
+    );
+    assert_eq!(shown_pass.trim(), "${BREVO_SMTP_KEY}");
+
+    // 4. Swapping `acme` to its graduated SMTP relay & secret leaves `beta` untouched.
+    let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf())
+        .opened(instrukt_core::home::Opening::Diagnostic);
+    let acme_slug = instrukt_core::ids::ProjectSlug::parse("acme").unwrap();
+    let beta_slug = instrukt_core::ids::ProjectSlug::parse("beta").unwrap();
+    instrukt_core::config::set_secret_in(
+        &home,
+        &instrukt_core::config::SecretSource::Company(acme_slug.clone()),
+        "ACME_SMTP_KEY",
+        "graduated-acme-secret-333",
+    )
+    .unwrap();
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    env.run(
+        &here,
+        [
+            "config",
+            "patch",
+            "--company",
+            "acme",
+            "--revision",
+            rev.trim(),
+            "--yaml",
+            "email:\n  host: smtp.gmail.com\n  port: 465\n  tls: implicit\n  username: support@acme.example\n  password: '${ACME_SMTP_KEY}'\n  from: 'Acme Support <support@acme.example>'\n  reply_to: 'reply@acme.example'\n",
+        ],
+    )
+    .success();
+    let acme_dir = env.instrukt_home().join("companies/acme");
+    env.git(&acme_dir, ["add", "company.yaml"]);
+    env.git(&acme_dir, ["commit", "--quiet", "-m", "graduate email"]);
+
+    let admitted = instrukt_core::config::Admitted::load(&home).unwrap();
+    assert!(admitted.complete, "{:?}", admitted.findings);
+    let acme_cfg = match &admitted.generation.company(&acme_slug).unwrap().email {
+        instrukt_core::config::EmailAdmission::Admitted(cfg) => cfg,
+        other => panic!("expected admitted acme email, got {other:?}"),
+    };
+    let beta_cfg = match &admitted.generation.company(&beta_slug).unwrap().email {
+        instrukt_core::config::EmailAdmission::Admitted(cfg) => cfg,
+        other => panic!("expected admitted beta email, got {other:?}"),
+    };
+    assert_eq!(acme_cfg.host, "smtp.gmail.com");
+    assert_eq!(acme_cfg.port, 465);
+    assert_eq!(acme_cfg.tls, instrukt_core::config::EmailTlsMode::Implicit);
+    assert_eq!(acme_cfg.password.expose(), "graduated-acme-secret-333");
+    assert_eq!(beta_cfg.host, "smtp-relay.brevo.com");
+    assert_eq!(beta_cfg.password.expose(), "xsmtpsib-beta-trial-secret-222");
+
+    // 5. Invalid patches are refused without disclosing secrets.
+    let rev = crate::common::lossy_stdout(
+        &env.run(&here, ["config", "get", "--company", "acme", "--revision"])
+            .success(),
+    );
+    let sentinel_literal = "SUPER-LITERAL-PASSWORD-98765";
+    for bad in [
+        format!(
+            "email:\n  host: smtp.gmail.com\n  port: 587\n  username: u\n  password: '{sentinel_literal}'\n  from: 'a@acme.example'\n"
+        ),
+        "email:\n  host: smtp.gmail.com\n  port: 587\n  username: u\n  password: '${UNRESOLVED_KEY}'\n  from: 'a@acme.example'\n".to_owned(),
+        "email:\n  host: smtp.gmail.com\n  port: 0\n  username: u\n  password: '${ACME_SMTP_KEY}'\n  from: 'a@acme.example'\n".to_owned(),
+        "email:\n  host: smtp.gmail.com\n  port: 587\n  tls: plaintext\n  username: u\n  password: '${ACME_SMTP_KEY}'\n  from: 'a@acme.example'\n".to_owned(),
+        "email:\n  host: smtp.gmail.com\n  port: 587\n  username: u\n  password: '${ACME_SMTP_KEY}'\n  from: 'not-an-address'\n".to_owned(),
+        "email:\n  host: smtp.gmail.com\n  port: 587\n  username: u\n  password: '${ACME_SMTP_KEY}'\n  from: 'a@acme.example'\n  extra: true\n".to_owned(),
+    ] {
+        let out = env
+            .run(
+                &here,
+                [
+                    "config",
+                    "patch",
+                    "--company",
+                    "acme",
+                    "--revision",
+                    rev.trim(),
+                    "--yaml",
+                    &bad,
+                ],
+            )
+            .failure();
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.get_output().stdout),
+            String::from_utf8_lossy(&out.get_output().stderr)
+        );
+        assert!(
+            !combined.contains(sentinel_literal),
+            "literal password leaked in refusal output: {combined}"
+        );
+    }
+
+    // 6. Hand-committed broken `email` (literal password or invalid port) fails
+    //    `config validate` without disclosing secrets, redacts `email.password`
+    //    on `config get`, withholds ONLY `acme` outbound email, and keeps
+    //    unrelated company capabilities (`mcp list`, `company list`, non-email
+    //    `config get`, `secrets set`, and `beta`) operational.
+    let secret_file = env.path("rot-secret.txt");
+    std::fs::write(&secret_file, "rotated-secret-value\n").unwrap();
+    for (case_name, email_yaml, expected_key) in [
+        (
+            "literal password",
+            format!(
+                "email:\n  host: smtp.gmail.com\n  port: 587\n  username: support@acme.example\n  password: '{sentinel_literal}'\n  from: 'support@acme.example'\n"
+            ),
+            "email.password",
+        ),
+        (
+            "invalid port",
+            "email:\n  host: smtp.gmail.com\n  port: 0\n  username: support@acme.example\n  password: '${ACME_SMTP_KEY}'\n  from: 'support@acme.example'\n".to_owned(),
+            "email.port",
+        ),
+    ] {
+        std::fs::write(
+            acme_dir.join("company.yaml"),
+            format!(
+                "schema_version: {}\ncompany: acme\nmcp:\n  docs:\n    url: https://docs.acme.example/mcp\n    description: Acme docs\n{email_yaml}",
+                instrukt_core::config::COMPANY_SCHEMA_VERSION
+            ),
+        )
+        .unwrap();
+        env.git(&acme_dir, ["add", "company.yaml"]);
+        env.git(
+            &acme_dir,
+            ["commit", "--quiet", "-m", &format!("break email ({case_name})")],
+        );
+
+        let validate_out = env
+            .run(&here, ["config", "validate", "--company", "acme"])
+            .failure();
+        let validate_combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&validate_out.get_output().stdout),
+            String::from_utf8_lossy(&validate_out.get_output().stderr)
+        );
+        assert!(
+            validate_combined.contains(expected_key),
+            "{case_name}: {validate_combined}"
+        );
+        assert!(
+            !validate_combined.contains(sentinel_literal),
+            "{case_name}: {validate_combined}"
+        );
+
+        // Unrelated company operations remain operational out-of-runner.
+        let mcp_list = crate::common::lossy_stdout(
+            &env.run(&here, ["mcp", "--company", "acme", "list"])
+                .success(),
+        );
+        assert!(mcp_list.contains("docs"), "{case_name}: {mcp_list}");
+
+        let company_list =
+            crate::common::lossy_stdout(&env.run(&here, ["company", "list"]).success());
+        assert!(company_list.contains("acme"), "{case_name}: {company_list}");
+
+        let mcp_get = crate::common::lossy_stdout(
+            &env.run(&here, ["config", "get", "--company", "acme", "mcp"])
+                .success(),
+        );
+        assert!(mcp_get.contains("docs"), "{case_name}: {mcp_get}");
+
+        let pass_get = crate::common::lossy_stdout(
+            &env.run(
+                &here,
+                ["config", "get", "--company", "acme", "email.password"],
+            )
+            .success(),
+        );
+        assert!(!pass_get.contains(sentinel_literal), "{case_name}: {pass_get}");
+        if expected_key == "email.password" {
+            assert_eq!(pass_get.trim(), "[redacted]", "{case_name}: {pass_get}");
+        }
+
+        env.run(
+            &here,
+            [
+                "secrets",
+                "set",
+                "--company",
+                "acme",
+                "ACME_SMTP_KEY",
+                "--from-file",
+                secret_file.to_str().unwrap(),
+            ],
+        )
+        .success();
+
+        let withheld_gen = instrukt_core::config::Admitted::load(&home).unwrap();
+        assert!(
+            withheld_gen.complete,
+            "{case_name}: email-only findings must keep generation complete"
+        );
+        assert!(matches!(
+            withheld_gen.generation.company(&acme_slug).unwrap().email,
+            instrukt_core::config::EmailAdmission::Withheld(_)
+        ));
+        assert!(matches!(
+            withheld_gen.generation.company(&beta_slug).unwrap().email,
+            instrukt_core::config::EmailAdmission::Admitted(_)
+        ));
+    }
+}

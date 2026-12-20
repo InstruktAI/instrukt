@@ -1,6 +1,5 @@
 ---
 source: crates/instrukt-cli/tests/cases/configuration-editing.rs
-assertion_line: 344
 expression: whole
 ---
 company (string, required) — The company's identity on this computer: the name of its home folder `~/.instrukt/companies/<name>/`, following the grammar of a project slug.
@@ -192,6 +191,14 @@ connectors.<name>.site_reader_app_id (string, optional) — Dedicated single-ten
 connectors.<name>.site_reader_cert_thumbprint (string, optional) — SHA-256 certificate thumbprint (base64url x5t#S256) registered on the SharePoint site-reader application
 connectors.<name>.site_reader_private_key (${NAME} secret reference, optional) — PEM-encoded RSA private key for PS256 client assertions of the SharePoint site-reader application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.tenant_id (string, required) — Microsoft Entra tenant ID (GUID) that owns this Teams workspace and bot registration
+email (object, optional) — Outbound transactional SMTP delivery settings for this company home. Trial companies use our Brevo SMTP relay (`smtp-relay.brevo.com`, port `587`, `tls: starttls`) with a dedicated per-company SMTP key in `secrets.env` and a per-company `instrukt.ai` sender identity; graduated companies swap in their own SMTP relay (Brevo, Google Workspace, or Microsoft 365) and committed templates.
+email.from (string, required) — Sender email address (with optional display name, for example `Acme via Instrukt <acme@instrukt.ai>`).
+email.host (string, required) — SMTP relay hostname (for example `smtp-relay.brevo.com`, `smtp.gmail.com`, or `smtp.office365.com`).
+email.password (${NAME} secret reference, required) — `${NAME}` secret reference for the company's SMTP password or key, resolved strictly from this company home's `secrets.env`.
+email.port (integer, required) — SMTP TCP port (`1..=65535`, typically `587` for STARTTLS or `465` for implicit TLS).
+email.reply_to (string, optional) — Optional reply-to email address (with optional display name).
+email.tls (one of: starttls | implicit, optional, default "starttls") — Transport encryption mode: `starttls` (default) or `implicit`. Plaintext SMTP is not permitted.
+email.username (string, required) — SMTP login username.
 mcp (object, optional) — The MCP servers whose tools the company's agent calls, one named declaration each; a declaration here replaces the machine-wide one of the same name for this company.
 mcp.<name> (object, optional) — One server, under a name following the grammar of a project slug.
 mcp.<name>.credential (string, optional) — With `speaker_login: stored`, the credential key under `members.<member>.credentials`.

@@ -683,6 +683,9 @@ The company context emits no events.
 - **MCP access** — [project/instrukt/spec/feature/runner/mcp-access](../feature/runner/mcp-access.md)
   — a call carries the login of the person being answered; this context supplies who that person is.
 
+- **Mail delivery** — [project/instrukt/spec/feature/company/mail-delivery](../feature/company/mail-delivery.md)
+  — one internal, provider-neutral transactional SMTP sending path (`instrukt-company::mail`) for deterministic platform flows, consuming admitted per-company SMTP settings and committed company template overrides (`email-templates/<name>.yaml`) with shipped defaults, mandatory TLS/STARTTLS, zero local pre-effect outbox, and outside-call counting under `service = "smtp"`.
+
 ## Governing designs and decisions
 
 - [project/instrukt/adr/0010-use-narrow-teams-rest-clients](../../adr/0010-use-narrow-teams-rest-clients.md) — choice of Microsoft protocol client and transport boundary.
@@ -742,6 +745,14 @@ The company context emits no events.
   port, bringing every try through the host-constructed
   `instrukt-outside::Gate`
   (`project/instrukt/design/architecture/outside-gate`).
+
+- **Configured company SMTP relay** — anti-corruption layer: `instrukt-company::mail`
+  delivers deterministic platform transactional emails directly over mandatory
+  STARTTLS or implicit TLS using each company's admitted `email` configuration
+  and dedicated company-home SMTP credential, rendering committed
+  `email-templates/<name>.yaml` overrides (falling back to shipped defaults on
+  absence) and counting each attempted submission through the host's
+  `CallMeter` (`service = "smtp"`) with zero local outbox.
 
 ## See Also
 

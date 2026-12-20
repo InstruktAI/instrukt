@@ -110,6 +110,11 @@ allow = ["FSL-1.1-ALv2"]
 name = "instrukt-platform-docs"
 allow = ["FSL-1.1-ALv2"]
 
+# Transitive dependency of lettre (builder): BSD Zero Clause License (OSI-approved permissive).
+[[licenses.exceptions]]
+name = "quoted_printable"
+allow = ["0BSD"]
+
 [bans]
 # Compatible dependency graphs can include parallel major versions.
 multiple-versions = "allow"

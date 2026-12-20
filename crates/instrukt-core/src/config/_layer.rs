@@ -186,9 +186,6 @@ pub(crate) fn read(path: &Path) -> Result<Option<Document>, ConfigError> {
     Ok(Some(Document { bytes, value }))
 }
 
-/// The mode git records a symbolic link with.
-const LINK_MODE: &str = "120000";
-
 /// Returns the canonicalized `git rev-parse --git-common-dir` of `dir`, or
 /// `None` when `dir` is outside any git repository.
 fn git_common_dir(dir: &Path) -> Result<Option<PathBuf>, ConfigError> {
@@ -275,14 +272,15 @@ fn linked_company_worktree(
 
 /// Reads a root configuration file (`file_name`, such as `instrukt.yaml` or
 /// `company.yaml`) strictly from `refs/heads/<default_branch>` of the git
-/// repository at `repo_root` via `git ls-tree` and `git cat-file blob`.
+/// repository at `repo_root` via `git ls-tree` and `git cat-file blob`,
+/// returning both the canonical branch commit SHA and the file bytes.
 ///
 /// Refuses symbolic links (`120000`) fail-closed and returns `Ok(None)` when
 /// the path is absent from that committed canonical tree.
-pub fn committed_root_document(
+pub(crate) fn committed_root_document_with_head(
     repo_root: &Path,
     file_name: &str,
-) -> Result<Option<Vec<u8>>, ConfigError> {
+) -> Result<Option<(String, Vec<u8>)>, ConfigError> {
     let path = repo_root.join(file_name);
     let worktree = git::worktree_root(repo_root)?;
     let is_repo_root = worktree.as_ref().is_some_and(|root| {
@@ -320,62 +318,45 @@ pub fn committed_root_document(
             source: std::io::Error::other(format!("canonical branch `{reference}` has no commit")),
         });
     }
-    let listing = git::run_bytes(repo_root, ["ls-tree", "-z", tip, "--", file_name])?;
-    if listing.is_empty() {
-        return Ok(None);
-    }
-    let mut blob_object: Option<String> = None;
-    for record in listing.split(|b| *b == 0).filter(|r| !r.is_empty()) {
-        let record = std::str::from_utf8(record).map_err(|_| ConfigError::Read {
-            path: path.clone(),
-            source: std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "non-UTF-8 git ls-tree output",
-            ),
-        })?;
-        let Some((meta, entry_path)) = record.split_once('\t') else {
-            continue;
-        };
-        if entry_path != file_name {
-            continue;
-        }
-        let mut parts = meta.split(' ');
-        let (Some(mode), Some(kind), Some(object)) = (parts.next(), parts.next(), parts.next())
-        else {
-            return Err(ConfigError::Read {
-                path,
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("malformed git ls-tree entry for `{file_name}`"),
-                ),
-            });
-        };
-        if mode == LINK_MODE {
-            return Err(if file_name == _company_document::COMPANY_DOCUMENT {
+    let bytes = super::_committed::committed_tree_blob(repo_root, tip, file_name).map_err(
+        |err| match err {
+            ConfigError::LinkedDocument { path }
+                if file_name == _company_document::COMPANY_DOCUMENT =>
+            {
                 ConfigError::LinkedCompanyDocument { path }
-            } else {
-                ConfigError::LinkedDocument { path }
-            });
-        }
-        if kind != "blob" || !matches!(mode, "100644" | "100755") || object.is_empty() {
-            return Err(ConfigError::Read {
-                path,
-                source: std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!(
-                        "committed `{file_name}` in `{reference}` is not a regular file (`{mode} {kind}`)"
-                    ),
-                ),
-            });
-        }
-        blob_object = Some(object.to_owned());
-        break;
-    }
-    let Some(object) = blob_object else {
+            }
+            other => other,
+        },
+    )?;
+    Ok(bytes.map(|b| (tip.to_owned(), b)))
+}
+
+/// Reads a root configuration file (`file_name`, such as `instrukt.yaml` or
+/// `company.yaml`) strictly from `refs/heads/<default_branch>` of the git
+/// repository at `repo_root` via `git ls-tree` and `git cat-file blob`.
+///
+/// Refuses symbolic links (`120000`) fail-closed and returns `Ok(None)` when
+/// the path is absent from that committed canonical tree.
+pub fn committed_root_document(
+    repo_root: &Path,
+    file_name: &str,
+) -> Result<Option<Vec<u8>>, ConfigError> {
+    Ok(committed_root_document_with_head(repo_root, file_name)?.map(|(_, bytes)| bytes))
+}
+
+/// Reads and parses a committed root configuration file strictly from
+/// `refs/heads/<default_branch>` of `repo_root`, returning its canonical commit
+/// SHA alongside the parsed document.
+pub(crate) fn read_committed_root_document_with_head(
+    repo_root: &Path,
+    file_name: &str,
+) -> Result<Option<(String, Document)>, ConfigError> {
+    let Some((head, bytes)) = committed_root_document_with_head(repo_root, file_name)? else {
         return Ok(None);
     };
-    let bytes = git::run_bytes(repo_root, ["cat-file", "blob", &object])?;
-    Ok(Some(bytes))
+    let path = repo_root.join(file_name);
+    let value = parse(&path, &bytes)?;
+    Ok(Some((head, Document { bytes, value })))
 }
 
 /// Reads and parses a committed root configuration file strictly from
@@ -384,12 +365,7 @@ pub(crate) fn read_committed_root_document(
     repo_root: &Path,
     file_name: &str,
 ) -> Result<Option<Document>, ConfigError> {
-    let Some(bytes) = committed_root_document(repo_root, file_name)? else {
-        return Ok(None);
-    };
-    let path = repo_root.join(file_name);
-    let value = parse(&path, &bytes)?;
-    Ok(Some(Document { bytes, value }))
+    Ok(read_committed_root_document_with_head(repo_root, file_name)?.map(|(_, doc)| doc))
 }
 
 /// Reads `layer`'s document, with the path it was read from: a company's
