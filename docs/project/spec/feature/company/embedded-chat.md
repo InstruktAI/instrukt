@@ -96,8 +96,15 @@ address through company transactional mail
 - Replies render rich GitHub-Flavored Markdown — headings, emphasis, lists,
   blockquotes, tables, fenced code blocks with copy, clickable external links
   (`https://`, `mailto:`, and `tel:` opening external URLs safely in a new tab
-  so links to public PDFs, brochures, and documentation pages work naturally),
-  and public HTTPS images.
+  with no referrer so links to public PDFs, brochures, and documentation pages
+  work naturally on explicit visitor click), and inline HTTPS images strictly
+  from the company's own declared allowed site origins or the connector's own
+  origin (loaded without sending a referrer).
+- To prevent zero-click visitor tracking or URL-encoded data exfiltration to
+  untrusted third parties (`sdlc/policy/security-awareness`), Markdown images
+  targeting any HTTPS host outside the company's allowed origins and connector
+  origin are never auto-fetched; they render instead as safe clickable links
+  that load only if the visitor chooses to open them.
 - Raw HTML embedded in untrusted markdown text is neutralized rather than
   injected into the widget DOM, and unsafe link or image URL schemes (such as
   `javascript:` or `data:`) are rejected so untrusted markup never executes
@@ -195,12 +202,13 @@ And when the stream remains quiet across idle periods or disconnects temporarily
 Then keepalive heartbeats keep the stream open and reconnection catches up cleanly without losing delivered replies
 ```
 
-### UC-EMC4: Render rich GFM markdown and safe public links while neutralizing unsafe markup
+### UC-EMC4: Render rich GFM markdown and safe public links while neutralizing unsafe markup and third-party image auto-fetches
 
 ```gherkin
-Given a visitor has an open website chat panel
-When a reply contains GitHub-Flavored Markdown including tables, fenced code blocks, clickable public links such as PDFs or documentation pages, and public HTTPS images alongside raw inline HTML or unsafe URL schemes
-Then the widget renders the formatted markdown, tables, copyable code blocks, safe external links, and public HTTPS images cleanly
+Given a visitor has an open website chat panel on an authorized company site
+When a reply contains GitHub-Flavored Markdown including tables, fenced code blocks, clickable public links such as PDFs or documentation pages, an HTTPS image hosted on one of the company's allowed origins, an HTTPS image hosted on an unlisted third-party host, and raw inline HTML or unsafe URL schemes
+Then the widget renders the formatted markdown, tables, copyable code blocks, safe external links, and the company-origin HTTPS image inline without sending a referrer
+And the unlisted third-party image is not auto-fetched and renders instead as a safe clickable link
 And raw inline HTML and unsafe link or image schemes are neutralized so no untrusted script executes in the widget or host page
 ```
 
