@@ -399,6 +399,27 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         whole_json["properties"]["connectors"]["properties"]["teams"],
         teams_json
     );
+    let whatsapp_json: serde_json::Value = serde_json::from_str(&common::stdout(
+        &schema(&["--json", "connectors.whatsapp"]).success(),
+    ))
+    .unwrap();
+    let whatsapp_setup = whatsapp_json["description"].as_str().unwrap();
+    assert!(whatsapp_setup.contains("phone_number_id"));
+    assert!(whatsapp_setup.contains("admit: public_visitors"));
+    assert_eq!(
+        whatsapp_json["required"],
+        serde_json::json!([
+            "handle",
+            "phone_number_id",
+            "access_token",
+            "app_secret",
+            "verify_token"
+        ])
+    );
+    assert_eq!(
+        whole_json["properties"]["connectors"]["properties"]["whatsapp"],
+        whatsapp_json
+    );
     // And a member entry as validation reads it.
     let members: serde_json::Value =
         serde_json::from_str(&common::stdout(&schema(&["--json", "members"]).success())).unwrap();

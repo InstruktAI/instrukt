@@ -58,6 +58,8 @@ fn install_fixtures() {
         key: "push_fixture",
         transport: Transport::Push {
             registration_fields: &["tenant_id", "app_id"],
+            supports_handshake: false,
+            verification_secrets: &[],
         },
         message_chars: 4_000,
         setup: "Register a push app and route its endpoint.",
@@ -118,7 +120,50 @@ fn install_fixtures() {
             },
         ],
     };
-    static CONNECTORS: [&Declaration; 2] = [&SLACK_DECL, &PUSH_DECL];
+    static SECRET_PUSH_DECL: Declaration = Declaration {
+        key: "secret_push_fixture",
+        transport: Transport::Push {
+            registration_fields: &["phone_number_id"],
+            supports_handshake: true,
+            verification_secrets: &["app_secret", "verify_token"],
+        },
+        message_chars: 4_096,
+        setup: "Register a secret-verified push webhook.",
+        manifest: None,
+        fields: &[
+            Field {
+                name: "phone_number_id",
+                rule: Rule::Identifier {
+                    required: true,
+                    default: None,
+                    format: IdentifierFormat::Plain,
+                    meaning: "phone number identifier",
+                },
+            },
+            Field {
+                name: "access_token",
+                rule: Rule::SecretReference {
+                    required: true,
+                    source: "posting token",
+                },
+            },
+            Field {
+                name: "app_secret",
+                rule: Rule::SecretReference {
+                    required: true,
+                    source: "webhook HMAC secret",
+                },
+            },
+            Field {
+                name: "verify_token",
+                rule: Rule::SecretReference {
+                    required: true,
+                    source: "webhook handshake token",
+                },
+            },
+        ],
+    };
+    static CONNECTORS: [&Declaration; 3] = [&SLACK_DECL, &PUSH_DECL, &SECRET_PUSH_DECL];
     install_connector_declarations(&CONNECTORS);
 
     static RUNTIME_FIXTURE: RuntimeDeclaration = RuntimeDeclaration {
@@ -927,5 +972,119 @@ fn sharepoint_origin_json_schema_pattern_matches_validator() -> TestResult {
             "schema pattern {pattern} mismatch for {input:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn secret_verified_push_kind_refuses_remote_route_and_accepts_local_route() -> TestResult {
+    let remote_global = format!(
+        concat!(
+            "schema_version: {v}\n",
+            "runner:\n",
+            "  runtime: t3\n",
+            "nats:\n",
+            "  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n",
+            "  cluster: {{url: 'nats://10.0.0.1:4222'}}\n",
+            "  seed: '${{NATS_SEED}}'\n",
+            "ingress:\n",
+            "  computer: '{ingress}'\n",
+            "  port: 8787\n",
+            "  url: 'https://ingress.example.test'\n",
+            "  conversations:\n",
+            "    route_wa_remote:\n",
+            "      kind: secret_push_fixture\n",
+            "      computer: '{dest}'\n",
+            "      company: acme\n",
+            "      connector: whatsapp\n",
+            "      registration:\n",
+            "        phone_number_id: '15550001111'\n",
+            "      pairing:\n",
+            "        ingress_public_key: '{x_a}'\n",
+            "        destination_public_key: '{x_b}'\n",
+            "        ingress_private_key: '${{IN_PRIV}}'\n",
+            "        destination_private_key: '${{DST_PRIV}}'\n",
+        ),
+        v = GLOBAL_SCHEMA_VERSION,
+        ingress = INGRESS_ID,
+        dest = DEST_ID,
+        x_a = XKEY_PUB_A,
+        x_b = XKEY_PUB_B,
+    );
+    let (_dir, home) = setup_home(INGRESS_ID, &remote_global)?;
+    let findings = validate(&home, &Layer::Global)?;
+    assert!(
+        findings.iter().any(|f| {
+            f.key == "ingress.conversations.route_wa_remote.computer"
+                && f.kind == FindingKind::InvalidValue
+        }),
+        "expected remote route refusal for secret-verified push kind, got: {findings:?}"
+    );
+
+    let local_global = format!(
+        concat!(
+            "schema_version: {v}\n",
+            "runner:\n",
+            "  runtime: t3\n",
+            "nats:\n",
+            "  local: {{url: 'nats://127.0.0.1:4222', owned: true}}\n",
+            "  seed: '${{NATS_SEED}}'\n",
+            "ingress:\n",
+            "  computer: '{ingress}'\n",
+            "  port: 8787\n",
+            "  url: 'https://ingress.example.test'\n",
+            "  conversations:\n",
+            "    route_wa_local:\n",
+            "      kind: secret_push_fixture\n",
+            "      computer: '{ingress}'\n",
+            "      company: acme\n",
+            "      connector: whatsapp\n",
+            "      registration:\n",
+            "        phone_number_id: '15550001111'\n",
+        ),
+        v = GLOBAL_SCHEMA_VERSION,
+        ingress = INGRESS_ID,
+    );
+    let (_dir2, home2) = setup_home(INGRESS_ID, &local_global)?;
+    set_secret_in(&home2, &SecretSource::Machine, "NATS_SEED", "SUAAAA")?;
+    commit_company(
+        &home2,
+        "acme",
+        &format!(
+            concat!(
+                "schema_version: {v}\n",
+                "company: acme\n",
+                "connectors:\n",
+                "  whatsapp:\n",
+                "    kind: secret_push_fixture\n",
+                "    handle: '@acme-wa'\n",
+                "    phone_number_id: '15550001111'\n",
+                "    access_token: '${{WA_TOKEN}}'\n",
+                "    app_secret: '${{WA_SECRET}}'\n",
+                "    verify_token: '${{WA_VERIFY}}'\n",
+            ),
+            v = COMPANY_SCHEMA_VERSION,
+        ),
+    )?;
+    let acme = ProjectSlug::parse("acme")?;
+    set_secret_in(
+        &home2,
+        &SecretSource::Company(acme.clone()),
+        "WA_TOKEN",
+        "tok",
+    )?;
+    set_secret_in(
+        &home2,
+        &SecretSource::Company(acme.clone()),
+        "WA_SECRET",
+        "sec",
+    )?;
+    set_secret_in(&home2, &SecretSource::Company(acme), "WA_VERIFY", "ver")?;
+    let findings2 = validate(&home2, &Layer::Global)?;
+    assert!(
+        !findings2
+            .iter()
+            .any(|f| f.key.starts_with("ingress.conversations.route_wa_local")),
+        "guest-local route for secret-verified push kind should validate cleanly, got: {findings2:?}"
+    );
     Ok(())
 }

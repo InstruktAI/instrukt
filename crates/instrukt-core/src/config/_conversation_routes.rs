@@ -584,14 +584,33 @@ pub(super) fn check_cross_keys(global: &Value, out: &mut Vec<KeyFinding>) {
         if let (Some(ingress_id), Some(dest_id)) = (&ingress_computer, &route_computer) {
             let is_remote = dest_id != ingress_id;
             if is_remote {
-                any_remote = true;
-                for field in PAIRING_FIELDS {
-                    if !fields.contains_key(field) {
-                        out.push(KeyFinding::new(
-                            &join(&at, field),
-                            FindingKind::Missing,
-                            "remote conversation routes require complete reciprocal XKey pairing (ingress_public_key, destination_public_key, ingress_private_key, destination_private_key)",
-                        ));
+                let kind_requires_local_secrets = fields
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .and_then(super::_connectors::declaration)
+                    .is_some_and(|decl| !decl.transport.verification_secrets().is_empty());
+                if kind_requires_local_secrets {
+                    let kind_label = fields
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    out.push(KeyFinding::new(
+                        &join(&at, "computer"),
+                        FindingKind::InvalidValue,
+                        format!(
+                            "push connector kind `{kind_label}` uses company-held verification secrets and requires a local route (computer == ingress.computer)"
+                        ),
+                    ));
+                } else {
+                    any_remote = true;
+                    for field in PAIRING_FIELDS {
+                        if !fields.contains_key(field) {
+                            out.push(KeyFinding::new(
+                                &join(&at, field),
+                                FindingKind::Missing,
+                                "remote conversation routes require complete reciprocal XKey pairing (ingress_public_key, destination_public_key, ingress_private_key, destination_private_key)",
+                            ));
+                        }
                     }
                 }
             } else {

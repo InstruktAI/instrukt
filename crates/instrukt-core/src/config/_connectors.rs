@@ -163,6 +163,8 @@ pub(crate) fn install_fixture() {
         key: "push_fixture",
         transport: Transport::Push {
             registration_fields: &["tenant_id", "app_id"],
+            supports_handshake: false,
+            verification_secrets: &[],
         },
         message_chars: 4_000,
         setup: "Register a push app and route its endpoint.",

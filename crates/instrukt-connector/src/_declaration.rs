@@ -12,18 +12,25 @@ pub enum Transport {
     /// guest-local loopback HTTP/SSE listener for Website Chat behind an
     /// outbound tunnel) and does not use `ingress.conversations`.
     Connection,
-    /// The connector receives provider-initiated HTTP POST requests on a
+    /// The connector receives provider-initiated HTTP deliveries on a
     /// configured global `ingress.conversations.<route>` endpoint.
     /// `registration_fields` names the exact public registration identifiers
-    /// (such as `tenant_id` and `app_id`) that must match between the global
-    /// route and the company's committed connector declaration.
+    /// (such as `tenant_id` and `app_id`, or `phone_number_id`) that must match
+    /// between the global route and the company's committed connector
+    /// declaration. `supports_handshake` enables bodyless `GET` subscription
+    /// verification handshakes on the route. `verification_secrets` names the
+    /// narrow subset of company `Rule::SecretReference` fields resolved from
+    /// the declaring company's secrets file solely to authenticate inbound
+    /// webhooks (never posting credentials).
     Push {
         registration_fields: &'static [&'static str],
+        supports_handshake: bool,
+        verification_secrets: &'static [&'static str],
     },
 }
 
 impl Transport {
-    /// Whether this kind receives provider-initiated HTTP POST requests.
+    /// Whether this kind receives provider-initiated HTTP deliveries.
     pub const fn is_push(self) -> bool {
         matches!(self, Self::Push { .. })
     }
@@ -36,7 +43,31 @@ impl Transport {
             Self::Connection => &[],
             Self::Push {
                 registration_fields,
+                ..
             } => registration_fields,
+        }
+    }
+
+    /// Whether this push kind accepts bodyless `GET` webhook subscription
+    /// verification handshakes on `/hooks/inbound/conversations/<route>`.
+    pub const fn supports_handshake(self) -> bool {
+        match self {
+            Self::Connection => false,
+            Self::Push {
+                supports_handshake, ..
+            } => supports_handshake,
+        }
+    }
+
+    /// Company `Rule::SecretReference` field names resolved from the declaring
+    /// company's secrets file solely for inbound webhook verification.
+    pub const fn verification_secrets(self) -> &'static [&'static str] {
+        match self {
+            Self::Connection => &[],
+            Self::Push {
+                verification_secrets,
+                ..
+            } => verification_secrets,
         }
     }
 }

@@ -21,8 +21,8 @@ use instrukt_core::ids::ProjectSlug;
 use instrukt_core::machine::MachineId;
 use instrukt_outside::{CallKey, CallMeter};
 use instrukt_runner::interfaces::{
-    AcceptedConversationSubmission, ConversationIngressRequest, ConversationIntake,
-    ConversationIntakeError, ConversationVerifyOutcome,
+    AcceptedConversationSubmission, ConversationHttpRequest, ConversationIngressRequest,
+    ConversationIntake, ConversationIntakeError, ConversationVerifyOutcome,
 };
 use instrukt_runner::transport::conversation_relay::{
     DestinationRelayRoute, IngressRelayKeys, LocalAcceptFn, RelayAckStatus, RelayError,
@@ -62,6 +62,8 @@ static TEST_PUSH_DECL: Declaration = Declaration {
     key: "teams_intake_test",
     transport: Transport::Push {
         registration_fields: TEST_PUSH_REG_FIELDS,
+        supports_handshake: false,
+        verification_secrets: &[],
     },
     message_chars: 3_500,
     setup: "test push connector",
@@ -69,7 +71,30 @@ static TEST_PUSH_DECL: Declaration = Declaration {
     fields: TEST_PUSH_FIELDS,
 };
 
-static TEST_DECLS: [&Declaration; 1] = [&TEST_PUSH_DECL];
+const TEST_HANDSHAKE_FIELDS: &[Field] = &[Field {
+    name: "phone_number_id",
+    rule: Rule::Identifier {
+        required: true,
+        default: None,
+        format: IdentifierFormat::Plain,
+        meaning: "phone number id",
+    },
+}];
+const TEST_HANDSHAKE_REG_FIELDS: &[&str] = &["phone_number_id"];
+static TEST_HANDSHAKE_DECL: Declaration = Declaration {
+    key: "whatsapp_intake_test",
+    transport: Transport::Push {
+        registration_fields: TEST_HANDSHAKE_REG_FIELDS,
+        supports_handshake: true,
+        verification_secrets: &["app_secret", "verify_token"],
+    },
+    message_chars: 4_096,
+    setup: "test handshake push connector",
+    manifest: None,
+    fields: TEST_HANDSHAKE_FIELDS,
+};
+
+static TEST_DECLS: [&Declaration; 2] = [&TEST_PUSH_DECL, &TEST_HANDSHAKE_DECL];
 
 fn install_push_declaration() {
     install_connector_declarations(&TEST_DECLS);
@@ -242,6 +267,10 @@ struct TestIntake {
 
 #[async_trait::async_trait]
 impl ConversationIntake for TestIntake {
+    fn kind_supports_handshake(&self, kind: &str) -> bool {
+        kind == "whatsapp_intake_test"
+    }
+
     async fn verify_http(
         &self,
         request: ConversationIngressRequest<'_>,
@@ -252,12 +281,58 @@ impl ConversationIntake for TestIntake {
             true,
             self.now,
         );
-        if request.authorization != Some("Bearer valid-token") {
+        let (headers, body) = match request.http {
+            ConversationHttpRequest::Delivery { headers, body } => (headers, body),
+            ConversationHttpRequest::Handshake { query } => {
+                if request.route.kind != "whatsapp_intake_test" {
+                    return Err(ConversationIntakeError::Malformed("no handshake".into()));
+                }
+                let mut mode = None;
+                let mut token = None;
+                let mut challenge = None;
+                for (k, v) in form_urlencoded::parse(query.as_bytes()) {
+                    match k.as_ref() {
+                        "hub.mode" => mode = Some(v.into_owned()),
+                        "hub.verify_token" => token = Some(v.into_owned()),
+                        "hub.challenge" => challenge = Some(v.into_owned()),
+                        _ => {
+                            return Err(ConversationIntakeError::Malformed(
+                                "unexpected param".into(),
+                            ));
+                        }
+                    }
+                }
+                if mode.as_deref() != Some("subscribe") {
+                    return Err(ConversationIntakeError::Malformed("bad mode".into()));
+                }
+                if token.as_deref() != Some("good-verify-token") {
+                    return Err(ConversationIntakeError::Unauthorized(
+                        "verify token mismatch".into(),
+                    ));
+                }
+                let ch = challenge.ok_or_else(|| {
+                    ConversationIntakeError::Malformed("missing challenge".into())
+                })?;
+                return Ok(ConversationVerifyOutcome::Challenge(ch));
+            }
+        };
+        let mut authorization: Option<&str> = None;
+        for (name, value) in headers {
+            if name.eq_ignore_ascii_case("authorization") {
+                if authorization.is_some() {
+                    return Err(ConversationIntakeError::Unauthorized(
+                        "duplicate Authorization header".into(),
+                    ));
+                }
+                authorization = Some(value.as_str());
+            }
+        }
+        if authorization != Some("Bearer valid-token") {
             return Err(ConversationIntakeError::Unauthorized(
                 "missing or invalid bearer token".into(),
             ));
         }
-        let val: serde_json::Value = serde_json::from_slice(request.body)
+        let val: serde_json::Value = serde_json::from_slice(body)
             .map_err(|_| ConversationIntakeError::Malformed("invalid json".into()))?;
         if val.get("slow").and_then(|v| v.as_bool()) == Some(true)
             && let Some(gate) = &self.slow_gate
@@ -268,16 +343,30 @@ impl ConversationIntake for TestIntake {
         if val.get("type").and_then(|v| v.as_str()) == Some("conversationUpdate") {
             return Ok(ConversationVerifyOutcome::Ignored);
         }
+        if let Some(batch) = val.get("batch").and_then(|v| v.as_array()) {
+            let mut out = Vec::with_capacity(batch.len());
+            for item in batch {
+                let id = item
+                    .as_str()
+                    .ok_or_else(|| ConversationIntakeError::Malformed("bad batch item".into()))?;
+                out.push(AcceptedConversationSubmission {
+                    msg_id: format!("conv:{id}"),
+                    payload: serde_json::to_vec(&serde_json::json!({ "id": id }))
+                        .map_err(|_| ConversationIntakeError::Malformed("encode".into()))?,
+                });
+            }
+            return Ok(ConversationVerifyOutcome::Messages(out));
+        }
         let id = val
             .get("id")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ConversationIntakeError::Malformed("missing activity id".into()))?;
-        Ok(ConversationVerifyOutcome::Addressed(
+        Ok(ConversationVerifyOutcome::Messages(vec![
             AcceptedConversationSubmission {
                 msg_id: format!("conv:{id}"),
-                payload: request.body.to_vec(),
+                payload: body.to_vec(),
             },
-        ))
+        ]))
     }
 
     fn validate_local_acceptance(
@@ -323,6 +412,13 @@ fn write_local_ingress_home(
                 "      registration:\n",
                 "        tenant_id: tenant-1\n",
                 "        app_id: app-1\n",
+                "    route-wa:\n",
+                "      kind: whatsapp_intake_test\n",
+                "      company: acme\n",
+                "      connector: whatsapp\n",
+                "      computer: '{comp}'\n",
+                "      registration:\n",
+                "        phone_number_id: '15550001111'\n",
             ),
             g = GLOBAL_SCHEMA_VERSION,
             comp = computer,
@@ -1271,6 +1367,99 @@ fn remote_relay_deduplicates_retry_after_lost_acknowledgement()
 
         stop_tx.send_replace(true);
         let _ = task_a.await;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+}
+
+#[test]
+fn get_handshake_returns_raw_challenge_for_handshake_kind_and_405_for_non_handshake_kind()
+-> Result<(), Box<dyn std::error::Error>> {
+    let h = LocalIngressHarness::start(None)?;
+    let rt = instrukt_outside::runtime::runtime()?;
+    rt.block_on(async {
+        // Handshake-capable route echoes raw challenge verbatim with text/plain + no-store.
+        let ok_resp = h
+            .http
+            .get(format!(
+                "{}/hooks/inbound/conversations/route-wa?hub.mode=subscribe&hub.verify_token=good-verify-token&hub.challenge=CHALLENGE-RAW-99",
+                h.base_url
+            ))
+            .send()
+            .await?;
+        assert_eq!(ok_resp.status().as_u16(), 200);
+        assert_eq!(
+            ok_resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("text/plain; charset=utf-8")
+        );
+        assert_eq!(
+            ok_resp
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let body = ok_resp.text().await?;
+        assert_eq!(body, "CHALLENGE-RAW-99", "challenge must have no trailing newline");
+
+        // Wrong verify token returns 401 without echoing challenge or secret.
+        let bad_resp = h
+            .http
+            .get(format!(
+                "{}/hooks/inbound/conversations/route-wa?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=NO-ECHO-77",
+                h.base_url
+            ))
+            .send()
+            .await?;
+        assert_eq!(bad_resp.status().as_u16(), 401);
+        let bad_body = bad_resp.text().await?;
+        assert!(!bad_body.contains("NO-ECHO-77"));
+        assert!(!bad_body.contains("good-verify-token"));
+
+        // Non-handshake route (Teams) continues returning 405 Method Not Allowed to GET.
+        let teams_get = h
+            .http
+            .get(format!(
+                "{}/hooks/inbound/conversations/route-alpha?hub.mode=subscribe&hub.verify_token=good-verify-token&hub.challenge=abc",
+                h.base_url
+            ))
+            .send()
+            .await?;
+        assert_eq!(teams_get.status().as_u16(), 405);
+
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+}
+
+#[test]
+fn multi_message_batch_delivery_retains_every_message_in_order_before_200()
+-> Result<(), Box<dyn std::error::Error>> {
+    let h = LocalIngressHarness::start(None)?;
+    let rt = instrukt_outside::runtime::runtime()?;
+    rt.block_on(async {
+        let resp = h
+            .http
+            .post(format!(
+                "{}/hooks/inbound/conversations/route-wa",
+                h.base_url
+            ))
+            .header("Authorization", "Bearer valid-token")
+            .header("Content-Type", "application/json")
+            .body(r#"{"batch":["m1","m2","m3"]}"#)
+            .send()
+            .await?;
+        assert_eq!(resp.status().as_u16(), 200);
+
+        let info = h
+            .client
+            .stream_info(CONVERSATIONS_STREAM)?
+            .ok_or("missing conversations stream")?;
+        assert_eq!(
+            info.state.messages, 3,
+            "every message in the batch must be retained on INSTRUKT_CONVERSATIONS before 200"
+        );
         Ok::<(), Box<dyn std::error::Error>>(())
     })
 }

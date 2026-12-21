@@ -252,6 +252,7 @@ impl Fixture {
             thread: None,
             message: "m1".into(),
             sender: "U1".into(),
+            sender_display: None,
             text: "Please read this.".into(),
             written_at: now,
             is_direct: true,

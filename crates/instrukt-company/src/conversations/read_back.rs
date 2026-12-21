@@ -335,6 +335,7 @@ mod tests {
             conversation: conversation.into(),
             message: message.into(),
             sender: "U1".into(),
+            sender_display: None,
             written_at,
             text: format!("body {conversation}:{message}"),
             is_direct: false,

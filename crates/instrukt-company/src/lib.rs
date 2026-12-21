@@ -80,6 +80,8 @@ pub(crate) fn install_test_connectors() {
         key: "teams_test",
         transport: Transport::Push {
             registration_fields: PUSH_REG_FIELDS,
+            supports_handshake: false,
+            verification_secrets: &[],
         },
         message_chars: 3_500,
         fields: PUSH_FIELDS,

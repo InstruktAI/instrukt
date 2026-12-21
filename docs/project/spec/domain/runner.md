@@ -1011,6 +1011,22 @@ stream leaves retry with the provider. No other computer takes over.
 Intake bounds concurrent work and waiting independently of other receiver
 paths (`sdlc/principle/architectural-defaults`, `sdlc/policy/security-awareness`).
 
+<!-- planned:whatsapp-connector -->
+For push connector kinds declaring subscription-handshake support (such as
+WhatsApp), the same route accepts bodyless `GET` verification handshakes and
+returns the verified challenge verbatim as `200 text/plain; charset=utf-8`
+with `Cache-Control: no-store` without logging query parameters, while
+continuing to return `405` to `GET` on non-handshake kinds (such as Teams).
+For push kinds declaring company-held verification secrets, only guest-local
+routes (`computer == ingress.computer`) are admitted; intake resolves solely
+the declared verification-secret subset (never posting credentials). Multi-item
+push deliveries validate and encode the entire batch before publishing the
+first message and return `200` only after every message in the batch is
+durably retained or recognized as a duplicate
+(`project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`,
+`project/instrukt/spec/feature/company/whatsapp-conversations`).
+<!-- /planned:whatsapp-connector -->
+
 ### Event-platform boundary
 
 Event facts retain the complete project, company, person, none and unknown origin

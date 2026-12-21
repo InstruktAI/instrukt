@@ -389,6 +389,7 @@ pub(crate) fn receive(
         },
         message: ts.to_owned(),
         sender: sender.to_owned(),
+        sender_display: None,
         written_at: ts_time(ts).ok_or("message without a valid time")?,
         text: field("text").unwrap_or_default().to_owned(),
         is_direct,

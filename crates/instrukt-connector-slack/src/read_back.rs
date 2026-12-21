@@ -362,6 +362,7 @@ fn recover(
             },
             message: ts.to_owned(),
             sender: sender.to_owned(),
+            sender_display: None,
             written_at,
             text: text.to_owned(),
             is_direct: direct,

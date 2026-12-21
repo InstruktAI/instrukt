@@ -668,6 +668,7 @@ mod tests {
             thread: None,
             message: "msg-file-only".into(),
             sender: "oid-1".into(),
+            sender_display: None,
             text: String::new(),
             written_at: now,
             is_direct: true,

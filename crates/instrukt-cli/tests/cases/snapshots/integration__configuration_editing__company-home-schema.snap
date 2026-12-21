@@ -176,6 +176,30 @@ connectors.website.procedure (string, optional) — optional jailed procedure sn
 connectors.website.purpose (string, optional) — short plain-language description of what this agent handles
 connectors.website.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
 connectors.website.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
+connectors.whatsapp (object, optional) — Each named WhatsApp connector binds one verified Meta WhatsApp Business phone number (`phone_number_id`) to a company home. Multiple named WhatsApp connectors in one company home must use distinct `phone_number_id` registrations and routes.
+    Webhook endpoint and public ingress: expose `https://<ingress-host>/hooks/inbound/conversations/<route>` over HTTPS through the company guest's outbound Cloudflare Tunnel (`instrukt ingress provision`) pointing to the guest's local loopback `instrukt webhooks serve`. Keep edge limits at or below 256 KiB JSON bodies, 64 headers, 16 KiB per header, and an 8s total response budget. Because Meta webhooks require company-held verification secrets, the route must be guest-local (`computer == ingress.computer`).
+    Meta App Dashboard setup:
+    - In your Meta App under WhatsApp -> Configuration, set Callback URL to `https://<ingress-host>/hooks/inbound/conversations/<route>` and Verify token to the value stored in your company `verify_token` secret.
+    - Subscribe to the `messages` webhook field on the WhatsApp Business Account.
+    - Configure `admit: public_visitors` on the company connector to route customer chats through the zero-AI email verification wall, jailed help-desk procedure, and verified-email late-reply fallback when Meta's 24-hour customer-service window closes (`131047`). Under internal `members` or `admins_only` admission, WhatsApp fails closed.
+    Credentials and secret custody (store with `instrukt secrets set <NAME> --company <name>`; never commit or print secret values):
+    - `access_token`: permanent/system-user Meta Cloud API bearer token for posting replies, marking messages read, and fetching admitted media (never exposed to ingress webhook verification).
+    - `app_secret`: Meta App Secret used for constant-time `X-Hub-Signature-256` HMAC verification of raw webhook POST bodies.
+    - `previous_app_secret` (optional): prior Meta App Secret accepted alongside `app_secret` during zero-downtime secret rotation.
+    - `verify_token`: secret token matched in constant time during Meta's `GET` webhook subscription verification handshake.
+connectors.whatsapp.access_token (${NAME} secret reference, required) — Meta Cloud API access token (referenced via ${SECRET_NAME} in company secrets); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.whatsapp.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
+connectors.whatsapp.api_version (string, optional, default "v22.0") — Meta Graph API version segment such as `v22.0` (defaults to `v22.0`)
+connectors.whatsapp.app_secret (${NAME} secret reference, required) — Meta App Secret used for X-Hub-Signature-256 webhook verification (referenced via ${SECRET_NAME} in company secrets); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.whatsapp.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
+connectors.whatsapp.kind (one of: whatsapp, optional, default "whatsapp") — registered connector kind; defaults to the map key when omitted
+connectors.whatsapp.phone_number_id (string, required) — Meta WhatsApp Business phone number ID (ASCII digits) served by this connector
+connectors.whatsapp.previous_app_secret (${NAME} secret reference, optional) — Optional prior Meta App Secret accepted during zero-downtime webhook secret rotation (referenced via ${SECRET_NAME} in company secrets); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.whatsapp.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
+connectors.whatsapp.purpose (string, optional) — short plain-language description of what this agent handles
+connectors.whatsapp.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
+connectors.whatsapp.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
+connectors.whatsapp.verify_token (${NAME} secret reference, required) — Webhook subscription verification token matched during Meta GET handshake (referenced via ${SECRET_NAME} in company secrets); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name> (union, optional)
 connectors.<name> (object, optional) — a further `slack` connector under its own name; set it up as `connectors.slack` shows
 connectors.<name>.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
@@ -208,6 +232,20 @@ connectors.<name>.site_reader_app_id (string, optional) — Dedicated single-ten
 connectors.<name>.site_reader_cert_thumbprint (string, optional) — SHA-256 certificate thumbprint (base64url x5t#S256) registered on the SharePoint site-reader application
 connectors.<name>.site_reader_private_key (${NAME} secret reference, optional) — PEM-encoded RSA private key for PS256 client assertions of the SharePoint site-reader application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.tenant_id (string, required) — Microsoft Entra tenant ID (GUID) that owns this Teams workspace and bot registration
+connectors.<name> (object, optional) — a further `whatsapp` connector under its own name; set it up as `connectors.whatsapp` shows
+connectors.<name>.access_token (${NAME} secret reference, required) — Meta Cloud API access token (referenced via ${SECRET_NAME} in company secrets); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.<name>.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
+connectors.<name>.api_version (string, optional, default "v22.0") — Meta Graph API version segment such as `v22.0` (defaults to `v22.0`)
+connectors.<name>.app_secret (${NAME} secret reference, required) — Meta App Secret used for X-Hub-Signature-256 webhook verification (referenced via ${SECRET_NAME} in company secrets); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.<name>.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
+connectors.<name>.kind (one of: whatsapp, required, default "whatsapp") — registered connector kind; defaults to the map key when omitted
+connectors.<name>.phone_number_id (string, required) — Meta WhatsApp Business phone number ID (ASCII digits) served by this connector
+connectors.<name>.previous_app_secret (${NAME} secret reference, optional) — Optional prior Meta App Secret accepted during zero-downtime webhook secret rotation (referenced via ${SECRET_NAME} in company secrets); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.<name>.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
+connectors.<name>.purpose (string, optional) — short plain-language description of what this agent handles
+connectors.<name>.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
+connectors.<name>.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
+connectors.<name>.verify_token (${NAME} secret reference, required) — Webhook subscription verification token matched during Meta GET handshake (referenced via ${SECRET_NAME} in company secrets); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name> (object, optional) — a further `website` connector under its own name; set it up as `connectors.website` shows
 connectors.<name>.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
 connectors.<name>.allowed_origins (list of string, required) — canonical lowercase HTTPS site origins permitted to embed and call this widget (for example `https://example.com`)

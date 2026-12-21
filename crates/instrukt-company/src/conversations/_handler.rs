@@ -1029,6 +1029,7 @@ impl KeyedHandler for ConversationHandler {
                     admitted: &admitted_gen,
                     company: admitted_company,
                     connectors: self.connectors.as_ref(),
+                    transcriber: self.transcriber.as_ref(),
                     deps: &self.visitor_deps,
                     validated: &validated,
                     incoming: &incoming,

@@ -22,9 +22,9 @@ use async_trait::async_trait;
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CallMode,
     CapturedSource, Connector, ConnectorError, ContextSelector, Declaration, Declared,
-    DirectMessageError, DirectMessageReceipt, FetchedAttachment, Inbox, IngressOutcome,
-    IngressRoute, IngressVerifyError, Kind, Limits, PermissionCheck, Place, PostOrigin,
-    RequestContext, SecretResolver,
+    DirectMessageError, DirectMessageReceipt, FetchedAttachment, Inbox, IngressHttpRequest,
+    IngressOutcome, IngressRoute, IngressSecrets, IngressVerifyError, Kind, Limits,
+    PermissionCheck, Place, PostOrigin, RequestContext, SecretResolver,
 };
 use instrukt_outside::{CallMeter, Gate};
 use sha2::{Digest, Sha256};
@@ -233,9 +233,28 @@ impl Kind for TeamsKind {
     async fn verify_ingress(
         &self,
         route: IngressRoute<'_>,
-        authorization: Option<&str>,
-        body: &[u8],
+        _secrets: &IngressSecrets,
+        request: IngressHttpRequest<'_>,
     ) -> Result<IngressOutcome, IngressVerifyError> {
+        let (headers, body) = match request {
+            IngressHttpRequest::Delivery { headers, body } => (headers, body),
+            IngressHttpRequest::Handshake { .. } => {
+                return Err(IngressVerifyError::Malformed(
+                    "Teams push ingress does not support GET verification handshakes".into(),
+                ));
+            }
+        };
+        let mut authorization: Option<&str> = None;
+        for (name, value) in headers {
+            if name.eq_ignore_ascii_case("authorization") {
+                if authorization.is_some() {
+                    return Err(IngressVerifyError::Unauthorized(
+                        "duplicate Authorization header".into(),
+                    ));
+                }
+                authorization = Some(value.as_str());
+            }
+        }
         let identity = TeamsRouteIdentity::from_route(route).map_err(|err| match err {
             IntakeError::Unauthorized(msg) => IngressVerifyError::Unauthorized(msg),
             IntakeError::Malformed(msg) => IngressVerifyError::Malformed(msg),
@@ -253,7 +272,7 @@ impl Kind for TeamsKind {
             .verify_and_translate(&identity, route.connector, authorization, body)
             .await
         {
-            Ok(IntakeOutcome::Addressed(incoming)) => Ok(IngressOutcome::Addressed(incoming)),
+            Ok(IntakeOutcome::Addressed(incoming)) => Ok(IngressOutcome::Messages(vec![*incoming])),
             Ok(IntakeOutcome::Ignored { .. }) => Ok(IngressOutcome::Ignored),
             Err(IntakeError::Unauthorized(msg)) => Err(IngressVerifyError::Unauthorized(msg)),
             Err(IntakeError::Malformed(msg)) => Err(IngressVerifyError::Malformed(msg)),

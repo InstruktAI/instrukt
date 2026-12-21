@@ -10,10 +10,10 @@ use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
     ConnectorError, ContextDecision, DirectMessageError, DirectMessageReceipt, Earlier,
-    EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, IngressOutcome, IngressRoute,
-    IngressVerifyError, Limits, PermissionCheck, Place, PostOrigin, ReachableChannel,
-    ReachableMember, ReadBackError, ReadBackPage, RequestContext, ResolvedTarget, ScheduledMessage,
-    ScheduledReceipt, TargetError, TargetSpec,
+    EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, IngressHttpRequest, IngressOutcome,
+    IngressRoute, IngressSecrets, IngressVerifyError, Limits, PermissionCheck, Place, PostOrigin,
+    ReachableChannel, ReachableMember, ReadBackError, ReadBackPage, RequestContext, ResolvedTarget,
+    ScheduledMessage, ScheduledReceipt, TargetError, TargetSpec,
 };
 
 /// Core-owned context selection sink driven newest-first by
@@ -233,13 +233,14 @@ pub trait Kind: Send + Sync {
         declared: &Declared,
         secrets: &dyn SecretResolver,
     ) -> Result<Box<dyn Connector>, ConnectorError>;
-    /// Verify and translate one inbound push HTTP delivery using ONLY the
-    /// public [`IngressRoute`] identity (no company secrets).
+    /// Verify and translate one inbound push HTTP request using the public
+    /// [`IngressRoute`] identity and any narrow declared [`IngressSecrets`]
+    /// (never posting credentials).
     async fn verify_ingress(
         &self,
         _route: IngressRoute<'_>,
-        _authorization: Option<&str>,
-        _body: &[u8],
+        _secrets: &IngressSecrets,
+        _request: IngressHttpRequest<'_>,
     ) -> Result<IngressOutcome, IngressVerifyError> {
         Err(IngressVerifyError::Malformed(
             "this connector kind does not accept HTTP ingress".into(),

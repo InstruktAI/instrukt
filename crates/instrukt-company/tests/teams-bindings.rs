@@ -90,6 +90,8 @@ static TEAMS_DECL: Declaration = Declaration {
     key: "teams",
     transport: Transport::Push {
         registration_fields: TEAMS_REG_FIELDS,
+        supports_handshake: false,
+        verification_secrets: &[],
     },
     message_chars: 12,
     fields: TEAMS_FIELDS,
@@ -518,6 +520,7 @@ fn make_incoming(
         conversation: conv.to_owned(),
         message: msg.to_owned(),
         sender: sender.to_owned(),
+        sender_display: None,
         written_at: now,
         text: "Hello".to_owned(),
         is_direct,
