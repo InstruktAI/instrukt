@@ -61,8 +61,9 @@ pub(crate) use _helpdesk_db::{
     STATE_DB_HELPDESK_SPLIT_VERSION, copy_legacy_jailed_rows_from_state_db,
 };
 pub use _lifecycle::{
-    HelpdeskEraseReport, HelpdeskExport, HelpdeskRetentionReport, build_bounded_history_entries,
-    maintain_helpdesk, normalize_email, reap_on_startup,
+    HelpdeskEraseReport, HelpdeskExport, HelpdeskRetentionReport, WebsiteChatConversationExport,
+    WebsiteChatMessageExport, build_bounded_history_entries, maintain_helpdesk, normalize_email,
+    reap_on_startup,
 };
 pub use _proxy::{
     CompanyMcpToolExecutor, HandoverRequest, McpToolCallRequest, McpToolExecutor, ProxyCallRequest,

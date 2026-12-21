@@ -226,11 +226,14 @@ pub fn run(args: HelpdeskArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     report.email.clone()
                 };
                 ctx.out.line(&format!(
-                    "erased {} conversation(s), {} turn(s), {} step(s), {} channel(s) for {} in company {} (vacuumed={})",
+                    "erased {} conversation(s), {} turn(s), {} step(s), {} channel(s), {} website conversation(s), {} website message(s), {} processed message marker(s) for {} in company {} (vacuumed={})",
                     report.conversations_deleted,
                     report.turns_deleted,
                     report.steps_deleted,
                     report.channels_deleted,
+                    report.website_conversations_deleted,
+                    report.website_messages_deleted,
+                    report.processed_messages_deleted,
                     target,
                     report.company,
                     report.vacuumed,

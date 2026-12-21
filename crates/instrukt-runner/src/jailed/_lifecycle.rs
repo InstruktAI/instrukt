@@ -35,6 +35,29 @@ const TOKEN_AND_THROTTLE_RETENTION: SignedDuration = SignedDuration::from_secs(2
 const PROCESSED_MESSAGE_RETENTION: SignedDuration = SignedDuration::from_secs(7 * 24 * 60 * 60);
 const DAILY_USAGE_RETENTION: SignedDuration = SignedDuration::from_secs(2 * 24 * 60 * 60);
 
+/// Exported website chat conversation metadata from `website_chat_conversations`
+/// (never includes the bearer `token_hash` credential).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebsiteChatConversationExport {
+    pub id: String,
+    pub company: ProjectSlug,
+    pub connector: String,
+    pub origin: String,
+    pub created_at: String,
+    pub last_seen_at: String,
+}
+
+/// Exported website chat transcript message from `website_chat_messages`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebsiteChatMessageExport {
+    pub seq: i64,
+    pub conversation: String,
+    pub author: String,
+    pub client_id: Option<String>,
+    pub body: String,
+    pub created_at: String,
+}
+
 /// GDPR right-of-access export payload for one `(company, email)` across
 /// `state/helpdesk.db`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +71,10 @@ pub struct HelpdeskExport {
     pub channels: Vec<HelpdeskChannelRecord>,
     #[serde(default)]
     pub daily_usage: Vec<DailyUsageRecord>,
+    #[serde(default)]
+    pub website_conversations: Vec<WebsiteChatConversationExport>,
+    #[serde(default)]
+    pub website_messages: Vec<WebsiteChatMessageExport>,
 }
 
 /// Outcome of an atomic GDPR right-to-erasure deletion in `state/helpdesk.db`.
@@ -64,6 +91,12 @@ pub struct HelpdeskEraseReport {
     pub tokens_deleted: usize,
     #[serde(default)]
     pub daily_usage_deleted: usize,
+    #[serde(default)]
+    pub website_conversations_deleted: usize,
+    #[serde(default)]
+    pub website_messages_deleted: usize,
+    #[serde(default)]
+    pub processed_messages_deleted: usize,
     pub erased_conversation_ids: Vec<String>,
     pub vacuumed: bool,
 }
@@ -257,6 +290,77 @@ pub(crate) fn export_for_email(
             }
         }
 
+        let mut website_conversations = Vec::new();
+        let mut website_messages = Vec::new();
+        {
+            // Match website chat sessions strictly by `(company, connector, id)`
+            // AND canonical 1:1 website sender (`visitor:<conversation>`) so
+            // pre-verification messages, email-wall notices, and subsequent
+            // replies export cleanly without crossing companies or senders.
+            let mut website_keys = BTreeSet::new();
+            for ch in &channels {
+                if ch.sender_id == format!("visitor:{}", ch.conversation) {
+                    website_keys.insert((ch.connector.clone(), ch.conversation.clone()));
+                }
+            }
+            for (conn_key, conv_key) in website_keys {
+                let found: Option<(String, String, String, String, String, String)> = conn
+                    .query_row(
+                        "SELECT id, company, connector, origin, created_at, last_seen_at
+                         FROM website_chat_conversations
+                         WHERE id = ?1 AND company = ?2 AND connector = ?3",
+                        params![conv_key, company.as_str(), conn_key],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(state::sql(path))?;
+                let Some((id, c_raw, connector, origin, created_at, last_seen_at)) = found else {
+                    continue;
+                };
+                let c = ProjectSlug::parse(&c_raw).unwrap_or_else(|_| company.clone());
+                website_conversations.push(WebsiteChatConversationExport {
+                    id: id.clone(),
+                    company: c,
+                    connector,
+                    origin,
+                    created_at,
+                    last_seen_at,
+                });
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT seq, conversation, author, client_id, body, created_at
+                         FROM website_chat_messages
+                         WHERE conversation = ?1
+                         ORDER BY seq ASC",
+                    )
+                    .map_err(state::sql(path))?;
+                let msg_rows = stmt
+                    .query_map(params![id], |r| {
+                        Ok(WebsiteChatMessageExport {
+                            seq: r.get(0)?,
+                            conversation: r.get(1)?,
+                            author: r.get(2)?,
+                            client_id: r.get(3)?,
+                            body: r.get(4)?,
+                            created_at: r.get(5)?,
+                        })
+                    })
+                    .map_err(state::sql(path))?;
+                for row in msg_rows {
+                    website_messages.push(row.map_err(state::sql(path))?);
+                }
+            }
+        }
+
         Ok(HelpdeskExport {
             company: company.clone(),
             email: normalized_email.to_owned(),
@@ -265,6 +369,8 @@ pub(crate) fn export_for_email(
             steps,
             channels,
             daily_usage,
+            website_conversations,
+            website_messages,
         })
     })?;
 
@@ -276,7 +382,88 @@ pub(crate) fn export_for_email(
         steps: Vec::new(),
         channels: Vec::new(),
         daily_usage: Vec::new(),
+        website_conversations: Vec::new(),
+        website_messages: Vec::new(),
     }))
+}
+
+/// Shared atomic cleanup executed after matched `helpdesk_channels` rows are
+/// deleted in `erase_for_email` or `erase_for_channel`:
+/// 1. For each `(connector, conversation, sender_id)` matching a 1:1 website
+///    visitor (`sender_id == visitor:<conversation>`), deletes the scoped
+///    `website_chat_messages` and `website_chat_conversations` row for
+///    `(company, connector, conversation)`.
+/// 2. For each distinct `(connector, conversation)` that has no remaining
+///    `helpdesk_channels` rows for another sender in `company`, deletes its
+///    `helpdesk_processed_messages` deduplication markers.
+fn erase_channel_website_and_markers(
+    tx: &instrukt_core::state_db::rusqlite::Transaction<'_>,
+    company: &ProjectSlug,
+    channel_keys: &[(String, String, String)],
+) -> Result<(usize, usize, usize), StateError> {
+    let path = state::db_path(tx);
+    let mut website_conversations_deleted = 0usize;
+    let mut website_messages_deleted = 0usize;
+    let mut processed_messages_deleted = 0usize;
+    let mut visited_conversations = BTreeSet::new();
+
+    for (conn_key, conv_key, sender_key) in channel_keys {
+        if *sender_key == format!("visitor:{conv_key}") {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM website_chat_conversations
+                     WHERE id = ?1 AND company = ?2 AND connector = ?3",
+                    params![conv_key, company.as_str(), conn_key],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(state::sql(&path))?;
+            if exists.is_some() {
+                website_messages_deleted += tx
+                    .execute(
+                        "DELETE FROM website_chat_messages WHERE conversation = ?1",
+                        params![conv_key],
+                    )
+                    .map_err(state::sql(&path))?;
+                website_conversations_deleted += tx
+                    .execute(
+                        "DELETE FROM website_chat_conversations
+                         WHERE id = ?1 AND company = ?2 AND connector = ?3",
+                        params![conv_key, company.as_str(), conn_key],
+                    )
+                    .map_err(state::sql(&path))?;
+            }
+        }
+        visited_conversations.insert((conn_key.as_str(), conv_key.as_str()));
+    }
+
+    for (conn_key, conv_key) in visited_conversations {
+        let other_sender_remains: bool = tx
+            .query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM helpdesk_channels
+                     WHERE company = ?1 AND connector = ?2 AND conversation = ?3
+                 )",
+                params![company.as_str(), conn_key, conv_key],
+                |r| r.get(0),
+            )
+            .map_err(state::sql(&path))?;
+        if !other_sender_remains {
+            processed_messages_deleted += tx
+                .execute(
+                    "DELETE FROM helpdesk_processed_messages
+                     WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
+                    params![company.as_str(), conn_key, conv_key],
+                )
+                .map_err(state::sql(&path))?;
+        }
+    }
+
+    Ok((
+        website_conversations_deleted,
+        website_messages_deleted,
+        processed_messages_deleted,
+    ))
 }
 
 /// Atomically erases every conversation (cascading to all its turns and steps,
@@ -299,23 +486,28 @@ pub(crate) fn erase_for_email(
             channels_deleted: 0,
             tokens_deleted: 0,
             daily_usage_deleted: 0,
+            website_conversations_deleted: 0,
+            website_messages_deleted: 0,
+            processed_messages_deleted: 0,
             erased_conversation_ids: Vec::new(),
             vacuumed: false,
         });
     }
 
-    let (
-        (
-            conversations_deleted,
-            turns_deleted,
-            steps_deleted,
-            channels_deleted,
-            tokens_deleted,
-            daily_usage_deleted,
-            erased_conversation_ids,
-        ),
-        vacuumed,
-    ) = helpdesk.write_and_reclaim(|tx| {
+    struct EmailEraseCounts {
+        conversations_deleted: usize,
+        turns_deleted: usize,
+        steps_deleted: usize,
+        channels_deleted: usize,
+        tokens_deleted: usize,
+        daily_usage_deleted: usize,
+        website_conversations_deleted: usize,
+        website_messages_deleted: usize,
+        processed_messages_deleted: usize,
+        erased_conversation_ids: Vec<String>,
+    }
+
+    let (counts, vacuumed) = helpdesk.write_and_reclaim(|tx| {
         let path = state::db_path(tx);
         let mut conv_ids = BTreeSet::new();
 
@@ -440,24 +632,36 @@ pub(crate) fn erase_for_email(
             )
             .map_err(state::sql(&path))?;
 
+        let (
+            website_conversations_deleted,
+            website_messages_deleted,
+            processed_messages_deleted,
+        ) = erase_channel_website_and_markers(tx, company, &channel_keys)?;
+
         let deleted_any = conversations_deleted > 0
             || turns_deleted > 0
             || steps_deleted > 0
             || channels_deleted > 0
             || tokens_deleted > 0
             || throttles_deleted > 0
-            || daily_usage_deleted > 0;
+            || daily_usage_deleted > 0
+            || website_conversations_deleted > 0
+            || website_messages_deleted > 0
+            || processed_messages_deleted > 0;
         let ids: Vec<String> = conv_ids.into_iter().collect();
         Ok((
-            (
+            EmailEraseCounts {
                 conversations_deleted,
                 turns_deleted,
                 steps_deleted,
                 channels_deleted,
                 tokens_deleted,
                 daily_usage_deleted,
-                ids,
-            ),
+                website_conversations_deleted,
+                website_messages_deleted,
+                processed_messages_deleted,
+                erased_conversation_ids: ids,
+            },
             deleted_any,
         ))
     })?;
@@ -465,21 +669,25 @@ pub(crate) fn erase_for_email(
     Ok(HelpdeskEraseReport {
         company: company.clone(),
         email: normalized_email.to_owned(),
-        conversations_deleted,
-        turns_deleted,
-        steps_deleted,
-        channels_deleted,
-        tokens_deleted,
-        daily_usage_deleted,
-        erased_conversation_ids,
+        conversations_deleted: counts.conversations_deleted,
+        turns_deleted: counts.turns_deleted,
+        steps_deleted: counts.steps_deleted,
+        channels_deleted: counts.channels_deleted,
+        tokens_deleted: counts.tokens_deleted,
+        daily_usage_deleted: counts.daily_usage_deleted,
+        website_conversations_deleted: counts.website_conversations_deleted,
+        website_messages_deleted: counts.website_messages_deleted,
+        processed_messages_deleted: counts.processed_messages_deleted,
+        erased_conversation_ids: counts.erased_conversation_ids,
         vacuumed,
     })
 }
 
 /// Atomically erases one visitor channel record (including never-verified
 /// human-only conversations that have no email address), its pending tokens,
-/// processed-message markers, and any linked jailed conversation/turns/steps,
-/// then runs `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)`.
+/// website chat session/transcript, processed-message markers, and any linked
+/// jailed conversation/turns/steps, then runs `VACUUM` +
+/// `PRAGMA wal_checkpoint(TRUNCATE)`.
 pub(crate) fn erase_for_channel(
     helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
@@ -495,22 +703,27 @@ pub(crate) fn erase_for_channel(
             channels_deleted: 0,
             tokens_deleted: 0,
             daily_usage_deleted: 0,
+            website_conversations_deleted: 0,
+            website_messages_deleted: 0,
+            processed_messages_deleted: 0,
             erased_conversation_ids: Vec::new(),
             vacuumed: false,
         });
     }
 
-    let (
-        (
-            conversations_deleted,
-            turns_deleted,
-            steps_deleted,
-            channels_deleted,
-            tokens_deleted,
-            erased_conversation_ids,
-        ),
-        vacuumed,
-    ) = helpdesk.write_and_reclaim(|tx| {
+    struct ChannelEraseCounts {
+        conversations_deleted: usize,
+        turns_deleted: usize,
+        steps_deleted: usize,
+        channels_deleted: usize,
+        tokens_deleted: usize,
+        website_conversations_deleted: usize,
+        website_messages_deleted: usize,
+        processed_messages_deleted: usize,
+        erased_conversation_ids: Vec<String>,
+    }
+
+    let (counts, vacuumed) = helpdesk.write_and_reclaim(|tx| {
         let path = state::db_path(tx);
         struct ChannelEraseRow {
             conn_key: String,
@@ -543,7 +756,20 @@ pub(crate) fn erase_for_channel(
             jailed_id,
         }) = found
         else {
-            return Ok(((0, 0, 0, 0, 0, Vec::new()), false));
+            return Ok((
+                ChannelEraseCounts {
+                    conversations_deleted: 0,
+                    turns_deleted: 0,
+                    steps_deleted: 0,
+                    channels_deleted: 0,
+                    tokens_deleted: 0,
+                    website_conversations_deleted: 0,
+                    website_messages_deleted: 0,
+                    processed_messages_deleted: 0,
+                    erased_conversation_ids: Vec::new(),
+                },
+                false,
+            ));
         };
 
         let mut conversations_deleted = 0usize;
@@ -590,16 +816,28 @@ pub(crate) fn erase_for_channel(
             )
             .map_err(state::sql(&path))?;
 
-        let deleted_any = conversations_deleted > 0 || channels_deleted > 0 || tokens_deleted > 0;
+        let channel_keys = [(conn_key, conv_key, sender_key)];
+        let (website_conversations_deleted, website_messages_deleted, processed_messages_deleted) =
+            erase_channel_website_and_markers(tx, company, &channel_keys)?;
+
+        let deleted_any = conversations_deleted > 0
+            || channels_deleted > 0
+            || tokens_deleted > 0
+            || website_conversations_deleted > 0
+            || website_messages_deleted > 0
+            || processed_messages_deleted > 0;
         Ok((
-            (
+            ChannelEraseCounts {
                 conversations_deleted,
                 turns_deleted,
                 steps_deleted,
                 channels_deleted,
                 tokens_deleted,
-                erased_ids,
-            ),
+                website_conversations_deleted,
+                website_messages_deleted,
+                processed_messages_deleted,
+                erased_conversation_ids: erased_ids,
+            },
             deleted_any,
         ))
     })?;
@@ -607,13 +845,16 @@ pub(crate) fn erase_for_channel(
     Ok(HelpdeskEraseReport {
         company: company.clone(),
         email: String::new(),
-        conversations_deleted,
-        turns_deleted,
-        steps_deleted,
-        channels_deleted,
-        tokens_deleted,
+        conversations_deleted: counts.conversations_deleted,
+        turns_deleted: counts.turns_deleted,
+        steps_deleted: counts.steps_deleted,
+        channels_deleted: counts.channels_deleted,
+        tokens_deleted: counts.tokens_deleted,
         daily_usage_deleted: 0,
-        erased_conversation_ids,
+        website_conversations_deleted: counts.website_conversations_deleted,
+        website_messages_deleted: counts.website_messages_deleted,
+        processed_messages_deleted: counts.processed_messages_deleted,
+        erased_conversation_ids: counts.erased_conversation_ids,
         vacuumed,
     })
 }
