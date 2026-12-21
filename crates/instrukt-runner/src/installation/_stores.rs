@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use instrukt_core::home::{Home, StoreAccess};
 use instrukt_core::state_db::{
-    self, CredentialInventory, StateCredentialKey, Store, StoreDb, StoreError,
+    self, CredentialInventory, StateCredentialKey, Store, StoreDb, StoreError, WriterLock,
 };
 
 use super::{
@@ -32,10 +32,14 @@ impl Stores {
     ) -> Result<Self, MigrationError> {
         let primary = Store::state(home);
         let mut seen = BTreeSet::new();
-        let stores = [primary.clone(), crate::history::store(home)]
-            .into_iter()
-            .chain(modules.iter().cloned())
-            .filter(|store| seen.insert(store.file.clone()));
+        let stores = [
+            primary.clone(),
+            crate::history::store(home),
+            crate::jailed::helpdesk_store(home),
+        ]
+        .into_iter()
+        .chain(modules.iter().cloned())
+        .filter(|store| seen.insert(store.file.clone()));
         let mut pending = Vec::new();
         let mut refused = Vec::new();
         for store in stores {
@@ -143,12 +147,46 @@ impl MigrationParticipant for Stores {
                 .iter()
                 .map(|(store, _, _)| (store.name, store.file.clone())),
         );
+        // When upgrading state/instrukt.db across the v68 helpdesk split, also
+        // back up state/helpdesk.db if it already exists before copying rows.
+        if self.pending.iter().any(|(store, found, _)| {
+            store.file == self.primary.file
+                && *found < crate::jailed::STATE_DB_HELPDESK_SPLIT_VERSION
+        }) {
+            let helpdesk_path = self
+                .primary
+                .file
+                .parent()
+                .map(|dir| dir.join("helpdesk.db"));
+            if let Some(path) = helpdesk_path {
+                targets.databases.push(("the helpdesk store", path));
+            }
+        }
     }
 
     fn migrate(&self, home: &Home, completed: &mut Vec<String>) -> Result<(), MigrationError> {
         for (store, found, known) in &self.pending {
             let migrated = if store.file == home.history_db_file() {
                 crate::history::migrate(home).map_err(MigrationError::from)
+            } else if store.file == home.state_db_file()
+                && *found < crate::jailed::STATE_DB_HELPDESK_SPLIT_VERSION
+            {
+                // Hold the re-entrant writer lock across copy → verify → drop
+                // (lock order: writer.lock → helpdesk.lock) so no jailed rows
+                // can be written between copying to state/helpdesk.db and v68
+                // dropping the legacy tables.
+                let _writer_lock = WriterLock::acquire(home).map_err(MigrationError::from)?;
+                let copied = crate::jailed::copy_legacy_jailed_rows_from_state_db(home)
+                    .map_err(MigrationError::from)?;
+                if copied > 0 {
+                    completed.push(format!(
+                        "copied {copied} jailed help-desk record(s) into {}",
+                        home.helpdesk_db_file().display()
+                    ));
+                }
+                StoreDb::open_migrating(store)
+                    .map(drop)
+                    .map_err(MigrationError::from)
             } else {
                 StoreDb::open_migrating(store)
                     .map(drop)

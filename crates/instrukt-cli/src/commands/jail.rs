@@ -42,7 +42,7 @@ enum JailCommand {
     },
     /// Build the pinned jailed Pi Docker image from release-embedded assets.
     BuildImage {
-        /// Docker image tag to build (defaults to `instrukt-jailed-pi:1.10.0`).
+        /// Docker image tag to build (defaults to `instrukt-jailed-pi:1.10.0-2`).
         #[arg(long, default_value = DEFAULT_JAILED_IMAGE)]
         tag: String,
     },

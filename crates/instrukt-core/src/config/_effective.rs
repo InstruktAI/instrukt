@@ -441,6 +441,12 @@ impl Configuration {
         super::_jailed::parse_jailed_runtime(self.value.get(super::JAILED_RUNTIME_KEY))
     }
 
+    /// Help-desk lifecycle configuration declared by a company document
+    /// (returns shipped defaults when omitted).
+    pub fn helpdesk(&self) -> Result<super::HelpdeskConfig, ConfigError> {
+        super::_helpdesk::parse_helpdesk(self.value.get(super::HELPDESK_KEY))
+    }
+
     pub fn webhooks(&self) -> Result<super::WebhookSources, ConfigError> {
         super::_webhooks::parse(self.value.get("webhooks"))
     }

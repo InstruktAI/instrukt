@@ -2,7 +2,7 @@
 source: crates/instrukt-cli/tests/cases/company-homes.rs
 expression: "crate::common::lossy_stdout(&env.run(&here,\n[\"config\", \"get\", \"--company\", \"acme\"]).success())"
 ---
-schema_version: 10
+schema_version: 11
 company: acme
 webhooks:
   erp:
