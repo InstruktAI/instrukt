@@ -1,7 +1,8 @@
 ---
 eval: true
-description: Independently review a drafted PRD's horizon, enrichment, scope reasoning,
-  assumptions, and observable outcomes before human approval.
+description: Independently review a drafted PRD's horizon, ownership boundaries,
+  minimal specification, scope reasoning, assumptions, observable outcomes, and
+  authorization coverage before `prd_approved` is recorded.
 role: prd-reviewer
 parameters:
   - name: slug
@@ -20,32 +21,46 @@ parameters:
 
 ## Goal
 
-Decide whether a drafted `prd` is a trustworthy product contract ready for
-the human's approval, and whether any recorded approval carries to it.
-Review the authority, feasibility premises, standing-principle compliance, and
-reasoning that survived into the PRD, then independently probe for supported
-outcomes the draft may have omitted. Leave architectural decomposition,
-implementation mechanism, and concrete proof to downstream phases.
+Decide whether a drafted `prd` is a trustworthy, minimal product contract that
+honors existing ownership boundaries, and whether verified human authorization
+already covers it (from attended intake or an earlier carried `prd_approved`
+stamp) or is still owed before `prd_approved` is recorded. Review the
+authority, feasibility premises, standing-principle compliance, and reasoning
+that survived into the PRD, then independently probe for supported outcomes the
+draft may have omitted. Leave architectural decomposition, implementation
+mechanism, and concrete proof to downstream phases.
 
 ## Preconditions
 
 - The todo is a `feature` with a drafted `prd`.
-- The PRD has not yet entered human approval.
+- The current PRD digest has not yet been recorded as `prd_approved`.
 - The reviewer is dispatched independently from the drafting context.
 
 ## Steps
 
-1. Discover the todo's artifacts, then read the `input`, the drafted `prd`, any
-   pending feature-spec snippets and scenarios in `<slug>/work` (inspecting
-   `git diff` under `docs/project/spec/feature/` and reading their
-   `--target {slug}` pending view against the current contract), and any `log`
-   or deferral material that bears on product intent. Load the relevant
-   product and domain snippets. Take `input` as the behavioral scope basis
-   (`sdlc/policy/todo-creation-discipline`), and surface any concrete
-   contradiction or unresolved human-owned choice as a publishable finding
-   (keeping conversation content in the runtime per
-   `sdlc/policy/todo-creation-discipline`) so `todo-owner` returns it to
-   the originating conversation (`general/policy/human-contract`). Fidelity to
+### Configured runtime operations
+
+Apply these configured action values to the identified assignment and session.
+
+<!-- @config: runtime.read_thread -->
+
+1. Establish an independent baseline before judging the draft's claims:
+   discover the todo's artifacts, read `input` and any `log` or deferral
+   material bearing on product intent, and walk the project's governing
+   contracts — `homes` (when present), owning bounded-context specs, and the
+   nearest working sibling capability — to see what the system already owns
+   and what gap remains. Then read the drafted `prd` and any pending
+   feature-spec snippets and scenarios in `<slug>/work` (inspecting `git diff`
+   under `docs/project/spec/feature/` and reading their `--target {slug}`
+   pending view against the current contract). Take `input` as the behavioral
+   scope basis (`sdlc/policy/todo-creation-discipline`). When attended intake
+   recorded a material intent refinement in `input`, verify that newly
+   recorded delta once against the authorizing conversation named in the record
+   (unchanged intent leaves `input` unchanged and requires no repeated entry
+   comparison). Surface any concrete contradiction or unresolved human-owned
+   choice as a publishable finding (keeping conversation content in the runtime
+   per `sdlc/policy/todo-creation-discipline`) so `todo-owner` returns it to the
+   authorizing conversation (`general/policy/human-contract`). Fidelity to
    recorded intent establishes neither the soundness of factual or quantitative
    claims nor exemption from standing principles (`general/policy/human-contract`,
    `general/policy/grounding`, `general/policy/conflict-resolution`). Verify
@@ -77,18 +92,22 @@ implementation mechanism, and concrete proof to downstream phases.
      from the authorized `input` and `prd` outcomes (no unrequested user goals,
      no scope inflation beyond the PRD, and no implementation mechanism baked
      into behavioral outcomes — `sdlc/policy/testing`).
+   - **Ownership boundaries and minimal specification:** the PRD specifies
+     only the observable change this delivery owns. At an existing boundary, it
+     states what the feature requests, what it supplies, and how it responds to
+     the result while citing the owning contract for everything that owner
+     already supplies (`sdlc/policy/preparation-artifact-quality`). Each
+     requirement earns its place through an authorized product outcome that
+     would otherwise remain unsatisfied; capabilities owned elsewhere,
+     duplicate policies, or unrequested fallback/transport chains are findings.
    - The present slice is coherent for the project's scale and phase. A future
      concern appears only when it constrains today's choice or has a meaningful
      deferral trigger.
    - Observable outcomes are complete and mechanism-free.
-   - Human-owned judgments remain visible instead of being invented or hidden.
-   - Every open decision meets the open-decision admissibility bar
-     (`sdlc/policy/preparation-artifact-quality`): evaluate its listed options
-     against the existing-path, forward-migration, and fallback checks
-     (`sdlc/policy/definition-of-done-lanes`) on the same footing as settled
-     scope, recording a finding under the applicable lane severity whenever an
-     option fails them rather than treating the open-decision framing as an
-     exemption.
+   - Human-owned judgments are settled before drafting (not invented, hidden,
+     or parked in an unresolved PRD decision list). Any unratified agent
+     default promoted into decided scope — or any genuinely unresolved
+     human-owned choice left hanging in the PRD — is a blocking finding.
 4. Compare the independent shaping pass with the PRD. A plausible omission is
    a finding only when existing authority makes it part of the outcome; a
    desirable addition requiring fresh product or business judgment is an open
@@ -106,31 +125,52 @@ implementation mechanism, and concrete proof to downstream phases.
    decide product intent, or turn evidence into requirements. Every finding
    cites the preparation contract it violates and states what the intake pass
    must reconsider.
-6. When any recorded approval binds an earlier digest of this PRD
-   (`approved_digest` in `instrukt todo show {slug}`), judge whether that
-   approval carries to this revision under the carry rule owned by
-   `sdlc/procedure/lifecycle/overview`. Compare the two versions with
-   `instrukt todo artifacts diff {slug} prd <approved-digest> <current-digest>`.
-   In an `## Approval carry` section, state for each change the ground it
-   carries on or why it returns to the human, and conclude
-   `carries` or `returns to the approval gate`; an uncertain change returns.
-   Carry preserves the approval's attribution and evidence. Human-owned
-   decisions return to the human. This judgment is not a
-   finding and does not enter the verdict.
+6. Record an `## Authorization and approval carry` section on every pass (this
+   judgment is not a finding and does not enter the verdict). Distinguish
+   clearly between three states:
+   - **Verified prior human authorization:** locate the authorizing
+     conversation from `input`'s amendment provenance, `log`, or the todo's
+     recorded `todo-owner` session in `instrukt todo show {slug}`, and read
+     the relevant turns directly through `runtime.read_thread`. When during
+     attended intake the human settled every consequential product choice and
+     explicitly released execution in that verified authorizing conversation,
+     and this PRD (with its pending feature-spec scenarios) adds no unratified
+     default, widened exposure, or scope beyond what the human authorized,
+     state the authorizing session and conclude **`verified prior human
+     authorization`** so `todo-owner` may record `prd_approved` directly
+     without re-asking the human.
+   - **Earlier `prd_approved` carries:** when any recorded approval binds an
+     earlier digest of this PRD (`approved_digest` in `instrukt todo show
+     {slug}`), compare the two versions with `instrukt todo artifacts diff
+     {slug} prd <approved-digest> <current-digest>` under the carry rule owned
+     by `sdlc/procedure/lifecycle/overview`. State for each change the ground
+     it carries on or why it returns to the human, and conclude **`carries`**
+     or **`returns to the approval gate`**; an uncertain change returns. Carry
+     preserves the approval's attribution and evidence.
+   - **Awaiting human authorization:** the PRD is faithful to `input` and
+     technically sound, but no verified human intake release (or valid carry)
+     covers this drafted scope yet (for example, an unattended draft from
+     `input` alone, or a revision introducing a choice the human has not yet
+     decided). Conclude **`awaiting human authorization`** so `todo-owner`
+     presents the reviewed PRD for human approval before recording
+     `prd_approved`.
 7. Write the complete `prd-review-findings` report for this pass, including all
-   review sections and the verdict even when no findings remain. Classify and
-   cite every finding under the severity schema and citation requirement the
-   shared review procedure defines, and derive the verdict arithmetically from
-   the unresolved findings in those tiers. Then stamp
-   `needs_work` or `approve` for `prd_review`. The stamp binds the current PRD
-   digest and the current report digest. `todo-owner` reads the updated
-   factual ledger, handles `needs_work` as the PRD's author, and presents a current
-   approved PRD for the human's approval.
+   review sections, `## Authorization and approval carry`, and the verdict even
+   when no findings remain. Classify and cite every finding under the severity
+   schema and citation requirement the shared review procedure defines, and
+   derive the verdict arithmetically from the unresolved findings in those
+   tiers. Then stamp `needs_work` or `approve` for `prd_review`. The stamp
+   binds the current PRD digest and the current report digest. `todo-owner`
+   reads the updated factual ledger, handles `needs_work` as the PRD's author,
+   and on `approve` either records `prd_approved` directly (when the report
+   concludes verified prior human authorization or `carries`) or presents the
+   reviewed PRD for human approval (when `awaiting human authorization`).
 
 ## Outputs
 
-- A complete `prd-review-findings` report for every pass, with an
-  `## Approval carry` conclusion whenever any earlier recorded approval exists.
+- A complete `prd-review-findings` report for every pass, including an
+  `## Authorization and approval carry` conclusion (`verified prior human
+  authorization`, `carries`, or `awaiting human authorization`).
 - A `prd_review` verdict bound to the current PRD and report digests.
 - No edit to the PRD or any downstream artifact.
 
