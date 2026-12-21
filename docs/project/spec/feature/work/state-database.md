@@ -408,6 +408,14 @@ REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
   adoption per outside pull request and preventing re-intake after later fork
   pushes. Private `assessment_json` is pruned when an owner adopts or declines.
 
+- **`jailed_conversations`**, **`jailed_turns`**, **`jailed_steps`**, and
+  **`jailed_failure_episodes`** — Nature: `Authoritative operational state`
+  (guest-owned jailed visitor/customer conversation history, pre- and
+  post-execution call audit log, and deduplicated provider auth-failure and
+  candidate-exhaustion alert episodes); Owner: `runner`; added in schema v67
+  (`project/instrukt/spec/feature/runner/procedure-isolation`). Containers
+  never mount or read `state/instrukt.db`.
+
 - **`github_surface_cursors`** — Nature: `External bookkeeping` (compact
   correlation bookmark); Owner: `work`; Loss cost: `a conditional cold re-read`
   (re-scans comments once; thread context falls back to the bounded recent
@@ -1199,7 +1207,7 @@ Brings the schema from version 64 to version 65 in one atomic transaction under
 
 **Rebased schema baseline (v62) and pre-v56 backup credential repair:** The
 state database baseline starts at schema version `62` (`schema-v62.sql`),
-retaining forward migrations `63`–`66` so hosts converged at the `0.1.0` `edge`
+retaining forward migrations `63`–`67` so hosts converged at the `0.1.0` `edge`
 floor upgrade cleanly in place while databases below version `62` fail closed
 directing operators to the pre-rebase bridging release in `UPGRADING.md` or
 reinstallation. At-rest encryption of stored MCP credentials (`enc:v1:`

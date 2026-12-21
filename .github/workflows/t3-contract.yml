@@ -8,6 +8,10 @@ on:
         type: string
 permissions:
   contents: read
+env:
+  # Dedicated CI runners override `.cargo/config.toml`'s `build.jobs = 1`
+  # multi-worktree memory budget back to Cargo's CPU default.
+  CARGO_BUILD_JOBS: default
 concurrency:
   group: t3-contract-${{ github.ref }}
   cancel-in-progress: false

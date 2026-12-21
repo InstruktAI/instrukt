@@ -886,7 +886,11 @@ fn v63_upgrade_retires_unbound_drivers_migrates_bound_driver_and_preserves_resum
 
     fn downgrade_to_v62(db: &Connection) {
         db.execute_batch(
-            "DROP TABLE IF EXISTS outside_pull_requests;
+            "DROP TABLE IF EXISTS jailed_failure_episodes;
+             DROP TABLE IF EXISTS jailed_steps;
+             DROP TABLE IF EXISTS jailed_turns;
+             DROP TABLE IF EXISTS jailed_conversations;
+             DROP TABLE IF EXISTS outside_pull_requests;
              CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
              CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
              ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;

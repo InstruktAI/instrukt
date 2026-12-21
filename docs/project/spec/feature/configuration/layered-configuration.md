@@ -506,6 +506,18 @@ Company procedures; `project/instrukt/spec/feature/runner/task-timing`,
 Scheduled procedures;
 `project/instrukt/spec/feature/runner/procedure-subscription-routing`).
 
+`jailed_runtime` (company home only, introduced in company schema v10; additive
+forward conversion from v7/v8/v9) declares a company's ordered `candidates` list
+of API-key provider/model entries (`provider`, `model`, `${NAME}` `api_key`
+resolved strictly from that company's protected `secrets.env`, optional
+`base_url`), optional `image`, and optional trusted guest `cli_tools`
+definitions (`executable`, optional `customer_env`, `reject_customer_flags`,
+`allowed_flags`) consumed by stranger-facing jailed procedures
+(`project/instrukt/spec/feature/runner/procedure-isolation`). Declaring
+`jailed_runtime` outside `company.yaml`, supplying a literal API key, or
+listing an unsupported provider or relative executable path is a validation
+finding.
+
 Runtime choice is global-only: a cloned repository does not decide which runtime
 executes on the machine. Procedures run checks as the project documents them;
 there is no project-layer `actions` key. CI required checks remain the merge gate.

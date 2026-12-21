@@ -154,13 +154,13 @@ mcp:
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v7);
 
-        // Pre-commit helper converts and returns v9 bytes.
+        // Pre-commit helper converts and returns current company schema bytes.
         let converted =
             crate::config::converted_company_document(&company_dir, golden_v7.as_bytes())
                 .unwrap()
-                .expect("v7 converts to v9");
+                .expect("v7 converts to current company schema");
         insta::assert_snapshot!(String::from_utf8(converted).unwrap(), @r"
-        schema_version: 9
+        schema_version: 10
         company: acme
         members:
           alex:
@@ -171,6 +171,15 @@ mcp:
             url: https://mcp.linear.app/mcp
             description: Issue tracking
         ");
+
+        // v8 company document also converts cleanly to v9 without requiring jailed_runtime.
+        let golden_v8 = "schema_version: 8\ncompany: acme\n";
+        let upcycled_v8 = upcycle(yaml(golden_v8), LayerKind::Company, None);
+        assert_eq!(
+            upcycled_v8["schema_version"].as_u64(),
+            Some(COMPANY_SCHEMA_VERSION)
+        );
+        assert!(crate::config::_schema::check(&upcycled_v8, LayerKind::Company).is_empty());
     }
 
     #[test]
@@ -207,7 +216,7 @@ members:
         assert!(
             String::from_utf8(converted)
                 .unwrap()
-                .starts_with("schema_version: 9\n")
+                .starts_with(&format!("schema_version: {COMPANY_SCHEMA_VERSION}\n"))
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v8);
     }
@@ -358,5 +367,27 @@ llm:
             crate::config::LlmAdmission::Admitted(_)
         ));
         Ok(())
+    }
+
+    #[test]
+    fn golden_v9_company_migrates_to_v10_preserving_email_and_settings() {
+        let v9 = "\
+schema_version: 9
+company: acme
+email:
+  host: smtp.acme.test
+  port: 587
+  tls: starttls
+  username: mailer@acme.test
+  password: '${SMTP_PASS}'
+  from: 'Acme <no-reply@acme.test>'
+";
+        let upcycled = upcycle(yaml(v9), LayerKind::Company, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(COMPANY_SCHEMA_VERSION)
+        );
+        assert_eq!(upcycled["email"]["host"].as_str(), Some("smtp.acme.test"));
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Company).is_empty());
     }
 }

@@ -114,6 +114,9 @@ fn findings_in_scope(
         if let Some(email) = value.get(super::_email::EMAIL_KEY).filter(|v| !v.is_null()) {
             super::_email::check_secrets(email, secrets, &mut found);
         }
+        if !given.admit_routes_separately {
+            found.extend(super::_jailed::check_jailed_secrets(secrets, name, value));
+        }
         let effective = effective_value(global.as_ref(), None)?;
         found.extend(ingress_signing(
             home,

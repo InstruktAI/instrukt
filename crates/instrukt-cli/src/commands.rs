@@ -15,6 +15,7 @@ pub mod fleet;
 pub mod history;
 pub mod ingress;
 pub mod is_safe;
+pub mod jail;
 pub mod mcp;
 pub mod repository;
 pub mod review;

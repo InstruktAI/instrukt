@@ -280,10 +280,12 @@ project/company-home positions with no per-session exceptions:
 | --- | --- | --- | --- |
 | `Full` (no company-scoped assignment) | `local`, `internal`, `public` | `local`, `internal`, `public` | `local`, `internal`, `public` |
 | `Company(key)` (assignment names `company: key`) | `local`, `internal`, `public` | `local`, `internal`, `public` | `public` only |
+| `PublicOnly` (jailed proxy caller inside a company guest) | `public` only | `public` only | `public` only |
 
 - **`docs index`:** omits non-admitted snippets from listings and suppresses
   `# Source of project <slug>:` checkout paths for projects outside the
   caller's relationship (`Company(key)` requesting another project).
+- **Jailed `PublicOnly` retrieval:** `docs index`, `docs get`, and `docs get --closure` admit only `public` snippets across every position (including the company's own repository and global domains), suppress `# Source of ...` and `source:` local checkout paths everywhere, and treat any `local` or `internal` id as an unknown id without disclosing its existence.
 - **`docs get` (plain and `--closure`):** treats any non-admitted requested id
   identically to an unknown id (preventing existence disclosure), omits
   non-admitted targets from transitive required reads, and suppresses the
@@ -417,6 +419,16 @@ Given a computer publishes delivered domain and company procedures declaring adv
 When an agent acting for a company administrator or operator lists published procedures filtered by area, domain, or company project
 Then each delivered procedure declaring advisory routine metadata displays its advisory default schedule and catch-up policy and/or its advisory default subscription patterns on its index line
 And listing procedures mutates no company configuration and activates no routine on its own
+```
+
+### UC-DR17: A jailed session retrieves only public knowledge without disclosing non-public snippets or local paths
+
+```gherkin
+Given a company guest publishes global domain snippets and its own company snippets spanning `local`, `internal`, and `public` visibility levels
+When a jailed agent acting for an external visitor lists and reads documentation through the guest command proxy
+Then it receives only `public` snippets across both the company's own knowledge and published domains
+And local checkout paths are suppressed from both listings and snippet headers
+And requesting any `local` or `internal` snippet directly (including from the company's own repository) fails as an unknown id without disclosing its existence
 ```
 
 ## Known caveats

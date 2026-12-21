@@ -111,6 +111,8 @@ pub struct AdmittedCompany {
     /// separate from [`AdmittedCompany::secrets`] so SMTP key rotation or
     /// withholding never restarts or affects messaging connectors.
     pub email: EmailAdmission,
+    /// Optional per-company jailed runtime configuration (`jailed_runtime`).
+    pub jailed_runtime: Option<super::JailedRuntimeConfig>,
     /// Each `${NAME}` reference its connectors make, resolved from its own
     /// secrets file by the read admission validated.
     pub secrets: AdmittedSecrets,
@@ -757,6 +759,9 @@ fn admit_company(
     let procedures = config
         .company_procedures()
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
+    let jailed_runtime = config
+        .jailed_runtime()
+        .map_err(|error| vec![unreadable(document.clone(), &error)])?;
     let mut resolved = std::collections::BTreeMap::new();
     for declared in &connectors {
         let Some(kind) = super::_connectors::declaration(&declared.kind) else {
@@ -790,6 +795,7 @@ fn admit_company(
             timezone,
             procedures,
             email,
+            jailed_runtime,
             secrets: AdmittedSecrets(resolved),
         },
         email_findings,
