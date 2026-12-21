@@ -38,6 +38,12 @@ mechanism, and concrete proof to downstream phases.
 
 ## Steps
 
+### Configured runtime operations
+
+Apply these configured action values to the identified assignment and session.
+
+<!-- @config: runtime.read_thread -->
+
 1. Establish an independent baseline before judging the draft's claims:
    discover the todo's artifacts, read `input` and any `log` or deferral
    material bearing on product intent, and walk the project's governing
@@ -122,14 +128,17 @@ mechanism, and concrete proof to downstream phases.
 6. Record an `## Authorization and approval carry` section on every pass (this
    judgment is not a finding and does not enter the verdict). Distinguish
    clearly between three states:
-   - **Verified prior human authorization:** during attended intake, the human
-     settled every consequential product choice and explicitly released
-     execution in the verified authorizing conversation, and this PRD (with its
-     pending feature-spec scenarios) adds no unratified default, widened
-     exposure, or scope beyond what the human authorized. State the authorizing
-     session and conclude **`verified prior human authorization`** so
-     `todo-owner` may record `prd_approved` directly without re-asking the
-     human.
+   - **Verified prior human authorization:** locate the authorizing
+     conversation from `input`'s amendment provenance, `log`, or the todo's
+     recorded `todo-owner` session in `instrukt todo show {slug}`, and read
+     the relevant turns directly through `runtime.read_thread`. When during
+     attended intake the human settled every consequential product choice and
+     explicitly released execution in that verified authorizing conversation,
+     and this PRD (with its pending feature-spec scenarios) adds no unratified
+     default, widened exposure, or scope beyond what the human authorized,
+     state the authorizing session and conclude **`verified prior human
+     authorization`** so `todo-owner` may record `prd_approved` directly
+     without re-asking the human.
    - **Earlier `prd_approved` carries:** when any recorded approval binds an
      earlier digest of this PRD (`approved_digest` in `instrukt todo show
      {slug}`), compare the two versions with `instrukt todo artifacts diff

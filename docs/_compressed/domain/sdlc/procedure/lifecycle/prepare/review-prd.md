@@ -1,9 +1,12 @@
 ---
-source_sha256: 4ea757afdec83ce4f1c11eaec61eea9aad96751cf560a726ee4c2dc516d1e1b4
+source_sha256: 29804bf9154bbcc3612240e5062d212a7d89896d784494300247786e0bf57d3d
 model: gemini-4-neon
 ---
 - goal = trustworthy minimal `prd` product contract honoring existing ownership boundaries; judge whether verified human authorization covers it (attended intake or carried `prd_approved`) or is still owed before `prd_approved` is recorded; audit authority, feasibility premises, standing principles, retained reasoning; independently probe supported omissions; architecture decomposition, implementation mechanism, concrete proof downstream.
 - preconditions = `feature` todo, drafted `prd`, current digest not yet recorded as `prd_approved`, independent dispatch from drafting context.
+### Configured runtime operations
+- MUST apply configured action values to identified assignment/session.
+<!-- @config: runtime.read_thread -->
 ## 1. Ground
 - MUST establish independent baseline BEFORE judging draft claims: discover artifacts, read `input` and relevant `log`/deferral material, walk governing contracts (`homes` when present, owning bounded-context specs, nearest working sibling) to see what system already owns and what gap remains; then read drafted `prd` and pending feature-spec snippets/scenarios in `<slug>/work` (`git diff` under `docs/project/spec/feature/` and `--target {slug}` pending view vs current contract).
 - MUST use `input` as behavioral scope basis (`sdlc/policy/todo-creation-discipline`); when attended intake recorded material intent refinement in `input`, verify that newly recorded delta once against authorizing conversation named in record (unchanged intent -> unchanged `input`, no repeated entry comparison); concrete contradiction/unresolved human-owned choice -> publishable finding, conversation content stays in runtime per same policy, `todo-owner` returns to authorizing conversation (`general/policy/human-contract`).
@@ -28,7 +31,7 @@ model: gemini-4-neon
 - MUST write findings citing violated preparation contract and what intake must reconsider; never rewrite PRD, decide product intent or convert evidence to requirements.
 ## 6. Authorization and approval carry
 - MUST record `## Authorization and approval carry` on every pass (not finding, not verdict input), distinguishing three states:
-  1. `verified prior human authorization`: attended intake human settled all consequential choices and explicitly released execution in verified authorizing conversation, PRD + pending feature-spec add no unratified default/widened exposure/scope -> name authorizing session, `todo-owner` may record `prd_approved` directly without re-asking human.
+  1. `verified prior human authorization`: locate authorizing conversation from `input` amendment provenance, `log` or todo's recorded `todo-owner` session in `instrukt todo show {slug}` and read relevant turns directly via `runtime.read_thread`; attended intake human settled all consequential choices and explicitly released execution in that verified authorizing conversation, PRD + pending feature-spec add no unratified default/widened exposure/scope -> name authorizing session, `todo-owner` may record `prd_approved` directly without re-asking human.
   2. `carries` | `returns to the approval gate`: when earlier `approved_digest` exists (`instrukt todo show {slug}`), compare `instrukt todo artifacts diff {slug} prd <approved-digest> <current-digest>` under `sdlc/procedure/lifecycle/overview`; state carry ground per change or why returns; uncertain change returns; carry preserves attribution/evidence.
   3. `awaiting human authorization`: faithful to `input` and technically sound, but no verified human intake release or valid carry covers drafted scope yet (unattended draft, newly surfaced human-owned trade-off, uncertain carry) -> `todo-owner` presents reviewed PRD for human approval before recording `prd_approved`.
 ## 7. Report and stamp

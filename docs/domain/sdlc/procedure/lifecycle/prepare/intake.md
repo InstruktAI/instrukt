@@ -189,7 +189,9 @@ Two cases determine where the PRD's basis comes from:
     only when product intent materially changed (retaining original provenance
     and constraints and identifying this authorizing conversation per
     `sdlc/policy/todo-creation-discipline`; unchanged intent leaves `input`
-    unchanged).
+    unchanged and records a concise `log` breadcrumb identifying this
+    authorizing conversation session so `prd-reviewer` can verify the release
+    directly).
   - If the human is unavailable and a genuine human-owned product choice
     remains open, name the gap against `@input`, place a hold through
     `instrukt todo update` whose reason states the open product question and

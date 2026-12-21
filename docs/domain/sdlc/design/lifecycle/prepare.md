@@ -154,8 +154,9 @@ the affected artifact is re-derived before continuing.
   snippet, pushing the PO into a test author's grammar.
 - A procedure drifts into orchestrator-shaped action (dispatching workers
   for sub-phases) instead of doing the phase work itself.
-- A PRD the human has never approved is auto-stamped `prd_approved`
-  without the human's review.
+- Recording `prd_approved` with no verified human authorization (from attended
+  intake or post-review confirmation) or verified carry from an earlier
+  approval.
 - Reviewer findings cannot be addressed by the active procedure, and the
   chain grinds rather than surfacing the blocker.
 - Drift is detected but the affected phase isn't re-derived, leaving
