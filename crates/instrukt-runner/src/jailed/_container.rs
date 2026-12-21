@@ -404,7 +404,9 @@ pub fn should_reap_container(
     if active_names.contains(&container.name) {
         return false;
     }
-    if !container.state.eq_ignore_ascii_case("running") {
+    let live_state = container.state.eq_ignore_ascii_case("running")
+        || container.state.eq_ignore_ascii_case("created");
+    if !live_state {
         return true;
     }
     if container
@@ -1119,6 +1121,53 @@ mod tests {
             &exited_orphan,
             &active,
             |_| true,
+            200
+        ));
+
+        // Freshly starting container in Docker `state=created` from another OS
+        // process (e.g. concurrent `instrukt tick` observing `instrukt jail run`)
+        // is in-flight while within its deadline and backed by a running turn.
+        let starting_live_created = ObservedJailContainer {
+            id: "c6".into(),
+            name: "starting-turn".into(),
+            state: "created".into(),
+            turn_id: "t6".into(),
+            deadline_unix: Some(500),
+        };
+        assert!(!should_reap_container(
+            &starting_live_created,
+            &active,
+            |id| id == "t6",
+            200
+        ));
+
+        // A stuck `created` container past its deadline or without a running
+        // turn is still reaped.
+        let expired_created = ObservedJailContainer {
+            id: "c7".into(),
+            name: "expired-created".into(),
+            state: "created".into(),
+            turn_id: "t7".into(),
+            deadline_unix: Some(150),
+        };
+        assert!(should_reap_container(
+            &expired_created,
+            &active,
+            |_| true,
+            200
+        ));
+
+        let inactive_created = ObservedJailContainer {
+            id: "c8".into(),
+            name: "inactive-created".into(),
+            state: "created".into(),
+            turn_id: "t8".into(),
+            deadline_unix: Some(500),
+        };
+        assert!(should_reap_container(
+            &inactive_created,
+            &active,
+            |_| false,
             200
         ));
     }
