@@ -283,6 +283,9 @@ pub(super) async fn process_public_visitor_message(
                 event = "public_visitor_prerequisites_failed",
                 company = %ctx.company.name,
                 connector = %ctx.incoming.connector,
+                conversation = %ctx.incoming.conversation,
+                message = %ctx.incoming.message,
+                item = "visitor_prerequisites",
                 problems = %problems.join("; "),
                 "refusing public visitor traffic fail-closed due to missing or invalid prerequisites"
             );
@@ -426,6 +429,9 @@ async fn process_claimed_visitor_message(
                 event = "public_visitor_missing_ingress_url",
                 company = %ctx.company.name,
                 connector = %ctx.incoming.connector,
+                conversation = %ctx.incoming.conversation,
+                message = %ctx.incoming.message,
+                item = "ingress.url",
                 "cannot mint verification link because global https ingress.url is not configured"
             );
             post_visitor_reply(connector, ctx.validated, VISITOR_UNAVAILABLE_NOTICE).await?;
@@ -492,6 +498,10 @@ async fn process_claimed_visitor_message(
                             event = "public_visitor_verification_mail_failed",
                             company = %ctx.company.name,
                             connector = %ctx.incoming.connector,
+                            conversation = %ctx.incoming.conversation,
+                            message = %ctx.incoming.message,
+                            item = "verification_email",
+                            challenge_id = %challenge.challenge_id,
                             error = %err,
                             "failed to send email-wall verification message"
                         );
@@ -551,6 +561,9 @@ async fn process_claimed_visitor_message(
                 event = "public_visitor_owner_notify_failed",
                 company = %ctx.company.name,
                 connector = %ctx.incoming.connector,
+                conversation = %ctx.incoming.conversation,
+                message = %ctx.incoming.message,
+                item = "owner_notification",
                 error = %err,
                 "failed to notify company owner for pre-verification human request"
             );
@@ -601,7 +614,11 @@ async fn handle_handed_over_followup(
                 target: LOG_TARGET,
                 event = "public_visitor_handover_followup_notify_failed",
                 company = %ctx.company.name,
+                connector = %ctx.incoming.connector,
+                conversation = %ctx.incoming.conversation,
+                message = %ctx.incoming.message,
                 channel_ref = %channel.channel_ref,
+                item = "owner_notification",
                 error = %err,
                 "failed to notify company owner for follow-up during hand-over"
             );
@@ -649,14 +666,8 @@ async fn run_pending_opening_turn(
 
     // Optional customer lookup via company MCP server using company service `login`.
     if let Some(lookup_cfg) = ready.helpdesk.customer_lookup.as_ref() {
-        let (customer_id, customer_summary) = lookup_verified_customer(
-            ctx.home,
-            &ctx.company.name,
-            lookup_cfg,
-            &verified_email,
-            &ctx.deps.mcp_executor,
-            &ctx.deps.meter,
-        );
+        let (customer_id, customer_summary) =
+            lookup_verified_customer(ctx, lookup_cfg, &verified_email);
         if customer_id.is_some() || customer_summary.is_some() {
             let _ = save_customer_context(
                 helpdesk_store,
@@ -829,7 +840,11 @@ async fn run_verified_visitor_turn(
                             target: LOG_TARGET,
                             event = "public_visitor_handover_notify_failed",
                             company = %ctx.company.name,
+                            connector = %ctx.incoming.connector,
+                            conversation = %ctx.incoming.conversation,
+                            message = %request_id,
                             channel_ref = %channel.channel_ref,
+                            item = "owner_notification",
                             error = %err,
                             "failed to notify company owner after jailed hand_over"
                         );
@@ -845,7 +860,11 @@ async fn run_verified_visitor_turn(
                 target: LOG_TARGET,
                 event = "public_visitor_jailed_turn_failed",
                 company = %ctx.company.name,
+                connector = %ctx.incoming.connector,
+                conversation = %ctx.incoming.conversation,
+                message = %request_id,
                 channel_ref = %channel.channel_ref,
+                item = %ready.procedure_id,
                 error = %err,
                 "jailed help-desk turn failed; returning non-disclosing notice"
             );
@@ -856,35 +875,40 @@ async fn run_verified_visitor_turn(
 }
 
 fn lookup_verified_customer(
-    home: &Home,
-    company: &ProjectSlug,
+    ctx: &PublicVisitorContext<'_>,
     lookup: &HelpdeskCustomerLookupConfig,
     verified_email: &str,
-    executor: &Arc<dyn McpToolExecutor>,
-    meter: &CallMeter,
 ) -> (Option<String>, Option<String>) {
     let mut args = serde_json::Map::new();
     args.insert(
         lookup.email_arg.clone(),
         Value::String(verified_email.to_owned()),
     );
-    let result = executor.call_customer_tool(McpToolCallRequest {
-        home,
-        company,
-        server: &lookup.server,
-        tool: &lookup.tool,
-        arguments: Value::Object(args),
-        verified_email: Some(verified_email),
-        verified_customer: None,
-        meter: Some(meter),
-    });
+    let result = ctx
+        .deps
+        .mcp_executor
+        .call_customer_tool(McpToolCallRequest {
+            home: ctx.home,
+            company: &ctx.company.name,
+            server: &lookup.server,
+            tool: &lookup.tool,
+            arguments: Value::Object(args),
+            verified_email: Some(verified_email),
+            verified_customer: None,
+            meter: Some(&ctx.deps.meter),
+        });
     match result {
         Ok(value) => extract_customer_fields(&value),
         Err(err) => {
+            let item = format!("{}/{}", lookup.server, lookup.tool);
             tracing::warn!(
                 target: LOG_TARGET,
                 event = "public_visitor_customer_lookup_failed",
-                company = %company,
+                company = %ctx.company.name,
+                connector = %ctx.incoming.connector,
+                conversation = %ctx.incoming.conversation,
+                message = %ctx.incoming.message,
+                item = %item,
                 server = %lookup.server,
                 tool = %lookup.tool,
                 error = %err,
