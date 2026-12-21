@@ -384,6 +384,19 @@ outbound SMTP delivery configuration
   contract, and runner admission reads `email` from the company home's
   committed configuration alongside its local `secrets.env`.
 
+<!-- planned:jailed-mcp-server-opt-in -->
+### Jailed customer-facing MCP servers
+
+A company home keeps internal staff MCP servers (`mcp.<service>`, default
+`allow_in_jail: false`) separate from any MCP server exposed to stranger-facing
+jailed procedures (`mcp.<service>-helpdesk`, declaring explicit
+`allow_in_jail: true` with a dedicated read-only service `login` in
+`secrets.env`, or an open read-only server). The `mcp` field contract and
+validation rules live in `project/instrukt/spec/feature/runner/mcp-access`;
+jailed command-proxy enforcement and `_verified_customer_*` identity binding
+live in `project/instrukt/spec/feature/runner/procedure-isolation`.
+<!-- /planned:jailed-mcp-server-opt-in -->
+
 ## Use cases
 
 ### UC-CH1: Add a company to a computer

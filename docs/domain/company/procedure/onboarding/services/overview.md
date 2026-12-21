@@ -17,9 +17,20 @@ registration details, and one-time vendor administrator handoffs separate from
 the generic flow in `company/procedure/onboarding/service-connection`
 and separate from each company's own knowledge documents.
 
+<!-- planned-change:jailed-mcp-server-opt-in -->
 Across every service guide, each person connects under their own account
 (`speaker_login: sign-in`) identified by their canonical email address — the
 email address their messaging workspace shows for them.
+<!-- change:jailed-mcp-server-opt-in -->
+Across every service guide, internal staff connect under their own accounts
+(`speaker_login: sign-in` identified by canonical messaging email, or
+least-privilege per-member `speaker_login: stored` where a service lacks OAuth
+sign-in) with `allow_in_jail: false` (the default). When a service also feeds
+stranger-facing jailed help-desk procedures, declare a separate dedicated
+read-only `mcp.<service>-helpdesk` entry with `allow_in_jail: true` and its
+own read-only service credential so jailed turns never reach internal staff
+MCP servers.
+<!-- /planned-change:jailed-mcp-server-opt-in -->
 
 ## Preconditions
 
@@ -37,10 +48,18 @@ email address their messaging workspace shows for them.
    endpoint convention, OAuth client settings, and one-time vendor administrator
    handoffs during discovery, client registration, vendor approval, and proof.
 
+<!-- planned-change:jailed-mcp-server-opt-in -->
    | Service | Guide | Covers |
    | --- | --- | --- |
    | ERPNext | `company/procedure/onboarding/services/erpnext` | Per-site `/api/v2/mcp` endpoint convention (`https://<company>.erpnext.instrukt.ai/api/v2/mcp`), live OAuth/DCR discovery, and per-person ERPNext sign-in |
    | Google Workspace | `company/procedure/onboarding/services/google-workspace` | The company's own Internal Google OAuth client and Cloud project, the agreed Workspace MCP services enabled and declared, Workspace admin settings, and per-person Google Workspace sign-in |
+<!-- change:jailed-mcp-server-opt-in -->
+   | Service | Guide | Covers |
+   | --- | --- | --- |
+   | ERPNext | `company/procedure/onboarding/services/erpnext` | Per-site `/api/v2/mcp` endpoint convention (`https://<company>.erpnext.instrukt.ai/api/v2/mcp`), live OAuth/DCR discovery, per-person ERPNext sign-in, and optional dedicated read-only `mcp.erpnext-helpdesk` (`allow_in_jail: true`) |
+   | Google Workspace | `company/procedure/onboarding/services/google-workspace` | The company's own Internal Google OAuth client and Cloud project, the agreed Workspace MCP services enabled and declared, Workspace admin settings, and per-person Google Workspace sign-in |
+   | WordPress / WooCommerce | `company/procedure/onboarding/services/wordpress` | WordPress 6.9+ native Abilities API and official `WordPress/mcp-adapter`, `/wp-json/mcp/*` page-cache bypass, separate internal (`mcp.wordpress`) and dedicated read-only help-desk (`mcp.wordpress-helpdesk`, `allow_in_jail: true`) accounts, and server-side `_verified_customer_email` ownership scoping |
+<!-- /planned-change:jailed-mcp-server-opt-in -->
 
 2. **Use the generic flow for unlisted services.** When no guide exists for a
    service, follow `company/procedure/onboarding/service-connection`
@@ -73,3 +92,6 @@ email address their messaging workspace shows for them.
 - [company/procedure/onboarding/overview](../overview.md)
 - [company/procedure/onboarding/services/erpnext](erpnext.md)
 - [company/procedure/onboarding/services/google-workspace](google-workspace.md)
+<!-- planned:jailed-mcp-server-opt-in -->
+- [company/procedure/onboarding/services/wordpress](wordpress.md)
+<!-- /planned:jailed-mcp-server-opt-in -->

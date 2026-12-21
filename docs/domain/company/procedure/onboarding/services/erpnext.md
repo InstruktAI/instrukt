@@ -70,6 +70,28 @@ sign-in`) matching their canonical email address.
    of the box, or layering a `visibility: local` override under
    `docs/project/procedure/` when the company wants tailored rules) committed
    through `company/procedure/onboarding/service-connection`'s worktree flow.
+<!-- planned:jailed-mcp-server-opt-in -->
+5. **Declare a separate read-only help-desk entry when jailed procedures need
+   ERPNext data (optional, platform operator).** Keep the internal staff
+   `mcp.erpnext` entry at `allow_in_jail: false` (omitted by default) so
+   jailed stranger-facing turns can never reach staff permissions. When a
+   company's jailed help-desk procedure needs read-only customer or catalog
+   lookups from ERPNext:
+   - Have the ERPNext site administrator create a dedicated read-only ERPNext
+     user holding strictly the minimum read permissions required for
+     customer-facing help-desk queries (zero write or staff-admin permissions)
+     and supply its API key/secret through a protected channel (return
+     trigger: credential delivered to the platform operator).
+   - Store the header value (`token <api_key>:<api_secret>`) in the company
+     home's `secrets.env` via
+     `instrukt secrets set ERPNEXT_HELPDESK_LOGIN --company <name>`, and
+     declare a separate `mcp.erpnext-helpdesk` entry in `company.yaml` with
+     `login: ${ERPNEXT_HELPDESK_LOGIN}` and `allow_in_jail: true`.
+   - Confirm that customer-scoped read-only tools served through that endpoint
+     require `_verified_customer_email` injected by instrukt's guest command
+     proxy and filter strictly by that email server-side before exposing them
+     in a jailed procedure's `jail.tools`.
+<!-- /planned:jailed-mcp-server-opt-in -->
 
 ## Outputs
 
@@ -84,6 +106,12 @@ sign-in`) matching their canonical email address.
 - Ready-to-enable ERPNext routines offered from `instrukt docs index --areas
   procedure --domain erpnext`, with any administrator-chosen routines enabled
   in committed `company.yaml` `procedures.<key>`.
+<!-- planned:jailed-mcp-server-opt-in -->
+- When jailed customer-facing lookups are enabled, a separate read-only
+  `mcp.erpnext-helpdesk` entry declared with `allow_in_jail: true` and its own
+  read-only `login` secret, while internal `mcp.erpnext` remains
+  `allow_in_jail: false`.
+<!-- /planned:jailed-mcp-server-opt-in -->
 
 ## Recovery
 

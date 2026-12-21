@@ -40,6 +40,7 @@ mcp:
         email_field: message
 ```
 
+<!-- planned-change:jailed-mcp-server-opt-in -->
 | Field | Contract |
 | --- | --- |
 | `mcp.<name>` | The server's name, following the grammar of a project slug. Declared in the global layer for the computer, or in a company home for work done for that company. |
@@ -56,6 +57,25 @@ mcp:
 | `sign_in.client.signed_return` | With `sign_in.client`, optional, `true` or `false` (the default): the operator's statement that the declared client is registered with the authorization server for the `code id_token` response type, so that its registration permits the signed return (see The signed return). instrukt cannot read a client's registration at the authorization server; it relies on this statement. |
 | `sign_in.accept_return_without_issuer` | Under `sign_in`, optional, `true` or `false` (the default): the operator's acceptance of a return that does not name its issuer, for a server whose authorization server does not announce that it names itself on the return (see The return path and the issuer). |
 | `sign_in.identity.url`, `sign_in.identity.email_field` | Company home only, with `speaker_login: sign-in`, optional, together: a request that answers who signed in, for a server whose authorization server is no OpenID Provider. `url` is an absolute `https` address without credentials or fragment, which the operator trusts to receive this server's tokens; instrukt sends a `GET` to it with the new access token and reads the email address from `email_field`, a dot-separated path into the JSON answer. |
+<!-- change:jailed-mcp-server-opt-in -->
+| Field | Contract |
+| --- | --- |
+| `mcp.<name>` | The server's name, following the grammar of a project slug. Declared in the global layer for the computer, or in a company home for work done for that company. |
+| `url` | The server's network address. Required. It is an `https` address, or an `http` address on this computer's loopback; any other address is a validation finding, because a login would cross the network unprotected. |
+| `description` | One line saying what the server is for; `list` shows it. Required. A description that spans lines is a validation finding. |
+| `allow_in_jail` | Company home only, optional, `true` or `false` (the default): explicit opt-in permitting jailed stranger-facing procedures to invoke tools on this server through the guest command proxy (`project/instrukt/spec/feature/runner/procedure-isolation`). Servers omitting `allow_in_jail` or setting `false` are refused in jailed turns. Setting `allow_in_jail: true` requires a company `login` or an open server (never `credential` or `speaker_login: sign-in` without `login`). |
+| `speaker_login` | Company home only: how a speaker's login is obtained. `stored`, the default: the value stored for the speaker's member entry under `credential`. `sign-in`: the speaker signs in to the server once, and instrukt keeps that login (see Sign-in). |
+| `credential` | Company home only, with `speaker_login: stored`: the name under `members.<member>.credentials` whose value a speaker's call carries (`project/instrukt/spec/feature/configuration/company-homes`). |
+| `login` | A `${NAME}` reference, never a literal value. In a company home it is the company's own login, references that home's secrets file, requires `credential`, `speaker_login: sign-in`, or `allow_in_jail: true`, and is carried only by a call with no speaker (or by an admitted jailed turn when `allow_in_jail: true`); it is a stored value whatever `speaker_login` says. In the global layer it is the machine's own static login, references the machine's secrets file, and is mutually exclusive with `sign_in`. |
+| `sign_in` | In a company home with `speaker_login: sign-in`, or directly in the global layer (mutually exclusive with `login`): enables and configures interactive OAuth browser sign-in (see Sign-in). Declaring `sign_in` on a global server marks it authenticated (not open), so it is never offered to company sessions. |
+| `sign_in.mode` | Under `sign_in`, optional: `authorization-code`, the default and only mode: interactive browser sign-in. |
+| `sign_in.scopes` | Under `sign_in`, optional: the scopes a sign-in asks for. Without it the scopes follow the MCP authorization specification's scope selection: those the server names when it refuses a call without a login, otherwise those its resource metadata lists, otherwise none. |
+| `sign_in.client_ref` | Required for global `sign_in`, optional for company sign-in: the key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>` (`~/.instrukt/instrukt.yaml`). Mutually exclusive with `sign_in.client`. Shares one host-level registration and return address across the host and every company that references it, without exposing the host's secrets to any company home. |
+| `sign_in.client.id`, `sign_in.client.secret` | Company home only, with `speaker_login: sign-in`, optional: references into the company home's secrets file to a client registered with the authorization server beforehand. `id` is required when `client` is declared; `secret` only for a client that has one. Mutually exclusive with `sign_in.client_ref`. Without `client_ref` or `client`, instrukt registers its own client dynamically where the server offers registration (see Registrations). |
+| `sign_in.client.signed_return` | With `sign_in.client`, optional, `true` or `false` (the default): the operator's statement that the declared client is registered with the authorization server for the `code id_token` response type, so that its registration permits the signed return (see The signed return). instrukt cannot read a client's registration at the authorization server; it relies on this statement. |
+| `sign_in.accept_return_without_issuer` | Under `sign_in`, optional, `true` or `false` (the default): the operator's acceptance of a return that does not name its issuer, for a server whose authorization server does not announce that it names itself on the return (see The return path and the issuer). |
+| `sign_in.identity.url`, `sign_in.identity.email_field` | Company home only, with `speaker_login: sign-in`, optional, together: a request that answers who signed in, for a server whose authorization server is no OpenID Provider. `url` is an absolute `https` address without credentials or fragment, which the operator trusts to receive this server's tokens; instrukt sends a `GET` to it with the new access token and reads the email address from `email_field`, a dot-separated path into the JSON answer. |
+<!-- /planned-change:jailed-mcp-server-opt-in -->
 
 Global `mcp_clients.<name>` (declared only in `~/.instrukt/instrukt.yaml`) holds
 reusable host-level OAuth clients whose `issuer` (required authorization server
@@ -88,6 +108,7 @@ name for that company's work.
 A shared company API key impersonating arbitrary users is not supported;
 `speaker_login` takes only `stored` or `sign-in`.
 
+<!-- planned-change:jailed-mcp-server-opt-in -->
 These are validation findings naming the server and the field: an unknown
 field; a literal `login`, `mcp_clients` or client value; `speaker_login`,
 `credential`, `sign_in.client` or `sign_in.identity` in the global layer;
@@ -105,6 +126,27 @@ the two `sign_in.identity` fields without the other; an identity `url` that is
 not an absolute `https` address or carries credentials or a fragment; a `login`
 without `credential` or `speaker_login: sign-in` in a company home; and a
 missing `url` or `description`.
+<!-- change:jailed-mcp-server-opt-in -->
+These are validation findings naming the server and the field: an unknown
+field; a literal `login`, `mcp_clients` or client value; `allow_in_jail`,
+`speaker_login`, `credential`, `sign_in.client` or `sign_in.identity` outside
+a company home; a non-boolean `allow_in_jail`; `allow_in_jail: true` combined
+with `credential` or `speaker_login: sign-in` without a company `login`;
+global `sign_in` without `client_ref`;
+`login` and `sign_in` set together in the global layer; `mcp_clients` outside
+the global layer; `speaker_login: stored` without `credential`;
+`speaker_login: sign-in` together with `credential`; `sign_in` without
+`speaker_login: sign-in` in a company home; both `sign_in.client` and
+`sign_in.client_ref` set together; `sign_in.client_ref` naming no declared
+global `mcp_clients.<name>` key (in either a company home or the global layer);
+`sign_in.mode` other than `authorization-code`; `sign_in.client` without `id`;
+an `accept_return_without_issuer`, a client's `signed_return` or a
+`mcp_clients.<name>.signed_return` that is not `true` or `false`; one of
+the two `sign_in.identity` fields without the other; an identity `url` that is
+not an absolute `https` address or carries credentials or a fragment; a `login`
+without `credential`, `speaker_login: sign-in`, or `allow_in_jail: true` in a
+company home; and a missing `url` or `description`.
+<!-- /planned-change:jailed-mcp-server-opt-in -->
 
 ### Whose declarations a call sees
 
@@ -156,6 +198,7 @@ address no member lists, has no member entry. A speaker's signed-in login is
 kept for the company, the speaker's address and the server; no member entry is
 needed for it.
 
+<!-- planned-change:jailed-mcp-server-opt-in -->
 | Declaration | Speaker | Login |
 | --- | --- | --- |
 | Open, machine-wide or a company's | Any, or none | None. |
@@ -168,6 +211,21 @@ needed for it.
 | A company's, without `login` | None | The call is refused naming the server and the missing company login. |
 | Machine-wide, with `login` | None: it is offered to no session that has a speaker | The machine's `login`. |
 | Machine-wide, with `sign_in` | None: it is offered to no session that has a speaker | The machine operator's signed-in login, renewed first when it runs out; when none is usable, a sign-in starts and its link is presented directly on the command surface. |
+<!-- change:jailed-mcp-server-opt-in -->
+| Declaration | Speaker | Login |
+| --- | --- | --- |
+| Open, machine-wide or a company's | Any, or none | None. |
+| A company's, `stored` with `credential` | A speaker whose member entry holds that credential | That member's credential. |
+| A company's, `stored` with `credential` | A speaker with no member entry, or whose entry lacks it | The call is refused naming the speaker and the missing credential. |
+| A company's, `allow_in_jail: true` with `login` only (no `credential`, no `sign-in`) | Any speaker | The call is refused naming the server because it carries no speaker login. |
+| A company's, `sign-in` | A speaker with a usable login for the server | That login, renewed first when it runs out. |
+| A company's, `sign-in` | A speaker with no usable login for the server | A sign-in starts, and the call waits for it. |
+| A company's, `sign-in` | A speaker recorded without an email address | The call is refused naming the speaker and the missing address. |
+| A company's, with `login` | None | The company's `login`. |
+| A company's, without `login` | None | The call is refused naming the server and the missing company login. |
+| Machine-wide, with `login` | None: it is offered to no session that has a speaker | The machine's `login`. |
+| Machine-wide, with `sign_in` | None: it is offered to no session that has a speaker | The machine operator's signed-in login, renewed first when it runs out; when none is usable, a sign-in starts and its link is presented directly on the command surface. |
+<!-- /planned-change:jailed-mcp-server-opt-in -->
 
 A call that has a speaker never carries a company's or the machine's login. A
 stored value is sent as the request's `Authorization` header; a signed-in login

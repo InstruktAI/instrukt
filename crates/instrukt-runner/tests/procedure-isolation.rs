@@ -712,7 +712,7 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             cli_script.display()
         ),
         &format!(
-            "mcp:\n  erpnext:\n    url: {}\n    description: ERPNext orders\n    credential: erpnext_member\n    login: ${{ERPNEXT_LOGIN}}\n  signin-only:\n    url: {}\n    description: Interactive sign-in\n    speaker_login: sign-in\n  member-only:\n    url: {}\n    description: Member credential only\n    credential: erp_member\n",
+            "mcp:\n  erpnext:\n    url: {}\n    description: ERPNext orders\n    credential: erpnext_member\n    login: ${{ERPNEXT_LOGIN}}\n    allow_in_jail: true\n  signin-only:\n    url: {}\n    description: Interactive sign-in\n    speaker_login: sign-in\n  member-only:\n    url: {}\n    description: Member credential only\n    credential: erp_member\n",
             mcp_server.url, mcp_server.url, mcp_server.url
         ),
     )
@@ -896,8 +896,8 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
     assert_eq!(v_out.steps[0].decision, "refused");
     assert_eq!(mcp_server.calls.lock().unwrap().len(), 1);
 
-    // C1: CompanyMcpToolExecutor refuses `speaker_login: sign-in` and member-only
-    // `credential:` servers without a company `login`.
+    // C1: CompanyMcpToolExecutor refuses servers without `allow_in_jail: true`
+    // (including `speaker_login: sign-in` and member-only `credential:` servers).
     let exec = CompanyMcpToolExecutor;
     let signin_err = exec
         .call_customer_tool(McpToolCallRequest {
@@ -910,10 +910,7 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             meter: None,
         })
         .unwrap_err();
-    assert!(
-        signin_err.contains("interactive user sign-in"),
-        "{signin_err}"
-    );
+    assert!(signin_err.contains("allow_in_jail: true"), "{signin_err}");
 
     let member_err = exec
         .call_customer_tool(McpToolCallRequest {
@@ -926,10 +923,7 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             meter: None,
         })
         .unwrap_err();
-    assert!(
-        member_err.contains("member-scoped credentials"),
-        "{member_err}"
-    );
+    assert!(member_err.contains("allow_in_jail: true"), "{member_err}");
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-isolation UC-IP4
@@ -940,7 +934,7 @@ fn company_authored_jailed_procedures_enforce_independent_tool_allowlists() {
         "    - provider: openai\n      model: gpt-4.1-mini\n      api_key: ${OPENAI_KEY}\n",
         "",
         &format!(
-            "mcp:\n  erpnext:\n    url: {}\n    description: ERPNext orders\n    credential: erpnext_member\n    login: ${{ERPNEXT_LOGIN}}\n",
+            "mcp:\n  erpnext:\n    url: {}\n    description: ERPNext orders\n    credential: erpnext_member\n    login: ${{ERPNEXT_LOGIN}}\n    allow_in_jail: true\n",
             mcp_server.url
         ),
     )
@@ -1337,4 +1331,183 @@ fn ordered_api_key_failover_preserves_conversation_continuity_and_emits_attempt_
         last_google.1[1].content,
         "provider=openrouter history_len=0"
     );
+}
+
+// spec: project/instrukt/spec/feature/runner/procedure-isolation UC-IP9
+#[test]
+fn jailed_mcp_calls_require_explicit_allow_in_jail_opt_in() {
+    let mcp_server = LoopbackMcpServer::start().unwrap();
+    let fx = TestFixture::new_with_mcp(
+        "    - provider: anthropic\n      model: claude-sonnet-4-6\n      api_key: ${ANTHROPIC_KEY}\n",
+        "",
+        &format!(
+            "mcp:\n  staff-omitted:\n    url: {}\n    description: Internal staff MCP omitting allow_in_jail\n    credential: staff_cred\n    login: ${{STAFF_OMITTED_LOGIN}}\n  staff-false:\n    url: {}\n    description: Internal staff MCP explicitly disabling jail\n    credential: staff_cred\n    login: ${{STAFF_FALSE_LOGIN}}\n    allow_in_jail: false\n  wordpress-helpdesk:\n    url: {}\n    description: Dedicated read-only customer help-desk MCP\n    login: ${{WP_HELPDESK_LOGIN}}\n    allow_in_jail: true\n  public-catalog:\n    url: {}\n    description: Open public catalog MCP\n    allow_in_jail: true\n",
+            mcp_server.url, mcp_server.url, mcp_server.url, mcp_server.url
+        ),
+    )
+    .unwrap();
+    fx.set_secret("ANTHROPIC_KEY", "sk-ant-test-ip9").unwrap();
+    fx.set_secret("STAFF_OMITTED_LOGIN", "Basic c3RhZmY6b21pdHRlZA==")
+        .unwrap();
+    fx.set_secret("STAFF_FALSE_LOGIN", "Basic c3RhZmY6ZmFsc2U=")
+        .unwrap();
+    fx.set_secret("WP_HELPDESK_LOGIN", "Basic aGVscGRlc2s6cmVhZG9ubHk=")
+        .unwrap();
+
+    // Author a jailed procedure that lists tools on ALL FOUR servers in `jail.tools`
+    // so only `company.yaml`'s `allow_in_jail: true` separates admitted from refused.
+    let company_dir = fx.home.company_dir(&fx.company);
+    write_file(
+        &company_dir.join("docs/project/procedure/helpdesk-opt-in.md"),
+        "---\ndescription: Help-desk opt-in test procedure.\nvisibility: internal\njail:\n  tools:\n    - mcp:\n        server: staff-omitted\n        tool: get_order_status\n    - mcp:\n        server: staff-false\n        tool: get_order_status\n    - mcp:\n        server: wordpress-helpdesk\n        tool: get_order_status\n    - mcp:\n        server: public-catalog\n        tool: search_catalog\n---\n# HelpdeskOptIn — Procedure\n\n## Goal\n\nVerify allow_in_jail opt-in.\n\n## Preconditions\n\n- Authenticated customer.\n\n## Steps\n\n1. Invoke MCP tools.\n\n## Outputs\n\n- Tool outcomes.\n\n## Recovery\n\n- Report refusal.\n",
+    )
+    .unwrap();
+    repo::git(&company_dir, ["add", "-A"]).unwrap();
+    repo::git(&company_dir, ["commit", "-q", "-m", "add opt-in procedure"]).unwrap();
+    sync(&SyncRequest {
+        home: &fx.home,
+        cwd: &company_dir,
+        wiring: &CoreWiring::default(),
+        now: Timestamp::now(),
+    })
+    .unwrap();
+
+    let driver = Arc::new(ScriptedGatewayDriver::new(|_spec, cb| {
+        let omitted = cb.on_tool_call(ProxyCallRequest {
+            kind: "mcp".into(),
+            target: "staff-omitted/get_order_status".into(),
+            arguments: json!({"order_id": "SO-1"}),
+        });
+        assert!(!omitted.ok, "expected omitted allow_in_jail to be refused");
+        assert!(
+            omitted.output.contains("allow_in_jail: true"),
+            "{}",
+            omitted.output
+        );
+
+        let explicit_false = cb.on_tool_call(ProxyCallRequest {
+            kind: "mcp".into(),
+            target: "staff-false/get_order_status".into(),
+            arguments: json!({"order_id": "SO-2"}),
+        });
+        assert!(
+            !explicit_false.ok,
+            "expected allow_in_jail: false to be refused"
+        );
+        assert!(
+            explicit_false.output.contains("allow_in_jail: true"),
+            "{}",
+            explicit_false.output
+        );
+
+        let allowed_helpdesk = cb.on_tool_call(ProxyCallRequest {
+            kind: "mcp".into(),
+            target: "wordpress-helpdesk/get_order_status".into(),
+            arguments: json!({"order_id": "SO-3"}),
+        });
+        assert!(allowed_helpdesk.ok, "{}", allowed_helpdesk.output);
+        assert!(
+            allowed_helpdesk.output.contains("dana@acme.test"),
+            "{}",
+            allowed_helpdesk.output
+        );
+        assert!(
+            !allowed_helpdesk.output.contains("aGVscGRlc2s6cmVhZG9ubHk="),
+            "company login leaked in output: {}",
+            allowed_helpdesk.output
+        );
+
+        let allowed_open = cb.on_tool_call(ProxyCallRequest {
+            kind: "mcp".into(),
+            target: "public-catalog/search_catalog".into(),
+            arguments: json!({"query": "hiking"}),
+        });
+        assert!(allowed_open.ok, "{}", allowed_open.output);
+
+        Ok("Done.".into())
+    }));
+
+    let runtime = JailedRuntime::new(fx.home.clone(), fx.env.clone()).with_driver(driver);
+    let proc_id = SnippetId::parse("project/company-acme/procedure/helpdesk-opt-in").unwrap();
+    let dana = TurnAdmission::verified_customer(fx.company.clone(), "cust-dana", "dana@acme.test");
+    let conv = runtime.open_conversation(&dana, &proc_id).unwrap();
+    let out = runtime
+        .run_turn(&dana, &conv, "req-ip9", "Check orders", &NullActivitySink)
+        .unwrap();
+
+    // Only the two `allow_in_jail: true` servers reached the upstream loopback MCP server.
+    let calls = mcp_server.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].tool, "get_order_status");
+    assert_eq!(
+        calls[0].authorization.as_deref(),
+        Some("Basic aGVscGRlc2s6cmVhZG9ubHk=")
+    );
+    assert_eq!(
+        calls[0].arguments["_verified_customer_id"],
+        json!("cust-dana")
+    );
+    assert_eq!(
+        calls[0].arguments["_verified_customer_email"],
+        json!("dana@acme.test")
+    );
+    assert_eq!(calls[1].tool, "search_catalog");
+    assert_eq!(calls[1].authorization, None);
+    drop(calls);
+
+    // Audit log recorded refused decisions for omitted/false and allowed for opt-in true,
+    // with zero leaked credentials.
+    assert_eq!(out.steps.len(), 4);
+    assert_eq!(out.steps[0].decision, "refused");
+    assert_eq!(out.steps[0].outcome, "refused");
+    assert_eq!(out.steps[1].decision, "refused");
+    assert_eq!(out.steps[1].outcome, "refused");
+    assert_eq!(out.steps[2].decision, "allowed");
+    assert_eq!(out.steps[2].outcome, "succeeded");
+    assert_eq!(out.steps[3].decision, "allowed");
+    assert_eq!(out.steps[3].outcome, "succeeded");
+    assert!(out.steps.iter().all(|s| {
+        let text = s.result_text.as_deref().unwrap_or("");
+        !text.contains("c3RhZmY6b21pdHRlZA==")
+            && !text.contains("c3RhZmY6ZmFsc2U=")
+            && !text.contains("aGVscGRlc2s6cmVhZG9ubHk=")
+    }));
+
+    // Direct CompanyMcpToolExecutor enforcement independently refuses omitted & false
+    // and admits allow_in_jail: true.
+    let exec = CompanyMcpToolExecutor;
+    for denied in ["staff-omitted", "staff-false"] {
+        let err = exec
+            .call_customer_tool(McpToolCallRequest {
+                home: &fx.home,
+                company: &fx.company,
+                server: &ProjectSlug::parse(denied).unwrap(),
+                tool: "get_order_status",
+                arguments: json!({}),
+                verified_customer: None,
+                meter: None,
+            })
+            .unwrap_err();
+        assert!(err.contains("allow_in_jail: true"), "{denied}: {err}");
+    }
+    let direct_ok = exec
+        .call_customer_tool(McpToolCallRequest {
+            home: &fx.home,
+            company: &fx.company,
+            server: &ProjectSlug::parse("wordpress-helpdesk").unwrap(),
+            tool: "get_order_status",
+            arguments: json!({"order_id": "SO-4"}),
+            verified_customer: None,
+            meter: None,
+        })
+        .unwrap();
+    let direct_text = direct_ok.to_string();
+    assert!(direct_text.contains("shipped"), "{direct_text}");
+    assert!(
+        !direct_text.contains("aGVscGRlc2s6cmVhZG9ubHk="),
+        "company login leaked in direct output: {direct_text}"
+    );
+    let calls = mcp_server.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2].tool, "get_order_status");
 }
