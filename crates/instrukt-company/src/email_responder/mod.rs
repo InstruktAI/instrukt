@@ -58,8 +58,12 @@ pub use _sanitize::{
 };
 
 const SCREENING_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_BASELINE_SNIPPETS: usize = 4;
-const MAX_BASELINE_BYTES: usize = 8 * 1024;
+
+/// Canonical relative snippet path within a company repository holding its
+/// `public` email answering doctrine and standard reply examples
+/// (`docs/project/design/email-answering.md` and/or
+/// `docs/project/design/email-answering/*.md`, `visibility: public`).
+pub const COMPANY_EMAIL_BASELINE_SECTION: &str = "design/email-answering";
 
 /// Injectable runtime dependencies for inbound email answering (production uses
 /// Docker + real company MCP + `TextScreening` + real connector/SMTP alerts;
@@ -168,22 +172,26 @@ fn verify_reviewer_jail_ceiling(jail: &JailSpec) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolves the company's published `public` email-answering baseline snippets
-/// (`ReadAccess::PublicOnly`) under `project/company-<name>/(design|spec)/...`
-/// so both the shipped procedure and any per-company override always ground in
-/// the company's public email doctrine and reply examples.
+/// Resolves the company's canonical published `public` email-answering
+/// baseline section (`project/company-<name>/design/email-answering` and any
+/// `public` sub-snippets under `project/company-<name>/design/email-answering/...`,
+/// strictly under `ReadAccess::PublicOnly`) so both the shipped procedures and
+/// any per-company override always ground in the entire company baseline.
+///
+/// Fails observably when the index or any matched snippet cannot be read, or
+/// when the company has not published its `public` baseline section.
 fn load_public_email_baseline(
     home: &Home,
     env: &Env,
     company: &ProjectSlug,
-) -> Vec<(String, String)> {
+) -> Result<Vec<(String, String)>, String> {
     let company_dir = home.company_dir(company);
-    let project_slug = match ProjectSlug::parse(&format!("company-{company}")) {
-        Ok(slug) => slug,
-        Err(_) => return Vec::new(),
-    };
-    let areas = vec![Taxonomy::Design, Taxonomy::Spec];
-    let index_text = match instrukt_core::docs::index(&IndexRequest {
+    let project_slug = ProjectSlug::parse(&format!("company-{company}"))
+        .map_err(|e| format!("invalid company project slug for `{company}`: {e}"))?;
+    let canonical_id = format!("project/{project_slug}/{COMPANY_EMAIL_BASELINE_SECTION}");
+    let canonical_prefix = format!("{canonical_id}/");
+    let areas = vec![Taxonomy::Design];
+    let index_text = instrukt_core::docs::index(&IndexRequest {
         home,
         cwd: &company_dir,
         domains: &[],
@@ -192,10 +200,12 @@ fn load_public_email_baseline(
         target_workspace: None,
         project: Some(&project_slug),
         access: ReadAccess::PublicOnly,
-    }) {
-        Ok(text) => text,
-        Err(_) => return Vec::new(),
-    };
+    })
+    .map_err(|e| {
+        format!(
+            "failed to index public email answering baseline `{canonical_id}` for company `{company}`: {e}"
+        )
+    })?;
 
     let mut matched_ids = Vec::new();
     for line in index_text.lines() {
@@ -207,20 +217,25 @@ fn load_public_email_baseline(
             continue;
         };
         let id = id.trim();
-        let lower = id.to_ascii_lowercase();
-        if lower.contains("email") || lower.contains("mail") {
+        if id == canonical_id || id.starts_with(&canonical_prefix) {
             matched_ids.push(id.to_owned());
-            if matched_ids.len() >= MAX_BASELINE_SNIPPETS {
-                break;
-            }
         }
     }
+    matched_ids.sort();
+    matched_ids.dedup();
 
-    let mut out = Vec::new();
-    let mut total_bytes = 0usize;
+    if matched_ids.is_empty() {
+        return Err(format!(
+            "missing required public company email answering baseline `{canonical_id}` \
+             (publish `docs/project/design/email-answering.md` or \
+             `docs/project/design/email-answering/*.md` with `visibility: public` in company `{company}`)"
+        ));
+    }
+
+    let mut out = Vec::with_capacity(matched_ids.len());
     for id in matched_ids {
         let ids = vec![id.clone()];
-        let Ok(reading) = instrukt_core::docs::get(&GetRequest {
+        let reading = instrukt_core::docs::get(&GetRequest {
             env,
             home,
             cwd: &company_dir,
@@ -229,17 +244,23 @@ fn load_public_email_baseline(
             target: None,
             target_workspace: None,
             access: ReadAccess::PublicOnly,
-        }) else {
-            continue;
-        };
+        })
+        .map_err(|e| {
+            format!(
+                "failed to read public email answering baseline snippet `{id}` for company `{company}`: {e}"
+            )
+        })?;
         let body = strip_docs_get_header(&reading.text);
-        if total_bytes + body.len() > MAX_BASELINE_BYTES {
-            continue;
+        if !body.is_empty() {
+            out.push((id, body));
         }
-        total_bytes += body.len();
-        out.push((id, body));
     }
-    out
+    if out.is_empty() {
+        return Err(format!(
+            "public company email answering baseline `{canonical_id}` is empty for company `{company}`"
+        ));
+    }
+    Ok(out)
 }
 
 fn strip_docs_get_header(rendered: &str) -> String {
@@ -593,8 +614,8 @@ pub fn process_inbound_message(
         None
     };
 
-    // 5. Resolve public company email answering baseline (`ReadAccess::PublicOnly`).
-    let baseline = load_public_email_baseline(home, env, &company.name);
+    // 5. Resolve canonical public company email answering baseline (`ReadAccess::PublicOnly`).
+    let baseline = load_public_email_baseline(home, env, &company.name)?;
 
     let runtime = JailedRuntime::new(home.clone(), env.clone())
         .with_driver(Arc::clone(&deps.driver))

@@ -433,6 +433,12 @@ inbound email responders decoupled through declared company MCP servers
   `helpdesk.handover` or company `email`, and withholding the responder when no
   staff alert route exists), and bounded `tools` (`list`, `draft`, optional
   `send`) field mappings.
+- Each company using `email_responders` publishes its `public` email answering
+  doctrine and example replies section at `docs/project/design/email-answering.md`
+  (and/or `docs/project/design/email-answering/*.md`, `visibility: public`,
+  snippet ID `project/company-<slug>/design/email-answering[/...]`), which is
+  loaded in full on every authoring and review turn. Missing or unreadable
+  baseline fails observably rather than producing a baseline-less draft.
 - `email_responders` is permitted only in `company.yaml`. Validation findings
   withhold only `email_responders` admission without affecting unrelated
   connectors, MCP servers, or company procedures.

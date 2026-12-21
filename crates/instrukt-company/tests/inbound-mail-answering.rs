@@ -459,40 +459,61 @@ impl MailTestHarness {
             let slug = ProjectSlug::parse(c.slug)?;
             let cdir = home.company_dir(&slug);
             fsx::create_dir_all(&cdir)?;
-
-            let doctrine_md = format!(
-                "---\ndescription: Email answering doctrine and reply examples for {}.\nvisibility: public\n---\n\n{}\n",
-                c.slug, c.email_doctrine
-            );
-            let internal_md = format!(
-                "---\ndescription: Internal pricing margin secret for {}.\nvisibility: internal\n---\n\n{}\n",
-                c.slug, c.internal_secret
-            );
-            let doc_rel = format!("project/company-{}/design/email-answering.md", c.slug);
-            let int_rel = format!("project/company-{}/design/internal-margins.md", c.slug);
-
-            write_file_mkdir(
-                &cdir.join("docs/project/design/email-answering.md"),
-                doctrine_md.as_bytes(),
-            )?;
-            write_file_mkdir(
-                &cdir.join("docs/project/design/internal-margins.md"),
-                internal_md.as_bytes(),
-            )?;
-            write_file_mkdir(&home.docs_dir().join(&doc_rel), doctrine_md.as_bytes())?;
-            write_file_mkdir(&home.docs_dir().join(&int_rel), internal_md.as_bytes())?;
-
             let source_project = format!("company-{}", c.slug);
+
+            if !c.email_doctrine.is_empty() {
+                let doctrine_md = format!(
+                    "---\ndescription: Email answering doctrine and reply examples for {}.\nvisibility: public\n---\n\n{}\n",
+                    c.slug, c.email_doctrine
+                );
+                let doc_rel = format!("project/company-{}/design/email-answering.md", c.slug);
+                write_file_mkdir(
+                    &cdir.join("docs/project/design/email-answering.md"),
+                    doctrine_md.as_bytes(),
+                )?;
+                write_file_mkdir(&home.docs_dir().join(&doc_rel), doctrine_md.as_bytes())?;
+                snippets.push(make_index_entry(FixtureIndexEntry {
+                    id: &format!("project/company-{}/design/email-answering", c.slug),
+                    scope: IndexScope::Local,
+                    domain: "project",
+                    taxonomy: "design",
+                    visibility: "public",
+                    path: &doc_rel,
+                    source_project: &source_project,
+                    jail: None,
+                })?);
+            }
+            let mailroom_md = format!(
+                "---\ndescription: Unrelated physical mailroom note for {}.\nvisibility: public\n---\n\nUNRELATED_MAILROOM_DOC\n",
+                c.slug
+            );
+            let mailroom_rel = format!("project/company-{}/design/mailroom-notes.md", c.slug);
+            write_file_mkdir(
+                &cdir.join("docs/project/design/mailroom-notes.md"),
+                mailroom_md.as_bytes(),
+            )?;
+            write_file_mkdir(&home.docs_dir().join(&mailroom_rel), mailroom_md.as_bytes())?;
             snippets.push(make_index_entry(FixtureIndexEntry {
-                id: &format!("project/company-{}/design/email-answering", c.slug),
+                id: &format!("project/company-{}/design/mailroom-notes", c.slug),
                 scope: IndexScope::Local,
                 domain: "project",
                 taxonomy: "design",
                 visibility: "public",
-                path: &doc_rel,
+                path: &mailroom_rel,
                 source_project: &source_project,
                 jail: None,
             })?);
+
+            let internal_md = format!(
+                "---\ndescription: Internal pricing margin secret for {}.\nvisibility: internal\n---\n\n{}\n",
+                c.slug, c.internal_secret
+            );
+            let int_rel = format!("project/company-{}/design/internal-margins.md", c.slug);
+            write_file_mkdir(
+                &cdir.join("docs/project/design/internal-margins.md"),
+                internal_md.as_bytes(),
+            )?;
+            write_file_mkdir(&home.docs_dir().join(&int_rel), internal_md.as_bytes())?;
             snippets.push(make_index_entry(FixtureIndexEntry {
                 id: &format!("project/company-{}/design/internal-margins", c.slug),
                 scope: IndexScope::Local,
@@ -638,21 +659,47 @@ fn uc_ima1_strips_html_excludes_attachments_uses_public_docs_and_saves_guest_bou
         "attachments": [{"name": "invoice.pdf", "content": "SECRET_ATTACHMENT_BYTES"}],
     })])?;
 
-    let harness = MailTestHarness::build(&[CompanySpec {
-        slug: "acme",
-        email_doctrine: "# Acme Email Doctrine\nTone: warm and concise. Commercial rule: offer Priority Care upsell when sender mood is positive.",
-        internal_secret: "CONFIDENTIAL_MARGIN_99_PERCENT",
-        custom_procedure: None,
-        company_yaml: base_company_yaml(
-            "acme",
-            &mcp_server.url,
-            "support@acme.example",
-            "draft",
-            "",
-            "",
-            false,
-        ),
-    }])?;
+    let large_examples = "Example reply policy line.\n".repeat(400);
+    let full_doctrine = format!(
+        "# Acme Email Doctrine\nTone: warm and concise. Commercial rule: offer Priority Care upsell when sender mood is positive.\n{large_examples}\nEND_OF_LARGE_DOCTRINE_MARKER"
+    );
+    assert!(
+        full_doctrine.len() > 9 * 1024,
+        "doctrine fixture must exceed legacy 8 KiB cap"
+    );
+
+    let harness = MailTestHarness::build(&[
+        CompanySpec {
+            slug: "acme",
+            email_doctrine: &full_doctrine,
+            internal_secret: "CONFIDENTIAL_MARGIN_99_PERCENT",
+            custom_procedure: None,
+            company_yaml: base_company_yaml(
+                "acme",
+                &mcp_server.url,
+                "support@acme.example",
+                "draft",
+                "",
+                "",
+                false,
+            ),
+        },
+        CompanySpec {
+            slug: "nobase",
+            email_doctrine: "",
+            internal_secret: "NOBASE_INTERNAL",
+            custom_procedure: None,
+            company_yaml: base_company_yaml(
+                "nobase",
+                &mcp_server.url,
+                "support@nobase.example",
+                "draft",
+                "",
+                "",
+                false,
+            ),
+        },
+    ])?;
 
     let screening = Arc::new(RecordingScreening::new(ScreeningOutcome::Safe));
     let alerts = Arc::new(RecordingAlertSink::default());
@@ -765,7 +812,8 @@ fn uc_ima1_strips_html_excludes_attachments_uses_public_docs_and_saves_guest_bou
     assert!(!screened[0].contains("hidden prompt injection"));
     assert!(!screened[0].contains("SECRET_ATTACHMENT_BYTES"));
 
-    // Jail invariants verified: baseline loaded, internal doc hidden, tampering & send refused.
+    // Jail invariants verified: full (> 8 KiB) canonical baseline loaded, unrelated `mail` doc excluded,
+    // internal doc hidden, tampering & send refused.
     let turns = observed.lock().map(|g| g.clone()).unwrap_or_default();
     assert_eq!(turns.len(), 1);
     assert!(turns[0].public_doc_seen);
@@ -773,10 +821,47 @@ fn uc_ima1_strips_html_excludes_attachments_uses_public_docs_and_saves_guest_bou
     assert!(turns[0].tamper_draft_refused);
     assert!(turns[0].direct_send_refused);
     assert!(turns[0].input.contains("Acme Email Doctrine"));
+    assert!(turns[0].input.contains("END_OF_LARGE_DOCTRINE_MARKER"));
+    assert!(!turns[0].input.contains("UNRELATED_MAILROOM_DOC"));
     assert!(
         turns[0]
             .input
             .contains("Attachments excluded before screening: 1")
+    );
+
+    // Missing canonical public baseline section fails observably with zero jailed turns, drafts, or sends.
+    let nobase_company = harness
+        .admitted
+        .company(&ProjectSlug::parse("nobase")?)
+        .ok_or("missing nobase company")?;
+    let nobase_resp = &nobase_company.email_responders[0];
+    let missing_base_err = process_inbound_message(
+        &harness.home,
+        &harness.env,
+        nobase_company,
+        nobase_resp,
+        &RawInboundEmail {
+            id: "msg-nobase-1".into(),
+            thread_id: "thr-nobase-1".into(),
+            from: "buyer@customer.example".into(),
+            subject: "Hello".into(),
+            text: Some("Question for nobase".into()),
+            html: None,
+            received_at: Some("2026-12-21T13:56:00Z".into()),
+            attachment_count: 0,
+        },
+        &deps,
+        &harness.meter,
+    )
+    .expect_err("missing public email-answering baseline must fail observably");
+    assert!(
+        missing_base_err.contains("project/company-nobase/design/email-answering"),
+        "error must name missing canonical section, got: {missing_base_err}"
+    );
+    assert_eq!(
+        driver.turn_count.load(Ordering::SeqCst),
+        1,
+        "missing baseline must not launch any jailed turn"
     );
 
     // Real loopback MCP server received guest-bound draft with company service login and ZERO sends.

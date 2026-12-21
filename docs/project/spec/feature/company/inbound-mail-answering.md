@@ -98,13 +98,21 @@ drafts.
   jailed authoring agent and any jailed reviewing agent hold zero email-sending
   capability. All the agent itself may do with email is create drafts.
 - **Company knowledge baseline and commercial rules:** The shared company
-  domain ships a default answering procedure available to every company without
-  creating a separate email domain. The procedure always takes the company's
-  dedicated email answering doctrine and example replies section from company
-  knowledge as its baseline, looks up examples relevant to the incoming email,
-  and applies the company's written rules — including commercial rules covering
-  sender mood assessment, upsell fit, and whether this is the right moment to
-  ask the sender for something else.
+  domain ships a default answering procedure (`company/procedure/email-answering`)
+  and reviewing procedure (`company/procedure/email-reviewing`) available to
+  every company without creating a separate email domain. Each company keeps its
+  dedicated `public` email answering doctrine and example replies section at
+  `docs/project/design/email-answering.md` (and/or `public` sub-snippets under
+  `docs/project/design/email-answering/*.md`), published under snippet ID
+  `project/company-<slug>/design/email-answering` (and
+  `project/company-<slug>/design/email-answering/...`). Every authoring and
+  reviewing turn receives that entire `public` section as its baseline — with no
+  silent size truncation — looks up additional `public` examples relevant to the
+  incoming email, and applies the company's written rules (including commercial
+  rules covering sender mood assessment, upsell fit, and whether this is the
+  right moment to ask the sender for something else). When the canonical
+  `public` baseline section is missing, empty, or unreadable, processing fails
+  observably without creating a baseline-less draft or sending a reply.
 - **Per-company extension:** A company tailors behavior by authoring its email
   answering doctrine and reply examples in its company knowledge repository and
   optionally pointing its committed configuration at a company-owned procedure
