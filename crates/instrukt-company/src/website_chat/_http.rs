@@ -912,20 +912,21 @@ async fn handle_verify_post(state: Arc<HttpState>, token: String) -> HttpResp {
     };
 
     let now = (state.clock)();
-    let notice_text = "Email verified — your conversation is now continuing.".to_owned();
     let state_bg = Arc::clone(&state);
     let conversation_id = verified.conversation.clone();
-    let notice_clone = notice_text.clone();
     let recorded = tokio::task::spawn_blocking(move || {
-        let msg = _store::append_verified_notice_and_event(
+        let (msg, inserted) = _store::append_verified_notice_and_event(
             &state_bg.home,
             &state_bg.company,
             &state_bg.connector,
             &conversation_id,
-            &notice_clone,
+            None,
+            _store::VERIFIED_NOTICE_TEXT,
             now,
         )?;
-        instrukt_runner::transport::announce(&state_bg.home, now);
+        if inserted {
+            instrukt_runner::transport::announce(&state_bg.home, now);
+        }
         Ok::<_, _store::WebsiteStoreError>(msg)
     })
     .await;
@@ -956,7 +957,7 @@ async fn handle_verify_post(state: Arc<HttpState>, token: String) -> HttpResp {
         &verified.conversation,
         SseFrame::Verified(WireVerified {
             seq: msg.seq,
-            text: notice_text,
+            text: msg.body,
             created_at: msg.created_at.to_string(),
         }),
     );

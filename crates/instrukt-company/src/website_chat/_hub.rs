@@ -526,27 +526,31 @@ async fn handle_bridge_activity_event(home: &Home, hub: &WebsiteChatHub, event: 
         let connector_owned = connector.clone();
         let conv_owned = conversation_id.clone();
         let client_id = format!("verified:{channel_ref}:{timestamp}");
-        let notice_text = "Email verified — your conversation is now continuing.".to_owned();
         let now = timestamp
             .parse::<Timestamp>()
             .unwrap_or_else(|_| Timestamp::now());
         let recorded = tokio::task::spawn_blocking(move || {
-            let outcome = _store::append_verified_notice_if_conversation_exists(
+            match _store::append_verified_notice_and_event(
                 &home_bg,
                 &company_slug,
                 &connector_owned,
                 &conv_owned,
-                &client_id,
-                &notice_text,
+                Some(&client_id),
+                _store::VERIFIED_NOTICE_TEXT,
                 now,
-            )?;
-            if let Some((_, true)) = outcome.as_ref() {
-                instrukt_runner::transport::announce(&home_bg, now);
+            ) {
+                Ok((msg, inserted)) => {
+                    if inserted {
+                        instrukt_runner::transport::announce(&home_bg, now);
+                    }
+                    Ok(Some(msg))
+                }
+                Err(_store::WebsiteStoreError::UnknownConversation(_)) => Ok(None),
+                Err(err) => Err(err),
             }
-            Ok::<_, _store::WebsiteStoreError>(outcome)
         })
         .await;
-        let Ok(Ok(Some((msg, _)))) = recorded else {
+        let Ok(Ok(Some(msg))) = recorded else {
             return;
         };
         hub.publish_message(
