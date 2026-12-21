@@ -432,6 +432,7 @@ impl ConversationHandler {
         let state = RunnerState::new(&self.home);
         let mut cached_capture: Option<CachedCapture> = None;
         let mut cached_attachments: Option<CachedAttachments> = None;
+        let mut wait_tracker = _observe::HealthyWaitTracker::default();
 
         loop {
             if *shutdown.borrow() {
@@ -623,13 +624,24 @@ impl ConversationHandler {
                     self.attach_active(k, &binding.conversation, &session, command_id.as_deref());
                     return DispatchLoopOutcome::Attached(*binding);
                 }
-                Ok(DispatchStep::ReceiverChanged) => continue,
-                Ok(DispatchStep::WaitHealthy) => {
+                Ok(DispatchStep::ReceiverChanged) => {
+                    wait_tracker.reset();
+                    continue;
+                }
+                Ok(DispatchStep::WaitHealthy(detail)) => {
+                    self.observe_healthy_wait(
+                        &state,
+                        k,
+                        incoming,
+                        &mut wait_tracker,
+                        detail.as_ref(),
+                    );
                     if sleep_or_stop(Instant::now() + TURN_POLL, shutdown).await {
                         return DispatchLoopOutcome::Interrupted;
                     }
                 }
                 Ok(DispatchStep::Failed(cause)) => {
+                    wait_tracker.reset();
                     if self
                         .pause_after_outage(&state, k, incoming, &cause, shutdown)
                         .await
@@ -638,6 +650,7 @@ impl ConversationHandler {
                     }
                 }
                 Err(join_err) => {
+                    wait_tracker.reset();
                     if self
                         .pause_after_outage(
                             &state,
