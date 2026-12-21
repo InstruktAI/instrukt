@@ -1,5 +1,5 @@
 ---
-description: WhatsApp conversations — customers converse with a company's agent through a company's WhatsApp Business number over Meta Cloud API webhooks routed behind outbound tunnel ingress, preserving stable WhatsApp sender identities, voice and file attachments, formatted replies, and fail-closed admission.
+description: WhatsApp conversations — customers converse with a company's public help desk through a company's WhatsApp Business number over Meta Cloud API webhooks routed behind outbound tunnel ingress, preserving stable WhatsApp sender identities, voice and file attachments, formatted replies, explicit 24-hour window expiry reporting for email fallback, and fail-closed internal admission.
 delivered_by:
   - whatsapp-connector
 ---
@@ -21,13 +21,14 @@ and from the company conversation lane
 company connector contract (`project/instrukt/spec/domain/company`).
 
 WhatsApp is a customer conversation channel, not a company-internal workspace
-or owner notification channel. Admitting public strangers through an email wall
-belongs to the downstream public help-desk flow; under current company
+or owner notification channel. Under `admit: public_visitors`, WhatsApp plugs
+directly into the channel-neutral public visitor assistance flow
+(`project/instrukt/spec/feature/company/visitor-assistance`: deterministic
+zero-AI email verification wall, jailed help-desk procedure, daily per-person
+cap, human hand-over, and late-reply email fallback). Under internal workspace
 admission policies (`members` and `admins_only`), because WhatsApp has no
 company workspace directory and nobody is listed locally, the connector fails
-closed while preserving every sender's stable WhatsApp identity so returning
-conversations and downstream customer-identity binding work without changing
-the WhatsApp adapter.
+closed without starting an unjailed session or fetching media.
 
 ## Canonical fields
 
@@ -108,17 +109,22 @@ when supplied, falling back to `wa_id`), stable 1:1 conversation identifier
 (`wa_id`), and Meta message identifier (`wamid.*`). Because WhatsApp supplies
 no email address, canonical email is absent on WhatsApp sender records.
 
-Under current company admission policies (`members` and `admins_only`), the
-company conversation contract decides admission strictly from what the
-provider says about company workspace membership and administrator standing,
-with nobody listed locally
-(`project/instrukt/spec/feature/company/conversations`, Who is answered).
-Because WhatsApp Business has no company workspace directory or administrator
-membership, the connector treats every sender as not one of the company's own
-under `members` and `admins_only`: the sender receives the conversation core's
-standard fixed refusal, no agent session starts, and no media is fetched from
-Meta (`sdlc/policy/security-awareness`). Admitting strangers through an email
-wall belongs to the downstream public help-desk flow.
+- **Public visitor admission (`admit: public_visitors`):** Routes inbound
+  WhatsApp messages directly into
+  `project/instrukt/spec/feature/company/visitor-assistance` (zero-AI email
+  wall, jailed help-desk procedure, daily cap, human hand-over, and late-reply
+  email fallback) with zero connector-specific wall logic, using the stable
+  WhatsApp sender and conversation identifiers across returning visits.
+- **Internal workspace admission (`admit: members` and `admit: admins_only`):**
+  The company conversation contract decides workspace admission strictly from
+  what the provider says about company workspace membership and administrator
+  standing, with nobody listed locally
+  (`project/instrukt/spec/feature/company/conversations`, Who is answered).
+  Because WhatsApp Business has no company workspace directory or administrator
+  membership, the connector treats every sender as not one of the company's own
+  under `members` and `admins_only`: the sender receives the conversation
+  core's standard fixed refusal, no unjailed agent session starts, and no media
+  is fetched from Meta (`sdlc/policy/security-awareness`).
 
 ### Context and attachments
 
@@ -141,7 +147,7 @@ stream bytes with the bearer token strictly within the caller's byte cap and
 Meta's media size limits). A refused sender's media is never fetched
 (`sdlc/policy/security-awareness`).
 
-### Posting, formatting, and working indicator
+### Posting, 24-hour customer-service window, formatting, and working indicator
 
 Explicit replies post strictly into the customer's 1:1 WhatsApp conversation
 through that connector's declared `phone_number_id`
@@ -151,12 +157,16 @@ strikethrough, and monospace where supported; plain readable text otherwise,
 with no raw HTML). Replies exceeding WhatsApp's 4,096-character per-message
 limit split cleanly and post in order.
 
-- **24-hour customer-service window:** Meta permits free-form business replies
-  only within 24 hours of the customer's last inbound message. When Meta
-  rejects a free-form post because the 24-hour customer-service window has
-  closed (Graph API error code `131047`), the connector treats the refusal as a
-  permanent window-expired failure rather than retrying blindly as a transient
-  transport outage.
+- **24-hour customer-service window and email fallback:** Meta permits
+  free-form business replies only within 24 hours of the customer's last
+  inbound message. The connector sends free-form messages only (no Meta
+  message templates). When Meta rejects an outbound post because the 24-hour
+  customer-service window has closed (Graph API error code `131047`), the
+  connector reports a distinct non-retryable window-expired delivery failure
+  rather than retrying as a transient outage, enabling
+  `project/instrukt/spec/feature/company/visitor-assistance` to deliver late
+  human replies to the customer's verified email address via
+  `project/instrukt/spec/feature/company/mail-delivery`.
 - **Read receipt and typing indicator:** On admitted messages while working,
   the connector issues a best-effort Meta Cloud API mark-as-read request with a
   native text typing indicator against the addressed `wamid` (lasting up to
@@ -199,8 +209,11 @@ as charged under its caller (`sdlc/policy/outside-call-cost`).
   pull queue for missed deliveries beyond Meta's own webhook retry window; if
   the company guest or tunnel is unreachable longer than Meta retries, missed
   messages cannot be read back after reconnect.
-- Meta permits free-form business messages only within 24 hours of the
-  customer's last inbound message (`131047` outside the window).
+- Free-form replies outside Meta's 24-hour customer-service window are rejected
+  by Meta (`131047`) and surfaced as non-retryable window-expired failures so
+  public visitor flows fall back to the visitor's verified email address via
+  `project/instrukt/spec/feature/company/visitor-assistance`; pre-approved
+  WhatsApp message templates are not used.
 - Meta's native typing indicator clears automatically after ~25 seconds or when
   a reply posts and does not display custom progress lines; curated progress
   text set via `instrukt company status` does not post extra messages into the
@@ -211,10 +224,10 @@ as charged under its caller (`sdlc/policy/outside-call-cost`).
   `project/instrukt/spec/feature/company/message-attachments`.
 - Meta's WhatsApp Cloud API serves 1:1 customer chats with the business phone
   number; WhatsApp group chats are not delivered to Cloud API webhooks.
-- Until the downstream public help-desk flow introduces stranger admission
-  behind the email wall, current `members` and `admins_only` policies refuse
-  every WhatsApp sender because WhatsApp provides no company workspace
-  directory.
+- Under internal workspace admission policies (`members` and `admins_only`),
+  every WhatsApp sender is refused because WhatsApp provides no company
+  workspace directory; customer help-desk use configures
+  `admit: public_visitors`.
 
 ## Use cases
 
@@ -238,10 +251,10 @@ But when a webhook has a missing or invalid signature or targets a different bus
 Then the delivery is rejected without accepting any message or disclosing secrets
 ```
 
-### UC-WA3: Fail closed under current company admission policies
+### UC-WA3: Fail closed under internal workspace admission policies
 
 ```gherkin
-Given a company's WhatsApp connector operates under current members-only or administrators-only admission
+Given a company's WhatsApp connector operates under internal members-only or administrators-only admission
 When a WhatsApp user sends a message with an attachment to the company's WhatsApp number
 Then the connector refuses the sender as not one of the company's own
 And no attachment on that message is fetched from Meta
@@ -255,12 +268,22 @@ When both connectors handle customer conversations and one encounters a Meta rat
 Then each connector authenticates only its own business phone number, isolates its rate-limit waits, and posts through its own WhatsApp number without colliding with the other
 ```
 
+### UC-WA6: Surface expired 24-hour customer-service windows cleanly on late replies
+
+```gherkin
+Given a company's WhatsApp connector attempts to post a reply to a customer conversation whose 24-hour customer-service window has closed
+When Meta rejects the free-form message because the customer-service window expired
+Then the connector reports a distinct non-retryable window-expired delivery failure instead of retrying as a transient outage
+```
+
 ## See Also
 
 - [project/instrukt/spec/domain/company](../../domain/company.md)
 - [project/instrukt/spec/domain/runner](../../domain/runner.md)
 - [project/instrukt/spec/feature/company/conversations](conversations.md)
+- [project/instrukt/spec/feature/company/visitor-assistance](visitor-assistance.md)
 - [project/instrukt/spec/feature/company/message-attachments](message-attachments.md)
+- [project/instrukt/spec/feature/company/mail-delivery](mail-delivery.md)
 - [project/instrukt/spec/feature/company/teams-conversations](teams-conversations.md)
 - [project/instrukt/spec/feature/runner/outbound-tunnel-ingress](../runner/outbound-tunnel-ingress.md)
 - [project/instrukt/design/architecture/outside-gate](../../../design/architecture/outside-gate.md)
