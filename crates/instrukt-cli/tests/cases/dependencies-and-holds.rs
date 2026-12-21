@@ -404,6 +404,24 @@ fn a_filing_under_a_todo_whose_implementation_has_started_is_refused_naming_why(
         "prd",
         "Track list depth.",
     ]);
+    project.ok([
+        "artifacts",
+        "write",
+        "list-depth",
+        "prd-review-findings",
+        "Approved.",
+    ]);
+    project.ok_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "list-depth",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     project.ok(["stamp", "list-depth", "--prd-approved", "--by", "human"]);
     project.ok([
         "artifacts",
@@ -473,14 +491,17 @@ fn an_orchestrator_approved_in_its_own_conversation_continues_there() {
         "prd-review-findings",
         "Approve current requirements.",
     ]);
-    p.todo([
-        "stamp",
-        "parser",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    p.todo_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "parser",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     let (native, worktree) = released_orchestrator(&p, &fake, "parser");
     let session = format!("t3:{native}");
     // The developer approves in the orchestrator's own conversation.

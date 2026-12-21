@@ -29,6 +29,7 @@ ledger. The ledger and write commands expose three integrity checks.
    current `review-findings` digest, plus a disposition admitting handoff
    of that SHA with the current `verification-findings` digest. It records
    the commit and appends `workflow.finalized` atomically.
+<!-- planned-change:enforce-prd-review-approval-gate -->
 3. **Human-owned approval gates.** A feature or todo with a PRD checks for a
    human PRD approval at build start and finalize readiness. A repository todo
    classified irreversible while the project's effective
@@ -37,6 +38,18 @@ ledger. The ledger and write commands expose three integrity checks.
    (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`). Task
    firing checks for a human task-plan approval. Each check binds its current
    evidence digest.
+<!-- change:enforce-prd-review-approval-gate -->
+3. **Human-owned approval gates.** A feature or todo with a PRD checks for both
+   a current independent approving `prd_review` verdict and a subsequent human
+   PRD approval at approval recording, build start, and finalize readiness
+   (`project/instrukt/spec/feature/workflow/preparation`). A repository todo
+   classified irreversible while the project's effective
+   `workflow.irreversible_sign_off` setting is on checks for a human
+   irreversibility sign-off at build start and finalize readiness
+   (`project/instrukt/spec/feature/workflow/irreversible-work-sign-off`). Task
+   firing checks for a human task-plan approval. Each check binds its current
+   evidence digest.
+<!-- /planned-change:enforce-prd-review-approval-gate -->
 
 ### Pull-request owner gate and post-handoff verdict revision
 

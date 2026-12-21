@@ -243,31 +243,24 @@ pub(crate) fn artifact_type(name: &str) -> &'static str {
     }
 }
 
-/// The approval gates whose current evidence no approval binds yet: a
-/// prd's, a task's plan, and (while waiting) irreversibility sign-off.
+/// The approval gates whose current evidence waits on a person: a PRD once
+/// independently reviewed, a task's plan, and (while waiting) irreversibility
+/// sign-off.
 fn open_gates(
     record: &TodoRecord,
     evidence: &crate::evidence::TodoEvidence,
     waiting_sign_off: bool,
 ) -> Vec<(&'static str, crate::evidence::ContentDigest)> {
-    use crate::evidence::{ApprovalGate, StampFact};
-    let approved = |gate: ApprovalGate, digest: &crate::evidence::ContentDigest| {
-        record.stamps.iter().any(|s| {
-            matches!(&s.fact, StampFact::Approval { gate: g, target, .. } if *g == gate && target == digest)
-        })
-    };
     let mut open = Vec::new();
     if record.status != TodoStatus::Active {
         return open;
     }
-    if let Some(prd) = record.current_digest(artifact_names::PRD)
-        && !approved(ApprovalGate::Prd, prd)
-    {
-        open.push(("prd", prd.clone()));
+    if let Some(prd) = crate::workflow::prd_waiting_for_human_approval(evidence) {
+        open.push(("prd", prd));
     }
     if record.kind == TodoKind::Task
         && let Some(plan) = record.current_digest(artifact_names::TASK_PLAN)
-        && !approved(ApprovalGate::Task, plan)
+        && !crate::workflow::task_approval_satisfied(evidence)
     {
         open.push(("task", plan.clone()));
     }
@@ -494,5 +487,151 @@ mod tests {
         **Kind:** bug · **Status:** active
         **Awaiting approval:** irreversibility `88b4311694cd`
         ");
+    }
+
+    #[test]
+    fn prd_awaiting_approval_line_appears_only_after_independent_prd_review() {
+        use super::super::_model::{Artifact, Version};
+        use crate::evidence::{
+            ApprovalGate, ApprovedBy, ArtifactName, ContentDigest, Grounding, ModelProvenance,
+            PreparationReview, ReviewVerdict, StampFact, StampRecord,
+        };
+        use instrukt_core::ids::SessionRef;
+
+        let mut record = record();
+        record.kind = TodoKind::Feature;
+        let prd_digest = ContentDigest::of("prd v1");
+        let findings_digest = ContentDigest::of("ok");
+        record.artifacts.push(Artifact {
+            name: ArtifactName::new(artifact_names::PRD),
+            address: None,
+            versions: vec![Version {
+                digest: prd_digest.clone(),
+                writer: Actor::Session(SessionRef::parse("t3:author-1").unwrap()),
+                created: "2026-11-03T10:01:00Z".parse().unwrap(),
+                derived_from: Vec::new(),
+                sequence: 1,
+                grounding: Grounding::default(),
+                remote: None,
+                content: Some("prd v1".into()),
+            }],
+        });
+        record.sequence = 1;
+        let fallback = NativePresentation {
+            emit_kind_label: true,
+            ..NativePresentation::default()
+        };
+
+        // Unreviewed PRD does not emit `**Awaiting approval:** prd`.
+        let unreviewed = issue_with_orchestrator_link(&record, false, None, &fallback);
+        assert!(!unreviewed.body.contains("**Awaiting approval:** prd"));
+
+        // Non-independent (author) prd_review does not emit `**Awaiting approval:** prd`.
+        record.artifacts.push(Artifact {
+            name: ArtifactName::new(artifact_names::PRD_REVIEW_FINDINGS),
+            address: None,
+            versions: vec![Version {
+                digest: findings_digest.clone(),
+                writer: Actor::Session(SessionRef::parse("t3:author-1").unwrap()),
+                created: "2026-11-03T10:01:30Z".parse().unwrap(),
+                derived_from: Vec::new(),
+                sequence: 2,
+                grounding: Grounding::default(),
+                remote: None,
+                content: Some("ok".into()),
+            }],
+        });
+        record.stamps.push(StampRecord {
+            sequence: 3,
+            fact: StampFact::PreparationVerdict {
+                phase: PreparationReview::PrdReview,
+                verdict: ReviewVerdict::Approve,
+                target: prd_digest.clone(),
+                report: findings_digest.clone(),
+            },
+            at: "2026-11-03T10:02:00Z".parse().unwrap(),
+            actor: Actor::Session(SessionRef::parse("t3:author-1").unwrap()),
+            role: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+            eval_fingerprint: None,
+            human_involved: None,
+            source_comment_key: None,
+        });
+        let self_reviewed = issue_with_orchestrator_link(&record, false, None, &fallback);
+        assert!(!self_reviewed.body.contains("**Awaiting approval:** prd"));
+
+        // Independent reviewer's approve emits `**Awaiting approval:** prd`.
+        record.stamps.push(StampRecord {
+            sequence: 4,
+            fact: StampFact::PreparationVerdict {
+                phase: PreparationReview::PrdReview,
+                verdict: ReviewVerdict::Approve,
+                target: prd_digest.clone(),
+                report: findings_digest,
+            },
+            at: "2026-11-03T10:03:00Z".parse().unwrap(),
+            actor: Actor::Session(SessionRef::parse("t3:prd-reviewer-1").unwrap()),
+            role: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+            eval_fingerprint: None,
+            human_involved: None,
+            source_comment_key: None,
+        });
+        let reviewed = issue_with_orchestrator_link(&record, false, None, &fallback);
+        assert!(reviewed.body.contains("**Awaiting approval:** prd"));
+
+        // Peer approval does NOT clear `**Awaiting approval:** prd`.
+        record.stamps.push(StampRecord {
+            sequence: 5,
+            fact: StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Peer,
+                target: prd_digest.clone(),
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                source_action: None,
+            },
+            at: "2026-11-03T10:04:00Z".parse().unwrap(),
+            actor: Actor::Session(SessionRef::parse("t3:peer-1").unwrap()),
+            role: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+            eval_fingerprint: None,
+            human_involved: None,
+            source_comment_key: None,
+        });
+        let peer_only = issue_with_orchestrator_link(&record, false, None, &fallback);
+        assert!(peer_only.body.contains("**Awaiting approval:** prd"));
+
+        // Subsequent human approval clears `**Awaiting approval:** prd`.
+        record.stamps.push(StampRecord {
+            sequence: 6,
+            fact: StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Human,
+                target: prd_digest,
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                source_action: None,
+            },
+            at: "2026-11-03T10:05:00Z".parse().unwrap(),
+            actor: Actor::Session(SessionRef::parse("t3:author-1").unwrap()),
+            role: None,
+            model: None,
+            model_provenance: ModelProvenance::OutsideSession,
+            eval_fingerprint: None,
+            human_involved: None,
+            source_comment_key: None,
+        });
+        let approved = issue_with_orchestrator_link(&record, false, None, &fallback);
+        assert!(!approved.body.contains("**Awaiting approval:** prd"));
     }
 }

@@ -159,8 +159,20 @@ impl Evaluated {
 
     /// Files `slug` in the project at `repo` and reviews its prd: a first
     /// review returning it for more when `returned`, then an approving one.
+    /// PRD drafts are written by a separate author session so the measured
+    /// session (`s1`) acts as an independent `prd_review` reviewer.
     fn reviewed(&self, repo: &Path, slug: &str, returned: bool) {
         let todo = |args: &[&str]| self.todo(repo, args);
+        let author = |args: &[&str]| {
+            self.project
+                .env
+                .instrukt(repo)
+                .env("T3CODE_THREAD_ID", "prd-author")
+                .arg("todo")
+                .args(args)
+                .assert()
+                .success();
+        };
         todo(&[
             "create",
             slug,
@@ -169,7 +181,7 @@ impl Evaluated {
             "feature",
             "--approved",
         ]);
-        todo(&["artifacts", "write", slug, "prd", "Lists keep their depth."]);
+        author(&["artifacts", "write", slug, "prd", "Lists keep their depth."]);
         if returned {
             todo(&[
                 "artifacts",
@@ -186,7 +198,7 @@ impl Evaluated {
                 "--phase",
                 "prd_review",
             ]);
-            todo(&[
+            author(&[
                 "artifacts",
                 "write",
                 slug,

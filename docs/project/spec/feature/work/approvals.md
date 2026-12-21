@@ -82,6 +82,7 @@ rows of the state database's `stamps` table with `fact` `approval` or
 (`project/instrukt/spec/feature/work/state-database`). An approval stamp records a human's decision and retains
 the source attribution above even when an agent records the decision.
 
+<!-- planned-change:enforce-prd-review-approval-gate -->
 Local-session approval commands are `instrukt todo stamp <slug> --prd-approved
 --by human [--session <runtime:id>]`, `instrukt todo stamp <slug>
 --task-approved --by human [--session <runtime:id>]`, and
@@ -99,6 +100,31 @@ digest with `Actor::GitHub { login }`, the GitHub label action identity in
 `approval_attention` row. No command records a peer approval, and an approval
 states no reason (a GitHub comment approval retains the owner's
 HTML-comment-stripped comment words from GitHub, never agent-authored text).
+<!-- change:enforce-prd-review-approval-gate -->
+Local-session approval commands are `instrukt todo stamp <slug> --prd-approved
+--by human [--session <runtime:id>]`, `instrukt todo stamp <slug>
+--task-approved --by human [--session <runtime:id>]`, and
+`instrukt todo stamp <slug> --irreversible-sign-off --by human [--session <runtime:id>]`.
+GitHub-attributed comment decisions are recorded by the todo's orchestrator
+through `instrukt todo stamp <slug> --prd-approved|--task-approved|--irreversible-sign-off|--request-changes <prd|task|irreversibility> --github-comment <comment-key> [--digest <prefix-or-full>] [--comment-digest <prefix>]`
+instead of by the runner's reflection pass. Recording `--prd-approved` — whether
+via `--by human`, `--carry-from`, or `--github-comment` — requires a current
+independent approving `prd_review` verdict bound to the current `prd` and
+`prd-review-findings` versions under
+`project/instrukt/spec/feature/workflow/preparation` and is refused without
+mutating the record otherwise; `--request-changes prd --github-comment` remains
+admissible without an approving review. An irreversibility sign-off is
+refused on `kind: task`, refused when the todo is not currently classified as
+irreversible, and refused with `--carry-from`. A comment-less GitHub one-click
+irreversibility sign-off (project-owner removal of `needs-sign-off` under
+`project/instrukt/spec/feature/work/github-record`) is recorded directly by the
+runner's reflection pass as an `approval` stamp binding the current preparation
+digest with `Actor::GitHub { login }`, the GitHub label action identity in
+`source_action`, `source_comment_key: NULL`, no words, and no
+`approval_attention` row. No command records a peer approval, and an approval
+states no reason (a GitHub comment approval retains the owner's
+HTML-comment-stripped comment words from GitHub, never agent-authored text).
+<!-- /planned-change:enforce-prd-review-approval-gate -->
 
 Code enforces two turn-origin boundaries at `instrukt todo stamp`:
 
@@ -143,6 +169,7 @@ Code enforces two turn-origin boundaries at `instrukt todo stamp`:
 
 ### UC-AP1: Authorize a reviewed outcome
 
+<!-- planned-change:enforce-prd-review-approval-gate -->
 ```gherkin
   Given a developer's todo is waiting at a human approval moment
   And the required review is complete
@@ -152,6 +179,19 @@ Code enforces two turn-origin boundaries at `instrukt todo stamp`:
   But when a gate decision arises from GitHub-mention input
   Then it is not recorded as a human statement in a session
 ```
+<!-- change:enforce-prd-review-approval-gate -->
+```gherkin
+  Given a developer's todo is waiting at a human approval moment
+  And the required independent review is complete
+  When the developer approves the current outcome
+  Then the record attributes that approval to its observed source
+  And binds the approval to the evidence they approved
+  But when no current independent approving prd_review verdict stands for the current PRD and findings
+  Then recording PRD approval is refused without changing the record
+  But when a gate decision arises from GitHub-mention input
+  Then it is not recorded as a human statement in a session
+```
+<!-- /planned-change:enforce-prd-review-approval-gate -->
 
 ### UC-AP2: Inspect the evidence of an intent check
 

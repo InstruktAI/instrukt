@@ -17,8 +17,24 @@ status of the human approval gates.
 
 ### Approval gates (Invariant 3)
 
+<!-- planned-change:enforce-prd-review-approval-gate -->
 - For a feature or any todo with a PRD, `--build-started` and
   `--finalize-ready` require a human approval of the current PRD.
+<!-- change:enforce-prd-review-approval-gate -->
+- For a feature or any todo with a PRD, PRD approval requires both a current
+  independent approving `prd_review` verdict (bound to the current `prd` and
+  `prd-review-findings` versions in strict sequence order, uninvalidated, and
+  recorded by an agent session distinct from the claimant, drivers, retained
+  `prd` writers, and sessions that moved the workspace head) and a current
+  human approval of that PRD version recorded after the review verdict. Every
+  PRD approval write (`--by human`, `--carry-from`, `--github-comment`),
+  `--build-started`, `--finalize-ready`, the ledger's `prd_approval` gate, and
+  pending finalize-handoff standing enforce this joint requirement; human-wait
+  signaling (`waiting_for_human_approval`, board `Needs you`, and GitHub issue
+  `**Awaiting approval:** prd`) activates only once that current independent
+  approving `prd_review` verdict stands and human approval is still
+  outstanding.
+<!-- /planned-change:enforce-prd-review-approval-gate -->
 - For a repository todo classified irreversible while the project's effective
   `workflow.irreversible_sign_off` setting is on, `--build-started` and
   `--finalize-ready` require a human irreversibility sign-off bound to the
@@ -79,6 +95,7 @@ Then the completion stamp and attempt release commit together
 
 ### UC-PR4: Gate feature implementation on human PRD approval
 
+<!-- planned-change:enforce-prd-review-approval-gate -->
 ```gherkin
 Given a feature has a current PRD without a human approval
 When a caller records build start against the current plan
@@ -86,6 +103,15 @@ Then the write is refused
 When a human approval of the PRD is recorded for the current digest
 Then the PRD gate admits the build-start stamp
 ```
+<!-- change:enforce-prd-review-approval-gate -->
+```gherkin
+Given a feature or todo carrying a PRD lacks a current independent approving prd_review verdict or subsequent human approval
+When a caller records build start or finalize readiness
+Then the write is refused
+When an independent reviewer approves the current PRD and findings and a human approval is then recorded for that PRD
+Then the PRD gate admits the build-start stamp
+```
+<!-- /planned-change:enforce-prd-review-approval-gate -->
 
 ## See Also
 

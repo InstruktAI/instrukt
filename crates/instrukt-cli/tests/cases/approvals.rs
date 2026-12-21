@@ -56,14 +56,17 @@ fn an_earlier_approval_carries_to_the_revised_outcome_only_under_a_current_revie
         "prd-review-findings",
         "No findings on the revision.",
     ]);
-    project.ok([
-        "stamp",
-        "nested-lists",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    project.ok_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "nested-lists",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     let carried = project.ok([
         "stamp",
         "nested-lists",
@@ -93,14 +96,17 @@ fn reviewed_prd(project: &Project, text: &str) {
         "prd-review-findings",
         "No findings.",
     ]);
-    project.ok([
-        "stamp",
-        "nested-lists",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    project.ok_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "nested-lists",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
 }
 
 // spec: project/instrukt/spec/feature/work/approvals UC-AP1
@@ -123,7 +129,22 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         "prd",
         "Lists keep their depth through parse and render.",
     ]);
-    // The required review is complete.
+    // Premature human PRD approval before an independent prd_review verdict is refused without mutating the record.
+    let before_premature = project.ok(["show", "nested-lists"]);
+    project
+        .todo([
+            "stamp",
+            "nested-lists",
+            "--prd-approved",
+            "--by",
+            "human",
+            "--session",
+            "thread-host:thread-7",
+        ])
+        .failure();
+    assert_eq!(project.ok(["show", "nested-lists"]), before_premature);
+
+    // The required independent review is complete (a non-session person self-review is refused).
     project.ok([
         "artifacts",
         "write",
@@ -131,14 +152,27 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         "prd-review-findings",
         "No findings.",
     ]);
-    project.ok([
-        "stamp",
-        "nested-lists",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    project
+        .todo([
+            "stamp",
+            "nested-lists",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ])
+        .failure();
+    project.ok_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "nested-lists",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
 
     let approved = project.ok([
         "stamp",
@@ -186,14 +220,17 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         "prd-review-findings",
         "PRD review passed.",
     ]);
-    tracked.todo([
-        "stamp",
-        "gh-ap1",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    tracked.todo_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "gh-ap1",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     // Reflect the issue (todo is waiting_for_human_approval, so it stays undispatched until mentioned).
     tracked.tick();
     assert_eq!(tracked.rt.started_count(), 0);
@@ -360,14 +397,17 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         "prd-review-findings",
         "Revised PRD review passed.",
     ]);
-    tracked.todo([
-        "stamp",
-        "gh-ap1",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    tracked.todo_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "gh-ap1",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     assert_eq!(
         attention_count(),
         0,
@@ -929,4 +969,126 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
     irreversible: true (in-place token re-keying cannot be reverted; by Test Developer #5)
     irreversibility sign-off: approved by human (<digest 5>)
     ");
+}
+
+#[test]
+fn prd_review_attempt_enforces_unchanged_head_and_non_stale_replay() {
+    use crate::fixtures::workflow::Crew;
+    use std::path::PathBuf;
+
+    let crew = Crew::new();
+    let slug = "prd-review-attempt";
+    crew.project
+        .create(slug, "feature", "Enforce PRD review attempt integrity.");
+    crew.next("work", slug);
+    crew.write(slug, "prd", "Initial PRD v1.");
+    crew.write(slug, "prd-review-findings", "Independent findings v1.");
+
+    // 1. A prd-reviewer attempt that moves the workspace head is refused.
+    let mut_reviewer = crew.worker(slug, "prd-reviewer", None);
+    let mut_id = mut_reviewer["session"].as_str().unwrap().to_owned();
+    let wt = PathBuf::from(mut_reviewer["worktree"].as_str().unwrap());
+    let base_head = crew.project.env.git(&wt, ["rev-parse", "HEAD"]);
+    std::fs::write(wt.join("rogue.txt"), "should not commit\n").unwrap();
+    crew.project.env.git(&wt, ["add", "rogue.txt"]);
+    crew.project
+        .env
+        .git(&wt, ["commit", "--quiet", "-m", "chore: rogue"]);
+    let moved_err = crew
+        .project
+        .env
+        .instrukt(&wt)
+        .env("T3CODE_THREAD_ID", mut_id.strip_prefix("t3:").unwrap())
+        .args([
+            "todo",
+            "stamp",
+            slug,
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ])
+        .assert()
+        .failure();
+    assert!(
+        String::from_utf8_lossy(&moved_err.get_output().stderr)
+            .contains("did not change the workspace head")
+    );
+    // Reset back to base_head so the clean reviewer attempt can complete and release atomically.
+    crew.project
+        .env
+        .git(&wt, ["reset", "--hard", "--quiet", &base_head]);
+    let first = crew
+        .project
+        .env
+        .instrukt(&wt)
+        .env("T3CODE_THREAD_ID", mut_id.strip_prefix("t3:").unwrap())
+        .args([
+            "todo",
+            "stamp",
+            slug,
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ])
+        .assert()
+        .success();
+    // Unchanged replay while still current returns the retained stamp.
+    let replay = crew
+        .project
+        .env
+        .instrukt(&wt)
+        .env("T3CODE_THREAD_ID", mut_id.strip_prefix("t3:").unwrap())
+        .args([
+            "todo",
+            "stamp",
+            slug,
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ])
+        .assert()
+        .success();
+    assert_eq!(first.get_output().stdout, replay.get_output().stdout);
+
+    // 2. Rewriting PRD and reverting back to v1 bytes invalidates the earlier review:
+    // direct --prd-approved is refused, and calling prd_review again records a new
+    // stamp instead of replaying the superseded one.
+    crew.write(slug, "prd", "Revised PRD v2.");
+    crew.write(slug, "prd", "Initial PRD v1.");
+    crew.project
+        .env
+        .instrukt(&wt)
+        .env("T3CODE_THREAD_ID", "lead-1")
+        .args(["todo", "stamp", slug, "--prd-approved", "--by", "human"])
+        .assert()
+        .failure();
+
+    let fresh_stamp = crew
+        .project
+        .env
+        .instrukt(&wt)
+        .env("T3CODE_THREAD_ID", mut_id.strip_prefix("t3:").unwrap())
+        .args([
+            "todo",
+            "stamp",
+            slug,
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ])
+        .assert()
+        .success();
+    assert_eq!(fresh_stamp.get_output().stdout, first.get_output().stdout);
+    // Because it recorded a fresh stamp (not a stale replay), human PRD approval now succeeds!
+    crew.stamp(slug, &["--prd-approved", "--by", "human"]);
+    let ledger: serde_json::Value =
+        serde_json::from_str(&crew.todo(["show", slug, "--json"])).unwrap();
+    assert_eq!(
+        ledger["ledger"]["gates"]["prd_approval"]["status"],
+        "approved"
+    );
 }

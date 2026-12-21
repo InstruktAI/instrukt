@@ -656,6 +656,80 @@ pub(crate) fn is_independent_reviewer(
         })
 }
 
+/// All retained `prd` version writer sessions on the todo, used to enforce
+/// reviewer independence for `prd_review` verdicts (`preparation`,
+/// `artifact-currency`).
+fn prd_writer_sessions(evidence: &TodoEvidence) -> BTreeSet<String> {
+    evidence
+        .artifacts
+        .iter()
+        .find(|a| a.name.as_str() == artifact_names::PRD)
+        .into_iter()
+        .flat_map(|a| a.versions.iter())
+        .filter_map(|v| match &v.writer {
+            Actor::Session(session) => Some(session.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `reviewer` is an independent `prd_review` reviewer: an agent
+/// session distinct from the claimant, drivers, retained `prd` writers, and
+/// any session that moved the workspace head.
+pub(crate) fn is_independent_prd_reviewer(evidence: &TodoEvidence, reviewer: &Actor) -> bool {
+    let writers = prd_writer_sessions(evidence);
+    is_independent_reviewer(evidence, reviewer, &writers)
+}
+
+/// Evaluates whether the latest `prd_review` verdict is a current,
+/// independent approval of the current `prd` and `prd-review-findings`
+/// versions, uninvalidated and in strict version-sequence order.
+pub(crate) fn current_prd_review(evidence: &TodoEvidence) -> Result<&StampRecord, &'static str> {
+    let ledger = Ledger::new(evidence);
+    let Some(prd_ver) = ledger.current_version(artifact_names::PRD) else {
+        return Err("the todo has no `prd` artifact");
+    };
+    let invalidated_seq =
+        crate::evidence::latest_invalidation_seq(&evidence.stamps, PreparationReview::PrdReview);
+    if invalidated_seq.is_some_and(|inv| prd_ver.sequence <= inv) {
+        return Err("a substantive drift judgment invalidated the `prd` until it is rewritten");
+    }
+    let Some((stamp, verdict, target, report)) =
+        evidence.stamps.iter().rev().find_map(|s| match &s.fact {
+            StampFact::PreparationVerdict {
+                phase: PreparationReview::PrdReview,
+                verdict,
+                target,
+                report,
+            } => Some((s, *verdict, target, report)),
+            _ => None,
+        })
+    else {
+        return Err("no `prd_review` verdict is recorded");
+    };
+    if invalidated_seq.is_some_and(|inv| stamp.sequence <= inv) {
+        return Err("a later kickback or substantive drift invalidated the review");
+    }
+    if verdict != ReviewVerdict::Approve {
+        return Err("the latest review did not approve");
+    }
+    if target != &prd_ver.digest || prd_ver.sequence >= stamp.sequence {
+        return Err("the latest review judged other evidence");
+    }
+    let findings_current = ledger
+        .current_version(artifact_names::PRD_REVIEW_FINDINGS)
+        .is_some_and(|fv| &fv.digest == report && fv.sequence < stamp.sequence);
+    if !findings_current {
+        return Err("its findings have changed since the review");
+    }
+    if !is_independent_prd_reviewer(evidence, &stamp.actor) {
+        return Err(
+            "the latest `prd_review` verdict was not recorded by an independent reviewer session",
+        );
+    }
+    Ok(stamp)
+}
+
 /// Pure ledger view over a todo's evidence.
 struct Ledger<'e> {
     evidence: &'e TodoEvidence,
@@ -695,18 +769,6 @@ impl<'e> Ledger<'e> {
             .find_map(|(i, s)| pick(&s.fact).map(|v| (i, v)))
     }
 
-    fn latest_after<T>(
-        &self,
-        after: Option<usize>,
-        mut pick: impl FnMut(&'e StampFact) -> Option<T>,
-    ) -> Option<T> {
-        let start = after.map_or(0, |i| i + 1);
-        self.evidence.stamps[start..]
-            .iter()
-            .rev()
-            .find_map(|s| pick(&s.fact))
-    }
-
     fn latest_invalidation(&self, phase: PreparationReview) -> Option<usize> {
         let seq = crate::evidence::latest_invalidation_seq(&self.evidence.stamps, phase)?;
         self.evidence
@@ -717,14 +779,15 @@ impl<'e> Ledger<'e> {
 }
 
 /// The latest human approval of `gate` bound to the current `artifact`,
+/// returning its stamp sequence alongside attribution and target digest,
 /// unless a later invalidation at `revoked` cleared it. A peer approval
 /// recorded earlier satisfies no gate.
-fn current_approval<'e>(
+fn current_approval_with_seq<'e>(
     ledger: &Ledger<'e>,
     gate: ApprovalGate,
     artifact: &str,
     revoked: Option<usize>,
-) -> Option<(ApprovedBy, &'e ContentDigest)> {
+) -> Option<(u64, ApprovedBy, &'e ContentDigest)> {
     let (position, (by, target)) = ledger.latest_at(|fact| match fact {
         StampFact::Approval {
             gate: stamped,
@@ -737,17 +800,44 @@ fn current_approval<'e>(
     if revoked.is_some_and(|revoked| revoked > position) {
         return None;
     }
+    let at = ledger.at(position)?;
     let approved_current = ledger
         .history(artifact)
         .and_then(|versions| versions.last())
-        .zip(ledger.at(position))
-        .is_some_and(|(version, at)| version.sequence < at);
-    approved_current.then_some((by, target))
+        .is_some_and(|version| version.sequence < at);
+    approved_current.then_some((at, by, target))
+}
+
+/// The latest human approval of `gate` bound to the current `artifact`,
+/// unless a later invalidation at `revoked` cleared it. A peer approval
+/// recorded earlier satisfies no gate.
+fn current_approval<'e>(
+    ledger: &Ledger<'e>,
+    gate: ApprovalGate,
+    artifact: &str,
+    revoked: Option<usize>,
+) -> Option<(ApprovedBy, &'e ContentDigest)> {
+    let (_, by, target) = current_approval_with_seq(ledger, gate, artifact, revoked)?;
+    Some((by, target))
+}
+
+/// The current human PRD approval when backed by a standing current
+/// independent approving `prd_review` verdict that strictly precedes the
+/// approval in record order.
+fn current_prd_approval(evidence: &TodoEvidence) -> Option<(ApprovedBy, &ContentDigest)> {
+    let review = current_prd_review(evidence).ok()?;
+    let ledger = Ledger::new(evidence);
+    let prd = ledger.current(artifact_names::PRD)?;
+    let revoked = ledger.latest_invalidation(PreparationReview::PrdReview);
+    let (approval_seq, by, target) =
+        current_approval_with_seq(&ledger, ApprovalGate::Prd, artifact_names::PRD, revoked)?;
+    (target == prd && approval_seq > review.sequence).then_some((by, target))
 }
 
 /// Whether the todo's PRD approval invariant is satisfied. Features and any
-/// todo carrying a `prd` artifact require a human approval bound to the
-/// current `prd` version.
+/// todo carrying a `prd` artifact require both a current independent
+/// approving `prd_review` verdict and a subsequent human approval bound to
+/// the current `prd` version.
 pub fn prd_approval_satisfied(evidence: &TodoEvidence) -> bool {
     let ledger = Ledger::new(evidence);
     let requires_prd =
@@ -755,13 +845,22 @@ pub fn prd_approval_satisfied(evidence: &TodoEvidence) -> bool {
     if !requires_prd {
         return true;
     }
-    let Some(digest) = ledger.current(artifact_names::PRD) else {
-        return false;
-    };
-    let revoked = ledger.latest_invalidation(PreparationReview::PrdReview);
-    current_approval(&ledger, ApprovalGate::Prd, artifact_names::PRD, revoked)
-        .map(|(_, target)| target)
-        == Some(digest)
+    current_prd_approval(evidence).is_some()
+}
+
+/// Returns the current `prd` digest when an active todo has a standing
+/// current independent approving `prd_review` verdict and still awaits a
+/// subsequent human PRD approval (shared by `waiting_for_human_approval`
+/// and GitHub issue `**Awaiting approval:** prd` reflection).
+pub(crate) fn prd_waiting_for_human_approval(evidence: &TodoEvidence) -> Option<ContentDigest> {
+    if evidence.status != TodoStatus::Active {
+        return None;
+    }
+    current_prd_review(evidence).ok()?;
+    if current_prd_approval(evidence).is_some() {
+        return None;
+    }
+    Ledger::new(evidence).current(artifact_names::PRD).cloned()
 }
 
 /// The currently human-approved `task-plan` version identity (digest and
@@ -871,23 +970,6 @@ pub fn waiting_for_human_approval(evidence: &TodoEvidence, irreversible_sign_off
                 != Some(digest)
         })
     };
-    let prd_review = ledger.latest_after(
-        ledger.latest_invalidation(PreparationReview::PrdReview),
-        |fact| match fact {
-            StampFact::PreparationVerdict {
-                phase: PreparationReview::PrdReview,
-                verdict,
-                target,
-                report,
-            } => Some((verdict, target, report)),
-            _ => None,
-        },
-    );
-    let eligible_prd = prd_review.is_some_and(|(verdict, target, report)| {
-        *verdict == ReviewVerdict::Approve
-            && ledger.current(artifact_names::PRD) == Some(target)
-            && ledger.current(artifact_names::PRD_REVIEW_FINDINGS) == Some(report)
-    });
     let awaiting_pr_owner = evidence.owner_gate.as_ref().is_some_and(|gate| {
         if !gate.owner_gated || current_finalize_ready(evidence).is_some() {
             return false;
@@ -930,12 +1012,7 @@ pub fn waiting_for_human_approval(evidence: &TodoEvidence, irreversible_sign_off
             .unwrap_or(false);
         disposition_fresh && handoff_disposition(evidence, target, &empty_writers).is_ok()
     });
-    eligible_prd
-        && needs(
-            ApprovalGate::Prd,
-            artifact_names::PRD,
-            ledger.latest_invalidation(PreparationReview::PrdReview),
-        )
+    prd_waiting_for_human_approval(evidence).is_some()
         || (evidence.kind == TodoKind::Task
             && needs(ApprovalGate::Task, artifact_names::TASK_PLAN, None))
         || awaiting_pr_owner
@@ -1051,6 +1128,9 @@ pub(crate) fn finalize_handoff_pending(evidence: &TodoEvidence, observed: &Obser
     let Some(finalized) = current_finalize_ready(evidence) else {
         return false;
     };
+    if !prd_approval_satisfied(evidence) {
+        return false;
+    }
     let head = observed
         .branch_head
         .as_ref()
@@ -1263,18 +1343,37 @@ pub(crate) fn derive_ledger(
         ),
     ] {
         let invalidated = ledger.latest_invalidation(phase);
-        if let Some((verdict, target, report)) = ledger.latest_after(invalidated, |fact| match fact
+        let invalidated_seq = crate::evidence::latest_invalidation_seq(&evidence.stamps, phase);
+        let start = invalidated.map_or(0, |i| i + 1);
+        if let Some((stamp, verdict, target, report)) = evidence.stamps[start..]
+            .iter()
+            .rev()
+            .find_map(|s| match &s.fact {
+                StampFact::PreparationVerdict {
+                    phase: p,
+                    verdict,
+                    target,
+                    report,
+                } if *p == phase => Some((s, *verdict, target.clone(), report.clone())),
+                _ => None,
+            })
         {
-            StampFact::PreparationVerdict {
-                phase: p,
-                verdict,
-                target,
-                report,
-            } if *p == phase => Some((*verdict, target.clone(), report.clone())),
-            _ => None,
-        }) {
-            let current = ledger.current(target_art) == Some(&target)
-                && ledger.current(report_art) == Some(&report);
+            let current = if phase == PreparationReview::PrdReview {
+                let prd_current = ledger.current_version(target_art).is_some_and(|v| {
+                    v.digest == target
+                        && v.sequence < stamp.sequence
+                        && invalidated_seq.is_none_or(|inv| v.sequence > inv)
+                });
+                let findings_current = ledger
+                    .current_version(report_art)
+                    .is_some_and(|v| v.digest == report && v.sequence < stamp.sequence);
+                prd_current
+                    && findings_current
+                    && is_independent_prd_reviewer(evidence, &stamp.actor)
+            } else {
+                ledger.current(target_art) == Some(&target)
+                    && ledger.current(report_art) == Some(&report)
+            };
             preparation_reviews.push(ReviewFact {
                 phase: phase_name.to_owned(),
                 verdict,
@@ -1386,22 +1485,15 @@ pub(crate) fn derive_ledger(
             evidence.kind == TodoKind::Feature || ledger.current(artifact_names::PRD).is_some();
         if !requires_prd {
             ApprovalStatus::NotRequired
+        } else if let Some((by, target)) = current_prd_approval(evidence) {
+            ApprovalStatus::Approved {
+                by,
+                target_digest: target.clone(),
+            }
         } else {
-            let revoked = ledger.latest_invalidation(PreparationReview::PrdReview);
-            match (
-                ledger.current(artifact_names::PRD),
-                current_approval(&ledger, ApprovalGate::Prd, artifact_names::PRD, revoked),
-            ) {
-                (Some(digest), Some((by, target))) if target == digest => {
-                    ApprovalStatus::Approved {
-                        by,
-                        target_digest: target.clone(),
-                    }
-                }
-                (digest, _) => ApprovalStatus::Pending {
-                    approver: "human".to_owned(),
-                    target_digest: digest.cloned(),
-                },
+            ApprovalStatus::Pending {
+                approver: "human".to_owned(),
+                target_digest: ledger.current(artifact_names::PRD).cloned(),
             }
         }
     };
@@ -2707,5 +2799,182 @@ mod tests {
                 (slug, PrerequisiteStanding::Undelivered),
             ]
         );
+    }
+
+    #[test]
+    fn prd_approval_gate_requires_current_independent_review_and_subsequent_human_approval() {
+        let prd_verdict =
+            |verdict: ReviewVerdict, actor: Actor, seq: u64| crate::evidence::StampRecord {
+                source_comment_key: None,
+                fact: StampFact::PreparationVerdict {
+                    phase: PreparationReview::PrdReview,
+                    verdict,
+                    target: digest("prd-v1"),
+                    report: digest("findings-v1"),
+                },
+                at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
+                actor,
+                model: None,
+                eval_fingerprint: None,
+                role: None,
+                human_involved: None,
+                sequence: seq,
+                model_provenance: Default::default(),
+            };
+        let human_approval = |seq: u64| crate::evidence::StampRecord {
+            source_comment_key: None,
+            fact: StampFact::Approval {
+                gate: ApprovalGate::Prd,
+                by: ApprovedBy::Human,
+                target: digest("prd-v1"),
+                carried_from: None,
+                reasoning: None,
+                decision_words: None,
+                source_comment_url: None,
+                writers: None,
+                source_action: None,
+            },
+            at: jiff::Timestamp::from_second(1_800_000_000 + seq as i64).unwrap(),
+            actor: Actor::Session(session("orchestrator")),
+            model: None,
+            eval_fingerprint: None,
+            role: None,
+            human_involved: None,
+            sequence: seq,
+            model_provenance: Default::default(),
+        };
+
+        // 1. Human approval alone without prd_review does NOT satisfy the gate.
+        let mut unreviewed = todo(TodoKind::Feature)
+            .artifact(artifact_names::PRD, "prd-v1")
+            .artifact(artifact_names::PRD_REVIEW_FINDINGS, "findings-v1")
+            .build();
+        unreviewed.stamps.push(human_approval(10));
+        assert!(!prd_approval_satisfied(&unreviewed));
+        assert!(prd_waiting_for_human_approval(&unreviewed).is_none());
+
+        // 2. Non-independent reviewer (PRD writer, claimant, or Person) does NOT satisfy the gate.
+        let mut self_reviewed = todo(TodoKind::Feature)
+            .artifact(artifact_names::PRD, "prd-v1")
+            .artifact(artifact_names::PRD_REVIEW_FINDINGS, "findings-v1")
+            .claimed()
+            .build();
+        self_reviewed.stamps.push(prd_verdict(
+            ReviewVerdict::Approve,
+            Actor::Session(session("writer")),
+            10,
+        ));
+        self_reviewed.stamps.push(human_approval(11));
+        assert!(!prd_approval_satisfied(&self_reviewed));
+        assert!(prd_waiting_for_human_approval(&self_reviewed).is_none());
+
+        let mut person_reviewed = todo(TodoKind::Feature)
+            .artifact(artifact_names::PRD, "prd-v1")
+            .artifact(artifact_names::PRD_REVIEW_FINDINGS, "findings-v1")
+            .build();
+        person_reviewed.stamps.push(prd_verdict(
+            ReviewVerdict::Approve,
+            Actor::Person { name: "dev".into() },
+            10,
+        ));
+        person_reviewed.stamps.push(human_approval(11));
+        assert!(!prd_approval_satisfied(&person_reviewed));
+
+        // 3. Premature human approval recorded BEFORE the independent review does NOT auto-activate.
+        let mut out_of_order = todo(TodoKind::Feature)
+            .artifact(artifact_names::PRD, "prd-v1")
+            .artifact(artifact_names::PRD_REVIEW_FINDINGS, "findings-v1")
+            .build();
+        out_of_order.stamps.push(human_approval(10));
+        out_of_order.stamps.push(prd_verdict(
+            ReviewVerdict::Approve,
+            Actor::Session(session("independent-prd-reviewer")),
+            11,
+        ));
+        assert!(!prd_approval_satisfied(&out_of_order));
+        assert_eq!(
+            prd_waiting_for_human_approval(&out_of_order),
+            Some(digest("prd-v1"))
+        );
+
+        // 4. Independent review followed by human approval satisfies the gate.
+        let mut valid = todo(TodoKind::Feature)
+            .artifact(artifact_names::PRD, "prd-v1")
+            .artifact(artifact_names::PRD_REVIEW_FINDINGS, "findings-v1")
+            .claimed()
+            .build();
+        valid.stamps.push(prd_verdict(
+            ReviewVerdict::Approve,
+            Actor::Session(session("independent-prd-reviewer")),
+            10,
+        ));
+        assert_eq!(
+            prd_waiting_for_human_approval(&valid),
+            Some(digest("prd-v1"))
+        );
+        assert!(!prd_approval_satisfied(&valid));
+        valid.stamps.push(human_approval(11));
+        assert!(prd_approval_satisfied(&valid));
+        assert!(prd_waiting_for_human_approval(&valid).is_none());
+
+        // 5. Subsequent needs_work or rewritten findings closes the gate and finalize_handoff_pending.
+        let head = sha('f');
+        let observed = Observations {
+            branch_head: Some(head.clone()),
+            ..Default::default()
+        };
+        let mut with_finalize = valid.clone();
+        with_finalize
+            .stamps
+            .push(phase_stamp(StampFact::FinalizeReady { commit: head }, 12));
+        assert!(finalize_handoff_pending(&with_finalize, &observed));
+
+        let mut after_needs_work = with_finalize.clone();
+        after_needs_work.stamps.push(prd_verdict(
+            ReviewVerdict::NeedsWork,
+            Actor::Session(session("independent-prd-reviewer")),
+            13,
+        ));
+        assert!(!prd_approval_satisfied(&after_needs_work));
+        assert!(!finalize_handoff_pending(&after_needs_work, &observed));
+
+        // 6. Reverting PRD to identical bytes at a higher sequence invalidates both review and approval.
+        let mut reverted = valid.clone();
+        let prd_hist = reverted
+            .artifacts
+            .iter_mut()
+            .find(|a| a.name.as_str() == artifact_names::PRD)
+            .unwrap();
+        prd_hist.versions.push(ArtifactVersion {
+            digest: digest("prd-v1"),
+            writer: Actor::Session(session("writer")),
+            created: jiff::Timestamp::from_second(1_800_000_020).unwrap(),
+            derived_from: Vec::new(),
+            sequence: 15,
+            grounding: crate::evidence::Grounding::default(),
+        });
+        assert!(!prd_approval_satisfied(&reverted));
+        assert!(current_prd_review(&reverted).is_err());
+
+        // 7. Substantive PRD drift requires a PRD rewrite before a fresh review counts.
+        let mut drifted = valid;
+        drifted.stamps.push(phase_stamp(
+            StampFact::DriftReviewed {
+                artifact: crate::evidence::ArtifactName::new(artifact_names::PRD),
+                class: DriftClass::Substantive,
+                reason: "upstream changed".into(),
+                examined: digest("prd-v1"),
+                grounding: crate::evidence::Grounding::default(),
+            },
+            20,
+        ));
+        drifted.stamps.push(prd_verdict(
+            ReviewVerdict::Approve,
+            Actor::Session(session("independent-prd-reviewer")),
+            21,
+        ));
+        drifted.stamps.push(human_approval(22));
+        assert!(!prd_approval_satisfied(&drifted));
+        assert!(current_prd_review(&drifted).is_err());
     }
 }

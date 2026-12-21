@@ -64,6 +64,7 @@ shape). GitHub-attributed decisions recorded by the todo's orchestrator via
 recorded them; replaying the same `(todo_id, source_comment_key)` is refused
 without duplicating the decision.
 
+<!-- planned-change:enforce-prd-review-approval-gate -->
 A completion stamp releases the caller's open workspace or child attempt in the
 same transaction. A workspace attempt requires the bound worktree and branch
 at a clean head. A worktree-less attempt has no Git placement to check. An
@@ -71,6 +72,16 @@ unchanged replay returns its retained stamp. A caller without an open attempt
 can record the fact without releasing anyone else's attempt. A structural
 holder accepts completion or replay of its own bound attempt through
 `--role-complete`.
+<!-- change:enforce-prd-review-approval-gate -->
+A completion stamp releases the caller's open workspace or child attempt in the
+same transaction. A workspace attempt requires the bound worktree and branch
+at a clean head. A worktree-less attempt has no Git placement to check. An
+unchanged replay returns its retained stamp, except that a `prd_review` verdict
+replays only while that retained stamp remains the latest current `prd_review`
+verdict. A caller without an open attempt can record the fact without releasing
+anyone else's attempt. A structural holder accepts completion or replay of its
+own bound attempt through `--role-complete`.
+<!-- /planned-change:enforce-prd-review-approval-gate -->
 
 ### Stamp forms
 
@@ -88,6 +99,7 @@ commit and leaves a recurring task active. Error retains the reason for
 the existing failure hold and notification path. A late receipt cannot
 reopen a closed run or change a subsequent claim.
 
+<!-- planned-change:enforce-prd-review-approval-gate -->
 | Command suffix after `instrukt todo stamp <slug>` | Bound evidence and result |
 | --- | --- |
 | `--verdict approve\|needs_work --phase prd_review\|architecture_review\|plan_review` | Current phase target and findings digest. |
@@ -110,6 +122,30 @@ reopen a closed run or change a subsequent claim.
 | `--task-outcome success\|error [--reason <text>] [--occurrence <RFC 3339>]` | Result of the caller's current execution. An error has a reason. |
 | `--prd-approved\|--task-approved\|--irreversible-sign-off --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (preparation digest for `--irreversible-sign-off`), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped words read live from GitHub (`approvals`, Command boundary). |
 | `--request-changes <prd\|task\|irreversibility> --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (when present), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped comment text as `reason`. |
+<!-- change:enforce-prd-review-approval-gate -->
+| Command suffix after `instrukt todo stamp <slug>` | Bound evidence and result |
+| --- | --- |
+| `--verdict approve\|needs_work --phase prd_review\|architecture_review\|plan_review` | Current phase target and findings digest. For `prd_review`, both `approve` and `needs_work` require an independent reviewer session (distinct from the claimant, drivers, retained `prd` writers, and sessions that moved the workspace head) with an unchanged head on any completing attempt. |
+| `--verdict approve\|changes_requested --phase build_review [--commit <sha>]` | Exact commit and current `review-findings` digest. Both `approve` and `changes_requested` require an independent session; `--commit <sha>` admits post-attempt co-review revisions while the canonical branch does not contain `<sha>` under revision-order and non-no-op rules below. |
+| `--architecture-skipped <reason>` | Applicable item and recorded reason. |
+| `--diagnosis-settled` | Current diagnosis digest. |
+| `--diagnosis-unresolved --reason <text>` | Current diagnosis and the unresolved reason. Establishes the dispatch hold. |
+| `--drift-reviewed <artifact> cosmetic\|substantive <reason>` | Artifact, classification, reason, digest and current grounding. |
+| `--intent-checked [--conversation <runtime:id>]` | Current `input` digest, checking actor and supplied conversation when present. |
+| `--irreversible <true\|false> --reason <text>` | Per-todo irreversibility classification (`true` or `false`) and non-blank reason, attributed to the recording actor. Refused on `kind: task` and on blank reason. Does not release an open attempt; latest stamp determines current classification. |
+| `--irreversible-sign-off --by human [--session <runtime:id>]` | Current preparation digest, recorded as a human irreversibility sign-off from a local session (`approvals`, Command boundary). Refused on `kind: task`, when unclassified as irreversible, or on a GitHub-mention turn. Never carried (`--carry-from` refused). |
+| `--kickback --reason <text>` | Current input, invalidated plan and affected review evidence. |
+| `--build-started` | Original base commit and optional current `implementation-plan` digest (omitted on plan-free continuing-owner repository todos; refused on `kind: task`). Requires a current independent approving `prd_review` verdict paired with a subsequent human PRD approval when a PRD gate applies, and, when `workflow.irreversible_sign_off` is on and the todo is classified irreversible, a current human irreversibility sign-off; on any continuing-owner repository todo not yet waiting for sign-off, records an internal `irreversibility_wait` stamp bound to the current preparation digest before refusing. |
+| `--build-complete` | Current commit. A later build-completion stamp clears recorded finalize readiness. |
+| `--role-complete` | Completion, with role and attempt number when bound and Git coordinates when the bound attempt has a workspace. |
+| `--deferrals-processed` | Current deferrals digest. |
+| `--finalize-ready` | Exact integration candidate. Requires the three integrity checks (including current independent `prd_review` approval with subsequent human PRD approval when a PRD gate applies, and current human irreversibility sign-off when `workflow.irreversible_sign_off` is on and the todo is classified irreversible) and appends `workflow.finalized` in the same transaction. |
+| `--verification pass\|fail\|blocked\|tier_0_skip\|hotfix_deferred [--follow-up <slug>]` | Exact commit and current `verification-findings` digest. A pass requires an independent session. |
+| `--task-firing-started [--occurrence <RFC 3339>]` | Due occurrence and start. Requires human task-plan approval. |
+| `--task-outcome success\|error [--reason <text>] [--occurrence <RFC 3339>]` | Result of the caller's current execution. An error has a reason. |
+| `--prd-approved\|--task-approved\|--irreversible-sign-off --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (preparation digest for `--irreversible-sign-off`; `--prd-approved` requires a current independent approving `prd_review` verdict), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped words read live from GitHub (`approvals`, Command boundary). |
+| `--request-changes <prd\|task\|irreversibility> --github-comment <comment-key> [--digest <prefix>] [--comment-digest <prefix>]` | Current gate digest (when present), GitHub author identity, `source_comment_key`, `source_comment_url`, `writers`, and HTML-comment-stripped comment text as `reason`. |
+<!-- /planned-change:enforce-prd-review-approval-gate -->
 
 ### Preparation digest
 
