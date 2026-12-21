@@ -849,6 +849,8 @@ fn uc_ima1_strips_html_excludes_attachments_uses_public_docs_and_saves_guest_bou
             html: None,
             received_at: Some("2026-12-21T13:56:00Z".into()),
             attachment_count: 0,
+            headers: std::collections::BTreeMap::new(),
+            auto_submitted: None,
         },
         &deps,
         &harness.meter,
@@ -997,6 +999,8 @@ fn uc_ima2_bounds_review_to_one_rewrite_and_skips_review_when_disabled() -> Test
         html: None,
         received_at: Some("2026-12-21T14:00:00Z".into()),
         attachment_count: 0,
+        headers: std::collections::BTreeMap::new(),
+        auto_submitted: None,
     };
 
     let outcome_on = process_inbound_message(
@@ -1184,6 +1188,8 @@ fn uc_ima3_sends_outside_jail_independently_of_review_and_revalidates_hard_switc
         html: None,
         received_at: Some("2026-12-21T14:05:00Z".into()),
         attachment_count: 0,
+        headers: std::collections::BTreeMap::new(),
+        auto_submitted: None,
     };
 
     let outcome = process_inbound_message(
@@ -1299,6 +1305,8 @@ fn uc_ima3_sends_outside_jail_independently_of_review_and_revalidates_hard_switc
             html: None,
             received_at: Some("2026-12-21T14:06:00Z".into()),
             attachment_count: 0,
+            headers: std::collections::BTreeMap::new(),
+            auto_submitted: None,
         },
         &deps,
         &harness.meter,
@@ -1366,6 +1374,8 @@ fn uc_ima4_fails_closed_on_unsafe_or_unsettled_screening_with_metadata_only_aler
         html: None,
         received_at: Some("2026-12-21T14:10:00Z".into()),
         attachment_count: 0,
+        headers: std::collections::BTreeMap::new(),
+        auto_submitted: None,
     };
     let out_unsafe = process_inbound_message(
         &harness.home,
@@ -1404,6 +1414,8 @@ fn uc_ima4_fails_closed_on_unsafe_or_unsettled_screening_with_metadata_only_aler
         html: None,
         received_at: Some("2026-12-21T14:11:00Z".into()),
         attachment_count: 0,
+        headers: std::collections::BTreeMap::new(),
+        auto_submitted: None,
     };
     let out_unsettled = process_inbound_message(
         &harness.home,
@@ -1434,6 +1446,8 @@ fn uc_ima4_fails_closed_on_unsafe_or_unsettled_screening_with_metadata_only_aler
         html: None,
         received_at: Some("2026-12-21T14:12:00Z".into()),
         attachment_count: 0,
+        headers: std::collections::BTreeMap::new(),
+        auto_submitted: None,
     };
     let first_attempt = process_inbound_message(
         &harness.home,
@@ -1620,6 +1634,8 @@ fn uc_ima5_isolates_company_knowledge_and_procedure_overrides_and_excludes_perso
         html: None,
         received_at: Some("2026-12-21T14:20:00Z".into()),
         attachment_count: 0,
+        headers: std::collections::BTreeMap::new(),
+        auto_submitted: None,
     };
 
     process_inbound_message(
@@ -1896,5 +1912,188 @@ fn helpdesk_db_v3_migrates_forward_to_v4_and_supports_email_responder_gdpr_expor
         )?
         .is_none()
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Automated / self-originated suppression & 24h per-sender loop cap
+// ---------------------------------------------------------------------
+
+#[test]
+fn send_mode_suppresses_automated_mail_and_caps_headerless_reply_loops() -> TestResult {
+    let mcp_server = LoopbackMailboxMcpServer::start(vec![
+        json!({
+            "id": "msg-self",
+            "thread_id": "thr-self",
+            "from": "orders@acme.example",
+            "subject": "Copy of sent reply",
+            "text": "Our own outbound reply.",
+            "received_at": "2026-12-21T15:00:00Z",
+        }),
+        json!({
+            "id": "msg-auto-hdr",
+            "thread_id": "thr-auto-hdr",
+            "from": "tickets@supplier.example",
+            "subject": "Ticket #99 received",
+            "text": "Automatic acknowledgement.",
+            "received_at": "2026-12-21T15:01:00Z",
+            "headers": {"Auto-Submitted": "auto-replied"},
+        }),
+        json!({
+            "id": "msg-bounce",
+            "thread_id": "thr-bounce",
+            "from": "MAILER-DAEMON@relay.example",
+            "subject": "Undelivered Mail Returned to Sender",
+            "text": "User unknown.",
+            "received_at": "2026-12-21T15:02:00Z",
+            "headers": [{"name": "Return-Path", "value": "<>"}],
+        }),
+    ])?;
+
+    let harness = MailTestHarness::build(&[CompanySpec {
+        slug: "acme",
+        email_doctrine: "# Acme Doctrine\nAnswer concisely.",
+        internal_secret: "ACME_SECRET",
+        custom_procedure: None,
+        company_yaml: base_company_yaml(
+            "acme",
+            &mcp_server.url,
+            "orders@acme.example",
+            "send",
+            "    review: false\n",
+            "",
+            true,
+        ),
+    }])?;
+
+    let driver = Arc::new(ScriptedDriver::new(Box::new(move |_spec, callbacks| {
+        let res = callbacks.on_tool_call(ProxyCallRequest {
+            kind: "cli".into(),
+            target: EMAIL_DRAFT_TOOL.into(),
+            arguments: json!({"body": "Thanks for your message."}),
+        });
+        assert!(res.ok, "{}", res.output);
+        Ok(AttemptResult {
+            container_id: "fake-jail".into(),
+            reply_text: "ok".into(),
+            streamed_any_text: false,
+        })
+    })));
+    let alerts = Arc::new(RecordingAlertSink::default());
+    let deps = EmailResponderDeps {
+        driver: driver.clone(),
+        jail_mcp_executor: Arc::new(CompanyMcpToolExecutor),
+        mailbox_mcp: Arc::new(CompanyMailboxMcp),
+        screening: Some(Arc::new(RecordingScreening::new(ScreeningOutcome::Safe))),
+        alerts: alerts.clone(),
+        activity_sink: Arc::new(RecordingActivitySink::default()),
+        clock: Arc::clone(&harness.clock),
+    };
+
+    let company = harness
+        .admitted
+        .company(&ProjectSlug::parse("acme")?)
+        .ok_or("missing acme")?;
+    let responder = &company.email_responders[0];
+
+    // 1. Self-originated, Auto-Submitted, and bounce DSN messages via MCP sweep
+    //    must be suppressed with ZERO jailed turns, ZERO drafts, ZERO sends.
+    let outcomes = sweep_company_responder(
+        &harness.home,
+        &harness.env,
+        company,
+        responder,
+        &deps,
+        &harness.meter,
+    )?;
+    assert_eq!(
+        outcomes,
+        vec![
+            ProcessedEmailOutcome::SkippedAutomated {
+                reason: "self_originated"
+            },
+            ProcessedEmailOutcome::SkippedAutomated {
+                reason: "auto_submitted"
+            },
+            ProcessedEmailOutcome::SkippedAutomated {
+                reason: "null_return_path_dsn"
+            },
+        ]
+    );
+    assert_eq!(driver.turn_count.load(Ordering::SeqCst), 0);
+    assert!(mcp_server.calls_for("create_reply_draft").is_empty());
+    assert!(mcp_server.calls_for("send_draft").is_empty());
+
+    // Re-sweeping the same automated messages skips them cleanly via durable receipt.
+    let resweep = sweep_company_responder(
+        &harness.home,
+        &harness.env,
+        company,
+        responder,
+        &deps,
+        &harness.meter,
+    )?;
+    assert_eq!(
+        resweep,
+        vec![
+            ProcessedEmailOutcome::SkippedAlreadyAutomated,
+            ProcessedEmailOutcome::SkippedAlreadyAutomated,
+            ProcessedEmailOutcome::SkippedAlreadyAutomated,
+        ]
+    );
+
+    // 2. A headerless auto-acknowledger using a normal-looking sender address
+    //    is bounded at 3 automatic sends in 24h; the 4th message stays drafted
+    //    and triggers a metadata-only loop-suppression staff alert.
+    for i in 1..=4 {
+        let msg = RawInboundEmail {
+            id: format!("msg-loop-{i}"),
+            thread_id: format!("thr-loop-{i}"),
+            from: "tickets@headerless-supplier.example".into(),
+            subject: format!("LOOP_SUBJECT_CANARY_{i}"),
+            text: Some(format!("LOOP_BODY_CANARY_{i} Thank you for contacting us.")),
+            html: None,
+            received_at: Some("2026-12-21T15:10:00Z".into()),
+            attachment_count: 0,
+            headers: std::collections::BTreeMap::new(),
+            auto_submitted: None,
+        };
+        let out = process_inbound_message(
+            &harness.home,
+            &harness.env,
+            company,
+            responder,
+            &msg,
+            &deps,
+            &harness.meter,
+        )?;
+        if i <= 3 {
+            assert!(
+                matches!(out, ProcessedEmailOutcome::Sent { .. }),
+                "send #{i} within cap must proceed, got {out:?}"
+            );
+        } else {
+            assert!(
+                matches!(out, ProcessedEmailOutcome::Drafted { .. }),
+                "send #4 exceeding 24h cap must stay drafted, got {out:?}"
+            );
+        }
+    }
+    assert_eq!(mcp_server.calls_for("send_draft").len(), 3);
+    assert_eq!(mcp_server.calls_for("create_reply_draft").len(), 4);
+
+    let recorded_alerts = alerts.alerts.lock().map(|g| g.clone()).unwrap_or_default();
+    assert_eq!(recorded_alerts.len(), 1);
+    assert_eq!(
+        recorded_alerts[0].kind,
+        StaffAlertKind::AutoSendLoopSuppressed {
+            recent_sends: 3,
+            window_hours: 24,
+        }
+    );
+    let rendered = recorded_alerts[0].render_metadata_only();
+    assert!(rendered.contains("orders@acme.example"));
+    assert!(!rendered.contains("LOOP_SUBJECT_CANARY"));
+    assert!(!rendered.contains("LOOP_BODY_CANARY"));
     Ok(())
 }

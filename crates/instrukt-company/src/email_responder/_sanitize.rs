@@ -2,6 +2,8 @@
 //! strips HTML to plain text via `html5gum`, and validates envelope metadata
 //! (`project/instrukt/spec/feature/company/inbound-mail-answering`, `UC-IMA1`, `UC-IMA4`).
 
+use std::collections::BTreeMap;
+
 use html5gum::{Token, Tokenizer};
 use thiserror::Error;
 
@@ -18,6 +20,11 @@ pub struct RawInboundEmail {
     /// Count of attachments reported by the mailbox server (contents are never
     /// fetched, parsed, or passed into the jail).
     pub attachment_count: usize,
+    /// Optional lowercased email headers surfaced by the mailbox MCP server
+    /// (for example `auto-submitted`, `precedence`, `list-id`, `return-path`).
+    pub headers: BTreeMap<String, String>,
+    /// Optional direct RFC 3834 `Auto-Submitted` value surfaced by the server.
+    pub auto_submitted: Option<String>,
 }
 
 /// Sanitized plain-text email ready for untrusted-text screening and (only if
@@ -290,6 +297,115 @@ pub fn sanitize_inbound_email(
     })
 }
 
+/// Standard non-human, bounce, or no-reply sender local parts that must never
+/// receive automated replies.
+const AUTOMATED_LOCAL_PARTS: &[&str] = &[
+    "mailer-daemon",
+    "postmaster",
+    "bounce",
+    "bounces",
+    "noreply",
+    "no-reply",
+    "donotreply",
+    "do-not-reply",
+    "autoreply",
+    "auto-reply",
+    "autoresponder",
+    "daemon",
+    "notifications",
+];
+
+fn header_value<'a>(raw: &'a RawInboundEmail, name: &str) -> Option<&'a str> {
+    raw.headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim())
+}
+
+fn is_automated_local_part(sender_email: &str) -> bool {
+    let Some((local, _)) = sender_email.split_once('@') else {
+        return false;
+    };
+    let lower = local.to_ascii_lowercase();
+    AUTOMATED_LOCAL_PARTS.iter().any(|token| {
+        lower == *token
+            || lower
+                .strip_prefix(token)
+                .is_some_and(|rest| rest.starts_with(['+', '-', '.']))
+    })
+}
+
+/// Deterministically classifies self-originated, RFC 3834 auto-generated,
+/// mailing-list, bounce/DSN, and no-reply inbound mail so automated senders
+/// never trigger reply loops or LLM spend (`UC-IMA3`).
+///
+/// Returns `Some(reason)` when the message must be suppressed without drafting
+/// or sending, and `None` for ordinary human correspondence.
+pub fn detect_automated_or_self_mail(
+    responder_mailbox: &str,
+    company_outbound_addresses: &[String],
+    sender_email: &str,
+    raw: &RawInboundEmail,
+) -> Option<&'static str> {
+    if sender_email.eq_ignore_ascii_case(responder_mailbox.trim())
+        || company_outbound_addresses
+            .iter()
+            .any(|addr| sender_email.eq_ignore_ascii_case(addr.trim()))
+    {
+        return Some("self_originated");
+    }
+
+    let auto_submitted = raw
+        .auto_submitted
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .or_else(|| header_value(raw, "auto-submitted").filter(|v| !v.is_empty()));
+    if let Some(val) = auto_submitted
+        && !val.eq_ignore_ascii_case("no")
+    {
+        return Some("auto_submitted");
+    }
+
+    if let Some(prec) = header_value(raw, "precedence") {
+        let lower = prec.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "auto_reply" | "auto-reply" | "bulk" | "junk" | "list"
+        ) {
+            return Some("automated_precedence");
+        }
+    }
+
+    if header_value(raw, "x-auto-response-suppress").is_some_and(|v| !v.is_empty())
+        || header_value(raw, "x-autoreply").is_some_and(|v| {
+            let l = v.to_ascii_lowercase();
+            matches!(l.as_str(), "yes" | "true" | "1")
+        })
+        || header_value(raw, "x-autorespond").is_some()
+    {
+        return Some("auto_response_header");
+    }
+
+    if header_value(raw, "list-id").is_some_and(|v| !v.is_empty())
+        || header_value(raw, "list-unsubscribe").is_some_and(|v| !v.is_empty())
+    {
+        return Some("mailing_list");
+    }
+
+    if let Some(rp) = header_value(raw, "return-path")
+        && (rp.is_empty() || rp == "<>")
+    {
+        return Some("null_return_path_dsn");
+    }
+
+    if is_automated_local_part(sender_email) {
+        return Some("automated_sender");
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,7 +428,82 @@ mod tests {
             html: Some("<style>.x{}</style><!-- comment -->".into()),
             received_at: Some("2026-12-21T10:00:00Z".into()),
             attachment_count: 2,
+            headers: BTreeMap::new(),
+            auto_submitted: None,
         };
         assert_eq!(sanitize_inbound_email(&raw), Err(SanitizeError::EmptyBody));
+    }
+
+    #[test]
+    fn classifies_self_and_automated_mail_while_admitting_human_mail() {
+        let base = RawInboundEmail {
+            id: "msg-2".into(),
+            thread_id: "thr-2".into(),
+            from: "buyer@customer.example".into(),
+            subject: "Question".into(),
+            text: Some("Hi".into()),
+            html: None,
+            received_at: None,
+            attachment_count: 0,
+            headers: BTreeMap::new(),
+            auto_submitted: None,
+        };
+        assert_eq!(
+            detect_automated_or_self_mail(
+                "support@acme.example",
+                &["outbound@acme.example".into()],
+                "buyer@customer.example",
+                &base
+            ),
+            None
+        );
+        assert_eq!(
+            detect_automated_or_self_mail(
+                "support@acme.example",
+                &[],
+                "support@acme.example",
+                &base
+            ),
+            Some("self_originated")
+        );
+        assert_eq!(
+            detect_automated_or_self_mail(
+                "support@acme.example",
+                &[],
+                "mailer-daemon@provider.example",
+                &base
+            ),
+            Some("automated_sender")
+        );
+        let mut auto_hdr = base.clone();
+        auto_hdr
+            .headers
+            .insert("Auto-Submitted".into(), "auto-replied".into());
+        assert_eq!(
+            detect_automated_or_self_mail(
+                "support@acme.example",
+                &[],
+                "tickets@supplier.example",
+                &auto_hdr
+            ),
+            Some("auto_submitted")
+        );
+        let mut explicit_human = base.clone();
+        explicit_human.auto_submitted = Some("no".into());
+        assert_eq!(
+            detect_automated_or_self_mail(
+                "support@acme.example",
+                &[],
+                "buyer@customer.example",
+                &explicit_human
+            ),
+            None
+        );
+        let mut dsn = base;
+        dsn.headers.insert("Return-Path".into(), "<>".into());
+        assert_eq!(
+            detect_automated_or_self_mail("support@acme.example", &[], "post@relay.example", &dsn),
+            Some("null_return_path_dsn")
+        );
     }
 }

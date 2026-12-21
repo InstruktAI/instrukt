@@ -91,6 +91,8 @@ pub struct EmailListToolConfig {
     pub html_field: String,
     pub received_at_field: String,
     pub attachments_field: String,
+    pub headers_field: String,
+    pub auto_submitted_field: String,
 }
 
 impl Default for EmailListToolConfig {
@@ -109,6 +111,8 @@ impl Default for EmailListToolConfig {
             html_field: "html".into(),
             received_at_field: "received_at".into(),
             attachments_field: "attachments".into(),
+            headers_field: "headers".into(),
+            auto_submitted_field: "auto_submitted".into(),
         }
     }
 }
@@ -343,9 +347,21 @@ fn check_list_tool(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
         let k_str = key_text(k);
         let at = join(path, &k_str);
         match k_str.as_str() {
-            "name" | "mailbox_arg" | "cursor_arg" | "messages_field" | "cursor_field"
-            | "id_field" | "thread_id_field" | "from_field" | "subject_field" | "text_field"
-            | "html_field" | "received_at_field" | "attachments_field" => {
+            "name"
+            | "mailbox_arg"
+            | "cursor_arg"
+            | "messages_field"
+            | "cursor_field"
+            | "id_field"
+            | "thread_id_field"
+            | "from_field"
+            | "subject_field"
+            | "text_field"
+            | "html_field"
+            | "received_at_field"
+            | "attachments_field"
+            | "headers_field"
+            | "auto_submitted_field" => {
                 check_non_blank_str(v, &at, out);
             }
             _ => out.push(finding(
@@ -906,6 +922,8 @@ pub(super) fn parse_email_responders(
                 html_field: str_or(lm, "html_field", &d.html_field),
                 received_at_field: str_or(lm, "received_at_field", &d.received_at_field),
                 attachments_field: str_or(lm, "attachments_field", &d.attachments_field),
+                headers_field: str_or(lm, "headers_field", &d.headers_field),
+                auto_submitted_field: str_or(lm, "auto_submitted_field", &d.auto_submitted_field),
             }
         } else {
             EmailListToolConfig::default()
@@ -965,6 +983,54 @@ pub(super) fn email_responders_schema() -> serde_json::Value {
     let single_line = serde_json::json!({
         "type": "string",
         "pattern": NON_BLANK_PATTERN,
+    });
+    let list_schema = serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "name": single_line,
+            "mailbox_arg": single_line,
+            "cursor_arg": single_line,
+            "messages_field": single_line,
+            "cursor_field": single_line,
+            "id_field": single_line,
+            "thread_id_field": single_line,
+            "from_field": single_line,
+            "subject_field": single_line,
+            "text_field": single_line,
+            "html_field": single_line,
+            "received_at_field": single_line,
+            "attachments_field": single_line,
+            "headers_field": single_line,
+            "auto_submitted_field": single_line
+        }
+    });
+    let draft_schema = serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "name": single_line,
+            "mailbox_arg": single_line,
+            "thread_id_arg": single_line,
+            "in_reply_to_arg": single_line,
+            "to_arg": single_line,
+            "subject_arg": single_line,
+            "body_arg": single_line,
+            "idempotency_key_arg": single_line,
+            "draft_id_field": single_line
+        }
+    });
+    let send_schema = serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+            "name": single_line,
+            "mailbox_arg": single_line,
+            "draft_id_arg": single_line,
+            "thread_id_arg": single_line,
+            "idempotency_key_arg": single_line
+        }
     });
     serde_json::json!({
         "type": "object",
@@ -1037,52 +1103,9 @@ pub(super) fn email_responders_schema() -> serde_json::Value {
                     "additionalProperties": false,
                     "description": "Provider-agnostic MCP tool and field mappings for list, draft, and optional host-side send operations.",
                     "properties": {
-                        "list": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                                "name": single_line,
-                                "mailbox_arg": single_line,
-                                "cursor_arg": single_line,
-                                "messages_field": single_line,
-                                "cursor_field": single_line,
-                                "id_field": single_line,
-                                "thread_id_field": single_line,
-                                "from_field": single_line,
-                                "subject_field": single_line,
-                                "text_field": single_line,
-                                "html_field": single_line,
-                                "received_at_field": single_line,
-                                "attachments_field": single_line
-                            }
-                        },
-                        "draft": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                                "name": single_line,
-                                "mailbox_arg": single_line,
-                                "thread_id_arg": single_line,
-                                "in_reply_to_arg": single_line,
-                                "to_arg": single_line,
-                                "subject_arg": single_line,
-                                "body_arg": single_line,
-                                "idempotency_key_arg": single_line,
-                                "draft_id_field": single_line
-                            }
-                        },
-                        "send": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "required": ["name"],
-                            "properties": {
-                                "name": single_line,
-                                "mailbox_arg": single_line,
-                                "draft_id_arg": single_line,
-                                "thread_id_arg": single_line,
-                                "idempotency_key_arg": single_line
-                            }
-                        }
+                        "list": list_schema,
+                        "draft": draft_schema,
+                        "send": send_schema
                     }
                 }
             }

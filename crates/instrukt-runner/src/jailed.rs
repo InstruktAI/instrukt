@@ -55,8 +55,9 @@ pub use _container::{
 };
 pub use _email_responder_store::{
     EmailMessageStatus, EmailResponderMessageRecord, RecordDraftedEmail, RecordUnsafeEmail,
-    load_email_responder_cursor, load_email_responder_message, record_email_drafted,
-    record_email_screened_unsafe, record_email_sent, save_email_responder_cursor,
+    count_recent_email_sends_for_sender, load_email_responder_cursor, load_email_responder_message,
+    record_email_drafted, record_email_screened_unsafe, record_email_sent,
+    record_email_skipped_automated, save_email_responder_cursor,
 };
 pub use _gateway::{
     GatewayError, GatewayFailureKind, GatewayRequest, GatewayResponse, canonical_origin,

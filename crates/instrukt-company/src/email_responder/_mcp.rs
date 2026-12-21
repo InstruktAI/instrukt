@@ -276,6 +276,36 @@ impl MailboxMcpPort for CompanyMailboxMcp {
                 Some(Value::Number(n)) => usize::try_from(n.as_u64().unwrap_or(0)).unwrap_or(0),
                 _ => 0,
             };
+            let mut headers = std::collections::BTreeMap::new();
+            match obj.get(&cfg.headers_field) {
+                Some(Value::Object(map)) => {
+                    for (k, v) in map {
+                        if let Some(text) = v.as_str() {
+                            headers.insert(k.to_ascii_lowercase(), text.to_owned());
+                        }
+                    }
+                }
+                Some(Value::Array(items)) => {
+                    for entry in items {
+                        if let Some(m) = entry.as_object()
+                            && let Some(name) = m
+                                .get("name")
+                                .or_else(|| m.get("key"))
+                                .and_then(Value::as_str)
+                            && let Some(val) = m.get("value").and_then(Value::as_str)
+                        {
+                            headers.insert(name.to_ascii_lowercase(), val.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let auto_submitted = obj
+                .get(&cfg.auto_submitted_field)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             messages.push(RawInboundEmail {
                 id,
                 thread_id,
@@ -285,6 +315,8 @@ impl MailboxMcpPort for CompanyMailboxMcp {
                 html,
                 received_at,
                 attachment_count,
+                headers,
+                auto_submitted,
             });
         }
         Ok(ListedMailboxPage {

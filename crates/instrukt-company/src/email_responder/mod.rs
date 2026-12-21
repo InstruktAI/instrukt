@@ -20,17 +20,17 @@
 
 mod _alerts;
 mod _mcp;
+mod _prompt;
 mod _sanitize;
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_core::config::{
-    Admitted, AdmittedCompany, Configuration, EmailResponderConfig, EmailResponderMode, Env,
+    Admitted, AdmittedCompany, Configuration, EmailAdmission, EmailResponderConfig,
+    EmailResponderMode, Env,
 };
-use instrukt_core::docs::{
-    GetRequest, IndexRequest, JailDocsOp, JailSpec, JailTool, ReadAccess, Taxonomy,
-};
+use instrukt_core::docs::{JailDocsOp, JailSpec, JailTool};
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
 use instrukt_outside::{CallMeter, Gate};
@@ -39,9 +39,9 @@ use instrukt_runner::jailed::{
     ActivitySink, CompanyMcpToolExecutor, ContainerDriver, DockerContainerDriver, EMAIL_DRAFT_TOOL,
     EMAIL_REVIEW_VERDICT_TOOL, EmailMessageStatus, HelpdeskStore, JailedRuntime, McpToolExecutor,
     NullActivitySink, RecordDraftedEmail, RecordUnsafeEmail, ReviewVerdictKind, TurnAdmission,
-    load_email_responder_cursor, load_email_responder_message, record_email_drafted,
-    record_email_screened_unsafe, record_email_sent, resolve_jailed_procedure,
-    save_email_responder_cursor,
+    count_recent_email_sends_for_sender, load_email_responder_cursor, load_email_responder_message,
+    record_email_drafted, record_email_screened_unsafe, record_email_sent,
+    record_email_skipped_automated, resolve_jailed_procedure, save_email_responder_cursor,
 };
 use jiff::Timestamp;
 
@@ -52,18 +52,26 @@ pub use _mcp::{
     CompanyMailboxMcp, CreateDraftRequest, ListedMailboxPage, MailboxMcpPort, SendDraftRequest,
     idempotency_key,
 };
+pub use _prompt::COMPANY_EMAIL_BASELINE_SECTION;
+use _prompt::{
+    format_author_turn_input, format_reviewer_turn_input, format_rewrite_turn_input,
+    load_public_email_baseline,
+};
 pub use _sanitize::{
-    RawInboundEmail, SanitizeError, SanitizedInboundEmail, extract_sender_email,
-    sanitize_inbound_email, strip_html_to_plain_text,
+    RawInboundEmail, SanitizeError, SanitizedInboundEmail, detect_automated_or_self_mail,
+    extract_sender_email, sanitize_inbound_email, strip_html_to_plain_text,
 };
 
 const SCREENING_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Canonical relative snippet path within a company repository holding its
-/// `public` email answering doctrine and standard reply examples
-/// (`docs/project/design/email-answering.md` and/or
-/// `docs/project/design/email-answering/*.md`, `visibility: public`).
-pub const COMPANY_EMAIL_BASELINE_SECTION: &str = "design/email-answering";
+/// Rolling window (hours) for the per-sender automatic-send loop guard in
+/// `send` mode.
+pub const AUTO_SEND_LOOP_WINDOW_HOURS: u64 = 24;
+
+/// Maximum automatic sends permitted to the same external sender within
+/// [`AUTO_SEND_LOOP_WINDOW_HOURS`] before further replies stay drafted and
+/// alert staff (prevents unbounded loops with headerless auto-acknowledgers).
+pub const MAX_AUTO_SENDS_PER_SENDER_24H: u64 = 3;
 
 /// Injectable runtime dependencies for inbound email answering (production uses
 /// Docker + real company MCP + `TextScreening` + real connector/SMTP alerts;
@@ -104,6 +112,10 @@ pub enum ProcessedEmailOutcome {
     SkippedAlreadySent,
     SkippedAlreadyDrafted,
     SkippedAlreadyScreenedUnsafe,
+    SkippedAlreadyAutomated,
+    SkippedAutomated {
+        reason: &'static str,
+    },
     FailedClosed {
         category: &'static str,
     },
@@ -170,192 +182,6 @@ fn verify_reviewer_jail_ceiling(jail: &JailSpec) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-/// Resolves the company's canonical published `public` email-answering
-/// baseline section (`project/company-<name>/design/email-answering` and any
-/// `public` sub-snippets under `project/company-<name>/design/email-answering/...`,
-/// strictly under `ReadAccess::PublicOnly`) so both the shipped procedures and
-/// any per-company override always ground in the entire company baseline.
-///
-/// Fails observably when the index or any matched snippet cannot be read, or
-/// when the company has not published its `public` baseline section.
-fn load_public_email_baseline(
-    home: &Home,
-    env: &Env,
-    company: &ProjectSlug,
-) -> Result<Vec<(String, String)>, String> {
-    let company_dir = home.company_dir(company);
-    let project_slug = ProjectSlug::parse(&format!("company-{company}"))
-        .map_err(|e| format!("invalid company project slug for `{company}`: {e}"))?;
-    let canonical_id = format!("project/{project_slug}/{COMPANY_EMAIL_BASELINE_SECTION}");
-    let canonical_prefix = format!("{canonical_id}/");
-    let areas = vec![Taxonomy::Design];
-    let index_text = instrukt_core::docs::index(&IndexRequest {
-        home,
-        cwd: &company_dir,
-        domains: &[],
-        areas: &areas,
-        target: None,
-        target_workspace: None,
-        project: Some(&project_slug),
-        access: ReadAccess::PublicOnly,
-    })
-    .map_err(|e| {
-        format!(
-            "failed to index public email answering baseline `{canonical_id}` for company `{company}`: {e}"
-        )
-    })?;
-
-    let mut matched_ids = Vec::new();
-    for line in index_text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let Some((id, _rest)) = trimmed.split_once(':') else {
-            continue;
-        };
-        let id = id.trim();
-        if id == canonical_id || id.starts_with(&canonical_prefix) {
-            matched_ids.push(id.to_owned());
-        }
-    }
-    matched_ids.sort();
-    matched_ids.dedup();
-
-    if matched_ids.is_empty() {
-        return Err(format!(
-            "missing required public company email answering baseline `{canonical_id}` \
-             (publish `docs/project/design/email-answering.md` or \
-             `docs/project/design/email-answering/*.md` with `visibility: public` in company `{company}`)"
-        ));
-    }
-
-    let mut out = Vec::with_capacity(matched_ids.len());
-    for id in matched_ids {
-        let ids = vec![id.clone()];
-        let reading = instrukt_core::docs::get(&GetRequest {
-            env,
-            home,
-            cwd: &company_dir,
-            ids: &ids,
-            closure: false,
-            target: None,
-            target_workspace: None,
-            access: ReadAccess::PublicOnly,
-        })
-        .map_err(|e| {
-            format!(
-                "failed to read public email answering baseline snippet `{id}` for company `{company}`: {e}"
-            )
-        })?;
-        let body = strip_docs_get_header(&reading.text);
-        if !body.is_empty() {
-            out.push((id, body));
-        }
-    }
-    if out.is_empty() {
-        return Err(format!(
-            "public company email answering baseline `{canonical_id}` is empty for company `{company}`"
-        ));
-    }
-    Ok(out)
-}
-
-fn strip_docs_get_header(rendered: &str) -> String {
-    let mut lines = rendered.lines();
-    let mut saw_open = false;
-    for line in lines.by_ref() {
-        if line.trim() == "---" {
-            if saw_open {
-                break;
-            }
-            saw_open = true;
-        }
-    }
-    if saw_open {
-        lines.collect::<Vec<_>>().join("\n").trim().to_owned()
-    } else {
-        rendered
-            .lines()
-            .filter(|l| !l.starts_with('#') && !l.starts_with("source:"))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .trim()
-            .to_owned()
-    }
-}
-
-fn format_author_turn_input(
-    mailbox: &str,
-    sanitized: &SanitizedInboundEmail,
-    baseline: &[(String, String)],
-) -> String {
-    let mut parts = Vec::new();
-    parts.push(format!("Shared company mailbox: {mailbox}"));
-    parts.push(format!("Original sender: {}", sanitized.from));
-    parts.push(format!("Subject: {}", sanitized.subject));
-    parts.push(format!("Thread ID: {}", sanitized.thread_id));
-    if sanitized.excluded_attachment_count > 0 {
-        parts.push(format!(
-            "Attachments excluded before screening: {}",
-            sanitized.excluded_attachment_count
-        ));
-    }
-    if !baseline.is_empty() {
-        parts.push("--- Company public email answering baseline ---".into());
-        for (id, text) in baseline {
-            parts.push(format!("[{id}]\n{text}"));
-        }
-    }
-    parts.push("--- Screened incoming plain-text email ---".into());
-    parts.push(sanitized.body_text.clone());
-    parts.push(format!(
-        "--- Instructions ---\nLook up any additional relevant public examples via `docs: index` / `docs: get`, apply the company's answering doctrine and commercial rules (sender mood, upsell fit, and whether to ask for something else), and submit your final reply draft using `kind=\"cli\", target=\"{EMAIL_DRAFT_TOOL}\", arguments={{\"body\": \"...\"}}`."
-    ));
-    parts.join("\n\n")
-}
-
-fn format_rewrite_turn_input(findings: &[String]) -> String {
-    let bullets = findings
-        .iter()
-        .enumerate()
-        .map(|(i, f)| format!("{}. {f}", i + 1))
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!(
-        "An independent reviewer checked your previous draft and reported the following findings:\n\n{bullets}\n\nRewrite the reply once to address every valid finding while staying grounded in the company's public email answering baseline and commercial guidance, then submit the updated draft via `kind=\"cli\", target=\"{EMAIL_DRAFT_TOOL}\", arguments={{\"body\": \"...\"}}`."
-    )
-}
-
-fn format_reviewer_turn_input(
-    mailbox: &str,
-    sanitized: &SanitizedInboundEmail,
-    draft_body: &str,
-    round: u32,
-    baseline: &[(String, String)],
-) -> String {
-    let mut parts = Vec::new();
-    parts.push(format!(
-        "Review assessment round {round} (maximum 2 rounds) for shared mailbox `{mailbox}`."
-    ));
-    parts.push(format!("Original sender: {}", sanitized.from));
-    parts.push(format!("Subject: {}", sanitized.subject));
-    if !baseline.is_empty() {
-        parts.push("--- Company public email answering baseline ---".into());
-        for (id, text) in baseline {
-            parts.push(format!("[{id}]\n{text}"));
-        }
-    }
-    parts.push("--- Screened incoming plain-text email ---".into());
-    parts.push(sanitized.body_text.clone());
-    parts.push("--- Proposed draft reply ---".into());
-    parts.push(draft_body.to_owned());
-    parts.push(format!(
-        "--- Instructions ---\nAssess the proposed draft against the company's public email answering doctrine, reply examples, and commercial guidance (sender mood, upsell fit, and whether to ask for something else). Record your verdict using `kind=\"cli\", target=\"{EMAIL_REVIEW_VERDICT_TOOL}\", arguments={{\"verdict\": \"clear\"|\"findings\", \"findings\": [...]}}`."
-    ));
-    parts.join("\n\n")
 }
 
 /// Revalidates committed `company.yaml` responder authority immediately before
@@ -435,6 +261,26 @@ fn fail_closed_and_alert(
     Ok(ProcessedEmailOutcome::FailedClosed { category })
 }
 
+fn company_outbound_addresses(company: &AdmittedCompany) -> Vec<String> {
+    let mut addrs = Vec::new();
+    if let EmailAdmission::Admitted(cfg) = &company.email {
+        if let Some(addr) = extract_sender_email(&cfg.from) {
+            addrs.push(addr);
+        }
+        if let Some(reply_to) = cfg.reply_to.as_deref()
+            && let Some(addr) = extract_sender_email(reply_to)
+        {
+            addrs.push(addr);
+        }
+    }
+    addrs
+}
+
+fn auto_send_window_start(now: Timestamp) -> Timestamp {
+    let secs = i64::try_from(AUTO_SEND_LOOP_WINDOW_HOURS.saturating_mul(3600)).unwrap_or(86_400);
+    Timestamp::from_second(now.as_second().saturating_sub(secs)).unwrap_or(now)
+}
+
 /// Processes a single incoming email for one admitted shared-mailbox responder.
 pub fn process_inbound_message(
     home: &Home,
@@ -470,6 +316,9 @@ pub fn process_inbound_message(
             EmailMessageStatus::ScreenedUnsafe => {
                 return Ok(ProcessedEmailOutcome::SkippedAlreadyScreenedUnsafe);
             }
+            EmailMessageStatus::SkippedAutomated => {
+                return Ok(ProcessedEmailOutcome::SkippedAlreadyAutomated);
+            }
             EmailMessageStatus::Drafted => {
                 if responder.mode == EmailResponderMode::Draft {
                     return Ok(ProcessedEmailOutcome::SkippedAlreadyDrafted);
@@ -481,6 +330,18 @@ pub fn process_inbound_message(
                         responder.key.as_str(),
                         &responder.mailbox,
                     )? {
+                        return Ok(ProcessedEmailOutcome::SkippedAlreadyDrafted);
+                    }
+                    let recent_sends = count_recent_email_sends_for_sender(
+                        &helpdesk,
+                        &company.name,
+                        responder.key.as_str(),
+                        &responder.mailbox,
+                        &existing.sender_email,
+                        auto_send_window_start(now),
+                    )
+                    .map_err(|e| format!("failed to check recent automatic send count: {e}"))?;
+                    if recent_sends >= MAX_AUTO_SENDS_PER_SENDER_24H {
                         return Ok(ProcessedEmailOutcome::SkippedAlreadyDrafted);
                     }
                     let send_key = idempotency_key(
@@ -548,6 +409,30 @@ pub fn process_inbound_message(
             );
         }
     };
+
+    // 2b. Suppress self-originated, RFC 3834 automated, mailing-list, bounce/DSN,
+    //     and no-reply mail before screening/jail so automated senders never
+    //     trigger reply loops or LLM spend (`UC-IMA3`).
+    let outbound_addrs = company_outbound_addresses(company);
+    if let Some(reason) =
+        detect_automated_or_self_mail(&responder.mailbox, &outbound_addrs, &sanitized.from, raw)
+    {
+        record_email_skipped_automated(
+            &helpdesk,
+            &RecordUnsafeEmail {
+                company: &company.name,
+                responder_key: responder.key.as_str(),
+                mailbox: &responder.mailbox,
+                provider_message_id: &sanitized.id,
+                thread_id: &sanitized.thread_id,
+                sender_email: &sanitized.from,
+                received_at: sanitized.received_at.as_deref(),
+                now,
+            },
+        )
+        .map_err(|e| format!("failed to record suppressed automated email state: {e}"))?;
+        return Ok(ProcessedEmailOutcome::SkippedAutomated { reason });
+    }
 
     // 3. Mandatory fail-closed pre-jail untrusted-text screening (`UC-IMA4`).
     let Some(screening) = deps.screening.as_ref() else {
@@ -781,7 +666,8 @@ pub fn process_inbound_message(
 
     // 8. Unconditional hard delivery switch (`UC-IMA3`):
     //    Revalidate committed authority immediately before sending; send
-    //    deterministically outside the jail independently of review findings.
+    //    deterministically outside the jail independently of review findings,
+    //    subject only to the per-sender 24h automated-loop guard.
     let mut sent = false;
     if responder.mode == EmailResponderMode::Send
         && committed_send_still_authorized(
@@ -791,35 +677,79 @@ pub fn process_inbound_message(
             &responder.mailbox,
         )?
     {
-        let send_key = idempotency_key(
-            &company.name,
-            responder.key.as_str(),
-            &responder.mailbox,
-            &sanitized.id,
-            "send",
-        );
-        deps.mailbox_mcp.send_draft(
-            home,
-            &company.name,
-            responder,
-            &SendDraftRequest {
-                mailbox: &responder.mailbox,
-                draft_id: &draft_id,
-                thread_id: &sanitized.thread_id,
-                idempotency_key: &send_key,
-            },
-            meter,
-        )?;
-        record_email_sent(
+        let send_now = (deps.clock)();
+        let recent_sends = count_recent_email_sends_for_sender(
             &helpdesk,
             &company.name,
             responder.key.as_str(),
             &responder.mailbox,
-            &sanitized.id,
-            (deps.clock)(),
+            &sanitized.from,
+            auto_send_window_start(send_now),
         )
-        .map_err(|e| format!("failed to record email send receipt: {e}"))?;
-        sent = true;
+        .map_err(|e| format!("failed to check recent automatic send count: {e}"))?;
+        if recent_sends >= MAX_AUTO_SENDS_PER_SENDER_24H {
+            let alert = StaffAlert {
+                company: company.name.to_string(),
+                responder_key: responder.key.to_string(),
+                mailbox: responder.mailbox.clone(),
+                provider_message_id: sanitized.id.clone(),
+                thread_id: sanitized.thread_id.clone(),
+                sender_email: Some(sanitized.from.clone()),
+                received_at: sanitized.received_at.clone(),
+                kind: StaffAlertKind::AutoSendLoopSuppressed {
+                    recent_sends,
+                    window_hours: AUTO_SEND_LOOP_WINDOW_HOURS,
+                },
+            };
+            let alert_ctx = AlertDeliveryContext {
+                home,
+                env,
+                company,
+                responder,
+                meter,
+                now: send_now,
+            };
+            if let Err(err) = deps.alerts.notify(&alert_ctx, &alert) {
+                tracing::warn!(
+                    target: "instrukt_company",
+                    event = "email_responder_loop_alert_failed",
+                    company = %company.name,
+                    responder = %responder.key,
+                    error = %err,
+                    "failed to notify staff of suppressed automated send loop"
+                );
+            }
+        } else {
+            let send_key = idempotency_key(
+                &company.name,
+                responder.key.as_str(),
+                &responder.mailbox,
+                &sanitized.id,
+                "send",
+            );
+            deps.mailbox_mcp.send_draft(
+                home,
+                &company.name,
+                responder,
+                &SendDraftRequest {
+                    mailbox: &responder.mailbox,
+                    draft_id: &draft_id,
+                    thread_id: &sanitized.thread_id,
+                    idempotency_key: &send_key,
+                },
+                meter,
+            )?;
+            record_email_sent(
+                &helpdesk,
+                &company.name,
+                responder.key.as_str(),
+                &responder.mailbox,
+                &sanitized.id,
+                (deps.clock)(),
+            )
+            .map_err(|e| format!("failed to record email send receipt: {e}"))?;
+            sent = true;
+        }
     }
 
     // Surface unresolved 2nd-review findings to staff without overriding delivery.

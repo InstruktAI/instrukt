@@ -246,7 +246,7 @@ CREATE TABLE email_responder_messages (
     thread_id                TEXT NOT NULL,
     sender_email             TEXT NOT NULL,
     received_at              TEXT,
-    status                   TEXT NOT NULL CHECK (status IN ('screened_unsafe', 'drafted', 'sent')),
+    status                   TEXT NOT NULL CHECK (status IN ('screened_unsafe', 'skipped_automated', 'drafted', 'sent')),
     draft_id                 TEXT,
     sent_at                  TEXT,
     author_conversation_id   TEXT REFERENCES helpdesk_conversations(id) ON DELETE SET NULL,

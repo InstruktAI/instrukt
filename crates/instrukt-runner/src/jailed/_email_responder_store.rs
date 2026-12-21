@@ -20,6 +20,8 @@ use crate::state::{self, StateError};
 pub enum EmailMessageStatus {
     /// Failed pre-jail extraction or untrusted-text screening (fail-closed; no draft, no send).
     ScreenedUnsafe,
+    /// Suppressed before drafting/sending as self-originated or automated/bounce/list mail.
+    SkippedAutomated,
     /// Finalized draft materialized through the company's declared mailbox MCP server.
     Drafted,
     /// Finalized draft sent through the deterministic out-of-jail host MCP step.
@@ -30,6 +32,7 @@ impl EmailMessageStatus {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ScreenedUnsafe => "screened_unsafe",
+            Self::SkippedAutomated => "skipped_automated",
             Self::Drafted => "drafted",
             Self::Sent => "sent",
         }
@@ -38,6 +41,7 @@ impl EmailMessageStatus {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "screened_unsafe" => Some(Self::ScreenedUnsafe),
+            "skipped_automated" => Some(Self::SkippedAutomated),
             "drafted" => Some(Self::Drafted),
             "sent" => Some(Self::Sent),
             _ => None,
@@ -305,6 +309,80 @@ pub fn record_email_sent(
         .map_err(state::sql(&path))?;
         Ok(())
     })
+}
+
+/// Persists a suppressed automated/self-originated inbound email decision
+/// (zero jailed turns, zero draft, zero send).
+pub fn record_email_skipped_automated(
+    helpdesk: &HelpdeskStore,
+    entry: &RecordUnsafeEmail<'_>,
+) -> Result<(), StateError> {
+    let mailbox_norm = entry.mailbox.trim().to_lowercase();
+    let sender_norm = entry.sender_email.trim().to_lowercase();
+    let now_str = entry.now.to_string();
+    helpdesk.write(|tx| {
+        let path = state::db_path(tx);
+        tx.execute(
+            "INSERT INTO email_responder_messages (
+                 company, responder_key, mailbox, provider_message_id, thread_id,
+                 sender_email, received_at, status, draft_id, sent_at,
+                 author_conversation_id, reviewer_conversation_id, review_rounds,
+                 unresolved_findings_json, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'skipped_automated', NULL, NULL, NULL, NULL, 0, NULL, ?8, ?8)
+             ON CONFLICT (company, responder_key, mailbox, provider_message_id)
+             DO UPDATE SET updated_at = excluded.updated_at",
+            params![
+                entry.company.as_str(),
+                entry.responder_key,
+                mailbox_norm,
+                entry.provider_message_id,
+                entry.thread_id,
+                sender_norm,
+                entry.received_at,
+                now_str,
+            ],
+        )
+        .map_err(state::sql(&path))?;
+        Ok(())
+    })
+}
+
+/// Counts confirmed automatic sends (`status = 'sent'`) to `sender_email` for
+/// `(company, responder_key, mailbox)` at or after `since`, used to bound
+/// headerless auto-responder reply loops in `send` mode.
+pub fn count_recent_email_sends_for_sender(
+    helpdesk: &HelpdeskStore,
+    company: &ProjectSlug,
+    responder_key: &str,
+    mailbox: &str,
+    sender_email: &str,
+    since: Timestamp,
+) -> Result<u64, StateError> {
+    let mailbox_norm = mailbox.trim().to_lowercase();
+    let sender_norm = sender_email.trim().to_lowercase();
+    let since_str = since.to_string();
+    let count = helpdesk.read(|conn, path| {
+        conn.query_row(
+            "SELECT COUNT(*)
+             FROM email_responder_messages
+             WHERE company = ?1
+               AND responder_key = ?2
+               AND mailbox = ?3
+               AND lower(sender_email) = ?4
+               AND status = 'sent'
+               AND COALESCE(sent_at, updated_at) >= ?5",
+            params![
+                company.as_str(),
+                responder_key,
+                mailbox_norm,
+                sender_norm,
+                since_str,
+            ],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(state::sql(path))
+    })?;
+    Ok(u64::try_from(count.unwrap_or(0)).unwrap_or(0))
 }
 
 /// Reads the last saved sweep cursor for `(company, responder_key)`.
