@@ -399,7 +399,7 @@ elif command=='send':
     t['settled']=False; t['settledAt']=None
     queued=True
     run='run:'+t['threadId']+':'+str(len(t['messages'])+2)
-    if t['status'] in ['idle','completed','stopped','failed','interrupted','cancelled','rolled_back']:
+    if t['status'] in ['waiting','idle','completed','stopped','failed','interrupted','cancelled','rolled_back']:
         queued=False; t['latestRunId']=run; t['activeRunId']=run; t['status']='running'
     msg_id=command_id if command_id else ('fake:'+t['threadId']+':input:'+str(len(t['messages'])))
     claimed_attachments=json.loads(os.environ['T3_TEST_CLAIMED_ATTACHMENTS']) if 'T3_TEST_CLAIMED_ATTACHMENTS' in os.environ else []
@@ -444,7 +444,7 @@ elif command=='show':
         if count>=3:
             t['status']='running'; save(t); (root/'busy-before-entry').unlink(); counter.unlink()
     summary={k:v for k,v in t.items() if k not in ['messages','checkout'] and not (k=='projectId' and (root/'hide-project-id').exists())}
-    if t['status'] in ['idle','completed','stopped','failed','interrupted','cancelled','rolled_back']:
+    if t['status'] in ['waiting','idle','completed','stopped','failed','interrupted','cancelled','rolled_back']:
         summary['activeRunId']=None
     print(json.dumps({'thread':summary,'messages':[{k:v for k,v in m.items() if k!='queued'} for m in [m for m in t['messages'] if not m.get('queued',False)][-limit:]] if limit else []}))
     if limit==0 and (root/'busy-after-idle-read').exists():
@@ -928,6 +928,51 @@ impl FakeT3 {
         let id = resolved.as_str();
         self.change(id, "pendingRequestCount", count.into());
     }
+    /// Thread `id` ended its turn and holds only a passive wait (such as a PR
+    /// watch): last run completed, `activeRunId` is null, `status` is `waiting`,
+    /// `pendingBackgroundTasks` is empty, and `blockedOnThreadWait` is false.
+    pub fn park_on_passive_watch(&self, id: &str) {
+        let resolved = self.native_id(id);
+        let id = resolved.as_str();
+        self.consume(id);
+        let mut t = self.read(id);
+        t["status"] = "waiting".into();
+        t["activeRunId"] = serde_json::Value::Null;
+        t["pendingRequestCount"] = 0.into();
+        t["blockedOnThreadWait"] = false.into();
+        t["pendingBackgroundTasks"] = serde_json::json!([]);
+        if let Some(messages) = t["messages"].as_array_mut() {
+            for message in messages {
+                if message["role"] == "user" && message["queued"] != true {
+                    let already_terminal = matches!(
+                        message.get("runStatus").and_then(serde_json::Value::as_str),
+                        Some("completed" | "failed" | "interrupted" | "cancelled" | "rolled_back")
+                    );
+                    if !already_terminal {
+                        message["runStatus"] = "completed".into();
+                        if message
+                            .get("startedAt")
+                            .is_none_or(serde_json::Value::is_null)
+                        {
+                            message["startedAt"] = "2026-11-06T10:00:00Z".into();
+                        }
+                        message["completedAt"] = "2026-11-06T10:00:01Z".into();
+                    }
+                }
+            }
+        }
+        std::fs::write(
+            self.state.join(format!("{id}.fixture")),
+            serde_json::to_vec(&t).unwrap(),
+        )
+        .unwrap();
+        std::fs::rename(
+            self.state.join(format!("{id}.fixture")),
+            self.state.join(format!("{id}.json")),
+        )
+        .unwrap();
+    }
+
     /// Thread `id` ended its turn after delegating `worker`, which still
     /// runs: the shape the installed T3 shows for a parent its worker's
     /// background task holds, which waits on no input.

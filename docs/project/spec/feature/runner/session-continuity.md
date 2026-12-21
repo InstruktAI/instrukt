@@ -238,9 +238,15 @@ matches. A misplaced session receives no input and is not adopted:
   delivery and approval attention never roll a session over themselves; their
   pending input waits for the owner's succession, taking the object lock before
   any input lock.
+<!-- planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
 - When reported `running`, `needs-input`, or unobservable, it is left
   undisturbed; work stays pending and operator surfaces name the session and
   checkout, stating that it rolls over once idle or archived.
+<!-- change:fix-t3-waiting-status-blocks-conversation-delivery -->
+- When reported `running`, `waiting`, `needs-input`, or unobservable, it is left
+  undisturbed; work stays pending and operator surfaces name the session and
+  checkout, stating that it rolls over once idle or archived.
+<!-- /planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
 - A manual reservation never adopts a misplaced session and performs no
   rollover.
 

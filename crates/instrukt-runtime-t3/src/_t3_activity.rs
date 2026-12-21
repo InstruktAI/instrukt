@@ -114,7 +114,7 @@ pub(crate) fn select_list_candidates(
         };
         let active_candidate = matches!(
             status.state(),
-            SessionState::Running | SessionState::NeedsInput
+            SessionState::Running | SessionState::Waiting | SessionState::NeedsInput
         ) || has_bg
             || blocked
             || has_req;
@@ -210,14 +210,15 @@ mod tests {
                 {"id": "t-arch", "status": "running", "worktreePath": "/repo/wt-a", "archivedAt": "2026-11-10T00:00:00Z"},
                 {"id": "t-del", "status": "running", "worktreePath": "/repo/wt-a", "deletedAt": "2026-11-10T00:00:00Z"},
                 {"id": "t-other", "status": "running", "worktreePath": "/repo/wt-b"},
-                {"id": "t-idle", "status": "idle", "worktreePath": "/repo/wt-a", "activityRunStatus": null, "pendingRuntimeRequest": null, "pendingBackgroundTasks": [], "blockedOnThreadWait": false}
+                {"id": "t-idle", "status": "idle", "worktreePath": "/repo/wt-a", "activityRunStatus": null, "pendingRuntimeRequest": null, "pendingBackgroundTasks": [], "blockedOnThreadWait": false},
+                {"id": "t-passive-watch", "status": "waiting", "worktreePath": "/repo/wt-a", "activityRunStatus": null, "pendingRuntimeRequest": null, "pendingBackgroundTasks": [], "blockedOnThreadWait": false}
             ]
         });
         assert_eq!(
             evaluate_family_shells(&benign, target, &mut checked)?,
             WorktreeActivity::Idle
         );
-        for id in ["t-arch", "t-del", "t-other", "t-idle"] {
+        for id in ["t-arch", "t-del", "t-other", "t-idle", "t-passive-watch"] {
             assert!(checked.contains(id));
         }
         for row in [
@@ -226,7 +227,9 @@ mod tests {
             json!({"id": "s-ars", "status": "idle", "worktreePath": "/repo/wt-a", "activityRunStatus": "preparing"}),
             json!({"id": "s-req", "status": "idle", "worktreePath": "/repo/wt-a", "pendingRuntimeRequest": {"id": "req-1"}}),
             json!({"id": "s-bg", "status": "idle", "worktreePath": "/repo/wt-a", "pendingBackgroundTasks": [{"taskId": "bg-1"}]}),
+            json!({"id": "s-wait-bg", "status": "waiting", "worktreePath": "/repo/wt-a", "pendingBackgroundTasks": [{"taskId": "bg-1"}]}),
             json!({"id": "s-wait", "status": "idle", "worktreePath": "/repo/wt-a", "blockedOnThreadWait": true}),
+            json!({"id": "s-wait-blocked", "status": "waiting", "worktreePath": "/repo/wt-a", "blockedOnThreadWait": true}),
         ] {
             let mut seen = BTreeSet::new();
             assert!(matches!(

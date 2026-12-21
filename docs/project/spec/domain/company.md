@@ -140,6 +140,7 @@ snapshot, rather than opening conversation tables. This boundary follows
        addressed message on this active binding returns that message's recorded
        member speaker, surviving restarts and remaining intact after explicit
        replies.
+<!-- planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
     2. *Fail-closed refusal:* any observation or store error, any non-present
        or non-active state (`input-ready`, `failed`, or `gone`), absent active
        turn or input identity, unavailable opening input, mismatched addressed
@@ -147,6 +148,15 @@ snapshot, rather than opening conversation tables. This boundary follows
        or any retired conversation generation (`runtime_generations`) refuses
        with a company-owned `SpeakerError` rather than falling back to a service
        login.
+<!-- change:fix-t3-waiting-status-blocks-conversation-delivery -->
+    2. *Fail-closed refusal:* any observation or store error, any non-present
+       or non-active state (`waiting`, `input-ready`, `failed`, or `gone`),
+       absent active turn or input identity, unavailable opening input,
+       mismatched addressed turn, unknown input whose opening text carries a
+       company member envelope, or any retired conversation generation
+       (`runtime_generations`) refuses with a company-owned `SpeakerError`
+       rather than falling back to a service login.
+<!-- /planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
     3. *Confirmed direct operator / technical-owner turn:* confirmed active
        turn (`running` or `needs-input`) on the active generation whose input
        identity matches no company-delivered message and whose available opening

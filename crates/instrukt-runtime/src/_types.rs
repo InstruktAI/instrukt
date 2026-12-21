@@ -12,11 +12,13 @@ use serde::{Deserialize, Serialize};
 
 pub const RUNTIME_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Closed five-state session lifecycle observed through a runtime adapter.
+/// Closed six-state session lifecycle observed through a runtime adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SessionState {
     #[serde(rename = "running")]
     Running,
+    #[serde(rename = "waiting")]
+    Waiting,
     #[serde(rename = "needs-input")]
     NeedsInput,
     #[serde(rename = "input-ready")]
@@ -28,8 +30,9 @@ pub enum SessionState {
 }
 
 impl SessionState {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Running,
+        Self::Waiting,
         Self::NeedsInput,
         Self::InputReady,
         Self::EndedFailed,
@@ -39,6 +42,7 @@ impl SessionState {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Running => "running",
+            Self::Waiting => "waiting",
             Self::NeedsInput => "needs-input",
             Self::InputReady => "input-ready",
             Self::EndedFailed => "ended failed",
@@ -466,9 +470,10 @@ mod tests {
     }
 
     #[test]
-    fn session_state_closed_five_state_vocabulary_round_trips() {
+    fn session_state_closed_six_state_vocabulary_round_trips() {
         let expected = [
             (SessionState::Running, "running"),
+            (SessionState::Waiting, "waiting"),
             (SessionState::NeedsInput, "needs-input"),
             (SessionState::InputReady, "input-ready"),
             (SessionState::EndedFailed, "ended failed"),
@@ -484,6 +489,30 @@ mod tests {
             assert_eq!(serde_json::from_str::<SessionState>(&json).unwrap(), state);
         }
         assert!("unknown".parse::<SessionState>().is_err());
+
+        let waiting = crate::ThreadLifecycle::from_observation(
+            SessionState::Waiting,
+            Presence::Present,
+            None,
+        )
+        .unwrap();
+        assert_eq!(waiting.state(), SessionState::Waiting);
+        assert_eq!(waiting.presence(), Presence::Present);
+        assert_eq!(waiting.active_turn(), None);
+        let active = ActiveTurn {
+            run_id: RunId::parse("run-1").unwrap(),
+            input_id: None,
+            started_at: "2026-11-28T10:00:00Z".parse().unwrap(),
+            opening_input: OpeningInput::Unavailable,
+        };
+        assert!(
+            crate::ThreadLifecycle::from_observation(
+                SessionState::Waiting,
+                Presence::Present,
+                Some(active),
+            )
+            .is_err()
+        );
     }
 
     #[test]

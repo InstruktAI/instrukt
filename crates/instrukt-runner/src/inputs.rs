@@ -538,7 +538,7 @@ fn pump_inner(
     }
     let thread = adapter.read_state(target)?;
     state.write::<_,StateError>(|tx|{
-        tx.execute("UPDATE runtime_inputs SET watch_run=0 WHERE runtime=?1 AND session=?2 AND state='entered' AND (entered_run!=?3 OR ?4 OR ?5)",params![target.runtime.as_str(),target.id.as_str(),thread.run_id, matches!(thread.state(),SessionState::InputReady|SessionState::EndedFailed)&&!thread.interrupted,thread.state()==SessionState::Gone]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
+        tx.execute("UPDATE runtime_inputs SET watch_run=0 WHERE runtime=?1 AND session=?2 AND state='entered' AND (entered_run!=?3 OR ?4 OR ?5)",params![target.runtime.as_str(),target.id.as_str(),thread.run_id, matches!(thread.state(),SessionState::Waiting|SessionState::InputReady|SessionState::EndedFailed)&&!thread.interrupted,thread.state()==SessionState::Gone]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
     })?;
     if thread.state() == SessionState::Gone {
         close_pending_unowned_events(

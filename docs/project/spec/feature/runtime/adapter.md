@@ -59,10 +59,21 @@ refusal, never a transient failure, and never drops one
 
 ### Neutral state, presence, delivery, and activity vocabulary
 
+<!-- planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
 - **Operational state:** `running`, `needs-input`, `input-ready`, `failed`, and
   `gone` remain distinct. An idle or exited process supplies no work outcome;
   an unrecognised response shape, command failure, or unreachable runtime is an
   observation error, never `gone` or success.
+<!-- change:fix-t3-waiting-status-blocks-conversation-delivery -->
+- **Operational state:** `running`, `waiting`, `needs-input`, `input-ready`,
+  `failed`, and `gone` remain distinct. `running` denotes an actually
+  executing, starting, or queued turn; `waiting` denotes a present session with
+  no active turn that accepts new input while waiting on external or background
+  completion (such as delegated subagents or passive watches). An idle or
+  exited process supplies no work outcome; an unrecognised response shape,
+  command failure, or unreachable runtime is an observation error, never `gone`
+  or success.
+<!-- /planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
 - **Presence:** `present`, `archived`, and `absent` distinguish a live or
   settled session from a confirmed archived session and an explicit
   unknown-session response.

@@ -70,6 +70,7 @@ release and fake on `GET /api/projects`, `t3 project add`, and the titles
 assigned to regular checkouts and company homes under
 `project/instrukt/spec/feature/runtime/t3`.
 
+<!-- planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
 Real-vs-fake agreement also covers `worktree_activity` over `GET /api/projects`,
 `t3 thread list --project <checkout> --json`, and
 `orchestration.getThreadFamily` (live `OrchestrationV2ThreadShell` rows
@@ -82,6 +83,21 @@ threads attached to the target worktree returning `Active`, idle, archived,
 deleted/absent, and other-worktree threads returning `Idle`, and unreachable,
 unrecognized, or malformed observations returning `Err(RuntimeError)`
 (`project/instrukt/spec/feature/runtime/t3`).
+<!-- change:fix-t3-waiting-status-blocks-conversation-delivery -->
+Real-vs-fake agreement also covers `worktree_activity` over `GET /api/projects`,
+`t3 thread list --project <checkout> --json`, and
+`orchestration.getThreadFamily` (live `OrchestrationV2ThreadShell` rows
+carrying `status`, `activityRunStatus`, `pendingRuntimeRequest`,
+`pendingBackgroundTasks`, `blockedOnThreadWait`, `worktreePath`, `archivedAt`,
+and `deletedAt`, with zero reads against `statev2.sqlite`): unregistered
+project checkouts returning `Idle` rather than failing on `thread list`,
+active/needs-input/pending-background/blocked-on-thread-wait/delegated-subagent
+threads attached to the target worktree returning `Active`, idle, passive
+`waiting` (without `pendingBackgroundTasks`, `blockedOnThreadWait`, or active
+children), archived, deleted/absent, and other-worktree threads returning
+`Idle`, and unreachable, unrecognized, or malformed observations returning
+`Err(RuntimeError)` (`project/instrukt/spec/feature/runtime/t3`).
+<!-- /planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
 
 ### Consumed upstream surfaces
 

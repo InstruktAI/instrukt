@@ -267,6 +267,7 @@ Presence and automatic native succession rules still apply.
     1. **Verified active addressed turn:** when live state and turn correlation
        confirm the recorded addressed turn is currently running in that session,
        speaker lookup yields that turn's recorded member speaker.
+<!-- planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
     2. **Fail-closed refusal / lookup error:** when the session is
        `input-ready`, `failed`, or `gone`, when observing live runtime state or
        reading instrukt-owned durable state fails with an observation or lookup
@@ -277,18 +278,40 @@ Presence and automatic native succession rules still apply.
        company's service-account `login`, and preserving retry and
        `unestablished` audit recording when the runtime or state store does not
        answer (`project/instrukt/spec/domain/company`).
+<!-- change:fix-t3-waiting-status-blocks-conversation-delivery -->
+    2. **Fail-closed refusal / lookup error:** when the session is
+       `waiting`, `input-ready`, `failed`, or `gone`, when observing live
+       runtime state or reading instrukt-owned durable state fails with an
+       observation or lookup error, or when live turn correlation shows an
+       unmatched addressed or adjacent turn (including an adjacent-turn mismatch
+       under `session_scope: company`), speaker lookup fails closed with a
+       refusal/lookup error — never falling through to no speaker or the
+       company's service-account `login`, and preserving retry and
+       `unestablished` audit recording when the runtime or state store does not
+       answer (`project/instrukt/spec/domain/company`).
+<!-- /planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
     3. **Confirmed running direct operator or technical company-owner turn:**
        when live state confirms a running turn in a bound conversation session
        started directly by an operator or technical company owner (with no
        addressed company-member turn), speaker lookup yields no addressed
        member speaker — never inheriting a prior member's identity,
        administrator status, or member credentials.
+<!-- planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
   - **Lifecycle across reply and turn exit:** Queuing an explicit reply via
     `instrukt company reply` does not clear the turn's active-speaker record,
     so subsequent tool calls, MCP requests, and knowledge commits within the
     same turn keep resolving that speaker. The active-speaker record clears
     when the addressed turn reaches a terminal state (`input-ready`, `failed`,
     or `gone`) or when a successor generation replaces the session.
+<!-- change:fix-t3-waiting-status-blocks-conversation-delivery -->
+  - **Lifecycle across reply and turn exit:** Queuing an explicit reply via
+    `instrukt company reply` does not clear the turn's active-speaker record,
+    so subsequent tool calls, MCP requests, and knowledge commits within the
+    same turn keep resolving that speaker. The active-speaker record clears
+    when the addressed turn reaches a non-active state (`waiting`,
+    `input-ready`, `failed`, or `gone`) or when a successor generation replaces
+    the session.
+<!-- /planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
 
 ### Who is answered
 
@@ -346,6 +369,7 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
   pre-effect local outbox rows. Its own output is the posted reply summary
   (company, connector, conversation, turn, and piece count), never the reply
   text.
+<!-- planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
 - **Optional curated progress (`instrukt company status`):** Admitted under the
   same active-binding, scope, and capability checks as `instrukt company reply`
   while an addressed turn is active — failing closed with a refusal or lookup
@@ -358,6 +382,20 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
   connector displays in place of the default calm working line while the turn
   runs. Raw turn output, tool calls, and internal monologue never enter the
   status line.
+<!-- change:fix-t3-waiting-status-blocks-conversation-delivery -->
+- **Optional curated progress (`instrukt company status`):** Admitted under the
+  same active-binding, scope, and capability checks as `instrukt company reply`
+  while an addressed turn is active — failing closed with a refusal or lookup
+  error when no addressed turn is active (including `waiting`, `input-ready`,
+  `failed`, `gone`, direct-operator turns, or live observation/durable-state
+  lookup errors). Under `session_scope: company`, `--conversation <id>` must
+  match both an admitted conversation of that `(company, connector)` and the
+  currently active addressed turn's conversation. Records a curated status line
+  for the conversation's active turn in instrukt-owned durable state, which the
+  connector displays in place of the default calm working line while the turn
+  runs. Raw turn output, tool calls, and internal monologue never enter the
+  status line.
+<!-- /planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
 - **Direct answer posting and post-effect settlement:** Outbound pieces execute
   directly through the connector (`sdlc/policy/state-storage`), passing native
   provider idempotency keys where the provider offers one and tolerating rare
@@ -385,6 +423,7 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
     addressed message completes or exhausts its own bounded retries
     independently; a later completed answer from the same member does not
     cancel an earlier failed message's pending JetStream retry.
+<!-- planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
   - **Pre-start vs. post-turn idle distinction:** After send acceptance, a poll
     that sees `input-ready` before the runtime has started the delivered turn
     keeps the message in flight rather than treating it as finished idle. Only
@@ -403,6 +442,31 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
     in-memory outage interval for that message, and settles the message
     (dead-lettering the JetStream message when retries are exhausted). A failed
     standard error reply post is not retried separately.
+<!-- change:fix-t3-waiting-status-blocks-conversation-delivery -->
+  - **Waiting sessions accept new delivery and settle cleanly:** A present
+    session in `waiting` with no active turn accepts new conversation delivery
+    just like `input-ready` or `failed`, and an answered or finished turn
+    settles cleanly when the session returns to `waiting`.
+  - **Pre-start vs. post-turn idle distinction:** After send acceptance, a poll
+    that sees `input-ready` or `waiting` before the runtime has started the
+    delivered turn keeps the message in flight rather than treating it as
+    finished idle. Only once live turn correlation confirms the delivered turn
+    started and reached a non-active `input-ready` or `waiting` state without
+    posting an explicit reply does company treat the turn as finished idle
+    without replying.
+  - **Unrecovered failure or idle-without-reply:** Once bounded JetStream
+    retries are exhausted without an explicit reply, or when a confirmed
+    addressed turn finishes `input-ready` or `waiting` without posting an
+    explicit reply, the keyed conversation consumer makes one best-effort
+    direct post of a standard user-facing error reply through the connector
+    (never exposing internal causes, stack traces, or runtime diagnostics),
+    records the unresolved failure cause (including any error-reply posting
+    failure) for operator status, raises operator anomaly alerting owned by
+    `project/instrukt/spec/feature/runner/anomaly-notification`, clears any
+    in-memory outage interval for that message, and settles the message
+    (dead-lettering the JetStream message when retries are exhausted). A failed
+    standard error reply post is not retried separately.
+<!-- /planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
 - **Direct operator turns:** A turn started directly in the session's thread by
   a person or another agent carries no addressed company-member speaker and
   posts nothing unless the agent explicitly invokes `instrukt company reply`
@@ -424,10 +488,20 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
   database-backed watermark failures cannot be read), unhosted connectors stay
   stopped, and the pending conversations are shown as unavailable alongside the
   state database's finding
+<!-- planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
   (`project/instrukt/spec/feature/work/state-database`). Unresolved conditions — including
   an addressed turn whose retries exhausted or that finished idle without
   replying, a start that stays unresolved, a key conflict, or an archived
   session — appear there, never disclosed to the member.
+<!-- change:fix-t3-waiting-status-blocks-conversation-delivery -->
+  (`project/instrukt/spec/feature/work/state-database`). Unresolved conditions — including
+  an addressed turn whose retries exhausted or that finished idle without
+  replying, a start that stays unresolved, a key conflict, an archived session,
+  or a healthy wait behind a busy session persisting past the grace threshold
+  (surfacing the session's neutral state and native status alongside a
+  throttled structured warning without opening a member unavailable outage) —
+  appear there, never disclosed to the member.
+<!-- /planned-change:fix-t3-waiting-status-blocks-conversation-delivery -->
 
 ### Direct outreach and target discovery
 
@@ -874,6 +948,19 @@ Then it schedules, lists, and cancels messages on that connector
 But when an unbound caller omits `--company` or `--connector`
 Then each command is refused
 ```
+
+<!-- planned:fix-t3-waiting-status-blocks-conversation-delivery -->
+### UC-CV32: Deliver and settle conversation messages while a bound session is waiting
+
+```gherkin
+Given a company member addresses the company's agent in a conversation bound to a session that is waiting with no active turn
+When the message arrives
+Then the message is delivered to that session without blocking behind the waiting state
+And the addressed turn settles cleanly if the session returns to waiting after answering
+When a later message waits past the grace threshold behind an actually running turn
+Then the waiting state and native status surface on the operator status surface without opening an unavailable outage for the member
+```
+<!-- /planned:fix-t3-waiting-status-blocks-conversation-delivery -->
 
 ## Known caveats
 
