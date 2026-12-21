@@ -277,6 +277,10 @@ checkout-local, owned by `work` for `kind: task` todos).
 | `state/history.lock` | the history store's write-isolation unit, held for each history write — schema migration and schema-freed reclamation at the upgrade boundary (`instrukt install` and live `instrukt backup restore`), and ongoing dialogue extraction, capture, dialogue-selection pruning and post-pruning/resumed reclamation by the history maintenance writer; readers and non-boundary writers refuse an older schema version directing to `instrukt install` before waiting for the lock, and readers never acquire it. No history read or write takes the writer lock | taken again by the next history write |
 | `state/activity.db` | the activity store (SQLite, WAL; `-wal` and `-shm` beside it): evaluation evidence — governed actions, session attributions, compact runtime acts — and the capture bookkeeping that answers thread retention, owned by work; written in short transactions under `state/activity.lock` by each invoking process and the runner's capture, never under `state/writer.lock`; schema in `project/instrukt/spec/domain/work`, composition in `project/instrukt/design/architecture/evaluation-evidence` | nothing: evidence and examined revisions are kept nowhere else; must be preserved |
 | `state/activity.lock` | the activity store's write-isolation unit, held for each activity write — schema migration at the upgrade boundary (`instrukt install` and live `instrukt backup restore`), each governed action's entry, session attribution and capture batch — and waited for within a bound; readers never acquire it, and no activity write takes the writer lock | taken again by the next activity write |
+<!-- planned:helpdesk-store-and-ephemeral-jail -->
+| `state/helpdesk.db` | the help-desk store (SQLite, WAL; `-wal` and `-shm` beside it): stranger-facing help-desk conversations, turns, audited tool-call steps, and downstream channel verification/cap/hand-over state across public channels, owned by runner; written in short transactions under `state/helpdesk.lock` with `PRAGMA secure_delete = ON`, never under `state/writer.lock`; subject to tiered automatic retention pruning, `VACUUM`/WAL truncation, and GDPR erasure/export (`project/instrukt/spec/feature/runner/procedure-isolation`, `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`) | nothing: visitor transcripts and audit logs exist nowhere else outside encrypted home backups; must be preserved within configured retention |
+| `state/helpdesk.lock` | the help-desk store's write-isolation unit, held for each help-desk write — schema migration at the upgrade boundary (`instrukt install` and live `instrukt backup restore`), turn and step persistence, periodic retention pruning/reclamation, and GDPR erasure — and waited for within a bound; readers never acquire it, and no help-desk write takes `state/writer.lock` | taken again by the next help-desk write |
+<!-- /planned:helpdesk-store-and-ephemeral-jail -->
 | `state/runner.lock` | the lock serializing runner invocations | taken again by the next runner |
 | `state/runtime-dispatch.lock` | serializes runtime dispatch owners for one command or wake; released between long-lived runner wakes so agent-issued commands remain available | taken again by the next runtime invocation |
 | `state/computer-fleet.json` | the computer fleet's current failure on this computer, `{failure, since}`, written whole beside its previous version and renamed over it by `instrukt run`'s evaluation responder or `instrukt tick`'s fleet step while a failure lasts, removed on the next success or when no cluster connection is configured; readers take no lock; shown by `instrukt events status` as the worker `computer-fleet` (`project/instrukt/spec/domain/runner`) | nothing: the next attempt records the failure again |
@@ -327,10 +331,17 @@ take no writer lock. Discovery also runs connector calls without that lock.
 After output, the CLI hands off any outside-call counts in a short transaction
 that can wait for the shared writer lock
 (`project/instrukt/design/architecture/outside-gate`). Legacy
+<!-- planned-change:helpdesk-store-and-ephemeral-jail -->
 `state/company-turn-status/*.json` currently remains on disk as a fenced
 divergence tracked in `project/instrukt/design/architecture/homes` (not a
 pattern for new features under `project/instrukt/adr/0003-two-store-sqlite-ceiling`
 and `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
+<!-- change:helpdesk-store-and-ephemeral-jail -->
+`state/company-turn-status/*.json` currently remains on disk as a fenced
+divergence tracked in `project/instrukt/design/architecture/homes` (not a
+pattern for new features under `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`
+and `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner`):
+<!-- /planned-change:helpdesk-store-and-ephemeral-jail -->
 
 | Path | Nature & owner | Loss cost | Medium, write-isolation unit, scope & bound |
 | --- | --- | --- | --- |

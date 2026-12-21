@@ -32,4 +32,4 @@ Cap local SQLite storage at **two databases**:
 
 ## Status
 
-Superseded in part by ADR-0007: the ceiling also admits `state/activity.db` for evaluation evidence.
+Superseded in part by ADR-0007 and ADR-0013: the numeric store ceiling is replaced by the registered-stores rule (which also admits `state/activity.db` and `state/helpdesk.db`); default consolidation in `state/instrukt.db` and the ban on ad-hoc per-feature, per-writer, and outbox databases remain in force.

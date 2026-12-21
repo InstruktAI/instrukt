@@ -499,7 +499,12 @@ or event.
 
 - `project/instrukt/design/architecture/knowledge-publication` — ordinary
   documentation, release-source and output-consumer composition.
+<!-- planned-change:helpdesk-store-and-ephemeral-jail -->
 - `project/instrukt/adr/0003-two-store-sqlite-ceiling` — two-store SQLite ceiling (`state/instrukt.db` + optional `state/history.db`), enforcing single-writer ownership logically inside `state/instrukt.db` rather than per-concern SQLite files.
+<!-- change:helpdesk-store-and-ephemeral-jail -->
+- `project/instrukt/adr/0003-two-store-sqlite-ceiling` — original operational-state consolidation and anti-sprawl decision (numeric ceiling superseded in part by ADR-0007 and ADR-0013).
+- `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db` — registered-stores rule grounded in `sdlc/policy/state-storage` and ADR-0007's criteria, registering `state/helpdesk.db` for stranger-facing help-desk state across channels.
+<!-- /planned-change:helpdesk-store-and-ephemeral-jail -->
 - `project/instrukt/adr/0004-nats-single-messaging-spine-for-runner` — NATS JetStream as the single messaging spine for reactive `instrukt-runner` features, with external connectors as thin protocol adapters.
 ## Ubiquitous language
 

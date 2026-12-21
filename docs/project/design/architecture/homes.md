@@ -56,13 +56,21 @@ through existing operator attention
 | Noticing an orchestrator that stopped moving | The runner's watch: one recovery input, then `runner.attention.execution_stalled` to the coordinator. | `project/instrukt/spec/feature/runner/session-continuity`, `project/instrukt/spec/feature/runner/fleet-attention` |
 | Running something at a time | The minute wake-up and task timing. | `project/instrukt/spec/feature/runner/task-timing` |
 | Waiting, backing off or cooling down inside a long-lived loop | The outside gate. | `project/instrukt/design/architecture/outside-gate` |
+<!-- planned-change:helpdesk-store-and-ephemeral-jail -->
 | Keeping durable state | Three-store SQLite ceiling: `state/instrukt.db` for all authoritative local operational state (logical ownership per context using short WAL transactions), optional `state/history.db` for searchable history indexing, and `state/activity.db` for evaluation evidence; no new per-feature SQLite stores. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview` |
+<!-- change:helpdesk-store-and-ephemeral-jail -->
+| Keeping durable state | Registered SQLite stores (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`): `state/instrukt.db` consolidates all authoritative local operational state by default (logical ownership per context using short WAL transactions under `state/writer.lock`); distinct workloads with no shared transaction with `state/instrukt.db` earn a registered store (with its own advisory lock file) via an ADR + registration here when justified by an incompatible retention/erasure lifecycle, independent write/lock isolation, or blast-radius boundary — currently optional `state/history.db` (searchable history indexing), `state/activity.db` (evaluation evidence), and `state/helpdesk.db` (stranger-facing help-desk state across all channels). Unregistered per-feature, single-table/single-row, per-writer lock-splitting, and pre-effect outbox SQLite stores remain prohibited. | `sdlc/policy/state-storage`, `project/instrukt/design/architecture/overview`, `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db` |
+<!-- /planned-change:helpdesk-store-and-ephemeral-jail -->
 | Protecting machine-local secrets and encrypting credentials kept in `state/instrukt.db` at rest | Configuration's owner-only `<selected INSTRUKT_HOME>/secrets.env` holds every configured and state secret that is included in encrypted home backups (including `${NAME}` references, `INSTRUKT_NATS_SEED`, and `INSTRUKT_STATE_KEY`, never in SQLite or a company home); work's state-database credential cipher encrypts credential columns in `state/instrukt.db` before writes and decrypts after reads. Non-exportable, host-bound macOS code-signing credentials (`signing/unlock-secret` and `signing/authority-backup.passphrase`, paired with `signing/code-signing.keychain-db` and `signing/authority-backup.p12`) live separately in `0700` `<live INSTRUKT_HOME>/signing/` because `secrets.env` is exported by `instrukt backup` and restored across computers (violating `sdlc/procedure/macos-stable-code-signing`) and `install.sh` signs binaries before a home or `secrets.env` exists and before breaking-release home migration without creating or mutating `secrets.env`. | `project/instrukt/spec/feature/configuration/owned-files`, `project/instrukt/spec/feature/work/state-database`, `project/instrukt/spec/feature/distribution/release-installer`, `project/instrukt/spec/feature/runner/home-backup` |
 | Keeping evaluation evidence: what agents and people did, read later and reacted to by no one | Work's activity store `state/activity.db`, appended by the acting process at the CLI boundary, by session attribution at the runner's start, and by runtime-activity capture in runner maintenance. Not the event log, which is for facts others react to. | `project/instrukt/design/architecture/evaluation-evidence`, `project/instrukt/spec/domain/work` |
 | Releasing a todo's worktree and branch | Work releases them; the runner schedules reclamation. | `project/instrukt/spec/feature/work/todos`, `project/instrukt/spec/feature/runner/worktree-reclamation` |
 | Validating configuration and deciding whether a command may run on it | The configuration context. | `project/instrukt/spec/domain/configuration` |
 | Talking with a company member | Thin protocol connectors over the runner's NATS JetStream messaging spine for inbound delivery and retry, direct connector SDK calls for outbound replies, and durable thread-to-session bindings in `state/instrukt.db`. | `project/instrukt/spec/feature/company/conversations` |
+<!-- planned-change:helpdesk-store-and-ephemeral-jail -->
 | Running stranger-facing jailed procedures and streaming their live activity | Per-procedure networkless Docker jail running Pi directly with guest-side Provider Gateway and Command Proxy; durable conversation history, audited tool steps, and deduplicated provider failure episodes live in `state/instrukt.db` (ADR 0003); ephemeral live turn activity streams on the bounded local-only JetStream stream `INSTRUKT_JAILED_ACTIVITY` (`instrukt.local.jailed.<conversation-id>.activity`, ADR 0004); operator auth-failure and exhaustion alerts reuse `OperatorAttentionRequested` (`operator-alert` consumer / `runner.notify`). | `project/instrukt/spec/feature/runner/procedure-isolation`, `project/instrukt/spec/feature/runner/anomaly-notification`, `project/instrukt/spec/feature/work/state-database` |
+<!-- change:helpdesk-store-and-ephemeral-jail -->
+| Running stranger-facing jailed procedures and streaming their live activity | Ephemeral per-turn networkless Docker containers (`docker run --rm`, `label=instrukt.jail=true`, zero mounts, `--log-driver none`) running Pi directly with guest-side Provider Gateway, Command Proxy, and startup/periodic crash-orphan reaper; stranger-facing conversation history, turns, and audited tool steps live in registered `state/helpdesk.db` under `state/helpdesk.lock` with tiered automatic retention pruning, `VACUUM`/WAL truncation, and GDPR `instrukt helpdesk erase|export` (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`); deduplicated provider failure episodes stay in `state/instrukt.db` atomically with `OperatorAttentionRequested` (`operator-alert` consumer / `runner.notify`); ephemeral live turn activity streams on the bounded local-only JetStream stream `INSTRUKT_JAILED_ACTIVITY` (`instrukt.local.jailed.<conversation-id>.activity`, ADR 0004). | `project/instrukt/spec/feature/runner/procedure-isolation`, `project/instrukt/spec/feature/runner/anomaly-notification`, `project/instrukt/spec/feature/work/state-database`, `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db` |
+<!-- /planned-change:helpdesk-store-and-ephemeral-jail -->
 | Counting what instrukt spends on an outside service, and telling the operator before an allowance runs out | The outside gate's call count, fed by every caller where its call leaves, long-lived loops and one-shot commands alike. The runner keeps the count in `state/instrukt.db`, shows it in `instrukt status`, and notifies an allowance the service says is nearly spent as an anomaly. | `project/instrukt/design/architecture/outside-gate`, `project/instrukt/spec/feature/runner/anomaly-notification`, `sdlc/policy/outside-call-cost` |
 | Remembering which material was already taken in, extracted or read, and what it produced | One content-identity source record per host: in a company's knowledge repository, one file per source under `sources/`, named by the 64 hexadecimal digits of the source's content identity and committed beside the knowledge it produced; in a living workspace, the source record in its envelope, written by `instrukt workspace`. Raw material is never stored by instrukt. | `general/spec/source-records`, `project/instrukt/spec/domain/company`, `project/instrukt/spec/domain/workspace` |
 
@@ -126,11 +134,22 @@ A change that needs one of these returns it to its dispatcher as an architecture
   the home for running something at a time.
 - External handoffs go directly through the third-party service's SDK, CLI,
   or broker without local pre-effect intent stores (`sdlc/policy/state-storage`).
+<!-- planned-change:helpdesk-store-and-ephemeral-jail -->
 - Local SQLite storage stays within the three-store ceiling (`state/instrukt.db`
   for authoritative operational state, optional `state/history.db` for
   searchable history indexing, and `state/activity.db` for evaluation
   evidence); no feature introduces a dedicated SQLite database or lock file
   per concern.
+<!-- change:helpdesk-store-and-ephemeral-jail -->
+- Local SQLite storage follows the registered-stores rule
+  (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`):
+  authoritative operational state consolidates in `state/instrukt.db` by
+  default, and only registered stores backed by an ADR and an entry in this
+  map (`state/history.db`, `state/activity.db`, `state/helpdesk.db`) keep a
+  separate SQLite file and paired advisory lock file; no feature introduces an
+  unregistered per-feature, single-table/single-row, per-writer lock-splitting,
+  or pre-effect outbox database.
+<!-- /planned-change:helpdesk-store-and-ephemeral-jail -->
 - Transient requests, live runner diagnostics, and CLI-to-runner command or
   status handoffs stay ephemeral (`sdlc/policy/state-storage`) and never
   introduce SQLite tables, durable receipt protocols, or disk-file IPC.
@@ -195,3 +214,6 @@ listed here is reported to the dispatcher.
 - `project/instrukt/design/architecture/evaluation-evidence`
 
 - `project/instrukt/adr/0009-application-level-aead-for-state-db-credentials`
+<!-- planned:helpdesk-store-and-ephemeral-jail -->
+- `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`
+<!-- /planned:helpdesk-store-and-ephemeral-jail -->

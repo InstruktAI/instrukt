@@ -6,13 +6,24 @@ visibility: internal
 
 ## What it is
 
+<!-- planned-change:helpdesk-store-and-ephemeral-jail -->
 A company can mark stranger-facing procedures (such as a public help desk or
 an incoming-email responder) to run inside an isolated Docker container hosted
 within the company's Linux guest
 (`project/instrukt/adr/0005-per-company-linux-guest-isolation`). The jail
 container holds **Pi** (`@earendil-works/pi-coding-agent`, MIT open-source
-agent harness) and nothing of the company's files, knowledge, or secrets. The
-jailed agent has a single tool — the command proxy — with every built-in
+agent harness) and nothing of the company's files, knowledge, or secrets.
+<!-- change:helpdesk-store-and-ephemeral-jail -->
+A company can mark stranger-facing procedures (such as a public help desk or
+an incoming-email responder) to run inside ephemeral per-turn isolated Docker
+containers hosted within the company's Linux guest
+(`project/instrukt/adr/0005-per-company-linux-guest-isolation`). Each jail
+container holds **Pi** (`@earendil-works/pi-coding-agent`, MIT open-source
+agent harness) and nothing of the company's files, knowledge, or secrets, and
+is removed immediately when its turn completes.
+<!-- /planned-change:helpdesk-store-and-ephemeral-jail -->
+
+The jailed agent has a single tool — the command proxy — with every built-in
 shell, file, and search tool stripped. Every command the agent requests
 crosses a shell-free boundary to the guest-side command proxy, which checks
 the command against the procedure's front-matter allowlist (covering
@@ -31,11 +42,22 @@ exhaustion, rate limiting, authentication failure, or a provider outage, the
 guest runner automatically fails over to the next configured API-key candidate
 in order while keeping the visitor's conversation continuous.
 
+<!-- planned-change:helpdesk-store-and-ephemeral-jail -->
 The guest runner owns each jailed conversation's durable turn and step history
 on the guest side (containers never access the database), enabling seamless
 continuity across turns, provider failovers, and container recreations, full
 activity display on channel reloads, and post-conversation observation outside
 the jail.
+<!-- change:helpdesk-store-and-ephemeral-jail -->
+The guest runner owns each jailed conversation's durable turn and step history
+on the guest side inside the dedicated registered store `state/helpdesk.db`
+(`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`;
+containers never access any database), enabling seamless bounded continuity
+across turns and provider failovers, tiered automatic retention pruning with
+freelist erasure, atomic GDPR right-to-erasure and right-of-access commands by
+company and email, full activity display on channel reloads, and
+post-conversation observation outside the jail.
+<!-- /planned-change:helpdesk-store-and-ephemeral-jail -->
 
 Procedures that do not declare jailed execution continue running through the
 computer's configured general runtime (such as T3) with all configured
@@ -55,12 +77,30 @@ missing tool list refuses launch before any container starts.
 
 ### Container isolation and single-tool harness execution
 
+<!-- planned-change:helpdesk-store-and-ephemeral-jail -->
 - **Per-procedure container inside the company guest:** Isolation runs one
   Docker container per jailed procedure inside the company's Linux guest
   (never on the host box across companies and never one container per
   visitor). Because the jailed agent has no file-reading tools and no shell,
   conversations sharing a procedure's container cannot read each other's
   conversation state.
+<!-- change:helpdesk-store-and-ephemeral-jail -->
+- **Ephemeral per-turn container inside the company guest:** Isolation runs a
+  fresh ephemeral Docker container per turn attempt
+  (`docker run --rm -i --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 512m --memory-swap 512m --init --log-driver none --label instrukt.jail=true`
+  with zero host mounts) inside the company's Linux guest (never on the host
+  box across companies and never shared across visitors or turns). Visitors
+  share zero `/tmp`, PID namespace, memory ceiling, or container lifetime, and
+  `--log-driver none` prevents framed stdio traffic from persisting in host
+  Docker container logs.
+- **Crash-orphan container reaper:** On runner startup and periodic
+  maintenance, a lightweight reaper inspects containers matching
+  `label=instrukt.jail=true` scoped to this home's label and removes any
+  orphaned container left behind by an unexpected host or process crash (not
+  matching an active in-flight turn within its deadline), plus any legacy
+  pre-upgrade shared jail containers, without disturbing other homes or active
+  turns.
+<!-- /planned-change:helpdesk-store-and-ephemeral-jail -->
 - **Direct Pi harness in Docker (no T3 in jail):** Each jailed turn runs Pi
   directly inside the container with no background T3 server and no
   subscription login inside the jail. Non-jailed procedures continue using
@@ -82,6 +122,7 @@ missing tool list refuses launch before any container starts.
   OpenRouter, Google Gemini, Anthropic, and OpenAI). On credit exhaustion,
   rate limiting, authentication failure, or provider error, the guest runner
   automatically fails over to the next configured candidate in order.
+<!-- planned-change:helpdesk-store-and-ephemeral-jail -->
 - **Guest-owned conversation and step history:** Because the guest runner
   receives each incoming message, runs each turn via container invocation,
   mediates every tool call through the guest proxy, and receives each final
@@ -91,6 +132,48 @@ missing tool list refuses launch before any container starts.
 - **Seamless conversation continuity:** Across consecutive turns, provider
   failovers, and container recreations, the visitor experiences one continuous
   conversation backed by the guest-stored conversation history.
+<!-- change:helpdesk-store-and-ephemeral-jail -->
+- **Guest-owned conversation and step history in `state/helpdesk.db`:**
+  Because the guest runner receives each incoming message, runs each turn via
+  ephemeral container invocation, mediates every tool call through the guest
+  proxy, and receives each final reply, the guest runner persists each
+  conversation's ordered turns (`helpdesk_turns`) and proxy tool-call steps
+  (`helpdesk_steps`) inside the dedicated store `state/helpdesk.db` under
+  `state/helpdesk.lock` (`PRAGMA secure_delete = ON`), without touching
+  `state/instrukt.db` or granting containers database access. Deduplicated
+  provider failure episodes (`jailed_failure_episodes`) stay in
+  `state/instrukt.db` so episode opening remains atomic with
+  `OperatorAttentionRequested` in `events`.
+- **Bounded `(user, assistant)` history replay:** On each turn, the guest
+  replays completed `(user, assistant)` pairs from `state/helpdesk.db` under a
+  hard safety cap (at most the 50 most recent completed turns and 32 KiB UTF-8
+  of replayed text, no LLM compaction) so long-running threads never blow model
+  context limits or run up runaway token costs across turns and provider
+  failovers.
+- **Tiered automatic retention and freelist reclamation:** Periodic runner
+  maintenance prunes `state/helpdesk.db` automatically using per-company
+  `helpdesk.retention` windows from `company.yaml` (or shipped defaults when
+  unset): raw tool-call audit payloads (`helpdesk_steps`, default `30d`, must
+  not exceed conversation retention), inactive conversations and their turns
+  (`helpdesk_conversations` / `helpdesk_turns`, default `90d` after last
+  activity), and an independent configurable window for verified-channel links
+  (`verified_links`, default `180d`). Whenever rows are deleted, a crash-safe
+  reclaim marker ensures `VACUUM` and `PRAGMA wal_checkpoint(TRUNCATE)` run so
+  erased personal data does not linger in SQLite freelist or WAL pages.
+- **GDPR right-to-erasure and right-of-access CLI:**
+  `instrukt helpdesk export --company <slug> --email <addr>` exports all
+  matching conversations, turns, and tool steps from one read-only snapshot of
+  `state/helpdesk.db` (trimmed case-insensitive email match).
+  `instrukt helpdesk erase --company <slug> --email <addr>` atomically deletes
+  all matching conversations (cascading to every turn and step in those
+  conversations, including pre-verification turns) and associated help-desk
+  records in `state/helpdesk.db` without touching `state/instrukt.db`,
+  immediately runs `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)` so erased
+  personal data is wiped from disk pages, and best-effort purges matching
+  conversation subjects from local `INSTRUKT_JAILED_ACTIVITY`. Both commands
+  are excluded from `state/activity.db` governed-action logging so visitor
+  emails are not written into evaluation logs.
+<!-- /planned-change:helpdesk-store-and-ephemeral-jail -->
 
 ### Guest-side command proxy
 
@@ -166,6 +249,7 @@ invocation attempting to supply a conflicting customer selector is refused.
 
 ## Use cases
 
+<!-- planned-change:helpdesk-store-and-ephemeral-jail -->
 ### UC-IP1: A visitor's request runs inside a per-procedure jail with only the procedure's allowed tools
 
 ```gherkin
@@ -176,6 +260,18 @@ Then the turn runs inside that procedure's isolated Docker container on the comp
 And when the jailed agent requests an allowed documentation command through the proxy, the guest proxy executes it without a shell, logs the call, and returns the output
 And a second visitor routed to the same jailed procedure reuses that procedure's container without being able to read the first visitor's conversation
 ```
+<!-- change:helpdesk-store-and-ephemeral-jail -->
+### UC-IP1: A visitor's request runs inside an ephemeral per-turn jail with only the procedure's allowed tools
+
+```gherkin
+Given a company guest holds a valid jailed procedure declaring documentation listing and retrieval as its allowed tools
+And the company guest has a valid API-key provider candidate configured for jailed execution
+When a visitor sends a message routed to that jailed procedure
+Then the turn runs inside a fresh ephemeral Docker container (`--rm`, `--network none`, `--read-only`, `--cap-drop ALL`, `--log-driver none`, `label=instrukt.jail=true`, zero mounts) on the company guest using Pi directly with all built-in tools disabled and only the command-proxy tool available
+And when the jailed agent requests an allowed documentation command through the proxy, the guest proxy executes it without a shell, logs the call in `state/helpdesk.db`, and returns the output
+And a second visitor routed to the same jailed procedure runs in a distinct ephemeral container sharing zero `/tmp`, PID namespace, memory ceiling, or container lifetime
+```
+<!-- /planned-change:helpdesk-store-and-ephemeral-jail -->
 
 ### UC-IP2: An unlisted command or shell-expansion attempt from a jailed agent is refused and logged
 
@@ -236,6 +332,24 @@ When the active API-key candidate encounters credit exhaustion, rate limiting, a
 Then the guest runner automatically fails over to the next configured API-key candidate in order
 And the visitor experiences one continuous conversation backed by the guest-stored history while enforcing the identical command proxy, allowlist, visibility, identity binding, audit log, and live activity stream
 ```
+<!-- planned:helpdesk-store-and-ephemeral-jail -->
+
+### UC-IP8: Help-desk history replay stays bounded, automatic retention prunes and reclaims pages, GDPR erase/export work on `state/helpdesk.db`, and orphaned jail containers are reaped
+
+```gherkin
+Given a company guest stores stranger-facing help-desk conversations, turns, and audited tool steps in `state/helpdesk.db`
+And a conversation has accumulated more than the replayed history cap of completed turns
+When a new turn executes for that conversation
+Then only the bounded recent `(user, assistant)` pairs within the turn and byte caps are replayed into the ephemeral jail container without LLM compaction
+When periodic runner maintenance runs after tool-step and conversation retention windows expire
+Then expired `helpdesk_steps` and inactive `helpdesk_conversations` (with their turns) are deleted and reclaimed via `VACUUM` and WAL truncation without touching `state/instrukt.db`
+When an operator runs `instrukt helpdesk export` and `instrukt helpdesk erase` for a company and email address
+Then export returns all matching conversations, turns, and steps from `state/helpdesk.db`
+And erase atomically removes every matching conversation, turn, and step from `state/helpdesk.db` with zero erased personal bytes lingering in database or WAL pages while leaving `state/instrukt.db` untouched
+And when an orphaned `label=instrukt.jail=true` container remains after a crash past its deadline without an active in-flight turn
+Then the startup and periodic safety reaper removes the orphaned container while leaving active in-flight turns untouched
+```
+<!-- /planned:helpdesk-store-and-ephemeral-jail -->
 
 ## Known caveats
 
@@ -263,3 +377,6 @@ And the visitor experiences one continuous conversation backed by the guest-stor
 - [project/instrukt/spec/feature/runner/mcp-access](mcp-access.md)
 - [project/instrukt/spec/feature/configuration/roles-and-capabilities](../configuration/roles-and-capabilities.md)
 - [project/instrukt/spec/feature/configuration/agent-selection](../configuration/agent-selection.md)
+<!-- planned:helpdesk-store-and-ephemeral-jail -->
+- [project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db](../../../adr/0013-registered-sqlite-stores-and-helpdesk-db.md)
+<!-- /planned:helpdesk-store-and-ephemeral-jail -->

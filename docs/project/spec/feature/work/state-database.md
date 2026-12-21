@@ -408,6 +408,7 @@ REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
   adoption per outside pull request and preventing re-intake after later fork
   pushes. Private `assessment_json` is pruned when an owner adopts or declines.
 
+<!-- planned-change:helpdesk-store-and-ephemeral-jail -->
 - **`jailed_conversations`**, **`jailed_turns`**, **`jailed_steps`**, and
   **`jailed_failure_episodes`** — Nature: `Authoritative operational state`
   (guest-owned jailed visitor/customer conversation history, pre- and
@@ -415,6 +416,17 @@ REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
   candidate-exhaustion alert episodes); Owner: `runner`; added in schema v67
   (`project/instrukt/spec/feature/runner/procedure-isolation`). Containers
   never mount or read `state/instrukt.db`.
+<!-- change:helpdesk-store-and-ephemeral-jail -->
+- **`jailed_failure_episodes`** — Nature: `Authoritative operational state`
+  (deduplicated provider auth-failure and candidate-exhaustion alert episodes
+  sharing a transaction with `OperatorAttentionRequested` in `events`); Owner:
+  `runner`; added in schema v67 (`project/instrukt/spec/feature/runner/procedure-isolation`).
+  Jailed visitor/customer conversations, turns, and audited tool steps moved
+  from `state/instrukt.db` into the dedicated registered store
+  `state/helpdesk.db` in schema v68
+  (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
+  Containers never mount or read `state/instrukt.db` or `state/helpdesk.db`.
+<!-- /planned-change:helpdesk-store-and-ephemeral-jail -->
 
 - **`github_surface_cursors`** — Nature: `External bookkeeping` (compact
   correlation bookmark); Owner: `work`; Loss cost: `a conditional cold re-read`
@@ -1406,3 +1418,6 @@ And the earlier pre-migration backup copy retains its original schema version, n
 - [sdlc/policy/state-storage](../../../../domain/sdlc/policy/state-storage.md)
 
 - [project/instrukt/adr/0009-application-level-aead-for-state-db-credentials](../../../adr/0009-application-level-aead-for-state-db-credentials.md)
+<!-- planned:helpdesk-store-and-ephemeral-jail -->
+- [project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db](../../../adr/0013-registered-sqlite-stores-and-helpdesk-db.md)
+<!-- /planned:helpdesk-store-and-ephemeral-jail -->
