@@ -221,10 +221,14 @@ human follow-up, or verified:
   links, optional resolved customer summaries, hashed single-use expiring
   verification tokens, per-conversation wall/hand-over state and cooldown
   timestamps, verification-send throttle timestamps, and per-verified-email UTC
-  daily turn counts) lives in `state/instrukt.db` under the three-store SQLite
-  ceiling (`project/instrukt/design/architecture/homes`,
-  `project/instrukt/spec/feature/work/state-database`). No per-feature SQLite
-  database, local retry outbox, or disk-file IPC is introduced.
+  daily turn counts) lives in `state/helpdesk.db` — the dedicated registered
+  SQLite store for stranger-facing help-desk state
+  (`project/instrukt/design/architecture/homes`,
+  `project/instrukt/spec/feature/runner/procedure-isolation`) — keeping
+  stranger data out of `state/instrukt.db` and participating in
+  `state/helpdesk.db`'s automatic retention pruning, vacuum, and GDPR
+  right-to-erasure and export by email. No ad-hoc per-feature SQLite database,
+  local retry outbox, or disk-file IPC is introduced.
 - Raw verification tokens, SMTP credentials, MCP service credentials, and
   visitor email addresses are excluded from access logs, error responses, and
   operator diagnostics (`sdlc/policy/security-awareness`).
