@@ -51,6 +51,7 @@ pub mod history;
 pub mod host_resources;
 pub mod install;
 pub mod interfaces;
+pub mod jailed;
 pub mod keyed;
 pub mod launch;
 pub mod maintenance;
@@ -69,6 +70,7 @@ pub mod thread_retention;
 pub mod ticks;
 pub mod timing;
 pub mod transport;
+pub mod tunnel;
 pub mod validators;
 pub mod worktree_submission;
 

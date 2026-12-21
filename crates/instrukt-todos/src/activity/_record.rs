@@ -111,6 +111,8 @@ pub enum GovernedAction {
     BackupList,
     BackupRun,
     BackupRestore,
+    IngressProvision,
+    IngressRevoke,
     Install,
     Feedback,
 }
@@ -214,6 +216,8 @@ impl GovernedAction {
             Self::BackupList => "backup.list",
             Self::BackupRun => "backup.run",
             Self::BackupRestore => "backup.restore",
+            Self::IngressProvision => "ingress.provision",
+            Self::IngressRevoke => "ingress.revoke",
             Self::Install => "install",
             Self::Feedback => "feedback",
         }
@@ -327,6 +331,8 @@ impl FromStr for GovernedAction {
             "backup.list" => Self::BackupList,
             "backup.run" => Self::BackupRun,
             "backup.restore" => Self::BackupRestore,
+            "ingress.provision" => Self::IngressProvision,
+            "ingress.revoke" => Self::IngressRevoke,
             "install" => Self::Install,
             "feedback" => Self::Feedback,
             _ => return Err(()),

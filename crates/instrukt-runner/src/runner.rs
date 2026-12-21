@@ -339,7 +339,7 @@ pub(super) fn tick_phase(
         instrukt_outside::Report::log(),
     );
     let owed = OwedSources::default();
-    let woke = event_platform(cx, &state, &admitted).and_then(|platform| {
+    let woke = event_platform(cx, &state, &admitted, false).and_then(|platform| {
         wake(
             cx,
             &state,
@@ -519,6 +519,7 @@ fn run(
     let (supervise, mut supervision) = tokio::sync::mpsc::channel::<()>(8);
     let company = cx.wiring.company.as_ref();
     let initial = current.get();
+    crate::jailed::reap_on_startup(cx.home, &initial, clock());
     if let Some(company) = company {
         let now = clock();
         if let Err(error) = company.maintain_conversations(cx.home, &initial, now) {
@@ -567,6 +568,9 @@ fn run(
     // Nightly product feedback curation: bounded single-flight worker off the
     // service wake loop so screening/broker/runtime waits never stall wakes.
     let mut feedback_curation = DeferredPass::Idle(());
+    // Inbound email responder sweep: bounded single-flight worker running on
+    // the runner's sweep cadence when any admitted company enables responders.
+    let mut email_responder_sweep = DeferredPass::Idle(());
     let feedback_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
     impl Drop for StopOnDrop {
@@ -714,7 +718,7 @@ fn run(
             });
         let events_enabled = admitted.events_admitted();
         if platform.is_none() && events_enabled {
-            match event_platform(cx, &state, &admitted) {
+            match event_platform(cx, &state, &admitted, true) {
                 Ok(Some(prepared)) => match prepared.runtime.start(Arc::clone(&clock)) {
                     Ok(started) => {
                         crate::state::worker_state(cx.home, consumers::RUNNER_TRANSITION, None);
@@ -794,6 +798,8 @@ fn run(
                 retention = retain(cx.home, cx.env, &admitted, cx.wiring, &clock, retention);
                 feedback_curation =
                     curate_feedback(cx, &clock, &feedback_stop, feedback_due, feedback_curation);
+                email_responder_sweep =
+                    sweep_email_responders(cx, &admitted, &clock, swept, email_responder_sweep);
             }
             Err(error) => {
                 tracing::warn!(event = "runner_wakeup_skipped", %error);
@@ -1107,7 +1113,7 @@ fn capture_activity(
 fn retain(
     home: &Home,
     env: &Env,
-    admitted: &Admitted,
+    admitted: &Arc<Admitted>,
     wiring: &RunnerWiring,
     clock: &Arc<dyn Fn() -> Timestamp + Send + Sync>,
     pass: DeferredPass<crate::thread_retention::Reported>,
@@ -1116,16 +1122,30 @@ fn retain(
         Ok(reported) => reported,
         Err(running) => return running,
     };
-    let Some(retention) = crate::thread_retention::Pass::prepare(home, env, admitted, wiring)
-    else {
+    let retention = crate::thread_retention::Pass::prepare(home, env, admitted, wiring);
+    let helpdesk_needed = home.helpdesk_db_file().exists()
+        || admitted
+            .companies()
+            .iter()
+            .any(|c| c.jailed_runtime.is_some());
+    if retention.is_none() && !helpdesk_needed {
         return DeferredPass::Idle(reported);
-    };
+    }
     let clock = Arc::clone(clock);
+    let home = home.clone();
+    let admitted = Arc::clone(admitted);
     DeferredPass::start(
         "thread-retention",
         "thread_retention_unstarted",
         reported,
-        move |reported| retention.run(clock(), reported),
+        move |reported| {
+            if helpdesk_needed {
+                let _ = crate::jailed::maintain_helpdesk(&home, &admitted, clock());
+            }
+            if let Some(retention) = retention {
+                retention.run(clock(), reported);
+            }
+        },
     )
 }
 
@@ -1179,6 +1199,58 @@ fn curate_feedback(
     )
 }
 
+/// Single-flight inbound email responder sweep off the run loop's wake path,
+/// running on the existing runner sweep cadence when any admitted company
+/// enables `email_responders`.
+fn sweep_email_responders(
+    cx: &RunnerContext<'_>,
+    admitted: &Arc<Admitted>,
+    clock: &Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    due: bool,
+    pass: DeferredPass<()>,
+) -> DeferredPass<()> {
+    if let Err(running) = pass.settled("email_responder_sweep_thread_ended") {
+        return running;
+    }
+    let has_enabled = admitted
+        .companies()
+        .iter()
+        .any(|c| c.email_responders.iter().any(|r| r.enabled));
+    let Some(company) = cx.wiring.company.clone() else {
+        return DeferredPass::Idle(());
+    };
+    if !due || !has_enabled {
+        return DeferredPass::Idle(());
+    }
+    let home = cx.home.clone();
+    let env = cx.env.clone();
+    let admitted = Arc::clone(admitted);
+    let screening = cx.wiring.screening.clone();
+    let meter = cx.meter.clone();
+    let clock = Arc::clone(clock);
+    DeferredPass::start(
+        "email-responder-sweep",
+        "email_responder_sweep_unstarted",
+        (),
+        move |()| {
+            let now = clock();
+            if let Err(error) = company.sweep_email_responders(
+                &home,
+                &env,
+                &admitted,
+                screening.as_ref(),
+                &meter,
+                now,
+            ) {
+                tracing::warn!(event = "email_responder_sweep_failed", %error);
+            }
+            if !meter.is_empty() {
+                crate::outside_calls::record_handover(&home, meter.drain(), clock());
+            }
+        },
+    )
+}
+
 struct EventPlatform {
     transport: Arc<EventTransport>,
     runtime: ConsumerRuntime,
@@ -1193,6 +1265,7 @@ fn event_platform(
     cx: &RunnerContext<'_>,
     state: &RunnerState,
     admitted: &Admitted,
+    hosted_connectors: bool,
 ) -> Result<Option<EventPlatform>, RunnerError> {
     if !admitted.events_admitted() {
         return Ok(None);
@@ -1214,6 +1287,7 @@ fn event_platform(
                 company: cx.wiring.company.clone(),
             }),
             notices.clone(),
+            hosted_connectors,
         )?,
     )?;
     Ok(Some(EventPlatform {

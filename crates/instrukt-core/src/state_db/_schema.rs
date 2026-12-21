@@ -87,6 +87,89 @@ pub(super) const SCHEMA: Schema = Schema {
                  ON outside_pull_requests (project, adopted_todo_id)
                  WHERE adopted_todo_id IS NOT NULL;",
         ),
+        Migration::Sql(
+            "CREATE TABLE jailed_conversations (
+                 id              TEXT PRIMARY KEY,
+                 company         TEXT NOT NULL,
+                 procedure_id    TEXT NOT NULL,
+                 principal_kind  TEXT NOT NULL CHECK (principal_kind IN ('visitor', 'customer')),
+                 principal_id    TEXT NOT NULL,
+                 verified_email  TEXT,
+                 status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'closed')),
+                 created_at      TEXT NOT NULL,
+                 updated_at      TEXT NOT NULL
+             );
+             CREATE INDEX jailed_conversations_company_proc
+                 ON jailed_conversations (company, procedure_id, updated_at DESC);
+
+             CREATE TABLE jailed_turns (
+                 id              TEXT PRIMARY KEY,
+                 conversation_id TEXT NOT NULL REFERENCES jailed_conversations(id) ON DELETE CASCADE,
+                 ordinal         INTEGER NOT NULL,
+                 request_id      TEXT NOT NULL,
+                 verified_email  TEXT,
+                 input_text      TEXT NOT NULL,
+                 reply_text      TEXT,
+                 provider        TEXT,
+                 model           TEXT,
+                 status          TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed')),
+                 error_summary   TEXT,
+                 created_at      TEXT NOT NULL,
+                 completed_at    TEXT,
+                 UNIQUE (conversation_id, ordinal),
+                 UNIQUE (conversation_id, request_id)
+             );
+
+             CREATE TABLE jailed_steps (
+                 id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                 conversation_id TEXT NOT NULL REFERENCES jailed_conversations(id) ON DELETE CASCADE,
+                 turn_id         TEXT NOT NULL REFERENCES jailed_turns(id) ON DELETE CASCADE,
+                 attempt         INTEGER NOT NULL,
+                 ordinal         INTEGER NOT NULL,
+                 company         TEXT NOT NULL,
+                 procedure_id    TEXT NOT NULL,
+                 verified_email  TEXT,
+                 provider        TEXT NOT NULL,
+                 model           TEXT NOT NULL,
+                 tool_kind       TEXT NOT NULL,
+                 tool_target     TEXT NOT NULL,
+                 arguments_json  TEXT NOT NULL,
+                 decision        TEXT NOT NULL CHECK (decision IN ('allowed', 'refused')),
+                 outcome         TEXT NOT NULL CHECK (outcome IN ('pending', 'succeeded', 'failed', 'refused')),
+                 result_text     TEXT,
+                 created_at      TEXT NOT NULL,
+                 completed_at    TEXT
+             );
+             CREATE INDEX jailed_steps_turn_order
+                 ON jailed_steps (turn_id, attempt, ordinal);
+             CREATE INDEX jailed_steps_audit_lookup
+                 ON jailed_steps (company, procedure_id, created_at DESC);
+
+             CREATE TABLE jailed_failure_episodes (
+                 company         TEXT NOT NULL,
+                 slot_key        TEXT NOT NULL,
+                 kind            TEXT NOT NULL CHECK (kind IN ('auth_failure', 'candidates_exhausted')),
+                 generation      INTEGER NOT NULL DEFAULT 1,
+                 state           TEXT NOT NULL CHECK (state IN ('open', 'closed')),
+                 provider        TEXT,
+                 summary         TEXT NOT NULL,
+                 opened_at       TEXT NOT NULL,
+                 closed_at       TEXT,
+                 updated_at      TEXT NOT NULL,
+                 PRIMARY KEY (company, slot_key, kind)
+             );",
+        ),
+        // Version 68: jailed visitor conversations, turns, and audited steps
+        // moved into the dedicated registered store `state/helpdesk.db`
+        // (ADR-0013). `jailed_failure_episodes` stays in `state/instrukt.db`
+        // so opening an episode stays atomic with `OperatorAttentionRequested`
+        // in `events`. The upgrade boundary copies and verifies any existing
+        // pre-v68 rows into `state/helpdesk.db` before running this migration.
+        Migration::Sql(
+            "DROP TABLE IF EXISTS jailed_steps;
+             DROP TABLE IF EXISTS jailed_turns;
+             DROP TABLE IF EXISTS jailed_conversations;",
+        ),
     ],
 };
 

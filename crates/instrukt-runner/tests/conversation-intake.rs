@@ -1210,8 +1210,7 @@ fn remote_relay_deduplicates_retry_after_lost_acknowledgement()
         ));
         ready_a_rx.await?;
 
-        // First attempt publishes to JetStream, then blocks before replying so
-        // ingress deterministically hits its deadline.
+        // The destination holds the reply after JetStream confirms publication.
         let in_seed = h.in_x_a.seed()?;
         let in_pub = h.in_x_a.public_key();
         let dst_pub = h.dst_x_a.public_key();
@@ -1227,15 +1226,22 @@ fn remote_relay_deduplicates_retry_after_lost_acknowledgement()
                 msg_id: "conv:lost-reply-1".to_owned(),
                 payload: br#"{"id":"lost-reply-1"}"#.to_vec(),
             },
-            Instant::now() + Duration::from_millis(180),
+            Instant::now() + Duration::from_secs(3),
             h.clock.as_ref(),
         );
-        let (first_res, ()) = tokio::join!(first_attempt, gate.started.notified());
-        assert!(matches!(first_res, Err(RelayError::Unavailable(_))));
-
-        // Release the blocked handler so the responder loop advances cleanly,
-        // then retry with the identical msg_id.
+        // Drop the first reply listener while the acknowledgement is held.
+        // A send failure before publication must end the wait too.
+        let early_result = tokio::select! {
+            result = first_attempt => Some(result),
+            () = gate.started.notified() => None,
+        };
         gate.release.notify_one();
+        assert!(
+            early_result.is_none(),
+            "first submission ended before the acknowledgement was released: {early_result:?}"
+        );
+
+        // Retry with the identical msg_id after losing the first reply.
         send_remote_submission(
             &h.ingress_client,
             &h.route_a,
@@ -1253,6 +1259,7 @@ fn remote_relay_deduplicates_retry_after_lost_acknowledgement()
         )
         .await?;
 
+        assert_eq!(accepted_a.load(Ordering::SeqCst), 2);
         let info = h
             .dest_local_client
             .stream_info(CONVERSATIONS_STREAM)?

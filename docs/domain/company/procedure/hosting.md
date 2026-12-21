@@ -46,6 +46,10 @@ Stand up one isolated Linux guest for a single company on a host box — carryin
    - Install `instrukt`, the selected agent runtime (such as T3), and the agent CLIs the company uses.
    - Read each `instrukt` subcommand's `-h` help (`system/policy/context-retrieval`), initialize global configuration (`instrukt config init`), converge host services (`instrukt install`), and adopt and publish the doctrine repositories (`instrukt sync`).
    - Configure the company's own model preferences in the guest's `~/.instrukt/agents.yaml` and sign each agent CLI in once under the company's own provider subscription (BYOS). Pass any token or credential only through private secret entry (`general/policy/onboarding`); never log or echo credentials.
+   - When the company runs stranger-facing jailed procedures (`project/instrukt/spec/feature/runner/procedure-isolation`), pre-build the pinned jailed Pi container image on the guest with `instrukt jail build-image` (it also builds on first use of the default image from release-embedded pinned assets) and configure `jailed_runtime.candidates` in `company.yaml` strictly with **API keys** stored in the company's owner-only `secrets.env` via `instrukt secrets set --company <key>` (never subscription OAuth, never shared across companies). Enforce a no-training-by-default posture across providers:
+     - **Google Gemini API (`google`):** Create the API key inside a **billing-enabled (Paid) Google Cloud project** — never unpaid free-tier quota — so Google does not train on or route visitor/customer prompts and tool results to human reviewers (Paid Services are also contractually required when serving users in the EEA, Switzerland, or the UK).
+     - **OpenRouter (`openrouter`):** `jailed-runtime` automatically sends `provider.data_collection: "deny"` on every OpenRouter request; configure provider-side key spend caps in OpenRouter as needed.
+     - **Anthropic API (`anthropic`) & OpenAI API (`openai`):** Commercial API keys are no-training by default; set provider-side spend limits per company account.
    - Configure offsite backup (`instrukt backup`) for the guest's `~/.instrukt/` so the company is recoverable and migration-ready from day one.
 
 5. **Wire remote access.** The link and account behaviour below is T3's, as its remote-access documentation describes it (https://github.com/pingdotgg/t3code/blob/main/docs/user/remote-access.md); with another runtime, establish the same facts from its documentation before wiring.
@@ -57,6 +61,45 @@ Stand up one isolated Linux guest for a single company on a host box — carryin
 6. **Verify readiness and hand off to company onboarding.**
    - Confirm inside the guest that `instrukt status` reports configured global settings with no findings, `instrukt install` check passes, and the operator reaches the guest from their runtime UI.
    - Read `company/procedure/onboarding/overview` and execute it inside the guest to attach the company repository, knowledge, messaging connectors, and services.
+
+### Optional outbound public ingress
+
+When a company guest requires public HTTPS reachability (push webhooks, MCP
+sign-in returns, or embeddable public connectors), enable outbound-only
+Cloudflare Tunnel ingress (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`)
+without opening any inbound port on the host box or guest:
+
+1. **Provision off-guest on the operator machine:** Using operator Cloudflare
+   API credentials (`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, kept
+   strictly off the company guest), run `instrukt ingress provision --company
+   <key> --zone <zone> --receiver-port <port> --token-out <staging-file>`
+   (default hosted hostname `in-<key>.instrukt.ai`, default `--receiver-port`
+   `8787`, or pass `--hostname <host>` for a graduated company domain; add
+   `--route <prefix>=<port>` for declared public connector listeners). Verify
+   the host zone enforces HTTPS, rate limits, and cache bypass on streaming
+   paths (such as SSE).
+2. **Deliver only the scoped tunnel token into the guest:** Transfer
+   `<staging-file>` over the private operator channel, import it via
+   `instrukt secrets set CLOUDFLARE_TUNNEL_TOKEN --from-file <path>`, and
+   delete the staging file on both host and guest. Never print or log the token
+   and never store Cloudflare account API credentials inside the guest.
+3. **Configure and converge inside the guest:** Set global `ingress.computer`
+   (the guest's `machine-id`), `ingress.port` (matching the `--receiver-port`
+   passed to `instrukt ingress provision`, default `8787`, so the loopback
+   webhook receiver listens on the exact port the tunnel routes `/hooks/inbound/*`
+   to), `ingress.url` (`https://<hostname>`), and `ingress.tunnel.token:
+   ${CLOUDFLARE_TUNNEL_TOKEN}` via `instrukt config patch --global`, validate
+   with `instrukt config validate --global`, run `instrukt install`, and
+   confirm `instrukt install --check` and `instrukt events status` report both
+   the loopback receiver and the tunnel container running and ready
+   (`ready: true`) while disclosing no credentials. On non-nested Linux VPS
+   hosts, verify `--network host` loopback reachability from a test container
+   before admitting public ingress.
+4. **Revocation and graduation:** Revoke a company's public ingress off-guest
+   with `instrukt ingress revoke --company <key> --zone <zone>` (removes only
+   that company's DNS record and tunnel). When a company graduates to its own
+   domain and Cloudflare account, replace only `ingress.url` and
+   `CLOUDFLARE_TUNNEL_TOKEN` and rerun `instrukt install`.
 
 ## Outputs
 

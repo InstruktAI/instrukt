@@ -22,7 +22,9 @@ owned service keeps `instrukt run` itself running alongside the local NATS
 server.
 
 A separate opt-in loopback receiver on the designated ingress computer
-accepts signed external events, MCP sign-in returns and conversation requests.
+accepts signed external events, MCP sign-in returns, public help-desk
+verification clicks (`/hooks/inbound/helpdesk/verify/<token>`), and
+conversation requests.
 The work context owns work content, artifacts and stamps. Workflow owns
 authorization and derived workflow state.
 
@@ -321,6 +323,19 @@ authorization and derived workflow state.
   `instrukt-core`, `instrukt-blueprint` and `instrukt-outside` (never
   `instrukt-runtime-t3`). `instrukt-todos` depends on `instrukt-runner`;
   `instrukt-cli` wires these crates and the concrete runtime adapter together.
+
+The runner also owns in-guest jailed procedure execution
+(`project/instrukt/spec/feature/runner/procedure-isolation`): refusing jailed
+procedures on the general unjailed runtime, running one networkless container
+per `(company, procedure)` backed by Pi over API keys with ordered failover,
+terminating provider HTTP authentication inside the guest Provider Gateway
+(enforcing `provider.data_collection: "deny"` on OpenRouter), enforcing
+procedure `jail.tools` allowlists and verified customer identity binding inside
+the shell-free guest Command Proxy, recording durable conversation/step/audit
+rows and deduplicated failure episodes (`OperatorAttentionRequested`) in
+`state/instrukt.db`, publishing live activity events on bounded local NATS
+JetStream (`INSTRUKT_JAILED_ACTIVITY`), and exposing `instrukt jail` plus the
+`jailed_runtime` summary in `instrukt events status`.
 
 The runner also owns maintenance attention: which facts of its upkeep, and of
 the upkeep outcomes publication, repository, work and the company context
@@ -2449,6 +2464,8 @@ concern this computer's installation, `install:<computer>/instrukt`, with
 - **Independent retained reactions** — `project/instrukt/spec/feature/runner/event-consumers`.
 - **Signed project and company sources** — `project/instrukt/spec/feature/runner/inbound-webhook-endpoint-framework`.
 - **Single cluster intake** — `project/instrukt/spec/feature/runner/single-ingress-webhook-termination`.
+
+- **Outbound tunnel ingress** — [project/instrukt/spec/feature/runner/outbound-tunnel-ingress](../feature/runner/outbound-tunnel-ingress.md) — per-company outbound-only Cloudflare Tunnel provisioning, fail-closed loopback routing, revocation, and guest tunnel health visibility without inbound ports.
 - **GitHub provider translation** — `project/instrukt/spec/feature/runner/github-webhook-normalization`.
 - **Enablement-driven infrastructure** — `project/instrukt/spec/feature/runner/module-installation`.
 - **Continuing procedure responsibility** — `project/instrukt/spec/feature/runner/procedure-standing-agent`.

@@ -43,7 +43,7 @@ the authoring session.
    executable assets (such as shipped workflow definitions) and spec-bound release snapshots
    (rule 12) remain governed by their own contracts.
 2. **Scenarios derive from authorized intent and are independently audited, never reverse-engineered from code.**
-   - **Feature work (Category A):** Scenarios are authored and frozen at intake under authorized intent per `sdlc/procedure/feature-spec-authoring`, audited by independent PRD review before human approval, and bound during implementation — preserving independent upstream derivation audit and human approval ahead of build, followed by independent `build-reviewer` verification of bindings and mutations.
+   - **Feature work (Category A):** Scenarios are authored and frozen at intake under authorized intent per `sdlc/procedure/feature-spec-authoring`, independently audited by PRD review before `prd_approved` is recorded, and bound during implementation — preserving independent upstream derivation audit and human approval ahead of build, followed by independent `build-reviewer` verification of bindings and mutations.
    - **Continuing-owner `change` and `bug` work (no separate planner):** Pending scenario updates — and, for a `bug`, at most one regression scenario encoding exactly the reported symptom (reusing an existing scenario only when it specifies the failing situation and outcomes; a test of the internal cause alone cannot reproduce a caller-observed symptom) — are authored and reserved via `instrukt specs reserve` in `<slug>/work` **before** binding their tests. Independent `build-reviewer` explicitly verifies both that every authored or modified scenario derives strictly from authorized `input`/`diagnosis` rather than reverse-engineering the code, and that each bound test kills the real production mutation at the smallest real boundary. When an optional planning pass is dispatched (`sdlc/procedure/lifecycle/prepare/plan-draft`), scenario authoring and reservation occur in that pass ahead of binding. Any scenario beyond authorized intent (or beyond the single regression scenario on a bug) is invention and a blocking finding.
 
    **When an owner or reviewer proposes more behavior coverage**, check the existing obligations for smoke and migration fixtures, then locate the behavior:
@@ -196,7 +196,8 @@ the authoring session.
 
 - Verification independence (`general/principle/verification-independence`) is
   preserved by the independent review and approval chain — feature scenarios are
-  independently audited in PRD review and approved by the human ahead of build,
+  independently audited in PRD review before `prd_approved` is recorded ahead of
+  build,
   optional `plan-reviewer` may audit scenario derivation and reservations ahead
   of implementation when a plan is drafted, and independent `build-reviewer`
   verifies scenario derivation (on continuing-owner `change`/`bug` work),

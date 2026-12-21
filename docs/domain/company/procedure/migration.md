@@ -31,6 +31,15 @@ Move one hosted company cleanly from a source host box to a destination host box
    - Stop **and disable** both the source guest's `instrukt` runner service (including its OS boot/wake-up service registrations so reboots or ticks cannot restart it) and its agent runtime service cleanly. Wait for in-flight turns to drain or stop, and verify no `instrukt` runner, connector, or agent runtime process is running inside the source guest (`general/principle/grounding`).
    - Do **not** delete the source guest; keep it stopped and disabled as the pre-cutover rollback point.
 
+   - **Outbound public ingress quiesce (when `ingress.tunnel` is configured):**
+     Before final state capture or image export in either transfer mode, stop
+     the source guest's `cloudflared` tunnel container (`docker stop
+     <instrukt-tunnel-container>`) and verify it is stopped (`docker ps` shows
+     no running tunnel container) so source and destination guests never attach
+     concurrently to the same Cloudflare Tunnel. Because the tunnel runs under
+     Docker `--restart unless-stopped`, a stopped container stays stopped across
+     daemon or guest restarts until explicitly started again on rollback.
+
 3. **Finalize git work and capture the quiesced source state (from the single cut point).**
    - **Final git check (both modes):** With the source guest stopped from making new writes, inspect `~/.instrukt/companies/<key>/` and every repository under `projects/`. Commit and push any wanted work (or confirm with the company owner what uncommitted work may be discarded), and record all repository remote URLs and HEAD commits.
    - **Same-backend clone mode:** Export the quiesced guest image from the stopped source host box, import it onto the destination host box while keeping its runner and runtime services stopped/disabled (verify isolation rules on the destination host box per `company/procedure/hosting` Step 3), then proceed to Step 5.
@@ -50,6 +59,16 @@ Move one hosted company cleanly from a source host box to a destination host box
    - Inside the destination guest, enable and start the agent runtime service first and confirm it is reachable locally (while the `instrukt` runner and connectors remain stopped so no company messages are handled yet).
    - Inside the destination guest, adopt and publish doctrine repositories (`instrukt sync`), validate configuration (`instrukt config validate`), and run `instrukt install` (which converges the runtime project against the running runtime and starts/restarts the managed runner service and connectors) followed by an installation check. Confirm zero findings.
    - Verify `instrukt events status` reports every company connector connected and healthy. Confirm the operator's runtime environment reaches the destination guest, linking it again with a pairing code the destination guest issues where it does not, and confirm the company's own account still reaches the guest where the company holds one (`company/procedure/hosting`, Step 5).
+
+   - **Outbound public ingress cutover (when `ingress.tunnel` is configured):**
+     Before running `instrukt install` on the destination guest, confirm the
+     source guest's tunnel container remains stopped. Running `instrukt install`
+     on the destination restores the tunnel container from the backed-up
+     `CLOUDFLARE_TUNNEL_TOKEN` and `ingress.url` with zero Cloudflare DNS or
+     host-level ingress changes; verify `instrukt events status` reports
+     `ingress.tunnel.ready: true` and confirm public HTTPS reachability before
+     retiring the source guest. On pre-traffic rollback, stop the destination's
+     tunnel container first before restarting the source guest's tunnel.
 
 6. **Verify transferred state and live operation, then retire the source guest.**
    - Inspect transferred state on the destination guest before retiring the source: confirm prior runtime threads/projects are visible in the runtime UI, `instrukt status` is clean, and repository HEADs match Step 3.

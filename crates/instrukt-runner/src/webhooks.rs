@@ -4,6 +4,7 @@ mod _admission;
 mod _conversations;
 mod _feedback;
 mod _github;
+mod _helpdesk;
 mod _protocol;
 
 use std::collections::BTreeMap;
@@ -28,6 +29,10 @@ use crate::events::{
 };
 
 pub use _github::{GithubView, github_view};
+pub use _helpdesk::{
+    HELPDESK_VERIFY_PREFIX, handle_helpdesk_verify_http, handle_helpdesk_verify_request,
+    publish_verification_trigger_best_effort,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WebhookError {
@@ -124,7 +129,12 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
                     .resolve(home, &SecretSource::Company(name.clone()))
                     .map_err(|error| error.to_string())?;
             }
-            Ok(!sources.is_empty())
+            let has_public_visitors = config.connectors().is_ok_and(|conns| {
+                conns
+                    .iter()
+                    .any(|c| c.admit == instrukt_core::config::ConnectorAdmit::PublicVisitors)
+            });
+            Ok(!sources.is_empty() || has_public_visitors)
         })();
         match declaration {
             Ok(enabled) => demand |= enabled,
@@ -525,6 +535,23 @@ fn is_hex_128(text: &str) -> bool {
 
 fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -> HttpReply {
     let url = request.url();
+    if url.starts_with(HELPDESK_VERIFY_PREFIX) {
+        let origin = header(request, "Origin");
+        let sec_fetch_site = header(request, "Sec-Fetch-Site");
+        let (status, headers, body) = handle_helpdesk_verify_http(
+            home,
+            request.method().as_str(),
+            url,
+            origin.as_deref(),
+            sec_fetch_site.as_deref(),
+            now,
+        );
+        return HttpReply {
+            status,
+            body,
+            headers,
+        };
+    }
     if url.starts_with(SIGN_IN_RETURN_PREFIX) {
         let mut reply = receive_sign_in(home, request);
         // Every reply on the sign-in return path carries no-store, no-referrer,
@@ -634,7 +661,7 @@ fn parse_sign_in_params(raw: &str) -> Result<Option<ParsedSignInParams>, &'stati
     }))
 }
 
-fn ingress_origin(ingress_url: Option<&str>) -> Option<String> {
+pub(crate) fn ingress_origin(ingress_url: Option<&str>) -> Option<String> {
     let parsed = url::Url::parse(ingress_url?).ok()?;
     let origin = parsed.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
@@ -881,10 +908,14 @@ fn receive(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -
         return fail_config();
     };
     let signature = header(request, source.signature_header());
-    let mut bytes = Vec::new();
-    if request.as_reader().read_to_end(&mut bytes).is_err() {
-        return (400, "invalid body\n".into());
-    }
+    let bytes = match _protocol::read_bounded_body(
+        request.body_length(),
+        request.as_reader(),
+        _protocol::MAX_SIGNED_WEBHOOK_BODY_BYTES,
+    ) {
+        Ok(bytes) => bytes,
+        Err(response) => return response,
+    };
     if !_protocol::verify(&bytes, signature.as_deref(), &secrets, protocol) {
         return (401, "signature required or invalid\n".into());
     }

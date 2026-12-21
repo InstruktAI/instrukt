@@ -212,14 +212,17 @@ fn a_developers_stuck_work_is_attended_to_without_their_watching() {
         "prd-review-findings",
         "Approve current requirements.",
     ]);
-    project.todo([
-        "stamp",
-        "gate",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    project.todo_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "gate",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     take_up(&project, &fake, "handed", handed);
     dispatch_planner(&project, &fake, "helped", helped);
     fake.set_status(helped, "completed");

@@ -846,16 +846,13 @@ mod tests {
         let mut waiting = todo(TodoKind::Feature)
             .artifact(artifact_names::PRD, "prd-v1")
             .artifact(artifact_names::PRD_REVIEW_FINDINGS, "ok")
-            .build();
-        waiting.stamps.push(stamp(
-            StampFact::PreparationVerdict {
+            .stamped(StampFact::PreparationVerdict {
                 phase: PreparationReview::PrdReview,
                 verdict: ReviewVerdict::Approve,
                 target: digest("prd-v1"),
                 report: digest("ok"),
-            },
-            1,
-        ));
+            })
+            .build();
         let mut map = BTreeMap::new();
         map.insert(waiting.id.clone(), waiting.clone());
         let wf = Workflow::new(home.clone(), Arc::new(MemStore(map)), Env::default());
@@ -874,7 +871,7 @@ mod tests {
                 writers: None,
                 source_action: None,
             },
-            2,
+            10,
         ));
         let mut map = BTreeMap::new();
         map.insert(waiting.id.clone(), waiting.clone());
@@ -888,7 +885,7 @@ mod tests {
             StampFact::FinalizeReady {
                 commit: head.clone(),
             },
-            3,
+            11,
         ));
         let mut map = BTreeMap::new();
         map.insert(waiting.id.clone(), waiting.clone());
@@ -903,7 +900,7 @@ mod tests {
                 invalidated_plan: None,
                 invalidated_reviews: Vec::new(),
             },
-            4,
+            12,
         ));
         let mut map = BTreeMap::new();
         map.insert(waiting.id.clone(), waiting.clone());

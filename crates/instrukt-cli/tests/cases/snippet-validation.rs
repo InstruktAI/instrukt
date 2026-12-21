@@ -1251,3 +1251,104 @@ fn advisory_default_subscriptions_are_validated_on_procedures() {
         failed.out
     );
 }
+
+// spec: project/instrukt/spec/feature/docs/snippet-validation UC-SV12
+#[test]
+fn jailed_procedure_declarations_are_validated_before_publication() {
+    let env = TestEnv::new();
+    let repo = project(&env);
+
+    repo.write(
+        "docs/domain/helpdesk/index.yaml",
+        "description: Public help desk.\nskill: false\nlisted:\n  - helpdesk/procedure/public-support\n",
+    )
+    .write(
+        "docs/domain/helpdesk/procedure/public-support.md",
+        &snippet(
+            "procedure",
+            "jail:\n  tools:\n    - docs: index\n    - docs: get\n    - mcp:\n        server: erpnext\n        tool: get_order_status\n    - cli: shipment-status\n",
+            "",
+        ),
+    )
+    .write("docs/project/index.yaml", "listed: []\n")
+    .write(
+        "docs/project/procedure/company-portal.md",
+        &snippet(
+            "procedure",
+            "jail:\n  tools:\n    - docs: get\n",
+            "",
+        ),
+    );
+
+    let clean = validate(&env, &repo, &[]);
+    assert!(clean.success, "{}{}", clean.out, clean.err);
+    assert!(
+        clean.out.lines().all(|line| line.starts_with("notice: ")),
+        "{}",
+        clean.out
+    );
+
+    // Non-procedure snippet, docs/system/ placement, empty tool list, malformed entries all fail.
+    repo.write(
+        "docs/domain/helpdesk/policy/non-proc-jail.md",
+        &snippet("policy", "jail:\n  tools:\n    - docs: get\n", ""),
+    )
+    .write(
+        "docs/system/procedure/sys-jail.md",
+        &snippet("procedure", "jail:\n  tools:\n    - docs: get\n", ""),
+    )
+    .write(
+        "docs/domain/helpdesk/procedure/empty-tools.md",
+        &snippet("procedure", "jail:\n  tools: []\n", ""),
+    )
+    .write(
+        "docs/domain/helpdesk/procedure/bad-tool.md",
+        &snippet("procedure", "jail:\n  tools:\n    - bash: ls\n", ""),
+    )
+    .write(
+        "docs/domain/helpdesk/procedure/wildcard-mcp.md",
+        &snippet(
+            "procedure",
+            "jail:\n  tools:\n    - mcp:\n        server: erpnext\n        tool: 'order*'\n",
+            "",
+        ),
+    );
+
+    let failed = validate(&env, &repo, &[]);
+    assert!(!failed.success, "{}", failed.err);
+    assert!(
+        failed.out.contains(
+            "docs/domain/helpdesk/policy/non-proc-jail.md: frontmatter-procedure-field-misplaced: jail"
+        ),
+        "{}",
+        failed.out
+    );
+    assert!(
+        failed
+            .out
+            .contains("docs/system/procedure/sys-jail.md: frontmatter-jail-misplaced"),
+        "{}",
+        failed.out
+    );
+    assert!(
+        failed
+            .out
+            .contains("docs/domain/helpdesk/procedure/empty-tools.md: frontmatter-jail-invalid"),
+        "{}",
+        failed.out
+    );
+    assert!(
+        failed
+            .out
+            .contains("docs/domain/helpdesk/procedure/bad-tool.md: frontmatter-jail-invalid"),
+        "{}",
+        failed.out
+    );
+    assert!(
+        failed
+            .out
+            .contains("docs/domain/helpdesk/procedure/wildcard-mcp.md: frontmatter-jail-invalid"),
+        "{}",
+        failed.out
+    );
+}

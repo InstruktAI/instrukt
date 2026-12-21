@@ -1599,3 +1599,297 @@ fn docs_index_surfaces_advisory_schedules_and_subscriptions_without_mutating_com
     // Publication and index discovery never mutate company.yaml.
     assert_eq!(acme.read("company.yaml"), company_yaml_before);
 }
+
+// spec: project/instrukt/spec/feature/docs/progressive-retrieval UC-DR17
+#[test]
+fn jailed_command_proxy_retrieves_only_public_docs_and_suppresses_local_paths() {
+    use instrukt_core::config::{Env, JailedProviderCandidate, JailedRuntimeConfig};
+    use instrukt_core::docs::{JailDocsOp, JailSpec, JailTool};
+    use instrukt_core::home::Home;
+    use instrukt_core::ids::{ProjectSlug, SnippetId};
+    use instrukt_runner::jailed::{
+        CompanyMcpToolExecutor, HelpdeskStore, NullActivitySink, ProxyCallRequest, ProxyContext,
+        dispatch_tool_call, helpdesk_store,
+    };
+    use std::sync::Arc;
+
+    let env = TestEnv::new();
+    machine(&env);
+
+    // Publish a global domain with local, internal, and public snippets.
+    let domain_repo = env.git_repo("helpdesk-domain");
+    domain_repo
+        .write(
+            "instrukt.yaml",
+            &format!(
+                "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: helpdesk-domain\nmodules: {{todos: false}}\n"
+            ),
+        )
+        .write(
+            "docs/domain/help/index.yaml",
+            "description: Help domain.\nskill: false\n",
+        )
+        .write(
+            "docs/domain/help/concept/pub.md",
+            &snippet(
+                "concept",
+                "PublicHelp",
+                "Public help guidance.",
+                "visibility: public\n",
+                &[],
+                "Support hours are 9-5.\n",
+            ),
+        )
+        .write(
+            "docs/domain/help/concept/int.md",
+            &snippet(
+                "concept",
+                "InternalHelp",
+                "Internal escalation playbook.",
+                "visibility: internal\n",
+                &[],
+                "Internal pager secret.\n",
+            ),
+        )
+        .write(
+            "docs/domain/help/concept/loc.md",
+            &snippet(
+                "concept",
+                "LocalHelp",
+                "Local operator note.",
+                "visibility: local\n",
+                &[],
+                "Local machine secret.\n",
+            ),
+        );
+    domain_repo.commit("seed help domain");
+    sync(&env, &domain_repo);
+
+    // Publish company-acme with local, internal, and public snippets.
+    let company_slug = ProjectSlug::parse("acme").unwrap();
+    let acme = env.git_repo("company-acme");
+    let company_dir = acme.path().to_path_buf();
+    acme.write(
+        "instrukt.yaml",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-acme\ncompany_repository: true\ncompany_name: Acme\nmodules: {{todos: false}}\n"
+        ),
+    )
+    .write(
+        "company.yaml",
+        &format!(
+            "schema_version: {}\ncompany: acme\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .write("docs/project/index.yaml", "listed: []\n")
+    .write(
+        "docs/project/concept/public-faq.md",
+        &snippet(
+            "concept",
+            "PublicFaq",
+            "Public company FAQ.",
+            "visibility: public\n",
+            &[],
+            "Acme ships worldwide.\n",
+        ),
+    )
+    .write(
+        "docs/project/concept/internal-pricing.md",
+        &snippet(
+            "concept",
+            "InternalPricing",
+            "Internal margin table.",
+            "visibility: internal\n",
+            &[],
+            "Confidential 70% margin.\n",
+        ),
+    )
+    .write(
+        "docs/project/concept/local-creds.md",
+        &snippet(
+            "concept",
+            "LocalCreds",
+            "Local workstation notes.",
+            "visibility: local\n",
+            &[],
+            "Private local token note.\n",
+        ),
+    );
+    acme.commit("seed acme company docs");
+    sync(&env, &acme);
+
+    let home = Home::at_user_home(env.home().to_path_buf());
+    let runtime_env = Env::from_pairs(Vec::<(String, String)>::new());
+    let proc_id = SnippetId::parse("project/company-acme/procedure/help").unwrap();
+    let jail = JailSpec {
+        tools: vec![
+            JailTool::Docs(JailDocsOp::Index),
+            JailTool::Docs(JailDocsOp::Get),
+        ],
+    };
+    let runtime_config = JailedRuntimeConfig {
+        candidates: vec![JailedProviderCandidate {
+            provider: "openrouter".into(),
+            model: "google/gemini-2.5-flash".into(),
+            api_key: "${KEY}".into(),
+            base_url: None,
+        }],
+        cli_tools: Default::default(),
+        image: instrukt_core::config::DEFAULT_JAILED_IMAGE.into(),
+    };
+    let mcp_exec: Arc<dyn instrukt_runner::jailed::McpToolExecutor> =
+        Arc::new(CompanyMcpToolExecutor);
+    let sink = NullActivitySink;
+    let clock = || jiff::Timestamp::from_second(1_760_000_000).unwrap();
+
+    let helpdesk = HelpdeskStore::new(&home);
+    // Seed parent conversation/turn rows in state/helpdesk.db so pre-execution audit rows succeed.
+    {
+        let mut db = instrukt_core::state_db::StoreDb::open(&helpdesk_store(&home)).unwrap();
+        db.write(|tx| -> Result<(), instrukt_core::state_db::StoreError> {
+            tx.execute(
+                "INSERT INTO helpdesk_conversations (id, company, procedure_id, principal_kind, principal_id, status, created_at, updated_at)
+                 VALUES ('conv_dr17', 'acme', 'project/company-acme/procedure/help', 'visitor', 'v1', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO helpdesk_turns (id, conversation_id, ordinal, request_id, input_text, status, created_at)
+                 VALUES ('turn_dr17', 'conv_dr17', 1, 'req_1', 'hello', 'running', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    let handover_slot = std::sync::Mutex::new(None);
+    let draft_slot = std::sync::Mutex::new(None);
+    let review_verdict_slot = std::sync::Mutex::new(None);
+    let ctx = ProxyContext {
+        home: &home,
+        env: &runtime_env,
+        helpdesk: &helpdesk,
+        company: &company_slug,
+        company_dir: &company_dir,
+        procedure_id: &proc_id,
+        jail: &jail,
+        runtime_config: &runtime_config,
+        conversation_id: "conv_dr17",
+        turn_id: "turn_dr17",
+        attempt: 1,
+        provider: "openrouter",
+        model: "google/gemini-2.5-flash",
+        verified_email: None,
+        verified_customer: None,
+        handover_slot: &handover_slot,
+        draft_slot: &draft_slot,
+        review_verdict_slot: &review_verdict_slot,
+        mcp_executor: &mcp_exec,
+        meter: None,
+        activity: &sink,
+        clock: &clock,
+    };
+
+    // 1. Listing via proxy shows strictly `public` snippets across company + global, with zero local checkout paths.
+    let index_resp = dispatch_tool_call(
+        &ctx,
+        1,
+        &ProxyCallRequest {
+            kind: "docs".into(),
+            target: "index".into(),
+            arguments: serde_json::json!({}),
+        },
+    );
+    assert!(index_resp.ok, "{}", index_resp.output);
+    assert!(
+        index_resp.output.contains("help/concept/pub"),
+        "{}",
+        index_resp.output
+    );
+    assert!(
+        index_resp
+            .output
+            .contains("project/company-acme/concept/public-faq"),
+        "{}",
+        index_resp.output
+    );
+    for forbidden in [
+        "help/concept/int",
+        "help/concept/loc",
+        "project/company-acme/concept/internal-pricing",
+        "project/company-acme/concept/local-creds",
+        "# Source of ",
+        &domain_repo.path().display().to_string(),
+        &company_dir.display().to_string(),
+    ] {
+        assert!(
+            !index_resp.output.contains(forbidden),
+            "jailed docs index leaked `{forbidden}`:\n{}",
+            index_resp.output
+        );
+    }
+
+    // 2. Direct `docs get` on public snippets succeeds and suppresses local checkout paths.
+    let get_pub = dispatch_tool_call(
+        &ctx,
+        2,
+        &ProxyCallRequest {
+            kind: "docs".into(),
+            target: "get".into(),
+            arguments: serde_json::json!({
+                "ids": ["help/concept/pub", "project/company-acme/concept/public-faq"]
+            }),
+        },
+    );
+    assert!(get_pub.ok, "{}", get_pub.output);
+    assert!(
+        get_pub.output.contains("Support hours are 9-5."),
+        "{}",
+        get_pub.output
+    );
+    assert!(
+        get_pub.output.contains("Acme ships worldwide."),
+        "{}",
+        get_pub.output
+    );
+    assert!(
+        !get_pub
+            .output
+            .contains(&domain_repo.path().display().to_string())
+            && !get_pub.output.contains(&company_dir.display().to_string()),
+        "jailed docs get leaked checkout path:\n{}",
+        get_pub.output
+    );
+
+    // 3. Requesting any `local` or `internal` snippet directly (including own company's!) fails as unknown ID.
+    for hidden_id in [
+        "help/concept/int",
+        "help/concept/loc",
+        "project/company-acme/concept/internal-pricing",
+        "project/company-acme/concept/local-creds",
+    ] {
+        let hidden = dispatch_tool_call(
+            &ctx,
+            3,
+            &ProxyCallRequest {
+                kind: "docs".into(),
+                target: "get".into(),
+                arguments: serde_json::json!({ "ids": [hidden_id] }),
+            },
+        );
+        assert!(!hidden.ok, "hidden snippet `{hidden_id}` must fail");
+        assert!(
+            hidden.output.to_lowercase().contains("unknown"),
+            "expected unknown-id error for `{hidden_id}`, got: {}",
+            hidden.output
+        );
+        assert!(
+            !hidden.output.contains("Confidential") && !hidden.output.contains("secret"),
+            "must not disclose hidden body: {}",
+            hidden.output
+        );
+    }
+}

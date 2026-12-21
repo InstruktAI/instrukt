@@ -141,12 +141,12 @@ snapshot, rather than opening conversation tables. This boundary follows
        member speaker, surviving restarts and remaining intact after explicit
        replies.
     2. *Fail-closed refusal:* any observation or store error, any non-present
-       or non-active state (`input-ready`, `failed`, or `gone`), absent active
-       turn or input identity, unavailable opening input, mismatched addressed
-       turn, unknown input whose opening text carries a company member envelope,
-       or any retired conversation generation (`runtime_generations`) refuses
-       with a company-owned `SpeakerError` rather than falling back to a service
-       login.
+       or non-active state (`waiting`, `input-ready`, `failed`, or `gone`),
+       absent active turn or input identity, unavailable opening input,
+       mismatched addressed turn, unknown input whose opening text carries a
+       company member envelope, or any retired conversation generation
+       (`runtime_generations`) refuses with a company-owned `SpeakerError`
+       rather than falling back to a service login.
     3. *Confirmed direct operator / technical-owner turn:* confirmed active
        turn (`running` or `needs-input`) on the active generation whose input
        identity matches no company-delivered message and whose available opening
@@ -217,12 +217,19 @@ snapshot, rather than opening conversation tables. This boundary follows
 - **Contains:** Its declared name, its required non-blank channel `handle`, its
   optional non-blank plain-language `purpose`, its registered kind (defaulting
   to the name when omitted), its role (default `company-agent`), its admission
-  policy (`members` or `admins_only`), its session scope (`conversation` or
-  `company`), its kind-specific settings, and its connection state.
+  policy (`members`, `admins_only`, or `public_visitors`), its session scope
+  (`conversation` or `company`), its optional jailed `procedure` override
+  (permitted only when `admit: public_visitors`), its kind-specific settings,
+  and its connection state.
 - **Invariants:** A connector carries messages for the one company home that
   declares it; one company home may declare multiple named connectors of the
   same kind with isolated identities and provider rate limits. Explicit
-  frontstage is unconditional across all connectors. What it supplies for each
+  frontstage is unconditional across all internal connectors; connectors
+  configured with `admit: public_visitors` route through the deterministic
+  public visitor assistance pipeline (`project/instrukt/spec/feature/company/visitor-assistance`),
+  keeping all stranger-facing state strictly in `state/helpdesk.db`, verifying
+  email before spending any AI tokens, and serving operators through
+  `instrukt helpdesk list|reply|resume|export|erase`. What it supplies for each
   addressed message, and what it does with an answer or curated working status,
   is the connector contract of
   `project/instrukt/spec/feature/company/conversations`; which messages count
@@ -380,9 +387,17 @@ knowledge and never published.
   context defines.
 
 **Connector kind**
-: A registered channel provider (such as `slack`), selected by a connector's
-  `kind` field or by its map key under `connectors:` when `kind` is omitted.
-  Each kind declares the provider settings its entry takes.
+: A registered channel provider (such as `slack`, `teams`, or `website`),
+  selected by a connector's `kind` field or by its map key under `connectors:`
+  when `kind` is omitted. Each kind declares the provider settings its entry
+  takes.
+  The `website` connector kind serves a company's public Shadow DOM chat
+  widget, browser session/SSE API, and email-verification landing endpoint on a
+  guest-local loopback port exposed through `guest-public-ingress`
+  (`project/instrukt/spec/feature/company/embedded-chat`), keeping visitor
+  sessions and transcripts in `state/helpdesk.db`
+  (`website_chat_conversations` and `website_chat_messages`, per
+  `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
 
 **Conversation**
 : A person talking to a company's agent in one place of a connected channel,
@@ -683,6 +698,9 @@ The company context emits no events.
 - **MCP access** — [project/instrukt/spec/feature/runner/mcp-access](../feature/runner/mcp-access.md)
   — a call carries the login of the person being answered; this context supplies who that person is.
 
+- **Mail delivery** — [project/instrukt/spec/feature/company/mail-delivery](../feature/company/mail-delivery.md)
+  — one internal, provider-neutral transactional SMTP sending path (`instrukt-company::mail`) for deterministic platform flows, consuming admitted per-company SMTP settings and committed company template overrides (`email-templates/<name>.yaml`) with shipped defaults, mandatory TLS/STARTTLS, zero local pre-effect outbox, and outside-call counting under `service = "smtp"`.
+
 ## Governing designs and decisions
 
 - [project/instrukt/adr/0010-use-narrow-teams-rest-clients](../../adr/0010-use-narrow-teams-rest-clients.md) — choice of Microsoft protocol client and transport boundary.
@@ -743,7 +761,29 @@ The company context emits no events.
   `instrukt-outside::Gate`
   (`project/instrukt/design/architecture/outside-gate`).
 
+- **Configured company SMTP relay** — anti-corruption layer: `instrukt-company::mail`
+  delivers deterministic platform transactional emails directly over mandatory
+  STARTTLS or implicit TLS using each company's admitted `email` configuration
+  and dedicated company-home SMTP credential, rendering committed
+  `email-templates/<name>.yaml` overrides (falling back to shipped defaults on
+  absence) and counting each attempted submission through the host's
+  `CallMeter` (`service = "smtp"`) with zero local outbox.
+
+- **Inbound shared-mailbox email answering (`instrukt-company::email_responder`)** —
+  answers incoming mail for shared company mailboxes strictly through the
+  company's declared mailbox MCP server (`instrukt mcp`) on the runner sweep
+  cadence (`CompanyPorts::sweep_email_responders`), applying pre-jail HTML
+  stripping, attachment exclusion, and fail-closed `TextScreening` with
+  metadata-only staff alerts, jailed drafting (`company/procedure/email-answering`)
+  and independently toggleable bounded review (`company/procedure/email-reviewing`),
+  deterministic out-of-jail draft materialization and (in `send` mode)
+  authority-revalidated host sending, with confirmed post-effect receipts and
+  sweep cursors stored in registered `state/helpdesk.db`
+  (`project/instrukt/spec/feature/company/inbound-mail-answering`).
+
 ## See Also
 
+- [project/instrukt/spec/feature/company/visitor-assistance](../feature/company/visitor-assistance.md)
+- [project/instrukt/spec/feature/company/inbound-mail-answering](../feature/company/inbound-mail-answering.md)
 - [project/instrukt/adr/0010-use-narrow-teams-rest-clients](../../adr/0010-use-narrow-teams-rest-clients.md)
 - [project/instrukt/adr/0011-resolve-channel-site-groups](../../adr/0011-resolve-channel-site-groups.md)

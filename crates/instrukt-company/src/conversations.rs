@@ -19,7 +19,7 @@ mod _envelopes;
 mod _ephemeral;
 mod _handler;
 mod _intake;
-mod _outbound;
+pub(crate) mod _outbound;
 mod _ports;
 mod _scheduled;
 mod _speaker;
@@ -28,6 +28,7 @@ mod _store;
 mod _transcribe;
 mod _turn_status;
 mod _turns;
+mod _visitor;
 pub mod read_back;
 
 pub mod envelopes {
@@ -44,8 +45,11 @@ pub use _availability::{
 pub(crate) use _binding::{current_push_registration, provider_conversation};
 pub use _delivery::{FAILED_RETRY_DELAY, FAILED_RETRY_LIMIT, FAILED_RETRY_MAX_ATTEMPTS};
 pub use _ephemeral::EphemeralTracker;
+pub use _handler::{ConversationHandler, PublicVisitorHandlerArgs};
 pub(crate) use _intake::retain_incoming;
-pub use _intake::{InboundConversationMessage, admitted_demand, demand, message_id};
+pub use _intake::{
+    InboundConversationMessage, VisitorTrigger, admitted_demand, demand, message_id,
+};
 pub use _outbound::{
     ExplicitReply, OutreachContext, OutreachRequest, OutreachTarget, PostedOutreach, PostedReply,
     SignInDirectMessageRequest, list_channels, list_members, send_explicit_reply, send_outreach,
@@ -74,6 +78,12 @@ pub use _turn_status::{
 pub use _turns::{
     NOTICE, STANDARD_ERROR_REPLY, TURN_AWAY, TURN_AWAY_NOT_ADMIN, UNAVAILABLE,
     UNOBSERVED_SENT_GRACE, WORKING,
+};
+pub use _visitor::{
+    DAILY_CAP_REACHED_NOTICE, HelpdeskReplyReceipt, HelpdeskReplyRequest, HelpdeskReplyTransport,
+    ReadyVisitorPrerequisites, VERIFICATION_EMAIL_SENT_NOTICE, VERIFICATION_THROTTLED_NOTICE,
+    VISITOR_UNAVAILABLE_NOTICE, VisitorRuntimeDeps, evaluate_visitor_prerequisites,
+    send_helpdesk_reply,
 };
 
 use instrukt_core::config::ConfigError;

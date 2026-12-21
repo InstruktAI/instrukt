@@ -5,19 +5,33 @@
 //! `speaker` for `instrukt mcp`.
 pub mod connector_host;
 pub mod conversations;
+pub mod email_responder;
+pub mod mail;
 pub mod proposals;
+pub mod website_chat;
 
-/// How a connector kind is built once for a process, from its environment,
-/// read through a lookup the host makes, the outside gate, and the outside-call
-/// meter the host made for its hosting; a setting the kind refuses stops the
-/// runner at its start.
+use std::sync::Arc;
+
+/// Explicit context supplied when building one registered connector kind for a
+/// process. Carries the resolved [`instrukt_core::home::Home`] explicitly so
+/// connector kinds never re-derive `INSTRUKT_HOME` (`deployment-authority`).
+pub struct KindBuildContext<'a> {
+    pub home: Option<&'a instrukt_core::home::Home>,
+    pub env: &'a dyn Fn(&str) -> Option<String>,
+    pub gate: instrukt_outside::Gate,
+    pub meter: instrukt_outside::CallMeter,
+    pub caller: &'a str,
+    pub mode: instrukt_connector::CallMode,
+    pub clock: instrukt_connector::Clock,
+    pub website_hub: Option<Arc<website_chat::WebsiteChatHub>>,
+    pub visitor_verification: Option<Arc<dyn website_chat::VisitorVerification>>,
+}
+
+/// How a connector kind is built once for a process, from [`KindBuildContext`];
+/// a setting the kind refuses stops the runner at its start.
 pub type BuildKind =
     fn(
-        &dyn Fn(&str) -> Option<String>,
-        instrukt_outside::Gate,
-        instrukt_outside::CallMeter,
-        &str,
-        instrukt_connector::CallMode,
+        KindBuildContext<'_>,
     ) -> Result<Box<dyn instrukt_connector::Kind>, instrukt_connector::ConnectorError>;
 
 /// One connector kind registered in a binary: its static declaration paired

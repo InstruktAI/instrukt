@@ -111,6 +111,20 @@ fn findings_in_scope(
             }
         };
         found.extend(connector_secrets(secrets, name, value));
+        found.extend(connector_ports(value, global.as_ref()));
+        if let Some(email) = value.get(super::_email::EMAIL_KEY).filter(|v| !v.is_null()) {
+            super::_email::check_secrets(email, secrets, &mut found);
+        }
+        found.extend(super::_jailed::check_jailed_secrets(secrets, name, value));
+        super::_helpdesk::check_helpdesk_references(name, value, &mut found);
+        super::_email_responder::check_email_responders_references(name, value, &mut found);
+        found.extend(public_visitor_prerequisites(
+            home,
+            name,
+            value,
+            &found,
+            given.skip_procedure_publication_check,
+        ));
         let effective = effective_value(global.as_ref(), None)?;
         found.extend(ingress_signing(
             home,
@@ -150,7 +164,8 @@ fn findings_in_scope(
         let fb_secrets = value
             .get(super::_feedback::FEEDBACK_KEY)
             .is_some_and(super::_feedback::needs_secret_snapshot);
-        let machine_secrets = (backup.is_some() || llm.is_some() || fb_secrets)
+        let tunnel_secrets = super::_tunnel::needs_secret_snapshot(value);
+        let machine_secrets = (backup.is_some() || llm.is_some() || fb_secrets || tunnel_secrets)
             .then(|| super::_secrets::SecretSnapshot::read(home, &super::SecretSource::Machine));
         if let Some(secrets) = machine_secrets.as_ref() {
             if let Some(backup) = backup {
@@ -158,6 +173,9 @@ fn findings_in_scope(
             }
             if let Some(llm) = llm {
                 super::_llm::check_secrets(llm, secrets, &mut found);
+            }
+            if tunnel_secrets {
+                super::_tunnel::check_prerequisites(value, secrets, &mut found);
             }
         }
         super::_feedback::check_global_prerequisites(
@@ -340,6 +358,98 @@ fn connector_secrets(
     found
 }
 
+/// Checks `Rule::Port` fields on a company's connectors against duplicate ports
+/// within the company and against machine-local ports declared in the global
+/// layer (`ingress.port`, `ingress.tunnel.metrics_port`, `nats.local.url`).
+pub(super) fn connector_ports(value: &Value, global: Option<&Value>) -> Vec<KeyFinding> {
+    let Some(connectors) = value.get("connectors").and_then(Value::as_mapping) else {
+        return Vec::new();
+    };
+    let reserved = global_reserved_ports(global);
+    let mut seen: std::collections::BTreeMap<u16, String> = std::collections::BTreeMap::new();
+    let mut found = Vec::new();
+    for (key, entry) in connectors {
+        let Some(connector_name) = key.as_str() else {
+            continue;
+        };
+        let kind_name = entry
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or(connector_name);
+        let Some(kind) = super::_connectors::declaration(kind_name) else {
+            continue;
+        };
+        for field in kind.fields {
+            if !matches!(field.rule, instrukt_connector::Rule::Port { .. }) {
+                continue;
+            }
+            let Some(port) = entry
+                .get(field.name)
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|p| *p >= 1024)
+            else {
+                continue;
+            };
+            let field_key = join("connectors", &join(connector_name, field.name));
+            if let Some(owner) = reserved.get(&port) {
+                found.push(KeyFinding::new(
+                    &field_key,
+                    FindingKind::InvalidValue,
+                    format!("port {port} collides with `{owner}`"),
+                ));
+            } else if let Some(other) = seen.get(&port) {
+                found.push(KeyFinding::new(
+                    &field_key,
+                    FindingKind::InvalidValue,
+                    format!("port {port} collides with connector `{other}`"),
+                ));
+            } else {
+                seen.insert(port, connector_name.to_owned());
+            }
+        }
+    }
+    found
+}
+
+fn global_reserved_ports(global: Option<&Value>) -> std::collections::BTreeMap<u16, String> {
+    let mut reserved = std::collections::BTreeMap::new();
+    let Some(global) = global else {
+        return reserved;
+    };
+    if let Some(ingress) = global.get("ingress").and_then(Value::as_mapping) {
+        if let Some(port) = ingress
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|p| *p != 0)
+        {
+            reserved.insert(port, "ingress.port".to_owned());
+        }
+        if let Some(tunnel) = ingress.get("tunnel").and_then(Value::as_mapping) {
+            let metrics_port = tunnel
+                .get("metrics_port")
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|p| *p != 0)
+                .unwrap_or(super::_tunnel::DEFAULT_TUNNEL_METRICS_PORT);
+            reserved.insert(metrics_port, "ingress.tunnel.metrics_port".to_owned());
+        }
+    }
+    if let Some(local_url) = global
+        .get(super::NATS_KEY)
+        .and_then(Value::as_mapping)
+        .and_then(|nats| nats.get("local"))
+        .and_then(Value::as_mapping)
+        .and_then(|local| local.get("url"))
+        .and_then(Value::as_str)
+        && let Some(port) = super::nats_loopback_port(local_url)
+    {
+        reserved.insert(port, "nats.local.url".to_owned());
+    }
+    reserved
+}
+
 /// Every explicit `role` on a company's declared connectors must name a role
 /// configured in `agents.yaml` or declared by a delivered published procedure.
 fn connector_roles(
@@ -356,6 +466,14 @@ fn connector_roles(
         let Some(connector_name) = key.as_str() else {
             continue;
         };
+        if entry
+            .get("admit")
+            .and_then(Value::as_str)
+            .and_then(super::ConnectorAdmit::parse)
+            == Some(super::ConnectorAdmit::PublicVisitors)
+        {
+            continue;
+        }
         let Some(role_str) = entry.get("role").and_then(Value::as_str) else {
             continue;
         };
@@ -374,6 +492,147 @@ fn connector_roles(
                     "company `{company}` connector `{connector_name}` names role `{role_str}`, which is neither configured in agents.yaml nor declared by a published procedure"
                 ),
             ));
+        }
+    }
+    found
+}
+
+/// Prerequisite validation for any connector declaring `admit: public_visitors`
+/// (`project/instrukt/spec/feature/company/visitor-assistance`, `UC-VA6`):
+/// requires valid `jailed_runtime`, valid `email`, valid `helpdesk`, and a
+/// delivered published jailed procedure in company reach.
+fn public_visitor_prerequisites(
+    home: &Home,
+    company: &crate::ids::ProjectSlug,
+    value: &Value,
+    existing_findings: &[KeyFinding],
+    skip_procedure_publication_check: bool,
+) -> Vec<KeyFinding> {
+    let Some(connectors) = value.get("connectors").and_then(Value::as_mapping) else {
+        return Vec::new();
+    };
+    let has_jailed = value
+        .get(super::_jailed::JAILED_RUNTIME_KEY)
+        .is_some_and(|v| !v.is_null());
+    let jailed_invalid = existing_findings
+        .iter()
+        .any(|f| super::_jailed::is_jailed_runtime_key(&f.key));
+    let has_email = value
+        .get(super::_email::EMAIL_KEY)
+        .is_some_and(|v| !v.is_null());
+    let email_invalid = existing_findings
+        .iter()
+        .any(|f| super::_email::is_email_key(&f.key));
+    let helpdesk_invalid = existing_findings
+        .iter()
+        .any(|f| super::_helpdesk::is_helpdesk_key(&f.key));
+
+    let company_default_proc = value
+        .get(super::_helpdesk::HELPDESK_KEY)
+        .and_then(Value::as_mapping)
+        .and_then(|m| m.get("procedure"))
+        .and_then(Value::as_str)
+        .unwrap_or(super::_helpdesk::DEFAULT_PUBLIC_HELPDESK_PROCEDURE);
+
+    let index = if skip_procedure_publication_check {
+        None
+    } else {
+        crate::index::GlobalIndex::load_readable(home)
+            .ok()
+            .flatten()
+    };
+
+    let mut found = Vec::new();
+    for (key, entry) in connectors {
+        let Some(connector_name) = key.as_str() else {
+            continue;
+        };
+        let is_public = entry
+            .get("admit")
+            .and_then(Value::as_str)
+            .and_then(super::ConnectorAdmit::parse)
+            == Some(super::ConnectorAdmit::PublicVisitors);
+        if !is_public {
+            continue;
+        }
+        let finding_key = format!("connectors.{connector_name}.visitor_prerequisites");
+        if !has_jailed {
+            found.push(KeyFinding::new(
+                &finding_key,
+                FindingKind::Missing,
+                format!(
+                    "company `{company}` connector `{connector_name}` declares `admit: public_visitors`, which requires `jailed_runtime` in company.yaml"
+                ),
+            ));
+        } else if jailed_invalid {
+            found.push(KeyFinding::new(
+                &finding_key,
+                FindingKind::InvalidValue,
+                format!(
+                    "company `{company}` connector `{connector_name}` requires a valid `jailed_runtime` configuration with resolvable API-key secrets"
+                ),
+            ));
+        }
+        if !has_email {
+            found.push(KeyFinding::new(
+                &finding_key,
+                FindingKind::Missing,
+                format!(
+                    "company `{company}` connector `{connector_name}` declares `admit: public_visitors`, which requires outbound `email` settings in company.yaml"
+                ),
+            ));
+        } else if email_invalid {
+            found.push(KeyFinding::new(
+                &finding_key,
+                FindingKind::InvalidValue,
+                format!(
+                    "company `{company}` connector `{connector_name}` requires a valid outbound `email` configuration with a resolvable SMTP password"
+                ),
+            ));
+        }
+        if helpdesk_invalid {
+            found.push(KeyFinding::new(
+                &finding_key,
+                FindingKind::InvalidValue,
+                format!(
+                    "company `{company}` connector `{connector_name}` requires a valid `helpdesk` configuration in company.yaml"
+                ),
+            ));
+        }
+        if !skip_procedure_publication_check {
+            let proc_id = entry
+                .get("procedure")
+                .and_then(Value::as_str)
+                .unwrap_or(company_default_proc);
+            let proc_valid = crate::ids::SnippetId::parse(proc_id)
+                .ok()
+                .is_some_and(|id| {
+                    index.as_ref().is_some_and(|idx| {
+                        idx.snippets.iter().any(|e| {
+                            e.id == id
+                                && e.taxonomy == "procedure"
+                                && e.delivered_by.is_empty()
+                                && e.jail.is_some()
+                                && match e.scope {
+                                    crate::index::IndexScope::Global => e.domain != "system",
+                                    crate::index::IndexScope::Local => {
+                                        super::company_key_from_repository(&e.source_project)
+                                            .as_ref()
+                                            == Some(company)
+                                    }
+                                }
+                        })
+                    })
+                });
+            if !proc_valid {
+                found.push(KeyFinding::new(
+                    &finding_key,
+                    FindingKind::UnresolvedReference,
+                    format!(
+                        "company `{company}` connector `{connector_name}` targets jailed procedure `{proc_id}`, which is not a delivered published jailed procedure in company reach"
+                    ),
+                ));
+            }
         }
     }
     found
@@ -1194,6 +1453,7 @@ connectors:
                 ),
                 admit: Members,
                 session_scope: Conversation,
+                procedure: None,
                 entry: Mapping {
                     "handle": String("@office"),
                     "app_token": String("${APP_A}"),
@@ -1212,6 +1472,7 @@ connectors:
                 ),
                 admit: AdminsOnly,
                 session_scope: Company,
+                procedure: None,
                 entry: Mapping {
                     "kind": String("slack"),
                     "handle": String("@tech"),

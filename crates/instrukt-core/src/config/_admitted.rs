@@ -21,8 +21,12 @@ use serde_yaml_ng::Value;
 use super::_company::DeclaredCompanyProcedure;
 use super::_connectors::DeclaredConnector;
 use super::_conversation_routes::AdmittedConversationRoute;
+use super::_email::{EmailAdmission, withholds_email};
 use super::_error::{ConfigError, Finding, FindingKind};
-use super::_layer::{Layer, inspected, read_committed_root_document, read_usable};
+use super::_layer::{
+    Layer, inspected, read_committed_root_document, read_committed_root_document_with_head,
+    read_usable,
+};
 use super::_llm::LlmAdmission;
 use super::_module::Module;
 use super::_secrets::SecretSnapshot;
@@ -59,6 +63,8 @@ pub struct Admitted {
     thread_retention: Option<jiff::SignedDuration>,
     /// Whether global `backup` findings withheld home backup admission.
     backup_withheld: bool,
+    /// Whether global `ingress.tunnel` findings withheld outbound tunnel admission.
+    tunnel_withheld: bool,
     /// Whether global `llm` / `llm.screening` findings withheld screening admission.
     llm_screening_withheld: bool,
     /// Whether global `llm` / `llm.transcription` findings withheld transcription admission.
@@ -90,6 +96,10 @@ pub struct AdmittedCompany {
     pub home_config: Configuration,
     /// The company's home directory.
     pub dir: PathBuf,
+    /// The exact canonical default-branch commit SHA admitted for this company
+    /// home (matching the `company.yaml` read), used to pin committed template
+    /// overrides to the same revision.
+    pub committed_head: Option<String>,
     /// The connectors it declared, as its document declares them.
     pub connectors: Vec<DeclaredConnector>,
     /// Optional committed IANA timezone identifier for scheduled procedures.
@@ -97,6 +107,31 @@ pub struct AdmittedCompany {
     /// Committed company procedures declared in `company.yaml`,
     /// sorted by entry key.
     pub procedures: Vec<DeclaredCompanyProcedure>,
+    /// Outbound transactional SMTP admission for this company home, kept
+    /// separate from [`AdmittedCompany::secrets`] so SMTP key rotation or
+    /// withholding never restarts or affects messaging connectors.
+    pub email: EmailAdmission,
+    /// Optional per-company jailed runtime configuration (`jailed_runtime`),
+    /// `None` when unconfigured or withheld.
+    pub jailed_runtime: Option<super::JailedRuntimeConfig>,
+    /// Findings withholding `jailed_runtime` admission without breaking
+    /// unrelated company capabilities.
+    pub jailed_runtime_findings: Vec<Finding>,
+    /// Per-company help-desk configuration (`helpdesk`, defaults when omitted
+    /// or withheld).
+    pub helpdesk: super::HelpdeskConfig,
+    /// Findings withholding `helpdesk` configuration without breaking
+    /// unrelated company capabilities.
+    pub helpdesk_findings: Vec<Finding>,
+    /// Admitted shared-mailbox inbound email responders (`email_responders`,
+    /// excluding any entries withheld by `email_responder_findings`).
+    pub email_responders: Vec<super::EmailResponderConfig>,
+    /// Findings withholding `email_responders` entries without breaking
+    /// unrelated company capabilities.
+    pub email_responder_findings: Vec<Finding>,
+    /// Per-connector prerequisite findings withholding `public_visitors`
+    /// execution on each named public connector (empty when ready).
+    pub visitor_findings: BTreeMap<String, Vec<Finding>>,
     /// Each `${NAME}` reference its connectors make, resolved from its own
     /// secrets file by the read admission validated.
     pub secrets: AdmittedSecrets,
@@ -239,6 +274,7 @@ impl Admitted {
         let mut findings = Vec::new();
         let mut thread_retention = super::_thread_retention::admitted(global_layer.as_ref());
         let mut backup_withheld = false;
+        let mut tunnel_withheld = false;
         let mut llm_screening_withheld = false;
         let mut llm_transcription_withheld = false;
         let mut feedback_withheld = false;
@@ -252,6 +288,7 @@ impl Admitted {
                     findings: found,
                     thread_retention: withhold_retention,
                     backup: withhold_backup,
+                    tunnel: withhold_tunnel,
                     llm_screening: withhold_llm_screening,
                     llm_transcription: withhold_llm_transcription,
                     feedback: withhold_feedback,
@@ -262,6 +299,7 @@ impl Admitted {
                         thread_retention = None;
                     }
                     backup_withheld = withhold_backup;
+                    tunnel_withheld = withhold_tunnel;
                     llm_screening_withheld = withhold_llm_screening;
                     llm_transcription_withheld = withhold_llm_transcription;
                     feedback_withheld = withhold_feedback;
@@ -317,7 +355,8 @@ impl Admitted {
                 None => admit_company(home, &name, &agents, given),
             };
             match admitted {
-                Ok(Some(mut company)) => {
+                Ok(Some((mut company, company_findings))) => {
+                    findings.extend(company_findings);
                     if !company.connectors.is_empty()
                         && let Some(finding) = super::_validate::connector_nats_finding(
                             home,
@@ -330,14 +369,15 @@ impl Admitted {
                     } else {
                         let mut retained = Vec::with_capacity(company.connectors.len());
                         for connector in company.connectors {
-                            if let Some(finding) =
-                                super::_validate::connector_role_procedure_finding(
-                                    home,
-                                    &name,
-                                    &connector.key,
-                                    connector.role.as_str(),
-                                    Some(&agents),
-                                )
+                            if connector.admit != super::ConnectorAdmit::PublicVisitors
+                                && let Some(finding) =
+                                    super::_validate::connector_role_procedure_finding(
+                                        home,
+                                        &name,
+                                        &connector.key,
+                                        connector.role.as_str(),
+                                        Some(&agents),
+                                    )
                             {
                                 findings.push(finding);
                             } else {
@@ -354,6 +394,57 @@ impl Admitted {
                     findings.extend(found);
                 }
             }
+        }
+        // Reject cross-company loopback port collisions among admitted
+        // connectors declaring `Rule::Port` fields.
+        let mut claimed_ports: BTreeMap<u16, (ProjectSlug, String)> = BTreeMap::new();
+        for company in &mut companies {
+            let doc_path = company.dir.join(super::COMPANY_DOCUMENT);
+            let mut retained = Vec::with_capacity(company.connectors.len());
+            for connector in std::mem::take(&mut company.connectors) {
+                let mut collision = None;
+                if let Some(kind) = super::_connectors::declaration(&connector.kind) {
+                    for field in kind.fields {
+                        if !matches!(field.rule, instrukt_connector::Rule::Port { .. }) {
+                            continue;
+                        }
+                        if let Some(port) = connector
+                            .entry
+                            .get(field.name)
+                            .and_then(Value::as_u64)
+                            .and_then(|n| u16::try_from(n).ok())
+                            .filter(|p| *p >= 1024)
+                        {
+                            if let Some((owner_company, owner_connector)) = claimed_ports.get(&port)
+                            {
+                                collision = Some((
+                                    field.name,
+                                    port,
+                                    owner_company.clone(),
+                                    owner_connector.clone(),
+                                ));
+                                break;
+                            }
+                            claimed_ports
+                                .insert(port, (company.name.clone(), connector.key.clone()));
+                        }
+                    }
+                }
+                if let Some((field_name, port, owner_company, owner_connector)) = collision {
+                    findings.push(Finding {
+                        document: doc_path.clone(),
+                        key: format!("connectors.{}.{field_name}", connector.key),
+                        kind: FindingKind::InvalidValue,
+                        message: format!(
+                            "port {port} collides with company `{owner_company}` connector `{owner_connector}`"
+                        ),
+                        door: super::_error::FindingDoor::ConfigValidate,
+                    });
+                } else {
+                    retained.push(connector);
+                }
+            }
+            company.connectors = retained;
         }
         let conversation_routes = if let Some(value) = &global_layer {
             let this = crate::machine::existing_machine_id(home).ok().flatten();
@@ -403,6 +494,7 @@ impl Admitted {
                 conversation_routes,
                 thread_retention,
                 backup_withheld,
+                tunnel_withheld,
                 llm_screening_withheld,
                 llm_transcription_withheld,
                 llm_transcription,
@@ -430,6 +522,13 @@ impl Admitted {
     /// generation while leaving the rest of the global layer admitted.
     pub fn backup_withheld(&self) -> bool {
         self.backup_withheld
+    }
+
+    /// Whether global `ingress.tunnel` findings withheld outbound tunnel
+    /// admission in this generation while leaving the rest of the global layer
+    /// admitted.
+    pub fn tunnel_withheld(&self) -> bool {
+        self.tunnel_withheld
     }
 
     /// Whether global `llm` / `llm.screening` findings withheld screening
@@ -597,6 +696,7 @@ enum MachineLayer {
         findings: Vec<Finding>,
         thread_retention: bool,
         backup: bool,
+        tunnel: bool,
         llm_screening: bool,
         llm_transcription: bool,
         feedback: bool,
@@ -621,6 +721,7 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
     } else if found.iter().all(|f| {
         super::withholds_thread_retention(f)
             || super::withholds_backup(f)
+            || super::withholds_tunnel(f)
             || super::withholds_llm(f)
             || super::withholds_feedback(f)
             || super::withholds_todos(f)
@@ -628,6 +729,7 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
     }) {
         let thread_retention = found.iter().any(super::withholds_thread_retention);
         let backup = found.iter().any(super::withholds_backup);
+        let tunnel = found.iter().any(super::withholds_tunnel);
         let llm_screening = found.iter().any(super::withholds_llm_screening);
         let llm_transcription = found.iter().any(super::withholds_llm_transcription);
         let feedback = found.iter().any(super::withholds_feedback);
@@ -637,6 +739,7 @@ fn admit_machine_layer(found: Vec<Finding>) -> MachineLayer {
             findings: found,
             thread_retention,
             backup,
+            tunnel,
             llm_screening,
             llm_transcription,
             feedback,
@@ -657,18 +760,18 @@ fn admit_company(
     name: &ProjectSlug,
     agents: &Arc<Agents>,
     given: Given<'_>,
-) -> Result<Option<AdmittedCompany>, Vec<Finding>> {
+) -> Result<Option<(AdmittedCompany, Vec<Finding>)>, Vec<Finding>> {
     let dir = home.company_dir(name);
     let layer = Layer::company(name.clone());
     let document = layer.path(home);
-    let value = read_committed_root_document(&dir, super::COMPANY_DOCUMENT)
+    let loaded = read_committed_root_document_with_head(&dir, super::COMPANY_DOCUMENT)
         .and_then(|found| {
             found
-                .map(|doc| inspected(&layer, &document, doc.value))
+                .map(|(head, doc)| Ok((head, inspected(&layer, &document, doc.value)?)))
                 .transpose()
         })
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
-    let Some(value) = value else {
+    let Some((committed_head, value)) = loaded else {
         return Ok(None);
     };
     let secrets = SecretSnapshot::read(home, &SecretSource::Company(name.clone()));
@@ -677,12 +780,60 @@ fn admit_company(
         ..given
     };
     // Every finding the document has is reported together, the secrets it
-    // references among them.
+    // references among them. Invalid `email`, `jailed_runtime`, `helpdesk`,
+    // and `connectors.<name>.visitor_prerequisites` findings withhold only
+    // their own capabilities without rejecting unrelated connectors, MCP
+    // servers, or procedures (and allow a live reload to replace an older
+    // healthy generation with a fail-closed withheld generation).
     let found = findings_given(home, &layer, &document, &value, given)
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
-    if !found.is_empty() {
-        return Err(found);
+    let (withheld_findings, other_findings): (Vec<Finding>, Vec<Finding>) =
+        found.into_iter().partition(|f| {
+            withholds_email(f)
+                || super::_jailed::withholds_jailed_runtime(f)
+                || super::_helpdesk::withholds_helpdesk(f)
+                || super::_email_responder::withholds_email_responders(f)
+                || super::_connectors::withholds_visitor_admission(f)
+        });
+    if !other_findings.is_empty() {
+        let mut all = other_findings;
+        all.extend(withheld_findings);
+        return Err(all);
     }
+    let email_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| withholds_email(f))
+        .cloned()
+        .collect();
+    let jailed_runtime_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| super::_jailed::withholds_jailed_runtime(f))
+        .cloned()
+        .collect();
+    let helpdesk_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| super::_helpdesk::withholds_helpdesk(f))
+        .cloned()
+        .collect();
+    let email_responder_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| super::_email_responder::withholds_email_responders(f))
+        .cloned()
+        .collect();
+    let mut visitor_findings: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
+    for f in &withheld_findings {
+        if super::_connectors::withholds_visitor_admission(f)
+            && let Some(rest) = f.key.strip_prefix("connectors.")
+            && let Some(conn_key) = rest.strip_suffix(".visitor_prerequisites")
+        {
+            visitor_findings
+                .entry(conn_key.to_owned())
+                .or_default()
+                .push(f.clone());
+        }
+    }
+    let email = super::_email::admit_company_email(&value, &email_findings, &secrets)
+        .map_err(|error| vec![unreadable(document.clone(), &error)])?;
     let config = Configuration::company_from_value(home, name, &value)
         .map_err(|error| vec![unreadable(document.clone(), &error)])?
         .pinned(agents);
@@ -720,6 +871,27 @@ fn admit_company(
     let procedures = config
         .company_procedures()
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
+    let jailed_runtime = if jailed_runtime_findings.is_empty() {
+        config
+            .jailed_runtime()
+            .map_err(|error| vec![unreadable(document.clone(), &error)])?
+    } else {
+        None
+    };
+    let helpdesk = if helpdesk_findings.is_empty() {
+        config
+            .helpdesk()
+            .map_err(|error| vec![unreadable(document.clone(), &error)])?
+    } else {
+        super::HelpdeskConfig::default()
+    };
+    let email_responders = if email_responder_findings.is_empty() {
+        config
+            .email_responders()
+            .map_err(|error| vec![unreadable(document.clone(), &error)])?
+    } else {
+        Vec::new()
+    };
     let mut resolved = std::collections::BTreeMap::new();
     for declared in &connectors {
         let Some(kind) = super::_connectors::declaration(&declared.kind) else {
@@ -742,16 +914,28 @@ fn admit_company(
             }
         }
     }
-    Ok(Some(AdmittedCompany {
-        name: name.clone(),
-        config,
-        home_config,
-        dir,
-        connectors,
-        timezone,
-        procedures,
-        secrets: AdmittedSecrets(resolved),
-    }))
+    Ok(Some((
+        AdmittedCompany {
+            name: name.clone(),
+            config,
+            home_config,
+            dir,
+            committed_head: Some(committed_head),
+            connectors,
+            timezone,
+            procedures,
+            email,
+            jailed_runtime,
+            jailed_runtime_findings,
+            helpdesk,
+            helpdesk_findings,
+            email_responders,
+            email_responder_findings,
+            visitor_findings,
+            secrets: AdmittedSecrets(resolved),
+        },
+        withheld_findings,
+    )))
 }
 
 /// The published project of `record`, whose layer read `value` (`None`:
@@ -1076,6 +1260,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
     }
@@ -1094,6 +1279,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
         assert_eq!(
@@ -1107,6 +1293,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
     }
@@ -1125,6 +1312,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
         let transcription_finding = finding("llm.transcription.url");
@@ -1139,6 +1327,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
         let root_finding = finding("llm");
@@ -1153,6 +1342,7 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: false,
+                tunnel: false,
             }
         );
     }
@@ -1174,6 +1364,7 @@ mod tests {
                 feedback: false,
                 todos: true,
                 events: false,
+                tunnel: false,
             }
         );
     }
@@ -1195,6 +1386,26 @@ mod tests {
                 feedback: false,
                 todos: false,
                 events: true,
+                tunnel: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_machine_layer_with_tunnel_findings_only_withholds_tunnel_alone() {
+        let tunnel_finding = finding("ingress.tunnel.token");
+        assert_eq!(
+            admit_machine_layer(vec![tunnel_finding.clone()]),
+            MachineLayer::Withheld {
+                findings: vec![tunnel_finding],
+                thread_retention: false,
+                backup: false,
+                llm_screening: false,
+                llm_transcription: false,
+                feedback: false,
+                todos: false,
+                events: false,
+                tunnel: true,
             }
         );
     }
@@ -1309,6 +1520,7 @@ mod tests {
             conversation_routes: BTreeMap::new(),
             thread_retention: None,
             backup_withheld: false,
+            tunnel_withheld: false,
             llm_screening_withheld: false,
             llm_transcription_withheld: false,
             llm_transcription: LlmAdmission::Unconfigured,

@@ -134,6 +134,29 @@ reach them; they introduce no separate use cases. Session reuse, availability
 selection and direct-main integration are exercised within the dispatch and
 integration goals.
 
+### Dev and test build memory budget
+
+- Root `Cargo.toml` keeps `sdlc/policy/rust/core` build-output settings
+  (`[profile.dev] debug = "line-tables-only"`, `incremental = false`,
+  `[profile.dev.package."*"] debug = 0`) and leaves `[profile.dev.package."*"]`
+  at default `opt-level = 0` so heavy non-hot SDK dependencies and future
+  connector SDKs avoid LLVM `-O2` compile-time memory spikes. Only the small
+  CPU-hot runtime primitives exercised heavily by CLI integration test
+  subprocesses (SQLite, compression, cryptography/hashing, serialization,
+  Markdown, and regex) carry explicit `[profile.dev.package]` `opt-level = 2`
+  overrides.
+- `.cargo/config.toml` sets only `[build] jobs = 1`. This targets roughly
+  2 GiB peak RSS per worktree during cold dev and test builds. Actual memory
+  use varies by crate and host. It omits `rustc-wrapper` and `target-dir` so host
+  `sccache` configuration in `~/.cargo/config.toml` or `RUSTC_WRAPPER` merges
+  cleanly (`sdlc/policy/rust/core`) without breaking hosts that do not install
+  `sccache`.
+- Dedicated CI and release workflows restore Cargo's CPU-based parallelism
+  with `CARGO_BUILD_JOBS=default`. For an interactive build in a single
+  checkout, set the same variable or pass `-j <n>` to override the default.
+  `scripts/build-linux-arm64-gnu.sh` forwards `CARGO_BUILD_JOBS` into its
+  release build container when set.
+
 ### Inherited home and isolated application roots
 
 `scripts/check-rust.sh` runs both library and binary unit tests through
@@ -239,6 +262,13 @@ run never started. A macOS-only fault can wait until that check to surface
 in CI. A development host can take a green Linux revision before hosted
 macOS verification finishes. A host-specific build failure leaves the
 active binary in place and surfaces through update standing.
+
+Large SDK crates and workspace targets can each use 1–2 GiB while compiling.
+Running one build job per worktree reduces the overlap between those peaks
+when several worktrees build at once. Limiting optimization to dependencies
+used heavily by CLI tests reduces compilation work while keeping the tests
+fast. Dedicated CI runners can use more parallelism because each runner
+handles one build at a time.
 
 ## Scope
 

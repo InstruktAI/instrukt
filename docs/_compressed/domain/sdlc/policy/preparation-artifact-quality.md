@@ -1,5 +1,5 @@
 ---
-source_sha256: d55604a880b672eb18a0ef163a29bb58a359340ea3934f9e67fe967e8f18d483
+source_sha256: 0e639c1b0d951b6380609997db8d2cf0a87daef3a080b80f1b7acfc83970eb8f
 model: gemini-4-neon
 ---
 ## Referencing upstream intent
@@ -92,13 +92,12 @@ model: gemini-4-neon
 
 ## PRD quality
 
-- MUST PRD state what/why never how, product contract natural sections preserve authorized horizon, better target and why here, consequential inclusions/exclusions with inspectable premise | named assumption, meaningful deferrals/triggers, observable success outcomes, unresolved genuinely human decisions; semantic shaping outcomes for independent audit and rerunning questions for omissions, not process proof.
-- MUST open human decision have >=2 distinct realizations each honoring standing principles and system's existing standard path | proving concrete gap where standard path fails, diverging on genuinely human-owned axis (product/business/strategic/exposure); backward-compatibility/version-tolerance fallback for unmigrated owned data instead of forward-migrating once (`sdlc/policy/backward-compatibility-hygiene`) | unproven departure from existing standard path (`sdlc/policy/definition-of-done-lanes`) = inadmissible option; only one compliant realization -> state aligned decision as decided scope with grounded basis, never ask human to pick between standard path and exception/fallback.
+- MUST PRD specify only the observable change this delivery owns: at an existing boundary state what feature requests, supplies and how it responds to result, citing owning contract for behavior owner supplies; each additional requirement earns its place through an authorized product outcome that would otherwise remain unsatisfied.
+- MUST PRD state what/why never how, settled product contract natural sections preserve authorized horizon, better target and why here, consequential inclusions/exclusions with inspectable premise | named assumption, current and intended context naming existing owners and homes, meaningful deferrals/triggers + real risks + irreversibility crossing/mitigation/recovery when classified, observable success outcomes; semantic shaping outcomes for independent audit and rerunning questions for omissions, not process proof.
+- MUST settle genuine human-owned product choices with human during intake before writing PRD (or hold waiting on person when no human present); NEVER carry standing open-decisions list in PRD; raising choice during intake admissible ONLY when >=2 distinct realizations each honor standing principles and system's existing standard path | prove concrete gap where standard path fails, diverging on genuinely human-owned axis (product/business/strategic/exposure); backward-compatibility/version-tolerance fallback for unmigrated owned data instead of forward-migrating once (`sdlc/policy/backward-compatibility-hygiene`) | unproven departure from existing standard path (`sdlc/policy/definition-of-done-lanes`) = inadmissible option; only one compliant realization -> intake states aligned decision as decided scope with grounded basis, never ask human to pick between standard path and exception/fallback.
 - implementation leakage defects = specific dirs/files/locations, config fields/YAML keys/DB columns, signatures/classes/module structure, implementation counts/minimums/thresholds not observable product constraints, internal taxonomy fields/ids when governing contract referencable.
 - discriminator = could different sound implementation meet outcome? real product constraint MAY narrow solution space; unverified mechanism NEVER.
 - MUST review decision-bearing clause (human ruling, approved intent, restated prior contract) against actual source not just internal coherence or spirit; added qualifier/condition to unconditional source = defect regardless of plausibility.
-- MAY skip fresh independent PRD review solely for live human-owner exact correction: precise value/order/label/sentence and exact replacement named, active prepare claimant applies only bounded replacement (no inferred companion edits/new scope/interpretation), human explicitly directs approval of corrected digest.
-- MUST in that exception claimant write complete `prd-review-findings` before stamp, recording bounded replacement, closure rationale, authenticated transcript carrying authority, no claim independent reviewer ran; MAY stamp `prd_review=approve` against new PRD/report digests without dispatching `sdlc/procedure/lifecycle/prepare/review-prd`; caller claimant never impersonates/names human; synthesis/reconciliation/judgment beyond replacement -> normal independent review mandatory.
 
 ## Architecture quality
 

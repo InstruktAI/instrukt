@@ -28,7 +28,7 @@ pub const PROJECT_SCHEMA_VERSION: u64 = 9;
 
 /// The schema version of a company home's committed document
 /// (`company.yaml`) this instrukt writes. The first is 1.
-pub const COMPANY_SCHEMA_VERSION: u64 = 8;
+pub const COMPANY_SCHEMA_VERSION: u64 = 12;
 
 pub(super) const DEFAULT_DEPENDENCY_BRANCH_PREFIX: &str = "renovate/";
 
@@ -173,6 +173,10 @@ enum Shape {
     Connectors,
     Timezone,
     Procedures,
+    Email,
+    EmailResponders,
+    Helpdesk,
+    JailedRuntime,
     Mcp,
     McpClients,
     IngressUrl,
@@ -223,6 +227,8 @@ enum Shape {
     ReleaseChannel,
     /// Anomaly and standing-wait notification route (`runner.notify`).
     RunnerNotify,
+    /// Outbound-only Cloudflare Tunnel settings (`ingress.tunnel`).
+    IngressTunnel,
 }
 
 enum Node {
@@ -253,6 +259,22 @@ fn schema() -> Node {
         ("connectors", Leaf(Rule::CompanyOnly, Shape::Connectors)),
         ("timezone", Leaf(Rule::CompanyOnly, Shape::Timezone)),
         ("procedures", Leaf(Rule::CompanyOnly, Shape::Procedures)),
+        (
+            super::_email::EMAIL_KEY,
+            Leaf(Rule::CompanyOnly, Shape::Email),
+        ),
+        (
+            super::_email_responder::EMAIL_RESPONDERS_KEY,
+            Leaf(Rule::CompanyOnly, Shape::EmailResponders),
+        ),
+        (
+            super::_jailed::JAILED_RUNTIME_KEY,
+            Leaf(Rule::CompanyOnly, Shape::JailedRuntime),
+        ),
+        (
+            super::_helpdesk::HELPDESK_KEY,
+            Leaf(Rule::CompanyOnly, Shape::Helpdesk),
+        ),
         ("profiles", Leaf(Rule::CompanyOnly, Shape::Profiles)),
         ("mcp", Leaf(Rule::GlobalOrCompany, Shape::Mcp)),
         ("mcp_clients", Leaf(GlobalOnly, Shape::McpClients)),
@@ -314,6 +336,7 @@ fn schema() -> Node {
                 ("reactions", Leaf(GlobalOnly, Shape::MachineId)),
                 ("url", Leaf(GlobalOnly, Shape::IngressUrl)),
                 ("conversations", Leaf(GlobalOnly, Shape::ConversationRoutes)),
+                ("tunnel", Leaf(GlobalOnly, Shape::IngressTunnel)),
             ]),
         ),
         (
@@ -562,6 +585,10 @@ fn check_shape(
         Shape::Connectors => super::_company::check_connectors(value, path, out),
         Shape::Timezone => super::_company::check_timezone(value, path, out),
         Shape::Procedures => super::_company::check_procedures(value, path, out),
+        Shape::Email => super::_email::check(value, path, out),
+        Shape::EmailResponders => super::_email_responder::check_email_responders(value, path, out),
+        Shape::Helpdesk => super::_helpdesk::check_helpdesk(value, path, out),
+        Shape::JailedRuntime => super::_jailed::check_jailed_runtime(value, path, out),
         Shape::Mcp => super::_mcp::check(value, path, layer, out),
         Shape::McpClients => super::_mcp::check_clients(value, path, out),
         Shape::IngressUrl => {
@@ -718,6 +745,7 @@ fn check_shape(
         Shape::Feedback => super::_feedback::check(value, path, out),
         Shape::ReleaseChannel => super::_channel::check(value, path, out),
         Shape::RunnerNotify => super::_notify::check(value, path, out),
+        Shape::IngressTunnel => super::_tunnel::check(value, path, out),
         Shape::WatchList => match value.as_sequence() {
             Some(seq) => {
                 for (i, item) in seq.iter().enumerate() {

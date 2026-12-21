@@ -404,6 +404,14 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
                 demand
                     .runtime_projects
                     .push(runtime_project(RuntimeProjectModule::Conversations));
+            } else if config
+                .email_responders()?
+                .iter()
+                .any(|responder| responder.enabled)
+            {
+                // Enabled inbound email responders demand the owned runner
+                // service even on SMTP-only companies with no chat connectors.
+                demand.conversations.push(label.clone());
             }
             if !events {
                 return Ok(());

@@ -126,6 +126,10 @@ pub struct Ingress {
     /// (parsed through `Configuration::conversation_routes`).
     #[serde(default)]
     pub conversations: BTreeMap<String, Value>,
+    /// Optional global outbound Cloudflare Tunnel declaration
+    /// (parsed through `inspect_global_tunnel`).
+    #[serde(default)]
+    pub tunnel: Option<Value>,
 }
 
 /// Whether `url` is a valid `ingress.url`: an absolute `https` address (or

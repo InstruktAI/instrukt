@@ -1,8 +1,8 @@
 ---
 source: crates/instrukt-cli/tests/cases/company-homes.rs
-expression: "stdout(&env.run(&here, [\"config\", \"get\", \"--company\", \"acme\"]).success())"
+expression: "crate::common::lossy_stdout(&env.run(&here,\n[\"config\", \"get\", \"--company\", \"acme\"]).success())"
 ---
-schema_version: 8
+schema_version: 12
 company: acme
 webhooks:
   erp:

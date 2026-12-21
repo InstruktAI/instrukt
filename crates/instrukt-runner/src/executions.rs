@@ -117,7 +117,9 @@ pub fn step(execution: &Execution, look: &Look) -> Step {
     }
     match &look.observed {
         Observation::Unobservable(_)
-        | Observation::State(SessionState::Running | SessionState::NeedsInput) => Step::Wait,
+        | Observation::State(
+            SessionState::Running | SessionState::Waiting | SessionState::NeedsInput,
+        ) => Step::Wait,
         Observation::State(
             SessionState::InputReady | SessionState::EndedFailed | SessionState::Gone,
         ) => match (execution.recovery_sent, execution.anomaly_raised) {
@@ -189,6 +191,7 @@ fn waiting(look: &Look) -> Option<bool> {
         Observation::State(SessionState::NeedsInput) => Some(true),
         Observation::State(
             SessionState::Running
+            | SessionState::Waiting
             | SessionState::InputReady
             | SessionState::EndedFailed
             | SessionState::Gone,
@@ -894,11 +897,16 @@ mod tests {
     fn working_waiting_unobservable_or_progressing_sessions_are_left_alone() {
         for observed in [
             Observation::State(SessionState::Running),
+            Observation::State(SessionState::Waiting),
             Observation::State(SessionState::NeedsInput),
             Observation::Unobservable("timed out".into()),
         ] {
             assert_eq!(step(&execution(true, false), &seen(observed)), Step::Wait);
         }
+        assert_eq!(
+            waiting(&seen(Observation::State(SessionState::Waiting))),
+            Some(false)
+        );
         let progressed = Look {
             progressed: true,
             ..seen(Observation::State(SessionState::EndedFailed))

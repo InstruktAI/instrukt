@@ -74,6 +74,8 @@ mod graph_generation;
 mod graph_navigation;
 #[path = "cases/harness.rs"]
 mod harness;
+#[path = "cases/helpdesk.rs"]
+mod helpdesk;
 #[path = "cases/history.rs"]
 mod history;
 #[path = "cases/home-backup.rs"]
@@ -108,6 +110,8 @@ mod mcp_access;
 mod message_attachments;
 #[path = "cases/module-installation.rs"]
 mod module_installation;
+#[path = "cases/outbound-tunnel-ingress.rs"]
+mod outbound_tunnel_ingress;
 #[path = "cases/outside-calls.rs"]
 mod outside_calls;
 #[path = "cases/owned-files.rs"]

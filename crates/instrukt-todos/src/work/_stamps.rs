@@ -196,6 +196,9 @@ pub(crate) fn resolve(
                     "an approval is a human's decision and states no reason",
                 ));
             }
+            if *gate == ApprovalGate::Prd {
+                require_prd_review_for_approval(record, &target)?;
+            }
             Resolved {
                 fact: StampFact::Approval {
                     gate: *gate,
@@ -256,7 +259,19 @@ pub(crate) fn resolve(
             }
             // Carry is accepted only under an independent review's approval
             // of the new evidence that still stands.
-            if let Err(why) = supporting_review(record, review_of(*gate), &target) {
+            let review_check = match gate {
+                ApprovalGate::Prd => {
+                    let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
+                    crate::workflow::current_prd_review(&evidence).map(|_| ())
+                }
+                ApprovalGate::Task => {
+                    supporting_review(record, PreparationReview::PlanReview, &target)
+                }
+                ApprovalGate::Irreversibility => {
+                    unreachable!("irreversibility sign-off is never carried")
+                }
+            };
+            if let Err(why) = review_check {
                 return Err(WorkError::refused(format!(
                     "carrying an approval needs a standing `{}` verdict `approve` of the current {} ({target}): {why}",
                     match review_of(*gate) {
@@ -582,6 +597,22 @@ fn follow_up_of(
         )));
     }
     Ok(Some(todo.clone()))
+}
+
+/// Enforces that approving the current PRD requires a standing current
+/// independent approving `prd_review` verdict (`workflow::current_prd_review`).
+pub(super) fn require_prd_review_for_approval(
+    record: &TodoRecord,
+    target: &ContentDigest,
+) -> Result<(), WorkError> {
+    let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
+    crate::workflow::current_prd_review(&evidence)
+        .map(|_| ())
+        .map_err(|why| {
+            WorkError::refused(format!(
+                "approving the PRD requires a current independent `prd_review` verdict `approve` of the current prd ({target}) and `prd-review-findings`: {why}"
+            ))
+        })
 }
 
 /// The evidence gate `gate` approves: the current prd, or a task's plan.
@@ -959,16 +990,23 @@ mod tests {
         };
         stamp(&mut record, 4, approval(ApprovedBy::Human));
         stamp(&mut record, 5, approval(ApprovedBy::Peer));
-        stamp(
-            &mut record,
-            6,
-            StampFact::PreparationVerdict {
+        record.stamps.push(crate::evidence::StampRecord {
+            source_comment_key: None,
+            fact: StampFact::PreparationVerdict {
                 phase: PreparationReview::PrdReview,
                 verdict: ReviewVerdict::Approve,
                 target: prd.clone(),
                 report: findings,
             },
-        );
+            at: Timestamp::from_second(7).unwrap(),
+            actor: Actor::Session(SessionRef::parse("cli:prd-reviewer-1").unwrap()),
+            model: None,
+            eval_fingerprint: None,
+            role: None,
+            human_involved: None,
+            sequence: 6,
+            model_provenance: Default::default(),
+        });
         let carry = |from| {
             let request = StampRequest::CarriedApproval {
                 gate: ApprovalGate::Prd,

@@ -53,7 +53,10 @@ async-nats = { version = "=0.53.0", default-features = false, features = ["jetst
 async-trait = "0.1"
 backon = { version = "1.6", default-features = false, features = ["std", "std-blocking-sleep", "tokio-sleep"] }
 base64 = "0.23"
+bytes = "1"
 http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "tokio"] }
 tower-service = "0.3"
 oauth2 = { version = "5", default-features = false }
@@ -63,6 +66,8 @@ rmcp = { version = "3.12", default-features = false, features = ["client", "auth
 slack-morphism = { version = "2.34", features = ["hyper"] }
 tokio = { version = "1.54", features = ["full"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+lettre = { version = "0.11.26", default-features = false }
+minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel", "std_collections"] }
 futures-util = "0.3"
 tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 url = "2"
@@ -131,10 +136,33 @@ unimplemented = "deny"
 debug = "line-tables-only"
 incremental = false
 
-# Third-party dependencies of the dev profile (and the test profile, which
-# inherits it) compile optimized: the CLI's integration tests start the debug
-# program as a subprocess, and its time goes largely to unoptimized
-# dependencies. Workspace crates keep the fast-compiling default.
+# Third-party dependencies keep debug = 0 (sdlc/policy/rust/core rule 51) and
+# default to opt-level = 0 so heavy non-hot SDK crates (octocrab, aws-sdk-s3,
+# aws-smithy-*, slack-morphism, rmcp, async-nats, aws-lc-rs, lettre) and future
+# SDK dependencies avoid LLVM -O2 RAM and compile-time overhead in dev and test
+# builds. Only the small CPU-hot runtime primitives exercised heavily by CLI
+# integration test subprocesses compile at opt-level = 2.
+[profile.dev.package]
+libsqlite3-sys = { opt-level = 2 }
+rusqlite = { opt-level = 2 }
+zstd-sys = { opt-level = 2 }
+zstd = { opt-level = 2 }
+ring = { opt-level = 2 }
+sha2 = { opt-level = 2 }
+hmac = { opt-level = 2 }
+age = { opt-level = 2 }
+scrypt = { opt-level = 2 }
+chacha20 = { opt-level = 2 }
+chacha20poly1305 = { opt-level = 2 }
+curve25519-dalek = { opt-level = 2 }
+x25519-dalek = { opt-level = 2 }
+ed25519-dalek = { opt-level = 2 }
+serde = { opt-level = 2 }
+serde_json = { opt-level = 2 }
+serde_yaml_ng = { opt-level = 2 }
+pulldown-cmark = { opt-level = 2 }
+regex = { opt-level = 2 }
+regex-automata = { opt-level = 2 }
+
 [profile.dev.package."*"]
-opt-level = 2
 debug = 0

@@ -164,6 +164,19 @@ back it up with the other stores before migrating it under its own lock,
 A home without the
 store has nothing to migrate.
 
+Runner also declares its help-desk store `state/helpdesk.db` to this upgrade
+boundary in the same way: `instrukt install --check` reports an older or newer
+store without modifying disk, and `instrukt install` and live
+`instrukt backup restore` back up `state/helpdesk.db` (when present) alongside
+`state/instrukt.db` before migrating it under `state/helpdesk.lock`. When
+upgrading `state/instrukt.db` across schema v68, the boundary copies any
+existing `jailed_conversations`, `jailed_turns`, and `jailed_steps` rows into
+`state/helpdesk.db` under `state/writer.lock` → `state/helpdesk.lock`, verifies
+every copied primary key before dropping those tables from `state/instrukt.db`,
+and leaves `state/helpdesk.db` uncreated when no rows exist
+(`project/instrukt/spec/feature/runner/procedure-isolation`,
+`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
+
 ### Runtime projects of execution roots
 
 A session starts in its execution root only where the selected runtime holds a
@@ -331,6 +344,34 @@ agent session.
 - Removing `backup` from the global layer ends the timer demand; the next
   unfiltered `instrukt install` withdraws the owned timer without deleting
   local state, credentials, or remote backups.
+
+### Outbound Cloudflare Tunnel container
+
+While the global layer carries an admitted `ingress.tunnel` declaration
+(`project/instrukt/spec/feature/configuration/layered-configuration`) and this
+Linux computer's machine ID matches `ingress.computer`, installation (under
+default or `events` scope) converges one home-qualified Docker container
+(`instrukt-tunnel-<hash>`) running `cloudflared` with `--restart unless-stopped`
+as the sole supervisor (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`):
+
+- The container runs with `--network host`, zero published inbound ports,
+  `--read-only`, `--cap-drop ALL`, `--security-opt no-new-privileges:true`,
+  and `--user <uid>:<gid>` matching the guest user.
+- The resolved scoped tunnel token is written atomically with mode `0600` to
+  `~/.instrukt/state/tunnel.token`, bind-mounted read-only into the container
+  at `/run/cloudflared/token`, and passed via `--token-file` (never via
+  environment variables, `--env-file`, or CLI arguments). Only a SHA-256 digest
+  label tracks token drift so `instrukt install` recreates the container on
+  token, image, or metrics-port changes without disclosing the token.
+- Metrics bind explicitly to `127.0.0.1:<metrics_port>`. `instrukt install
+  --check` and `instrukt events status` combine owned-container inspection with
+  a bounded direct loopback `GET /ready` probe, reporting active readiness or
+  actionable recovery guidance without disclosing the token.
+- Removing `ingress.tunnel` or moving `ingress.computer` withdraws the owned
+  container and removes `~/.instrukt/state/tunnel.token` on the next install
+  without implicitly revoking remote Cloudflare resources. Withheld or invalid
+  `ingress.tunnel` declarations preserve any last valid container. Machines
+  without `ingress.tunnel` incur zero Docker dependency.
 
 ### Runner service
 

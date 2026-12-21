@@ -74,6 +74,10 @@ codes! {
     DefaultSubscriptionsInvalid => "frontmatter-default-subscriptions-invalid",
     /// Advisory `default_subscriptions` declared in `docs/system/`.
     DefaultSubscriptionsMisplaced => "frontmatter-default-subscriptions-misplaced",
+    /// Malformed or empty `jail` declaration on a procedure.
+    JailInvalid => "frontmatter-jail-invalid",
+    /// `jail` declared in `docs/system/`.
+    JailMisplaced => "frontmatter-jail-misplaced",
     /// An `adr` without a well-formed `date`.
     AdrDateInvalid => "frontmatter-adr-date-invalid",
     /// An `adr` without a `number` matching its file name prefix.

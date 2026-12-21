@@ -421,6 +421,22 @@ impl Home {
         self.state_dir().join("activity.db")
     }
 
+    /// `~/.instrukt/state/helpdesk.lock` — the help-desk store's
+    /// write-isolation unit: every help-desk conversation, turn, step,
+    /// retention, and GDPR erasure write runs under it, never taking
+    /// `state/writer.lock`.
+    pub fn helpdesk_lock_file(&self) -> PathBuf {
+        self.state_dir().join("helpdesk.lock")
+    }
+
+    /// `~/.instrukt/state/helpdesk.db` — the dedicated help-desk store for
+    /// stranger-facing conversations, turns, audited tool steps, and
+    /// downstream help-desk state across public channels
+    /// (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
+    pub fn helpdesk_db_file(&self) -> PathBuf {
+        self.state_dir().join("helpdesk.db")
+    }
+
     /// `~/.instrukt/state/company-turn-status/` — single-writer active-turn
     /// status files written atomically by `instrukt company status`.
     pub fn company_turn_status_dir(&self) -> PathBuf {
@@ -533,6 +549,13 @@ impl Home {
         self.root.join("locks")
     }
 
+    /// `~/.instrukt/state/tunnel.token` — `0600` regenerable single-token file
+    /// bind-mounted read-only into the guest's `cloudflared` container via
+    /// `--token-file` (never mounted from the full `secrets.env`).
+    pub fn tunnel_token_file(&self) -> PathBuf {
+        self.state_dir().join("tunnel.token")
+    }
+
     /// `~/.instrukt/state/publication/outputs/` — where an earlier release
     /// kept a record per project; the first sync that publishes a project
     /// deletes its record there unparsed.
@@ -578,6 +601,7 @@ mod tests {
             home.backup_staleness_notified_file(),
             home.self_update_state_file(),
             home.self_update_lock_file(),
+            home.tunnel_token_file(),
             home.signing_dir(),
             home.signing_keychain_file(),
             home.signing_unlock_secret_file(),

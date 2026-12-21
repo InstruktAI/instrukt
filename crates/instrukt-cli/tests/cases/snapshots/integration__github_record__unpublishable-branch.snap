@@ -33,7 +33,7 @@ artifacts:
   log (1 version)
     <digest 6> by session t3:lead-1 at <time>
 stamps:
-  #5 <time> prd_review verdict approve — target <digest 2>, report <digest 4> — by session t3:lead-1, model unknown, eval <digest 7>
+  #5 <time> prd_review verdict approve — target <digest 2>, report <digest 4> — by session t3:prd-reviewer-1, model unknown, eval <digest 7>
   #6 <time> prd approved by a human — <digest 2> — by session t3:lead-1, model unknown, eval <digest 7>
   #8 <time> plan_review verdict approve — target <digest 3>, report <digest 5> — by session t3:lead-1, model unknown, eval <digest 7>
   #9 <time> build started — base <commit 1>, plan <digest 3> — by session t3:lead-1 as todo-lead, model unknown, eval <digest 7>

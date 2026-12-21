@@ -74,6 +74,10 @@ pub enum McpError {
     )]
     MissingCompanyLogin { server: String, company: String },
     #[error(
+        "the call is refused: MCP server `{server}` in company {company} declares a company login for jailed or unattended turns only and no speaker login"
+    )]
+    NoSpeakerLogin { server: String, company: String },
+    #[error(
         "the call is refused: this session works in company {company}'s home and no binding records it as that company's session yet; retry once the runner has recorded it"
     )]
     Unbound { company: String },
@@ -377,6 +381,22 @@ impl View {
                     credential,
                 }
             }
+            (Origin::Company(company), SpeakerLogin::Stored, None, Some(_))
+                if server.login.is_some() =>
+            {
+                return Err(McpError::NoSpeakerLogin {
+                    server: server.name.to_string(),
+                    company: company.to_string(),
+                });
+            }
+            (Origin::Company(company), SpeakerLogin::Stored, None, None)
+                if server.login.is_some() =>
+            {
+                Need::Company {
+                    company,
+                    reference: server.login.as_deref().unwrap_or_default(),
+                }
+            }
             (Origin::Company(company), SpeakerLogin::Stored, Some(_), None)
             | (Origin::Company(company), SpeakerLogin::SignIn, _, None) => match &server.login {
                 Some(reference) => Need::Company { company, reference },
@@ -497,6 +517,24 @@ impl Scrub {
         }
     }
 
+    /// Builds a scrubber for one resolved credential value (plus its bare
+    /// token when carrying a `Bearer ` prefix).
+    pub fn for_secret(label: String, value: String) -> Self {
+        let mut logins = Vec::new();
+        if !value.is_empty() {
+            if let Some(bare) = value.strip_prefix("Bearer ")
+                && !bare.is_empty()
+            {
+                logins.push(Login {
+                    label: label.clone(),
+                    value: bare.to_owned(),
+                });
+            }
+            logins.push(Login { label, value });
+        }
+        Self::new(logins)
+    }
+
     /// `text` with every occurrence of a login value replaced by its label:
     /// as written, and inside every JSON string in it, whatever valid JSON
     /// spelling the value has there, Unicode and mixed escapes included. JSON
@@ -558,5 +596,86 @@ impl Scrub {
             ),
             other => other,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct EchoSource;
+
+    impl LoginSource for EchoSource {
+        fn login(&self, need: Need<'_>) -> Result<Login, McpError> {
+            match need {
+                Need::Company { company, reference } => Ok(Login {
+                    value: format!("company:{company}:{reference}"),
+                    label: "company".into(),
+                }),
+                Need::Speaker { credential, .. } => Ok(Login {
+                    value: format!("speaker:{credential}"),
+                    label: "speaker".into(),
+                }),
+                Need::Machine { reference } => Ok(Login {
+                    value: format!("machine:{reference}"),
+                    label: "machine".into(),
+                }),
+            }
+        }
+    }
+
+    #[test]
+    fn jailed_login_only_company_server_uses_company_login_without_speaker_and_refuses_speaker() {
+        let company = ProjectSlug::parse("acme").unwrap();
+        let server_name = ProjectSlug::parse("wordpress-helpdesk").unwrap();
+        let visible = Visible {
+            server: McpServer {
+                name: server_name.clone(),
+                url: "https://shop.example/wp-json/mcp/mcp-adapter-default-server".into(),
+                description: "Read-only help-desk tools".into(),
+                speaker_login: SpeakerLogin::Stored,
+                credential: None,
+                login: Some("${WORDPRESS_HELPDESK_LOGIN}".into()),
+                sign_in: None,
+                allow_in_jail: true,
+            },
+            origin: Origin::Company(company.clone()),
+        };
+
+        let mut servers = BTreeMap::new();
+        servers.insert(server_name, visible.clone());
+
+        let unattended = View {
+            company: Some(company.clone()),
+            servers: servers.clone(),
+            speaker: None,
+            meter: None,
+            caller: "test".into(),
+        };
+        let resolved = unattended.login(&visible, &EchoSource).unwrap().unwrap();
+        assert_eq!(resolved.value, "company:acme:${WORDPRESS_HELPDESK_LOGIN}");
+
+        let with_speaker = View {
+            company: Some(company.clone()),
+            servers,
+            speaker: Some(Speaker {
+                company,
+                identity: Some("U1".into()),
+                name: "Alex".into(),
+                email: Some("alex@acme.test".into()),
+                is_admin: false,
+                is_direct: true,
+                connector: Some("slack".into()),
+                conversation: Some("D1".into()),
+                message: Some("1".into()),
+            }),
+            meter: None,
+            caller: "test".into(),
+        };
+        let err = with_speaker.login(&visible, &EchoSource).unwrap_err();
+        assert!(
+            matches!(err, McpError::NoSpeakerLogin { .. }),
+            "expected NoSpeakerLogin refusal, got {err}"
+        );
     }
 }

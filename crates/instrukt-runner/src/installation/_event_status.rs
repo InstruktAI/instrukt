@@ -206,6 +206,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
     let self_update = crate::self_update::events_status_json(request.home);
     let disk_headroom = crate::host_resources::events_status_json(request.home);
     let outside_pull_requests = pending_outside_pull_requests_json(request.home);
+    let jailed_runtime = crate::jailed::events_status_json(request.home);
     let github_sweep_only_projects = candidate
         .as_ref()
         .ok()
@@ -232,6 +233,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
                 "self_update": self_update,
                 "disk_headroom": disk_headroom,
                 "outside_pull_requests": outside_pull_requests,
+                "jailed_runtime": jailed_runtime,
             }),
         ));
     }
@@ -286,11 +288,17 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             .and_then(serde_yaml_ng::Value::as_str)
             .map(str::to_owned)
     };
+    let tunnel = super::_tunnel::events_status_json(request.home, request.env);
+    let ingress_json = if tunnel.is_null() {
+        serde_json::json!({"computer": setting("computer"), "reactions": setting("reactions")})
+    } else {
+        serde_json::json!({"computer": setting("computer"), "reactions": setting("reactions"), "tunnel": tunnel})
+    };
     Ok(merge_status(
         status,
         serde_json::json!({
             "computer": computer,
-            "ingress": {"computer": setting("computer"), "reactions": setting("reactions")},
+            "ingress": ingress_json,
             "enabled_projects": demand.events,
             "github_sweep_only_projects": github_sweep_only_projects,
             "transport": readers,
@@ -303,6 +311,7 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             "self_update": self_update,
             "disk_headroom": disk_headroom,
             "outside_pull_requests": outside_pull_requests,
+            "jailed_runtime": jailed_runtime,
         }),
     ))
 }

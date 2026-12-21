@@ -1,0 +1,13 @@
+subject: "{{ company_name }}: {{ headline }}"
+text: |
+  {{ headline }}
+
+  {{ message }}
+html: |
+  <!doctype html>
+  <html lang="en">
+  <body>
+    <h2>{{ headline }}</h2>
+    <p>{{ message }}</p>
+  </body>
+  </html>

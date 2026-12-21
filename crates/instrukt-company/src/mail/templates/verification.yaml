@@ -1,0 +1,17 @@
+subject: "Verify your email for {{ company_name }}"
+text: |
+  Verify your email address to continue with {{ company_name }}.
+
+  Open this link to verify:
+  {{ verification_url | safe_https_url }}
+
+  If you did not request this message, you can ignore it.
+html: |
+  <!doctype html>
+  <html lang="en">
+  <body>
+    <p>Verify your email address to continue with {{ company_name }}.</p>
+    <p><a href="{{ verification_url | safe_https_url }}">Verify email address</a></p>
+    <p>If you did not request this message, you can ignore it.</p>
+  </body>
+  </html>

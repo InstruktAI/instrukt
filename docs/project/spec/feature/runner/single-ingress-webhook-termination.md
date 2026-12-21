@@ -33,7 +33,16 @@ takes a `GET`, or a form `POST` whose origin is that of `ingress.url`, checks
 only the request's method, origin, form, size and path, and hands a code or an
 error, with an ID token when the return carries one, on through the cluster
 NATS endpoint as a bounded, short-lived entry that is no event
-(`project/instrukt/spec/feature/runner/mcp-access`). The edge
+(`project/instrukt/spec/feature/runner/mcp-access`). Alongside it,
+`/hooks/inbound/helpdesk/verify/<token>` serves unsigned public visitor email
+verification clicks (rejecting `HEAD` and other methods with 405; `GET` renders
+a non-mutating HTML confirmation form so automated mail-security link scanners
+cannot complete verification; deliberate same-origin `POST` consumes the
+single-use expiring token against `state/helpdesk.db` and notifies the
+originating channel) without logging tokens or emails
+(`project/instrukt/spec/feature/company/visitor-assistance`). A company home
+with an admitted `admit: public_visitors` connector also supplies receiver
+demand on the ingress computer. The edge
 filters abuse of this path, its rate and size, as for sources. No
 session-control, work-command or general public API surface is exposed.
 
@@ -43,6 +52,17 @@ rate and duration there and at the receiver. Keep authorization and message
 content out of access logs (`sdlc/policy/security-awareness`). An unavailable
 verification or handoff returns a temporary failure. An authenticated
 activity that addresses nobody needs no handoff.
+
+For an isolated company guest (`project/instrukt/design/architecture/company-hosting`),
+the public edge role may be fulfilled by an outbound-only managed Cloudflare
+Tunnel (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`) instead
+of a local host reverse proxy. In that topology, Cloudflare's edge terminates
+TLS and supplies zone-level abuse and rate protection, the tunnel's allowlisted
+ingress rules forward only `/hooks/inbound/*` (and any explicitly declared
+public connector prefixes) with authorization headers and bodies intact while
+closing all other paths as not found, the loopback receiver continues enforcing
+request size, concurrency, and duration limits inside the guest, and neither
+tunnel logs nor edge logging record authorization headers or message payloads.
 
 The admitted service manager holds the listening socket across receiver restarts
 and passes it to each process. Connections queue during restart within provider

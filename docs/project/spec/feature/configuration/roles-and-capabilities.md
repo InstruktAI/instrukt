@@ -200,6 +200,13 @@ agent sessions are not refused by company binding
 (`project/instrukt/policy/standing-agent-freedom`,
 `project/instrukt/spec/feature/runner/home-backup`).
 
+`instrukt ingress provision` and `instrukt ingress revoke` belong to the
+Installation and runner family as `installation-write` (a machine-wide
+operator object reached only by `any` for `focused` roles; standing and agent
+sessions are not refused by company binding), and each invocation is recorded
+as governed activity (`project/instrukt/spec/feature/work/governed-activity`,
+`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`).
+
 `instrukt workspace` belongs to the Workspaces family
 (`project/instrukt/spec/feature/workspace/living-workspaces`):
 `instrukt workspace list` and `instrukt workspace show` are `workspace-read`,

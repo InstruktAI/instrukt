@@ -200,6 +200,10 @@ struct CommonConnectorWire {
     #[serde(default)]
     #[schemars(extend("default" = "conversation"))]
     session_scope: SessionScope,
+    /// optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
+    #[serde(default)]
+    #[schemars(regex(pattern = super::_schema::NON_BLANK_PATTERN))]
+    procedure: Option<String>,
 }
 
 /// The editor schema of a company home's `connectors` map: one named entry per
@@ -250,6 +254,20 @@ pub(super) fn connectors_schema() -> serde_json::Value {
                     "default": default,
                     "description": meaning,
                 }),
+                Rule::Port {
+                    required: needed,
+                    meaning,
+                } => {
+                    if needed {
+                        required.push(field.name);
+                    }
+                    serde_json::json!({
+                        "type": "integer",
+                        "minimum": 1024,
+                        "maximum": 65535,
+                        "description": meaning,
+                    })
+                }
                 Rule::Identifier {
                     required: needed,
                     default,
@@ -545,6 +563,16 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                             "missing; a ${NAME} reference into the home's secrets file",
                         ));
                     }
+                    Rule::Port {
+                        required: true,
+                        meaning,
+                    } => {
+                        out.push(finding(
+                            &join(&at, field.name),
+                            FindingKind::Missing,
+                            format!("missing; {meaning}"),
+                        ));
+                    }
                     Rule::Identifier {
                         required: true,
                         meaning,
@@ -620,7 +648,7 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                         out.push(finding(
                             &field_at,
                             FindingKind::InvalidValue,
-                            "expected `members` or `admins_only`",
+                            "expected `members`, `admins_only`, or `public_visitors`",
                         ));
                     }
                 }
@@ -633,6 +661,26 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                             &field_at,
                             FindingKind::InvalidValue,
                             "expected `conversation` or `company`",
+                        ));
+                    }
+                }
+                "procedure" => {
+                    let admit = fields
+                        .get("admit")
+                        .and_then(Value::as_str)
+                        .and_then(ConnectorAdmit::parse)
+                        .unwrap_or_default();
+                    if admit != ConnectorAdmit::PublicVisitors {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "`procedure` may only be set on connectors with `admit: public_visitors`",
+                        ));
+                    } else if !value.as_str().is_some_and(|s| SnippetId::parse(s).is_ok()) {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "expected a valid jailed procedure snippet id",
                         ));
                     }
                 }
@@ -650,6 +698,18 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                         Rule::PositiveCount { meaning, .. } => {
                             if !value.as_u64().is_some_and(|count| count > 0) {
                                 out.push(finding(&field_at, FindingKind::InvalidValue, meaning));
+                            }
+                        }
+                        Rule::Port { meaning, .. } => {
+                            if !value
+                                .as_u64()
+                                .is_some_and(|port| (1024..=65535).contains(&port))
+                            {
+                                out.push(finding(
+                                    &field_at,
+                                    FindingKind::InvalidValue,
+                                    format!("{meaning}; expected a TCP port from 1024 to 65535"),
+                                ));
                             }
                         }
                         Rule::Identifier {
@@ -775,6 +835,18 @@ pub(super) fn connectors(raw: Option<&Value>) -> Result<Vec<DeclaredConnector>, 
             let role_str = common.role.as_deref().unwrap_or(COMPANY_AGENT_ROLE);
             let role = RoleName::parse(role_str)
                 .map_err(|e| invalid(&join("connectors", &join(&name, "role")), &e.to_string()))?;
+            let procedure = common
+                .procedure
+                .as_deref()
+                .map(|raw| {
+                    SnippetId::parse(raw).map_err(|e| {
+                        invalid(
+                            &join("connectors", &join(&name, "procedure")),
+                            &e.to_string(),
+                        )
+                    })
+                })
+                .transpose()?;
             Ok(DeclaredConnector {
                 handle: common.handle.trim().to_owned(),
                 purpose: common.purpose.map(|text| text.trim().to_owned()),
@@ -783,6 +855,7 @@ pub(super) fn connectors(raw: Option<&Value>) -> Result<Vec<DeclaredConnector>, 
                 role,
                 admit: common.admit,
                 session_scope: common.session_scope,
+                procedure,
                 entry: entry.clone(),
             })
         })

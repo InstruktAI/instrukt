@@ -78,10 +78,11 @@ carrying `status`, `activityRunStatus`, `pendingRuntimeRequest`,
 and `deletedAt`, with zero reads against `statev2.sqlite`): unregistered
 project checkouts returning `Idle` rather than failing on `thread list`,
 active/needs-input/pending-background/blocked-on-thread-wait/delegated-subagent
-threads attached to the target worktree returning `Active`, idle, archived,
-deleted/absent, and other-worktree threads returning `Idle`, and unreachable,
-unrecognized, or malformed observations returning `Err(RuntimeError)`
-(`project/instrukt/spec/feature/runtime/t3`).
+threads attached to the target worktree returning `Active`, idle, passive
+`waiting` (without `pendingBackgroundTasks`, `blockedOnThreadWait`, or active
+children), archived, deleted/absent, and other-worktree threads returning
+`Idle`, and unreachable, unrecognized, or malformed observations returning
+`Err(RuntimeError)` (`project/instrukt/spec/feature/runtime/t3`).
 
 ### Consumed upstream surfaces
 

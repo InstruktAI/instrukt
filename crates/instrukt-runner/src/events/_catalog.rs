@@ -339,6 +339,8 @@ impl EventCatalog {
         declarations.push(super::OperatorAttentionNeeded::declaration());
         declarations.push(super::OperatorAttentionRequested::declaration());
         declarations.push(super::CompanyProcedureDue::declaration());
+        declarations.push(super::WebsiteChatReplyPosted::declaration());
+        declarations.push(super::WebsiteChatVisitorVerified::declaration());
         Self::new(declarations)
     }
 

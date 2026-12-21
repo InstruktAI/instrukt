@@ -24,6 +24,17 @@ Defines `instrukt`'s architectural boundary with host-box company isolation: how
 | Host-side cross-company history catalog (`UC-HI5`) | `company` host catalog + `runner` read-only history search (`project/instrukt/spec/domain/company`, `project/instrukt/spec/feature/runner/history`) | Enumerates only locally accessible confined company homes on the current host; independently hosted guests hold their own `state/history.db` inside each guest with no shared multi-tenant company search bus, and remote guests reached only over runtime peer links are searched inside each guest rather than via the host catalog. |
 | Host-to-host company migration | Operator playbook (`company/procedure/migration`) composing `project/instrukt/spec/feature/runner/home-backup` | Single quiesced cutover transferring `~/.instrukt/`, runtime data, and provider CLI logins onto a freshly bootstrapped guest (or same-arch/same-backend quiesced clone) with zero dual-active connector overlap. |
 
+For companies that require public HTTPS ingress (push webhooks, MCP sign-in
+returns, or embeddable public connectors), public reachability is owned jointly
+by the operator's Cloudflare account (`instrukt ingress provision` / `revoke`
+run off-guest) and the guest's own outbound-only `cloudflared` Docker container
+managed by `instrukt install` (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`).
+Zero inbound ports are opened on the host box or inside the guest, zero host
+sockets or host-agent tunnels are used, Cloudflare account API credentials
+remain strictly off the guest, and each company guest holds only its own scoped
+tunnel token routing exclusively to allowlisted guest loopback listeners with
+all other paths closed as 404.
+
 ## Invariants
 
 - **One guest per company, one company per guest:** Two isolated companies never share a Linux guest, `state/instrukt.db`, `agents.yaml`, `secrets.env`, runtime server, Docker daemon, or provider login (`sdlc/policy/security-awareness`: isolate components so a compromise in one cannot reach others).
@@ -33,6 +44,7 @@ Defines `instrukt`'s architectural boundary with host-box company isolation: how
 - **Same operational shape on every host box:** An operator workstation, a multi-company owner's machine, and a cloud host box all host guests with the identical inside layout, so moving a company changes only the host box, never the company model.
 - **Single quiesced cutover boundary:** Every host-to-host migration stops and disables the source guest's runner and runtime before taking its final snapshot or image export and before any destination service starts, preserving exact conversation/runtime consistency and preventing dual-active connector replies.
 - **In-guest trust boundary:** Inside one company's guest, that company's agents share the guest's OS user and can read that company's own files; the guest boundary isolates companies from each other and from the host, and is not confinement for agents answering people outside the company.
+- **Stranger-facing jailed confinement and no-training API-key posture:** Stranger-facing procedures inside a company guest run inside ephemeral per-turn networkless Docker containers (`docker run --rm`, zero mounts, `--log-driver none`; `project/instrukt/spec/feature/runner/procedure-isolation`) with raw API keys held strictly on the guest inside the Provider Gateway (never inside Docker, never subscription OAuth, never shared across guests) and stranger-facing transcripts isolated in `state/helpdesk.db`. Each company guest uses no-training-by-default API accounts: Paid billing-enabled Google Cloud projects for Gemini API keys (per `company/procedure/hosting`), commercial Anthropic/OpenAI API keys, and automatic `provider.data_collection: "deny"` enforcement in `jailed-runtime` for OpenRouter candidates.
 
 ## Primary flows
 
@@ -57,3 +69,5 @@ Defines `instrukt`'s architectural boundary with host-box company isolation: how
 - [project/instrukt/spec/feature/runner/home-backup](../../spec/feature/runner/home-backup.md)
 - [project/instrukt/spec/feature/runner/history](../../spec/feature/runner/history.md)
 - [project/instrukt/spec/feature/runtime/t3](../../spec/feature/runtime/t3.md)
+
+- [project/instrukt/spec/feature/runner/outbound-tunnel-ingress](../../spec/feature/runner/outbound-tunnel-ingress.md)
