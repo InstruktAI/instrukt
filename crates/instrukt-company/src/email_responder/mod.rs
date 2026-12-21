@@ -374,6 +374,21 @@ fn fail_closed_and_alert(
     let company = ctx.delivery.company;
     let responder = ctx.delivery.responder;
     let now = ctx.delivery.now;
+    let alert = StaffAlert {
+        company: company.name.to_string(),
+        responder_key: responder.key.to_string(),
+        mailbox: responder.mailbox.clone(),
+        provider_message_id: raw.id.trim().to_owned(),
+        thread_id: raw.thread_id.trim().to_owned(),
+        sender_email: sender_opt.map(str::to_owned),
+        received_at: raw.received_at.clone(),
+        kind: StaffAlertKind::ScreeningFailedClosed { category },
+    };
+    // Deliver the metadata-only staff alert BEFORE recording the terminal
+    // `screened_unsafe` receipt so a transient alert delivery failure leaves
+    // the message retryable on the next sweep instead of silently dropping
+    // the alert while still guaranteeing zero jail turns, drafts, or sends.
+    ctx.deps.alerts.notify(&ctx.delivery, &alert)?;
     if !raw.id.trim().is_empty() {
         let thread_id = if raw.thread_id.trim().is_empty() {
             raw.id.trim()
@@ -396,17 +411,6 @@ fn fail_closed_and_alert(
         )
         .map_err(|e| format!("failed to record fail-closed email screening state: {e}"))?;
     }
-    let alert = StaffAlert {
-        company: company.name.to_string(),
-        responder_key: responder.key.to_string(),
-        mailbox: responder.mailbox.clone(),
-        provider_message_id: raw.id.trim().to_owned(),
-        thread_id: raw.thread_id.trim().to_owned(),
-        sender_email: sender_opt.map(str::to_owned),
-        received_at: raw.received_at.clone(),
-        kind: StaffAlertKind::ScreeningFailedClosed { category },
-    };
-    ctx.deps.alerts.notify(&ctx.delivery, &alert)?;
     Ok(ProcessedEmailOutcome::FailedClosed { category })
 }
 

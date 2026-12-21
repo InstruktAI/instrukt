@@ -306,10 +306,14 @@ impl TextScreening for RecordingScreening {
 #[derive(Default)]
 struct RecordingAlertSink {
     alerts: Arc<Mutex<Vec<StaffAlert>>>,
+    fail_next: Arc<AtomicBool>,
 }
 
 impl StaffAlertSink for RecordingAlertSink {
     fn notify(&self, _ctx: &AlertDeliveryContext<'_>, alert: &StaffAlert) -> Result<(), String> {
+        if self.fail_next.swap(false, Ordering::SeqCst) {
+            return Err("simulated alert channel unavailable".into());
+        }
         if let Ok(mut g) = self.alerts.lock() {
             g.push(alert.clone());
         }
@@ -1332,6 +1336,76 @@ fn uc_ima4_fails_closed_on_unsafe_or_unsettled_screening_with_metadata_only_aler
         }
     );
 
+    // Case C: Alert delivery fails on first attempt; receipt must NOT be
+    // committed until alert delivery succeeds so the next sweep retries and
+    // delivers the required metadata-only alert without ever drafting/sending.
+    alerts.fail_next.store(true, Ordering::SeqCst);
+    let retry_mail = RawInboundEmail {
+        id: "msg-unsafe-retry-3".into(),
+        thread_id: "thr-unsafe-retry-3".into(),
+        from: "attacker2@malicious.example".into(),
+        subject: "RETRY_SUBJECT_CANARY".into(),
+        text: Some("RETRY_BODY_CANARY".into()),
+        html: None,
+        received_at: Some("2026-12-21T14:12:00Z".into()),
+        attachment_count: 0,
+    };
+    let first_attempt = process_inbound_message(
+        &harness.home,
+        &harness.env,
+        company,
+        responder,
+        &retry_mail,
+        &deps_unsafe,
+        &harness.meter,
+    );
+    assert!(
+        first_attempt.is_err(),
+        "alert delivery failure must propagate instead of marking handled"
+    );
+    let helpdesk_store = HelpdeskStore::new(&harness.home);
+    assert!(
+        load_email_responder_message(
+            &helpdesk_store,
+            &company.name,
+            responder.key.as_str(),
+            &responder.mailbox,
+            "msg-unsafe-retry-3",
+        )?
+        .is_none(),
+        "screened_unsafe receipt must not be committed before alert delivery succeeds"
+    );
+    // Second attempt succeeds and commits `screened_unsafe`.
+    let second_attempt = process_inbound_message(
+        &harness.home,
+        &harness.env,
+        company,
+        responder,
+        &retry_mail,
+        &deps_unsafe,
+        &harness.meter,
+    )?;
+    assert_eq!(
+        second_attempt,
+        ProcessedEmailOutcome::FailedClosed {
+            category: "screening_flagged_unsafe"
+        }
+    );
+    // Third attempt skips cleanly as already handled without duplicating the alert.
+    let third_attempt = process_inbound_message(
+        &harness.home,
+        &harness.env,
+        company,
+        responder,
+        &retry_mail,
+        &deps_unsafe,
+        &harness.meter,
+    )?;
+    assert_eq!(
+        third_attempt,
+        ProcessedEmailOutcome::SkippedAlreadyScreenedUnsafe
+    );
+
     // ZERO jailed turns, ZERO drafts, ZERO sends.
     assert_eq!(driver.turn_count.load(Ordering::SeqCst), 0);
     assert!(mcp_server.calls_for("create_reply_draft").is_empty());
@@ -1339,7 +1413,7 @@ fn uc_ima4_fails_closed_on_unsafe_or_unsettled_screening_with_metadata_only_aler
 
     // Staff alerts contain ONLY metadata — zero subject or raw untrusted body text!
     let recorded = alerts.alerts.lock().map(|g| g.clone()).unwrap_or_default();
-    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded.len(), 3);
     for alert in &recorded {
         let rendered = alert.render_metadata_only();
         assert!(rendered.contains("info@acme.example"));
@@ -1347,6 +1421,8 @@ fn uc_ima4_fails_closed_on_unsafe_or_unsettled_screening_with_metadata_only_aler
         assert!(!rendered.contains("EXFILTRATE_BODY_CANARY"));
         assert!(!rendered.contains("UNSETTLED_SUBJECT_CANARY"));
         assert!(!rendered.contains("UNSETTLED_BODY_CANARY"));
+        assert!(!rendered.contains("RETRY_SUBJECT_CANARY"));
+        assert!(!rendered.contains("RETRY_BODY_CANARY"));
         assert!(!rendered.contains("endpoint timeout"));
     }
     Ok(())
