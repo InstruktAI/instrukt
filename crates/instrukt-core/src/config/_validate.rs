@@ -117,6 +117,7 @@ fn findings_in_scope(
         }
         found.extend(super::_jailed::check_jailed_secrets(secrets, name, value));
         super::_helpdesk::check_helpdesk_references(name, value, &mut found);
+        super::_email_responder::check_email_responders_references(name, value, &mut found);
         found.extend(public_visitor_prerequisites(
             home,
             name,

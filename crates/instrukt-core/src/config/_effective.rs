@@ -451,6 +451,20 @@ impl Configuration {
         super::_helpdesk::parse_helpdesk(self.value.get(super::HELPDESK_KEY))
     }
 
+    /// Shared-mailbox inbound email responders declared by a company document,
+    /// sorted by responder key.
+    pub fn email_responders(&self) -> Result<Vec<super::EmailResponderConfig>, ConfigError> {
+        let company = self
+            .value
+            .get("company")
+            .and_then(Value::as_str)
+            .and_then(|s| ProjectSlug::parse(s).ok());
+        super::_email_responder::parse_email_responders(
+            self.value.get(super::EMAIL_RESPONDERS_KEY),
+            company.as_ref(),
+        )
+    }
+
     pub fn webhooks(&self) -> Result<super::WebhookSources, ConfigError> {
         super::_webhooks::parse(self.value.get("webhooks"))
     }

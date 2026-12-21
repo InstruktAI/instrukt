@@ -519,7 +519,7 @@ impl Scrub {
 
     /// Builds a scrubber for one resolved credential value (plus its bare
     /// token when carrying a `Bearer ` prefix).
-    pub(crate) fn for_secret(label: String, value: String) -> Self {
+    pub fn for_secret(label: String, value: String) -> Self {
         let mut logins = Vec::new();
         if !value.is_empty() {
             if let Some(bare) = value.strip_prefix("Bearer ")

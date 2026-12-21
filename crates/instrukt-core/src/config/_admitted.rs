@@ -123,6 +123,12 @@ pub struct AdmittedCompany {
     /// Findings withholding `helpdesk` configuration without breaking
     /// unrelated company capabilities.
     pub helpdesk_findings: Vec<Finding>,
+    /// Admitted shared-mailbox inbound email responders (`email_responders`,
+    /// excluding any entries withheld by `email_responder_findings`).
+    pub email_responders: Vec<super::EmailResponderConfig>,
+    /// Findings withholding `email_responders` entries without breaking
+    /// unrelated company capabilities.
+    pub email_responder_findings: Vec<Finding>,
     /// Per-connector prerequisite findings withholding `public_visitors`
     /// execution on each named public connector (empty when ready).
     pub visitor_findings: BTreeMap<String, Vec<Finding>>,
@@ -786,6 +792,7 @@ fn admit_company(
             withholds_email(f)
                 || super::_jailed::withholds_jailed_runtime(f)
                 || super::_helpdesk::withholds_helpdesk(f)
+                || super::_email_responder::withholds_email_responders(f)
                 || super::_connectors::withholds_visitor_admission(f)
         });
     if !other_findings.is_empty() {
@@ -806,6 +813,11 @@ fn admit_company(
     let helpdesk_findings: Vec<Finding> = withheld_findings
         .iter()
         .filter(|f| super::_helpdesk::withholds_helpdesk(f))
+        .cloned()
+        .collect();
+    let email_responder_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| super::_email_responder::withholds_email_responders(f))
         .cloned()
         .collect();
     let mut visitor_findings: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
@@ -873,6 +885,13 @@ fn admit_company(
     } else {
         super::HelpdeskConfig::default()
     };
+    let email_responders = if email_responder_findings.is_empty() {
+        config
+            .email_responders()
+            .map_err(|error| vec![unreadable(document.clone(), &error)])?
+    } else {
+        Vec::new()
+    };
     let mut resolved = std::collections::BTreeMap::new();
     for declared in &connectors {
         let Some(kind) = super::_connectors::declaration(&declared.kind) else {
@@ -910,6 +929,8 @@ fn admit_company(
             jailed_runtime_findings,
             helpdesk,
             helpdesk_findings,
+            email_responders,
+            email_responder_findings,
             visitor_findings,
             secrets: AdmittedSecrets(resolved),
         },

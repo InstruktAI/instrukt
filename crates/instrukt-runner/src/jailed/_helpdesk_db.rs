@@ -233,12 +233,51 @@ CREATE INDEX helpdesk_processed_messages_created
     ON helpdesk_processed_messages (created_at);
 "#;
 
+/// Version 4 migration for `state/helpdesk.db`: inbound email responder
+/// confirmed post-effect message records and per-responder sweep cursors
+/// (`project/instrukt/spec/feature/company/inbound-mail-answering`,
+/// `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
+const V4_EMAIL_RESPONDER: &str = r#"
+CREATE TABLE email_responder_messages (
+    company                  TEXT NOT NULL,
+    responder_key            TEXT NOT NULL,
+    mailbox                  TEXT NOT NULL,
+    provider_message_id      TEXT NOT NULL,
+    thread_id                TEXT NOT NULL,
+    sender_email             TEXT NOT NULL,
+    received_at              TEXT,
+    status                   TEXT NOT NULL CHECK (status IN ('screened_unsafe', 'drafted', 'sent')),
+    draft_id                 TEXT,
+    sent_at                  TEXT,
+    author_conversation_id   TEXT REFERENCES helpdesk_conversations(id) ON DELETE SET NULL,
+    reviewer_conversation_id TEXT REFERENCES helpdesk_conversations(id) ON DELETE SET NULL,
+    review_rounds            INTEGER NOT NULL DEFAULT 0,
+    unresolved_findings_json TEXT,
+    created_at               TEXT NOT NULL,
+    updated_at               TEXT NOT NULL,
+    PRIMARY KEY (company, responder_key, mailbox, provider_message_id)
+);
+CREATE INDEX email_responder_messages_company_sender
+    ON email_responder_messages (company, lower(sender_email));
+CREATE INDEX email_responder_messages_company_updated
+    ON email_responder_messages (company, updated_at);
+
+CREATE TABLE email_responder_cursors (
+    company       TEXT NOT NULL,
+    responder_key TEXT NOT NULL,
+    cursor        TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    PRIMARY KEY (company, responder_key)
+);
+"#;
+
 const SCHEMA: Schema = Schema {
     baseline: Schema::baseline(1),
     create: V1,
     migrations: &[
         Migration::Sql(V2_WEBSITE_CHAT),
         Migration::Sql(V3_VISITOR_ASSISTANCE),
+        Migration::Sql(V4_EMAIL_RESPONDER),
     ],
 };
 

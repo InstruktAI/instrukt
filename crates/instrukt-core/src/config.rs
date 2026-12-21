@@ -24,6 +24,7 @@ mod _disk_headroom;
 mod _edit;
 mod _effective;
 mod _email;
+mod _email_responder;
 mod _error;
 mod _features;
 mod _feedback;
@@ -101,6 +102,11 @@ pub use _effective::{BoardRef, Configuration, OfflineDefaults, WatchedRef};
 pub use _email::{
     DEFAULT_EMAIL_TLS, EMAIL_KEY, EmailAdmission, EmailConfig, EmailTlsMode, has_control_chars,
     parse_mailbox, withholds_email,
+};
+pub use _email_responder::{
+    DEFAULT_EMAIL_ANSWERING_PROCEDURE, DEFAULT_EMAIL_REVIEWING_PROCEDURE, EMAIL_RESPONDERS_KEY,
+    EmailDraftToolConfig, EmailListToolConfig, EmailResponderAlertConfig, EmailResponderConfig,
+    EmailResponderMode, EmailResponderToolsConfig, EmailSendToolConfig, withholds_email_responders,
 };
 pub use _error::{ConfigError, Finding, FindingDoor, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};

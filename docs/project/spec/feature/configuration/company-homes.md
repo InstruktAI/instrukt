@@ -412,6 +412,32 @@ validation rules live in `project/instrukt/spec/feature/runner/mcp-access`;
 jailed command-proxy enforcement and `_verified_customer_*` identity binding
 live in `project/instrukt/spec/feature/runner/procedure-isolation`.
 
+<!-- planned:email-responder -->
+### Inbound email responders
+
+`email_responders` is an optional map in `company.yaml` declaring shared-mailbox
+inbound email responders decoupled through declared company MCP servers
+(`project/instrukt/spec/feature/company/inbound-mail-answering`):
+
+- Each entry is keyed by a company-unique slug and declares a shared `mailbox`
+  address (unique across responders; personal `members.<key>.email` addresses
+  are refused), a declared company `mcp.<server>` key with a company service
+  `login` (excluding interactive `sign_in` and member `credential` entries),
+  an unconditional hard delivery `mode` (`draft` default, or `send` requiring
+  `tools.send`), an independent `review` boolean (defaulting to `true` in
+  `send` mode and `false` in `draft` mode), optional `enabled` (default `true`),
+  optional `procedure` and `reviewer_procedure` overrides within company reach
+  (defaulting to `company/procedure/email-answering` and
+  `company/procedure/email-reviewing`), optional `alerts` (internal `slack`/
+  `teams` connector + `target`, or transactional `email`; falling back to
+  `helpdesk.handover` or company `email`, and withholding the responder when no
+  staff alert route exists), and bounded `tools` (`list`, `draft`, optional
+  `send`) field mappings.
+- `email_responders` is permitted only in `company.yaml`. Validation findings
+  withhold only `email_responders` admission without affecting unrelated
+  connectors, MCP servers, or company procedures.
+<!-- /planned:email-responder -->
+
 ## Use cases
 
 ### UC-CH1: Add a company to a computer

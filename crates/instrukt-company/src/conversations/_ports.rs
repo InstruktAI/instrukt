@@ -517,6 +517,24 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         Ok(())
     }
 
+    fn sweep_email_responders(
+        &self,
+        home: &Home,
+        env: &Env,
+        admitted: &Admitted,
+        screening: Option<&Arc<dyn instrukt_runner::interfaces::TextScreening>>,
+        meter: &instrukt_outside::CallMeter,
+        now: Timestamp,
+    ) -> Result<(), CompanyError> {
+        let deps = crate::email_responder::EmailResponderDeps::production(
+            self.builders.clone(),
+            screening.cloned(),
+            Arc::new(move || now),
+        );
+        crate::email_responder::sweep_admitted(home, env, admitted, &deps, meter)
+            .map_err(CompanyError)
+    }
+
     fn demand(&self, admitted: &Admitted) -> bool {
         !admitted_demand(admitted).is_empty()
     }

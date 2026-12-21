@@ -145,15 +145,15 @@ impl SecretResolver for CompanySecretResolver<'_> {
 /// The connector kinds this build registers, and the meter the outside calls
 /// of a connector opened from them are counted on.
 #[derive(Clone, Copy)]
-pub(super) struct ConnectorKinds<'a> {
-    pub(super) builders: &'a [RegisteredKind],
-    pub(super) meter: &'a instrukt_outside::CallMeter,
+pub(crate) struct ConnectorKinds<'a> {
+    pub(crate) builders: &'a [RegisteredKind],
+    pub(crate) meter: &'a instrukt_outside::CallMeter,
 }
 
 /// Open a company home's declared connector outside any SQLite lock, reusing
 /// that company's `company.yaml` connector declaration and `secrets.env`; its
 /// outside calls are counted under `meter_caller`.
-pub(super) fn open_company_connector(
+pub(crate) fn open_company_connector(
     home: &Home,
     company: &ProjectSlug,
     connector_name: &str,
