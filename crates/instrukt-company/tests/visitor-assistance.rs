@@ -1,26 +1,30 @@
 //! Spec-bound integration tests for channel-neutral public visitor assistance
 //! (`project/instrukt/spec/feature/company/visitor-assistance`, `UC-VA1`–`UC-VA6`).
 //!
-//! Exercises real `ConversationHandler`, real `state/helpdesk.db` v2, real
+//! Exercises real `ConversationHandler`, real `state/helpdesk.db` v3, real
 //! `handle_helpdesk_verify_request`, real `instrukt_company::mail` over live
-//! loopback TLS SMTP, real `JailedRuntime` proxy/audit/failover, and real
-//! `send_helpdesk_reply` / `resume_automated_handling` / `status_at`.
+//! loopback TLS SMTP, real `JailedRuntime` proxy/audit/failover, real hosted
+//! `WebsiteConnector` (`Ports::start` + loopback HTTP/SSE + local NATS), and
+//! real `send_helpdesk_reply` / `resume_automated_handling` / `status_at`.
 
 use std::collections::BTreeMap;
 use std::error::Error;
+use std::io::Read as _;
+use std::net::{TcpListener as StdTcpListener, TcpStream as StdTcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use instrukt_company::connector_host::Connectors;
 use instrukt_company::conversations::{
     ConversationHandler, DAILY_CAP_REACHED_NOTICE, HelpdeskReplyRequest, HelpdeskReplyTransport,
-    InboundConversationMessage, PublicVisitorHandlerArgs, VERIFICATION_EMAIL_SENT_NOTICE,
+    InboundConversationMessage, Ports, PublicVisitorHandlerArgs, VERIFICATION_EMAIL_SENT_NOTICE,
     VISITOR_UNAVAILABLE_NOTICE, VisitorRuntimeDeps, VisitorTrigger, send_helpdesk_reply, status_at,
 };
+use instrukt_company::website_chat::{WEBSITE_DECLARATION, WebsiteKind};
 use instrukt_company::{KindBuildContext, RegisteredKind};
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
@@ -30,7 +34,7 @@ use instrukt_connector::{
 };
 use instrukt_core::config::{
     Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, Env, GLOBAL_SCHEMA_VERSION,
-    SecretSource, install_connector_declarations, set_secret_in,
+    PROJECT_SCHEMA_VERSION, SecretSource, install_connector_declarations, set_secret_in,
 };
 use instrukt_core::docs::{JailDocsOp, JailSpec, JailTool};
 use instrukt_core::fsx;
@@ -39,11 +43,13 @@ use instrukt_core::ids::{ProjectSlug, SnippetId};
 use instrukt_core::index::{GlobalIndex, IndexEntry, IndexScope};
 use instrukt_outside::CallMeter;
 use instrukt_runner::consumers::{KeyedDelivery, KeyedHandler, KeyedOutcome};
+use instrukt_runner::interfaces::{CompanyPorts, CompanyStart, ConversationPublisher};
 use instrukt_runner::jailed::{
     AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec, ContainerDriver,
     GatewayFailureKind, HelpdeskStore, JailedRuntime, McpToolCallRequest, McpToolExecutor,
-    OpeningTurnStatus, ProxyCallRequest, RecordingActivitySink, VisitorChannelState, list_channels,
-    load_channel, resume_automated_handling,
+    MintVerificationOutcome, OpeningTurnStatus, ProxyCallRequest, RecordingActivitySink,
+    VisitorChannelInput, VisitorChannelState, channel_ref_for, emit_verification_completed,
+    list_channels, load_channel, mint_verification_token, resume_automated_handling,
 };
 use instrukt_runner::runtime::RuntimeRegistry;
 use instrukt_runner::webhooks::{
@@ -110,7 +116,12 @@ static CHAT_B_DECL: Declaration = Declaration {
     }],
 };
 
-static INSTALLED_DECLS: [&Declaration; 3] = [&SLACK_DECL, &CHAT_A_DECL, &CHAT_B_DECL];
+static INSTALLED_DECLS: [&Declaration; 4] = [
+    &SLACK_DECL,
+    &CHAT_A_DECL,
+    &CHAT_B_DECL,
+    &WEBSITE_DECLARATION,
+];
 
 fn install_test_connectors() {
     static ONCE: OnceLock<()> = OnceLock::new();
@@ -688,7 +699,7 @@ impl ContainerDriver for FakeJailedDriver {
                     target: "helpdesk-hand-over".into(),
                     arguments: json!({ "reason": "Visitor asked for billing specialist" }),
                 });
-                assert!(ho.ok, "hand_over must be allowed: {}", ho.output);
+                assert!(ho.ok, "hand_over must be allowed");
                 Ok(AttemptResult {
                     container_id: "fake-ephemeral-ho".into(),
                     reply_text: "I have handed this over to a human owner.".into(),
@@ -701,7 +712,7 @@ impl ContainerDriver for FakeJailedDriver {
                     target: "helpdesk-hand-over".into(),
                     arguments: json!({ "reason": "Post-handover provider crash probe" }),
                 });
-                assert!(ho.ok, "hand_over must be allowed: {}", ho.output);
+                assert!(ho.ok, "hand_over must be allowed");
                 Err(AttemptFailure {
                     kind: GatewayFailureKind::ProviderError,
                     summary: "upstream connection reset after hand_over".into(),
@@ -746,30 +757,11 @@ impl McpToolExecutor for FakeCustomerLookupMcp {
 // ---------------------------------------------------------------------
 
 fn git_init_commit(dir: &Path) -> TestResult {
-    let run = |args: &[&str]| -> TestResult {
-        let out = Command::new("git")
-            .current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.test")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.test")
-            .args(args)
-            .output()?;
-        if !out.status.success() {
-            return Err(format!(
-                "git {:?} failed: {}",
-                args,
-                String::from_utf8_lossy(&out.stderr)
-            )
-            .into());
-        }
-        Ok(())
-    };
     if !dir.join(".git").exists() {
-        run(&["init", "-b", "main"])?;
+        instrukt_test_support::repo::git(dir, ["init", "--quiet", "--initial-branch=main"])?;
     }
-    run(&["add", "-A"])?;
-    run(&["commit", "-m", "commit fixture"])?;
+    instrukt_test_support::repo::git(dir, ["add", "--all"])?;
+    instrukt_test_support::repo::git(dir, ["commit", "--quiet", "-m", "commit fixture"])?;
     Ok(())
 }
 
@@ -2106,5 +2098,706 @@ email:
     let posts = h.recorder.posts_for("chat_a");
     assert_eq!(posts.len(), 1);
     assert_eq!(posts[0].text, VISITOR_UNAVAILABLE_NOTICE);
+    Ok(())
+}
+
+// =====================================================================
+// Hosted Website Connector Integration: live SSE verification + late-reply
+// email fallback preserving sender and company isolation (SC-2, SC-6,
+// UC-VA2, UC-VA5)
+// =====================================================================
+
+fn find_nats_server() -> TestResult<PathBuf> {
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join("nats-server");
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let base = PathBuf::from(home).join(".instrukt/state/nats/bin");
+        if let Ok(entries) = std::fs::read_dir(&base) {
+            let mut dirs: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_dir())
+                .collect();
+            dirs.sort();
+            for dir in dirs.into_iter().rev() {
+                let candidate = dir.join("nats-server");
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+    Err("nats-server binary not found on PATH or under ~/.instrukt/state/nats/bin".into())
+}
+
+struct DisposableNats {
+    url: String,
+    child: Child,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for DisposableNats {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start_local_nats(nkey_pub: &str) -> TestResult<DisposableNats> {
+    let bin = find_nats_server()?;
+    let dir = fsx::temp_dir(tempfile::Builder::new().prefix("instrukt-va-nats-"))?;
+    let js_dir = dir.path().join("js");
+    fsx::create_dir_all(&js_dir)?;
+    let port = StdTcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let conf_path = dir.path().join("nats.conf");
+    let escaped_js = js_dir
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    fsx::write(
+        &conf_path,
+        format!(
+            "host: \"127.0.0.1\"\nport: {port}\njetstream {{\n  store_dir: \"{escaped_js}\"\n}}\nauthorization {{\n  users: [\n    {{ nkey: \"{nkey_pub}\" }}\n  ]\n}}\n"
+        ),
+    )?;
+    let mut child = Command::new(&bin)
+        .args(["-c", &conf_path.display().to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!("nats-server exited prematurely: {status}").into());
+        }
+        if let Ok(mut stream) = StdTcpStream::connect(("127.0.0.1", port)) {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut banner = [0u8; 4];
+            if stream.read_exact(&mut banner).is_ok() && &banner == b"INFO" {
+                return Ok(DisposableNats {
+                    url: format!("nats://127.0.0.1:{port}"),
+                    child,
+                    _dir: dir,
+                });
+            }
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    Err("timed out waiting for nats-server".into())
+}
+
+struct RecordingPublisher {
+    published: Mutex<Vec<(String, Vec<u8>)>>,
+}
+
+impl RecordingPublisher {
+    fn new() -> Self {
+        Self {
+            published: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl ConversationPublisher for RecordingPublisher {
+    fn publish(&self, msg_id: &str, payload: Vec<u8>) -> Result<(), String> {
+        self.published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((msg_id.to_owned(), payload));
+        Ok(())
+    }
+}
+
+fn free_loopback_port() -> TestResult<u16> {
+    Ok(StdTcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+fn write_hosted_website_company(
+    home: &Home,
+    slug: &str,
+    origin: &str,
+    listen_port: u16,
+    smtp_port: u16,
+) -> TestResult<ProjectSlug> {
+    let company = ProjectSlug::parse(slug)?;
+    let company_dir = home.company_dir(&company);
+    fsx::create_dir_all(company_dir.join("docs/project/concept"))?;
+    fsx::write(
+        company_dir.join("instrukt.yaml"),
+        format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: company-{slug}\ncompany_repository: true\nmodules:\n  todos: false\n"
+        ),
+    )?;
+    let company_yaml = format!(
+        r#"schema_version: {COMPANY_SCHEMA_VERSION}
+company: {slug}
+connectors:
+  website:
+    kind: website
+    handle: "@support"
+    admit: public_visitors
+    allowed_origins:
+      - {origin}
+    listen_port: {listen_port}
+email:
+  host: localhost
+  port: {smtp_port}
+  tls: implicit
+  username: mailer@{slug}.test
+  password: ${{SMTP_PASS}}
+  from: support@{slug}.test
+jailed_runtime:
+  providers:
+    - provider: openai
+      model: gpt-5-mini
+      api_key: ${{JAIL_KEY_1}}
+helpdesk:
+  assistant_name: "{slug} Support"
+  owner_name: "Support Team"
+  daily_message_cap: 20
+"#
+    );
+    fsx::write(company_dir.join(COMPANY_DOCUMENT), company_yaml)?;
+    git_init_commit(&company_dir)?;
+    let secret_src = SecretSource::Company(company.clone());
+    set_secret_in(home, &secret_src, "SMTP_PASS", "smtp-secret-value")?;
+    set_secret_in(home, &secret_src, "JAIL_KEY_1", "sk-jail-1")?;
+    Ok(company)
+}
+
+async fn read_sse_until(
+    resp: &mut reqwest::Response,
+    buf: &mut String,
+    needle: &str,
+    timeout: Duration,
+) -> TestResult<bool> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        if buf.contains(needle) {
+            return Ok(true);
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining.min(Duration::from_millis(250)), resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                buf.push_str(&String::from_utf8_lossy(&chunk));
+            }
+            Ok(Ok(None)) => break,
+            Ok(Err(err)) => return Err(err.into()),
+            Err(_) => {}
+        }
+    }
+    Ok(buf.contains(needle))
+}
+
+// Hosted website connector integration covering UC-VA2 (live SSE verification)
+// and UC-VA5 (late-reply email fallback with sender and company isolation).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uc_va2_va5_hosted_website_connector_live_verification_and_late_reply_email_fallback()
+-> TestResult {
+    install_test_connectors();
+    let smtp = LoopbackSmtp::start().await?;
+    let nkey = nkeys::KeyPair::new_user();
+    let nats = start_local_nats(&nkey.public_key())?;
+
+    let tmp = fsx::temp_dir(&tempfile::Builder::new())?;
+    let home = Home::at_user_home(tmp.path().to_path_buf());
+    fsx::create_dir_all(home.root())?;
+
+    let global_yaml = format!(
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\nticks: off\ningress:\n  url: https://in-acme.example.test\nnats:\n  local:\n    url: {}\n  seed: ${{NATS_SEED}}\n",
+        nats.url
+    );
+    fsx::write(home.global_config(), global_yaml)?;
+    set_secret_in(&home, &SecretSource::Machine, "NATS_SEED", &nkey.seed()?)?;
+
+    // Publish the shipped public help-desk procedure so both companies are valid.
+    let proc_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/domain/company/procedure/public-help-desk.md");
+    let proc_rel = PathBuf::from("company/procedure/public-help-desk.md");
+    write_file_mkdir(&home.docs_dir().join(&proc_rel), &std::fs::read(&proc_src)?)?;
+    let idx = GlobalIndex {
+        schema_version: 4,
+        snippets: vec![IndexEntry {
+            id: SnippetId::parse("company/procedure/public-help-desk")?,
+            scope: IndexScope::Global,
+            domain: "company".into(),
+            taxonomy: "procedure".into(),
+            description: "Public help desk procedure.".into(),
+            visibility: Some("internal".into()),
+            path: proc_rel,
+            source_project: ProjectSlug::parse("instrukt-release")?,
+            delivered_by: Vec::new(),
+            superseded_by: Vec::new(),
+            activation_trigger: None,
+            role: None,
+            subscriptions: Vec::new(),
+            subscription_home: None,
+            subscription_identity: Default::default(),
+            subscription_attendance: Default::default(),
+            required_reads: Vec::new(),
+            parameters: Vec::new(),
+            interruptible: false,
+            default_schedule: None,
+            default_catch_up: None,
+            default_subscriptions: Vec::new(),
+            jail: Some(JailSpec {
+                tools: vec![
+                    JailTool::Docs(JailDocsOp::Index),
+                    JailTool::Docs(JailDocsOp::Get),
+                    JailTool::Cli(ProjectSlug::parse("helpdesk-hand-over")?),
+                ],
+            }),
+            content_sha256: None,
+            compressed_source_sha256: None,
+            compressed_content_sha256: None,
+        }],
+    };
+    let idx_yaml = serde_yaml_ng::to_string(&idx)?;
+    write_file_mkdir(&home.index_file(), idx_yaml.as_bytes())?;
+
+    let acme_port = free_loopback_port()?;
+    let other_port = free_loopback_port()?;
+    let acme = write_hosted_website_company(
+        &home,
+        "acme",
+        "https://acme.example.test",
+        acme_port,
+        smtp.port,
+    )?;
+    let other = write_hosted_website_company(
+        &home,
+        "other-co",
+        "https://other.example.test",
+        other_port,
+        smtp.port,
+    )?;
+
+    let now = Timestamp::from_second(1_770_500_000)?;
+    let clock: Arc<dyn Fn() -> Timestamp + Send + Sync> = Arc::new(move || now);
+    let loaded = Admitted::load(&home)?;
+    assert!(
+        loaded.generation.company(&acme).is_some(),
+        "acme not admitted; findings={:?}",
+        loaded.findings
+    );
+    assert!(
+        loaded.generation.company(&other).is_some(),
+        "other-co not admitted; findings={:?}",
+        loaded.findings
+    );
+    let current = Current::new(loaded.generation);
+    let env = Env::default();
+    let builders = vec![RegisteredKind {
+        declaration: &WEBSITE_DECLARATION,
+        build: WebsiteKind::build,
+    }];
+    let ports = Ports::new(builders.clone(), CallMeter::new())
+        .with_extra_smtp_root_ca_der(smtp.ca_der.clone());
+    let (sup_tx, _sup_rx) = tokio::sync::mpsc::channel(4);
+    let mut supervision = ports.start(CompanyStart {
+        home: &home,
+        current: &current,
+        env: &env,
+        clock: Arc::clone(&clock),
+        publisher: Arc::new(RecordingPublisher::new()),
+        supervise: sup_tx,
+    })?;
+    supervision.check();
+
+    // Wait for both real hosted website HTTP listeners to bind.
+    let client = reqwest::Client::new();
+    let acme_base = format!("http://127.0.0.1:{acme_port}/chat/website");
+    let other_base = format!("http://127.0.0.1:{other_port}/chat/website");
+    let wait_ready = async |url: &str| -> TestResult {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(resp) = client.get(format!("{url}/widget.js")).send().await
+                && resp.status() == reqwest::StatusCode::OK
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Err(format!("hosted website listener at {url} did not start").into())
+    };
+    wait_ready(&acme_base).await?;
+    wait_ready(&other_base).await?;
+
+    // Give the activity bridge a moment to finish subscribing to INSTRUKT_JAILED_ACTIVITY.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    // 1. Visitor opens a real website chat session on `acme` and connects to SSE.
+    let create_resp: Value = client
+        .post(format!("{acme_base}/messages"))
+        .header("Origin", "https://acme.example.test")
+        .json(&json!({ "client_id": "c-1", "text": "Hi, can you help me?" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let conv_id = create_resp["conversation_id"]
+        .as_str()
+        .ok_or("missing conversation_id")?
+        .to_owned();
+    let bearer = create_resp["bearer_token"]
+        .as_str()
+        .ok_or("missing bearer_token")?
+        .to_owned();
+    let expected_sender = format!("visitor:{conv_id}");
+
+    let mut sse = client
+        .get(format!("{acme_base}/stream"))
+        .header("Origin", "https://acme.example.test")
+        .header("Authorization", format!("Bearer {bearer}"))
+        .header("Last-Event-ID", "1")
+        .send()
+        .await?
+        .error_for_status()?;
+    let mut sse_buf = String::new();
+    assert!(
+        read_sse_until(
+            &mut sse,
+            &mut sse_buf,
+            "retry: 3000",
+            Duration::from_secs(3)
+        )
+        .await?,
+        "SSE stream did not emit initial retry directive"
+    );
+
+    // 2. Mint real verification tokens for `acme` and `other-co` in `state/helpdesk.db`.
+    let helpdesk = HelpdeskStore::new(&home);
+    let acme_challenge = match mint_verification_token(
+        &helpdesk,
+        &VisitorChannelInput {
+            company: &acme,
+            connector: "website",
+            conversation: &conv_id,
+            sender_id: &expected_sender,
+            sender_display: None,
+            reply_context_json: None,
+        },
+        "verified.web@example.test",
+        SignedDuration::from_hours(1),
+        now,
+    )? {
+        MintVerificationOutcome::Issued(c) => c,
+        MintVerificationOutcome::Throttled => return Err("unexpected throttle for acme".into()),
+    };
+
+    // Create a session on `other-co` and mint its own token to test company isolation.
+    let other_create: Value = client
+        .post(format!("{other_base}/messages"))
+        .header("Origin", "https://other.example.test")
+        .json(&json!({ "client_id": "o-1", "text": "Hello other company" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let other_conv_id = other_create["conversation_id"]
+        .as_str()
+        .ok_or("missing other conversation_id")?
+        .to_owned();
+    let other_sender = format!("visitor:{other_conv_id}");
+    let other_challenge = match mint_verification_token(
+        &helpdesk,
+        &VisitorChannelInput {
+            company: &other,
+            connector: "website",
+            conversation: &other_conv_id,
+            sender_id: &other_sender,
+            sender_display: None,
+            reply_context_json: None,
+        },
+        "other.person@example.test",
+        SignedDuration::from_hours(1),
+        now,
+    )? {
+        MintVerificationOutcome::Issued(c) => c,
+        MintVerificationOutcome::Throttled => return Err("unexpected throttle for other-co".into()),
+    };
+
+    // 3. Company & sender isolation probes BEFORE real verification:
+    // (a) Submitting `other-co`'s token on `acme`'s connector verify route MUST fail
+    //     with 400 and leave `other-co`'s token unconsumed.
+    let cross_co_resp = client
+        .post(format!("{acme_base}/verify/{}", other_challenge.raw_token))
+        .send()
+        .await?;
+    assert_eq!(cross_co_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+    // (b) Forged activity event with wrong company or wrong sender targeting `conv_id`
+    //     MUST NOT reach `acme`'s live SSE stream.
+    let forged_company_ref = channel_ref_for(&other, "website", &conv_id, &expected_sender);
+    emit_verification_completed(
+        &home,
+        other.as_str(),
+        "website",
+        &conv_id,
+        &forged_company_ref,
+        now,
+    );
+    let forged_sender_ref = channel_ref_for(&acme, "website", &conv_id, "visitor:someone-else");
+    emit_verification_completed(
+        &home,
+        acme.as_str(),
+        "website",
+        &conv_id,
+        &forged_sender_ref,
+        now,
+    );
+    assert!(
+        !read_sse_until(
+            &mut sse,
+            &mut sse_buf,
+            "event: verified",
+            Duration::from_millis(400),
+        )
+        .await?,
+        "forged cross-company or cross-sender verification must never notify acme's open stream"
+    );
+
+    // 4. Real verification via `/hooks/inbound/helpdesk/verify/<token>` MUST notify
+    //    `acme`'s open website SSE stream live (`SC-2` / `UC-VA2`).
+    let verify_url = format!("{HELPDESK_VERIFY_PREFIX}{}", acme_challenge.raw_token);
+    let (status, _, _) = handle_helpdesk_verify_http(
+        &home,
+        "POST",
+        &verify_url,
+        Some("https://in-acme.example.test"),
+        Some("same-origin"),
+        now,
+    );
+    assert_eq!(status, 200);
+    assert!(
+        read_sse_until(
+            &mut sse,
+            &mut sse_buf,
+            "event: verified",
+            Duration::from_secs(5),
+        )
+        .await?,
+        "open website SSE stream did not receive `event: verified`; buffer={sse_buf:?}"
+    );
+    assert!(
+        read_sse_until(
+            &mut sse,
+            &mut sse_buf,
+            "\"kind\":\"working\"",
+            Duration::from_secs(5),
+        )
+        .await?,
+        "open website SSE stream did not receive working activity after verification; buffer={sse_buf:?}"
+    );
+
+    // Confirm `other-co`'s token was NOT consumed by the earlier cross-company refusal.
+    let other_valid = client
+        .post(format!("{other_base}/verify/{}", other_challenge.raw_token))
+        .send()
+        .await?;
+    assert_eq!(other_valid.status(), reqwest::StatusCode::OK);
+
+    // Helper to fetch the newest website_chat_messages.seq for a conversation.
+    let latest_seq = |cid: &str| -> TestResult<i64> {
+        let store = HelpdeskStore::new(&home);
+        let seq = store.read(|conn, _| {
+            let s: i64 = conn
+                .query_row(
+                    "SELECT max(seq) FROM website_chat_messages WHERE conversation = ?1",
+                    [cid],
+                    |r| r.get(0),
+                )
+                .map_err(|e| instrukt_runner::state::StateError::InvalidFile {
+                    path: home.helpdesk_db_file(),
+                    message: e.to_string(),
+                })?;
+            Ok(s)
+        })?;
+        seq.ok_or_else(|| "helpdesk.db missing".into())
+    };
+
+    let acme_channel_ref = channel_ref_for(&acme, "website", &conv_id, &expected_sender);
+    let no_env = |_: &str| None;
+
+    // 5. While visitor SSE stream is CONNECTED: posting a reply pushes live over SSE
+    //    and sends ZERO emails (`SC-6` / `UC-VA5`).
+    let connected_receipt = send_helpdesk_reply(HelpdeskReplyRequest {
+        home: &home,
+        company: &acme,
+        channel_ref: &acme_channel_ref,
+        text: "Reply while your browser tab is open.",
+        builders: &builders,
+        env_lookup: &no_env,
+        meter: &CallMeter::new(),
+        now,
+        extra_smtp_root_ca_der: Some(&smtp.ca_der),
+    })?;
+    assert_eq!(connected_receipt.transport, HelpdeskReplyTransport::Channel);
+    let seq_connected = latest_seq(&conv_id)?;
+    ports.deliver_website_chat_reply(&home, &acme, "website", &conv_id, seq_connected, now)?;
+    assert!(
+        read_sse_until(
+            &mut sse,
+            &mut sse_buf,
+            "Reply while your browser tab is open.",
+            Duration::from_secs(3),
+        )
+        .await?,
+        "open SSE stream did not receive live reply; buffer={sse_buf:?}"
+    );
+    assert_eq!(
+        smtp.messages().len(),
+        0,
+        "connected verified visitor must receive ZERO late-reply emails"
+    );
+
+    // 6. Close the browser SSE stream (visitor closed the tab) -> posting a reply
+    //    delivers EXACTLY ONE late-reply email to the verified email (`SC-6` / `UC-VA5`).
+    drop(sse);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let disconnected_receipt = send_helpdesk_reply(HelpdeskReplyRequest {
+        home: &home,
+        company: &acme,
+        channel_ref: &acme_channel_ref,
+        text: "Follow-up after you closed the tab.",
+        builders: &builders,
+        env_lookup: &no_env,
+        meter: &CallMeter::new(),
+        now,
+        extra_smtp_root_ca_der: Some(&smtp.ca_der),
+    })?;
+    assert_eq!(
+        disconnected_receipt.transport,
+        HelpdeskReplyTransport::Channel
+    );
+    let seq_disconnected = latest_seq(&conv_id)?;
+    ports.deliver_website_chat_reply(&home, &acme, "website", &conv_id, seq_disconnected, now)?;
+
+    let emails_after_disconnected = smtp.messages();
+    assert_eq!(
+        emails_after_disconnected.len(),
+        1,
+        "disconnected verified visitor must receive exactly one late-reply email"
+    );
+    assert!(
+        emails_after_disconnected[0]
+            .0
+            .contains("verified.web@example.test"),
+        "expected email to verified.web@example.test, got {:?}",
+        emails_after_disconnected[0].0
+    );
+    assert!(
+        emails_after_disconnected[0]
+            .1
+            .contains("Follow-up after you closed the tab."),
+        "email body must carry the persisted reply"
+    );
+
+    // 7. Disconnected UNVERIFIED visitor (plus wrong-sender & wrong-company links for
+    //    the same conversation id) MUST receive ZERO emails.
+    let unverified_create: Value = client
+        .post(format!("{acme_base}/messages"))
+        .header("Origin", "https://acme.example.test")
+        .json(&json!({ "client_id": "u-1", "text": "Unverified question" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let unverified_conv = unverified_create["conversation_id"]
+        .as_str()
+        .ok_or("missing unverified conversation_id")?
+        .to_owned();
+
+    // Plant verified links under (a) wrong sender in `acme` and (b) `other-co` with
+    // the same conversation ID — neither may leak to `acme`'s unverified visitor.
+    let wrong_sender_ch = match mint_verification_token(
+        &helpdesk,
+        &VisitorChannelInput {
+            company: &acme,
+            connector: "website",
+            conversation: &unverified_conv,
+            sender_id: "other-sender-not-visitor",
+            sender_display: None,
+            reply_context_json: None,
+        },
+        "wrong.sender@example.test",
+        SignedDuration::from_hours(1),
+        now,
+    )? {
+        MintVerificationOutcome::Issued(c) => c,
+        MintVerificationOutcome::Throttled => return Err("unexpected throttle".into()),
+    };
+    let (ws_status, _, _) = handle_helpdesk_verify_http(
+        &home,
+        "POST",
+        &format!("{HELPDESK_VERIFY_PREFIX}{}", wrong_sender_ch.raw_token),
+        Some("https://in-acme.example.test"),
+        Some("same-origin"),
+        now,
+    );
+    assert_eq!(ws_status, 200);
+
+    let wrong_co_ch = match mint_verification_token(
+        &helpdesk,
+        &VisitorChannelInput {
+            company: &other,
+            connector: "website",
+            conversation: &unverified_conv,
+            sender_id: &format!("visitor:{unverified_conv}"),
+            sender_display: None,
+            reply_context_json: None,
+        },
+        "wrong.company@example.test",
+        SignedDuration::from_hours(1),
+        now,
+    )? {
+        MintVerificationOutcome::Issued(c) => c,
+        MintVerificationOutcome::Throttled => return Err("unexpected throttle".into()),
+    };
+    let (wc_status, _, _) = handle_helpdesk_verify_http(
+        &home,
+        "POST",
+        &format!("{HELPDESK_VERIFY_PREFIX}{}", wrong_co_ch.raw_token),
+        Some("https://in-acme.example.test"),
+        Some("same-origin"),
+        now,
+    );
+    assert_eq!(wc_status, 200);
+
+    // Persist an agent reply directly to `acme`'s unverified website conversation and
+    // run `deliver_website_chat_reply` with zero open streams.
+    let unverified_msg = instrukt_company::website_chat::_store::append_reply_and_event(
+        &home,
+        &acme,
+        "website",
+        &unverified_conv,
+        instrukt_company::website_chat::ChatAuthor::Agent,
+        "Reply to unverified visitor.",
+        now,
+    )?;
+    ports.deliver_website_chat_reply(
+        &home,
+        &acme,
+        "website",
+        &unverified_conv,
+        unverified_msg.seq,
+        now,
+    )?;
+
+    assert_eq!(
+        smtp.messages().len(),
+        1,
+        "unverified visitor (and wrong-sender / wrong-company verified rows) must receive ZERO emails"
+    );
+
     Ok(())
 }

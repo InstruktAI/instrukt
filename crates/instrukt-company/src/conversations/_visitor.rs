@@ -1322,3 +1322,121 @@ pub fn send_helpdesk_reply(
         }
     }
 }
+
+/// Real email-wall [`crate::website_chat::VisitorVerification`] adapter backed
+/// by `state/helpdesk.db`, wired into the hosted website chat connector and
+/// late-reply email delivery path (`SC-2`, `SC-6`, `UC-VA2`, `UC-VA5`,
+/// `UC-EMC5`, `UC-EMC6`).
+///
+/// Strictly enforces company, connector, conversation, and sender
+/// (`visitor:<conversation>`) isolation on both verification consumption and
+/// verified-email lookup.
+pub struct HelpdeskVisitorVerification {
+    home: Home,
+    clock: instrukt_connector::Clock,
+}
+
+impl HelpdeskVisitorVerification {
+    pub fn new(home: Home, clock: instrukt_connector::Clock) -> Self {
+        Self { home, clock }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::website_chat::VisitorVerification for HelpdeskVisitorVerification {
+    async fn verify(
+        &self,
+        company: &str,
+        connector: &str,
+        link_token: &str,
+    ) -> Result<crate::website_chat::VerifiedConversation, crate::website_chat::VerifyRefused> {
+        let company_slug = ProjectSlug::parse(company)
+            .map_err(|_| crate::website_chat::VerifyRefused::InvalidOrExpired)?;
+        let home = self.home.clone();
+        let connector_owned = connector.to_owned();
+        let token_owned = link_token.to_owned();
+        let now = (self.clock)();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let sender_for_conv = |conv: &str| format!("visitor:{conv}");
+            let res = instrukt_runner::jailed::consume_verification_token_for_connector(
+                &home,
+                &company_slug,
+                &connector_owned,
+                Some(&sender_for_conv),
+                &token_owned,
+                now,
+            )?;
+            if let instrukt_runner::jailed::VerificationOutcome::Verified(ref link) = res {
+                instrukt_runner::webhooks::publish_verification_trigger_best_effort(
+                    &home, link, now,
+                );
+            }
+            Ok::<_, instrukt_runner::state::StateError>(res)
+        })
+        .await
+        .map_err(|_| crate::website_chat::VerifyRefused::Unavailable)?
+        .map_err(|_| crate::website_chat::VerifyRefused::Unavailable)?;
+
+        match outcome {
+            instrukt_runner::jailed::VerificationOutcome::Verified(link) => {
+                Ok(crate::website_chat::VerifiedConversation {
+                    conversation: link.conversation,
+                })
+            }
+            instrukt_runner::jailed::VerificationOutcome::InvalidOrExpired
+            | instrukt_runner::jailed::VerificationOutcome::AlreadyUsed => {
+                Err(crate::website_chat::VerifyRefused::InvalidOrExpired)
+            }
+        }
+    }
+
+    async fn verified_email(
+        &self,
+        company: &str,
+        connector: &str,
+        conversation: &str,
+    ) -> Result<Option<String>, crate::website_chat::VerificationLookupError> {
+        let Ok(company_slug) = ProjectSlug::parse(company) else {
+            return Ok(None);
+        };
+        let home = self.home.clone();
+        let connector_owned = connector.to_owned();
+        let conversation_owned = conversation.to_owned();
+        let now = (self.clock)();
+        tokio::task::spawn_blocking(move || {
+            let Ok(cfg) = Configuration::load_company(&home, &company_slug) else {
+                return Ok(None);
+            };
+            let Ok(helpdesk_cfg) = cfg.helpdesk() else {
+                return Ok(None);
+            };
+            let expected_sender = format!("visitor:{conversation_owned}");
+            let helpdesk_store = HelpdeskStore::new(&home);
+            let channel = load_channel(
+                &helpdesk_store,
+                &company_slug,
+                &connector_owned,
+                &conversation_owned,
+                &expected_sender,
+            )
+            .map_err(|err| crate::website_chat::VerificationLookupError(err.to_string()))?;
+            let email = channel
+                .filter(|ch| {
+                    is_verified_link_active_for_sender(
+                        ch,
+                        &expected_sender,
+                        helpdesk_cfg.retention,
+                        now,
+                    )
+                })
+                .and_then(|ch| ch.verified_email);
+            Ok(email)
+        })
+        .await
+        .map_err(|err| {
+            crate::website_chat::VerificationLookupError(format!(
+                "verified email lookup task failed: {err}"
+            ))
+        })?
+    }
+}

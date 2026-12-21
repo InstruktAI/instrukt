@@ -31,6 +31,7 @@ use crate::events::{
 pub use _github::{GithubView, github_view};
 pub use _helpdesk::{
     HELPDESK_VERIFY_PREFIX, handle_helpdesk_verify_http, handle_helpdesk_verify_request,
+    publish_verification_trigger_best_effort,
 };
 
 #[derive(Debug, thiserror::Error)]

@@ -43,6 +43,7 @@ pub struct Ports {
     builders: Vec<crate::RegisteredKind>,
     meter: instrukt_outside::CallMeter,
     hosted: Mutex<Option<HostedState>>,
+    extra_smtp_root_ca_der: Option<Arc<Vec<u8>>>,
 }
 
 /// Standalone provider-neutral conversation ingress port built from registered
@@ -248,7 +249,15 @@ impl Ports {
             builders,
             meter,
             hosted: Mutex::default(),
+            extra_smtp_root_ca_der: None,
         }
+    }
+
+    /// Configures an extra root CA certificate (DER) for loopback TLS SMTP
+    /// verification in tests exercising the hosted website and visitor paths.
+    pub fn with_extra_smtp_root_ca_der(mut self, ca_der: Vec<u8>) -> Self {
+        self.extra_smtp_root_ca_der = Some(Arc::new(ca_der));
+        self
     }
 
     fn hosted(
@@ -521,7 +530,11 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             instrukt_outside::Report::log(),
         );
         let website_hub = Arc::new(crate::website_chat::WebsiteChatHub::default());
-        let visitor_verification: Option<Arc<dyn crate::website_chat::VisitorVerification>> = None;
+        let visitor_verification: Option<Arc<dyn crate::website_chat::VisitorVerification>> =
+            Some(Arc::new(super::_visitor::HelpdeskVisitorVerification::new(
+                start.home.clone(),
+                Arc::clone(&start.clock),
+            )));
         let kinds = self
             .builders
             .iter()
@@ -587,6 +600,7 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
         let transcriber = Arc::new(OpenAiTranscriber::new(gate, self.meter.clone()));
         let visitor_deps = super::_visitor::VisitorRuntimeDeps {
             meter: self.meter.clone(),
+            extra_smtp_root_ca_der: self.extra_smtp_root_ca_der.clone(),
             ..Default::default()
         };
         Ok(Arc::new(
@@ -667,7 +681,7 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
                 conversation,
                 seq,
                 now,
-                extra_root_ca_der: None,
+                extra_root_ca_der: self.extra_smtp_root_ca_der.as_deref().map(Vec::as_slice),
             },
         ))
         .map_err(company_error)?

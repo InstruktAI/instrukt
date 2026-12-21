@@ -2310,6 +2310,7 @@ dependencies = [
  "jiff 0.2.39",
  "lettre",
  "minijinja",
+ "nkeys",
  "proptest",
  "pulldown-cmark",
  "rcgen",

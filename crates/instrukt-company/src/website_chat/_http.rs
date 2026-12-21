@@ -757,6 +757,10 @@ async fn handle_stream(
 
         loop {
             tokio::select! {
+                biased;
+                _ = tx.closed() => {
+                    break;
+                }
                 _ = shutdown.changed() => {
                     if *shutdown.borrow() {
                         break;

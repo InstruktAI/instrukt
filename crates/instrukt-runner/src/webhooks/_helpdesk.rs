@@ -157,6 +157,7 @@ pub fn handle_helpdesk_verify_http(
                 home,
                 link.company.as_str(),
                 &link.connector,
+                &link.conversation,
                 &link.channel_ref,
                 now,
             );
@@ -204,7 +205,10 @@ pub fn handle_helpdesk_verify_http(
     }
 }
 
-fn publish_verification_trigger_best_effort(
+/// Best-effort publishes a trusted `verification_completed` trigger onto local
+/// `INSTRUKT_CONVERSATIONS` so the company conversation consumer starts the
+/// visitor's opening jailed turn automatically.
+pub fn publish_verification_trigger_best_effort(
     home: &Home,
     link: &crate::jailed::VerifiedChannelLink,
     now: Timestamp,

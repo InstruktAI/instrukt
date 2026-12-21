@@ -327,7 +327,7 @@ pub fn is_verified_link_active_for_sender(
     channel.sender_id == sender_id && is_verified_link_active(channel, retention, now)
 }
 
-fn channel_ref_for(
+pub fn channel_ref_for(
     company: &ProjectSlug,
     connector: &str,
     conversation: &str,
@@ -939,6 +939,41 @@ pub fn consume_verification_token(
     raw_token: &str,
     now: Timestamp,
 ) -> Result<VerificationOutcome, StateError> {
+    consume_verification_token_scoped(home, None, raw_token, now)
+}
+
+/// Scoped variant of [`consume_verification_token`] for connector-hosted
+/// verification endpoints (such as `/chat/<connector>/verify/<token>`):
+/// refuses tokens belonging to another company, another connector, or a
+/// mismatched expected sender **before** consuming or mutating any token state.
+pub fn consume_verification_token_for_connector(
+    home: &Home,
+    expected_company: &ProjectSlug,
+    expected_connector: &str,
+    expected_sender_for_conversation: Option<&dyn Fn(&str) -> String>,
+    raw_token: &str,
+    now: Timestamp,
+) -> Result<VerificationOutcome, StateError> {
+    consume_verification_token_scoped(
+        home,
+        Some((
+            expected_company,
+            expected_connector,
+            expected_sender_for_conversation,
+        )),
+        raw_token,
+        now,
+    )
+}
+
+type ConnectorTokenScope<'a> = (&'a ProjectSlug, &'a str, Option<&'a dyn Fn(&str) -> String>);
+
+fn consume_verification_token_scoped(
+    home: &Home,
+    scope: Option<ConnectorTokenScope<'_>>,
+    raw_token: &str,
+    now: Timestamp,
+) -> Result<VerificationOutcome, StateError> {
     if !is_valid_verification_token_syntax(raw_token) {
         return Ok(VerificationOutcome::InvalidOrExpired);
     }
@@ -988,6 +1023,17 @@ pub fn consume_verification_token(
         else {
             return Ok(VerificationOutcome::InvalidOrExpired);
         };
+
+        if let Some((expected_company, expected_connector, expected_sender)) = scope {
+            if company_raw != expected_company.as_str() || connector != expected_connector {
+                return Ok(VerificationOutcome::InvalidOrExpired);
+            }
+            if let Some(sender_for_conv) = expected_sender
+                && sender_id != sender_for_conv(&conversation)
+            {
+                return Ok(VerificationOutcome::InvalidOrExpired);
+            }
+        }
 
         if consumed_at.is_some() {
             return Ok(VerificationOutcome::AlreadyUsed);
