@@ -42,8 +42,8 @@ use instrukt_runner::consumers::{KeyedDelivery, KeyedHandler, KeyedOutcome};
 use instrukt_runner::jailed::{
     AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec, ContainerDriver,
     GatewayFailureKind, HelpdeskStore, JailedRuntime, McpToolCallRequest, McpToolExecutor,
-    ProxyCallRequest, RecordingActivitySink, VisitorChannelState, list_channels, load_channel,
-    resume_automated_handling,
+    OpeningTurnStatus, ProxyCallRequest, RecordingActivitySink, VisitorChannelState, list_channels,
+    load_channel, resume_automated_handling,
 };
 use instrukt_runner::runtime::RuntimeRegistry;
 use instrukt_runner::webhooks::{
@@ -614,6 +614,7 @@ enum FakeDriverBehavior {
     AnswerWithPublicDocs,
     CallHandOverAndReply,
     CallHandOverThenCrashProvider,
+    FailContainerRuntime,
 }
 
 struct FakeJailedDriver {
@@ -708,6 +709,12 @@ impl ContainerDriver for FakeJailedDriver {
                     is_container_runtime: false,
                 })
             }
+            FakeDriverBehavior::FailContainerRuntime => Err(AttemptFailure {
+                kind: GatewayFailureKind::ProviderError,
+                summary: "ephemeral jail container image unavailable".into(),
+                streamed_any_text: false,
+                is_container_runtime: true,
+            }),
         }
     }
 }
@@ -1561,6 +1568,53 @@ async fn uc_va3_verified_followup_bypasses_wall_and_preserves_unmatched_email_au
     let (st, _, _) = handle_helpdesk_verify_request(&h.home, "POST", &path, h.now());
     assert_eq!(st, 200);
 
+    // Regression: when a pending opening jailed turn fails on a follow-up
+    // message, deliver a SINGLE unavailability notice and keep
+    // `opening_turn_status == Pending` (never mark completed or run a second
+    // doomed turn for the same inbound message).
+    h.driver
+        .set_behavior(FakeDriverBehavior::FailContainerRuntime);
+    let posts_before_fail = h.recorder.posts_for("chat_a").len();
+    assert_eq!(
+        h.send_message(
+            "chat_a",
+            "conv-u",
+            "m2-fail",
+            "v-bob",
+            "Are you available right now?"
+        )
+        .await,
+        KeyedOutcome::Ack
+    );
+    assert_eq!(h.driver.call_count(), 1);
+    let posts_after_fail = h.recorder.posts_for("chat_a");
+    assert_eq!(
+        posts_after_fail.len(),
+        posts_before_fail + 1,
+        "failed pending opening turn must send exactly ONE unavailability notice"
+    );
+    assert_eq!(
+        posts_after_fail.last().unwrap().text,
+        VISITOR_UNAVAILABLE_NOTICE
+    );
+    let ch_still_pending = load_channel(
+        &HelpdeskStore::new(&h.home),
+        &h.company,
+        "chat_a",
+        "conv-u",
+        "v-bob",
+    )?
+    .unwrap();
+    assert_eq!(
+        ch_still_pending.opening_turn_status,
+        OpeningTurnStatus::Pending
+    );
+
+    // Once the jailed runtime recovers, the next message completes the pending
+    // opening turn AND answers the follow-up cleanly.
+    h.driver
+        .set_behavior(FakeDriverBehavior::AnswerWithPublicDocs);
+
     // Follow-up message bypasses email wall directly into jailed procedure!
     // (Also exercises concurrent follow-up arriving while opening turn is still pending.)
     assert_eq!(
@@ -1574,8 +1628,20 @@ async fn uc_va3_verified_followup_bypasses_wall_and_preserves_unmatched_email_au
         .await,
         KeyedOutcome::Ack
     );
-    // Opening turn + follow-up both ran cleanly.
-    assert_eq!(h.driver.call_count(), 2);
+    let ch_after_recover = load_channel(
+        &HelpdeskStore::new(&h.home),
+        &h.company,
+        "chat_a",
+        "conv-u",
+        "v-bob",
+    )?
+    .unwrap();
+    assert_eq!(
+        ch_after_recover.opening_turn_status,
+        OpeningTurnStatus::Completed
+    );
+    // 1 failed opening + 1 recovered opening + 1 follow-up ran cleanly.
+    assert_eq!(h.driver.call_count(), 3);
     let last_post = h.recorder.posts_for("chat_a").last().unwrap().text.clone();
     assert!(last_post.contains("What are your support hours?"));
     assert!(last_post.contains("docs_ok=true"));

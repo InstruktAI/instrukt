@@ -313,7 +313,9 @@ pub(super) async fn process_public_visitor_message(
     // 2. Trusted verification-completed trigger (published by `/hooks/inbound/helpdesk/verify/<token>`
     //    or directly by `website-chat-widget`).
     if let Some(VisitorTrigger::VerificationCompleted { .. }) = ctx.trigger {
-        return run_pending_opening_turn(&ctx, &ready, &helpdesk_store, connector.as_ref()).await;
+        return run_pending_opening_turn(&ctx, &ready, &helpdesk_store, connector.as_ref())
+            .await
+            .map(|_| ());
     }
 
     // 3. Idempotent deduplication of normal inbound visitor messages.
@@ -384,16 +386,23 @@ async fn process_claimed_visitor_message(
         // message arrived and its opening turn hasn't run yet, run it first
         // and reload the refreshed channel (preserving its new
         // `jailed_conversation_id`, `customer_id`, and `handed_over` state).
+        // If the opening turn fails with a handled unavailability notice, stop
+        // here so we never mark it completed or post a duplicate notice for
+        // the same inbound message.
         if active_channel.opening_turn_status == OpeningTurnStatus::Pending {
-            let _ = run_pending_opening_turn(ctx, ready, helpdesk_store, connector).await;
-            if let Ok(Some(refreshed)) = load_channel(
-                helpdesk_store,
-                &ctx.company.name,
-                &ctx.incoming.connector,
-                &ctx.incoming.conversation,
-                &ctx.incoming.sender,
-            ) {
-                active_channel = refreshed;
+            match run_pending_opening_turn(ctx, ready, helpdesk_store, connector).await? {
+                VerifiedTurnOutcome::Completed => {
+                    if let Ok(Some(refreshed)) = load_channel(
+                        helpdesk_store,
+                        &ctx.company.name,
+                        &ctx.incoming.connector,
+                        &ctx.incoming.conversation,
+                        &ctx.incoming.sender,
+                    ) {
+                        active_channel = refreshed;
+                    }
+                }
+                VerifiedTurnOutcome::Unavailable => return Ok(()),
             }
         }
 
@@ -418,7 +427,8 @@ async fn process_claimed_visitor_message(
             &ctx.incoming.text,
             connector,
         )
-        .await;
+        .await
+        .map(|_| ());
     }
 
     // Unverified conversation (`UC-VA1` / `UC-VA2`): strictly zero AI turns.
@@ -627,12 +637,18 @@ async fn handle_handed_over_followup(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerifiedTurnOutcome {
+    Completed,
+    Unavailable,
+}
+
 async fn run_pending_opening_turn(
     ctx: &PublicVisitorContext<'_>,
     ready: &ReadyVisitorPrerequisites,
     helpdesk_store: &HelpdeskStore,
     connector: &dyn instrukt_connector::Connector,
-) -> Result<(), String> {
+) -> Result<VerifiedTurnOutcome, String> {
     let Some(mut channel) = (match ctx.trigger {
         Some(VisitorTrigger::VerificationCompleted { channel_ref, .. }) => {
             load_channel_by_ref(helpdesk_store, &ctx.company.name, channel_ref)
@@ -647,10 +663,10 @@ async fn run_pending_opening_turn(
         )
         .map_err(|e| e.to_string())?,
     }) else {
-        return Ok(());
+        return Ok(VerifiedTurnOutcome::Completed);
     };
     if channel.opening_turn_status != OpeningTurnStatus::Pending {
-        return Ok(());
+        return Ok(VerifiedTurnOutcome::Completed);
     }
     if !is_verified_link_active_for_sender(
         &channel,
@@ -658,10 +674,10 @@ async fn run_pending_opening_turn(
         ready.helpdesk.retention,
         ctx.now,
     ) {
-        return Ok(());
+        return Ok(VerifiedTurnOutcome::Completed);
     }
     let Some(verified_email) = channel.verified_email.clone() else {
-        return Ok(());
+        return Ok(VerifiedTurnOutcome::Completed);
     };
 
     // Optional customer lookup via company MCP server using company service `login`.
@@ -692,7 +708,7 @@ async fn run_pending_opening_turn(
         .filter(|t| !t.trim().is_empty())
         .unwrap_or("The visitor has just verified their email address. Welcome them briefly and ask how you can help.");
 
-    run_verified_visitor_turn(
+    let outcome = run_verified_visitor_turn(
         ctx,
         ready,
         helpdesk_store,
@@ -703,13 +719,15 @@ async fn run_pending_opening_turn(
     )
     .await?;
 
-    let _ = mark_opening_turn_completed(
-        helpdesk_store,
-        &ctx.company.name,
-        &channel.channel_ref,
-        ctx.now,
-    );
-    Ok(())
+    if outcome == VerifiedTurnOutcome::Completed {
+        let _ = mark_opening_turn_completed(
+            helpdesk_store,
+            &ctx.company.name,
+            &channel.channel_ref,
+            ctx.now,
+        );
+    }
+    Ok(outcome)
 }
 
 async fn run_verified_visitor_turn(
@@ -720,10 +738,10 @@ async fn run_verified_visitor_turn(
     request_id: &str,
     input_text: &str,
     connector: &dyn instrukt_connector::Connector,
-) -> Result<(), String> {
+) -> Result<VerifiedTurnOutcome, String> {
     let Some(verified_email) = channel.verified_email.as_deref() else {
         post_visitor_reply(connector, ctx.validated, VISITOR_UNAVAILABLE_NOTICE).await?;
-        return Ok(());
+        return Ok(VerifiedTurnOutcome::Unavailable);
     };
 
     // Atomic cross-channel UTC daily per-person AI turn cap (`UC-VA4`).
@@ -737,7 +755,7 @@ async fn run_verified_visitor_turn(
     .map_err(|e| e.to_string())?;
     if matches!(reservation, DailyCapDecision::LimitReached { .. }) {
         post_visitor_reply(connector, ctx.validated, DAILY_CAP_REACHED_NOTICE).await?;
-        return Ok(());
+        return Ok(VerifiedTurnOutcome::Unavailable);
     }
 
     let admission = if let Some(cid) = channel.customer_id.as_deref() {
@@ -852,7 +870,7 @@ async fn run_verified_visitor_turn(
                 }
             }
             post_visitor_reply(connector, ctx.validated, &outcome.reply_text).await?;
-            Ok(())
+            Ok(VerifiedTurnOutcome::Completed)
         }
         Err(err) => {
             let _ = release_daily_turn(helpdesk_store, &ctx.company.name, verified_email, ctx.now);
@@ -869,7 +887,7 @@ async fn run_verified_visitor_turn(
                 "jailed help-desk turn failed; returning non-disclosing notice"
             );
             post_visitor_reply(connector, ctx.validated, VISITOR_UNAVAILABLE_NOTICE).await?;
-            Ok(())
+            Ok(VerifiedTurnOutcome::Unavailable)
         }
     }
 }
