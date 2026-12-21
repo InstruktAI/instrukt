@@ -214,14 +214,12 @@ fn check_preserves_earlier_copies_and_encrypted_earlier_copy_requires_the_existi
 /// (optionally populated with rows) so v67 → v68 upgrade-boundary behavior can
 /// be verified end-to-end.
 fn seed_v67_state_db(home: &Home, with_rows: bool) -> Result<(), Box<dyn Error>> {
-    // Open at current schema first, drop post-v67 tables, recreate the legacy
-    // v67 tables, and rewind `user_version = 67`.
+    // Open at current schema first (creating v68), then recreate the legacy
+    // v67 tables and rewind `user_version = 67`.
     drop(state_db::StateDb::open(home)?);
     let conn = fsx::open_database(home.state_db_file(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch(
-        "DROP TABLE IF EXISTS website_chat_messages;
-         DROP TABLE IF EXISTS website_chat_conversations;
-         CREATE TABLE jailed_conversations (
+        "CREATE TABLE jailed_conversations (
              id              TEXT PRIMARY KEY,
              company         TEXT NOT NULL,
              procedure_id    TEXT NOT NULL,
@@ -328,13 +326,10 @@ fn upgrade_boundary_migrates_v67_jailed_rows_to_helpdesk_db_and_drops_legacy_tab
         home.helpdesk_db_file().exists(),
         "state/helpdesk.db must be created when v67 rows exist"
     );
-    assert_eq!(
-        Store::state(&home).stored_schema()?,
-        Some(instrukt_core::state_db::schema_version())
-    );
+    assert_eq!(Store::state(&home).stored_schema()?, Some(68));
     assert_eq!(
         instrukt_runner::jailed::helpdesk_store(&home).stored_schema()?,
-        Some(1)
+        Some(2)
     );
 
     // Pre-migration backup was written before migration.
@@ -414,10 +409,7 @@ fn upgrade_boundary_v67_to_v68_with_zero_jailed_rows_leaves_helpdesk_db_uncreate
     let req = fixture.request(&home)?;
     let upgraded = upgrade(&req)?;
     assert!(upgraded.migrated);
-    assert_eq!(
-        Store::state(&home).stored_schema()?,
-        Some(instrukt_core::state_db::schema_version())
-    );
+    assert_eq!(Store::state(&home).stored_schema()?, Some(68));
     assert!(
         !home.helpdesk_db_file().exists(),
         "empty v67 home must not eagerly create state/helpdesk.db"

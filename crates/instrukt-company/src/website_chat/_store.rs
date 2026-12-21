@@ -1,7 +1,11 @@
 //! Minimal durable storage for website chat sessions and transcript messages in
-//! `state/instrukt.db` (schema v68: `website_chat_conversations` and
-//! `website_chat_messages`), plus transactional local event appends
-//! (`company.website_chat.reply_posted` and `company.website_chat.visitor_verified`).
+//! `state/helpdesk.db` (schema v2: `website_chat_conversations` and
+//! `website_chat_messages`, per `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`),
+//! serialized under `state/helpdesk.lock` with `PRAGMA secure_delete = ON` and
+//! `VACUUM`/WAL reclamation on deletions. Local domain events
+//! (`company.website_chat.reply_posted` and `company.website_chat.visitor_verified`)
+//! are appended to `events` in `state/instrukt.db` after committing the
+//! transcript row (never nesting locks and without a local outbox).
 
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
@@ -10,6 +14,7 @@ use instrukt_runner::event_log::record_local_on;
 use instrukt_runner::events::{
     EmissionContext, EventHomeOwner, WebsiteChatReplyPosted, WebsiteChatVisitorVerified,
 };
+use instrukt_runner::jailed::HelpdeskStore;
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::{SignedDuration, Timestamp};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -161,8 +166,8 @@ pub fn create_session_with_message(
     let bearer_token = random_hex::<32>()?;
     let token_hash = hash_bearer_token(&bearer_token);
     let now_str = now.to_string();
-    let state = RunnerState::new(home);
-    let (conversation, message) = state.write::<_, StateError>(|tx| {
+    let helpdesk = HelpdeskStore::new(home);
+    let (conversation, message) = helpdesk.write(|tx| {
         let path = state::db_path(tx);
         tx.execute(
             "INSERT INTO website_chat_conversations
@@ -226,8 +231,8 @@ pub fn authenticate_token(
         return Ok(None);
     }
     let token_hash = hash_bearer_token(raw_token);
-    let state = RunnerState::new(home);
-    let found = state.read(|conn, path| {
+    let helpdesk = HelpdeskStore::new(home);
+    let found = helpdesk.read(|conn, path| {
         let row: Option<(String, String, String, String, String, String)> = conn
             .query_row(
                 "SELECT id, company, connector, origin, created_at, last_seen_at
@@ -274,8 +279,8 @@ pub fn touch_last_seen_if_stale(
     if now.duration_since(previous) < LAST_SEEN_TOUCH_INTERVAL {
         return Ok(());
     }
-    let state = RunnerState::new(home);
-    state.write::<_, StateError>(|tx| {
+    let helpdesk = HelpdeskStore::new(home);
+    helpdesk.write(|tx| {
         let path = state::db_path(tx);
         tx.execute(
             "UPDATE website_chat_conversations SET last_seen_at = ?1 WHERE id = ?2",
@@ -297,8 +302,8 @@ pub fn append_visitor_message(
     now: Timestamp,
 ) -> Result<(StoredMessage, bool), WebsiteStoreError> {
     let now_str = now.to_string();
-    let state = RunnerState::new(home);
-    let result = state.write::<_, StateError>(|tx| {
+    let helpdesk = HelpdeskStore::new(home);
+    let result = helpdesk.write(|tx| {
         let path = state::db_path(tx);
         let changed = tx
             .execute(
@@ -340,9 +345,10 @@ pub fn append_visitor_message(
     Ok(result)
 }
 
-/// Persists an agent reply or system notice in `website_chat_messages` AND
-/// appends `company.website_chat.reply_posted` (coordinates only, no reply text)
-/// in the exact same SQLite transaction.
+/// Persists an agent reply or system notice in `state/helpdesk.db`
+/// (`website_chat_messages`) under `state/helpdesk.lock` and then appends
+/// `company.website_chat.reply_posted` (coordinates only, no reply text) to
+/// `events` in `state/instrukt.db` (no nested locks, no local outbox).
 pub fn append_reply_and_event(
     home: &Home,
     company: &ProjectSlug,
@@ -354,8 +360,8 @@ pub fn append_reply_and_event(
 ) -> Result<StoredMessage, WebsiteStoreError> {
     let ctx = emission_context(home, now);
     let now_str = now.to_string();
-    let state = RunnerState::new(home);
-    let written = state.write::<_, StateError>(|tx| {
+    let helpdesk = HelpdeskStore::new(home);
+    let written = helpdesk.write(|tx| {
         let path = state::db_path(tx);
         let exists: Option<i64> = tx
             .query_row(
@@ -382,16 +388,6 @@ pub fn append_reply_and_event(
             params![now_str, conversation_id],
         )
         .map_err(state::sql(&path))?;
-        let fact = WebsiteChatReplyPosted {
-            company: company.clone(),
-            connector: connector.to_owned(),
-            conversation: conversation_id.to_owned(),
-            seq,
-        };
-        let envelope = fact
-            .envelope(&ctx)
-            .map_err(|err| state::invalid(&path, format!("reply_posted envelope failed: {err}")))?;
-        record_local_on(tx, &envelope, now)?;
         Ok(Some(StoredMessage {
             seq,
             conversation: conversation_id.to_owned(),
@@ -401,11 +397,28 @@ pub fn append_reply_and_event(
             created_at: now,
         }))
     })?;
-    written.ok_or_else(|| WebsiteStoreError::UnknownConversation(conversation_id.to_owned()))
+    let Some(message) = written else {
+        return Err(WebsiteStoreError::UnknownConversation(
+            conversation_id.to_owned(),
+        ));
+    };
+    let fact = WebsiteChatReplyPosted {
+        company: company.clone(),
+        connector: connector.to_owned(),
+        conversation: conversation_id.to_owned(),
+        seq: message.seq,
+    };
+    let envelope = fact
+        .envelope(&ctx)
+        .map_err(|err| WebsiteStoreError::EventEncode(err.to_string()))?;
+    let state = RunnerState::new(home);
+    state.write::<_, StateError>(|tx| record_local_on(tx, &envelope, now))?;
+    Ok(message)
 }
 
-/// Persists a verification-complete transcript notice AND appends
-/// `company.website_chat.visitor_verified` in the exact same SQLite transaction
+/// Persists a verification-complete transcript notice in `state/helpdesk.db`
+/// under `state/helpdesk.lock` and then appends
+/// `company.website_chat.visitor_verified` to `events` in `state/instrukt.db`
 /// so `help-desk-flow` resumes answering in that conversation.
 pub fn append_verified_notice_and_event(
     home: &Home,
@@ -417,8 +430,8 @@ pub fn append_verified_notice_and_event(
 ) -> Result<StoredMessage, WebsiteStoreError> {
     let ctx = emission_context(home, now);
     let now_str = now.to_string();
-    let state = RunnerState::new(home);
-    let written = state.write::<_, StateError>(|tx| {
+    let helpdesk = HelpdeskStore::new(home);
+    let written = helpdesk.write(|tx| {
         let path = state::db_path(tx);
         let exists: Option<i64> = tx
             .query_row(
@@ -445,16 +458,6 @@ pub fn append_verified_notice_and_event(
             params![now_str, conversation_id],
         )
         .map_err(state::sql(&path))?;
-        let fact = WebsiteChatVisitorVerified {
-            company: company.clone(),
-            connector: connector.to_owned(),
-            conversation: conversation_id.to_owned(),
-            seq,
-        };
-        let envelope = fact.envelope(&ctx).map_err(|err| {
-            state::invalid(&path, format!("visitor_verified envelope failed: {err}"))
-        })?;
-        record_local_on(tx, &envelope, now)?;
         Ok(Some(StoredMessage {
             seq,
             conversation: conversation_id.to_owned(),
@@ -464,7 +467,23 @@ pub fn append_verified_notice_and_event(
             created_at: now,
         }))
     })?;
-    written.ok_or_else(|| WebsiteStoreError::UnknownConversation(conversation_id.to_owned()))
+    let Some(message) = written else {
+        return Err(WebsiteStoreError::UnknownConversation(
+            conversation_id.to_owned(),
+        ));
+    };
+    let fact = WebsiteChatVisitorVerified {
+        company: company.clone(),
+        connector: connector.to_owned(),
+        conversation: conversation_id.to_owned(),
+        seq: message.seq,
+    };
+    let envelope = fact
+        .envelope(&ctx)
+        .map_err(|err| WebsiteStoreError::EventEncode(err.to_string()))?;
+    let state = RunnerState::new(home);
+    state.write::<_, StateError>(|tx| record_local_on(tx, &envelope, now))?;
+    Ok(message)
 }
 
 /// Lock-free WAL lookup of one persisted message and its conversation scoped to
@@ -489,8 +508,8 @@ pub fn read_message(
         body: String,
         msg_created: String,
     }
-    let state = RunnerState::new(home);
-    let found = state.read(|conn, path| {
+    let helpdesk = HelpdeskStore::new(home);
+    let found = helpdesk.read(|conn, path| {
         let row: Option<RawMessageJoin> = conn
             .query_row(
                 "SELECT c.id, c.company, c.connector, c.origin, c.created_at, c.last_seen_at,
@@ -552,8 +571,8 @@ pub fn messages_after(
     limit: usize,
 ) -> Result<Vec<StoredMessage>, WebsiteStoreError> {
     let capped = limit.clamp(1, HISTORY_REPLAY_LIMIT) as i64;
-    let state = RunnerState::new(home);
-    let found = state.read(|conn, path| {
+    let helpdesk = HelpdeskStore::new(home);
+    let found = helpdesk.read(|conn, path| {
         if after_seq <= 0 {
             let mut stmt = conn
                 .prepare(
@@ -638,8 +657,8 @@ pub fn earlier_messages_before(
     limit: usize,
 ) -> Result<Vec<StoredMessage>, WebsiteStoreError> {
     let capped = limit.clamp(1, HISTORY_REPLAY_LIMIT) as i64;
-    let state = RunnerState::new(home);
-    let found = state.read(|conn, path| {
+    let helpdesk = HelpdeskStore::new(home);
+    let found = helpdesk.read(|conn, path| {
         let mut stmt = conn
             .prepare(
                 "SELECT seq, author, client_id, body, created_at
@@ -678,15 +697,19 @@ pub fn earlier_messages_before(
     Ok(found.unwrap_or_default())
 }
 
-/// Prunes idle website chat conversations older than [`IDLE_CONVERSATION_RETENTION`].
+/// Prunes idle website chat conversations older than [`IDLE_CONVERSATION_RETENTION`]
+/// from `state/helpdesk.db`, reclaiming freelist/WAL pages whenever rows are deleted.
 /// Invoked from the runner's `maintain_conversations` home (never a feature-owned timer).
 pub fn prune_idle_conversations(home: &Home, now: Timestamp) -> Result<usize, WebsiteStoreError> {
+    if !home.helpdesk_db_file().exists() {
+        return Ok(0);
+    }
     let cutoff = now
         .checked_sub(IDLE_CONVERSATION_RETENTION)
         .unwrap_or(Timestamp::UNIX_EPOCH)
         .to_string();
-    let state = RunnerState::new(home);
-    let deleted = state.write::<_, StateError>(|tx| {
+    let helpdesk = HelpdeskStore::new(home);
+    let (deleted, _) = helpdesk.write_and_reclaim(|tx| {
         let path = state::db_path(tx);
         let count = tx
             .execute(
@@ -694,20 +717,62 @@ pub fn prune_idle_conversations(home: &Home, now: Timestamp) -> Result<usize, We
                 params![cutoff],
             )
             .map_err(state::sql(&path))?;
-        Ok(count)
+        Ok((count, count > 0))
+    })?;
+    Ok(deleted)
+}
+
+/// Revokes all active visitor tokens for connectors/companies no longer declared
+/// in `configured_json` (`[[company, connector_or_null], ...]`), deleting matching
+/// rows from `state/helpdesk.db` with `VACUUM` + WAL reclamation.
+pub fn prune_removed_connector_conversations(
+    home: &Home,
+    configured_json: &str,
+) -> Result<usize, StateError> {
+    if !home.helpdesk_db_file().exists() {
+        return Ok(0);
+    }
+    let helpdesk = HelpdeskStore::new(home);
+    let absent = "NOT EXISTS(SELECT 1 FROM json_each(?1) WHERE value->>0=company AND (value->>1 IS NULL OR value->>1=connector))";
+    let needs_work = helpdesk
+        .read(|conn, path| {
+            conn.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM website_chat_conversations WHERE {absent})"),
+                [configured_json],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(state::sql(path))
+        })?
+        .unwrap_or(false);
+    if !needs_work {
+        return Ok(0);
+    }
+    let (deleted, _) = helpdesk.write_and_reclaim(|tx| {
+        let path = state::db_path(tx);
+        let count = tx
+            .execute(
+                &format!("DELETE FROM website_chat_conversations WHERE {absent}"),
+                [configured_json],
+            )
+            .map_err(state::sql(&path))?;
+        Ok((count, count > 0))
     })?;
     Ok(deleted)
 }
 
 /// Revokes all active visitor tokens for `(company, connector)` by deleting its
-/// conversation rows (`ON DELETE CASCADE` removes transcript rows).
+/// conversation rows from `state/helpdesk.db` (`ON DELETE CASCADE` removes
+/// transcript rows and `write_and_reclaim` vacuums/truncates WAL).
 pub fn revoke_connector_conversations(
     home: &Home,
     company: &str,
     connector: &str,
 ) -> Result<usize, WebsiteStoreError> {
-    let state = RunnerState::new(home);
-    let deleted = state.write::<_, StateError>(|tx| {
+    if !home.helpdesk_db_file().exists() {
+        return Ok(0);
+    }
+    let helpdesk = HelpdeskStore::new(home);
+    let (deleted, _) = helpdesk.write_and_reclaim(|tx| {
         let path = state::db_path(tx);
         let count = tx
             .execute(
@@ -715,7 +780,7 @@ pub fn revoke_connector_conversations(
                 params![company, connector],
             )
             .map_err(state::sql(&path))?;
-        Ok(count)
+        Ok((count, count > 0))
     })?;
     Ok(deleted)
 }

@@ -264,6 +264,15 @@ pub(crate) fn erase_for_email(
                         params![cid],
                     )
                     .map_err(state::sql(&path))?;
+                // Also erase any matching website-chat transcript in the same
+                // atomic `state/helpdesk.db` transaction (`ON DELETE CASCADE`
+                // removes `website_chat_messages`; `write_and_reclaim` vacuums
+                // and truncates WAL).
+                tx.execute(
+                    "DELETE FROM website_chat_conversations WHERE id = ?1 AND company = ?2",
+                    params![cid, company.as_str()],
+                )
+                .map_err(state::sql(&path))?;
                 conversations_deleted += c_deleted;
                 turns_deleted += usize::try_from(t_count).unwrap_or(0);
                 steps_deleted += usize::try_from(s_count).unwrap_or(0);

@@ -415,20 +415,11 @@ REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
   Jailed visitor/customer conversations, turns, and audited tool steps moved
   from `state/instrukt.db` into the dedicated registered store
   `state/helpdesk.db` in schema v68
-  (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
+  (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`), which
+  also holds stranger-facing website chat sessions and transcripts
+  (`website_chat_conversations`, `website_chat_messages`, `state/helpdesk.db`
+  schema v2; `project/instrukt/spec/feature/company/embedded-chat`).
   Containers never mount or read `state/instrukt.db` or `state/helpdesk.db`.
-
-<!-- planned:website-chat-widget -->
-- **`website_chat_conversations`** and **`website_chat_messages`** — Nature:
-  `Authoritative operational state` (website chat visitor session identities,
-  SHA-256 hashes of opaque 256-bit bearer tokens, embedding site origin, and
-  per-conversation ordered transcript messages for reload catch-up and
-  `capture()`); Owner: `company`; added in schema v69
-  (`project/instrukt/spec/feature/company/embedded-chat`). Stores no presence
-  flags, no replay cursors, and no duplicate verified-email column; deleting a
-  conversation cascades to its messages, and idle conversations are pruned
-  through the runner's `maintain_conversations` retention home.
-<!-- /planned:website-chat-widget -->
 
 - **`github_surface_cursors`** — Nature: `External bookkeeping` (compact
   correlation bookmark); Owner: `work`; Loss cost: `a conditional cold re-read`
@@ -1221,7 +1212,7 @@ Brings the schema from version 64 to version 65 in one atomic transaction under
 
 **Rebased schema baseline (v62) and pre-v56 backup credential repair:** The
 state database baseline starts at schema version `62` (`schema-v62.sql`),
-retaining forward migrations `63`–`69` so hosts converged at the `0.1.0` `edge`
+retaining forward migrations `63`–`68` so hosts converged at the `0.1.0` `edge`
 floor upgrade cleanly in place while databases below version `62` fail closed
 directing operators to the pre-rebase bridging release in `UPGRADING.md` or
 reinstallation. At-rest encryption of stored MCP credentials (`enc:v1:`

@@ -771,27 +771,26 @@ pub fn prune_removed_connectors(home: &Home) -> Result<(), ConversationError> {
     let needs_work = state
         .read(|conn, path| {
             conn.query_row(
-                &format!("SELECT EXISTS(SELECT 1 FROM connector_watermarks WHERE {absent}) OR EXISTS(SELECT 1 FROM conversation_turns WHERE settled_at IS NOT NULL AND {absent}) OR EXISTS(SELECT 1 FROM website_chat_conversations WHERE {absent})"),
+                &format!("SELECT EXISTS(SELECT 1 FROM connector_watermarks WHERE {absent}) OR EXISTS(SELECT 1 FROM conversation_turns WHERE settled_at IS NOT NULL AND {absent})"),
                 [&configured_json],
                 |row| row.get::<_, bool>(0),
             )
             .map_err(state::sql(path))
         })?
         .unwrap_or(false);
-    if !needs_work {
-        return Ok(());
+    if needs_work {
+        state.write::<_, StateError>(|tx| {
+            let path = state::db_path(tx);
+            for sql in [
+                format!("DELETE FROM connector_watermarks WHERE {absent}"),
+                format!("DELETE FROM conversation_turns WHERE settled_at IS NOT NULL AND {absent}"),
+            ] {
+                tx.execute(&sql, [&configured_json])
+                    .map_err(state::sql(&path))?;
+            }
+            Ok(())
+        })?;
     }
-    state.write::<_, StateError>(|tx| {
-        let path = state::db_path(tx);
-        for sql in [
-            format!("DELETE FROM connector_watermarks WHERE {absent}"),
-            format!("DELETE FROM conversation_turns WHERE settled_at IS NOT NULL AND {absent}"),
-            format!("DELETE FROM website_chat_conversations WHERE {absent}"),
-        ] {
-            tx.execute(&sql, [&configured_json])
-                .map_err(state::sql(&path))?;
-        }
-        Ok(())
-    })?;
+    crate::website_chat::_store::prune_removed_connector_conversations(home, &configured_json)?;
     Ok(())
 }

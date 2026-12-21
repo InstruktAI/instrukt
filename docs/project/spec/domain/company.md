@@ -389,8 +389,9 @@ knowledge and never published.
   widget, browser session/SSE API, and email-verification landing endpoint on a
   guest-local loopback port exposed through `guest-public-ingress`
   (`project/instrukt/spec/feature/company/embedded-chat`), keeping visitor
-  sessions and transcripts in `website_chat_conversations` and
-  `website_chat_messages`.
+  sessions and transcripts in `state/helpdesk.db`
+  (`website_chat_conversations` and `website_chat_messages`, per
+  `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
 <!-- /planned:website-chat-widget -->
 
 **Conversation**

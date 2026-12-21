@@ -3,4 +3,4 @@ source: crates/instrukt-cli/tests/cases/governed-activity.rs
 assertion_line: 94
 expression: normalize(&db_err)
 ---
-instrukt: the state database at [TMP]/home/.instrukt/state/instrukt.db is at schema version 999, newer than the 69 this instrukt knows; upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+instrukt: the state database at [TMP]/home/.instrukt/state/instrukt.db is at schema version 999, newer than the 68 this instrukt knows; upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
