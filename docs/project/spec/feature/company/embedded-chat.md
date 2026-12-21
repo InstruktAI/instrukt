@@ -88,13 +88,20 @@ address through company transactional mail
   sender identities without maintaining feature-local retry loops or pre-effect
   outboxes (`project/instrukt/principle/one-home-per-concern`).
 
-### Lightweight rendering, live tool-call activity, and HTML preview isolation
+### Rich GFM markdown rendering and live tool-call activity
 
-- Message rendering stays lightweight (plain script plus a small markdown
-  renderer; no heavy web framework and no T3 session wrapping, client porting,
-  names, logos, or trade dress).
-- Raw HTML embedded in untrusted markdown text is escaped rather than injected
-  into the widget DOM (`sdlc/policy/security-awareness`).
+- Message rendering stays lightweight (plain script plus a small GitHub-Flavored
+  Markdown renderer; no heavy web framework and no T3 session wrapping, client
+  porting, names, logos, or trade dress).
+- Replies render rich GitHub-Flavored Markdown — headings, emphasis, lists,
+  blockquotes, tables, fenced code blocks with copy, clickable external links
+  (`https://`, `mailto:`, and `tel:` opening external URLs safely in a new tab
+  so links to public PDFs, brochures, and documentation pages work naturally),
+  and public HTTPS images.
+- Raw HTML embedded in untrusted markdown text is neutralized rather than
+  injected into the widget DOM, and unsafe link or image URL schemes (such as
+  `javascript:` or `data:`) are rejected so untrusted markup never executes
+  script in the widget or host page (`sdlc/policy/security-awareness`).
 - While a turn is in progress, the widget displays:
   - real tool calls and their results as they start and complete (such as
     public documentation lookups and what came back);
@@ -103,9 +110,6 @@ address through company transactional mail
 - The widget never displays model thoughts or internal reasoning summaries, and
   omits friendly label rewrites, collapsible thought panels, or per-company
   activity toggles.
-- When an agent explicitly sends an HTML preview, the widget renders that
-  preview exclusively inside a locked-down sandboxed iframe isolated from both
-  the host website and the chat widget's DOM and session credentials.
 
 ### Email-verification landing and same-chat resume
 
@@ -191,14 +195,13 @@ And when the stream remains quiet across idle periods or disconnects temporarily
 Then keepalive heartbeats keep the stream open and reconnection catches up cleanly without losing delivered replies
 ```
 
-### UC-EMC4: Render markdown safely and isolate agent HTML previews
+### UC-EMC4: Render rich GFM markdown and safe public links while neutralizing unsafe markup
 
 ```gherkin
 Given a visitor has an open website chat panel
-When a reply contains formatted markdown alongside raw inline script markup
-Then the widget renders the markdown cleanly and neutralizes the raw markup so no script executes in the widget or host page
-And when an agent sends an HTML preview in a reply
-Then the widget renders the preview exclusively inside a locked-down sandboxed iframe that cannot access the host page or the visitor's chat credentials
+When a reply contains GitHub-Flavored Markdown including tables, fenced code blocks, clickable public links such as PDFs or documentation pages, and public HTTPS images alongside raw inline HTML or unsafe URL schemes
+Then the widget renders the formatted markdown, tables, copyable code blocks, safe external links, and public HTTPS images cleanly
+And raw inline HTML and unsafe link or image schemes are neutralized so no untrusted script executes in the widget or host page
 ```
 
 ### UC-EMC5: Hand off email-verification landing to resume the same open chat
