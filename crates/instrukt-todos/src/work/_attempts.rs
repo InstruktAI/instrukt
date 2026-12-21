@@ -188,15 +188,22 @@ fn dispatch_admitted(
     Ok(())
 }
 
-/// Invariant 3: enforce human PRD approval before implementation or
-/// finalization for features and any todo carrying a `prd` artifact.
+/// Invariant 3: enforce a current independent approving `prd_review` verdict
+/// and subsequent human PRD approval before implementation or finalization for
+/// features and any todo carrying a `prd` artifact.
 pub(super) fn require_prd_approval(record: &TodoRecord) -> Result<(), WorkError> {
     let evidence = super::_ports::to_evidence(record.clone(), Vec::new());
     if !crate::workflow::prd_approval_satisfied(&evidence) {
-        return Err(WorkError::refused(format!(
-            "PRD approval is required before implementation or finalization; record it with `instrukt todo stamp {} --prd-approved --by human`",
-            record.slug
-        )));
+        return Err(match crate::workflow::current_prd_review(&evidence) {
+            Ok(_) => WorkError::refused(format!(
+                "PRD approval is required before implementation or finalization; record it with `instrukt todo stamp {} --prd-approved --by human`",
+                record.slug
+            )),
+            Err(why) => WorkError::refused(format!(
+                "PRD approval is required before implementation or finalization; a current independent `prd_review` verdict `approve` is required first ({why}), then record human approval with `instrukt todo stamp {} --prd-approved --by human`",
+                record.slug
+            )),
+        });
     }
     Ok(())
 }

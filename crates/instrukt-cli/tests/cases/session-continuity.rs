@@ -607,14 +607,17 @@ fn approval_wakes_a_settled_orchestrator_in_its_retained_conversation() {
         "prd-review-findings",
         "Approve current requirements.",
     ]);
-    p.todo([
-        "stamp",
-        "parser",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    p.todo_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "parser",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     assert!(fake.settled("s1"));
     p.todo(["stamp", "parser", "--prd-approved", "--by", "human"]);
     assert_eq!(fake.threads().len(), 1);

@@ -215,11 +215,13 @@ Every todo, including a task, an iceboxed todo and a structural holder, is
 reflected as an issue in its project's GitHub repository. The issue shows the
 current intent, kind where applicable, the record's status (active, iceboxed,
 held, delivered or withdrawn; never a workflow phase), hold or icebox state,
-group relationships and prerequisites, and beside each open approval gate a
-short prefix of the current evidence digest (without instructing approvers to
-type retired `/instrukt approve` commands). Delivery closes it as completed and
-names the delivery evidence; removal closes it as withdrawn; restoration
-reopens it.
+group relationships and prerequisites, and beside each open human approval gate
+waiting on a person a short prefix of the current evidence digest (for a PRD,
+only once a current independent approving `prd_review` verdict stands and human
+approval is still outstanding, matching `Needs you`, without instructing
+approvers to type retired `/instrukt approve` commands). Delivery closes it as
+completed and names the delivery evidence; removal closes it as withdrawn;
+restoration reopens it.
 
 The local group completion in
 `project/instrukt/spec/feature/work/dependencies-and-holds` reaches the
@@ -831,6 +833,8 @@ Given a developer has a current reviewed approval gate on a todo's GitHub issue
 When an owner approves or requests changes in a comment addressed to the todo's agent and that decision is recorded
 Then the decision binds the gate's current evidence and carries the owner's GitHub identity, the source comment and the words they wrote
 And reading that comment again records no second decision
+But when an owner's PRD approval is attempted without a current independent approving prd_review verdict for the current PRD and findings
+Then recording the PRD approval is refused while change requests remain admissible
 But when a collaborator who is not an owner wrote or edited that comment, or the cited comment belongs to another issue or pull request, appeared only as unaddressed thread context, or did not reach that todo's agent, or a non-owner-triggered turn attempts to record the decision
 Then no decision is recorded from it
 But when the owner later edits or deletes that comment

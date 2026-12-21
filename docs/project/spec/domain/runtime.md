@@ -44,12 +44,12 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
   - `send` — delivering structured input to an existing session, returning
     runtime acceptance separately from entry consumption and turn completion.
   - `read_state` — observing one session's semantic presence (`present`,
-    `archived`, `absent`), five operational states (`running`, `needs-input`,
-    `input-ready`, `failed`, `gone`; unrecognised or unreachable responses
-    return an observation error rather than a sixth state or `gone`),
-    structured active and recent turn correlation, native project identity,
-    settled metadata, workspace metadata, and native activity timestamp with
-    provenance.
+    `archived`, `absent`), six operational states (`running`, `waiting`,
+    `needs-input`, `input-ready`, `failed`, `gone`; unrecognised or unreachable
+    responses return an observation error rather than a seventh state or
+    `gone`), structured active and recent turn correlation, native project
+    identity, settled metadata, workspace metadata, and native activity
+    timestamp with provenance.
   - `caller_identity` — environment-only recognition of the calling native
     session without runtime I/O, never selecting the runtime itself.
   - `execution_root` — checking or ensuring a live runtime project rooted

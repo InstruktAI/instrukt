@@ -905,6 +905,44 @@ fn lost_local_caches_and_a_listing_outage_preserve_the_keyed_assignment_and_its_
     assert_eq!(r.runtime.message_count("s1"), 2);
 }
 
+#[test]
+fn standing_dispatch_delivers_on_waiting_when_interruptible_and_defers_when_not() {
+    // Interruptible standing responsibility delivers immediately when the session is `waiting`.
+    let interruptible = Responsibility::new("interruptible: true\n");
+    interruptible.append("initial");
+    interruptible.tick();
+    assert_eq!(interruptible.runtime.message_count("s1"), 1);
+    interruptible.runtime.park_on_passive_watch("s1");
+    interruptible.append("while-waiting");
+    interruptible.tick();
+    assert_eq!(
+        interruptible.runtime.message_count("s1"),
+        2,
+        "interruptible standing responsibility must deliver on waiting"
+    );
+
+    // Non-interruptible standing responsibility defers while `waiting` until `idle`.
+    let non_interruptible = Responsibility::new("interruptible: false\n");
+    non_interruptible.append("initial");
+    non_interruptible.tick();
+    assert_eq!(non_interruptible.runtime.message_count("s1"), 1);
+    non_interruptible.runtime.park_on_passive_watch("s1");
+    non_interruptible.append("while-waiting");
+    non_interruptible.tick();
+    assert_eq!(
+        non_interruptible.runtime.message_count("s1"),
+        1,
+        "non-interruptible standing responsibility must defer while waiting"
+    );
+    non_interruptible.runtime.set_status("s1", "idle");
+    non_interruptible.tick();
+    assert_eq!(
+        non_interruptible.runtime.message_count("s1"),
+        2,
+        "non-interruptible standing responsibility delivers once idle"
+    );
+}
+
 // spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA11
 // spec: project/instrukt/spec/feature/runner/procedure-standing-agent UC-PSA26
 #[test]

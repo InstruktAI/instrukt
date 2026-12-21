@@ -146,6 +146,14 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
     let run_todo = |env: &TestEnv, repo: &std::path::Path, args: &[&str]| {
         env.instrukt(repo).arg("todo").args(args).assert().success();
     };
+    let run_todo_as = |env: &TestEnv, repo: &std::path::Path, session: &str, args: &[&str]| {
+        env.instrukt(repo)
+            .env("T3CODE_THREAD_ID", session)
+            .arg("todo")
+            .args(args)
+            .assert()
+            .success();
+    };
 
     // Window 1, model A (claudeAgent / claude-opus-4-6):
     // Real reviewed todo `alpha` (needs_work then approve => 1 todo, 2 stamps, 1 review, 2 rounds, 1 approved, 1 not_approved),
@@ -155,6 +163,16 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
         session: SessionRef::parse("t3:w1-a").unwrap(),
         attributed_at: ts!("2026-12-02T10:00:00Z"),
         role: RoleName::parse("builder").unwrap(),
+        provider: Some("claudeAgent".into()),
+        model: Some("claude-opus-4-6".into()),
+        model_version: None,
+        scope: AttributionScope::Project(slug!("demo")),
+        eval_fingerprint: Some(fp1.clone()),
+    });
+    attr.record(&SessionAttributionRecord {
+        session: SessionRef::parse("t3:prd-author-1").unwrap(),
+        attributed_at: ts!("2026-12-02T10:00:00Z"),
+        role: RoleName::parse("todo-owner").unwrap(),
         provider: Some("claudeAgent".into()),
         model: Some("claude-opus-4-6".into()),
         model_version: None,
@@ -176,9 +194,10 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
             "--approved",
         ],
     );
-    run_todo(
+    run_todo_as(
         &project.env,
         repo_path,
+        "prd-author-1",
         &["artifacts", "write", "alpha", "prd", "Alpha PRD v1."],
     );
     run_todo(
@@ -204,9 +223,10 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
             "prd_review",
         ],
     );
-    run_todo(
+    run_todo_as(
         &project.env,
         repo_path,
+        "prd-author-1",
         &["artifacts", "write", "alpha", "prd", "Alpha PRD v2."],
     );
     run_todo(
@@ -301,6 +321,16 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
         scope: AttributionScope::Project(slug!("demo")),
         eval_fingerprint: Some(fp2.clone()),
     });
+    attr.record(&SessionAttributionRecord {
+        session: SessionRef::parse("t3:prd-author-2").unwrap(),
+        attributed_at: ts!("2026-12-06T10:00:00Z"),
+        role: RoleName::parse("todo-owner").unwrap(),
+        provider: Some("codex".into()),
+        model: Some("gpt-5-4".into()),
+        model_version: None,
+        scope: AttributionScope::Project(slug!("demo")),
+        eval_fingerprint: Some(fp2.clone()),
+    });
     project.env.set_env("T3CODE_THREAD_ID", "w2-b");
     project.env.set_env("INSTRUKT_NOW", "2026-12-06T10:01:00Z");
     run_todo(
@@ -315,9 +345,10 @@ fn summary_lens_compares_behavior_across_doctrine_windows_and_models() {
             "--approved",
         ],
     );
-    run_todo(
+    run_todo_as(
         &project.env,
         repo_path,
+        "prd-author-2",
         &["artifacts", "write", "beta", "prd", "Beta PRD v1."],
     );
     run_todo(

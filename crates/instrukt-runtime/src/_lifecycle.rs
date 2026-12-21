@@ -8,6 +8,7 @@ use crate::{ActiveTurn, Presence, RuntimeError, SessionState};
 #[serde(try_from = "LifecycleWire", into = "LifecycleWire")]
 pub enum ThreadLifecycle {
     Running { active_turn: Option<ActiveTurn> },
+    Waiting,
     NeedsInput { active_turn: Option<ActiveTurn> },
     InputReady,
     EndedFailed,
@@ -27,6 +28,7 @@ impl ThreadLifecycle {
             (Presence::Present, SessionState::Running, active_turn) => {
                 Ok(Self::Running { active_turn })
             }
+            (Presence::Present, SessionState::Waiting, None) => Ok(Self::Waiting),
             (Presence::Present, SessionState::NeedsInput, active_turn) => {
                 Ok(Self::NeedsInput { active_turn })
             }
@@ -44,6 +46,7 @@ impl ThreadLifecycle {
     pub fn state(&self) -> SessionState {
         match self {
             Self::Running { .. } => SessionState::Running,
+            Self::Waiting => SessionState::Waiting,
             Self::NeedsInput { .. } => SessionState::NeedsInput,
             Self::InputReady => SessionState::InputReady,
             Self::EndedFailed => SessionState::EndedFailed,

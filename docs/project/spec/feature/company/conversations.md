@@ -268,11 +268,11 @@ Presence and automatic native succession rules still apply.
        confirm the recorded addressed turn is currently running in that session,
        speaker lookup yields that turn's recorded member speaker.
     2. **Fail-closed refusal / lookup error:** when the session is
-       `input-ready`, `failed`, or `gone`, when observing live runtime state or
-       reading instrukt-owned durable state fails with an observation or lookup
-       error, or when live turn correlation shows an unmatched addressed or
-       adjacent turn (including an adjacent-turn mismatch under
-       `session_scope: company`), speaker lookup fails closed with a
+       `waiting`, `input-ready`, `failed`, or `gone`, when observing live
+       runtime state or reading instrukt-owned durable state fails with an
+       observation or lookup error, or when live turn correlation shows an
+       unmatched addressed or adjacent turn (including an adjacent-turn mismatch
+       under `session_scope: company`), speaker lookup fails closed with a
        refusal/lookup error — never falling through to no speaker or the
        company's service-account `login`, and preserving retry and
        `unestablished` audit recording when the runtime or state store does not
@@ -287,8 +287,9 @@ Presence and automatic native succession rules still apply.
     `instrukt company reply` does not clear the turn's active-speaker record,
     so subsequent tool calls, MCP requests, and knowledge commits within the
     same turn keep resolving that speaker. The active-speaker record clears
-    when the addressed turn reaches a terminal state (`input-ready`, `failed`,
-    or `gone`) or when a successor generation replaces the session.
+    when the addressed turn reaches a non-active state (`waiting`,
+    `input-ready`, `failed`, or `gone`) or when a successor generation replaces
+    the session.
 
 ### Who is answered
 
@@ -349,10 +350,10 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
 - **Optional curated progress (`instrukt company status`):** Admitted under the
   same active-binding, scope, and capability checks as `instrukt company reply`
   while an addressed turn is active — failing closed with a refusal or lookup
-  error when no addressed turn is active (including `input-ready`, `failed`,
-  `gone`, direct-operator turns, or live observation/durable-state lookup
-  errors). Under `session_scope: company`, `--conversation <id>` must match
-  both an admitted conversation of that `(company, connector)` and the
+  error when no addressed turn is active (including `waiting`, `input-ready`,
+  `failed`, `gone`, direct-operator turns, or live observation/durable-state
+  lookup errors). Under `session_scope: company`, `--conversation <id>` must
+  match both an admitted conversation of that `(company, connector)` and the
   currently active addressed turn's conversation. Records a curated status line
   for the conversation's active turn in instrukt-owned durable state, which the
   connector displays in place of the default calm working line while the turn
@@ -385,20 +386,25 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
     addressed message completes or exhausts its own bounded retries
     independently; a later completed answer from the same member does not
     cancel an earlier failed message's pending JetStream retry.
+  - **Waiting sessions accept new delivery and settle cleanly:** A present
+    session in `waiting` with no active turn accepts new conversation delivery
+    just like `input-ready` or `failed`, and an answered or finished turn
+    settles cleanly when the session returns to `waiting`.
   - **Pre-start vs. post-turn idle distinction:** After send acceptance, a poll
-    that sees `input-ready` before the runtime has started the delivered turn
-    keeps the message in flight rather than treating it as finished idle. Only
-    once live turn correlation confirms the delivered turn started and reached
-    a terminal `input-ready` state without posting an explicit reply does
-    company treat the turn as finished idle without replying.
+    that sees `input-ready` or `waiting` before the runtime has started the
+    delivered turn keeps the message in flight rather than treating it as
+    finished idle. Only once live turn correlation confirms the delivered turn
+    started and reached a non-active `input-ready` or `waiting` state without
+    posting an explicit reply does company treat the turn as finished idle
+    without replying.
   - **Unrecovered failure or idle-without-reply:** Once bounded JetStream
     retries are exhausted without an explicit reply, or when a confirmed
-    addressed turn finishes `input-ready` without posting an explicit reply,
-    the keyed conversation consumer makes one best-effort direct post of a
-    standard user-facing error reply through the connector (never exposing
-    internal causes, stack traces, or runtime diagnostics), records the
-    unresolved failure cause (including any error-reply posting failure) for
-    operator status, raises operator anomaly alerting owned by
+    addressed turn finishes `input-ready` or `waiting` without posting an
+    explicit reply, the keyed conversation consumer makes one best-effort
+    direct post of a standard user-facing error reply through the connector
+    (never exposing internal causes, stack traces, or runtime diagnostics),
+    records the unresolved failure cause (including any error-reply posting
+    failure) for operator status, raises operator anomaly alerting owned by
     `project/instrukt/spec/feature/runner/anomaly-notification`, clears any
     in-memory outage interval for that message, and settles the message
     (dead-lettering the JetStream message when retries are exhausted). A failed
@@ -426,8 +432,11 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
   state database's finding
   (`project/instrukt/spec/feature/work/state-database`). Unresolved conditions — including
   an addressed turn whose retries exhausted or that finished idle without
-  replying, a start that stays unresolved, a key conflict, or an archived
-  session — appear there, never disclosed to the member.
+  replying, a start that stays unresolved, a key conflict, an archived session,
+  or a healthy wait behind a busy session persisting past the grace threshold
+  (surfacing the session's neutral state and native status alongside a
+  throttled structured warning without opening a member unavailable outage) —
+  appear there, never disclosed to the member.
 
 ### Direct outreach and target discovery
 
@@ -873,6 +882,17 @@ And when an unbound standing or human session invokes scheduled-message commands
 Then it schedules, lists, and cancels messages on that connector
 But when an unbound caller omits `--company` or `--connector`
 Then each command is refused
+```
+
+### UC-CV32: Deliver and settle conversation messages while a bound session is waiting
+
+```gherkin
+Given a company member addresses the company's agent in a conversation bound to a session that is waiting with no active turn
+When the message arrives
+Then the message is delivered to that session without blocking behind the waiting state
+And the addressed turn settles cleanly if the session returns to waiting after answering
+When a later message waits past the grace threshold behind an actually running turn
+Then the waiting state and native status surface on the operator status surface without opening an unavailable outage for the member
 ```
 
 ## Known caveats

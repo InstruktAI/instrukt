@@ -720,7 +720,9 @@ fn notify_task_failures(cx: &DispatchContext<'_>, config: &Configuration, projec
         let reference = match &failure.session {
             None => format!("{}/{}", project.slug, failure.todo),
             Some(session) => match sessions.alive(session) {
-                Ok(Observation::State(SessionState::Running | SessionState::NeedsInput)) => {
+                Ok(Observation::State(
+                    SessionState::Running | SessionState::Waiting | SessionState::NeedsInput,
+                )) => {
                     tracing::debug!(event = "task_failure_in_thread", todo = %failure.todo, session = %session);
                     continue;
                 }

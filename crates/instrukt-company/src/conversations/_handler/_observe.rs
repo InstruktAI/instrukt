@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use super::super::_attachments::{
     AttachmentPrepUnavailable, PreparedAttachment, prepare_attachments,
 };
-use super::super::_delivery::{presence_finding_text, retry_delay};
+use super::super::_delivery::{HealthyWait, presence_finding_text, retry_delay};
 use super::super::_outbound::split;
 use super::super::_store::{
     AttemptStatus, Conversation, TurnKey, TurnRecord, clear_rejected_dispatch, load_turn,
@@ -550,4 +550,192 @@ fn notify_configured(config: &instrukt_core::config::Configuration) -> bool {
         config.runner_notify(),
         Ok(instrukt_core::config::Notify::Command(_) | instrukt_core::config::Notify::Connector(_))
     )
+}
+
+/// Grace window before a healthy wait behind a busy session emits a structured
+/// `WARN` and surfaces its waiting state in `instrukt events status`.
+pub(super) const HEALTHY_WAIT_WARN_AFTER: jiff::SignedDuration =
+    jiff::SignedDuration::from_secs(15);
+/// Throttle interval between repeated `WARN` logs for the same waiting state.
+pub(super) const HEALTHY_WAIT_WARN_INTERVAL: jiff::SignedDuration =
+    jiff::SignedDuration::from_secs(60);
+
+#[derive(Debug, Default)]
+pub(super) struct HealthyWaitTracker {
+    started_at: Option<jiff::Timestamp>,
+    last_warned_at: Option<jiff::Timestamp>,
+    last_detail: Option<HealthyWait>,
+}
+
+impl HealthyWaitTracker {
+    pub(super) fn reset(&mut self) {
+        self.started_at = None;
+        self.last_warned_at = None;
+        self.last_detail = None;
+    }
+
+    /// Observe one `DispatchStep::WaitHealthy` iteration at `now`.
+    /// Returns `Some((waited_secs, status_note))` when the grace threshold has
+    /// elapsed and either this is the first report, the observed wait detail
+    /// changed, or the throttle interval has elapsed since the previous report.
+    pub(super) fn observe(
+        &mut self,
+        now: jiff::Timestamp,
+        detail: Option<&HealthyWait>,
+    ) -> Option<(i64, String)> {
+        let started = match self.started_at {
+            Some(ts) if now >= ts => ts,
+            _ => {
+                self.started_at = Some(now);
+                self.last_warned_at = None;
+                self.last_detail = detail.cloned();
+                return None;
+            }
+        };
+        let elapsed = now.duration_since(started);
+        if elapsed < HEALTHY_WAIT_WARN_AFTER {
+            return None;
+        }
+        let detail_changed = self.last_detail.as_ref() != detail;
+        let throttle_elapsed = self.last_warned_at.is_none_or(|prev| {
+            now < prev || now.duration_since(prev) >= HEALTHY_WAIT_WARN_INTERVAL
+        });
+        if !detail_changed && !throttle_elapsed {
+            return None;
+        }
+        self.last_warned_at = Some(now);
+        self.last_detail = detail.cloned();
+        let note = match detail {
+            Some(wait) => format!(
+                "waiting for bound session {} (state: {}, native_status: {})",
+                wait.session, wait.state, wait.native_status
+            ),
+            None => "waiting for bound session succession to settle".to_owned(),
+        };
+        Some((elapsed.as_secs(), note))
+    }
+}
+
+impl ConversationHandler {
+    pub(super) fn observe_healthy_wait(
+        &self,
+        state: &RunnerState,
+        k: &TurnKey<'_>,
+        incoming: &Incoming,
+        tracker: &mut HealthyWaitTracker,
+        detail: Option<&HealthyWait>,
+    ) {
+        let now = self.now();
+        let Some((waited_secs, wait_note)) = tracker.observe(now, detail) else {
+            return;
+        };
+        let session_label = detail
+            .map(|w| w.session.to_string())
+            .unwrap_or_else(|| "succession".to_owned());
+        let state_label = detail.map_or("succession", |w| w.state.as_str());
+        let native_status = detail.map_or("pending", |w| w.native_status.as_str());
+        tracing::warn!(
+            target: LOG_TARGET,
+            event = "conversation_delivery_waiting",
+            company = %k.company,
+            connector = k.connector,
+            conversation = k.conversation,
+            message_id = k.message,
+            session = %session_label,
+            state = state_label,
+            native_status = native_status,
+            waited_secs,
+            "waiting for bound conversation session before delivering message"
+        );
+        // Surface the prolonged healthy wait in `instrukt events status`
+        // without opening an unavailable outage interval for the member.
+        let _ = record_waiting_failure(
+            state,
+            k,
+            &incoming.sender,
+            incoming.is_direct,
+            &wait_note,
+            now,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use instrukt_core::ids::SessionRef;
+    use instrukt_runner::runtime::SessionState;
+    use jiff::{SignedDuration, Timestamp};
+
+    #[test]
+    fn healthy_wait_tracker_respects_grace_throttle_and_detail_changes() {
+        let session: SessionRef = "t3:thread-busy".parse().unwrap();
+        let running = HealthyWait {
+            session: session.clone(),
+            state: SessionState::Running,
+            native_status: "running".into(),
+        };
+        let needs_input = HealthyWait {
+            session,
+            state: SessionState::NeedsInput,
+            native_status: "waiting_for_approval".into(),
+        };
+        let t0: Timestamp = "2026-12-21T14:00:00Z".parse().unwrap();
+        let mut tracker = HealthyWaitTracker::default();
+
+        assert!(tracker.observe(t0, Some(&running)).is_none());
+        assert!(
+            tracker
+                .observe(
+                    t0 + HEALTHY_WAIT_WARN_AFTER - SignedDuration::from_secs(1),
+                    Some(&running),
+                )
+                .is_none()
+        );
+
+        let (waited, note) = tracker
+            .observe(t0 + HEALTHY_WAIT_WARN_AFTER, Some(&running))
+            .expect("should warn at grace threshold");
+        assert_eq!(waited, HEALTHY_WAIT_WARN_AFTER.as_secs());
+        assert!(note.contains("state: running") && note.contains("native_status: running"));
+
+        assert!(
+            tracker
+                .observe(
+                    t0 + HEALTHY_WAIT_WARN_AFTER + HEALTHY_WAIT_WARN_INTERVAL
+                        - SignedDuration::from_secs(1),
+                    Some(&running),
+                )
+                .is_none()
+        );
+
+        let (_, changed_note) = tracker
+            .observe(
+                t0 + HEALTHY_WAIT_WARN_AFTER + SignedDuration::from_secs(5),
+                Some(&needs_input),
+            )
+            .expect("state change should report immediately");
+        assert!(
+            changed_note.contains("state: needs-input")
+                && changed_note.contains("native_status: waiting_for_approval")
+        );
+
+        assert!(
+            tracker
+                .observe(
+                    t0 + HEALTHY_WAIT_WARN_AFTER
+                        + SignedDuration::from_secs(5)
+                        + HEALTHY_WAIT_WARN_INTERVAL,
+                    Some(&needs_input),
+                )
+                .is_some()
+        );
+
+        tracker.reset();
+        assert!(
+            tracker
+                .observe(t0 + SignedDuration::from_secs(200), Some(&running))
+                .is_none()
+        );
+    }
 }
