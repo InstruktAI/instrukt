@@ -545,6 +545,7 @@ fn deliver_group_turn(
             registration: Some(reg),
             reply_reference: Some(reply_ref),
         },
+        visitor_trigger: None,
     };
     let delivery = KeyedDelivery {
         payload: serde_json::to_vec(&wire)?,

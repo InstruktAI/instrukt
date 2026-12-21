@@ -46,12 +46,13 @@ connectors.slack (object, optional) — Each company's workspace has its own Sla
       org_deploy_enabled: false
       socket_mode_enabled: true
       token_rotation_enabled: false
-connectors.slack.admit (one of: members | admins_only, optional, default "members") — who is admitted to address this connector
+connectors.slack.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
 connectors.slack.app_token (${NAME} secret reference, required) — the app-level token with the scope `connections:write`, generated in the Slack app's settings; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.slack.bot_token (${NAME} secret reference, required) — the bot token Slack issues when the app is installed to the workspace; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.slack.context_messages (integer, optional, default 30) — the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted
 connectors.slack.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.slack.kind (one of: slack, optional, default "slack") — registered connector kind; defaults to the map key when omitted
+connectors.slack.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
 connectors.slack.purpose (string, optional) — short plain-language description of what this agent handles
 connectors.slack.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
 connectors.slack.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
@@ -145,13 +146,14 @@ connectors.teams (object, optional) — Each named Teams connector uses its own 
 connectors.teams.admin_group_ids (list of string, optional) — Entra security-enabled group object IDs whose current full tenant members qualify as company administrators
 connectors.teams.admin_role_ids (list of string, optional) — Entra directory role definition IDs whose active assignments designate company administrators
 connectors.teams.admin_role_scope (string, optional, default "/") — Entra directory scope for active admin role assignments (defaults to tenant-wide `/`)
-connectors.teams.admit (one of: members | admins_only, optional, default "members") — who is admitted to address this connector
+connectors.teams.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
 connectors.teams.allowed_site_ids (list of string, optional) — Pinned SharePoint site IDs granted Sites.Selected read access for channel file resolution
 connectors.teams.app_id (string, required) — Single-tenant Entra application (client) and Azure Bot Microsoft App ID (GUID)
 connectors.teams.app_secret (${NAME} secret reference, required) — Entra client secret for the bot application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.teams.context_messages (integer, optional, default 25) — the largest number of earlier discussion messages that accompany an addressed message: a positive whole number; 25 when omitted
 connectors.teams.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.teams.kind (one of: teams, optional, default "teams") — registered connector kind; defaults to the map key when omitted
+connectors.teams.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
 connectors.teams.purpose (string, optional) — short plain-language description of what this agent handles
 connectors.teams.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
 connectors.teams.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
@@ -162,12 +164,13 @@ connectors.teams.site_reader_private_key (${NAME} secret reference, optional) �
 connectors.teams.tenant_id (string, required) — Microsoft Entra tenant ID (GUID) that owns this Teams workspace and bot registration
 connectors.<name> (union, optional)
 connectors.<name> (object, optional) — a further `slack` connector under its own name; set it up as `connectors.slack` shows
-connectors.<name>.admit (one of: members | admins_only, optional, default "members") — who is admitted to address this connector
+connectors.<name>.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
 connectors.<name>.app_token (${NAME} secret reference, required) — the app-level token with the scope `connections:write`, generated in the Slack app's settings; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.bot_token (${NAME} secret reference, required) — the bot token Slack issues when the app is installed to the workspace; an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.context_messages (integer, optional, default 30) — the largest number of earlier messages that accompany an addressed message: a positive whole number; 30 when omitted
 connectors.<name>.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.<name>.kind (one of: slack, required, default "slack") — registered connector kind; defaults to the map key when omitted
+connectors.<name>.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
 connectors.<name>.purpose (string, optional) — short plain-language description of what this agent handles
 connectors.<name>.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
 connectors.<name>.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
@@ -175,13 +178,14 @@ connectors.<name> (object, optional) — a further `teams` connector under its o
 connectors.<name>.admin_group_ids (list of string, optional) — Entra security-enabled group object IDs whose current full tenant members qualify as company administrators
 connectors.<name>.admin_role_ids (list of string, optional) — Entra directory role definition IDs whose active assignments designate company administrators
 connectors.<name>.admin_role_scope (string, optional, default "/") — Entra directory scope for active admin role assignments (defaults to tenant-wide `/`)
-connectors.<name>.admit (one of: members | admins_only, optional, default "members") — who is admitted to address this connector
+connectors.<name>.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
 connectors.<name>.allowed_site_ids (list of string, optional) — Pinned SharePoint site IDs granted Sites.Selected read access for channel file resolution
 connectors.<name>.app_id (string, required) — Single-tenant Entra application (client) and Azure Bot Microsoft App ID (GUID)
 connectors.<name>.app_secret (${NAME} secret reference, required) — Entra client secret for the bot application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.context_messages (integer, optional, default 25) — the largest number of earlier discussion messages that accompany an addressed message: a positive whole number; 25 when omitted
 connectors.<name>.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
 connectors.<name>.kind (one of: teams, required, default "teams") — registered connector kind; defaults to the map key when omitted
+connectors.<name>.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
 connectors.<name>.purpose (string, optional) — short plain-language description of what this agent handles
 connectors.<name>.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
 connectors.<name>.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)

@@ -1765,6 +1765,7 @@ fn jailed_command_proxy_retrieves_only_public_docs_and_suppresses_local_paths() 
         .unwrap();
     }
 
+    let handover_slot = std::sync::Mutex::new(None);
     let ctx = ProxyContext {
         home: &home,
         env: &runtime_env,
@@ -1779,7 +1780,9 @@ fn jailed_command_proxy_retrieves_only_public_docs_and_suppresses_local_paths() 
         attempt: 1,
         provider: "openrouter",
         model: "google/gemini-2.5-flash",
+        verified_email: None,
         verified_customer: None,
+        handover_slot: &handover_slot,
         mcp_executor: &mcp_exec,
         meter: None,
         activity: &sink,

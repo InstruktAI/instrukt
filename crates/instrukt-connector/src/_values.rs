@@ -483,11 +483,60 @@ pub struct AnswerReceipt {
     pub posted_at: Option<Timestamp>,
 }
 
+/// Typed delivery disposition carried by [`AnswerError`] so callers can
+/// distinguish closed channels / expired reply windows from transient or
+/// ambiguous transport failures without string matching.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AnswerDisposition {
+    /// Transient failure, rate limit, timeout, unknown acceptance, or other
+    /// refusal where email fallback must not run.
+    #[default]
+    Other,
+    /// Provider explicitly refused delivery because the channel's customer-
+    /// service reply window has expired (for example WhatsApp's 24-hour window).
+    ReplyWindowExpired,
+    /// Provider explicitly refused delivery because the visitor's channel
+    /// session is closed or disconnected (for example a closed website chat).
+    ChannelClosed,
+}
+
+impl AnswerDisposition {
+    /// Whether this disposition allows late-reply fallback to a verified email
+    /// address when zero pieces of the reply were delivered.
+    pub fn allows_email_fallback(self) -> bool {
+        matches!(self, Self::ReplyWindowExpired | Self::ChannelClosed)
+    }
+}
+
 /// The result of an unsuccessful attempt to post.
 #[derive(Debug, thiserror::Error)]
 #[error("{cause}")]
 pub struct AnswerError {
     pub cause: String,
+    pub disposition: AnswerDisposition,
+}
+
+impl AnswerError {
+    pub fn new(cause: impl Into<String>) -> Self {
+        Self {
+            cause: cause.into(),
+            disposition: AnswerDisposition::Other,
+        }
+    }
+
+    pub fn reply_window_expired(cause: impl Into<String>) -> Self {
+        Self {
+            cause: cause.into(),
+            disposition: AnswerDisposition::ReplyWindowExpired,
+        }
+    }
+
+    pub fn channel_closed(cause: impl Into<String>) -> Self {
+        Self {
+            cause: cause.into(),
+            disposition: AnswerDisposition::ChannelClosed,
+        }
+    }
 }
 
 /// Receipt returned after posting a private direct message to a user.

@@ -95,6 +95,13 @@ pub enum ActivityEvent {
         summary: String,
         timestamp: String,
     },
+    VerificationCompleted {
+        conversation_id: String,
+        company: String,
+        connector: String,
+        channel_ref: String,
+        timestamp: String,
+    },
 }
 
 /// Sink receiving real-time jailed turn activity frames.
@@ -187,6 +194,9 @@ impl NatsActivitySink {
             }
             | ActivityEvent::Failed {
                 conversation_id, ..
+            }
+            | ActivityEvent::VerificationCompleted {
+                conversation_id, ..
             } => activity_subject(conversation_id),
         };
         let payload = serde_json::to_vec(event).map_err(|e| NatsError::Failed {
@@ -241,6 +251,29 @@ pub fn connect_local_activity_sink(home: &Home) -> Option<NatsActivitySink> {
             None
         }
     }
+}
+
+/// Best-effort emits a `VerificationCompleted` frame onto local
+/// `INSTRUKT_JAILED_ACTIVITY` (keyed by `channel_ref` so live channel stream
+/// listeners such as `website-chat-widget` can resume in place without ever
+/// placing visitor email addresses on the NATS bus).
+pub fn emit_verification_completed(
+    home: &Home,
+    company: &str,
+    connector: &str,
+    channel_ref: &str,
+    now: Timestamp,
+) {
+    let Some(sink) = connect_local_activity_sink(home) else {
+        return;
+    };
+    sink.emit(ActivityEvent::VerificationCompleted {
+        conversation_id: channel_ref.to_owned(),
+        company: company.to_owned(),
+        connector: connector.to_owned(),
+        channel_ref: channel_ref.to_owned(),
+        timestamp: now_iso(now),
+    });
 }
 
 /// Forwards each activity event to a primary caller sink and an optional

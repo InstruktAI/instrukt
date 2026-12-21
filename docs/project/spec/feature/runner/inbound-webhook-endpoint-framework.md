@@ -50,6 +50,11 @@ belongs to MCP access
 sign-in return (`/hooks/inbound/sign-in/<return id>`), which takes a `GET` or a
 same-origin form `POST` from the return page, verifies no webhook signature,
 publishes no event, and never logs its query, form, code, state, or ID token.
+Likewise, `/hooks/inbound/helpdesk/verify/<token>` belongs to public visitor
+assistance (`project/instrukt/spec/feature/company/visitor-assistance`): it
+takes `GET` or `POST` (rejecting `HEAD` and other methods), verifies no webhook
+signature, never logs tokens or emails, consumes single-use hashed verification
+tokens in `state/helpdesk.db`, and publishes no domain event.
 An undeclared domain, an unregistered project or a company without a home has
 no endpoint, even with valid signing material. An empty map creates none.
 Declared sources are served only on the designated ingress computer when

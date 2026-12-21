@@ -201,3 +201,104 @@ fn cli_helpdesk_export_and_erase_wipe_bytes_without_touching_state_db_or_activit
     assert!(after_json["turns"].as_array().unwrap().is_empty());
     assert!(after_json["steps"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn cli_helpdesk_list_resume_and_erase_by_channel() {
+    let env = TestEnv::new();
+    let home = Home::at_user_home(env.home().to_path_buf());
+    let company_dir = home.company_dir(&instrukt_core::ids::ProjectSlug::parse("acme").unwrap());
+    std::fs::create_dir_all(&company_dir).unwrap();
+    std::fs::write(
+        company_dir.join(instrukt_core::config::COMPANY_DOCUMENT),
+        format!(
+            "schema_version: {}\ncompany: acme\n",
+            instrukt_core::config::COMPANY_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+
+    {
+        let mut db = StoreDb::open(&helpdesk_store(&home)).unwrap();
+        db.enable_secure_delete().unwrap();
+        db.write(|tx| -> Result<(), instrukt_core::state_db::StoreError> {
+            tx.execute(
+                "INSERT INTO helpdesk_channels
+                     (channel_ref, company, connector, conversation, sender_id, state, verified_email, verified_at, created_at, updated_at)
+                 VALUES ('hdch_verified01', 'acme', 'chat_a', 'conv-1', 'u1', 'handed_over', 'alex@example.test', '2026-12-21T09:00:00Z', '2026-12-21T09:00:00Z', '2026-12-21T09:05:00Z')",
+                [],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO helpdesk_channels
+                     (channel_ref, company, connector, conversation, sender_id, state, created_at, updated_at)
+                 VALUES ('hdch_unver02', 'acme', 'chat_a', 'conv-2', 'u2', 'awaiting_human', '2026-12-21T09:00:00Z', '2026-12-21T09:02:00Z')",
+                [],
+            )
+            .unwrap();
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    let list_out = env
+        .run(
+            env.home(),
+            ["helpdesk", "list", "--company", "acme", "--json"],
+        )
+        .success();
+    let listed: serde_json::Value = serde_json::from_slice(&list_out.get_output().stdout).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 2);
+
+    // Resuming an unverified channel fails closed.
+    env.run(
+        env.home(),
+        [
+            "helpdesk",
+            "resume",
+            "--company",
+            "acme",
+            "--channel",
+            "hdch_unver02",
+        ],
+    )
+    .failure();
+
+    // Resuming a handed-over verified channel transitions it back to verified.
+    let resume_out = env
+        .run(
+            env.home(),
+            [
+                "helpdesk",
+                "resume",
+                "--company",
+                "acme",
+                "--channel",
+                "hdch_verified01",
+                "--json",
+            ],
+        )
+        .success();
+    let resumed: serde_json::Value =
+        serde_json::from_slice(&resume_out.get_output().stdout).unwrap();
+    assert_eq!(resumed["state"], "verified");
+
+    // Erasing a never-verified human-only visitor channel by opaque --channel ref works cleanly.
+    let erase_out = env
+        .run(
+            env.home(),
+            [
+                "helpdesk",
+                "erase",
+                "--company",
+                "acme",
+                "--channel",
+                "hdch_unver02",
+                "--json",
+            ],
+        )
+        .success();
+    let erased: serde_json::Value = serde_json::from_slice(&erase_out.get_output().stdout).unwrap();
+    assert_eq!(erased["channels_deleted"], 1);
+    assert_eq!(erased["vacuumed"], true);
+    assert!(!home.activity_db_file().exists());
+}

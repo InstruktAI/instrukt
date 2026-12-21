@@ -13,7 +13,8 @@ rebased floor fails closed rather than migrating in place:
 | `state/instrukt.db` | `62` (retains migrations `63`–`68`) | `68` |
 | Global `~/.instrukt/instrukt.yaml` | `17` | `18` |
 | Project `instrukt.yaml` | `8` | `9` |
-| Company `company.yaml` | `7` | `11` |
+| Company `company.yaml` | `7` | `12` |
+| Dedicated help-desk store `state/helpdesk.db` | `1` (retains migration `2`) | `2` |
 | Agents `~/.instrukt/agents.yaml` | `5` (overrides-only) | `5` |
 | Published docs index `state/index.yaml` | `4` | `4` |
 
@@ -41,6 +42,18 @@ rebased floor fails closed rather than migrating in place:
    deleted safely. Earlier `backups/pre-migrate-*` copies that still hold
    pre-v56 plaintext credentials continue to be detected and encrypted in place
    by `instrukt install`.
+
+### Company `company.yaml` v12 and `state/helpdesk.db` v2 (public visitor assistance)
+
+Company schema v12 adds `admit: public_visitors`, optional per-connector
+`procedure` overrides on `public_visitors` connectors, and visitor-assistance
+settings under `helpdesk` (`assistant_name`, `owner_name`, `daily_message_cap`,
+`quiet_window`, `verification_ttl`, `procedure`, `handover`,
+`customer_lookup`). Existing v7–v11 `company.yaml` documents convert forward in
+memory without manual edits. `state/helpdesk.db` migrates forward cleanly from
+v1 to v2 during `instrukt install` (adding `helpdesk_channels`,
+`helpdesk_verification_tokens`, `helpdesk_email_throttles`,
+`helpdesk_daily_usage`, and `helpdesk_processed_messages`).
 
 ### Shipped roles take Claude Opus 5.5 in place of Claude Fable 5.2
 

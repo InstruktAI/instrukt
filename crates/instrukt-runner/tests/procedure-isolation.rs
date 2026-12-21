@@ -939,6 +939,7 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             server: &ProjectSlug::parse("signin-only").unwrap(),
             tool: "get_order_status",
             arguments: json!({}),
+            verified_email: None,
             verified_customer: None,
             meter: None,
         })
@@ -955,6 +956,7 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             server: &ProjectSlug::parse("member-only").unwrap(),
             tool: "get_order_status",
             arguments: json!({}),
+            verified_email: None,
             verified_customer: None,
             meter: None,
         })

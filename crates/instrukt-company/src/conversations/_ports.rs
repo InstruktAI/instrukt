@@ -568,18 +568,25 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             meter: self.meter.clone(),
         });
         let transcriber = Arc::new(OpenAiTranscriber::new(gate, self.meter.clone()));
-        Ok(Arc::new(ConversationHandler::new(HandlerArgs {
-            home: cx.home,
-            current: cx.current,
-            connectors,
-            ephemeral,
-            transcriber,
-            alert_ports: Some(alert_ports),
-            env: cx.env,
-            runtimes: Arc::new(cx.runtimes),
-            clock: cx.clock,
-            session_attribution: cx.session_attribution,
-        })))
+        let visitor_deps = super::_visitor::VisitorRuntimeDeps {
+            meter: self.meter.clone(),
+            ..Default::default()
+        };
+        Ok(Arc::new(
+            ConversationHandler::new(HandlerArgs {
+                home: cx.home,
+                current: cx.current,
+                connectors,
+                ephemeral,
+                transcriber,
+                alert_ports: Some(alert_ports),
+                env: cx.env,
+                runtimes: Arc::new(cx.runtimes),
+                clock: cx.clock,
+                session_attribution: cx.session_attribution,
+            })
+            .with_visitor_deps(visitor_deps),
+        ))
     }
 
     fn status(&self, home: &Home, now: Timestamp) -> Result<serde_json::Value, CompanyError> {

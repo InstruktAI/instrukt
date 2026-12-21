@@ -4,6 +4,7 @@ mod _admission;
 mod _conversations;
 mod _feedback;
 mod _github;
+mod _helpdesk;
 mod _protocol;
 
 use std::collections::BTreeMap;
@@ -28,6 +29,7 @@ use crate::events::{
 };
 
 pub use _github::{GithubView, github_view};
+pub use _helpdesk::{HELPDESK_VERIFY_PREFIX, handle_helpdesk_verify_request};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WebhookError {
@@ -124,7 +126,12 @@ pub fn serve_prepared(request: ServeRequest<'_>) -> Result<(), WebhookError> {
                     .resolve(home, &SecretSource::Company(name.clone()))
                     .map_err(|error| error.to_string())?;
             }
-            Ok(!sources.is_empty())
+            let has_public_visitors = config.connectors().is_ok_and(|conns| {
+                conns
+                    .iter()
+                    .any(|c| c.admit == instrukt_core::config::ConnectorAdmit::PublicVisitors)
+            });
+            Ok(!sources.is_empty() || has_public_visitors)
         })();
         match declaration {
             Ok(enabled) => demand |= enabled,
@@ -525,6 +532,15 @@ fn is_hex_128(text: &str) -> bool {
 
 fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -> HttpReply {
     let url = request.url();
+    if url.starts_with(HELPDESK_VERIFY_PREFIX) {
+        let (status, headers, body) =
+            handle_helpdesk_verify_request(home, request.method().as_str(), url, now);
+        return HttpReply {
+            status,
+            body,
+            headers,
+        };
+    }
     if url.starts_with(SIGN_IN_RETURN_PREFIX) {
         let mut reply = receive_sign_in(home, request);
         // Every reply on the sign-in return path carries no-store, no-referrer,

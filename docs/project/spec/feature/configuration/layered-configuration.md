@@ -518,16 +518,30 @@ definitions (`executable`, optional `customer_env`, `reject_customer_flags`,
 listing an unsupported provider or relative executable path is a validation
 finding.
 
-`helpdesk` (company home only, introduced in company schema v11; additive
-forward conversion from v7–v10) configures per-company help-desk lifecycle
-settings under `helpdesk.retention`: optional `conversations` (default `90d`,
+`helpdesk` (company home only, introduced in company schema v11 and extended
+for visitor assistance in company schema v12; additive forward conversion from
+v7–v11) configures per-company public help-desk settings: optional
+`assistant_name`, `owner_name`, `daily_message_cap` (positive integer, default
+`20` automated jailed turns per canonical verified email per UTC day across
+channels), `quiet_window` (default `30m`), `verification_ttl` (default `30m`),
+`procedure` (default `company/procedure/public-help-desk`), `handover`
+(either `{connector, target}` referencing a declared internal `slack` or
+`teams` connector — never `public_visitors`, WhatsApp, or Telegram — or
+`{email}` for transactional SMTP delivery), optional `customer_lookup`
+(`{server, tool, email_arg}` referencing a declared company MCP server with
+company service `login` rather than interactive member sign-in), and tiered
+`helpdesk.retention` windows: optional `conversations` (default `90d`,
 inactivity window after last conversation activity), optional `tool_steps`
 (default `30d`, must not exceed `conversations`), and optional `verified_links`
 (default `180d`, independent retention window for verified-channel links).
-Each window uses the whole-unit duration grammar (`[1-9][0-9]*[smhdw]`, finite
-spans only). Declaring `helpdesk` outside `company.yaml`, setting a non-finite
-or malformed duration, or setting `tool_steps` longer than `conversations` is a
-validation finding (`project/instrukt/spec/feature/runner/procedure-isolation`).
+Each duration uses the whole-unit duration grammar (`[1-9][0-9]*[smhdw]`, finite
+spans only). Connectors declaring `admit: public_visitors` may also declare an
+optional per-connector `procedure` override and require valid `jailed_runtime`,
+valid outbound `email`, valid `helpdesk`, and a delivered published jailed
+procedure in company reach; missing or invalid prerequisites withhold only
+public visitor assistance fail-closed without rejecting unrelated company
+capabilities (`project/instrukt/spec/feature/company/visitor-assistance`,
+`project/instrukt/spec/feature/runner/procedure-isolation`).
 
 Runtime choice is global-only: a cloned repository does not decide which runtime
 executes on the machine. Procedures run checks as the project documents them;

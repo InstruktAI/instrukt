@@ -934,9 +934,7 @@ impl Connector for Slack {
         self.api
             .answer(conversation, part, origin)
             .await
-            .map_err(|error| AnswerError {
-                cause: error.to_string(),
-            })
+            .map_err(|error| AnswerError::new(error.to_string()))
     }
 
     async fn turn_away(

@@ -327,10 +327,8 @@ fn upgrade_boundary_migrates_v67_jailed_rows_to_helpdesk_db_and_drops_legacy_tab
         "state/helpdesk.db must be created when v67 rows exist"
     );
     assert_eq!(Store::state(&home).stored_schema()?, Some(68));
-    assert_eq!(
-        instrukt_runner::jailed::helpdesk_store(&home).stored_schema()?,
-        Some(1)
-    );
+    let hd_store = instrukt_runner::jailed::helpdesk_store(&home);
+    assert_eq!(hd_store.stored_schema()?, Some(hd_store.schema.version()));
 
     // Pre-migration backup was written before migration.
     let backups_dir = home.root().join("backups");

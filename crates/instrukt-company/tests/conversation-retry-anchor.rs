@@ -114,9 +114,7 @@ impl Connector for StubConnector {
         _origin: Option<&instrukt_connector::PostOrigin>,
         _context: instrukt_connector::RequestContext<'_>,
     ) -> Result<AnswerReceipt, AnswerError> {
-        Err(AnswerError {
-            cause: "unused in reattached retry test".into(),
-        })
+        Err(AnswerError::new("unused in reattached retry test"))
     }
 
     async fn turn_away(
@@ -315,6 +313,7 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
             registration: None,
             reply_reference: None,
         },
+        visitor_trigger: None,
     };
     let make_delivery = |delivered| KeyedDelivery {
         payload: serde_json::to_vec(&wire).unwrap(),

@@ -123,19 +123,30 @@ missing tool list refuses launch before any container starts.
   (`verified_links`, default `180d`). Whenever rows are deleted, a crash-safe
   reclaim marker ensures `VACUUM` and `PRAGMA wal_checkpoint(TRUNCATE)` run so
   erased personal data does not linger in SQLite freelist or WAL pages.
-- **GDPR right-to-erasure and right-of-access CLI:**
+- **GDPR right-to-erasure, right-of-access, and operator hand-over CLI:**
+  `instrukt helpdesk list --company <slug>` lists visitor channels from
+  `state/helpdesk.db`. `instrukt helpdesk reply --company <slug> --channel
+  <ref> --text <text|->` delivers a human reply back to the visitor's channel
+  (falling back to the visitor's active verified email via `mail-delivery` only
+  when zero pieces were delivered and the connector explicitly reported
+  `ReplyWindowExpired` or `ChannelClosed`). `instrukt helpdesk resume --company
+  <slug> --channel <ref>` explicitly resumes automated jailed handling for a
+  handed-over verified channel.
   `instrukt helpdesk export --company <slug> --email <addr>` exports all
-  matching conversations, turns, and tool steps from one read-only snapshot of
-  `state/helpdesk.db` (trimmed case-insensitive email match).
-  `instrukt helpdesk erase --company <slug> --email <addr>` atomically deletes
-  all matching conversations (cascading to every turn and step in those
-  conversations, including pre-verification turns) and associated help-desk
-  records in `state/helpdesk.db` without touching `state/instrukt.db`,
-  immediately runs `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)` so erased
-  personal data is wiped from disk pages, and best-effort purges matching
-  conversation subjects from local `INSTRUKT_JAILED_ACTIVITY`. Both commands
-  are excluded from `state/activity.db` governed-action logging so visitor
-  emails are not written into evaluation logs.
+  matching conversations, turns, tool steps, verified channels, and daily usage
+  from one consistent read-only snapshot transaction of `state/helpdesk.db`
+  (trimmed case-insensitive email match).
+  `instrukt helpdesk erase --company <slug> (--email <addr> | --channel <ref>)`
+  atomically deletes all matching conversations (cascading to every turn and
+  step in those conversations, including pre-verification turns) and associated
+  help-desk records (channels, verification tokens, email throttles, daily
+  usage, processed-message markers) in `state/helpdesk.db` without touching
+  `state/instrukt.db`, immediately runs `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)`
+  so erased personal data is wiped from disk pages, and best-effort purges
+  matching conversation subjects from local `INSTRUKT_JAILED_ACTIVITY`. All
+  `instrukt helpdesk` commands are excluded from `state/activity.db`
+  governed-action logging so visitor emails are not written into evaluation
+  logs.
 
 ### Guest-side command proxy
 
@@ -162,15 +173,28 @@ missing tool list refuses launch before any container starts.
   enforces each procedure's declared list under the same shell-free,
   identity-bound, and audited rules.
 
-### Verified customer identity binding
+- **Deterministic help-desk hand-over tool (`cli: helpdesk-hand-over`):** A
+  jailed procedure (including the shipped `company/procedure/public-help-desk`)
+  may declare `- cli: helpdesk-hand-over` in `jail.tools`. The slug
+  `helpdesk-hand-over` is reserved by the guest command proxy (cannot be
+  overridden in `jailed_runtime.cli_tools`), executes in-process with zero
+  subprocess, accepts only an optional short `reason`, is audited pre-execution
+  in `helpdesk_steps`, and terminates automated execution for that turn so
+  provider disconnects after hand-over cannot trigger failover or duplicate
+  notifications.
 
-When a jailed turn executes on behalf of a verified customer (or an
-unauthenticated visitor), the guest-side runner records the verified customer
-identity for that active turn in guest-owned state before the turn begins.
-The command proxy binds that recorded verified identity to every proxied
-command invocation as trusted execution context. Arguments supplied by the
-jailed agent cannot select, override, or impersonate another customer; an
-invocation attempting to supply a conflicting customer selector is refused.
+### Verified visitor and customer identity binding
+
+When a jailed turn executes on behalf of a verified visitor (with or without a
+matched company customer record) or an unauthenticated visitor, the guest-side
+runner records the verified email and any matched customer identity for that
+active turn in guest-owned state before the turn begins, checks it against the
+conversation's bound email on every turn, and persists it across conversation,
+turn, and step audit rows. The command proxy binds that recorded verified
+identity to every proxied command invocation as trusted execution context.
+Arguments supplied by the jailed agent cannot select, override, or impersonate
+another person; an invocation attempting to supply a conflicting customer
+selector is refused.
 
 ### Call audit log and live activity stream
 

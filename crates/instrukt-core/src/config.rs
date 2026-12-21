@@ -84,7 +84,7 @@ pub use _company::{DeclaredCompanyProcedure, Member, Members};
 pub use _company_document::{COMPANY_DOCUMENT, write_company_settings};
 pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
-    install_connector_declarations,
+    install_connector_declarations, withholds_visitor_admission,
 };
 pub use _conversation_routes::{
     AdmittedConversationRoute, AdmittedRouteDelivery, AdmittedRoutePairing,
@@ -117,9 +117,12 @@ pub use _generation::{
 };
 pub use _github_org::{GITHUB_ORG_KEY, admit_github_org};
 pub use _helpdesk::{
-    DEFAULT_HELPDESK_CONVERSATIONS_RETENTION_SECS, DEFAULT_HELPDESK_TOOL_STEPS_RETENTION_SECS,
-    DEFAULT_HELPDESK_VERIFIED_LINKS_RETENTION_SECS, HELPDESK_KEY, HelpdeskConfig,
-    HelpdeskRetentionConfig,
+    DEFAULT_HELPDESK_CONVERSATIONS_RETENTION_SECS, DEFAULT_HELPDESK_DAILY_MESSAGE_CAP,
+    DEFAULT_HELPDESK_QUIET_WINDOW_SECS, DEFAULT_HELPDESK_TOOL_STEPS_RETENTION_SECS,
+    DEFAULT_HELPDESK_VERIFICATION_TTL_SECS, DEFAULT_HELPDESK_VERIFIED_LINKS_RETENTION_SECS,
+    DEFAULT_PUBLIC_HELPDESK_PROCEDURE, HELPDESK_KEY, HelpdeskConfig, HelpdeskCustomerLookupConfig,
+    HelpdeskHandoverConfig, HelpdeskRetentionConfig, INTERNAL_HANDOVER_CONNECTOR_KINDS,
+    withholds_helpdesk,
 };
 pub use _identity::{
     COMPANY_NAME_KEY, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, CompanyName,
@@ -129,6 +132,7 @@ pub use _identity::{
 pub use _jailed::{
     DEFAULT_JAILED_IMAGE, DEFAULT_REJECTED_CUSTOMER_FLAGS, JAILED_RUNTIME_KEY, JailedCliTool,
     JailedProviderCandidate, JailedRuntimeConfig, SUPPORTED_JAILED_PROVIDERS,
+    withholds_jailed_runtime,
 };
 pub use _layer::{
     CONFIG_FILE_NAME, InitOutcome, Layer, LayerInspection, MigrationOutcome, Revision,

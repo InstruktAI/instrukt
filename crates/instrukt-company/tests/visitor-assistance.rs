@@ -1,0 +1,1934 @@
+//! Spec-bound integration tests for channel-neutral public visitor assistance
+//! (`project/instrukt/spec/feature/company/visitor-assistance`, `UC-VA1`–`UC-VA6`).
+//!
+//! Exercises real `ConversationHandler`, real `state/helpdesk.db` v2, real
+//! `handle_helpdesk_verify_request`, real `instrukt_company::mail` over live
+//! loopback TLS SMTP, real `JailedRuntime` proxy/audit/failover, and real
+//! `send_helpdesk_reply` / `resume_automated_handling` / `status_at`.
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use instrukt_company::RegisteredKind;
+use instrukt_company::connector_host::Connectors;
+use instrukt_company::conversations::{
+    ConversationHandler, DAILY_CAP_REACHED_NOTICE, HelpdeskReplyRequest, HelpdeskReplyTransport,
+    InboundConversationMessage, PublicVisitorHandlerArgs, VERIFICATION_EMAIL_SENT_NOTICE,
+    VISITOR_UNAVAILABLE_NOTICE, VisitorRuntimeDeps, VisitorTrigger, send_helpdesk_reply, status_at,
+};
+use instrukt_connector::{
+    Admission, AnswerError, AnswerReceipt, CallMode, CapturedSource, Connector, ConnectorError,
+    ContextSelector, Declaration, Declared, DirectMessageError, DirectMessageReceipt, Field, Inbox,
+    Incoming, Kind, Limits, Place, PostOrigin, RequestContext, ResolvedTarget, Rule,
+    SecretResolver, TargetError, TargetKind, TargetSpec, Transport,
+};
+use instrukt_core::config::{
+    Admitted, COMPANY_DOCUMENT, COMPANY_SCHEMA_VERSION, Current, Env, GLOBAL_SCHEMA_VERSION,
+    SecretSource, install_connector_declarations, set_secret_in,
+};
+use instrukt_core::docs::{JailDocsOp, JailSpec, JailTool};
+use instrukt_core::fsx;
+use instrukt_core::home::Home;
+use instrukt_core::ids::{ProjectSlug, SnippetId};
+use instrukt_core::index::{GlobalIndex, IndexEntry, IndexScope};
+use instrukt_outside::{CallMeter, Gate};
+use instrukt_runner::consumers::{KeyedDelivery, KeyedHandler, KeyedOutcome};
+use instrukt_runner::jailed::{
+    AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec, ContainerDriver,
+    GatewayFailureKind, HelpdeskStore, JailedRuntime, McpToolCallRequest, McpToolExecutor,
+    ProxyCallRequest, RecordingActivitySink, VisitorChannelState, list_channels, load_channel,
+    resume_automated_handling,
+};
+use instrukt_runner::runtime::RuntimeRegistry;
+use instrukt_runner::webhooks::{HELPDESK_VERIFY_PREFIX, handle_helpdesk_verify_request};
+use jiff::{SignedDuration, Timestamp};
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+use rustls::ServerConfig;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tokio_rustls::TlsAcceptor;
+
+type TestResult<T = ()> = Result<T, Box<dyn Error>>;
+
+// ---------------------------------------------------------------------
+// Connector declarations & in-memory channel fakes
+// ---------------------------------------------------------------------
+
+static SLACK_DECL: Declaration = Declaration {
+    key: "slack",
+    transport: Transport::Connection,
+    message_chars: 4000,
+    setup: "Internal Slack connector fixture.",
+    manifest: None,
+    fields: &[Field {
+        name: "bot_token",
+        rule: Rule::SecretReference {
+            required: true,
+            source: "Slack bot token",
+        },
+    }],
+};
+
+static CHAT_A_DECL: Declaration = Declaration {
+    key: "chat_a",
+    transport: Transport::Connection,
+    message_chars: 500,
+    setup: "Public customer channel A fixture.",
+    manifest: None,
+    fields: &[Field {
+        name: "channel_token",
+        rule: Rule::SecretReference {
+            required: true,
+            source: "Channel A token",
+        },
+    }],
+};
+
+static CHAT_B_DECL: Declaration = Declaration {
+    key: "chat_b",
+    transport: Transport::Connection,
+    message_chars: 500,
+    setup: "Public customer channel B fixture.",
+    manifest: None,
+    fields: &[Field {
+        name: "channel_token",
+        rule: Rule::SecretReference {
+            required: true,
+            source: "Channel B token",
+        },
+    }],
+};
+
+static INSTALLED_DECLS: [&Declaration; 3] = [&SLACK_DECL, &CHAT_A_DECL, &CHAT_B_DECL];
+
+fn install_test_connectors() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| install_connector_declarations(&INSTALLED_DECLS));
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PostedMsg {
+    connector: String,
+    conversation: String,
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DirectMsg {
+    connector: String,
+    recipient: String,
+    text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextAnswerMode {
+    Ok,
+    ReplyWindowExpired,
+    ChannelClosed,
+    TransientError,
+    CloseAfterFirstPiece,
+}
+
+#[derive(Default)]
+struct ChannelRecorder {
+    posts: Mutex<Vec<PostedMsg>>,
+    direct_messages: Mutex<Vec<DirectMsg>>,
+    answer_mode: Mutex<BTreeMap<String, NextAnswerMode>>,
+    piece_calls: Mutex<BTreeMap<String, usize>>,
+}
+
+impl ChannelRecorder {
+    fn set_mode(&self, connector: &str, mode: NextAnswerMode) {
+        self.answer_mode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(connector.to_owned(), mode);
+        self.piece_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(connector.to_owned(), 0);
+    }
+
+    fn posts_for(&self, connector: &str) -> Vec<PostedMsg> {
+        self.posts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|m| m.connector == connector)
+            .cloned()
+            .collect()
+    }
+
+    fn direct_messages_for(&self, connector: &str) -> Vec<DirectMsg> {
+        self.direct_messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|m| m.connector == connector)
+            .cloned()
+            .collect()
+    }
+}
+
+struct FakeChannelConnector {
+    key: String,
+    limit: usize,
+    recorder: Arc<ChannelRecorder>,
+}
+
+#[async_trait]
+impl Connector for FakeChannelConnector {
+    fn limits(&self) -> Limits {
+        Limits {
+            message_chars: self.limit,
+            working_refresh: Some(Duration::from_secs(60)),
+        }
+    }
+
+    async fn listen(
+        &self,
+        _inbox: Arc<dyn Inbox>,
+        _shutdown: watch::Receiver<bool>,
+    ) -> Result<(), ConnectorError> {
+        Ok(())
+    }
+
+    async fn admit(&self, _sender: &str) -> Admission {
+        Admission::NotOwn
+    }
+
+    async fn capture(
+        &self,
+        _conversation: &str,
+        _message: &str,
+        text: &str,
+        _context: RequestContext<'_>,
+        _selector: &mut dyn ContextSelector,
+    ) -> Result<CapturedSource, ConnectorError> {
+        Ok(CapturedSource {
+            display: None,
+            fallback_label: None,
+            text: text.to_owned(),
+            selected_newest_first: Vec::new(),
+            attachments: None,
+        })
+    }
+
+    async fn answer(
+        &self,
+        conversation: &str,
+        part: &str,
+        _origin: Option<&PostOrigin>,
+        _context: RequestContext<'_>,
+    ) -> Result<AnswerReceipt, AnswerError> {
+        let mode = self
+            .recorder
+            .answer_mode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&self.key)
+            .copied()
+            .unwrap_or(NextAnswerMode::Ok);
+        let mut counts = self
+            .recorder
+            .piece_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let count = counts.entry(self.key.clone()).or_insert(0);
+        let current_idx = *count;
+        *count += 1;
+        drop(counts);
+
+        match mode {
+            NextAnswerMode::Ok => {}
+            NextAnswerMode::ReplyWindowExpired => {
+                return Err(AnswerError::reply_window_expired(
+                    "24-hour customer service window expired",
+                ));
+            }
+            NextAnswerMode::ChannelClosed => {
+                return Err(AnswerError::channel_closed("visitor chat tab closed"));
+            }
+            NextAnswerMode::TransientError => {
+                return Err(AnswerError::new("provider 503 rate limited"));
+            }
+            NextAnswerMode::CloseAfterFirstPiece if current_idx > 0 => {
+                return Err(AnswerError::channel_closed("closed mid-delivery"));
+            }
+            NextAnswerMode::CloseAfterFirstPiece => {}
+        }
+
+        self.recorder
+            .posts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(PostedMsg {
+                connector: self.key.clone(),
+                conversation: conversation.to_owned(),
+                text: part.to_owned(),
+            });
+        Ok(AnswerReceipt {
+            message_id: Some(format!("msg-{current_idx}")),
+            posted_at: None,
+        })
+    }
+
+    async fn turn_away(
+        &self,
+        _conversation: &str,
+        _text: &str,
+        _context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
+        Ok(())
+    }
+
+    async fn unavailable_notice(
+        &self,
+        _conversation: &str,
+        _member: &str,
+        _text: &str,
+        _context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
+        Ok(())
+    }
+
+    fn place(&self, conversation: &str, message: &str) -> Place {
+        Place(conversation.to_owned(), message.to_owned())
+    }
+
+    async fn status(
+        &self,
+        _place: &Place,
+        _text: Option<&str>,
+        _context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
+        Ok(())
+    }
+
+    async fn resolve_target(&self, spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {
+        match spec {
+            TargetSpec::Email(addr) => Ok(ResolvedTarget {
+                conversation: format!("dm:{addr}"),
+                display: addr.clone(),
+                kind: TargetKind::Direct {
+                    recipient: addr.clone(),
+                },
+            }),
+            TargetSpec::Channel(name) => Ok(ResolvedTarget {
+                conversation: format!("chan:{name}"),
+                display: format!("#{name}"),
+                kind: TargetKind::Channel,
+            }),
+            TargetSpec::Conversation(id) => Ok(ResolvedTarget {
+                conversation: id.clone(),
+                display: id.clone(),
+                kind: TargetKind::Channel,
+            }),
+        }
+    }
+
+    async fn direct_message(
+        &self,
+        recipient: &str,
+        text: &str,
+        _context: RequestContext<'_>,
+    ) -> Result<DirectMessageReceipt, DirectMessageError> {
+        self.recorder
+            .direct_messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(DirectMsg {
+                connector: self.key.clone(),
+                recipient: recipient.to_owned(),
+                text: text.to_owned(),
+            });
+        Ok(DirectMessageReceipt {
+            channel: Some(format!("dm:{recipient}")),
+            message_id: Some("dm-1".into()),
+        })
+    }
+}
+
+struct FakeConnectorsDir {
+    recorder: Arc<ChannelRecorder>,
+    clock: Arc<Mutex<Timestamp>>,
+}
+
+impl Connectors for FakeConnectorsDir {
+    fn open(
+        &self,
+        admitted: &Admitted,
+        company: &ProjectSlug,
+        key: &str,
+    ) -> Result<Box<dyn Connector>, ConnectorError> {
+        let declared = admitted
+            .company(company)
+            .and_then(|c| c.connectors.iter().find(|d| d.key == key))
+            .ok_or_else(|| ConnectorError::new(format!("unknown connector {key}")))?;
+        let limit = match declared.kind.as_str() {
+            "slack" => 4000,
+            _ => 500,
+        };
+        Ok(Box::new(FakeChannelConnector {
+            key: key.to_owned(),
+            limit,
+            recorder: Arc::clone(&self.recorder),
+        }))
+    }
+
+    fn ready(&self, _admitted: &Admitted, _company: &ProjectSlug, _key: &str) -> bool {
+        true
+    }
+
+    fn now(&self) -> Timestamp {
+        *self.clock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct FakeKind {
+    declaration: &'static Declaration,
+    recorder: Arc<ChannelRecorder>,
+}
+
+impl Kind for FakeKind {
+    fn declaration(&self) -> &'static Declaration {
+        self.declaration
+    }
+
+    fn open(
+        &self,
+        _company: &str,
+        connector: &str,
+        _declared: &Declared,
+        _secrets: &dyn SecretResolver,
+    ) -> Result<Box<dyn Connector>, ConnectorError> {
+        Ok(Box::new(FakeChannelConnector {
+            key: connector.to_owned(),
+            limit: self.declaration.message_chars,
+            recorder: Arc::clone(&self.recorder),
+        }))
+    }
+}
+
+static ACTIVE_REPLY_RECORDER: OnceLock<Mutex<Option<Arc<ChannelRecorder>>>> = OnceLock::new();
+
+fn build_fake_kind(decl: &'static Declaration) -> Result<Box<dyn Kind>, ConnectorError> {
+    let rec = ACTIVE_REPLY_RECORDER
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default();
+    Ok(Box::new(FakeKind {
+        declaration: decl,
+        recorder: rec,
+    }))
+}
+
+fn build_slack_kind(
+    _: &dyn Fn(&str) -> Option<String>,
+    _: Gate,
+    _: CallMeter,
+    _: &str,
+    _: CallMode,
+) -> Result<Box<dyn Kind>, ConnectorError> {
+    build_fake_kind(&SLACK_DECL)
+}
+
+fn build_chat_a_kind(
+    _: &dyn Fn(&str) -> Option<String>,
+    _: Gate,
+    _: CallMeter,
+    _: &str,
+    _: CallMode,
+) -> Result<Box<dyn Kind>, ConnectorError> {
+    build_fake_kind(&CHAT_A_DECL)
+}
+
+fn build_chat_b_kind(
+    _: &dyn Fn(&str) -> Option<String>,
+    _: Gate,
+    _: CallMeter,
+    _: &str,
+    _: CallMode,
+) -> Result<Box<dyn Kind>, ConnectorError> {
+    build_fake_kind(&CHAT_B_DECL)
+}
+
+fn registered_kinds(recorder: Arc<ChannelRecorder>) -> Vec<RegisteredKind> {
+    *ACTIVE_REPLY_RECORDER
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(recorder);
+    vec![
+        RegisteredKind {
+            declaration: &SLACK_DECL,
+            build: build_slack_kind,
+        },
+        RegisteredKind {
+            declaration: &CHAT_A_DECL,
+            build: build_chat_a_kind,
+        },
+        RegisteredKind {
+            declaration: &CHAT_B_DECL,
+            build: build_chat_b_kind,
+        },
+    ]
+}
+
+// ---------------------------------------------------------------------
+// Loopback implicit-TLS SMTP test server
+// ---------------------------------------------------------------------
+
+struct LoopbackSmtp {
+    port: u16,
+    ca_der: Vec<u8>,
+    received: Arc<Mutex<Vec<(String, String)>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for LoopbackSmtp {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl LoopbackSmtp {
+    async fn start() -> TestResult<Self> {
+        instrukt_outside::http::ensure_crypto_provider();
+        let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate()?;
+        let ca = CertifiedIssuer::self_signed(ca_params, ca_key)?;
+        let ca_der = ca.der().to_vec();
+
+        let leaf_params = CertificateParams::new(vec!["localhost".to_owned()])?;
+        let leaf_key = KeyPair::generate()?;
+        let leaf_cert = leaf_params.signed_by(&leaf_key, &ca)?;
+        let tls_cfg = ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![
+                    CertificateDer::from(leaf_cert.der().to_vec()),
+                    CertificateDer::from(ca_der.clone()),
+                ],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der())),
+            )?;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let rec_clone = Arc::clone(&received);
+        let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
+
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                let rec = Arc::clone(&rec_clone);
+                tokio::spawn(async move {
+                    let Ok(tls) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let (r, mut w) = tokio::io::split(tls);
+                    let mut reader = BufReader::new(r);
+                    let _ = w.write_all(b"220 localhost ESMTP\r\n").await;
+                    let mut rcpt = String::new();
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let upper = line.trim().to_ascii_uppercase();
+                        if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                            let _ = w
+                                .write_all(b"250-localhost\r\n250 AUTH PLAIN LOGIN\r\n")
+                                .await;
+                        } else if upper.starts_with("AUTH") {
+                            let _ = w.write_all(b"235 Authentication successful\r\n").await;
+                        } else if upper.starts_with("MAIL FROM:") {
+                            let _ = w.write_all(b"250 OK\r\n").await;
+                        } else if upper.starts_with("RCPT TO:") {
+                            rcpt = line
+                                .trim()
+                                .trim_start_matches("RCPT TO:")
+                                .trim_start_matches("rcpt to:")
+                                .trim()
+                                .trim_matches(['<', '>'])
+                                .to_owned();
+                            let _ = w.write_all(b"250 OK\r\n").await;
+                        } else if upper == "DATA" {
+                            let _ = w.write_all(b"354 End data with <CRLF>.<CRLF>\r\n").await;
+                            let mut body = String::new();
+                            loop {
+                                line.clear();
+                                if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                                    break;
+                                }
+                                if line == ".\r\n" || line == ".\n" {
+                                    break;
+                                }
+                                body.push_str(&line);
+                            }
+                            rec.lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((rcpt.clone(), body));
+                            let _ = w.write_all(b"250 OK queued\r\n").await;
+                        } else if upper == "QUIT" {
+                            let _ = w.write_all(b"221 Bye\r\n").await;
+                            break;
+                        } else {
+                            let _ = w.write_all(b"250 OK\r\n").await;
+                        }
+                    }
+                });
+            }
+        });
+
+        Ok(Self {
+            port,
+            ca_der,
+            received,
+            task,
+        })
+    }
+
+    fn messages(&self) -> Vec<(String, String)> {
+        self.received
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+fn extract_verify_path_from_smtp_body(body: &str) -> Option<String> {
+    // SMTP quoted-printable soft line breaks (`=\r\n` or `=\n`) may wrap URLs.
+    let unfolded = body.replace("=\r\n", "").replace("=\n", "");
+    let idx = unfolded.find(HELPDESK_VERIFY_PREFIX)?;
+    let rest = &unfolded[idx..];
+    let end = rest
+        .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')'))
+        .unwrap_or(rest.len());
+    Some(rest[..end].to_owned())
+}
+
+// ---------------------------------------------------------------------
+// Fake container driver & fake MCP customer lookup executor
+// ---------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum FakeDriverBehavior {
+    AnswerWithPublicDocs,
+    CallHandOverAndReply,
+    CallHandOverThenCrashProvider,
+}
+
+struct FakeJailedDriver {
+    behavior: Mutex<FakeDriverBehavior>,
+    calls: AtomicUsize,
+    seen_prompts: Mutex<Vec<String>>,
+    seen_inputs: Mutex<Vec<String>>,
+}
+
+impl FakeJailedDriver {
+    fn new(behavior: FakeDriverBehavior) -> Self {
+        Self {
+            behavior: Mutex::new(behavior),
+            calls: AtomicUsize::new(0),
+            seen_prompts: Mutex::new(Vec::new()),
+            seen_inputs: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn set_behavior(&self, b: FakeDriverBehavior) {
+        *self.behavior.lock().unwrap_or_else(|e| e.into_inner()) = b;
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl ContainerDriver for FakeJailedDriver {
+    fn run_attempt(
+        &self,
+        spec: &AttemptSpec<'_>,
+        callbacks: &mut dyn AttemptCallbacks,
+    ) -> Result<AttemptResult, AttemptFailure> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.seen_prompts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(spec.system_prompt.to_owned());
+        self.seen_inputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(spec.input.to_owned());
+
+        let behavior = *self.behavior.lock().unwrap_or_else(|e| e.into_inner());
+        match behavior {
+            FakeDriverBehavior::AnswerWithPublicDocs => {
+                let docs_resp = callbacks.on_tool_call(ProxyCallRequest {
+                    kind: "docs".into(),
+                    target: "index".into(),
+                    arguments: json!({}),
+                });
+                // Also verify unlisted tool refusal is audited with verified_email.
+                let _refused = callbacks.on_tool_call(ProxyCallRequest {
+                    kind: "cli".into(),
+                    target: "forbidden".into(),
+                    arguments: json!({}),
+                });
+                Ok(AttemptResult {
+                    container_id: "fake-ephemeral-1".into(),
+                    reply_text: format!(
+                        "Jailed reply to `{}` (docs_ok={})",
+                        spec.input, docs_resp.ok
+                    ),
+                    streamed_any_text: false,
+                })
+            }
+            FakeDriverBehavior::CallHandOverAndReply => {
+                let ho = callbacks.on_tool_call(ProxyCallRequest {
+                    kind: "cli".into(),
+                    target: "helpdesk-hand-over".into(),
+                    arguments: json!({ "reason": "Visitor asked for billing specialist" }),
+                });
+                assert!(ho.ok, "hand_over must be allowed: {}", ho.output);
+                Ok(AttemptResult {
+                    container_id: "fake-ephemeral-ho".into(),
+                    reply_text: "I have handed this over to a human owner.".into(),
+                    streamed_any_text: false,
+                })
+            }
+            FakeDriverBehavior::CallHandOverThenCrashProvider => {
+                let ho = callbacks.on_tool_call(ProxyCallRequest {
+                    kind: "cli".into(),
+                    target: "helpdesk-hand-over".into(),
+                    arguments: json!({ "reason": "Post-handover provider crash probe" }),
+                });
+                assert!(ho.ok, "hand_over must be allowed: {}", ho.output);
+                Err(AttemptFailure {
+                    kind: GatewayFailureKind::ProviderError,
+                    summary: "upstream connection reset after hand_over".into(),
+                    streamed_any_text: false,
+                    is_container_runtime: false,
+                })
+            }
+        }
+    }
+}
+
+struct FakeCustomerLookupMcp {
+    records: BTreeMap<String, Value>,
+    calls: AtomicUsize,
+}
+
+impl McpToolExecutor for FakeCustomerLookupMcp {
+    fn call_customer_tool(&self, req: McpToolCallRequest<'_>) -> Result<Value, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let email = req
+            .arguments
+            .get("email")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_lowercase();
+        if let Some(found) = self.records.get(&email) {
+            Ok(found.clone())
+        } else {
+            Ok(json!({ "customers": [] }))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Test home & git repo fixture
+// ---------------------------------------------------------------------
+
+fn git_init_commit(dir: &Path) -> TestResult {
+    let run = |args: &[&str]| -> TestResult {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.test")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.test")
+            .args(args)
+            .output()?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            )
+            .into());
+        }
+        Ok(())
+    };
+    if !dir.join(".git").exists() {
+        run(&["init", "-b", "main"])?;
+    }
+    run(&["add", "-A"])?;
+    run(&["commit", "-m", "commit fixture"])?;
+    Ok(())
+}
+
+struct VisitorHarness {
+    _tmp: tempfile::TempDir,
+    home: Home,
+    company: ProjectSlug,
+    smtp: LoopbackSmtp,
+    recorder: Arc<ChannelRecorder>,
+    driver: Arc<FakeJailedDriver>,
+    mcp: Arc<FakeCustomerLookupMcp>,
+    activity: Arc<RecordingActivitySink>,
+    clock: Arc<Mutex<Timestamp>>,
+    current: Current,
+    handler: ConversationHandler,
+}
+
+fn write_file_mkdir(path: &Path, bytes: &[u8]) -> TestResult {
+    if let Some(parent) = path.parent() {
+        fsx::create_dir_all(parent)?;
+    }
+    fsx::write(path, bytes)?;
+    Ok(())
+}
+
+impl VisitorHarness {
+    async fn new(
+        company_yaml_body: impl FnOnce(u16) -> String,
+        driver_behavior: FakeDriverBehavior,
+        customers: BTreeMap<String, Value>,
+        publish_procedure: bool,
+    ) -> TestResult<Self> {
+        install_test_connectors();
+        let tmp = fsx::temp_dir(&tempfile::Builder::new())?;
+        let home = Home::at_user_home(tmp.path().to_path_buf());
+        fsx::create_dir_all(home.root())?;
+        let smtp = LoopbackSmtp::start().await?;
+
+        let global_yaml = format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nnats:\n  local:\n    url: nats://127.0.0.1:4222\ningress:\n  url: https://in-acme.example.test\n"
+        );
+        write_file_mkdir(&home.global_config(), global_yaml.as_bytes())?;
+
+        let company = ProjectSlug::parse("acme")?;
+        let company_dir = home.company_dir(&company);
+        fsx::create_dir_all(&company_dir)?;
+        let public_faq_bytes = b"---\ndescription: Public FAQ.\nvisibility: public\n---\n\n# Public FAQ\n\nHours are 09:00-17:00 UTC.\n";
+        let internal_bytes = b"---\ndescription: Internal pricing formula.\nvisibility: internal\n---\n\n# Internal\n\nSECRET_MARGIN_42.\n";
+        write_file_mkdir(
+            &company_dir.join("docs/project/concept/public-faq.md"),
+            public_faq_bytes,
+        )?;
+        write_file_mkdir(
+            &company_dir.join("docs/project/concept/internal-secret.md"),
+            internal_bytes,
+        )?;
+        write_file_mkdir(
+            &company_dir.join(COMPANY_DOCUMENT),
+            company_yaml_body(smtp.port).as_bytes(),
+        )?;
+        git_init_commit(&company_dir)?;
+
+        let secret_src = SecretSource::Company(company.clone());
+        set_secret_in(&home, &secret_src, "SMTP_PASS", "smtp-secret-value")?;
+        set_secret_in(&home, &secret_src, "JAIL_KEY_1", "sk-jail-1")?;
+        set_secret_in(&home, &secret_src, "JAIL_KEY_2", "sk-jail-2")?;
+        set_secret_in(&home, &secret_src, "SLACK_BOT", "xoxb-slack-token")?;
+        set_secret_in(&home, &secret_src, "CHAT_A_TOK", "tok-a")?;
+        set_secret_in(&home, &secret_src, "CHAT_B_TOK", "tok-b")?;
+        set_secret_in(&home, &secret_src, "ERP_LOGIN", "Bearer erp-svc-token")?;
+
+        // Publish docs into `home.docs_dir()` and write `state/index.yaml`.
+        let faq_rel = PathBuf::from("project/company-acme/concept/public-faq.md");
+        let internal_rel = PathBuf::from("project/company-acme/concept/internal-secret.md");
+        write_file_mkdir(&home.docs_dir().join(&faq_rel), public_faq_bytes)?;
+        write_file_mkdir(&home.docs_dir().join(&internal_rel), internal_bytes)?;
+
+        let mut snippets = vec![
+            IndexEntry {
+                id: SnippetId::parse("company/procedure/assistance")?,
+                scope: IndexScope::Global,
+                domain: "company".into(),
+                taxonomy: "procedure".into(),
+                description: "Company member assistance.".into(),
+                visibility: Some("local".into()),
+                path: PathBuf::from("domain/company/procedure/assistance.md"),
+                source_project: ProjectSlug::parse("instrukt-release")?,
+                delivered_by: Vec::new(),
+                superseded_by: Vec::new(),
+                activation_trigger: None,
+                role: Some("company-agent".into()),
+                subscriptions: Vec::new(),
+                subscription_home: None,
+                subscription_identity: Default::default(),
+                subscription_attendance: Default::default(),
+                required_reads: Vec::new(),
+                parameters: Vec::new(),
+                interruptible: false,
+                default_schedule: None,
+                default_catch_up: None,
+                default_subscriptions: Vec::new(),
+                jail: None,
+                content_sha256: None,
+                compressed_source_sha256: None,
+                compressed_content_sha256: None,
+            },
+            IndexEntry {
+                id: SnippetId::parse("project/company-acme/concept/public-faq")?,
+                scope: IndexScope::Local,
+                domain: "project".into(),
+                taxonomy: "concept".into(),
+                description: "Public FAQ.".into(),
+                visibility: Some("public".into()),
+                path: faq_rel,
+                source_project: ProjectSlug::parse("company-acme")?,
+                delivered_by: Vec::new(),
+                superseded_by: Vec::new(),
+                activation_trigger: None,
+                role: None,
+                subscriptions: Vec::new(),
+                subscription_home: None,
+                subscription_identity: Default::default(),
+                subscription_attendance: Default::default(),
+                required_reads: Vec::new(),
+                parameters: Vec::new(),
+                interruptible: false,
+                default_schedule: None,
+                default_catch_up: None,
+                default_subscriptions: Vec::new(),
+                jail: None,
+                content_sha256: None,
+                compressed_source_sha256: None,
+                compressed_content_sha256: None,
+            },
+            IndexEntry {
+                id: SnippetId::parse("project/company-acme/concept/internal-secret")?,
+                scope: IndexScope::Local,
+                domain: "project".into(),
+                taxonomy: "concept".into(),
+                description: "Internal pricing formula.".into(),
+                visibility: Some("internal".into()),
+                path: internal_rel,
+                source_project: ProjectSlug::parse("company-acme")?,
+                delivered_by: Vec::new(),
+                superseded_by: Vec::new(),
+                activation_trigger: None,
+                role: None,
+                subscriptions: Vec::new(),
+                subscription_home: None,
+                subscription_identity: Default::default(),
+                subscription_attendance: Default::default(),
+                required_reads: Vec::new(),
+                parameters: Vec::new(),
+                interruptible: false,
+                default_schedule: None,
+                default_catch_up: None,
+                default_subscriptions: Vec::new(),
+                jail: None,
+                content_sha256: None,
+                compressed_source_sha256: None,
+                compressed_content_sha256: None,
+            },
+        ];
+        if publish_procedure {
+            let proc_src = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/domain/company/procedure/public-help-desk.md");
+            let proc_rel = PathBuf::from("company/procedure/public-help-desk.md");
+            write_file_mkdir(&home.docs_dir().join(&proc_rel), &std::fs::read(&proc_src)?)?;
+            snippets.push(IndexEntry {
+                id: SnippetId::parse("company/procedure/public-help-desk")?,
+                scope: IndexScope::Global,
+                domain: "company".into(),
+                taxonomy: "procedure".into(),
+                description: "Public help desk procedure.".into(),
+                visibility: Some("internal".into()),
+                path: proc_rel,
+                source_project: ProjectSlug::parse("instrukt-release")?,
+                delivered_by: Vec::new(),
+                superseded_by: Vec::new(),
+                activation_trigger: None,
+                role: None,
+                subscriptions: Vec::new(),
+                subscription_home: None,
+                subscription_identity: Default::default(),
+                subscription_attendance: Default::default(),
+                required_reads: Vec::new(),
+                parameters: Vec::new(),
+                interruptible: false,
+                default_schedule: None,
+                default_catch_up: None,
+                default_subscriptions: Vec::new(),
+                jail: Some(JailSpec {
+                    tools: vec![
+                        JailTool::Docs(JailDocsOp::Index),
+                        JailTool::Docs(JailDocsOp::Get),
+                        JailTool::Cli(ProjectSlug::parse("helpdesk-hand-over")?),
+                    ],
+                }),
+                content_sha256: None,
+                compressed_source_sha256: None,
+                compressed_content_sha256: None,
+            });
+        }
+        let idx = GlobalIndex {
+            schema_version: 4,
+            snippets,
+        };
+        let idx_yaml = serde_yaml_ng::to_string(&idx)?;
+        write_file_mkdir(&home.index_file(), idx_yaml.as_bytes())?;
+
+        let loaded = Admitted::load(&home)?;
+        let current = Current::new(loaded.generation);
+
+        let clock = Arc::new(Mutex::new("2026-12-21T10:00:00Z".parse::<Timestamp>()?));
+        let clock_fn: Arc<dyn Fn() -> Timestamp + Send + Sync> = {
+            let c = Arc::clone(&clock);
+            Arc::new(move || *c.lock().unwrap_or_else(|e| e.into_inner()))
+        };
+
+        let recorder = Arc::new(ChannelRecorder::default());
+        let connectors: Arc<dyn Connectors> = Arc::new(FakeConnectorsDir {
+            recorder: Arc::clone(&recorder),
+            clock: Arc::clone(&clock),
+        });
+        let driver = Arc::new(FakeJailedDriver::new(driver_behavior));
+        let mcp = Arc::new(FakeCustomerLookupMcp {
+            records: customers,
+            calls: AtomicUsize::new(0),
+        });
+        let activity = Arc::new(RecordingActivitySink::new());
+
+        let visitor_deps = VisitorRuntimeDeps {
+            driver: Arc::clone(&driver) as Arc<dyn ContainerDriver>,
+            mcp_executor: Arc::clone(&mcp) as Arc<dyn McpToolExecutor>,
+            activity_sink: Arc::clone(&activity) as Arc<dyn instrukt_runner::jailed::ActivitySink>,
+            meter: CallMeter::new(),
+            extra_smtp_root_ca_der: Some(Arc::new(smtp.ca_der.clone())),
+            verification_base_url_override: None,
+        };
+
+        let handler = ConversationHandler::with_public_visitor_args(PublicVisitorHandlerArgs {
+            home: home.clone(),
+            current: current.clone(),
+            connectors,
+            env: Env::default(),
+            runtimes: Arc::new(RuntimeRegistry::default()),
+            clock: clock_fn,
+            visitor_deps,
+        });
+
+        Ok(Self {
+            _tmp: tmp,
+            home,
+            company,
+            smtp,
+            recorder,
+            driver,
+            mcp,
+            activity,
+            clock,
+            current,
+            handler,
+        })
+    }
+
+    fn now(&self) -> Timestamp {
+        *self.clock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn advance(&self, duration: SignedDuration) {
+        let mut guard = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(next) = guard.checked_add(duration) {
+            *guard = next;
+        }
+    }
+
+    async fn send_message(
+        &self,
+        connector: &str,
+        conversation: &str,
+        msg_id: &str,
+        sender: &str,
+        text: &str,
+    ) -> KeyedOutcome {
+        self.deliver(InboundConversationMessage {
+            company: self.company.to_string(),
+            incoming: Incoming {
+                connector: connector.to_owned(),
+                conversation: conversation.to_owned(),
+                message: msg_id.to_owned(),
+                sender: sender.to_owned(),
+                written_at: self.now(),
+                text: text.to_owned(),
+                is_direct: true,
+                thread: None,
+                attachments: Vec::new(),
+                registration: None,
+                reply_reference: None,
+            },
+            visitor_trigger: None,
+        })
+        .await
+    }
+
+    async fn trigger_verified(
+        &self,
+        connector: &str,
+        conversation: &str,
+        sender: &str,
+        channel_ref: &str,
+        challenge_id: &str,
+    ) -> KeyedOutcome {
+        self.deliver(InboundConversationMessage {
+            company: self.company.to_string(),
+            incoming: Incoming {
+                connector: connector.to_owned(),
+                conversation: conversation.to_owned(),
+                message: format!("verify:{challenge_id}"),
+                sender: sender.to_owned(),
+                written_at: self.now(),
+                text: String::new(),
+                is_direct: true,
+                thread: None,
+                attachments: Vec::new(),
+                registration: None,
+                reply_reference: None,
+            },
+            visitor_trigger: Some(VisitorTrigger::VerificationCompleted {
+                channel_ref: channel_ref.to_owned(),
+                challenge_id: challenge_id.to_owned(),
+            }),
+        })
+        .await
+    }
+
+    async fn deliver(&self, wire: InboundConversationMessage) -> KeyedOutcome {
+        let payload = serde_json::to_vec(&wire).unwrap_or_default();
+        assert!(!payload.is_empty(), "failed to serialize wire payload");
+        let key = self.handler.key(&payload).unwrap_or_default();
+        assert!(key.starts_with("visitor:acme:"), "got key {key}");
+        let (_tx, rx) = watch::channel(false);
+        self.handler
+            .handle(
+                KeyedDelivery {
+                    payload,
+                    sequence: 1,
+                    delivered: 1,
+                    published: self.now(),
+                },
+                rx,
+            )
+            .await
+    }
+}
+
+fn standard_company_yaml(smtp_port: u16, extra_helpdesk: &str) -> String {
+    format!(
+        r#"schema_version: {COMPANY_SCHEMA_VERSION}
+company: acme
+connectors:
+  slack:
+    handle: "@office"
+    admit: members
+    bot_token: ${{SLACK_BOT}}
+  chat_a:
+    handle: "@support-a"
+    admit: public_visitors
+    channel_token: ${{CHAT_A_TOK}}
+  chat_b:
+    handle: "@support-b"
+    admit: public_visitors
+    channel_token: ${{CHAT_B_TOK}}
+email:
+  host: localhost
+  port: {smtp_port}
+  tls: implicit
+  username: mailer@acme.test
+  password: ${{SMTP_PASS}}
+  from: support@acme.test
+mcp:
+  erpnext:
+    url: https://erp.acme.test/mcp
+    description: Acme ERPNext
+    credential: erpnext
+    login: ${{ERP_LOGIN}}
+jailed_runtime:
+  candidates:
+    - provider: openrouter
+      model: google/gemini-2.5-flash
+      api_key: ${{JAIL_KEY_1}}
+    - provider: anthropic
+      model: claude-sonnet-4-5
+      api_key: ${{JAIL_KEY_2}}
+helpdesk:
+  assistant_name: Acme Support
+  owner_name: Alex
+  quiet_window: 30m
+  verification_ttl: 30m
+  handover:
+    connector: slack
+    target: alex@acme.test
+{extra_helpdesk}
+"#
+    )
+}
+
+// ---------------------------------------------------------------------
+// UC-VA1: Deterministic zero-AI email wall, human request & quiet window
+// ---------------------------------------------------------------------
+
+// spec: project/instrukt/spec/feature/company/visitor-assistance UC-VA1
+#[tokio::test]
+async fn uc_va1_email_wall_greeting_human_handover_cooldown_and_zero_ai() -> TestResult {
+    let h = VisitorHarness::new(
+        |port| standard_company_yaml(port, "  daily_message_cap: 20"),
+        FakeDriverBehavior::AnswerWithPublicDocs,
+        BTreeMap::new(),
+        true,
+    )
+    .await?;
+
+    // 1. First contact -> standardized greeting, zero AI turns, zero state/instrukt.db writes.
+    assert_eq!(
+        h.send_message(
+            "chat_a",
+            "conv-1",
+            "m1",
+            "visitor-1",
+            "Hi, what are your hours?"
+        )
+        .await,
+        KeyedOutcome::Ack
+    );
+    assert_eq!(h.driver.call_count(), 0);
+    assert!(!h.home.state_db_file().exists());
+    let posts = h.recorder.posts_for("chat_a");
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].text.contains("Acme Support"));
+    assert!(posts[0].text.contains("email"));
+    assert!(posts[0].text.contains("human"));
+
+    // Duplicate redelivery of m1 must be idempotent and MUST NOT escalate to human.
+    assert_eq!(
+        h.send_message(
+            "chat_a",
+            "conv-1",
+            "m1",
+            "visitor-1",
+            "Hi, what are your hours?"
+        )
+        .await,
+        KeyedOutcome::Ack
+    );
+    assert_eq!(h.recorder.posts_for("chat_a").len(), 1);
+    assert_eq!(h.recorder.direct_messages_for("slack").len(), 0);
+
+    // 2. Subsequent non-email message -> notify owner via Slack + visitor waiting notice.
+    assert_eq!(
+        h.send_message(
+            "chat_a",
+            "conv-1",
+            "m2",
+            "visitor-1",
+            "I want a human first"
+        )
+        .await,
+        KeyedOutcome::Ack
+    );
+    assert_eq!(h.driver.call_count(), 0);
+    assert_eq!(h.recorder.direct_messages_for("slack").len(), 1);
+    assert_eq!(
+        h.recorder.direct_messages_for("slack")[0].recipient,
+        "alex@acme.test"
+    );
+    let posts = h.recorder.posts_for("chat_a");
+    assert_eq!(posts.len(), 2);
+    assert!(posts[1].text.contains("Alex"));
+
+    // 3. Another non-email message within quiet_window (30m) -> suppressed.
+    h.advance(SignedDuration::from_mins(10));
+    assert_eq!(
+        h.send_message("chat_a", "conv-1", "m3", "visitor-1", "Anyone there?")
+            .await,
+        KeyedOutcome::Ack
+    );
+    assert_eq!(h.driver.call_count(), 0);
+    assert_eq!(h.recorder.posts_for("chat_a").len(), 2);
+    assert_eq!(h.recorder.direct_messages_for("slack").len(), 1);
+
+    // 4. After quiet_window elapses -> re-notifies owner and replies again.
+    h.advance(SignedDuration::from_mins(25));
+    assert_eq!(
+        h.send_message("chat_a", "conv-1", "m4", "visitor-1", "Still waiting")
+            .await,
+        KeyedOutcome::Ack
+    );
+    assert_eq!(h.driver.call_count(), 0);
+    assert_eq!(h.recorder.posts_for("chat_a").len(), 3);
+    assert_eq!(h.recorder.direct_messages_for("slack").len(), 2);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// UC-VA2: Verification link landing, customer lookup & per-channel links
+// ---------------------------------------------------------------------
+
+// spec: project/instrukt/spec/feature/company/visitor-assistance UC-VA2
+#[tokio::test]
+async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_independence()
+-> TestResult {
+    let mut customers = BTreeMap::new();
+    customers.insert(
+        "alice@customer.test".into(),
+        json!({ "customer": { "customer_id": "CUST-42", "organization": "Wonderland BV" } }),
+    );
+    let h = VisitorHarness::new(
+        |port| {
+            standard_company_yaml(
+                port,
+                "  customer_lookup:\n    server: erpnext\n    tool: find_customer",
+            )
+        },
+        FakeDriverBehavior::AnswerWithPublicDocs,
+        customers,
+        true,
+    )
+    .await?;
+
+    // Greet -> ask for human -> then still submit email later (`UC-VA2`).
+    h.send_message("chat_a", "conv-a", "m1", "v-alice", "When do you open?")
+        .await;
+    h.send_message("chat_a", "conv-a", "m2", "v-alice", "Talk to human please")
+        .await;
+    h.send_message(
+        "chat_a",
+        "conv-a",
+        "m3",
+        "v-alice",
+        "Actually, Alice@Customer.Test",
+    )
+    .await;
+
+    assert_eq!(h.driver.call_count(), 0);
+    let emails = h.smtp.messages();
+    assert_eq!(emails.len(), 1);
+    assert_eq!(emails[0].0, "alice@customer.test");
+    assert_eq!(
+        h.recorder.posts_for("chat_a").last().unwrap().text,
+        VERIFICATION_EMAIL_SENT_NOTICE
+    );
+
+    let verify_path = extract_verify_path_from_smtp_body(&emails[0].1)
+        .expect("verification email must contain verify URL");
+    let raw_token = verify_path.strip_prefix(HELPDESK_VERIFY_PREFIX).unwrap();
+
+    // Verify raw token is NEVER stored on disk in state/helpdesk.db.
+    let raw_db_bytes = std::fs::read(h.home.helpdesk_db_file())?;
+    assert!(
+        !raw_db_bytes
+            .windows(raw_token.len())
+            .any(|w| w == raw_token.as_bytes()),
+        "raw verification token must never be stored in state/helpdesk.db"
+    );
+
+    // Passive HEAD request (email link scanner) must NOT consume the token.
+    let (head_status, head_headers, _) =
+        handle_helpdesk_verify_request(&h.home, "HEAD", &verify_path, h.now());
+    assert_eq!(head_status, 405);
+    assert!(
+        head_headers
+            .iter()
+            .any(|(k, v)| *k == "Cache-Control" && *v == "no-store")
+    );
+
+    // Invalid / malformed link fails closed.
+    let (bad_status, _, _) = handle_helpdesk_verify_request(
+        &h.home,
+        "GET",
+        "/hooks/inbound/helpdesk/verify/not-valid",
+        h.now(),
+    );
+    assert_eq!(bad_status, 400);
+
+    // Valid click consumes token atomically and returns non-redirecting confirmation page.
+    let (ok_status, ok_headers, ok_body) =
+        handle_helpdesk_verify_request(&h.home, "GET", &verify_path, h.now());
+    assert_eq!(ok_status, 200);
+    assert!(
+        ok_headers
+            .iter()
+            .any(|(k, v)| *k == "Referrer-Policy" && *v == "no-referrer")
+    );
+    assert!(!ok_body.contains("alice@customer.test"));
+    assert!(!ok_body.contains(raw_token));
+
+    // Reusing the same link fails closed with 410 AlreadyUsed.
+    let (reuse_status, _, _) =
+        handle_helpdesk_verify_request(&h.home, "GET", &verify_path, h.now());
+    assert_eq!(reuse_status, 410);
+
+    // Verification trigger starts opening jailed turn with resolved customer context!
+    let store = HelpdeskStore::new(&h.home);
+    let ch = load_channel(&store, &h.company, "chat_a", "conv-a")?.unwrap();
+    assert_eq!(ch.state, VisitorChannelState::Verified);
+    assert_eq!(ch.verified_email.as_deref(), Some("alice@customer.test"));
+    let challenge_id = ch
+        .opening_request_id
+        .as_deref()
+        .unwrap()
+        .strip_prefix("verify:")
+        .unwrap()
+        .to_owned();
+
+    assert_eq!(
+        h.trigger_verified(
+            "chat_a",
+            "conv-a",
+            "v-alice",
+            &ch.channel_ref,
+            &challenge_id
+        )
+        .await,
+        KeyedOutcome::Ack
+    );
+    assert_eq!(h.driver.call_count(), 1);
+    assert_eq!(h.mcp.calls.load(Ordering::SeqCst), 1);
+    let prompt_seen = h.driver.seen_prompts.lock().unwrap()[0].clone();
+    assert!(prompt_seen.contains("alice@customer.test"));
+    assert!(prompt_seen.contains("CUST-42"));
+    assert!(prompt_seen.contains("Wonderland BV"));
+
+    // Same email on a second channel (chat_b) requires its own verification click!
+    h.send_message("chat_b", "conv-b", "b1", "v-alice-b", "alice@customer.test")
+        .await;
+    assert_eq!(h.driver.call_count(), 1); // zero AI on chat_b before its own click
+    assert_eq!(h.smtp.messages().len(), 2);
+
+    // Expired link on chat_b fails closed without linking chat_b.
+    let verify_path_b = extract_verify_path_from_smtp_body(&h.smtp.messages()[1].1).unwrap();
+    h.advance(SignedDuration::from_mins(35));
+    let (exp_status, _, _) =
+        handle_helpdesk_verify_request(&h.home, "GET", &verify_path_b, h.now());
+    assert_eq!(exp_status, 400);
+    let ch_b = load_channel(&store, &h.company, "chat_b", "conv-b")?.unwrap();
+    assert_eq!(ch_b.state, VisitorChannelState::AwaitingVerification);
+    assert!(ch_b.verified_email.is_none());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// UC-VA3: Verified follow-up under verified identity (no customer match)
+// ---------------------------------------------------------------------
+
+// spec: project/instrukt/spec/feature/company/visitor-assistance UC-VA3
+#[tokio::test]
+async fn uc_va3_verified_followup_bypasses_wall_and_preserves_unmatched_email_audit_and_gdpr()
+-> TestResult {
+    let h = VisitorHarness::new(
+        |port| standard_company_yaml(port, ""),
+        FakeDriverBehavior::AnswerWithPublicDocs,
+        BTreeMap::new(), // no customer match!
+        true,
+    )
+    .await?;
+
+    // Verify visitor with no customer record.
+    h.send_message("chat_a", "conv-u", "m1", "v-bob", "bob@visitor.test")
+        .await;
+    let path = extract_verify_path_from_smtp_body(&h.smtp.messages()[0].1).unwrap();
+    let (st, _, _) = handle_helpdesk_verify_request(&h.home, "GET", &path, h.now());
+    assert_eq!(st, 200);
+
+    // Follow-up message bypasses email wall directly into jailed procedure!
+    // (Also exercises concurrent follow-up arriving while opening turn is still pending.)
+    assert_eq!(
+        h.send_message(
+            "chat_a",
+            "conv-u",
+            "m2",
+            "v-bob",
+            "What are your support hours?"
+        )
+        .await,
+        KeyedOutcome::Ack
+    );
+    // Opening turn + follow-up both ran cleanly.
+    assert_eq!(h.driver.call_count(), 2);
+    let last_post = h.recorder.posts_for("chat_a").last().unwrap().text.clone();
+    assert!(last_post.contains("What are your support hours?"));
+    assert!(last_post.contains("docs_ok=true"));
+    assert!(
+        !h.activity.snapshot().is_empty(),
+        "jailed turns must emit live activity frames"
+    );
+
+    // Verify consistent verified_email across conversations, turns, allowed + refused steps,
+    // and full GDPR export + erase without touching state/instrukt.db.
+    let runtime = JailedRuntime::new(h.home.clone(), Env::default());
+    let export = runtime.export_by_email(&h.company, "BOB@VISITOR.TEST")?;
+    assert_eq!(export.conversations.len(), 1);
+    assert_eq!(
+        export.conversations[0].verified_email.as_deref(),
+        Some("bob@visitor.test")
+    );
+    assert_eq!(export.turns.len(), 2);
+    assert!(export.steps.len() >= 4); // allowed docs:index + refused cli:forbidden per turn
+    assert!(
+        export
+            .steps
+            .iter()
+            .all(|s| s.verified_email.as_deref() == Some("bob@visitor.test"))
+    );
+    assert_eq!(export.channels.len(), 1);
+    assert_eq!(export.daily_usage.len(), 1);
+    assert!(!h.home.state_db_file().exists());
+
+    let erase = runtime.erase_by_email(&h.company, "bob@visitor.test")?;
+    assert_eq!(erase.conversations_deleted, 1);
+    assert_eq!(erase.channels_deleted, 1);
+    assert_eq!(erase.daily_usage_deleted, 1);
+    assert!(erase.vacuumed);
+    let after = runtime.export_by_email(&h.company, "bob@visitor.test")?;
+    assert!(after.conversations.is_empty());
+    assert!(after.channels.is_empty());
+    assert!(after.daily_usage.is_empty());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// UC-VA4: Cross-channel daily per-person AI cap & UTC day reset
+// ---------------------------------------------------------------------
+
+// spec: project/instrukt/spec/feature/company/visitor-assistance UC-VA4
+#[tokio::test]
+async fn uc_va4_cross_channel_daily_per_person_cap_and_utc_day_reset() -> TestResult {
+    let h = VisitorHarness::new(
+        |port| standard_company_yaml(port, "  daily_message_cap: 2"),
+        FakeDriverBehavior::AnswerWithPublicDocs,
+        BTreeMap::new(),
+        true,
+    )
+    .await?;
+
+    // Verify the same person on BOTH chat_a and chat_b.
+    h.send_message("chat_a", "c-a", "a0", "v1", "carol@example.test")
+        .await;
+    let p_a = extract_verify_path_from_smtp_body(&h.smtp.messages()[0].1).unwrap();
+    assert_eq!(
+        handle_helpdesk_verify_request(&h.home, "GET", &p_a, h.now()).0,
+        200
+    );
+
+    h.send_message("chat_b", "c-b", "b0", "v2", "carol@example.test")
+        .await;
+    let p_b = extract_verify_path_from_smtp_body(&h.smtp.messages()[1].1).unwrap();
+    assert_eq!(
+        handle_helpdesk_verify_request(&h.home, "GET", &p_b, h.now()).0,
+        200
+    );
+
+    // Consume daily allowance: 1 opening turn on chat_a + 1 opening turn on chat_b = 2/2.
+    let store = HelpdeskStore::new(&h.home);
+    let ch_a = load_channel(&store, &h.company, "chat_a", "c-a")?.unwrap();
+    let ch_b = load_channel(&store, &h.company, "chat_b", "c-b")?.unwrap();
+    let cid_a = ch_a
+        .opening_request_id
+        .as_deref()
+        .unwrap()
+        .strip_prefix("verify:")
+        .unwrap();
+    let cid_b = ch_b
+        .opening_request_id
+        .as_deref()
+        .unwrap()
+        .strip_prefix("verify:")
+        .unwrap();
+
+    h.trigger_verified("chat_a", "c-a", "v1", &ch_a.channel_ref, cid_a)
+        .await;
+    h.trigger_verified("chat_b", "c-b", "v2", &ch_b.channel_ref, cid_b)
+        .await;
+    assert_eq!(h.driver.call_count(), 2);
+
+    // 3rd message on chat_a AND 4th message on chat_b on the same UTC day -> zero AI turns!
+    h.send_message("chat_a", "c-a", "a1", "v1", "One more question")
+        .await;
+    h.send_message("chat_b", "c-b", "b1", "v2", "Trying another channel")
+        .await;
+    assert_eq!(h.driver.call_count(), 2);
+    assert_eq!(
+        h.recorder.posts_for("chat_a").last().unwrap().text,
+        DAILY_CAP_REACHED_NOTICE
+    );
+    assert_eq!(
+        h.recorder.posts_for("chat_b").last().unwrap().text,
+        DAILY_CAP_REACHED_NOTICE
+    );
+
+    // Advance to next UTC day -> automated jailed assistance resumes normally!
+    h.advance(SignedDuration::from_hours(24));
+    h.send_message("chat_a", "c-a", "a2", "v1", "Next day question")
+        .await;
+    assert_eq!(h.driver.call_count(), 3);
+    assert!(
+        h.recorder
+            .posts_for("chat_a")
+            .last()
+            .unwrap()
+            .text
+            .contains("Next day question")
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// UC-VA5: Hand-over, owner routing, reply-back email fallback & AI resume
+// ---------------------------------------------------------------------
+
+// spec: project/instrukt/spec/feature/company/visitor-assistance UC-VA5
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uc_va5_handover_owner_routing_reply_email_fallback_and_ai_resume() -> TestResult {
+    let h = VisitorHarness::new(
+        |port| standard_company_yaml(port, ""),
+        FakeDriverBehavior::CallHandOverThenCrashProvider,
+        BTreeMap::new(),
+        true,
+    )
+    .await?;
+
+    // Verify visitor on chat_a.
+    h.send_message("chat_a", "conv-ho", "m0", "v-dan", "dan@example.test")
+        .await;
+    let path = extract_verify_path_from_smtp_body(&h.smtp.messages()[0].1).unwrap();
+    assert_eq!(
+        handle_helpdesk_verify_request(&h.home, "GET", &path, h.now()).0,
+        200
+    );
+
+    let store = HelpdeskStore::new(&h.home);
+    let ch = load_channel(&store, &h.company, "chat_a", "conv-ho")?.unwrap();
+    let cid = ch
+        .opening_request_id
+        .as_deref()
+        .unwrap()
+        .strip_prefix("verify:")
+        .unwrap();
+
+    // Opening turn calls `helpdesk: hand_over` then crashes provider #1:
+    // MUST stop failover (call_count == 1, NOT 2!), transition to `handed_over`,
+    // and notify owner on internal Slack ONCE.
+    h.trigger_verified("chat_a", "conv-ho", "v-dan", &ch.channel_ref, cid)
+        .await;
+    assert_eq!(h.driver.call_count(), 1);
+    assert_eq!(h.recorder.direct_messages_for("slack").len(), 1);
+    let ch = load_channel(&store, &h.company, "chat_a", "conv-ho")?.unwrap();
+    assert_eq!(ch.state, VisitorChannelState::HandedOver);
+
+    // Subsequent visitor message while handed over -> zero AI turns!
+    // Inside quiet_window -> no duplicate alert; after quiet_window -> alert fires.
+    h.send_message("chat_a", "conv-ho", "m1", "v-dan", "Hello again")
+        .await;
+    assert_eq!(h.driver.call_count(), 1);
+    assert_eq!(h.recorder.direct_messages_for("slack").len(), 1);
+
+    h.advance(SignedDuration::from_mins(35));
+    h.send_message(
+        "chat_a",
+        "conv-ho",
+        "m2",
+        "v-dan",
+        "Still need billing help",
+    )
+    .await;
+    assert_eq!(h.driver.call_count(), 1);
+    assert_eq!(h.recorder.direct_messages_for("slack").len(), 2);
+
+    // Operator reply on open channel -> delivers directly via channel, stays handed over.
+    let builders = registered_kinds(Arc::clone(&h.recorder));
+    let env_lookup = |_: &str| None;
+    let meter = CallMeter::new();
+    let receipt = send_helpdesk_reply(HelpdeskReplyRequest {
+        home: &h.home,
+        company: &h.company,
+        channel_ref: &ch.channel_ref,
+        text: "Hi Dan, Alex here — checking your invoice now.",
+        builders: &builders,
+        env_lookup: &env_lookup,
+        meter: &meter,
+        now: h.now(),
+        extra_smtp_root_ca_der: Some(&h.smtp.ca_der),
+    })?;
+    assert_eq!(receipt.transport, HelpdeskReplyTransport::Channel);
+
+    // Operator reply when channel returns transient error -> refuses WITHOUT emailing!
+    let emails_before = h.smtp.messages().len();
+    h.recorder
+        .set_mode("chat_a", NextAnswerMode::TransientError);
+    assert!(
+        send_helpdesk_reply(HelpdeskReplyRequest {
+            home: &h.home,
+            company: &h.company,
+            channel_ref: &ch.channel_ref,
+            text: "Should not email on transient error",
+            builders: &builders,
+            env_lookup: &env_lookup,
+            meter: &meter,
+            now: h.now(),
+            extra_smtp_root_ca_der: Some(&h.smtp.ca_der),
+        })
+        .is_err()
+    );
+    assert_eq!(h.smtp.messages().len(), emails_before);
+
+    // Operator reply when channel closes mid-multi-piece delivery -> refuses WITHOUT emailing!
+    h.recorder
+        .set_mode("chat_a", NextAnswerMode::CloseAfterFirstPiece);
+    let long_reply = "A".repeat(600); // > 500 char limit of chat_a -> 2 pieces
+    assert!(
+        send_helpdesk_reply(HelpdeskReplyRequest {
+            home: &h.home,
+            company: &h.company,
+            channel_ref: &ch.channel_ref,
+            text: &long_reply,
+            builders: &builders,
+            env_lookup: &env_lookup,
+            meter: &meter,
+            now: h.now(),
+            extra_smtp_root_ca_der: Some(&h.smtp.ca_der),
+        })
+        .is_err()
+    );
+    assert_eq!(h.smtp.messages().len(), emails_before);
+
+    // Operator reply when channel reports ReplyWindowExpired -> falls back to verified email!
+    h.recorder
+        .set_mode("chat_a", NextAnswerMode::ReplyWindowExpired);
+    let fallback_receipt = send_helpdesk_reply(HelpdeskReplyRequest {
+        home: &h.home,
+        company: &h.company,
+        channel_ref: &ch.channel_ref,
+        text: "Your invoice is updated!",
+        builders: &builders,
+        env_lookup: &env_lookup,
+        meter: &meter,
+        now: h.now(),
+        extra_smtp_root_ca_der: Some(&h.smtp.ca_der),
+    })?;
+    assert_eq!(
+        fallback_receipt.transport,
+        HelpdeskReplyTransport::EmailFallback
+    );
+    assert_eq!(h.smtp.messages().len(), emails_before + 1);
+    assert_eq!(h.smtp.messages().last().unwrap().0, "dan@example.test");
+
+    // Closed channel on an UNVERIFIED visitor refuses without emailing!
+    h.recorder.set_mode("chat_a", NextAnswerMode::Ok);
+    h.send_message("chat_a", "conv-unver", "u1", "v-stranger", "Hi there")
+        .await;
+    let unver = load_channel(&store, &h.company, "chat_a", "conv-unver")?.unwrap();
+    h.recorder.set_mode("chat_a", NextAnswerMode::ChannelClosed);
+    let emails_before_unver = h.smtp.messages().len();
+    assert!(
+        send_helpdesk_reply(HelpdeskReplyRequest {
+            home: &h.home,
+            company: &h.company,
+            channel_ref: &unver.channel_ref,
+            text: "Trying to reply to unverified",
+            builders: &builders,
+            env_lookup: &env_lookup,
+            meter: &meter,
+            now: h.now(),
+            extra_smtp_root_ca_der: Some(&h.smtp.ca_der),
+        })
+        .is_err()
+    );
+    assert_eq!(h.smtp.messages().len(), emails_before_unver);
+
+    // Erase never-verified channel by opaque channel_ref!
+    let runtime = JailedRuntime::new(h.home.clone(), Env::default());
+    let ch_erase = runtime.erase_by_channel(&h.company, &unver.channel_ref)?;
+    assert_eq!(ch_erase.channels_deleted, 1);
+    assert!(
+        list_channels(&store, &h.company)?
+            .iter()
+            .all(|c| c.channel_ref != unver.channel_ref)
+    );
+
+    // Resume automated AI handling -> verified visitor's next message returns to jailed assistant!
+    h.recorder.set_mode("chat_a", NextAnswerMode::Ok);
+    h.driver
+        .set_behavior(FakeDriverBehavior::AnswerWithPublicDocs);
+    let resumed = resume_automated_handling(
+        &store,
+        &h.company,
+        &ch.channel_ref,
+        Default::default(),
+        h.now(),
+    )?
+    .unwrap();
+    assert_eq!(resumed.state, VisitorChannelState::Verified);
+
+    h.send_message(
+        "chat_a",
+        "conv-ho",
+        "m3",
+        "v-dan",
+        "Thanks, one quick question",
+    )
+    .await;
+    assert_eq!(h.driver.call_count(), 2);
+    assert!(
+        h.recorder
+            .posts_for("chat_a")
+            .last()
+            .unwrap()
+            .text
+            .contains("Thanks, one quick question")
+    );
+
+    // Also verify email-only owner handover when no internal messaging platform is configured!
+    let h_mail_only = VisitorHarness::new(
+        |port| {
+            format!(
+                r#"schema_version: {COMPANY_SCHEMA_VERSION}
+company: acme
+connectors:
+  chat_a:
+    handle: "@support-a"
+    admit: public_visitors
+    channel_token: ${{CHAT_A_TOK}}
+email:
+  host: localhost
+  port: {port}
+  tls: implicit
+  username: mailer@acme.test
+  password: ${{SMTP_PASS}}
+  from: support@acme.test
+jailed_runtime:
+  candidates:
+    - provider: openrouter
+      model: google/gemini-2.5-flash
+      api_key: ${{JAIL_KEY_1}}
+helpdesk:
+  handover:
+    email: owner@acme.test
+"#
+            )
+        },
+        FakeDriverBehavior::CallHandOverAndReply,
+        BTreeMap::new(),
+        true,
+    )
+    .await?;
+    h_mail_only
+        .send_message("chat_a", "cm1", "m1", "v1", "Hi")
+        .await;
+    h_mail_only
+        .send_message("chat_a", "cm1", "m2", "v1", "Human please")
+        .await;
+    let owner_emails = h_mail_only.smtp.messages();
+    assert_eq!(owner_emails.len(), 1);
+    assert_eq!(owner_emails[0].0, "owner@acme.test");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// UC-VA6: Fail-closed prerequisites & live-reload isolation
+// ---------------------------------------------------------------------
+
+// spec: project/instrukt/spec/feature/company/visitor-assistance UC-VA6
+#[tokio::test]
+async fn uc_va6_fail_closed_prerequisites_and_live_reload_isolation() -> TestResult {
+    let h = VisitorHarness::new(
+        |port| standard_company_yaml(port, ""),
+        FakeDriverBehavior::AnswerWithPublicDocs,
+        BTreeMap::new(),
+        true,
+    )
+    .await?;
+
+    // Start healthy: both internal slack and public chat_a are admitted with zero visitor findings.
+    let initial = h.current.get();
+    let acme_before = initial.company(&h.company).unwrap();
+    assert!(acme_before.jailed_runtime.is_some());
+    assert!(acme_before.visitor_findings.is_empty());
+
+    // Break `jailed_runtime` on live reload while keeping internal `slack` intact!
+    let broken_yaml = format!(
+        r#"schema_version: {COMPANY_SCHEMA_VERSION}
+company: acme
+connectors:
+  slack:
+    handle: "@office"
+    admit: members
+    bot_token: ${{SLACK_BOT}}
+  chat_a:
+    handle: "@support-a"
+    admit: public_visitors
+    channel_token: ${{CHAT_A_TOK}}
+email:
+  host: localhost
+  port: {}
+  tls: implicit
+  username: mailer@acme.test
+  password: ${{SMTP_PASS}}
+  from: support@acme.test
+"#,
+        h.smtp.port
+    );
+    let company_dir = h.home.company_dir(&h.company);
+    fsx::write(company_dir.join(COMPANY_DOCUMENT), broken_yaml.as_bytes())?;
+    git_init_commit(&company_dir)?;
+
+    let reloaded = Admitted::load(&h.home)?;
+    // Reload MUST succeed with a replaceable generation so the stale healthy
+    // generation is replaced and sibling internal `slack` stays operational!
+    let acme_after = reloaded.generation.company(&h.company).unwrap();
+    assert!(acme_after.connectors.iter().any(|c| c.key == "slack"));
+    assert!(acme_after.jailed_runtime.is_none());
+    assert!(
+        acme_after
+            .visitor_findings
+            .get("chat_a")
+            .is_some_and(|f| !f.is_empty())
+    );
+    let _ = h.current.offer(reloaded);
+
+    // Operator status surfaces the missing prerequisite without disclosing secrets.
+    let st = status_at(&h.home, h.now())?;
+    let chat_a_status = st
+        .connectors
+        .iter()
+        .find(|c| c.company == "acme" && c.connector == "chat_a")
+        .unwrap();
+    let status_json = serde_json::to_string(&chat_a_status)?;
+    assert!(status_json.contains("jailed_runtime"));
+    assert!(!status_json.contains("smtp-secret-value"));
+    assert!(!status_json.contains("sk-jail-1"));
+
+    // External visitor receives ONLY the calm non-disclosing unavailability notice;
+    // zero AI turns run and zero unjailed sessions / state/instrukt.db rows are created.
+    assert_eq!(
+        h.send_message("chat_a", "conv-fail", "m1", "v-ext", "Help me please")
+            .await,
+        KeyedOutcome::Ack
+    );
+    assert_eq!(h.driver.call_count(), 0);
+    assert!(!h.home.state_db_file().exists());
+    let posts = h.recorder.posts_for("chat_a");
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].text, VISITOR_UNAVAILABLE_NOTICE);
+    Ok(())
+}

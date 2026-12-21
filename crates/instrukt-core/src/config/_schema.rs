@@ -28,7 +28,7 @@ pub const PROJECT_SCHEMA_VERSION: u64 = 9;
 
 /// The schema version of a company home's committed document
 /// (`company.yaml`) this instrukt writes. The first is 1.
-pub const COMPANY_SCHEMA_VERSION: u64 = 11;
+pub const COMPANY_SCHEMA_VERSION: u64 = 12;
 
 pub(super) const DEFAULT_DEPENDENCY_BRANCH_PREFIX: &str = "renovate/";
 

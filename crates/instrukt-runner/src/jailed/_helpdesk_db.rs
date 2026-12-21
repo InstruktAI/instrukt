@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use instrukt_core::home::Home;
 use instrukt_core::state_db::rusqlite::{Connection, Transaction, params};
-use instrukt_core::state_db::{Schema, StateDbError, Store, StoreDb, StoreError, StoreLock};
+use instrukt_core::state_db::{
+    Migration, Schema, StateDbError, Store, StoreDb, StoreError, StoreLock,
+};
 
 use crate::state::StateError;
 
@@ -105,10 +107,107 @@ CREATE TABLE helpdesk_reclaim (
 );
 "#;
 
+/// Version 2 migration for `state/helpdesk.db`: channel-neutral public visitor
+/// assistance tables (channels/email-wall state, single-use hashed verification
+/// tokens, target-email throttles, cross-channel UTC daily AI turn counts, and
+/// idempotent inbound message deduplication).
+const V2_MIGRATION: &str = r#"
+CREATE TABLE helpdesk_channels (
+    channel_ref               TEXT PRIMARY KEY,
+    company                   TEXT NOT NULL,
+    connector                 TEXT NOT NULL,
+    conversation              TEXT NOT NULL,
+    sender_id                 TEXT NOT NULL,
+    sender_display            TEXT,
+    reply_context_json        TEXT,
+    state                     TEXT NOT NULL CHECK (state IN (
+        'greeted', 'awaiting_verification', 'awaiting_human', 'verified', 'handed_over'
+    )),
+    verified_email            TEXT,
+    verified_at               TEXT,
+    customer_id               TEXT,
+    customer_summary          TEXT,
+    jailed_conversation_id    TEXT REFERENCES helpdesk_conversations(id) ON DELETE SET NULL,
+    pending_opening_text      TEXT,
+    opening_turn_status       TEXT NOT NULL DEFAULT 'none' CHECK (opening_turn_status IN ('none', 'pending', 'completed')),
+    opening_request_id        TEXT,
+    handover_reason           TEXT,
+    handover_turn_id          TEXT,
+    last_owner_notified_at    TEXT,
+    last_verification_sent_at TEXT,
+    verification_window_start TEXT,
+    verification_window_count INTEGER NOT NULL DEFAULT 0,
+    created_at                TEXT NOT NULL,
+    updated_at                TEXT NOT NULL,
+    UNIQUE (company, connector, conversation)
+);
+CREATE INDEX helpdesk_channels_company_email
+    ON helpdesk_channels (company, lower(verified_email))
+    WHERE verified_email IS NOT NULL;
+CREATE INDEX helpdesk_channels_company_updated
+    ON helpdesk_channels (company, updated_at);
+CREATE INDEX helpdesk_channels_verified_at
+    ON helpdesk_channels (company, verified_at)
+    WHERE verified_at IS NOT NULL;
+CREATE INDEX helpdesk_channels_opening_pending
+    ON helpdesk_channels (opening_turn_status)
+    WHERE opening_turn_status = 'pending';
+
+CREATE TABLE helpdesk_verification_tokens (
+    challenge_id  TEXT PRIMARY KEY,
+    token_hash    TEXT NOT NULL UNIQUE,
+    company       TEXT NOT NULL,
+    connector     TEXT NOT NULL,
+    conversation  TEXT NOT NULL,
+    sender_id     TEXT NOT NULL,
+    email         TEXT NOT NULL,
+    expires_at    TEXT NOT NULL,
+    consumed_at   TEXT,
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX helpdesk_verification_tokens_channel
+    ON helpdesk_verification_tokens (company, connector, conversation);
+CREATE INDEX helpdesk_verification_tokens_company_email
+    ON helpdesk_verification_tokens (company, lower(email));
+CREATE INDEX helpdesk_verification_tokens_expires
+    ON helpdesk_verification_tokens (expires_at);
+
+CREATE TABLE helpdesk_email_throttles (
+    company       TEXT NOT NULL,
+    email         TEXT NOT NULL,
+    window_start  TEXT NOT NULL,
+    send_count    INTEGER NOT NULL,
+    last_sent_at  TEXT NOT NULL,
+    PRIMARY KEY (company, email)
+);
+
+CREATE TABLE helpdesk_daily_usage (
+    company        TEXT NOT NULL,
+    verified_email TEXT NOT NULL,
+    utc_day        TEXT NOT NULL,
+    turn_count     INTEGER NOT NULL,
+    updated_at     TEXT NOT NULL,
+    PRIMARY KEY (company, verified_email, utc_day)
+);
+CREATE INDEX helpdesk_daily_usage_day
+    ON helpdesk_daily_usage (utc_day);
+
+CREATE TABLE helpdesk_processed_messages (
+    company      TEXT NOT NULL,
+    connector    TEXT NOT NULL,
+    conversation TEXT NOT NULL,
+    message_id   TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    PRIMARY KEY (company, connector, conversation, message_id)
+);
+CREATE INDEX helpdesk_processed_messages_created
+    ON helpdesk_processed_messages (created_at);
+"#;
+
 const SCHEMA: Schema = Schema {
     baseline: Schema::baseline(1),
     create: V1,
-    migrations: &[],
+    migrations: &[Migration::Sql(V2_MIGRATION)],
 };
 
 /// Descriptor for `state/helpdesk.db` used by runtime reads/writes,
@@ -205,6 +304,25 @@ impl HelpdeskStore {
             return Ok(None);
         };
         query(&conn, &descriptor.file).map(Some)
+    }
+
+    /// Runs a multi-statement read-only query inside one `BEGIN DEFERRED`
+    /// snapshot transaction so exported rows across tables are mutually
+    /// consistent without acquiring `state/helpdesk.lock`.
+    pub(crate) fn read_snapshot<T>(
+        &self,
+        query: impl FnOnce(&Connection, &Path) -> Result<T, StateError>,
+    ) -> Result<Option<T>, StateError> {
+        self.guard_state_db_current()?;
+        let descriptor = helpdesk_store(&self.home);
+        let Some(conn) = descriptor.read(self.home.opening().store_access())? else {
+            return Ok(None);
+        };
+        conn.execute_batch("BEGIN DEFERRED")
+            .map_err(crate::state::sql(&descriptor.file))?;
+        let outcome = query(&conn, &descriptor.file);
+        let _ = conn.execute_batch("ROLLBACK");
+        outcome.map(Some)
     }
 
     /// Finishes any pending `helpdesk_reclaim` marker on an existing store

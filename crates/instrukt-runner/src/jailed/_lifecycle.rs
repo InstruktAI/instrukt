@@ -1,6 +1,7 @@
 //! GDPR export/erasure, tiered automatic retention pruning, bounded history
 //! replay, and startup/periodic maintenance for `state/helpdesk.db`
-//! (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
+//! (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`,
+//! `project/instrukt/spec/feature/company/visitor-assistance`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,11 +18,22 @@ use super::_store::{
     JailedConversationRecord, JailedStepRecord, JailedTurnRecord, parse_conversation, parse_step,
     row_to_raw_conversation, row_to_raw_step, row_to_turn,
 };
+use super::_visitor::{DailyUsageRecord, HelpdeskChannelRecord, row_to_channel, utc_day_string};
 use crate::state::{self, StateError};
 
 /// Maximum age a `running` help-desk turn may remain without completion before
 /// periodic maintenance marks it failed so crashed turns do not wedge retries.
 const STALE_RUNNING_TURN_AGE: SignedDuration = SignedDuration::from_secs(20 * 60);
+
+/// Maximum inactivity retention for unverified email-less channels (e.g. a
+/// visitor who only asked for a human and never supplied an email address).
+const UNVERIFIED_CHANNEL_MAX_RETENTION: SignedDuration =
+    SignedDuration::from_secs(7 * 24 * 60 * 60);
+
+/// Retention for short-lived operational throttle & deduplication markers.
+const TOKEN_AND_THROTTLE_RETENTION: SignedDuration = SignedDuration::from_secs(24 * 60 * 60);
+const PROCESSED_MESSAGE_RETENTION: SignedDuration = SignedDuration::from_secs(7 * 24 * 60 * 60);
+const DAILY_USAGE_RETENTION: SignedDuration = SignedDuration::from_secs(2 * 24 * 60 * 60);
 
 /// GDPR right-of-access export payload for one `(company, email)` across
 /// `state/helpdesk.db`.
@@ -32,6 +44,10 @@ pub struct HelpdeskExport {
     pub conversations: Vec<JailedConversationRecord>,
     pub turns: Vec<JailedTurnRecord>,
     pub steps: Vec<JailedStepRecord>,
+    #[serde(default)]
+    pub channels: Vec<HelpdeskChannelRecord>,
+    #[serde(default)]
+    pub daily_usage: Vec<DailyUsageRecord>,
 }
 
 /// Outcome of an atomic GDPR right-to-erasure deletion in `state/helpdesk.db`.
@@ -42,6 +58,12 @@ pub struct HelpdeskEraseReport {
     pub conversations_deleted: usize,
     pub turns_deleted: usize,
     pub steps_deleted: usize,
+    #[serde(default)]
+    pub channels_deleted: usize,
+    #[serde(default)]
+    pub tokens_deleted: usize,
+    #[serde(default)]
+    pub daily_usage_deleted: usize,
     pub erased_conversation_ids: Vec<String>,
     pub vacuumed: bool,
 }
@@ -51,6 +73,8 @@ pub struct HelpdeskEraseReport {
 pub struct HelpdeskRetentionReport {
     pub steps_pruned: usize,
     pub conversations_pruned: usize,
+    pub channels_pruned: usize,
+    pub tokens_pruned: usize,
     pub stale_turns_failed: usize,
     pub vacuumed: bool,
 }
@@ -82,15 +106,15 @@ pub fn normalize_email(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_lowercase())
 }
 
-/// Reads all conversations, turns, and audited tool steps matching
-/// `(company, lower(verified_email))` from one read-only snapshot of
-/// `state/helpdesk.db`.
+/// Reads all conversations, turns, audited tool steps, verified channels, and
+/// daily usage matching `(company, lower(verified_email))` from one consistent
+/// read-only snapshot transaction of `state/helpdesk.db`.
 pub(crate) fn export_for_email(
     helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
     normalized_email: &str,
 ) -> Result<HelpdeskExport, StateError> {
-    let result = helpdesk.read(|conn, path| {
+    let result = helpdesk.read_snapshot(|conn, path| {
         let mut conv_ids = BTreeSet::new();
 
         for sql in [
@@ -103,6 +127,10 @@ pub(crate) fn export_for_email(
             "SELECT DISTINCT conversation_id
              FROM helpdesk_steps
              WHERE company = ?1 AND lower(verified_email) = ?2",
+            "SELECT DISTINCT jailed_conversation_id
+             FROM helpdesk_channels
+             WHERE company = ?1 AND lower(verified_email) = ?2
+               AND jailed_conversation_id IS NOT NULL",
         ] {
             let mut stmt = conn.prepare(sql).map_err(state::sql(path))?;
             let ids = stmt
@@ -173,12 +201,70 @@ pub(crate) fn export_for_email(
             }
         }
 
+        let mut channels = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT channel_ref, company, connector, conversation, sender_id,
+                            sender_display, reply_context_json, state, verified_email, verified_at,
+                            customer_id, customer_summary, jailed_conversation_id, pending_opening_text,
+                            opening_turn_status, opening_request_id, handover_reason, handover_turn_id,
+                            last_owner_notified_at, created_at, updated_at
+                     FROM helpdesk_channels
+                     WHERE company = ?1 AND lower(verified_email) = ?2
+                     ORDER BY updated_at DESC",
+                )
+                .map_err(state::sql(path))?;
+            let mut rows = stmt
+                .query(params![company.as_str(), normalized_email])
+                .map_err(state::sql(path))?;
+            while let Some(row) = rows.next().map_err(state::sql(path))? {
+                channels.push(row_to_channel(path, row)?);
+            }
+        }
+
+        let mut daily_usage = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT company, verified_email, utc_day, turn_count, updated_at
+                     FROM helpdesk_daily_usage
+                     WHERE company = ?1 AND lower(verified_email) = ?2
+                     ORDER BY utc_day ASC",
+                )
+                .map_err(state::sql(path))?;
+            let rows = stmt
+                .query_map(params![company.as_str(), normalized_email], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, String>(4)?,
+                    ))
+                })
+                .map_err(state::sql(path))?;
+            for row in rows {
+                let (c_raw, email, utc_day, count, updated_at) = row.map_err(state::sql(path))?;
+                let c = ProjectSlug::parse(&c_raw).unwrap_or_else(|_| company.clone());
+                daily_usage.push(DailyUsageRecord {
+                    company: c,
+                    verified_email: email,
+                    utc_day,
+                    turn_count: u32::try_from(count).unwrap_or(0),
+                    updated_at,
+                });
+            }
+        }
+
         Ok(HelpdeskExport {
             company: company.clone(),
             email: normalized_email.to_owned(),
             conversations,
             turns,
             steps,
+            channels,
+            daily_usage,
         })
     })?;
 
@@ -188,13 +274,16 @@ pub(crate) fn export_for_email(
         conversations: Vec::new(),
         turns: Vec::new(),
         steps: Vec::new(),
+        channels: Vec::new(),
+        daily_usage: Vec::new(),
     }))
 }
 
 /// Atomically erases every conversation (cascading to all its turns and steps,
-/// including pre-verification turns) and associated records for
-/// `(company, lower(verified_email))` from `state/helpdesk.db`, then reclaims
-/// freelist and WAL pages via `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)`.
+/// including pre-verification turns), channel links, verification tokens,
+/// email throttles, and daily usage rows for `(company, lower(verified_email))`
+/// from `state/helpdesk.db`, then reclaims freelist and WAL pages via
+/// `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)`.
 pub(crate) fn erase_for_email(
     helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
@@ -207,75 +296,173 @@ pub(crate) fn erase_for_email(
             conversations_deleted: 0,
             turns_deleted: 0,
             steps_deleted: 0,
+            channels_deleted: 0,
+            tokens_deleted: 0,
+            daily_usage_deleted: 0,
             erased_conversation_ids: Vec::new(),
             vacuumed: false,
         });
     }
 
-    let ((conversations_deleted, turns_deleted, steps_deleted, erased_conversation_ids), vacuumed) =
-        helpdesk.write_and_reclaim(|tx| {
-            let path = state::db_path(tx);
-            let mut conv_ids = BTreeSet::new();
+    let (
+        (
+            conversations_deleted,
+            turns_deleted,
+            steps_deleted,
+            channels_deleted,
+            tokens_deleted,
+            daily_usage_deleted,
+            erased_conversation_ids,
+        ),
+        vacuumed,
+    ) = helpdesk.write_and_reclaim(|tx| {
+        let path = state::db_path(tx);
+        let mut conv_ids = BTreeSet::new();
 
-            for sql in [
-                "SELECT id FROM helpdesk_conversations
-                 WHERE company = ?1 AND lower(verified_email) = ?2",
-                "SELECT DISTINCT t.conversation_id
-                 FROM helpdesk_turns t
-                 JOIN helpdesk_conversations c ON c.id = t.conversation_id
-                 WHERE c.company = ?1 AND lower(t.verified_email) = ?2",
-                "SELECT DISTINCT conversation_id
-                 FROM helpdesk_steps
-                 WHERE company = ?1 AND lower(verified_email) = ?2",
-            ] {
-                let mut stmt = tx.prepare(sql).map_err(state::sql(&path))?;
-                let rows = stmt
-                    .query_map(params![company.as_str(), normalized_email], |r| {
-                        r.get::<_, String>(0)
-                    })
-                    .map_err(state::sql(&path))?;
-                for id in rows {
-                    conv_ids.insert(id.map_err(state::sql(&path))?);
-                }
+        for sql in [
+            "SELECT id FROM helpdesk_conversations
+             WHERE company = ?1 AND lower(verified_email) = ?2",
+            "SELECT DISTINCT t.conversation_id
+             FROM helpdesk_turns t
+             JOIN helpdesk_conversations c ON c.id = t.conversation_id
+             WHERE c.company = ?1 AND lower(t.verified_email) = ?2",
+            "SELECT DISTINCT conversation_id
+             FROM helpdesk_steps
+             WHERE company = ?1 AND lower(verified_email) = ?2",
+            "SELECT DISTINCT jailed_conversation_id
+             FROM helpdesk_channels
+             WHERE company = ?1 AND lower(verified_email) = ?2
+               AND jailed_conversation_id IS NOT NULL",
+        ] {
+            let mut stmt = tx.prepare(sql).map_err(state::sql(&path))?;
+            let rows = stmt
+                .query_map(params![company.as_str(), normalized_email], |r| {
+                    r.get::<_, String>(0)
+                })
+                .map_err(state::sql(&path))?;
+            for id in rows {
+                conv_ids.insert(id.map_err(state::sql(&path))?);
             }
+        }
 
-            let mut turns_deleted = 0usize;
-            let mut steps_deleted = 0usize;
-            let mut conversations_deleted = 0usize;
+        // Collect matching channel keys so processed-message markers for those
+        // channels are wiped alongside the channels themselves.
+        let channel_keys: Vec<(String, String)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT connector, conversation FROM helpdesk_channels
+                     WHERE company = ?1 AND lower(verified_email) = ?2",
+                )
+                .map_err(state::sql(&path))?;
+            let rows = stmt
+                .query_map(params![company.as_str(), normalized_email], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(state::sql(&path))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(state::sql(&path))?
+        };
 
-            for cid in &conv_ids {
-                let s_count: i64 = tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM helpdesk_steps WHERE conversation_id = ?1",
-                        params![cid],
-                        |r| r.get(0),
-                    )
-                    .map_err(state::sql(&path))?;
-                let t_count: i64 = tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM helpdesk_turns WHERE conversation_id = ?1",
-                        params![cid],
-                        |r| r.get(0),
-                    )
-                    .map_err(state::sql(&path))?;
-                let c_deleted = tx
-                    .execute(
-                        "DELETE FROM helpdesk_conversations WHERE id = ?1",
-                        params![cid],
-                    )
-                    .map_err(state::sql(&path))?;
-                conversations_deleted += c_deleted;
-                turns_deleted += usize::try_from(t_count).unwrap_or(0);
-                steps_deleted += usize::try_from(s_count).unwrap_or(0);
-            }
+        let mut turns_deleted = 0usize;
+        let mut steps_deleted = 0usize;
+        let mut conversations_deleted = 0usize;
 
-            let deleted_any = conversations_deleted > 0 || turns_deleted > 0 || steps_deleted > 0;
-            let ids: Vec<String> = conv_ids.into_iter().collect();
-            Ok((
-                (conversations_deleted, turns_deleted, steps_deleted, ids),
-                deleted_any,
-            ))
-        })?;
+        for cid in &conv_ids {
+            let s_count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM helpdesk_steps WHERE conversation_id = ?1",
+                    params![cid],
+                    |r| r.get(0),
+                )
+                .map_err(state::sql(&path))?;
+            let t_count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM helpdesk_turns WHERE conversation_id = ?1",
+                    params![cid],
+                    |r| r.get(0),
+                )
+                .map_err(state::sql(&path))?;
+            let c_deleted = tx
+                .execute(
+                    "DELETE FROM helpdesk_conversations WHERE id = ?1",
+                    params![cid],
+                )
+                .map_err(state::sql(&path))?;
+            conversations_deleted += c_deleted;
+            turns_deleted += usize::try_from(t_count).unwrap_or(0);
+            steps_deleted += usize::try_from(s_count).unwrap_or(0);
+        }
+
+        let channels_deleted = tx
+            .execute(
+                "DELETE FROM helpdesk_channels
+                 WHERE company = ?1 AND lower(verified_email) = ?2",
+                params![company.as_str(), normalized_email],
+            )
+            .map_err(state::sql(&path))?;
+
+        let mut tokens_deleted = tx
+            .execute(
+                "DELETE FROM helpdesk_verification_tokens
+                 WHERE company = ?1 AND lower(email) = ?2",
+                params![company.as_str(), normalized_email],
+            )
+            .map_err(state::sql(&path))?;
+
+        for (conn_key, conv_key) in &channel_keys {
+            tokens_deleted += tx
+                .execute(
+                    "DELETE FROM helpdesk_verification_tokens
+                     WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
+                    params![company.as_str(), conn_key, conv_key],
+                )
+                .map_err(state::sql(&path))?;
+            let _ = tx
+                .execute(
+                    "DELETE FROM helpdesk_processed_messages
+                     WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
+                    params![company.as_str(), conn_key, conv_key],
+                )
+                .map_err(state::sql(&path))?;
+        }
+
+        let throttles_deleted = tx
+            .execute(
+                "DELETE FROM helpdesk_email_throttles
+                 WHERE company = ?1 AND lower(email) = ?2",
+                params![company.as_str(), normalized_email],
+            )
+            .map_err(state::sql(&path))?;
+
+        let daily_usage_deleted = tx
+            .execute(
+                "DELETE FROM helpdesk_daily_usage
+                 WHERE company = ?1 AND lower(verified_email) = ?2",
+                params![company.as_str(), normalized_email],
+            )
+            .map_err(state::sql(&path))?;
+
+        let deleted_any = conversations_deleted > 0
+            || turns_deleted > 0
+            || steps_deleted > 0
+            || channels_deleted > 0
+            || tokens_deleted > 0
+            || throttles_deleted > 0
+            || daily_usage_deleted > 0;
+        let ids: Vec<String> = conv_ids.into_iter().collect();
+        Ok((
+            (
+                conversations_deleted,
+                turns_deleted,
+                steps_deleted,
+                channels_deleted,
+                tokens_deleted,
+                daily_usage_deleted,
+                ids,
+            ),
+            deleted_any,
+        ))
+    })?;
 
     Ok(HelpdeskEraseReport {
         company: company.clone(),
@@ -283,6 +470,139 @@ pub(crate) fn erase_for_email(
         conversations_deleted,
         turns_deleted,
         steps_deleted,
+        channels_deleted,
+        tokens_deleted,
+        daily_usage_deleted,
+        erased_conversation_ids,
+        vacuumed,
+    })
+}
+
+/// Atomically erases one visitor channel record (including never-verified
+/// human-only conversations that have no email address), its pending tokens,
+/// processed-message markers, and any linked jailed conversation/turns/steps,
+/// then runs `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)`.
+pub(crate) fn erase_for_channel(
+    helpdesk: &HelpdeskStore,
+    company: &ProjectSlug,
+    channel_ref: &str,
+) -> Result<HelpdeskEraseReport, StateError> {
+    if !helpdesk_exists(helpdesk)? {
+        return Ok(HelpdeskEraseReport {
+            company: company.clone(),
+            email: String::new(),
+            conversations_deleted: 0,
+            turns_deleted: 0,
+            steps_deleted: 0,
+            channels_deleted: 0,
+            tokens_deleted: 0,
+            daily_usage_deleted: 0,
+            erased_conversation_ids: Vec::new(),
+            vacuumed: false,
+        });
+    }
+
+    let (
+        (
+            conversations_deleted,
+            turns_deleted,
+            steps_deleted,
+            channels_deleted,
+            tokens_deleted,
+            erased_conversation_ids,
+        ),
+        vacuumed,
+    ) = helpdesk.write_and_reclaim(|tx| {
+        let path = state::db_path(tx);
+        let found: Option<(String, String, Option<String>)> = tx
+            .query_row(
+                "SELECT connector, conversation, jailed_conversation_id
+                 FROM helpdesk_channels
+                 WHERE company = ?1 AND channel_ref = ?2",
+                params![company.as_str(), channel_ref],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(state::sql(&path))?;
+
+        let Some((conn_key, conv_key, jailed_id)) = found else {
+            return Ok(((0, 0, 0, 0, 0, Vec::new()), false));
+        };
+
+        let mut conversations_deleted = 0usize;
+        let mut turns_deleted = 0usize;
+        let mut steps_deleted = 0usize;
+        let mut erased_ids = Vec::new();
+        if let Some(cid) = jailed_id {
+            let s_count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM helpdesk_steps WHERE conversation_id = ?1",
+                    params![cid],
+                    |r| r.get(0),
+                )
+                .map_err(state::sql(&path))?;
+            let t_count: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM helpdesk_turns WHERE conversation_id = ?1",
+                    params![cid],
+                    |r| r.get(0),
+                )
+                .map_err(state::sql(&path))?;
+            conversations_deleted += tx
+                .execute(
+                    "DELETE FROM helpdesk_conversations WHERE id = ?1",
+                    params![cid],
+                )
+                .map_err(state::sql(&path))?;
+            turns_deleted += usize::try_from(t_count).unwrap_or(0);
+            steps_deleted += usize::try_from(s_count).unwrap_or(0);
+            erased_ids.push(cid);
+        }
+
+        let channels_deleted = tx
+            .execute(
+                "DELETE FROM helpdesk_channels WHERE company = ?1 AND channel_ref = ?2",
+                params![company.as_str(), channel_ref],
+            )
+            .map_err(state::sql(&path))?;
+        let tokens_deleted = tx
+            .execute(
+                "DELETE FROM helpdesk_verification_tokens
+                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
+                params![company.as_str(), conn_key, conv_key],
+            )
+            .map_err(state::sql(&path))?;
+        let _ = tx
+            .execute(
+                "DELETE FROM helpdesk_processed_messages
+                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
+                params![company.as_str(), conn_key, conv_key],
+            )
+            .map_err(state::sql(&path))?;
+
+        let deleted_any = conversations_deleted > 0 || channels_deleted > 0 || tokens_deleted > 0;
+        Ok((
+            (
+                conversations_deleted,
+                turns_deleted,
+                steps_deleted,
+                channels_deleted,
+                tokens_deleted,
+                erased_ids,
+            ),
+            deleted_any,
+        ))
+    })?;
+
+    Ok(HelpdeskEraseReport {
+        company: company.clone(),
+        email: String::new(),
+        conversations_deleted,
+        turns_deleted,
+        steps_deleted,
+        channels_deleted,
+        tokens_deleted,
+        daily_usage_deleted: 0,
         erased_conversation_ids,
         vacuumed,
     })
@@ -306,88 +626,191 @@ pub(crate) fn prune_expired(
         .checked_sub(STALE_RUNNING_TURN_AGE)
         .unwrap_or(Timestamp::MIN)
         .to_string();
+    let token_consumed_cutoff = now
+        .checked_sub(TOKEN_AND_THROTTLE_RETENTION)
+        .unwrap_or(Timestamp::MIN)
+        .to_string();
+    let processed_cutoff = now
+        .checked_sub(PROCESSED_MESSAGE_RETENTION)
+        .unwrap_or(Timestamp::MIN)
+        .to_string();
+    let daily_usage_cutoff_day = utc_day_string(
+        now.checked_sub(DAILY_USAGE_RETENTION)
+            .unwrap_or(Timestamp::MIN),
+    );
     let now_str = now.to_string();
 
-    let ((steps_pruned, conversations_pruned, stale_turns_failed), vacuumed) = helpdesk
-        .write_and_reclaim(|tx| {
-            let path = state::db_path(tx);
+    let (
+        (steps_pruned, conversations_pruned, channels_pruned, tokens_pruned, stale_turns_failed),
+        vacuumed,
+    ) = helpdesk.write_and_reclaim(|tx| {
+        let path = state::db_path(tx);
 
-            // 1. Mark crashed turns stuck in `running` past the deadline+grace
-            //    window as failed so their `request_id` does not stay wedged.
-            let stale_turns_failed = tx
+        // 1. Mark crashed turns stuck in `running` past the deadline+grace
+        //    window as failed so their `request_id` does not stay wedged.
+        let stale_turns_failed = tx
+            .execute(
+                "UPDATE helpdesk_turns
+                 SET status = 'failed',
+                     error_summary = 'jailed turn interrupted before completion',
+                     completed_at = ?2
+                 WHERE status = 'running'
+                   AND julianday(created_at) < julianday(?1)",
+                params![stale_running_cutoff, now_str],
+            )
+            .map_err(state::sql(&path))?;
+
+        // 2. Prune global short-lived operational rows across all companies.
+        let tokens_pruned = tx
+            .execute(
+                "DELETE FROM helpdesk_verification_tokens
+                 WHERE julianday(expires_at) <= julianday(?1)
+                    OR (consumed_at IS NOT NULL AND julianday(consumed_at) < julianday(?2))",
+                params![now_str, token_consumed_cutoff],
+            )
+            .map_err(state::sql(&path))?;
+
+        let throttles_pruned = tx
+            .execute(
+                "DELETE FROM helpdesk_email_throttles
+                 WHERE julianday(last_sent_at) < julianday(?1)",
+                params![token_consumed_cutoff],
+            )
+            .map_err(state::sql(&path))?;
+
+        let usage_pruned = tx
+            .execute(
+                "DELETE FROM helpdesk_daily_usage
+                 WHERE utc_day < ?1",
+                params![daily_usage_cutoff_day],
+            )
+            .map_err(state::sql(&path))?;
+
+        let processed_pruned = tx
+            .execute(
+                "DELETE FROM helpdesk_processed_messages
+                 WHERE julianday(created_at) < julianday(?1)",
+                params![processed_cutoff],
+            )
+            .map_err(state::sql(&path))?;
+
+        // 3. Discover every company present in any help-desk table.
+        let mut companies = BTreeSet::new();
+        for sql in [
+            "SELECT DISTINCT company FROM helpdesk_conversations",
+            "SELECT DISTINCT company FROM helpdesk_steps",
+            "SELECT DISTINCT company FROM helpdesk_channels",
+            "SELECT DISTINCT company FROM helpdesk_verification_tokens",
+            "SELECT DISTINCT company FROM helpdesk_email_throttles",
+            "SELECT DISTINCT company FROM helpdesk_daily_usage",
+        ] {
+            let mut stmt = tx.prepare(sql).map_err(state::sql(&path))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(state::sql(&path))?;
+            for company in rows {
+                companies.insert(company.map_err(state::sql(&path))?);
+            }
+        }
+
+        let mut steps_pruned = 0usize;
+        let mut conversations_pruned = 0usize;
+        let mut channels_pruned = 0usize;
+
+        for company_raw in &companies {
+            let retention = ProjectSlug::parse(company_raw)
+                .ok()
+                .and_then(|slug| company_retentions.get(&slug).copied())
+                .unwrap_or(defaults);
+
+            let steps_cutoff = now
+                .checked_sub(retention.tool_steps)
+                .unwrap_or(Timestamp::MIN)
+                .to_string();
+            let conv_cutoff = now
+                .checked_sub(retention.conversations)
+                .unwrap_or(Timestamp::MIN)
+                .to_string();
+            let verified_link_cutoff = now
+                .checked_sub(retention.verified_links)
+                .unwrap_or(Timestamp::MIN)
+                .to_string();
+            let unverified_channel_cutoff = now
+                .checked_sub(
+                    retention
+                        .conversations
+                        .min(UNVERIFIED_CHANNEL_MAX_RETENTION),
+                )
+                .unwrap_or(Timestamp::MIN)
+                .to_string();
+
+            steps_pruned += tx
                 .execute(
-                    "UPDATE helpdesk_turns
-                     SET status = 'failed',
-                         error_summary = 'jailed turn interrupted before completion',
-                         completed_at = ?2
-                     WHERE status = 'running'
-                       AND julianday(created_at) < julianday(?1)",
-                    params![stale_running_cutoff, now_str],
+                    "DELETE FROM helpdesk_steps
+                     WHERE company = ?1
+                       AND julianday(created_at) < julianday(?2)",
+                    params![company_raw, steps_cutoff],
                 )
                 .map_err(state::sql(&path))?;
 
-            // 2. Discover every company present in conversations or steps.
-            let mut companies = BTreeSet::new();
-            for sql in [
-                "SELECT DISTINCT company FROM helpdesk_conversations",
-                "SELECT DISTINCT company FROM helpdesk_steps",
-            ] {
-                let mut stmt = tx.prepare(sql).map_err(state::sql(&path))?;
-                let rows = stmt
-                    .query_map([], |r| r.get::<_, String>(0))
-                    .map_err(state::sql(&path))?;
-                for company in rows {
-                    companies.insert(company.map_err(state::sql(&path))?);
-                }
-            }
+            conversations_pruned += tx
+                .execute(
+                    "DELETE FROM helpdesk_conversations
+                     WHERE company = ?1
+                       AND julianday(updated_at) < julianday(?2)",
+                    params![company_raw, conv_cutoff],
+                )
+                .map_err(state::sql(&path))?;
 
-            let mut steps_pruned = 0usize;
-            let mut conversations_pruned = 0usize;
+            // Prune unverified email-less channels (e.g. human-only contacts)
+            // after bounded short inactivity so channel-ID PII does not linger.
+            channels_pruned += tx
+                .execute(
+                    "DELETE FROM helpdesk_channels
+                     WHERE company = ?1
+                       AND verified_email IS NULL
+                       AND julianday(updated_at) < julianday(?2)",
+                    params![company_raw, unverified_channel_cutoff],
+                )
+                .map_err(state::sql(&path))?;
 
-            for company_raw in &companies {
-                let retention = ProjectSlug::parse(company_raw)
-                    .ok()
-                    .and_then(|slug| company_retentions.get(&slug).copied())
-                    .unwrap_or(defaults);
+            // Prune verified channel links independently on `retention.verified_links`.
+            channels_pruned += tx
+                .execute(
+                    "DELETE FROM helpdesk_channels
+                     WHERE company = ?1
+                       AND verified_email IS NOT NULL
+                       AND verified_at IS NOT NULL
+                       AND julianday(verified_at) < julianday(?2)",
+                    params![company_raw, verified_link_cutoff],
+                )
+                .map_err(state::sql(&path))?;
+        }
 
-                let steps_cutoff = now
-                    .checked_sub(retention.tool_steps)
-                    .unwrap_or(Timestamp::MIN)
-                    .to_string();
-                let conv_cutoff = now
-                    .checked_sub(retention.conversations)
-                    .unwrap_or(Timestamp::MIN)
-                    .to_string();
-
-                steps_pruned += tx
-                    .execute(
-                        "DELETE FROM helpdesk_steps
-                         WHERE company = ?1
-                           AND julianday(created_at) < julianday(?2)",
-                        params![company_raw, steps_cutoff],
-                    )
-                    .map_err(state::sql(&path))?;
-
-                conversations_pruned += tx
-                    .execute(
-                        "DELETE FROM helpdesk_conversations
-                         WHERE company = ?1
-                           AND julianday(updated_at) < julianday(?2)",
-                        params![company_raw, conv_cutoff],
-                    )
-                    .map_err(state::sql(&path))?;
-            }
-
-            let deleted_any = steps_pruned > 0 || conversations_pruned > 0;
-            Ok((
-                (steps_pruned, conversations_pruned, stale_turns_failed),
-                deleted_any,
-            ))
-        })?;
+        let deleted_any = steps_pruned > 0
+            || conversations_pruned > 0
+            || channels_pruned > 0
+            || tokens_pruned > 0
+            || throttles_pruned > 0
+            || usage_pruned > 0
+            || processed_pruned > 0;
+        Ok((
+            (
+                steps_pruned,
+                conversations_pruned,
+                channels_pruned,
+                tokens_pruned,
+                stale_turns_failed,
+            ),
+            deleted_any,
+        ))
+    })?;
 
     Ok(HelpdeskRetentionReport {
         steps_pruned,
         conversations_pruned,
+        channels_pruned,
+        tokens_pruned,
         stale_turns_failed,
         vacuumed,
     })
@@ -425,19 +848,21 @@ pub fn maintain_helpdesk(
         Ok(report) => {
             if report.steps_pruned > 0
                 || report.conversations_pruned > 0
+                || report.channels_pruned > 0
+                || report.tokens_pruned > 0
                 || report.stale_turns_failed > 0
             {
                 tracing::info!(
                     event = "helpdesk_retention_pruned",
                     steps_pruned = report.steps_pruned,
                     conversations_pruned = report.conversations_pruned,
+                    channels_pruned = report.channels_pruned,
+                    tokens_pruned = report.tokens_pruned,
                     stale_turns_failed = report.stale_turns_failed,
                     vacuumed = report.vacuumed,
                     "pruned expired help-desk records from state/helpdesk.db"
                 );
             } else {
-                // Finish any previously interrupted reclaim marker even when no
-                // new rows expired on this pass.
                 let _ = helpdesk.finish_reclaim_if_exists();
             }
             report

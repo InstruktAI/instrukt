@@ -130,18 +130,34 @@ pub struct Status {
 fn local_connector_finding(
     home: &Home,
     company: &ProjectSlug,
-    connector: &str,
-    role: &str,
+    declared: &instrukt_core::config::DeclaredConnector,
     agents: Option<&Agents>,
     global: Option<&serde_yaml_ng::Value>,
+    admitted: Option<&instrukt_core::config::Admitted>,
 ) -> Option<String> {
-    instrukt_core::config::connector_nats_finding(home, company, global)
-        .or_else(|| {
-            instrukt_core::config::connector_role_procedure_finding(
-                home, company, connector, role, agents,
+    if let Some(nats) = instrukt_core::config::connector_nats_finding(home, company, global) {
+        return Some(nats.message);
+    }
+    if declared.admit == instrukt_core::config::ConnectorAdmit::PublicVisitors {
+        if let Some(admitted_company) = admitted.and_then(|a| a.company(company))
+            && let Err(problems) = super::_visitor::evaluate_visitor_prerequisites(
+                home,
+                admitted_company,
+                &declared.key,
             )
-        })
-        .map(|finding| finding.message)
+        {
+            return Some(problems.join("; "));
+        }
+        return None;
+    }
+    instrukt_core::config::connector_role_procedure_finding(
+        home,
+        company,
+        &declared.key,
+        declared.role.as_str(),
+        agents,
+    )
+    .map(|finding| finding.message)
 }
 
 /// Connection states, conversations with pending turns, and their outstanding
@@ -204,14 +220,17 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
     let global = inspect_layer(home, &Layer::Global)
         .ok()
         .and_then(|view| view.value().cloned());
+    let admitted = instrukt_core::config::Admitted::load(home)
+        .ok()
+        .map(|loaded| loaded.generation);
     for (company, declared) in demand(home)? {
         let local_failure = local_connector_finding(
             home,
             &company,
-            &declared.key,
-            declared.role.as_str(),
+            &declared,
             agents.as_ref(),
             global.as_ref(),
+            admitted.as_ref(),
         )
         .map(FailureStatus::Cause);
         let watermark_failure = watermark_failures
@@ -222,7 +241,10 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
             .iter_mut()
             .find(|known| known.company == company.as_str() && known.connector == declared.key)
         {
-            if local_failure.is_some() && known.state == ConnectionState::Stopped {
+            if local_failure.is_some()
+                && (known.state == ConnectionState::Stopped
+                    || declared.admit == instrukt_core::config::ConnectorAdmit::PublicVisitors)
+            {
                 known.failure = local_failure;
             } else if known.failure.is_none() && watermark_failure.is_some() {
                 known.failure = watermark_failure;
@@ -331,6 +353,9 @@ fn unavailable(
     let global = inspect_layer(home, &Layer::Global)
         .ok()
         .and_then(|view| view.value().cloned());
+    let admitted = instrukt_core::config::Admitted::load(home)
+        .ok()
+        .map(|loaded| loaded.generation);
     let mut connectors = demand(home)?
         .into_iter()
         .map(|(company, declared)| {
@@ -340,10 +365,10 @@ fn unavailable(
             let configured = local_connector_finding(
                 home,
                 &company,
-                &declared.key,
-                declared.role.as_str(),
+                &declared,
                 agents.as_ref(),
                 global.as_ref(),
+                admitted.as_ref(),
             );
             match live {
                 Some(entry) => ConnectorStatus {
