@@ -13,6 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use super::_container::{HistoryEntry, ReapReport, reap_orphaned_containers};
+use super::_email_responder_store::{EmailResponderMessageRecord, row_to_email_message};
 use super::_helpdesk_db::HelpdeskStore;
 use super::_store::{
     JailedConversationRecord, JailedStepRecord, JailedTurnRecord, parse_conversation, parse_step,
@@ -75,6 +76,8 @@ pub struct HelpdeskExport {
     pub website_conversations: Vec<WebsiteChatConversationExport>,
     #[serde(default)]
     pub website_messages: Vec<WebsiteChatMessageExport>,
+    #[serde(default)]
+    pub email_responder_messages: Vec<EmailResponderMessageRecord>,
 }
 
 /// Outcome of an atomic GDPR right-to-erasure deletion in `state/helpdesk.db`.
@@ -97,6 +100,8 @@ pub struct HelpdeskEraseReport {
     pub website_messages_deleted: usize,
     #[serde(default)]
     pub processed_messages_deleted: usize,
+    #[serde(default)]
+    pub email_responder_messages_deleted: usize,
     pub erased_conversation_ids: Vec<String>,
     pub vacuumed: bool,
 }
@@ -164,6 +169,14 @@ pub(crate) fn export_for_email(
              FROM helpdesk_channels
              WHERE company = ?1 AND lower(verified_email) = ?2
                AND jailed_conversation_id IS NOT NULL",
+            "SELECT DISTINCT author_conversation_id
+             FROM email_responder_messages
+             WHERE company = ?1 AND lower(sender_email) = ?2
+               AND author_conversation_id IS NOT NULL",
+            "SELECT DISTINCT reviewer_conversation_id
+             FROM email_responder_messages
+             WHERE company = ?1 AND lower(sender_email) = ?2
+               AND reviewer_conversation_id IS NOT NULL",
         ] {
             let mut stmt = conn.prepare(sql).map_err(state::sql(path))?;
             let ids = stmt
@@ -361,6 +374,27 @@ pub(crate) fn export_for_email(
             }
         }
 
+        let mut email_responder_messages = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT company, responder_key, mailbox, provider_message_id, thread_id,
+                            sender_email, received_at, status, draft_id, sent_at,
+                            author_conversation_id, reviewer_conversation_id, review_rounds,
+                            unresolved_findings_json, created_at, updated_at
+                     FROM email_responder_messages
+                     WHERE company = ?1 AND lower(sender_email) = ?2
+                     ORDER BY updated_at DESC",
+                )
+                .map_err(state::sql(path))?;
+            let mut rows = stmt
+                .query(params![company.as_str(), normalized_email])
+                .map_err(state::sql(path))?;
+            while let Some(row) = rows.next().map_err(state::sql(path))? {
+                email_responder_messages.push(row_to_email_message(path, row)?);
+            }
+        }
+
         Ok(HelpdeskExport {
             company: company.clone(),
             email: normalized_email.to_owned(),
@@ -371,6 +405,7 @@ pub(crate) fn export_for_email(
             daily_usage,
             website_conversations,
             website_messages,
+            email_responder_messages,
         })
     })?;
 
@@ -384,6 +419,7 @@ pub(crate) fn export_for_email(
         daily_usage: Vec::new(),
         website_conversations: Vec::new(),
         website_messages: Vec::new(),
+        email_responder_messages: Vec::new(),
     }))
 }
 
@@ -489,6 +525,7 @@ pub(crate) fn erase_for_email(
             website_conversations_deleted: 0,
             website_messages_deleted: 0,
             processed_messages_deleted: 0,
+            email_responder_messages_deleted: 0,
             erased_conversation_ids: Vec::new(),
             vacuumed: false,
         });
@@ -504,6 +541,7 @@ pub(crate) fn erase_for_email(
         website_conversations_deleted: usize,
         website_messages_deleted: usize,
         processed_messages_deleted: usize,
+        email_responder_messages_deleted: usize,
         erased_conversation_ids: Vec<String>,
     }
 
@@ -525,6 +563,14 @@ pub(crate) fn erase_for_email(
              FROM helpdesk_channels
              WHERE company = ?1 AND lower(verified_email) = ?2
                AND jailed_conversation_id IS NOT NULL",
+            "SELECT DISTINCT author_conversation_id
+             FROM email_responder_messages
+             WHERE company = ?1 AND lower(sender_email) = ?2
+               AND author_conversation_id IS NOT NULL",
+            "SELECT DISTINCT reviewer_conversation_id
+             FROM email_responder_messages
+             WHERE company = ?1 AND lower(sender_email) = ?2
+               AND reviewer_conversation_id IS NOT NULL",
         ] {
             let mut stmt = tx.prepare(sql).map_err(state::sql(&path))?;
             let rows = stmt
@@ -638,6 +684,14 @@ pub(crate) fn erase_for_email(
             processed_messages_deleted,
         ) = erase_channel_website_and_markers(tx, company, &channel_keys)?;
 
+        let email_responder_messages_deleted = tx
+            .execute(
+                "DELETE FROM email_responder_messages
+                 WHERE company = ?1 AND lower(sender_email) = ?2",
+                params![company.as_str(), normalized_email],
+            )
+            .map_err(state::sql(&path))?;
+
         let deleted_any = conversations_deleted > 0
             || turns_deleted > 0
             || steps_deleted > 0
@@ -647,7 +701,8 @@ pub(crate) fn erase_for_email(
             || daily_usage_deleted > 0
             || website_conversations_deleted > 0
             || website_messages_deleted > 0
-            || processed_messages_deleted > 0;
+            || processed_messages_deleted > 0
+            || email_responder_messages_deleted > 0;
         let ids: Vec<String> = conv_ids.into_iter().collect();
         Ok((
             EmailEraseCounts {
@@ -660,6 +715,7 @@ pub(crate) fn erase_for_email(
                 website_conversations_deleted,
                 website_messages_deleted,
                 processed_messages_deleted,
+                email_responder_messages_deleted,
                 erased_conversation_ids: ids,
             },
             deleted_any,
@@ -678,6 +734,7 @@ pub(crate) fn erase_for_email(
         website_conversations_deleted: counts.website_conversations_deleted,
         website_messages_deleted: counts.website_messages_deleted,
         processed_messages_deleted: counts.processed_messages_deleted,
+        email_responder_messages_deleted: counts.email_responder_messages_deleted,
         erased_conversation_ids: counts.erased_conversation_ids,
         vacuumed,
     })
@@ -706,6 +763,7 @@ pub(crate) fn erase_for_channel(
             website_conversations_deleted: 0,
             website_messages_deleted: 0,
             processed_messages_deleted: 0,
+            email_responder_messages_deleted: 0,
             erased_conversation_ids: Vec::new(),
             vacuumed: false,
         });
@@ -854,6 +912,7 @@ pub(crate) fn erase_for_channel(
         website_conversations_deleted: counts.website_conversations_deleted,
         website_messages_deleted: counts.website_messages_deleted,
         processed_messages_deleted: counts.processed_messages_deleted,
+        email_responder_messages_deleted: 0,
         erased_conversation_ids: counts.erased_conversation_ids,
         vacuumed,
     })
@@ -954,6 +1013,7 @@ pub(crate) fn prune_expired(
             "SELECT DISTINCT company FROM helpdesk_verification_tokens",
             "SELECT DISTINCT company FROM helpdesk_email_throttles",
             "SELECT DISTINCT company FROM helpdesk_daily_usage",
+            "SELECT DISTINCT company FROM email_responder_messages",
         ] {
             let mut stmt = tx.prepare(sql).map_err(state::sql(&path))?;
             let rows = stmt
@@ -967,6 +1027,7 @@ pub(crate) fn prune_expired(
         let mut steps_pruned = 0usize;
         let mut conversations_pruned = 0usize;
         let mut channels_pruned = 0usize;
+        let mut email_messages_pruned = 0usize;
 
         for company_raw in &companies {
             let retention = ProjectSlug::parse(company_raw)
@@ -1036,11 +1097,21 @@ pub(crate) fn prune_expired(
                     params![company_raw, verified_link_cutoff],
                 )
                 .map_err(state::sql(&path))?;
+
+            email_messages_pruned += tx
+                .execute(
+                    "DELETE FROM email_responder_messages
+                     WHERE company = ?1
+                       AND julianday(updated_at) < julianday(?2)",
+                    params![company_raw, conv_cutoff],
+                )
+                .map_err(state::sql(&path))?;
         }
 
         let deleted_any = steps_pruned > 0
             || conversations_pruned > 0
             || channels_pruned > 0
+            || email_messages_pruned > 0
             || tokens_pruned > 0
             || throttles_pruned > 0
             || usage_pruned > 0

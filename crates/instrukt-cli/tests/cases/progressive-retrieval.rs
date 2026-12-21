@@ -1766,6 +1766,8 @@ fn jailed_command_proxy_retrieves_only_public_docs_and_suppresses_local_paths() 
     }
 
     let handover_slot = std::sync::Mutex::new(None);
+    let draft_slot = std::sync::Mutex::new(None);
+    let review_verdict_slot = std::sync::Mutex::new(None);
     let ctx = ProxyContext {
         home: &home,
         env: &runtime_env,
@@ -1783,6 +1785,8 @@ fn jailed_command_proxy_retrieves_only_public_docs_and_suppresses_local_paths() 
         verified_email: None,
         verified_customer: None,
         handover_slot: &handover_slot,
+        draft_slot: &draft_slot,
+        review_verdict_slot: &review_verdict_slot,
         mcp_executor: &mcp_exec,
         meter: None,
         activity: &sink,

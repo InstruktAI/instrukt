@@ -14,7 +14,7 @@ rebased floor fails closed rather than migrating in place:
 | Global `~/.instrukt/instrukt.yaml` | `17` | `18` |
 | Project `instrukt.yaml` | `8` | `9` |
 | Company `company.yaml` | `7` | `12` |
-| Dedicated help-desk store `state/helpdesk.db` | `1` (retains migrations `2`–`3`) | `3` |
+| Dedicated help-desk store `state/helpdesk.db` | `1` (retains migrations `2`–`4`) | `4` |
 | Agents `~/.instrukt/agents.yaml` | `5` (overrides-only) | `5` |
 | Published docs index `state/index.yaml` | `4` | `4` |
 
@@ -42,6 +42,30 @@ rebased floor fails closed rather than migrating in place:
    deleted safely. Earlier `backups/pre-migrate-*` copies that still hold
    pre-v56 plaintext credentials continue to be detected and encrypted in place
    by `instrukt install`.
+
+### Inbound shared-mailbox email responders and `state/helpdesk.db` v4
+
+Company homes gain optional `email_responders` configuration in `company.yaml`
+(no `company.yaml` schema version bump), and standalone company service MCP
+`login` entries are admitted without `credential`, `speaker_login: sign-in`, or
+`allow_in_jail: true`. `state/helpdesk.db` migrates forward additively from v3
+to v4 during `instrukt install` (adding `email_responder_messages` keyed by
+`(company, mailbox, provider_message_id)` and `email_responder_cursors` keyed
+by `(company, mailbox)`), with an automatic pre-migration backup under
+`backups/pre-migrate-*`.
+
+1. **Stop automatic sending.** Set `mode: draft` or `enabled: false` on the
+   responder in committed `company.yaml`. The host checks these settings
+   immediately before sending. A configuration change cannot recall a send
+   already submitted to the mailbox provider. Completed draft-only replies
+   remain drafts if you later enable automatic sending.
+2. **Plan for rollback.** A v3 binary refuses the v4 store, including existing
+   visitor help-desk operations. Keep a v4-capable release to preserve current
+   data. If a downgrade is necessary, stop the runner and preserve newer work
+   before restoring the matching pre-migration snapshot. Remove
+   `email_responders` and check that MCP login settings are compatible with
+   the older binary. Restoring a snapshot also rolls back local delivery
+   receipts. Reconcile mailbox activity before re-enabling automatic sending.
 
 ### Company `company.yaml` v12 and `state/helpdesk.db` v3 (public visitor assistance)
 

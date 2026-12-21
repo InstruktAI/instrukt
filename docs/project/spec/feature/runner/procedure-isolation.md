@@ -194,6 +194,19 @@ missing tool list refuses launch before any container starts.
   provider disconnects after hand-over cannot trigger failover or duplicate
   notifications.
 
+- **Guest-bound email drafting and review verdict tools (`cli: email-draft`,
+  `cli: email-review-verdict`):** Reserved built-in guest proxy tools for
+  inbound email answering (`project/instrukt/spec/feature/company/inbound-mail-answering`).
+  `cli: email-draft` accepts strictly `{"body": string}` (refusing and auditing
+  any attempt to supply recipient, thread, mailbox, or send fields) and records
+  the submitted body in `TurnOutcome` so the guest materializes one finalized
+  draft through company MCP outside the jail; `cli: email-review-verdict`
+  accepts strictly `{"verdict": "clear" | "findings", "findings": string[]}`
+  with zero external writes. Inbound email receipts and sweep cursors live in
+  registered `state/helpdesk.db` (`email_responder_messages`,
+  `email_responder_cursors`, schema v4), participating in tiered retention
+  pruning and GDPR `export`/`erase`.
+
 ### Verified visitor and customer identity binding
 
 When a jailed turn executes on behalf of a verified visitor (with or without a

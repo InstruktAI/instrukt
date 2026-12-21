@@ -2295,6 +2295,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "hex",
+ "html5gum",
  "http",
  "http-body-util",
  "hyper",

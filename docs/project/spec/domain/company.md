@@ -769,8 +769,21 @@ The company context emits no events.
   absence) and counting each attempted submission through the host's
   `CallMeter` (`service = "smtp"`) with zero local outbox.
 
+- **Inbound shared-mailbox email answering (`instrukt-company::email_responder`)** —
+  answers incoming mail for shared company mailboxes strictly through the
+  company's declared mailbox MCP server (`instrukt mcp`) on the runner sweep
+  cadence (`CompanyPorts::sweep_email_responders`), applying pre-jail HTML
+  stripping, attachment exclusion, and fail-closed `TextScreening` with
+  metadata-only staff alerts, jailed drafting (`company/procedure/email-answering`)
+  and independently toggleable bounded review (`company/procedure/email-reviewing`),
+  deterministic out-of-jail draft materialization and (in `send` mode)
+  authority-revalidated host sending, with confirmed post-effect receipts and
+  sweep cursors stored in registered `state/helpdesk.db`
+  (`project/instrukt/spec/feature/company/inbound-mail-answering`).
+
 ## See Also
 
 - [project/instrukt/spec/feature/company/visitor-assistance](../feature/company/visitor-assistance.md)
+- [project/instrukt/spec/feature/company/inbound-mail-answering](../feature/company/inbound-mail-answering.md)
 - [project/instrukt/adr/0010-use-narrow-teams-rest-clients](../../adr/0010-use-narrow-teams-rest-clients.md)
 - [project/instrukt/adr/0011-resolve-channel-site-groups](../../adr/0011-resolve-channel-site-groups.md)

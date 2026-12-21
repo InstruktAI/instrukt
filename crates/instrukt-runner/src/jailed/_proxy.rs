@@ -22,10 +22,6 @@ use instrukt_core::config::{
 use instrukt_core::docs::{
     DomainRequest, GetRequest, IndexRequest, JailDocsOp, JailSpec, JailTool, ReadAccess, Taxonomy,
 };
-
-/// Reserved built-in guest proxy CLI tool slug for deterministic visitor-to-human
-/// hand-over (`project/instrukt/spec/feature/company/visitor-assistance`, `UC-VA5`).
-pub const HELPDESK_HAND_OVER_TOOL: &str = "helpdesk-hand-over";
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SnippetId};
 use instrukt_outside::CallMeter;
@@ -35,7 +31,16 @@ use serde_json::{Map, Value};
 
 use super::_activity::{ActivityEvent, ActivitySink, now_iso, preview_output};
 use super::_helpdesk_db::HelpdeskStore;
+pub use super::_proxy_email::{
+    EMAIL_DRAFT_TOOL, EMAIL_REVIEW_VERDICT_TOOL, EmailDraftSubmission, EmailReviewVerdict,
+    ReviewVerdictKind,
+};
+use super::_proxy_email::{parse_email_draft_arguments, parse_email_review_verdict_arguments};
 use super::_store::{NewStepAudit, finish_step_audit, insert_step_audit};
+
+/// Reserved built-in guest proxy CLI tool slug for deterministic visitor-to-human
+/// hand-over (`project/instrukt/spec/feature/company/visitor-assistance`, `UC-VA5`).
+pub const HELPDESK_HAND_OVER_TOOL: &str = "helpdesk-hand-over";
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
@@ -239,6 +244,8 @@ pub struct ProxyContext<'a> {
     pub verified_email: Option<&'a str>,
     pub verified_customer: Option<&'a VerifiedCustomer>,
     pub handover_slot: &'a Mutex<Option<HandoverRequest>>,
+    pub draft_slot: &'a Mutex<Option<EmailDraftSubmission>>,
+    pub review_verdict_slot: &'a Mutex<Option<EmailReviewVerdict>>,
     pub mcp_executor: &'a Arc<dyn McpToolExecutor>,
     pub meter: Option<&'a CallMeter>,
     pub activity: &'a dyn ActivitySink,
@@ -424,6 +431,12 @@ enum AuthorizedCall<'a> {
     HelpdeskHandOver {
         reason: Option<String>,
     },
+    EmailDraft {
+        body: String,
+    },
+    EmailReviewVerdict {
+        verdict: EmailReviewVerdict,
+    },
 }
 
 fn authorize_call<'a>(
@@ -560,6 +573,14 @@ fn authorize_call<'a>(
                     }
                 };
                 return Ok(AuthorizedCall::HelpdeskHandOver { reason });
+            }
+            if slug.as_str() == EMAIL_DRAFT_TOOL {
+                let body = parse_email_draft_arguments(&req.arguments)?;
+                return Ok(AuthorizedCall::EmailDraft { body });
+            }
+            if slug.as_str() == EMAIL_REVIEW_VERDICT_TOOL {
+                let verdict = parse_email_review_verdict_arguments(&req.arguments)?;
+                return Ok(AuthorizedCall::EmailReviewVerdict { verdict });
             }
             let Some(cli_tool) = ctx.runtime_config.cli_tools.get(&slug) else {
                 return Err(format!(
@@ -812,6 +833,22 @@ fn execute_authorized(ctx: &ProxyContext<'_>, call: AuthorizedCall<'_>) -> Resul
             }
             Ok("Human hand-over accepted. Tell the visitor that the company owner has been notified and will follow up shortly, and stop automated actions.".into())
         }
+        AuthorizedCall::EmailDraft { body } => {
+            if let Ok(mut guard) = ctx.draft_slot.lock() {
+                *guard = Some(EmailDraftSubmission { body });
+            }
+            Ok("Draft submission recorded for guest-bound materialization on the originating thread. No email has been sent.".into())
+        }
+        AuthorizedCall::EmailReviewVerdict { verdict } => {
+            let label = match verdict.verdict {
+                ReviewVerdictKind::Clear => "clear",
+                ReviewVerdictKind::Findings => "findings",
+            };
+            if let Ok(mut guard) = ctx.review_verdict_slot.lock() {
+                *guard = Some(verdict);
+            }
+            Ok(format!("Review verdict `{label}` recorded."))
+        }
     }
 }
 
@@ -926,6 +963,12 @@ pub(crate) fn describe_allowed_tools(jail: &JailSpec) -> String {
             )),
             JailTool::Cli(slug) if slug.as_str() == HELPDESK_HAND_OVER_TOOL => lines.push(
                 "- kind=\"cli\", target=\"helpdesk-hand-over\", arguments={reason?: string} (escalate this verified conversation to a human owner and pause automated assistance)".into(),
+            ),
+            JailTool::Cli(slug) if slug.as_str() == EMAIL_DRAFT_TOOL => lines.push(
+                "- kind=\"cli\", target=\"email-draft\", arguments={body: string} (submit the reply draft body; destination, thread, and mailbox are bound on the guest; never sends email)".into(),
+            ),
+            JailTool::Cli(slug) if slug.as_str() == EMAIL_REVIEW_VERDICT_TOOL => lines.push(
+                "- kind=\"cli\", target=\"email-review-verdict\", arguments={verdict: \"clear\"|\"findings\", findings?: string[]} (record the structured draft review verdict without writing to any mailbox)".into(),
             ),
             JailTool::Cli(slug) => lines.push(format!(
                 "- kind=\"cli\", target=\"{slug}\", arguments={{args: string[]}}"

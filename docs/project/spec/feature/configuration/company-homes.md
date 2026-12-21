@@ -412,6 +412,38 @@ validation rules live in `project/instrukt/spec/feature/runner/mcp-access`;
 jailed command-proxy enforcement and `_verified_customer_*` identity binding
 live in `project/instrukt/spec/feature/runner/procedure-isolation`.
 
+### Inbound email responders
+
+`email_responders` is an optional map in `company.yaml` declaring shared-mailbox
+inbound email responders decoupled through declared company MCP servers
+(`project/instrukt/spec/feature/company/inbound-mail-answering`):
+
+- Each entry is keyed by a company-unique slug and declares a shared `mailbox`
+  address (unique across responders; personal `members.<key>.email` addresses
+  are refused), a declared company `mcp.<server>` key with a company service
+  `login` (standing alone without requiring `credential`, `speaker_login:
+  sign-in`, or `allow_in_jail: true`; interactive `sign-in` and member
+  `credential` entries without a company `login` are refused),
+  an unconditional hard delivery `mode` (`draft` default, or `send` requiring
+  `tools.send`), an independent `review` boolean (defaulting to `true` in
+  `send` mode and `false` in `draft` mode), optional `enabled` (default `true`),
+  optional `procedure` and `reviewer_procedure` overrides within company reach
+  (defaulting to `company/procedure/email-answering` and
+  `company/procedure/email-reviewing`), optional `alerts` (internal `slack`/
+  `teams` connector + `target`, or transactional `email`; falling back to
+  `helpdesk.handover` or company `email`, and withholding the responder when no
+  staff alert route exists), and bounded `tools` (`list`, `draft`, optional
+  `send`) field mappings.
+- Each company using `email_responders` publishes its `public` email answering
+  doctrine and example replies section at `docs/project/design/email-answering.md`
+  (and/or `docs/project/design/email-answering/*.md`, `visibility: public`,
+  snippet ID `project/company-<slug>/design/email-answering[/...]`), which is
+  loaded in full on every authoring and review turn. Missing or unreadable
+  baseline fails observably rather than producing a baseline-less draft.
+- `email_responders` is permitted only in `company.yaml`. Validation findings
+  withhold only `email_responders` admission without affecting unrelated
+  connectors, MCP servers, or company procedures.
+
 ## Use cases
 
 ### UC-CH1: Add a company to a computer

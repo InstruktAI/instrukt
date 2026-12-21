@@ -226,6 +226,52 @@ email.port (integer, required) — SMTP TCP port (`1..=65535`, typically `587` f
 email.reply_to (string, optional) — Optional reply-to email address (with optional display name).
 email.tls (one of: starttls | implicit, optional, default "starttls") — Transport encryption mode: `starttls` (default) or `implicit`. Plaintext SMTP is not permitted.
 email.username (string, required) — SMTP login username.
+email_responders (object, optional) — Shared company mailbox responders decoupled through declared company MCP servers (`instrukt mcp`).
+email_responders.<name> (object, optional)
+email_responders.<name>.alerts (object, optional) — Staff alert route for unsafe/unscreenable mail and unresolved review findings (defaults to `helpdesk.handover` or company `email`).
+email_responders.<name>.alerts.connector (string, optional) — Internal messaging connector key (`slack` or `teams`, never `public_visitors`).
+email_responders.<name>.alerts.email (string, optional)
+email_responders.<name>.alerts.target (string, optional)
+email_responders.<name>.enabled (boolean, optional, default true) — Whether this responder entry is active.
+email_responders.<name>.mailbox (string, required) — Shared company mailbox email address (for example `info@example.com`); personal employee member addresses are refused.
+email_responders.<name>.mode (one of: draft | send, optional, default "draft") — Unconditional hard delivery switch: `draft` saves drafts only; `send` sends the finalized draft via a deterministic host step outside the jail independently of review.
+email_responders.<name>.procedure (string, optional, default "company/procedure/email-answering") — Optional jailed authoring procedure snippet ID overriding `company/procedure/email-answering`.
+email_responders.<name>.review (boolean, optional) — Whether the bounded one-rewrite review loop runs (defaults to true in `send` mode and false in `draft` mode).
+email_responders.<name>.reviewer_procedure (string, optional, default "company/procedure/email-reviewing") — Optional jailed reviewing procedure snippet ID overriding `company/procedure/email-reviewing`.
+email_responders.<name>.server (string, required) — Declared company MCP server key under `mcp` with a company service `login`.
+email_responders.<name>.tools (object, optional) — Provider-agnostic MCP tool and field mappings for list, draft, and optional host-side send operations.
+email_responders.<name>.tools.draft (object, optional)
+email_responders.<name>.tools.draft.body_arg (string, optional)
+email_responders.<name>.tools.draft.draft_id_field (string, optional)
+email_responders.<name>.tools.draft.idempotency_key_arg (string, optional)
+email_responders.<name>.tools.draft.in_reply_to_arg (string, optional)
+email_responders.<name>.tools.draft.mailbox_arg (string, optional)
+email_responders.<name>.tools.draft.name (string, optional)
+email_responders.<name>.tools.draft.subject_arg (string, optional)
+email_responders.<name>.tools.draft.thread_id_arg (string, optional)
+email_responders.<name>.tools.draft.to_arg (string, optional)
+email_responders.<name>.tools.list (object, optional)
+email_responders.<name>.tools.list.attachments_field (string, optional)
+email_responders.<name>.tools.list.auto_submitted_field (string, optional)
+email_responders.<name>.tools.list.cursor_arg (string, optional)
+email_responders.<name>.tools.list.cursor_field (string, optional)
+email_responders.<name>.tools.list.from_field (string, optional)
+email_responders.<name>.tools.list.headers_field (string, optional)
+email_responders.<name>.tools.list.html_field (string, optional)
+email_responders.<name>.tools.list.id_field (string, optional)
+email_responders.<name>.tools.list.mailbox_arg (string, optional)
+email_responders.<name>.tools.list.messages_field (string, optional)
+email_responders.<name>.tools.list.name (string, optional)
+email_responders.<name>.tools.list.received_at_field (string, optional)
+email_responders.<name>.tools.list.subject_field (string, optional)
+email_responders.<name>.tools.list.text_field (string, optional)
+email_responders.<name>.tools.list.thread_id_field (string, optional)
+email_responders.<name>.tools.send (object, optional)
+email_responders.<name>.tools.send.draft_id_arg (string, optional)
+email_responders.<name>.tools.send.idempotency_key_arg (string, optional)
+email_responders.<name>.tools.send.mailbox_arg (string, optional)
+email_responders.<name>.tools.send.name (string, required)
+email_responders.<name>.tools.send.thread_id_arg (string, optional)
 helpdesk (object, optional)
 helpdesk.assistant_name (string, optional) — Display name introduced by the email-wall office assistant greeting.
 helpdesk.customer_lookup (object, optional) — Optional customer lookup executed via a declared company MCP server using its company service `login` after email verification.

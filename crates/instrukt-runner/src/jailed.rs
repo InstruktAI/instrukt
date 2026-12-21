@@ -14,10 +14,12 @@
 
 mod _activity;
 mod _container;
+mod _email_responder_store;
 mod _gateway;
 mod _helpdesk_db;
 mod _lifecycle;
 mod _proxy;
+mod _proxy_email;
 mod _store;
 mod _visitor;
 
@@ -51,6 +53,12 @@ pub use _container::{
     docker_run_args, ephemeral_container_name, home_label_tag, reap_orphaned_containers,
     should_reap_container,
 };
+pub use _email_responder_store::{
+    EmailMessageStatus, EmailResponderMessageRecord, RecordDraftedEmail, RecordUnsafeEmail,
+    load_email_responder_cursor, load_email_responder_message, record_email_draft_finalized,
+    record_email_drafted, record_email_screened_unsafe, record_email_sent,
+    record_email_skipped_automated, save_email_responder_cursor,
+};
 pub use _gateway::{
     GatewayError, GatewayFailureKind, GatewayRequest, GatewayResponse, canonical_origin,
     classify_http_status, enforce_openrouter_no_training, forward_request, forward_request_metered,
@@ -66,8 +74,9 @@ pub use _lifecycle::{
     reap_on_startup,
 };
 pub use _proxy::{
-    CompanyMcpToolExecutor, HandoverRequest, McpToolCallRequest, McpToolExecutor, ProxyCallRequest,
-    ProxyCallResponse, ProxyContext, VerifiedCustomer, dispatch_tool_call,
+    CompanyMcpToolExecutor, EMAIL_DRAFT_TOOL, EMAIL_REVIEW_VERDICT_TOOL, EmailDraftSubmission,
+    EmailReviewVerdict, HandoverRequest, McpToolCallRequest, McpToolExecutor, ProxyCallRequest,
+    ProxyCallResponse, ProxyContext, ReviewVerdictKind, VerifiedCustomer, dispatch_tool_call,
 };
 pub use _store::{
     FailureEpisode, FailureEpisodeKind, JailedConversationRecord, JailedStepRecord,
@@ -214,6 +223,10 @@ pub struct TurnOutcome {
     pub steps: Vec<JailedStepRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handover: Option<HandoverRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted_draft: Option<EmailDraftSubmission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_verdict: Option<EmailReviewVerdict>,
 }
 
 /// Errors returned by `jailed-runtime` operations (never containing secrets).
@@ -375,6 +388,35 @@ impl JailedRuntime {
                                 v.get("reason").and_then(|r| r.as_str()).map(str::to_owned)
                             }),
                     });
+                let submitted_draft = steps
+                    .iter()
+                    .rev()
+                    .find(|s| {
+                        s.tool_kind == "cli"
+                            && s.tool_target == _proxy::EMAIL_DRAFT_TOOL
+                            && s.decision == "allowed"
+                            && s.outcome == "succeeded"
+                    })
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s.arguments_json).ok())
+                    .and_then(|v| {
+                        v.get("body")
+                            .and_then(|b| b.as_str())
+                            .map(|b| EmailDraftSubmission {
+                                body: b.trim().to_owned(),
+                            })
+                    });
+                let review_verdict = steps
+                    .iter()
+                    .rev()
+                    .find(|s| {
+                        s.tool_kind == "cli"
+                            && s.tool_target == _proxy::EMAIL_REVIEW_VERDICT_TOOL
+                            && s.decision == "allowed"
+                            && s.outcome == "succeeded"
+                    })
+                    .and_then(|s| {
+                        serde_json::from_str::<EmailReviewVerdict>(&s.arguments_json).ok()
+                    });
                 return Ok(TurnOutcome {
                     conversation_id: conversation_id.0.clone(),
                     turn_id: existing.id.clone(),
@@ -385,6 +427,8 @@ impl JailedRuntime {
                     attempts: 0,
                     steps,
                     handover,
+                    submitted_draft,
+                    review_verdict,
                 });
             }
             if existing.status == "running" {
@@ -496,6 +540,8 @@ impl JailedRuntime {
             };
 
             let handover_slot = Mutex::new(None);
+            let draft_slot = Mutex::new(None);
+            let review_verdict_slot = Mutex::new(None);
             let proxy_ctx = ProxyContext {
                 home: &self.home,
                 env: &self.env,
@@ -513,6 +559,8 @@ impl JailedRuntime {
                 verified_email: admission.effective_verified_email(),
                 verified_customer: admission.verified_customer.as_ref(),
                 handover_slot: &handover_slot,
+                draft_slot: &draft_slot,
+                review_verdict_slot: &review_verdict_slot,
                 mcp_executor: &self.mcp_executor,
                 meter: self.meter.as_ref(),
                 activity,
@@ -597,6 +645,8 @@ impl JailedRuntime {
                         timestamp: now_iso(done_at),
                     });
                     let handover = handover_slot.lock().ok().and_then(|mut g| g.take());
+                    let submitted_draft = draft_slot.lock().ok().and_then(|mut g| g.take());
+                    let review_verdict = review_verdict_slot.lock().ok().and_then(|mut g| g.take());
                     let steps = load_steps_for_turn(&helpdesk, &turn_id)?;
                     return Ok(TurnOutcome {
                         conversation_id: conversation_id.0.clone(),
@@ -608,6 +658,8 @@ impl JailedRuntime {
                         attempts: attempt,
                         steps,
                         handover,
+                        submitted_draft,
+                        review_verdict,
                     });
                 }
                 Err(failure) => {
@@ -647,6 +699,8 @@ impl JailedRuntime {
                             attempts: attempt,
                             steps,
                             handover: Some(handover),
+                            submitted_draft: None,
+                            review_verdict: None,
                         });
                     }
                     let fail_at = (self.clock)();

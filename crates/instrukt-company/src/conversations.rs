@@ -19,7 +19,7 @@ mod _envelopes;
 mod _ephemeral;
 mod _handler;
 mod _intake;
-mod _outbound;
+pub(crate) mod _outbound;
 mod _ports;
 mod _scheduled;
 mod _speaker;
