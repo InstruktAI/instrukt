@@ -118,6 +118,24 @@ collector readiness, model judgment, private access in a hosted client
 or receipt by an external administrator. No live collector or paid model
 account is assumed.
 
+<!-- planned:website-chat-widget -->
+### Website chat widget connector
+
+In an isolated local slot, run the candidate `instrukt run` hosting a synthetic
+company home declaring a `website` connector (`allowed_origins`, loopback
+`listen_port`) alongside an ephemeral local NATS server and optional loopback
+TLS SMTP sink. Exercise `GET /chat/<key>/widget.js`, CORS preflight and
+unlisted-origin refusal, `POST /chat/<key>/messages` lazy session creation,
+`GET /chat/<key>/stream` SSE framing/keepalives/`Last-Event-ID` catch-up,
+`GET`/`POST /chat/<key>/verify/<token>` SafeLinks-safe handoff, and
+disconnected late-reply delivery over loopback.
+
+Local verification cannot establish live Cloudflare Tunnel edge caching,
+edge rate limiting, or cross-browser Shadow DOM rendering across third-party
+host sites; those remain declared blind spots unless exercised in a real
+browser against the loopback slot.
+<!-- /planned:website-chat-widget -->
+
 ### Execution host, isolation primitive, and concurrency
 
 - **Execution host:** `local` by default for local CLI, daemon, hook,

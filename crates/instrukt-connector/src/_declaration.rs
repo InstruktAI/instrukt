@@ -7,8 +7,10 @@ use url::{Host, Url};
 /// How a connector kind receives external messages from its provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
-    /// The connector opens an outbound connection to its provider (for example,
-    /// Slack Socket Mode) and requires no inbound public route.
+    /// The connector runs a long-lived `listen()` loop inside `instrukt run`
+    /// (for example, an outbound Socket Mode connection for Slack or a
+    /// guest-local loopback HTTP/SSE listener for Website Chat behind an
+    /// outbound tunnel) and does not use `ingress.conversations`.
     Connection,
     /// The connector receives provider-initiated HTTP POST requests on a
     /// configured global `ingress.conversations.<route>` endpoint.
@@ -118,6 +120,10 @@ pub enum IdentifierFormat {
     HttpsOrigin {
         allowed_host_suffixes: &'static [&'static str],
     },
+    /// Canonical lowercase `https://<host>` website origin (no trailing `/`,
+    /// credentials, explicit port, path, query, fragment, whitespace, or IP
+    /// literal) for exact browser `Origin` matching.
+    SiteOrigin,
 }
 
 impl IdentifierFormat {
@@ -139,6 +145,7 @@ impl IdentifierFormat {
             Self::HttpsOrigin {
                 allowed_host_suffixes,
             } => is_https_origin(value, allowed_host_suffixes),
+            Self::SiteOrigin => is_site_origin(value),
         }
     }
 
@@ -162,6 +169,9 @@ impl IdentifierFormat {
                     escaped.join("|")
                 ))
             }
+            Self::SiteOrigin => Cow::Borrowed(
+                "^https://([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z][a-z0-9-]*[a-z0-9]$",
+            ),
         }
     }
 
@@ -177,6 +187,9 @@ impl IdentifierFormat {
                 "an approved lowercase HTTPS origin (`https://<host>` under {})",
                 allowed_host_suffixes.join(", ")
             )),
+            Self::SiteOrigin => Cow::Borrowed(
+                "a canonical lowercase HTTPS website origin (`https://<host>`, no port, path, trailing slash, or IP literal)",
+            ),
         }
     }
 }
@@ -239,6 +252,49 @@ fn is_https_origin(s: &str, allowed_host_suffixes: &[&str]) -> bool {
     })
 }
 
+fn is_site_origin(s: &str) -> bool {
+    let Ok(url) = Url::parse(s) else {
+        return false;
+    };
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.port().is_some()
+        || url.path() != "/"
+    {
+        return false;
+    }
+    let Some(Host::Domain(domain)) = url.host() else {
+        return false;
+    };
+    let canonical = format!("https://{domain}");
+    if s != canonical {
+        return false;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    let valid_label = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    if !labels.iter().all(|label| valid_label(label)) {
+        return false;
+    }
+    // TLD must start with an ASCII letter and be at least 2 characters so
+    // numeric pseudo-hosts never pass.
+    labels
+        .last()
+        .is_some_and(|tld| tld.len() >= 2 && tld.as_bytes()[0].is_ascii_lowercase())
+}
+
 /// What a field's value must be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rule {
@@ -251,6 +307,12 @@ pub enum Rule {
     /// A positive whole number, `default` when omitted; `meaning` says what
     /// it is, as its finding and editor schema state it.
     PositiveCount { default: u64, meaning: &'static str },
+    /// A non-privileged loopback TCP port (`1024..=65535`); `meaning` says
+    /// what listener binds it.
+    Port {
+        required: bool,
+        meaning: &'static str,
+    },
     /// A non-blank single-line provider identifier (such as a tenant ID,
     /// application ID, directory scope, certificate thumbprint, or HTTPS
     /// origin), `default` when omitted; `meaning` says what it is.

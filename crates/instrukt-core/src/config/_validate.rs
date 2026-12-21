@@ -111,6 +111,7 @@ fn findings_in_scope(
             }
         };
         found.extend(connector_secrets(secrets, name, value));
+        found.extend(connector_ports(value, global.as_ref()));
         if let Some(email) = value.get(super::_email::EMAIL_KEY).filter(|v| !v.is_null()) {
             super::_email::check_secrets(email, secrets, &mut found);
         }
@@ -348,6 +349,96 @@ fn connector_secrets(
         }
     }
     found
+}
+
+/// Checks `Rule::Port` fields on a company's connectors against duplicate ports
+/// within the company and against machine-local ports declared in the global
+/// layer (`ingress.port`, `ingress.tunnel.metrics_port`, `nats.local_url`).
+pub(super) fn connector_ports(value: &Value, global: Option<&Value>) -> Vec<KeyFinding> {
+    let Some(connectors) = value.get("connectors").and_then(Value::as_mapping) else {
+        return Vec::new();
+    };
+    let reserved = global_reserved_ports(global);
+    let mut seen: std::collections::BTreeMap<u16, String> = std::collections::BTreeMap::new();
+    let mut found = Vec::new();
+    for (key, entry) in connectors {
+        let Some(connector_name) = key.as_str() else {
+            continue;
+        };
+        let kind_name = entry
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or(connector_name);
+        let Some(kind) = super::_connectors::declaration(kind_name) else {
+            continue;
+        };
+        for field in kind.fields {
+            if !matches!(field.rule, instrukt_connector::Rule::Port { .. }) {
+                continue;
+            }
+            let Some(port) = entry
+                .get(field.name)
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|p| *p >= 1024)
+            else {
+                continue;
+            };
+            let field_key = join("connectors", &join(connector_name, field.name));
+            if let Some(owner) = reserved.get(&port) {
+                found.push(KeyFinding::new(
+                    &field_key,
+                    FindingKind::InvalidValue,
+                    format!("port {port} collides with `{owner}`"),
+                ));
+            } else if let Some(other) = seen.get(&port) {
+                found.push(KeyFinding::new(
+                    &field_key,
+                    FindingKind::InvalidValue,
+                    format!("port {port} collides with connector `{other}`"),
+                ));
+            } else {
+                seen.insert(port, connector_name.to_owned());
+            }
+        }
+    }
+    found
+}
+
+fn global_reserved_ports(global: Option<&Value>) -> std::collections::BTreeMap<u16, String> {
+    let mut reserved = std::collections::BTreeMap::new();
+    let Some(global) = global else {
+        return reserved;
+    };
+    if let Some(ingress) = global.get("ingress").and_then(Value::as_mapping) {
+        if let Some(port) = ingress
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+            .filter(|p| *p != 0)
+        {
+            reserved.insert(port, "ingress.port".to_owned());
+        }
+        if let Some(tunnel) = ingress.get("tunnel").and_then(Value::as_mapping) {
+            let metrics_port = tunnel
+                .get("metrics_port")
+                .and_then(Value::as_u64)
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|p| *p != 0)
+                .unwrap_or(super::_tunnel::DEFAULT_TUNNEL_METRICS_PORT);
+            reserved.insert(metrics_port, "ingress.tunnel.metrics_port".to_owned());
+        }
+    }
+    if let Some(local_url) = global
+        .get(super::NATS_KEY)
+        .and_then(Value::as_mapping)
+        .and_then(|nats| nats.get("local_url"))
+        .and_then(Value::as_str)
+        && let Some(port) = super::nats_loopback_port(local_url)
+    {
+        reserved.insert(port, "nats.local_url".to_owned());
+    }
+    reserved
 }
 
 /// Every explicit `role` on a company's declared connectors must name a role

@@ -242,6 +242,15 @@ entry rather than discovered by the running runner):
   what the provider can establish before a message arrives
   (`project/instrukt/spec/feature/company/slack-connector`,
   `project/instrukt/spec/feature/company/teams-conversations`).
+<!-- planned:website-chat-widget -->
+- for a `website` connector (`project/instrukt/spec/feature/company/embedded-chat`),
+  canonical lowercase HTTPS `allowed_origins` (`SiteOrigin` format, no port,
+  path, trailing slash, or IP literal) and a non-privileged loopback
+  `listen_port` (`1024..=65535`) that does not collide with `ingress.port`,
+  `ingress.tunnel.metrics_port`, `nats.local_url`, or another connector's
+  `listen_port` on the same host. Its public route prefix derives as
+  `/chat/<connector-key>=<listen_port>` without a separate declared path field.
+<!-- /planned:website-chat-widget -->
 
 Every declared connector also carries a required non-blank `handle` naming the
 channel handle people address for that connector (for example `@office` or

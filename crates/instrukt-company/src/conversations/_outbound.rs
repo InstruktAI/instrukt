@@ -182,13 +182,17 @@ pub(super) fn open_company_connector(
                 declared.kind
             ))
         })?;
-    let kind = (entry.build)(
-        env_lookup,
+    let kind = (entry.build)(crate::KindBuildContext {
+        home: Some(home),
+        env: env_lookup,
         gate,
-        kinds.meter.clone(),
-        meter_caller,
-        instrukt_connector::CallMode::OneShot,
-    )?;
+        meter: kinds.meter.clone(),
+        caller: meter_caller,
+        mode: instrukt_connector::CallMode::OneShot,
+        clock: crate::website_chat::system_clock(),
+        website_hub: None,
+        visitor_verification: None,
+    })?;
     let secrets = CompanySecretResolver {
         home,
         company: company.clone(),

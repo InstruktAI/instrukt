@@ -375,6 +375,57 @@ impl Admitted {
                 }
             }
         }
+        // Reject cross-company loopback port collisions among admitted
+        // connectors declaring `Rule::Port` fields.
+        let mut claimed_ports: BTreeMap<u16, (ProjectSlug, String)> = BTreeMap::new();
+        for company in &mut companies {
+            let doc_path = company.dir.join(super::COMPANY_DOCUMENT);
+            let mut retained = Vec::with_capacity(company.connectors.len());
+            for connector in std::mem::take(&mut company.connectors) {
+                let mut collision = None;
+                if let Some(kind) = super::_connectors::declaration(&connector.kind) {
+                    for field in kind.fields {
+                        if !matches!(field.rule, instrukt_connector::Rule::Port { .. }) {
+                            continue;
+                        }
+                        if let Some(port) = connector
+                            .entry
+                            .get(field.name)
+                            .and_then(Value::as_u64)
+                            .and_then(|n| u16::try_from(n).ok())
+                            .filter(|p| *p >= 1024)
+                        {
+                            if let Some((owner_company, owner_connector)) = claimed_ports.get(&port)
+                            {
+                                collision = Some((
+                                    field.name,
+                                    port,
+                                    owner_company.clone(),
+                                    owner_connector.clone(),
+                                ));
+                                break;
+                            }
+                            claimed_ports
+                                .insert(port, (company.name.clone(), connector.key.clone()));
+                        }
+                    }
+                }
+                if let Some((field_name, port, owner_company, owner_connector)) = collision {
+                    findings.push(Finding {
+                        document: doc_path.clone(),
+                        key: format!("connectors.{}.{field_name}", connector.key),
+                        kind: FindingKind::InvalidValue,
+                        message: format!(
+                            "port {port} collides with company `{owner_company}` connector `{owner_connector}`"
+                        ),
+                        door: super::_error::FindingDoor::ConfigValidate,
+                    });
+                } else {
+                    retained.push(connector);
+                }
+            }
+            company.connectors = retained;
+        }
         let conversation_routes = if let Some(value) = &global_layer {
             let this = crate::machine::existing_machine_id(home).ok().flatten();
             let (admitted_routes, route_findings) =

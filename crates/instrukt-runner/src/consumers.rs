@@ -11,6 +11,7 @@ mod _operator_alert;
 mod _parking;
 mod _reader;
 mod _review_delivery;
+mod _website_chat_reply;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +39,7 @@ pub use _keyed::{
 };
 pub(crate) use _operator_alert::{OperatorAlertDelivery, consumer as operator_alert_consumer};
 pub(crate) use _review_delivery::consumer as review_delivery_consumer;
+pub(crate) use _website_chat_reply::consumer as website_chat_reply_consumer;
 
 /// The runner's retained consumers, shared by `instrukt run`/`tick`,
 /// `instrukt install`, and `instrukt events status`.
@@ -48,11 +50,13 @@ pub(crate) fn runner_consumers(
     alert_delivery: Option<OperatorAlertDelivery>,
     notices: ChangeNoticeBox,
 ) -> Result<Vec<Consumer>, crate::events::TypePatternError> {
+    let company = alert_delivery.as_ref().and_then(|d| d.company.clone());
     Ok(vec![
         activation_consumer(home, state, wakeup.clone())?,
         review_delivery_consumer(state, wakeup)?,
         operator_alert_consumer(home, alert_delivery)?,
         change_notices_consumer(home, notices)?,
+        website_chat_reply_consumer(home, company)?,
     ])
 }
 pub const MAX_HANDLING_ATTEMPTS: u32 = 3;

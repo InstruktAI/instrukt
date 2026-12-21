@@ -90,9 +90,11 @@ address through company transactional mail
 
 ### Rich GFM markdown rendering and live tool-call activity
 
-- Message rendering stays lightweight (plain script plus a small GitHub-Flavored
-  Markdown renderer; no heavy web framework and no T3 session wrapping, client
-  porting, names, logos, or trade dress).
+- Message rendering stays lightweight (server-parsed GitHub-Flavored Markdown
+  emitted as a closed safe JSON node tree and rendered strictly via DOM nodes
+  in a plain Shadow DOM script; no heavy web framework, no `innerHTML` HTML
+  injection, and no T3 session wrapping, client porting, names, logos, or
+  trade dress).
 - Replies render rich GitHub-Flavored Markdown — headings, emphasis, lists,
   blockquotes, tables, fenced code blocks with copy, clickable external links
   (`https://`, `mailto:`, and `tel:` opening external URLs safely in a new tab
@@ -111,7 +113,9 @@ address through company transactional mail
   script in the widget or host page (`sdlc/policy/security-awareness`).
 - While a turn is in progress, the widget displays:
   - real tool calls and their results as they start and complete (such as
-    public documentation lookups and what came back);
+    public documentation lookups and what came back), projected from
+    `INSTRUKT_JAILED_ACTIVITY` where jailed `conversation_id` equals the
+    website chat conversation's 32-hex identifier;
   - a plain `"working…"` indicator during stretches with no tool calls (before
     the first lookup and while an answer is being composed).
 - The widget never displays model thoughts or internal reasoning summaries, and

@@ -157,6 +157,16 @@ pub(crate) fn record_on(
     })
 }
 
+/// Records `event`, emitted on this computer, as a local-scope fact pending
+/// publication inside an existing write transaction.
+pub fn record_local_on(
+    tx: &Transaction<'_>,
+    event: &EventEnvelope,
+    now: Timestamp,
+) -> Result<AppendOutcome, StateError> {
+    record_on(tx, event, EventScope::Local, now)
+}
+
 /// Records `event`, emitted on this computer, as a fact pending publication
 /// to `scope`, once by its occurrence ID; the publication round publishes it
 /// until it is accepted.

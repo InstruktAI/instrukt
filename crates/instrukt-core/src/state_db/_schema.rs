@@ -159,6 +159,31 @@ pub(super) const SCHEMA: Schema = Schema {
                  PRIMARY KEY (company, slot_key, kind)
              );",
         ),
+        Migration::Sql(
+            "CREATE TABLE website_chat_conversations (
+                 id            TEXT PRIMARY KEY,
+                 company       TEXT NOT NULL,
+                 connector     TEXT NOT NULL,
+                 token_hash    BLOB NOT NULL UNIQUE,
+                 origin        TEXT NOT NULL,
+                 created_at    TEXT NOT NULL,
+                 last_seen_at  TEXT NOT NULL
+             );
+             CREATE INDEX website_chat_conversations_scope
+                 ON website_chat_conversations (company, connector, last_seen_at);
+
+             CREATE TABLE website_chat_messages (
+                 seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+                 conversation  TEXT NOT NULL REFERENCES website_chat_conversations(id) ON DELETE CASCADE,
+                 author        TEXT NOT NULL CHECK (author IN ('visitor', 'agent', 'notice')),
+                 client_id     TEXT,
+                 body          TEXT NOT NULL,
+                 created_at    TEXT NOT NULL,
+                 UNIQUE (conversation, client_id)
+             );
+             CREATE INDEX website_chat_messages_conversation_seq
+                 ON website_chat_messages (conversation, seq);",
+        ),
     ],
 };
 

@@ -21,7 +21,8 @@ pub use _catalog::{
 pub use _envelope::{EmissionContext, EnvelopeError, EventEnvelope, EventTime, occurrence_id};
 pub use _producer::{
     CompanyProcedureDue, DeadLettered, EventLost, OperatorAttentionNeeded,
-    OperatorAttentionRequested, ProducerEvent, ReleaseHeld,
+    OperatorAttentionRequested, ProducerEvent, ReleaseHeld, WebsiteChatReplyPosted,
+    WebsiteChatVisitorVerified,
 };
 pub use _reference::{EventHome, EventHomeOwner, EventRef, HomeKind, ReferenceKind};
 pub use instrukt_core::event_type::{TypePattern, TypePatternError};
