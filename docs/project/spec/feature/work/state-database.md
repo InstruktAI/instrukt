@@ -1215,7 +1215,11 @@ Brings the schema from version 64 to version 65 in one atomic transaction under
 
 **Rebased schema baseline (v62) and pre-v56 backup credential repair:** The
 state database baseline starts at schema version `62` (`schema-v62.sql`),
+<!-- planned-change:fix-mcp-dcr-omits-scopes-and-erpnext-signin-guide -->
 retaining forward migrations `63`–`68` so hosts converged at the `0.1.0` `edge`
+<!-- change:fix-mcp-dcr-omits-scopes-and-erpnext-signin-guide -->
+retaining forward migrations `63`–`69` so hosts converged at the `0.1.0` `edge`
+<!-- /planned-change:fix-mcp-dcr-omits-scopes-and-erpnext-signin-guide -->
 floor upgrade cleanly in place while databases below version `62` fail closed
 directing operators to the pre-rebase bridging release in `UPGRADING.md` or
 reinstallation. At-rest encryption of stored MCP credentials (`enc:v1:`
