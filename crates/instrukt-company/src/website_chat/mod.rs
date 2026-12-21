@@ -33,8 +33,8 @@ use crate::KindBuildContext;
 pub use _http::{HttpState, WIDGET_JS, bind_loopback, serve};
 pub use _hub::{
     HubFull, ReplyDeliveryContext, ReplyDeliveryOutcome, SSE_KEEPALIVE_INTERVAL, SseFrame,
-    WebsiteChatHub, WidgetActivity, WireMessage, WireVerified, deliver_persisted_reply,
-    project_activity,
+    WebsiteChatHub, WidgetActivity, WireMessage, WireVerified, connect_activity_consumer,
+    deliver_persisted_reply, project_activity,
 };
 pub use _markdown::{
     BlockNode, InlineNode, ListItemNode, RenderPolicy, TableAlign, canonical_https_origin,
@@ -265,19 +265,22 @@ impl Connector for WebsiteConnector {
         inbox.connected();
         self.hub
             .ensure_activity_bridge(self.home.clone(), shutdown.clone());
+        let render_policy = self.render_policy();
+        let (widget_js, widget_etag) = HttpState::render_widget_bundle(&render_policy);
         let state = Arc::new(HttpState {
             home: self.home.clone(),
             company: self.company.clone(),
             connector: self.connector.clone(),
             prefix: derived_path_prefix(&self.connector),
             allowed_origins: self.allowed_origins.clone(),
-            render_policy: self.render_policy(),
+            render_policy,
             hub: Arc::clone(&self.hub),
             verification: self.verification.clone(),
             inbox,
             clock: Arc::clone(&self.clock),
             keepalive_interval: self.keepalive_interval,
-            widget_etag: HttpState::compute_widget_etag(),
+            widget_js,
+            widget_etag,
         });
         serve(listener, state, shutdown).await;
         Ok(())

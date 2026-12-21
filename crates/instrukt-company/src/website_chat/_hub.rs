@@ -337,8 +337,9 @@ impl WebsiteChatHub {
                 true
             }
             Err(mpsc::error::TrySendError::Full(_)) => {
-                // Keep live connection registered; browser reconnect catch-up
-                // covers any overflow.
+                // Stream is still actively connected; count it as live so
+                // late-reply email is not spuriously sent while connected.
+                delivered += 1;
                 true
             }
             Err(mpsc::error::TrySendError::Closed(_)) => false,
@@ -421,46 +422,54 @@ async fn run_jailed_activity_bridge(
     hub: Arc<WebsiteChatHub>,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let mut consecutive_failures: u32 = 0;
     loop {
         if *shutdown.borrow() {
             return;
         }
         let connect_result = connect_activity_consumer(&home).await;
         match connect_result {
-            Ok(mut messages) => loop {
-                tokio::select! {
-                    _ = shutdown.changed() => {
-                        if *shutdown.borrow() {
-                            return;
+            Ok(mut messages) => {
+                consecutive_failures = 0;
+                loop {
+                    tokio::select! {
+                        _ = shutdown.changed() => {
+                            if *shutdown.borrow() {
+                                return;
+                            }
                         }
-                    }
-                    next = messages.next() => {
-                        match next {
-                            Some(Ok(message)) => {
-                                if let Ok(event) = serde_json::from_slice::<ActivityEvent>(&message.payload) {
-                                    let (conv_id, projected) = project_activity(&event);
-                                    hub.publish_activity(conv_id, projected);
+                        next = messages.next() => {
+                            match next {
+                                Some(Ok(message)) => {
+                                    if let Ok(event) = serde_json::from_slice::<ActivityEvent>(&message.payload) {
+                                        let (conv_id, projected) = project_activity(&event);
+                                        hub.publish_activity(conv_id, projected);
+                                    }
                                 }
+                                Some(Err(err)) => {
+                                    tracing::warn!(
+                                        event = "website_chat_activity_stream_error",
+                                        error = %err,
+                                        "jailed activity consumer interrupted; reconnecting"
+                                    );
+                                    break;
+                                }
+                                None => break,
                             }
-                            Some(Err(err)) => {
-                                tracing::warn!(
-                                    event = "website_chat_activity_stream_error",
-                                    error = %err,
-                                    "jailed activity consumer interrupted; reconnecting"
-                                );
-                                break;
-                            }
-                            None => break,
                         }
                     }
                 }
-            },
+            }
             Err(err) => {
-                tracing::debug!(
-                    event = "website_chat_activity_bridge_waiting",
-                    error = %err,
-                    "jailed activity stream not ready yet; retrying"
-                );
+                consecutive_failures = consecutive_failures.saturating_add(1);
+                if consecutive_failures == 1 || consecutive_failures.is_multiple_of(10) {
+                    tracing::warn!(
+                        event = "website_chat_activity_bridge_connect_failed",
+                        attempts = consecutive_failures,
+                        error = %err,
+                        "could not connect website chat activity bridge to local NATS; retrying"
+                    );
+                }
             }
         }
         tokio::select! {
@@ -474,24 +483,29 @@ async fn run_jailed_activity_bridge(
     }
 }
 
-async fn connect_activity_consumer(
+/// Connects to the local NATS JetStream endpoint using the runner's nkey-authenticated
+/// [`EventTransport`], ensures `INSTRUKT_JAILED_ACTIVITY` exists, and returns an
+/// ordered live activity consumer.
+pub async fn connect_activity_consumer(
     home: &Home,
 ) -> Result<async_nats::jetstream::consumer::pull::Ordered, String> {
-    let config = Configuration::load_global(home).map_err(|e| e.to_string())?;
-    let declared = config
-        .nats_declaration()
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "local NATS is not configured".to_owned())?;
-    let local_url = declared
-        .local_url
-        .as_deref()
-        .ok_or_else(|| "local NATS URL is not configured".to_owned())?;
-    let transport = EventTransport::from_config(&config).map_err(|e| e.to_string())?;
-    let _ = prepare_activity_stream(&transport).map_err(|e| e.to_string())?;
-    let client = async_nats::connect(local_url)
-        .await
-        .map_err(|e| e.to_string())?;
-    let js = async_nats::jetstream::new(client);
+    let home_bg = home.clone();
+    let nats_client = tokio::task::spawn_blocking(move || {
+        let config = Configuration::load_global(&home_bg).map_err(|e| e.to_string())?;
+        let declared = config
+            .nats_declaration()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "local NATS is not configured".to_owned())?;
+        if declared.local_url.is_none() {
+            return Err("local NATS URL is not configured".to_owned());
+        }
+        let transport = EventTransport::from_config(&config).map_err(|e| e.to_string())?;
+        prepare_activity_stream(&transport).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let js = async_nats::jetstream::new(nats_client.core_client());
     let stream = js
         .get_stream(JAILED_ACTIVITY_STREAM)
         .await

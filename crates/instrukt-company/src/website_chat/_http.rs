@@ -81,12 +81,30 @@ pub struct HttpState {
     pub inbox: Arc<dyn Inbox>,
     pub clock: Clock,
     pub keepalive_interval: Duration,
+    pub widget_js: Bytes,
     pub widget_etag: String,
 }
 
 impl HttpState {
-    pub fn compute_widget_etag() -> String {
-        let digest = Sha256::digest(WIDGET_JS.as_bytes());
+    /// Renders `WIDGET_JS` with this connector's allowed image origins
+    /// (company `allowed_origins` plus connector origin) and computes an ETag
+    /// over the exact served bytes.
+    pub fn render_widget_bundle(policy: &RenderPolicy) -> (Bytes, String) {
+        let origins: Vec<&str> = policy
+            .allowed_image_origins()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let origins_json = serde_json::to_string(&origins).unwrap_or_else(|_| "[]".to_owned());
+        let rendered =
+            WIDGET_JS.replacen("/*__INSTRUKT_ALLOWED_IMAGE_ORIGINS__*/[]", &origins_json, 1);
+        let bytes = Bytes::from(rendered);
+        let etag = Self::compute_etag(bytes.as_ref());
+        (bytes, etag)
+    }
+
+    pub fn compute_etag(bytes: &[u8]) -> String {
+        let digest = Sha256::digest(bytes);
         format!("\"{}\"", hex::encode(&digest[..12]))
     }
 
@@ -305,7 +323,7 @@ fn handle_widget_js(req: &Request<HyperIncoming>, state: &HttpState) -> HttpResp
         builder = add_cors_headers(builder, origin);
     }
     builder
-        .body(full_body(Bytes::from_static(WIDGET_JS.as_bytes())))
+        .body(full_body(state.widget_js.clone()))
         .unwrap_or_else(|_| empty_response(StatusCode::INTERNAL_SERVER_ERROR))
 }
 

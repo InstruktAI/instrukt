@@ -10,6 +10,7 @@
   }
 
   var CURRENT_SCRIPT = document.currentScript;
+  var ALLOWED_IMAGE_ORIGINS = /*__INSTRUKT_ALLOWED_IMAGE_ORIGINS__*/[];
 
   var SHAPE_PROFILES = {
     soft: {
@@ -255,7 +256,11 @@
         return null;
       }
       var hostOrigin = window.location.origin;
-      if (parsed.origin === hostOrigin || (connectorOrigin && parsed.origin === connectorOrigin)) {
+      if (
+        parsed.origin === hostOrigin ||
+        (connectorOrigin && parsed.origin === connectorOrigin) ||
+        (Array.isArray(ALLOWED_IMAGE_ORIGINS) && ALLOWED_IMAGE_ORIGINS.indexOf(parsed.origin) !== -1)
+      ) {
         return parsed.toString();
       }
       return null;
@@ -285,8 +290,7 @@
       if (parsed && typeof parsed.bearerToken === "string" && typeof parsed.conversationId === "string") {
         return {
           conversationId: parsed.conversationId,
-          bearerToken: parsed.bearerToken,
-          lastEventId: typeof parsed.lastEventId === "number" ? parsed.lastEventId : 0
+          bearerToken: parsed.bearerToken
         };
       }
     } catch (_err) {
@@ -300,7 +304,13 @@
       if (!session) {
         window.localStorage.removeItem(storageKey(endpoint));
       } else {
-        window.localStorage.setItem(storageKey(endpoint), JSON.stringify(session));
+        window.localStorage.setItem(
+          storageKey(endpoint),
+          JSON.stringify({
+            conversationId: session.conversationId,
+            bearerToken: session.bearerToken
+          })
+        );
       }
     } catch (_err) {
       // Ignore storage quota or private-mode restrictions.
@@ -718,6 +728,7 @@
     self._observer = null;
     self._open = false;
     self._session = null;
+    self._lastEventId = 0;
     self._endpoint = "";
     self._connectorOrigin = null;
     return self;
@@ -733,6 +744,7 @@
     this._applyTheme();
     this._observeHostTheme();
     this._session = this._endpoint ? loadSession(this._endpoint) : null;
+    this._lastEventId = 0;
     if (this._session && this._endpoint) {
       this._connectStream(0);
     }
@@ -894,9 +906,8 @@
       return;
     }
     this._seenSeqs[wire.seq] = true;
-    if (this._session && wire.seq > this._session.lastEventId) {
-      this._session.lastEventId = wire.seq;
-      saveSession(this._endpoint, this._session);
+    if (wire.seq > this._lastEventId) {
+      this._lastEventId = wire.seq;
     }
     var author = wire.author === "visitor" ? "visitor" : wire.author === "notice" ? "notice" : "agent";
     var bubble = document.createElement("div");
@@ -1016,8 +1027,7 @@
       if (!self._session && data.bearer_token && data.conversation_id) {
         self._session = {
           conversationId: data.conversation_id,
-          bearerToken: data.bearer_token,
-          lastEventId: 0
+          bearerToken: data.bearer_token
         };
         saveSession(self._endpoint, self._session);
         created = true;
@@ -1057,7 +1067,7 @@
     this._stopStream();
     var controller = new AbortController();
     this._abort = controller;
-    var lastId = this._session.lastEventId || 0;
+    var lastId = this._lastEventId || 0;
     window.fetch(this._endpoint + "/stream", {
       method: "GET",
       headers: {
@@ -1130,11 +1140,10 @@
       } catch (_err) {
         // Ignore malformed frames.
       }
-      if (eventId !== null && self._session) {
+      if (eventId !== null) {
         var num = Number(eventId);
-        if (Number.isFinite(num) && num > self._session.lastEventId) {
-          self._session.lastEventId = num;
-          saveSession(self._endpoint, self._session);
+        if (Number.isFinite(num) && num > self._lastEventId) {
+          self._lastEventId = num;
         }
       }
       eventName = "message";

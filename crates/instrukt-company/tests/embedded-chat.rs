@@ -15,12 +15,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use instrukt_company::conversations::Ports;
 use instrukt_company::website_chat::{
     BlockNode, ChatAuthor, HttpState, RenderPolicy, ReplyDeliveryContext, ReplyDeliveryOutcome,
     SseFrame, VerificationLookupError, VerifiedConversation, VerifyRefused, VisitorVerification,
     WEBSITE_DECLARATION, WIDGET_JS, WebsiteChatHub, WebsiteKind, WidgetActivity, WireMessage,
-    bind_loopback, deliver_persisted_reply, project_activity, prune_idle_conversations,
-    render_markdown, revoke_connector_conversations, serve,
+    bind_loopback, connect_activity_consumer, deliver_persisted_reply, project_activity,
+    prune_idle_conversations, render_markdown, revoke_connector_conversations, serve,
 };
 use instrukt_company::{KindBuildContext, website_chat};
 use instrukt_connector::{
@@ -37,6 +38,7 @@ use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::StateRead;
 use instrukt_outside::{CallMeter, Gate, Report};
 use instrukt_runner::events::{EventCatalog, WebsiteChatReplyPosted, WebsiteChatVisitorVerified};
+use instrukt_runner::interfaces::CompanyPorts;
 use instrukt_runner::jailed::ActivityEvent;
 use jiff::{SignedDuration, Timestamp};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
@@ -214,6 +216,7 @@ async fn start_test_server(
         .collect();
     let policy = RenderPolicy::new(origins.iter().cloned(), opts.connector_origin);
     let now: Timestamp = "2026-12-21T12:00:00Z".parse()?;
+    let (widget_js, widget_etag) = HttpState::render_widget_bundle(&policy);
     let state = Arc::new(HttpState {
         home: opts.home,
         company: ProjectSlug::parse(opts.company)?,
@@ -226,7 +229,8 @@ async fn start_test_server(
         inbox: opts.inbox,
         clock: Arc::new(move || now),
         keepalive_interval: opts.keepalive_interval,
-        widget_etag: HttpState::compute_widget_etag(),
+        widget_js,
+        widget_etag,
     });
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let handle = tokio::spawn(async move {
@@ -293,7 +297,7 @@ async fn uc_emc1_widget_script_shadow_dom_profiles_static_safety_and_config_vali
         home: home.clone(),
         company: "acme",
         connector: "website",
-        allowed_origins: &["https://example.com"],
+        allowed_origins: &["https://example.com", "https://www.example.com"],
         connector_origin: Some("https://in-acme.instrukt.ai"),
         hub,
         verification: None,
@@ -326,7 +330,23 @@ async fn uc_emc1_widget_script_shadow_dom_profiles_static_safety_and_config_vali
         .and_then(|v| v.to_str().ok())
         .unwrap()
         .to_owned();
-    assert_eq!(resp.text().await?, WIDGET_JS);
+    let served_js = resp.text().await?;
+    // Verify server injects all declared allowed_origins + connector origin
+    // for inline image checking (including sibling origins like apex + www).
+    assert!(served_js.contains(
+        "var ALLOWED_IMAGE_ORIGINS = [\"https://example.com\",\"https://in-acme.instrukt.ai\",\"https://www.example.com\"];"
+    ));
+    // Verify served script never persists lastEventId into localStorage so page
+    // reload always sends Last-Event-ID: 0 and restores full conversation history.
+    assert!(!served_js.contains(".lastEventId"));
+    assert!(!served_js.contains("lastEventId:"));
+    assert!(served_js.contains("this._lastEventId = 0;"));
+    // Verify ETag changes when allowed_origins change.
+    let (_, other_etag) = HttpState::render_widget_bundle(&RenderPolicy::new(
+        ["https://example.com".to_owned()],
+        None,
+    ));
+    assert_ne!(etag, other_etag);
 
     let not_modified = client
         .get(format!("http://127.0.0.1:{port}/chat/website/widget.js"))
@@ -724,6 +744,26 @@ async fn uc_emc3_live_sse_keepalive_reconnect_catchup_and_allowlisted_activity()
     assert!(catchup.contains("Monday to Friday"));
     assert!(!catchup.contains("What are your hours?"));
 
+    // Verify connect_activity_consumer authenticates via EventTransport (nkey seed)
+    // and fails closed when local NATS nkey secret is missing rather than attempting
+    // an unauthenticated async_nats::connect.
+    if let Some(parent) = home.global_config().parent() {
+        fsx::create_dir_all(parent)?;
+    }
+    fsx::write(
+        home.global_config(),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nnats:\n  local:\n    url: nats://127.0.0.1:4222\n  seed: '${{INSTRUKT_NATS_SEED}}'\n"
+        ),
+    )?;
+    let Err(err) = connect_activity_consumer(&home).await else {
+        return Err("must fail closed when nkey seed secret is absent".into());
+    };
+    assert!(
+        err.contains("INSTRUKT_NATS_SEED") || err.contains("secret"),
+        "expected nkey seed auth error from EventTransport, got: {err}"
+    );
+
     let _ = shutdown.send(true);
     let _ = handle.await;
     Ok(())
@@ -1078,8 +1118,18 @@ async fn uc_emc6_late_reply_email_when_disconnected_and_suppressed_when_connecte
         email: Mutex::new(Some("visitor@example.test".into())),
     };
 
-    // Case 1: Active SSE stream connected -> pushes live, sends ZERO emails.
+    // Case 1: Active SSE stream connected (even if temporarily backlogged) ->
+    // counts as connected, pushes live, and sends ZERO emails.
     let sub = hub.subscribe(&conv_id).unwrap();
+    for i in 0..80 {
+        hub.publish_activity(
+            &conv_id,
+            WidgetActivity::Working {
+                turn_id: format!("t-{i}"),
+                timestamp: now.to_string(),
+            },
+        );
+    }
     let out_live = deliver_persisted_reply(ReplyDeliveryContext {
         home: &home,
         hub: &hub,
@@ -1255,9 +1305,53 @@ async fn uc_emc7_rejects_unlisted_origins_oversized_bodies_and_fails_closed_on_a
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1].author, ChatAuthor::Notice);
 
-    // 5. Revoking connector conversations deletes active tokens.
+    // 5. Removing the website connector and running `maintain_conversations`
+    // revokes all active visitor tokens so they cannot be reused even if a
+    // connector with the same key is later restored.
+    let global_yaml = format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n");
+    let with_website = format!(
+        "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nconnectors:\n  website:\n    handle: '@help'\n    allowed_origins:\n      - https://allowed.example\n    listen_port: 19003\n"
+    );
+    setup_company_home(&home, "acme", &with_website, &global_yaml)?;
+    let slug = ProjectSlug::parse("acme")?;
+    let admitted_before = Admitted::load(&home)?.generation;
+    let ports = Ports::new(Vec::new(), CallMeter::default());
+    // While declared, maintenance retains the active visitor token.
+    ports.maintain_conversations(&home, &admitted_before, now)?;
+    assert!(
+        website_chat::_store::authenticate_token(&home, "acme", "website", &created.bearer_token)?
+            .is_some()
+    );
+    // Remove `connectors.website` from company.yaml -> maintenance immediately revokes its tokens.
+    let without_website = format!("schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\n");
+    let company_dir = home.company_dir(&slug);
+    fsx::write(company_dir.join(COMPANY_DOCUMENT), &without_website)?;
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-am",
+            "remove website",
+        ])
+        .current_dir(&company_dir)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.test")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.test")
+        .output()?;
+    assert!(out.status.success());
+    let admitted_after = Admitted::load(&home)?.generation;
+    ports.maintain_conversations(&home, &admitted_after, now)?;
+    assert!(
+        website_chat::_store::authenticate_token(&home, "acme", "website", &created.bearer_token)?
+            .is_none(),
+        "removing a website connector must invalidate all of its visitor bearer tokens"
+    );
+
+    // Direct helper remains callable for immediate targeted revocation.
     let revoked = revoke_connector_conversations(&home, "acme", "website")?;
-    assert_eq!(revoked, 1);
+    assert_eq!(revoked, 0);
 
     let _ = shutdown.send(true);
     let _ = handle.await;
