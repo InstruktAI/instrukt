@@ -518,6 +518,17 @@ definitions (`executable`, optional `customer_env`, `reject_customer_flags`,
 listing an unsupported provider or relative executable path is a validation
 finding.
 
+`helpdesk` (company home only, introduced in company schema v11; additive
+forward conversion from v7–v10) configures per-company help-desk lifecycle
+settings under `helpdesk.retention`: optional `conversations` (default `90d`,
+inactivity window after last conversation activity), optional `tool_steps`
+(default `30d`, must not exceed `conversations`), and optional `verified_links`
+(default `180d`, independent retention window for verified-channel links).
+Each window uses the whole-unit duration grammar (`[1-9][0-9]*[smhdw]`, finite
+spans only). Declaring `helpdesk` outside `company.yaml`, setting a non-finite
+or malformed duration, or setting `tool_steps` longer than `conversations` is a
+validation finding (`project/instrukt/spec/feature/runner/procedure-isolation`).
+
 Runtime choice is global-only: a cloned repository does not decide which runtime
 executes on the machine. Procedures run checks as the project documents them;
 there is no project-layer `actions` key. CI required checks remain the merge gate.

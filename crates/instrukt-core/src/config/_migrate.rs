@@ -160,7 +160,7 @@ mcp:
                 .unwrap()
                 .expect("v7 converts to current company schema");
         insta::assert_snapshot!(String::from_utf8(converted).unwrap(), @r"
-        schema_version: 10
+        schema_version: 11
         company: acme
         members:
           alex:
@@ -219,6 +219,40 @@ members:
                 .starts_with(&format!("schema_version: {COMPANY_SCHEMA_VERSION}\n"))
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), golden_v8);
+    }
+
+    #[test]
+    fn golden_v10_company_migrates_to_v11_preserving_jailed_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::at_user_home(dir.path().to_path_buf());
+        let company = crate::ids::ProjectSlug::parse("acme").unwrap();
+        let company_dir = home.company_dir(&company);
+        std::fs::create_dir_all(&company_dir).unwrap();
+        let golden_v10 = "\
+schema_version: 10
+company: acme
+jailed_runtime:
+  candidates:
+    - provider: openrouter
+      model: google/gemini-2.5-flash
+      api_key: '${OPENROUTER_API_KEY}'
+";
+        let path = company_dir.join(crate::config::COMPANY_DOCUMENT);
+        std::fs::write(&path, golden_v10).unwrap();
+
+        let upcycled = upcycle(yaml(golden_v10), LayerKind::Company, None);
+        assert_eq!(
+            upcycled["schema_version"].as_u64(),
+            Some(COMPANY_SCHEMA_VERSION)
+        );
+        assert!(crate::config::_schema::check(&upcycled, LayerKind::Company).is_empty());
+
+        let loaded = crate::config::Configuration::load_company(&home, &company).unwrap();
+        assert!(loaded.jailed_runtime().unwrap().is_some());
+        assert_eq!(
+            loaded.helpdesk().unwrap(),
+            crate::config::HelpdeskConfig::default()
+        );
     }
 
     #[test]

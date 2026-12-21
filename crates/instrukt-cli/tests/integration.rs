@@ -74,6 +74,8 @@ mod graph_generation;
 mod graph_navigation;
 #[path = "cases/harness.rs"]
 mod harness;
+#[path = "cases/helpdesk.rs"]
+mod helpdesk;
 #[path = "cases/history.rs"]
 mod history;
 #[path = "cases/home-backup.rs"]

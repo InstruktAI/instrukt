@@ -408,13 +408,15 @@ REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
   adoption per outside pull request and preventing re-intake after later fork
   pushes. Private `assessment_json` is pruned when an owner adopts or declines.
 
-- **`jailed_conversations`**, **`jailed_turns`**, **`jailed_steps`**, and
-  **`jailed_failure_episodes`** — Nature: `Authoritative operational state`
-  (guest-owned jailed visitor/customer conversation history, pre- and
-  post-execution call audit log, and deduplicated provider auth-failure and
-  candidate-exhaustion alert episodes); Owner: `runner`; added in schema v67
-  (`project/instrukt/spec/feature/runner/procedure-isolation`). Containers
-  never mount or read `state/instrukt.db`.
+- **`jailed_failure_episodes`** — Nature: `Authoritative operational state`
+  (deduplicated provider auth-failure and candidate-exhaustion alert episodes
+  sharing a transaction with `OperatorAttentionRequested` in `events`); Owner:
+  `runner`; added in schema v67 (`project/instrukt/spec/feature/runner/procedure-isolation`).
+  Jailed visitor/customer conversations, turns, and audited tool steps moved
+  from `state/instrukt.db` into the dedicated registered store
+  `state/helpdesk.db` in schema v68
+  (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
+  Containers never mount or read `state/instrukt.db` or `state/helpdesk.db`.
 
 - **`github_surface_cursors`** — Nature: `External bookkeeping` (compact
   correlation bookmark); Owner: `work`; Loss cost: `a conditional cold re-read`
@@ -1207,7 +1209,7 @@ Brings the schema from version 64 to version 65 in one atomic transaction under
 
 **Rebased schema baseline (v62) and pre-v56 backup credential repair:** The
 state database baseline starts at schema version `62` (`schema-v62.sql`),
-retaining forward migrations `63`–`67` so hosts converged at the `0.1.0` `edge`
+retaining forward migrations `63`–`68` so hosts converged at the `0.1.0` `edge`
 floor upgrade cleanly in place while databases below version `62` fail closed
 directing operators to the pre-rebase bridging release in `UPGRADING.md` or
 reinstallation. At-rest encryption of stored MCP credentials (`enc:v1:`
@@ -1406,3 +1408,4 @@ And the earlier pre-migration backup copy retains its original schema version, n
 - [sdlc/policy/state-storage](../../../../domain/sdlc/policy/state-storage.md)
 
 - [project/instrukt/adr/0009-application-level-aead-for-state-db-credentials](../../../adr/0009-application-level-aead-for-state-db-credentials.md)
+- [project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db](../../../adr/0013-registered-sqlite-stores-and-helpdesk-db.md)

@@ -29,6 +29,7 @@ mod _features;
 mod _feedback;
 mod _generation;
 mod _github_org;
+mod _helpdesk;
 mod _identity;
 mod _interpolate;
 mod _jailed;
@@ -115,6 +116,11 @@ pub use _generation::{
     write_skeleton,
 };
 pub use _github_org::{GITHUB_ORG_KEY, admit_github_org};
+pub use _helpdesk::{
+    DEFAULT_HELPDESK_CONVERSATIONS_RETENTION_SECS, DEFAULT_HELPDESK_TOOL_STEPS_RETENTION_SECS,
+    DEFAULT_HELPDESK_VERIFIED_LINKS_RETENTION_SECS, HELPDESK_KEY, HelpdeskConfig,
+    HelpdeskRetentionConfig,
+};
 pub use _identity::{
     COMPANY_NAME_KEY, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, CompanyName,
     CompanyNameError, IdentityFinding, catalog_owner, company_identity,

@@ -75,10 +75,13 @@ impl Invocation<'_> {
                 let (env, wiring) = prepare()?;
                 if matches!(command, Command::CaptureActivity) {
                     super::run_activity_capture(self.home, &env, &admitted, &wiring);
-                } else if let Some(pass) =
-                    thread_retention::Pass::prepare(self.home, &env, &admitted, &wiring)
-                {
-                    pass.run(clock(), &mut thread_retention::Reported::default());
+                } else {
+                    let _ = crate::jailed::maintain_helpdesk(self.home, &admitted, clock());
+                    if let Some(pass) =
+                        thread_retention::Pass::prepare(self.home, &env, &admitted, &wiring)
+                    {
+                        pass.run(clock(), &mut thread_retention::Reported::default());
+                    }
                 }
                 return Ok(TickOutcome::Done);
             }
@@ -127,12 +130,15 @@ impl Invocation<'_> {
                 let _ = launch(Maintenance::History)?;
             }
             let _ = launch(Maintenance::Activity)?;
-            if Admitted::load(self.home)
+            let admitted_after_tick = Admitted::load(self.home)
                 .map_err(RunnerError::from)?
-                .generation
-                .thread_retention()
-                .is_some()
-            {
+                .generation;
+            let helpdesk_retention_needed = self.home.helpdesk_db_file().exists()
+                || admitted_after_tick
+                    .companies()
+                    .iter()
+                    .any(|c| c.jailed_runtime.is_some());
+            if admitted_after_tick.thread_retention().is_some() || helpdesk_retention_needed {
                 let _ = launch(Maintenance::Retention)?;
             }
             if phase.feedback_due {
