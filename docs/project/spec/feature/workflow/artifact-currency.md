@@ -14,10 +14,18 @@ review evidence, verification dispositions and drift settlement.
 
 ### Review bindings
 
-A preparation review is current only when its target digest and findings
-digest match the current target and findings. A verdict stamp binds both in
-the same write and is refused when either binding is missing. Rewriting the
-target or findings requires a current review before progression.
+Only the latest verdict for a preparation phase counts. It is current only
+when its target and findings digests match the current artifacts and no later
+invalidation stands. A verdict stamp binds both digests in the same write and
+is refused when either binding is missing. Changing either digest requires a
+current review before progression.
+
+For `prd_review`, the current `prd` and `prd-review-findings` versions must
+both precede the verdict in record sequence. Restoring earlier bytes to either
+artifact still requires a fresh review. The reviewer must be an independent
+agent session distinct from the claimant, drivers, retained `prd` writers,
+and sessions that moved the workspace head. A later `needs_work` or
+non-independent verdict cannot be bypassed by using an earlier approval.
 
 A build verdict is current when it binds the exact current commit and the
 current `review-findings` digest. The ledger distinguishes an exact binding,
@@ -85,8 +93,10 @@ artifact captures current grounding and clears its re-derivation marker.
 | Architecture | Architecture and implementation plan. |
 | Implementation plan | Implementation plan. |
 
-Substantive PRD drift revokes PRD approval until a rewrite and current
-approval. Approval carry follows
+Substantive PRD drift invalidates `prd_review` and revokes PRD approval until
+the `prd` artifact is rewritten (recording a version strictly after the drift
+judgment), independently re-reviewed, and re-approved (or carried under the
+fresh independent review). Approval carry follows
 `project/instrukt/spec/feature/workflow/preparation`.
 
 ### Cosmetic settlement with incomplete provenance

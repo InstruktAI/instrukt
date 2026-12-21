@@ -287,6 +287,9 @@ impl Work {
                 )));
             }
             let target = approval_target(&item.record, request.kind.gate())?;
+            if matches!(request.kind, GitHubDecisionKind::Approve(ApprovalGate::Prd)) {
+                super::_stamps::require_prd_review_for_approval(&item.record, &target)?;
+            }
             if let Some(prefix) = &request.digest_prefix {
                 verify_digest_prefix(&target, prefix)?;
             }
@@ -443,6 +446,9 @@ impl Work {
             )));
         }
         let target = approval_target(&record, request.kind.gate())?;
+        if matches!(request.kind, GitHubDecisionKind::Approve(ApprovalGate::Prd)) {
+            super::_stamps::require_prd_review_for_approval(&record, &target)?;
+        }
         if let Some(prefix) = &request.digest_prefix {
             verify_digest_prefix(&target, prefix)?;
         }

@@ -222,7 +222,11 @@ impl Crew {
             "prd-review-findings",
             "The product requirement is approved.",
         );
-        self.stamp(slug, &["--verdict", "approve", "--phase", "prd_review"]);
+        self.stamp_as(
+            "prd-reviewer-1",
+            slug,
+            &["--verdict", "approve", "--phase", "prd_review"],
+        );
         self.stamp(slug, &["--prd-approved", "--by", "human"]);
         self.write(
             slug,
@@ -300,6 +304,30 @@ impl Crew {
                 .env
                 .instrukt(cwd)
                 .arg("todo")
+                .args(args)
+                .assert()
+                .success(),
+        )
+        .replace(
+            self.project
+                .env
+                .path("")
+                .to_str()
+                .unwrap()
+                .trim_end_matches('/'),
+            "[TMP]",
+        )
+    }
+
+    /// Records a stamp as agent session `session` (`T3CODE_THREAD_ID`).
+    pub fn stamp_as(&self, session: &str, slug: &str, args: &[&str]) -> String {
+        stdout(
+            &self
+                .project
+                .env
+                .instrukt(self.root())
+                .env("T3CODE_THREAD_ID", session)
+                .args(["todo", "stamp", slug])
                 .args(args)
                 .assert()
                 .success(),

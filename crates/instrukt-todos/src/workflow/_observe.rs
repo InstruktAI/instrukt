@@ -562,6 +562,20 @@ pub(crate) fn require_independent(
     }
 }
 
+pub(crate) fn require_independent_prd_reviewer(
+    record: &crate::work::TodoRecord,
+    actor: &Actor,
+) -> Result<(), crate::work::WorkError> {
+    let evidence = crate::work::_ports::to_evidence(record.clone(), Vec::new());
+    if super::_provider::is_independent_prd_reviewer(&evidence, actor) {
+        Ok(())
+    } else {
+        Err(crate::work::WorkError::refused(
+            "a `prd_review` verdict requires an independent reviewer session distinct from the claimant, drivers, PRD writers, and workspace writers",
+        ))
+    }
+}
+
 /// Check both exact-commit stamps against the current findings and writer evidence.
 pub(crate) fn check_handoff_evidence(
     record: &crate::work::TodoRecord,

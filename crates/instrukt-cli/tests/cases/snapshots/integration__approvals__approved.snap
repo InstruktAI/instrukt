@@ -25,5 +25,5 @@ artifacts:
   prd-review-findings (1 version)
     <digest 4> by Test Developer at <time>
 stamps:
-  #4 <time> prd_review verdict approve — target <digest 1>, report <digest 4> — by Test Developer
+  #4 <time> prd_review verdict approve — target <digest 1>, report <digest 4> — by session t3:prd-reviewer-1, model unknown
   #5 <time> prd approved by a human — <digest 1> — by session thread-host:thread-7, model unknown

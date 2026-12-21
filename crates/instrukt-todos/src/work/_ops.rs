@@ -976,6 +976,19 @@ impl Work {
                     }
                 }
             }
+        } else if let StampFact::PreparationVerdict {
+            phase: crate::evidence::PreparationReview::PrdReview,
+            ..
+        } = &resolved.fact
+        {
+            if let (Some(index), Some(head)) = (completion, completed_head.as_ref())
+                && record.bindings[index].attempt.base_head.as_ref() != Some(head)
+            {
+                return Err(WorkError::refused(
+                    "an independent `prd_review` verdict requires a session that did not change the workspace head",
+                ));
+            }
+            crate::workflow::require_independent_prd_reviewer(&record, &actor)?;
         } else if let StampFact::VerificationDisposition {
             disposition: VerificationDisposition::Pass,
             commit,
@@ -2077,6 +2090,37 @@ fn completion_replay<'r>(
         StampFact::RoleComplete { .. } => matches!(prior.fact, StampFact::RoleComplete { .. }),
         StampFact::DriftReviewed { .. } => {
             current_drift_replay(record, &proposed.fact, &proposed.actor) == Some(prior)
+        }
+        StampFact::PreparationVerdict {
+            phase: crate::evidence::PreparationReview::PrdReview,
+            ..
+        } => {
+            let latest_prd_review = record.stamps.iter().rev().find(|s| {
+                matches!(
+                    s.fact,
+                    StampFact::PreparationVerdict {
+                        phase: crate::evidence::PreparationReview::PrdReview,
+                        ..
+                    }
+                )
+            });
+            let latest_prd_seq = record
+                .artifact(artifact_names::PRD)
+                .and_then(|a| a.versions.last())
+                .map_or(0, |v| v.sequence);
+            let latest_findings_seq = record
+                .artifact(artifact_names::PRD_REVIEW_FINDINGS)
+                .and_then(|a| a.versions.last())
+                .map_or(0, |v| v.sequence);
+            let latest_inv = crate::evidence::latest_invalidation_seq(
+                &record.stamps,
+                crate::evidence::PreparationReview::PrdReview,
+            );
+            prior.fact == proposed.fact
+                && latest_prd_review.is_some_and(|s| s.sequence == prior.sequence)
+                && prior.sequence > latest_prd_seq
+                && prior.sequence > latest_findings_seq
+                && latest_inv.is_none_or(|inv| prior.sequence > inv && latest_prd_seq > inv)
         }
         _ => prior.fact == proposed.fact,
     };

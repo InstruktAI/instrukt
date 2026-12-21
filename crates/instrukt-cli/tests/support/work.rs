@@ -74,6 +74,26 @@ impl Project {
         )
     }
 
+    /// Runs a todo command as agent session `session` (`T3CODE_THREAD_ID`); it must succeed.
+    pub fn ok_as<I, S>(&self, session: &str, args: I) -> String
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let out = self
+            .env
+            .instrukt(self.repo.path())
+            .env("T3CODE_THREAD_ID", session)
+            .arg("todo")
+            .args(args)
+            .assert()
+            .success();
+        stdout(&out).replace(
+            self.env.path("").to_str().unwrap().trim_end_matches('/'),
+            "[TMP]",
+        )
+    }
+
     /// Files `slug` of `kind` with `intent`: a bug through the bug front
     /// door, every other kind with `todo create`.
     pub fn create(&self, slug: &str, kind: &str, intent: &str) -> String {
