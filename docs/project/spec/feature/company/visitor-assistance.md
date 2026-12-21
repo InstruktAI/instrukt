@@ -159,6 +159,36 @@ human follow-up, or verified:
   model thoughts and downstream post-conversation observers (such as lead
   pickup) can inspect completed conversations outside the jail.
 
+<!-- planned:whatsapp-connector -->
+- **Post-verification attachment handling, working indicator, and closed-window
+  settlement:** Across every connector configured with `admit: public_visitors`,
+  strictly after email verification and atomic daily-cap admission (never on
+  unverified email-wall messages, refusals, or over-cap notices):
+  - *Audio transcription and non-audio notices:* Audio attachments (`audio/*`)
+    are fetched through the connector under the shared attachment size cap and
+    submitted to the host's admitted `llm.transcription` endpoint
+    (`project/instrukt/spec/feature/company/message-attachments`), splicing the
+    transcribed speech into the jailed turn input and dropping raw audio bytes
+    immediately (degrading non-transcribable audio to a named notice). Because
+    the jailed runtime accepts text-only turn inputs, non-audio attachments
+    (such as images, documents, or videos) are never downloaded from the
+    provider; instead, a named non-delivered notice is composed alongside any
+    caption text so captions are preserved and media-only messages never become
+    empty turns.
+  - *Best-effort working indicator:* On admitted live verified visitor turns
+    (omitted on synthetic verification-completed triggers, unverified wall
+    exchanges, and cap/refusal notices), the flow invokes the connector's
+    working indicator (`Connector::status(..., Some("working"), ...)`) on a
+    best-effort basis without delaying or failing the turn.
+  - *Closed-window and closed-channel automated replies:* When an automated
+    visitor reply receives `AnswerDisposition::ReplyWindowExpired` or
+    `AnswerDisposition::ChannelClosed` from the connector, the handler records
+    a structured warning and settles the delivery without JetStream retry loops
+    (while late human replies via `instrukt helpdesk reply` continue to fall
+    back to the visitor's verified email address under the late-reply fallback
+    contract below).
+<!-- /planned:whatsapp-connector -->
+
 ### Daily per-person AI message cap
 
 - **Cross-channel verified-person accounting:** Automated AI turns are counted

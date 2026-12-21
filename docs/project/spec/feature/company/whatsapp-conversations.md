@@ -133,19 +133,27 @@ numbers. Each addressed message therefore delivers with an empty
 earlier-message range, which is valid under
 `project/instrukt/spec/feature/company/conversations`.
 
-Voice notes (`audio` with `voice: true`), audio files, images, documents, and
-videos carried by an addressed customer message are handed to the conversation
-core as provider-neutral attachments carrying only credential-free metadata and
-Meta media identifiers (`media_id`), never embedding the access token or
-ephemeral CDN download URLs
+Voice notes (`audio` with `voice: true`), audio files, images, documents,
+videos, and stickers carried by an addressed customer message are handed to the
+conversation core as provider-neutral attachments carrying only credential-free
+metadata and Meta media identifiers (`media_id`), never embedding the access
+token or ephemeral CDN download URLs
 (`project/instrukt/spec/feature/company/message-attachments`). Captions on
-media messages are preserved as message text. The connector fetches media bytes
-strictly after admission using Meta's two-step Cloud API flow (resolve the
-temporary download URL via Graph API, validate that the resolved URL uses HTTPS
-on an approved Meta media CDN host before following it to prevent SSRF, and
-stream bytes with the bearer token strictly within the caller's byte cap and
-Meta's media size limits). A refused sender's media is never fetched
-(`sdlc/policy/security-awareness`).
+media messages are preserved as message text. The connector's
+`fetch_attachment` implementation performs Meta's two-step Cloud API flow
+(resolve the temporary download URL via Graph API, validate that the resolved
+URL uses HTTPS on an approved Meta media CDN host before following it with
+redirects disabled to prevent SSRF, and stream bytes with the bearer token
+strictly within the caller's byte cap and Meta's media size limits). Under
+current admission paths, only `audio/*` attachments on verified, daily-cap
+admitted `admit: public_visitors` messages are fetched from Meta and sent to
+the host's admitted `llm.transcription` provider; non-audio attachments
+(images, documents, videos, stickers) are composed as named non-delivered
+notices alongside any caption without downloading their binary bytes because
+jailed public-visitor turns accept text only
+(`project/instrukt/spec/feature/company/visitor-assistance`), and unverified
+email-wall visitors or refused internal-admission senders trigger zero media
+fetches (`sdlc/policy/security-awareness`).
 
 ### Posting, 24-hour customer-service window, formatting, and working indicator
 
@@ -199,9 +207,10 @@ as charged under its caller (`sdlc/policy/outside-call-cost`).
   phone-number mismatches, and ignored status-only webhook payloads make zero
   outbound Meta API calls.
 - **Per addressed turn:** Zero admission lookup calls, zero history-read calls,
-  optional two-step media metadata plus CDN download calls only for attachments
-  on admitted messages, one best-effort mark-as-read/typing indicator call
-  while working, and one send call per posted reply part.
+  optional two-step media metadata plus CDN download calls only for `audio/*`
+  attachments on verified, daily-cap admitted `public_visitors` messages, one
+  best-effort mark-as-read/typing indicator call on live verified turns while
+  working, and one send call per posted reply part.
 
 ## Known caveats
 
