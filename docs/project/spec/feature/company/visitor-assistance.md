@@ -22,16 +22,16 @@ the company's transactional email path
 (`project/instrukt/spec/feature/company/mail-delivery`) whenever a valid email
 address is provided. Clicking the verification link confirms verification on a
 simple landing page without switching devices, links that channel conversation
-to the canonical verified email address, runs an optional read-only customer
+to the canonical verified email address, runs an optional customer
 lookup when configured, and starts automated assistance directly on the channel
 where the visitor began.
 
 Once verified, visitor messages run strictly through a jailed procedure
 (`project/instrukt/spec/feature/runner/procedure-isolation`) — defaulting to
 the shipped public help-desk procedure restricted to public company knowledge
-(`project/instrukt/spec/feature/docs/progressive-retrieval`) or a
-company-authored jailed procedure declaring elevated customer-scoped tools —
-never through an unjailed `company-agent` session. A per-person daily AI
+(`project/instrukt/spec/feature/docs/progressive-retrieval`) or another
+company-configured jailed procedure — never through an unjailed
+`company-agent` session. A per-person daily AI
 message cap bounds automated spend across all of a company's public channels,
 and human hand-over notifies the company owner through the company's own
 internal messaging platform (or transactional email when no messaging platform
@@ -120,23 +120,24 @@ human follow-up, or verified:
 ### Optional customer lookup and verified identity binding
 
 - **Optional company-configured customer lookup:** A company may optionally
-  declare a read-only customer lookup service (such as ERPNext through a
-  declared company MCP server using a dedicated read-only company service
-  `login` under `project/instrukt/spec/feature/runner/mcp-access`, never a
-  member's interactive sign-in). When configured, deterministic guest code
-  looks up the newly verified canonical email address before starting the
-  visitor's jailed conversation.
-- **Trusted identity binding:** When a matching customer record is found, the
-  guest binds that verified customer identity (customer identifier, canonical
-  verified email, and customer/organization summary) into trusted jailed turn
-  admission (`project/instrukt/spec/feature/runner/procedure-isolation`),
-  enabling personalized greetings and identity-bound elevated customer tools
-  without allowing jailed agent arguments to impersonate another customer.
+  declare a customer lookup target on a declared company MCP server (such as
+  ERPNext using the company's service `login` under
+  `project/instrukt/spec/feature/runner/mcp-access`, never a member's
+  interactive sign-in). When configured, deterministic guest code looks up the
+  newly verified canonical email address before starting the visitor's jailed
+  conversation.
+- **Verified identity carries scope:** This flow establishes and binds the
+  verified email identity (alongside any matched customer identifier and
+  display/organization summary) into trusted jailed turn admission
+  (`project/instrukt/spec/feature/runner/procedure-isolation`). Tool access and
+  authorization gating inside any downstream MCP service belong to that MCP
+  service (and `procedure-isolation` / company procedure configuration), never
+  to this flow.
 - **Graceful absence and outage resilience:** When a company configures no
   customer lookup, when no customer record matches the verified email, or when
   the lookup service is temporarily unavailable, the visitor proceeds cleanly
-  as a verified visitor with public knowledge only. Internal lookup errors are
-  never disclosed to the visitor and surface only in operator status.
+  as a verified visitor. Internal lookup errors are never disclosed to the
+  visitor and surface only in operator status.
 
 ### Shipped jailed help-desk procedure and company overrides
 
@@ -146,12 +147,13 @@ human follow-up, or verified:
   the explicit deterministic human hand-over action as its sole default allowed
   proxy tools under `project/instrukt/spec/feature/runner/procedure-isolation`
   — exposing no non-public documentation (`project/instrukt/spec/feature/docs/progressive-retrieval`)
-  and no other company or customer-scoped tools by default — answering only
-  from `public` knowledge and any guest-supplied verified customer context.
-- **Company-authored elevated procedures:** A company may configure a public
-  connector to run its own company-authored jailed procedure (or local
-  override) declaring additional allowlisted guest tools for authenticated
-  customers under `project/instrukt/spec/feature/runner/procedure-isolation`.
+  and no other tools by default — answering only from `public` knowledge and
+  any guest-supplied verified customer context.
+- **Company-configured jailed procedure selection:** A company may point a
+  public connector at another company-authored jailed procedure (or local
+  override) in place of the shipped default; tool allowlisting remains owned by
+  `project/instrukt/spec/feature/runner/procedure-isolation`, and authorization
+  gating inside connected MCP services remains owned by each MCP service.
 - **Live activity and durable trail:** Jailed turns reuse the durable
   conversation/step history and live activity stream owned by
   `project/instrukt/spec/feature/runner/procedure-isolation` so connected
