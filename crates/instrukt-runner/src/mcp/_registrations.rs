@@ -72,6 +72,10 @@ pub(crate) struct Registration {
     /// confirmed `code id_token` + `implicit`, `Some(false)` when asked and
     /// not granted, `None` for non-asking dynamic or declared registrations.
     pub signed_return: Option<bool>,
+    /// For dynamic registrations: space-joined configured `sign_in.scopes` sent
+    /// at registration, or `None` when no scopes were configured or for
+    /// declared registrations.
+    pub scopes: Option<String>,
 }
 
 impl Registration {
@@ -182,6 +186,7 @@ fn declared_to_registration(row: StoredDeclaredRow, ingress_url: Option<&str>) -
         client_secret: None,
         return_address,
         signed_return: None,
+        scopes: None,
     }
 }
 
@@ -341,6 +346,7 @@ pub(crate) fn ensure_host_client_registration(
             client_secret: None,
             return_address,
             signed_return: None,
+            scopes: None,
         })
     })
     .map_err(McpError::State)
@@ -452,6 +458,7 @@ pub(crate) fn ensure_company_client_registration(
             client_secret: None,
             return_address,
             signed_return: None,
+            scopes: None,
         }))
     });
     match result.map_err(McpError::State)? {
@@ -587,11 +594,56 @@ fn dynamic_registration_failed(server: &ProjectSlug, detail: impl std::fmt::Disp
     }
 }
 
+/// Canonical RFC 7591 `"scope"` parameter for configured `sign_in.scopes`,
+/// or `None` when empty.
+pub(super) fn canonical_dcr_scopes(scopes: &[String]) -> Option<String> {
+    (!scopes.is_empty()).then(|| scopes.join(" "))
+}
+
+/// Active dynamic registration `(return_id, scopes)` for `(company, server)`,
+/// read without network contact so cached-login reuse can detect scope changes.
+pub(super) fn query_active_dynamic_registration_scopes(
+    conn: &Connection,
+    path: &Path,
+    company: &str,
+    server: &str,
+) -> Result<Option<(String, Option<String>)>, StateDbError> {
+    conn.query_row(
+        "SELECT return_id, scopes
+         FROM mcp_registrations
+         WHERE company = ?1 AND server = ?2 AND host_client IS NULL AND declared = 0 AND retired_at IS NULL
+         LIMIT 1",
+        params![company, server],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(StateDbError::sqlite(path))
+}
+
+fn build_signed_return_dcr_body(
+    company: &ProjectSlug,
+    return_address: &str,
+    scopes: &[String],
+) -> Value {
+    let mut request_body = json!({
+        "client_name": dynamic_client_name(company),
+        "redirect_uris": [return_address],
+        "grant_types": ["authorization_code", "implicit", "refresh_token"],
+        "response_types": ["code", "code id_token"],
+        "token_endpoint_auth_method": "none",
+    });
+    if let Some(scope) = canonical_dcr_scopes(scopes) {
+        request_body["scope"] = json!(scope);
+    }
+    request_body
+}
+
 fn register_dynamic_signed_return(
     server: &ProjectSlug,
     company: &ProjectSlug,
     endpoint: &str,
     return_address: &str,
+    scopes: &[String],
     counting: _http::CallCounting<'_>,
 ) -> Result<ParsedDcrRegistration, McpError> {
     let http_client = _http::client(
@@ -600,13 +652,7 @@ fn register_dynamic_signed_return(
         Duration::from_secs(20),
         false,
     )?;
-    let request_body = json!({
-        "client_name": dynamic_client_name(company),
-        "redirect_uris": [return_address],
-        "grant_types": ["authorization_code", "implicit", "refresh_token"],
-        "response_types": ["code", "code id_token"],
-        "token_endpoint_auth_method": "none",
-    });
+    let request_body = build_signed_return_dcr_body(company, return_address, scopes);
     let (status, body) = _http::run_async(server.as_str(), async {
         _http::post_json_text(&http_client, endpoint, &request_body, counting).await
     })?
@@ -622,6 +668,7 @@ pub(super) struct DynamicRegistrationRequest<'a> {
     pub(super) server: &'a ProjectSlug,
     pub(super) auth: &'a DiscoveredAuth,
     pub(super) ingress_url: &'a str,
+    pub(super) scopes: &'a [String],
     pub(super) ask_signed_return: bool,
     pub(super) has_cached_login: bool,
     pub(super) login_key: super::_oauth::LoginKey<'a>,
@@ -659,16 +706,18 @@ pub(super) fn ensure_dynamic_registration(
         server,
         auth,
         ingress_url,
+        scopes,
         ask_signed_return,
         has_cached_login,
         login_key,
         generation,
         now,
     } = req;
+    let desired_scopes = canonical_dcr_scopes(scopes);
     let existing = if let Some(read) = StateRead::open(home)? {
         read.conn()
             .query_row(
-                "SELECT return_id, issuer, client_id, client_secret, return_address, signed_return
+                "SELECT return_id, issuer, client_id, client_secret, return_address, signed_return, scopes
                  FROM mcp_registrations
                  WHERE company = ?1 AND server = ?2 AND host_client IS NULL AND declared = 0 AND retired_at IS NULL
                  LIMIT 1",
@@ -682,6 +731,7 @@ pub(super) fn ensure_dynamic_registration(
                         client_secret: r.get(3)?,
                         return_address: r.get(4)?,
                         signed_return: sr.map(|v| v != 0),
+                        scopes: r.get(6)?,
                     })
                 },
             )
@@ -695,7 +745,11 @@ pub(super) fn ensure_dynamic_registration(
     if let Some(mut reg) = existing {
         let expected_addr = return_address_for(Some(ingress_url), &reg.return_id);
         let signed_return_ready = !ask_signed_return || reg.signed_return.is_some();
-        if reg.issuer == auth.issuer && reg.return_address == expected_addr && signed_return_ready {
+        if reg.issuer == auth.issuer
+            && reg.return_address == expected_addr
+            && signed_return_ready
+            && reg.scopes == desired_scopes
+        {
             if let Some(raw_secret) = reg.client_secret {
                 let decrypted = StateCredentialKey::load(home).and_then(|key| {
                     key.decrypt(
@@ -751,6 +805,7 @@ pub(super) fn ensure_dynamic_registration(
             company,
             endpoint,
             &return_address,
+            scopes,
             auth.counting(),
         )?;
         (
@@ -761,9 +816,10 @@ pub(super) fn ensure_dynamic_registration(
     } else {
         let mut manager = _discover::auth_manager(&auth.report.url, auth)?;
         let client_name = dynamic_client_name(company);
+        let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
         let registered = _http::run_async(server.as_str(), async {
             manager
-                .register_client(&client_name, &return_address, &[])
+                .register_client(&client_name, &return_address, &scope_refs)
                 .await
         })?
         .map_err(|error| dynamic_registration_failed(server, _http::sanitize_auth_error(&error)))?;
@@ -816,8 +872,8 @@ pub(super) fn ensure_dynamic_registration(
         };
         tx.execute(
             "INSERT INTO mcp_registrations
-             (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return)
-             VALUES (?1, ?2, ?3, NULL, ?4, 0, ?5, ?6, NULL, ?7, ?8, NULL, ?9)",
+             (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return, scopes)
+             VALUES (?1, ?2, ?3, NULL, ?4, 0, ?5, ?6, NULL, ?7, ?8, NULL, ?9, ?10)",
             params![
                 return_id,
                 company.as_str(),
@@ -828,6 +884,7 @@ pub(super) fn ensure_dynamic_registration(
                 return_address,
                 now.to_string(),
                 signed_return_col,
+                desired_scopes,
             ],
         )
         .map_err(StateDbError::sqlite(&path))?;
@@ -838,6 +895,7 @@ pub(super) fn ensure_dynamic_registration(
             client_secret,
             return_address,
             signed_return,
+            scopes: desired_scopes,
         }, retired))
     })
     .map_err(McpError::State)
@@ -944,12 +1002,35 @@ pub fn server_registration_hint(
 
 #[cfg(test)]
 mod tests {
+    use instrukt_core::ids::ProjectSlug;
     use serde_json::json;
 
-    use super::{ParsedDcrRegistration, parse_dcr_response};
+    use super::{
+        ParsedDcrRegistration, build_signed_return_dcr_body, canonical_dcr_scopes,
+        parse_dcr_response,
+    };
 
     const RETURN_ADDR: &str =
         "https://ingress.example/hooks/inbound/sign-in/0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn build_signed_return_dcr_body_includes_space_joined_scopes_when_non_empty() {
+        let company = ProjectSlug::parse("acme").unwrap();
+        let scopes = vec!["all".to_owned(), "openid".to_owned()];
+        assert_eq!(canonical_dcr_scopes(&scopes).as_deref(), Some("all openid"));
+        let body = build_signed_return_dcr_body(&company, RETURN_ADDR, &scopes);
+        assert_eq!(body["scope"], json!("all openid"));
+        assert_eq!(body["client_name"], json!("instrukt acme"));
+        assert_eq!(body["redirect_uris"], json!([RETURN_ADDR]));
+    }
+
+    #[test]
+    fn build_signed_return_dcr_body_omits_scope_when_empty() {
+        let company = ProjectSlug::parse("acme").unwrap();
+        assert_eq!(canonical_dcr_scopes(&[]), None);
+        let body = build_signed_return_dcr_body(&company, RETURN_ADDR, &[]);
+        assert!(body.get("scope").is_none());
+    }
 
     #[test]
     fn parse_dcr_response_accepts_201_granting_code_id_token_and_implicit() {

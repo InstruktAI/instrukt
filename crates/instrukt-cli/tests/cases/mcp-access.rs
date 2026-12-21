@@ -4858,3 +4858,224 @@ fn late_sign_in_maintenance_preserves_unclaimed_return_across_discovery_outage_a
         "expected refused outcome DM on post-claim email mismatch"
     );
 }
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA22
+#[test]
+fn dynamic_registration_sends_configured_scopes_and_rerotates_on_scope_change() {
+    use instrukt_core::state_db::rusqlite::Connection;
+
+    let env = TestEnv::new();
+    let cluster = NatsServer::new();
+    let declared = cluster.declaration(&env, None);
+    let mut c = Company::on(env, "", &declared, "");
+    let machine = machine_id(&c.env);
+    let _receiver = Receiver::start_for_env(&c.env, &machine, true);
+
+    // 1. Standard RFC 9207 AS using rmcp dynamic client registration.
+    let standard = FakeOAuthMcp::start(OAuthMcpOptions {
+        name: "erpnext".into(),
+        registration_supported: true,
+        pkce_s256_supported: true,
+        iss_parameter_supported: true,
+        openid_provider: true,
+        signed_return_supported: false,
+        id_token_algs: None,
+        ema_jwt_bearer_supported: false,
+        expected_client: None,
+    });
+    // 2. Non-RFC-9207 OIDC AS using direct signed-return dynamic client registration.
+    let hybrid = FakeOAuthMcp::start(OAuthMcpOptions {
+        name: "hybrid-scoped".into(),
+        registration_supported: true,
+        pkce_s256_supported: true,
+        iss_parameter_supported: false,
+        openid_provider: true,
+        signed_return_supported: true,
+        id_token_algs: None,
+        ema_jwt_bearer_supported: false,
+        expected_client: None,
+    });
+
+    patch_company(
+        &c.env,
+        COMPANY,
+        &format!(
+            "mcp:\n  erpnext:\n    url: '{}'\n    description: ERPNext MCP\n    speaker_login: sign-in\n    sign_in:\n      scopes: [all, openid]\n  hybrid_scoped:\n    url: '{}'\n    description: Hybrid scoped MCP\n    speaker_login: sign-in\n    sign_in:\n      scopes: [all, openid]\n",
+            standard.mcp_url, hybrid.mcp_url
+        ),
+    );
+    let home = c.env.instrukt_home().join("companies").join(COMPANY);
+    c.runtime.flag("lifecycle", true);
+    c.run();
+    c.slack.direct("D1", "USTEVEN", "Check scoped DCR servers");
+    let session = c.session();
+    wait_for_binding(&c.env, &session);
+
+    let run_standard_sign_in = |c: &Company, oauth: &FakeOAuthMcp| -> String {
+        let dm_skip = c.slack.posts().len();
+        let env_ref = &c.env;
+        let slack_ref = &c.slack;
+        std::thread::scope(|s| {
+            let approver = s.spawn(|| {
+                let link = wait_for_slack_sign_in_link(slack_ref, "D1", dm_skip, "erpnext");
+                assert_eq!(oauth.approve_browser_link(&link, "steven@example.com"), 200);
+            });
+            let out = mcp_in(
+                env_ref,
+                &home,
+                &session,
+                &["call", "erpnext", "whoami", "--json", "{}"],
+            )
+            .success();
+            approver.join().unwrap();
+            common::stdout(&out)
+        })
+    };
+
+    // Initial sign-in sends `"scope": "all openid"` in RFC 7591 DCR.
+    let out1 = run_standard_sign_in(&c, &standard);
+    assert!(out1.contains("erpnext verified steven@example.com"));
+    assert_eq!(standard.dcr_calls(), 1);
+    assert_eq!(standard.dcr_requests()[0]["scope"], "all openid");
+    let db = Connection::open(c.env.instrukt_home().join("state/instrukt.db")).unwrap();
+    let (ret1, scopes1): (String, Option<String>) = db
+        .query_row(
+            "SELECT return_id, scopes FROM mcp_registrations WHERE company = ?1 AND server = 'erpnext' AND retired_at IS NULL",
+            [COMPANY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(scopes1.as_deref(), Some("all openid"));
+
+    // Subsequent call with unchanged scopes reuses the cached login without re-registering.
+    let cached_out = mcp_in(
+        &c.env,
+        &home,
+        &session,
+        &["call", "erpnext", "whoami", "--json", "{}"],
+    )
+    .success();
+    assert!(common::stdout(&cached_out).contains("erpnext verified steven@example.com"));
+    assert_eq!(standard.dcr_calls(), 1);
+    assert_eq!(standard.auth_code_exchanges(), 1);
+
+    // Changing sign_in.scopes retires the previous dynamic registration and its login,
+    // registers a fresh client with the updated scopes, and starts a new sign-in.
+    patch_company(
+        &c.env,
+        COMPANY,
+        "mcp:\n  erpnext:\n    sign_in:\n      scopes: [all, openid, 'custom:read']\n",
+    );
+    let out2 = run_standard_sign_in(&c, &standard);
+    assert!(out2.contains("erpnext verified steven@example.com"));
+    assert_eq!(standard.dcr_calls(), 2);
+    assert_eq!(
+        standard.dcr_requests()[1]["scope"],
+        "all openid custom:read"
+    );
+    assert_eq!(standard.auth_code_exchanges(), 2);
+    let (ret2, scopes2): (String, Option<String>) = db
+        .query_row(
+            "SELECT return_id, scopes FROM mcp_registrations WHERE company = ?1 AND server = 'erpnext' AND retired_at IS NULL",
+            [COMPANY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_ne!(ret2, ret1);
+    assert_eq!(scopes2.as_deref(), Some("all openid custom:read"));
+    let ret1_retired: Option<String> = db
+        .query_row(
+            "SELECT retired_at FROM mcp_registrations WHERE return_id = ?1",
+            [&ret1],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(ret1_retired.is_some());
+
+    // Removing sign_in.scopes retires the registration and re-registers without `"scope"`.
+    patch_company(
+        &c.env,
+        COMPANY,
+        "mcp:\n  erpnext:\n    sign_in:\n      scopes: null\n",
+    );
+    let out3 = run_standard_sign_in(&c, &standard);
+    assert!(out3.contains("erpnext verified steven@example.com"));
+    assert_eq!(standard.dcr_calls(), 3);
+    assert!(
+        standard.dcr_requests()[2].get("scope").is_none(),
+        "empty sign_in.scopes must omit `scope` from DCR: {:?}",
+        standard.dcr_requests()[2]
+    );
+    let (ret3, scopes3): (String, Option<String>) = db
+        .query_row(
+            "SELECT return_id, scopes FROM mcp_registrations WHERE company = ?1 AND server = 'erpnext' AND retired_at IS NULL",
+            [COMPANY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_ne!(ret3, ret2);
+    assert_eq!(scopes3, None);
+
+    // Direct signed-return DCR path also sends `"scope"` and re-registers when scopes change.
+    let run_hybrid_sign_in = |c: &Company, oauth: &FakeOAuthMcp| -> String {
+        let dm_skip = c.slack.posts().len();
+        let env_ref = &c.env;
+        let slack_ref = &c.slack;
+        std::thread::scope(|s| {
+            let approver = s.spawn(|| {
+                let link = wait_for_slack_sign_in_link(slack_ref, "D1", dm_skip, "hybrid_scoped");
+                let (status, _) = oauth.approve_fragment_return(&link, "steven@example.com");
+                assert_eq!(status, 200);
+            });
+            let out = mcp_in(
+                env_ref,
+                &home,
+                &session,
+                &["call", "hybrid_scoped", "whoami", "--json", "{}"],
+            )
+            .success();
+            approver.join().unwrap();
+            common::stdout(&out)
+        })
+    };
+
+    let hybrid_out1 = run_hybrid_sign_in(&c, &hybrid);
+    assert!(hybrid_out1.contains("hybrid-scoped verified steven@example.com"));
+    assert_eq!(hybrid.dcr_calls(), 1);
+    assert_eq!(hybrid.dcr_requests()[0]["scope"], "all openid");
+    assert!(
+        hybrid.dcr_requests()[0]["response_types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "code id_token")
+    );
+    let (hret1, hsr1, hscopes1): (String, Option<i64>, Option<String>) = db
+        .query_row(
+            "SELECT return_id, signed_return, scopes FROM mcp_registrations WHERE company = ?1 AND server = 'hybrid_scoped' AND retired_at IS NULL",
+            [COMPANY],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(hsr1, Some(1));
+    assert_eq!(hscopes1.as_deref(), Some("all openid"));
+
+    patch_company(
+        &c.env,
+        COMPANY,
+        "mcp:\n  hybrid_scoped:\n    sign_in:\n      scopes: [all, openid, 'extra:scope']\n",
+    );
+    let hybrid_out2 = run_hybrid_sign_in(&c, &hybrid);
+    assert!(hybrid_out2.contains("hybrid-scoped verified steven@example.com"));
+    assert_eq!(hybrid.dcr_calls(), 2);
+    assert_eq!(hybrid.dcr_requests()[1]["scope"], "all openid extra:scope");
+    let (hret2, hscopes2): (String, Option<String>) = db
+        .query_row(
+            "SELECT return_id, scopes FROM mcp_registrations WHERE company = ?1 AND server = 'hybrid_scoped' AND retired_at IS NULL",
+            [COMPANY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_ne!(hret2, hret1);
+    assert_eq!(hscopes2.as_deref(), Some("all openid extra:scope"));
+}

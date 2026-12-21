@@ -840,6 +840,9 @@ closed without disclosing ciphertext or key material.
 | `client_secret`, `secret_digest` | A dynamically registered confidential client's secret encrypted at rest (`enc:v1:...`, AAD bound to `return_id`), `NULL` for a public client and for a declared one; for a declared client the SHA-256 digest of its secret, `NULL` when it has none. |
 | `return_address` | The return address the client was registered with. |
 | `signed_return` | For a dynamic registration, whether it permits the signed return: `1` when it asked for the `code id_token` response type and the answer granted it, `0` when it asked and the answer did not, `NULL` when it did not ask. `NULL` for a declared client, whose declaration states it (`project/instrukt/spec/feature/runner/mcp-access`, Declaration). |
+<!-- planned:fix-mcp-dcr-omits-scopes-and-erpnext-signin-guide -->
+| `scopes` | For a dynamic registration, the space-joined configured `sign_in.scopes` sent at registration (added in schema v69), or `NULL` when no scopes were configured. `NULL` for a declared client. |
+<!-- /planned:fix-mcp-dcr-omits-scopes-and-erpnext-signin-guide -->
 | `registered_at`, `retired_at` | When it was made, and when a newer registration replaced it; `NULL` while current. |
 
 **`company_issuers`** — dropped by version 46.
