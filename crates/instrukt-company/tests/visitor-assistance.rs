@@ -46,7 +46,9 @@ use instrukt_runner::jailed::{
     resume_automated_handling,
 };
 use instrukt_runner::runtime::RuntimeRegistry;
-use instrukt_runner::webhooks::{HELPDESK_VERIFY_PREFIX, handle_helpdesk_verify_request};
+use instrukt_runner::webhooks::{
+    HELPDESK_VERIFY_PREFIX, handle_helpdesk_verify_http, handle_helpdesk_verify_request,
+};
 use jiff::{SignedDuration, Timestamp};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
 use rustls::ServerConfig;
@@ -1343,7 +1345,7 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
         "raw verification token must never be stored in state/helpdesk.db"
     );
 
-    // Passive HEAD request (email link scanner) must NOT consume the token.
+    // Passive HEAD request must NOT consume the token.
     let (head_status, head_headers, _) =
         handle_helpdesk_verify_request(&h.home, "HEAD", &verify_path, h.now());
     assert_eq!(head_status, 405);
@@ -1353,7 +1355,7 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
             .any(|(k, v)| *k == "Cache-Control" && *v == "no-store")
     );
 
-    // Invalid / malformed link fails closed.
+    // Invalid / malformed link fails closed on both GET and POST.
     let (bad_status, _, _) = handle_helpdesk_verify_request(
         &h.home,
         "GET",
@@ -1362,9 +1364,60 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
     );
     assert_eq!(bad_status, 400);
 
-    // Valid click consumes token atomically and returns non-redirecting confirmation page.
-    let (ok_status, ok_headers, ok_body) =
+    // Automated GET prefetch (mail-security scanner such as Safe Links / Proofpoint / Mimecast)
+    // renders a static confirmation form WITHOUT consuming the token, linking the channel,
+    // echoing the token/email, or starting any AI turn!
+    let (get_status, get_headers, get_body) =
         handle_helpdesk_verify_request(&h.home, "GET", &verify_path, h.now());
+    assert_eq!(get_status, 200);
+    assert!(
+        get_headers
+            .iter()
+            .any(|(k, v)| *k == "Cache-Control" && *v == "no-store")
+    );
+    assert!(
+        get_headers
+            .iter()
+            .any(|(k, v)| *k == "Referrer-Policy" && *v == "no-referrer")
+    );
+    assert!(get_body.contains("<form method=\"POST\">"));
+    assert!(!get_body.contains("alice@customer.test"));
+    assert!(!get_body.contains(raw_token));
+    let store = HelpdeskStore::new(&h.home);
+    let ch_after_get = load_channel(&store, &h.company, "chat_a", "conv-a")?.unwrap();
+    assert_eq!(
+        ch_after_get.state,
+        VisitorChannelState::AwaitingVerification
+    );
+    assert!(ch_after_get.verified_email.is_none());
+    assert_eq!(h.driver.call_count(), 0);
+
+    // Cross-site POST or mismatched Origin fails closed (403) without consuming the token.
+    let (xsite_status, _, _) = handle_helpdesk_verify_http(
+        &h.home,
+        "POST",
+        &verify_path,
+        Some("https://evil.example.test"),
+        Some("cross-site"),
+        h.now(),
+    );
+    assert_eq!(xsite_status, 403);
+    let ch_after_xsite = load_channel(&store, &h.company, "chat_a", "conv-a")?.unwrap();
+    assert_eq!(
+        ch_after_xsite.state,
+        VisitorChannelState::AwaitingVerification
+    );
+
+    // Deliberate same-origin POST confirmation consumes token atomically and returns
+    // non-redirecting confirmation page.
+    let (ok_status, ok_headers, ok_body) = handle_helpdesk_verify_http(
+        &h.home,
+        "POST",
+        &verify_path,
+        Some("https://in-acme.example.test"),
+        Some("same-origin"),
+        h.now(),
+    );
     assert_eq!(ok_status, 200);
     assert!(
         ok_headers
@@ -1374,13 +1427,12 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
     assert!(!ok_body.contains("alice@customer.test"));
     assert!(!ok_body.contains(raw_token));
 
-    // Reusing the same link fails closed with 410 AlreadyUsed.
+    // Reusing the same link via POST fails closed with 410 AlreadyUsed.
     let (reuse_status, _, _) =
-        handle_helpdesk_verify_request(&h.home, "GET", &verify_path, h.now());
+        handle_helpdesk_verify_request(&h.home, "POST", &verify_path, h.now());
     assert_eq!(reuse_status, 410);
 
     // Verification trigger starts opening jailed turn with resolved customer context!
-    let store = HelpdeskStore::new(&h.home);
     let ch = load_channel(&store, &h.company, "chat_a", "conv-a")?.unwrap();
     assert_eq!(ch.state, VisitorChannelState::Verified);
     assert_eq!(ch.verified_email.as_deref(), Some("alice@customer.test"));
@@ -1420,7 +1472,7 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
     let verify_path_b = extract_verify_path_from_smtp_body(&h.smtp.messages()[1].1).unwrap();
     h.advance(SignedDuration::from_mins(35));
     let (exp_status, _, _) =
-        handle_helpdesk_verify_request(&h.home, "GET", &verify_path_b, h.now());
+        handle_helpdesk_verify_request(&h.home, "POST", &verify_path_b, h.now());
     assert_eq!(exp_status, 400);
     let ch_b = load_channel(&store, &h.company, "chat_b", "conv-b")?.unwrap();
     assert_eq!(ch_b.state, VisitorChannelState::AwaitingVerification);
@@ -1448,7 +1500,7 @@ async fn uc_va3_verified_followup_bypasses_wall_and_preserves_unmatched_email_au
     h.send_message("chat_a", "conv-u", "m1", "v-bob", "bob@visitor.test")
         .await;
     let path = extract_verify_path_from_smtp_body(&h.smtp.messages()[0].1).unwrap();
-    let (st, _, _) = handle_helpdesk_verify_request(&h.home, "GET", &path, h.now());
+    let (st, _, _) = handle_helpdesk_verify_request(&h.home, "POST", &path, h.now());
     assert_eq!(st, 200);
 
     // Follow-up message bypasses email wall directly into jailed procedure!
@@ -1527,7 +1579,7 @@ async fn uc_va4_cross_channel_daily_per_person_cap_and_utc_day_reset() -> TestRe
         .await;
     let p_a = extract_verify_path_from_smtp_body(&h.smtp.messages()[0].1).unwrap();
     assert_eq!(
-        handle_helpdesk_verify_request(&h.home, "GET", &p_a, h.now()).0,
+        handle_helpdesk_verify_request(&h.home, "POST", &p_a, h.now()).0,
         200
     );
 
@@ -1535,7 +1587,7 @@ async fn uc_va4_cross_channel_daily_per_person_cap_and_utc_day_reset() -> TestRe
         .await;
     let p_b = extract_verify_path_from_smtp_body(&h.smtp.messages()[1].1).unwrap();
     assert_eq!(
-        handle_helpdesk_verify_request(&h.home, "GET", &p_b, h.now()).0,
+        handle_helpdesk_verify_request(&h.home, "POST", &p_b, h.now()).0,
         200
     );
 
@@ -1613,7 +1665,7 @@ async fn uc_va5_handover_owner_routing_reply_email_fallback_and_ai_resume() -> T
         .await;
     let path = extract_verify_path_from_smtp_body(&h.smtp.messages()[0].1).unwrap();
     assert_eq!(
-        handle_helpdesk_verify_request(&h.home, "GET", &path, h.now()).0,
+        handle_helpdesk_verify_request(&h.home, "POST", &path, h.now()).0,
         200
     );
 

@@ -8,9 +8,13 @@ use instrukt_core::config::Configuration;
 use instrukt_core::home::Home;
 use jiff::Timestamp;
 
-use super::{SIGN_IN_CACHE_CONTROL, SIGN_IN_REFERRER_POLICY, SIGN_IN_X_CONTENT_TYPE_OPTIONS};
+use super::{
+    SIGN_IN_CACHE_CONTROL, SIGN_IN_REFERRER_POLICY, SIGN_IN_X_CONTENT_TYPE_OPTIONS, ingress_origin,
+};
 
 pub const HELPDESK_VERIFY_PREFIX: &str = "/hooks/inbound/helpdesk/verify/";
+const HELPDESK_VERIFY_CONFIRM_CSP: &str =
+    "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const HELPDESK_VERIFY_CSP: &str =
     "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -19,32 +23,52 @@ const HELPDESK_VERIFY_CSP: &str =
 /// `UC-VA2`).
 ///
 /// Security invariants:
-/// - Rejects `HEAD` and methods other than `GET` / `POST` without mutating state.
+/// - Rejects `HEAD` and methods other than `GET` / `POST` with `405` without mutating state.
+/// - `GET` is strictly non-mutating: it validates token syntax and renders a static HTML
+///   confirmation form (`<form method="POST">`) without touching `state/helpdesk.db`, consuming
+///   tokens, or starting AI turns — defeating automated mail-security link scanners
+///   (Microsoft Safe Links, Proofpoint, Mimecast).
+/// - `POST` alone consumes the single-use token, rejecting cross-site fetches (`Sec-Fetch-Site:
+///   cross-site`) and mismatched `Origin` headers against configured `ingress.url` when present.
 /// - Sets `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
 ///   `X-Content-Type-Options: nosniff`, and strict CSP on every response.
 /// - Never logs raw verification tokens, URLs, or visitor email addresses.
-/// - Renders a static non-redirecting HTML confirmation page without echoing
-///   secrets or visitor email addresses.
+/// - Renders static non-redirecting HTML without echoing tokens or visitor email addresses.
 pub fn handle_helpdesk_verify_request(
     home: &Home,
     method: &str,
     url: &str,
     now: Timestamp,
 ) -> (u16, Vec<(&'static str, &'static str)>, String) {
-    let html_headers = || {
+    handle_helpdesk_verify_http(home, method, url, None, None, now)
+}
+
+/// HTTP-header-aware entry point called by the loopback ingress receiver so
+/// `POST` verification requests validate `Origin` and `Sec-Fetch-Site`.
+pub fn handle_helpdesk_verify_http(
+    home: &Home,
+    method: &str,
+    url: &str,
+    origin: Option<&str>,
+    sec_fetch_site: Option<&str>,
+    now: Timestamp,
+) -> (u16, Vec<(&'static str, &'static str)>, String) {
+    let html_headers_with_csp = |csp: &'static str| {
         vec![
             ("Content-Type", "text/html; charset=utf-8"),
             ("Cache-Control", SIGN_IN_CACHE_CONTROL),
             ("Referrer-Policy", SIGN_IN_REFERRER_POLICY),
             ("X-Content-Type-Options", SIGN_IN_X_CONTENT_TYPE_OPTIONS),
-            ("Content-Security-Policy", HELPDESK_VERIFY_CSP),
+            ("Content-Security-Policy", csp),
         ]
     };
-    let page = |title: &str, message: &str| {
+    let html_headers = || html_headers_with_csp(HELPDESK_VERIFY_CSP);
+    let page = |title: &str, body_html: &str| {
         format!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1><p>{message}</p></body></html>\n"
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1>{body_html}</body></html>\n"
         )
     };
+    let text_page = |title: &str, message: &str| page(title, &format!("<p>{message}</p>"));
 
     if !matches!(method, "GET" | "POST") {
         let mut headers = html_headers();
@@ -52,7 +76,7 @@ pub fn handle_helpdesk_verify_request(
         return (
             405,
             headers,
-            page(
+            text_page(
                 "Method not allowed",
                 "Open the verification link from your email in a browser to continue.",
             ),
@@ -65,11 +89,54 @@ pub fn handle_helpdesk_verify_request(
         return (
             400,
             html_headers(),
-            page(
+            text_page(
                 "Verification link invalid",
                 "This verification link is invalid or has expired. Return to your conversation and send your email address again to receive a fresh link.",
             ),
         );
+    }
+
+    // `GET` NEVER consumes the token or mutates state so automated mail-security
+    // link scanners fetching the URL cannot complete verification on a stranger's behalf.
+    if method == "GET" {
+        return (
+            200,
+            html_headers_with_csp(HELPDESK_VERIFY_CONFIRM_CSP),
+            page(
+                "Confirm email verification",
+                "<p>Click below to verify your email address and continue your conversation.</p><form method=\"POST\"><button type=\"submit\">Confirm email verification</button></form>",
+            ),
+        );
+    }
+
+    // `POST`: reject cross-site submissions when fetch metadata or Origin headers indicate one.
+    if sec_fetch_site.is_some_and(|v| v.trim().eq_ignore_ascii_case("cross-site")) {
+        return (
+            403,
+            html_headers(),
+            text_page(
+                "Verification request refused",
+                "Open the verification link directly from your email and click the confirmation button.",
+            ),
+        );
+    }
+    if let Some(req_origin) = origin.map(str::trim).filter(|v| !v.is_empty()) {
+        let expected_origin = Configuration::load_global(home)
+            .ok()
+            .and_then(|cfg| cfg.ingress().ok())
+            .and_then(|ing| ingress_origin(ing.url.as_deref()));
+        if let Some(expected) = expected_origin
+            && req_origin != expected
+        {
+            return (
+                403,
+                html_headers(),
+                text_page(
+                    "Verification request refused",
+                    "Open the verification link directly from your email and click the confirmation button.",
+                ),
+            );
+        }
     }
 
     match crate::jailed::consume_verification_token(home, raw_token, now) {
@@ -85,7 +152,7 @@ pub fn handle_helpdesk_verify_request(
             (
                 200,
                 html_headers(),
-                page(
+                text_page(
                     "Email verified",
                     "Your email address is verified. You can return to your conversation now — we are getting started on your request there.",
                 ),
@@ -94,7 +161,7 @@ pub fn handle_helpdesk_verify_request(
         Ok(crate::jailed::VerificationOutcome::AlreadyUsed) => (
             410,
             html_headers(),
-            page(
+            text_page(
                 "Verification link already used",
                 "This verification link has already been used. Return to your conversation to continue, or send your email address again if you need a new link.",
             ),
@@ -102,7 +169,7 @@ pub fn handle_helpdesk_verify_request(
         Ok(crate::jailed::VerificationOutcome::InvalidOrExpired) => (
             400,
             html_headers(),
-            page(
+            text_page(
                 "Verification link expired or invalid",
                 "This verification link is invalid or has expired. Return to your conversation and send your email address again to receive a fresh link.",
             ),
@@ -116,7 +183,7 @@ pub fn handle_helpdesk_verify_request(
             (
                 503,
                 html_headers(),
-                page(
+                text_page(
                     "Temporarily unavailable",
                     "Verification is temporarily unavailable. Please try opening the link again shortly.",
                 ),

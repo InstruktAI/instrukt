@@ -35,9 +35,11 @@ error, with an ID token when the return carries one, on through the cluster
 NATS endpoint as a bounded, short-lived entry that is no event
 (`project/instrukt/spec/feature/runner/mcp-access`). Alongside it,
 `/hooks/inbound/helpdesk/verify/<token>` serves unsigned public visitor email
-verification clicks (`GET` or `POST`, rejecting `HEAD` and other methods with
-405) without logging tokens or emails, validating single-use expiring tokens
-against `state/helpdesk.db` and notifying the originating channel
+verification clicks (rejecting `HEAD` and other methods with 405; `GET` renders
+a non-mutating HTML confirmation form so automated mail-security link scanners
+cannot complete verification; deliberate same-origin `POST` consumes the
+single-use expiring token against `state/helpdesk.db` and notifies the
+originating channel) without logging tokens or emails
 (`project/instrukt/spec/feature/company/visitor-assistance`). A company home
 with an admitted `admit: public_visitors` connector also supplies receiver
 demand on the ingress computer. The edge

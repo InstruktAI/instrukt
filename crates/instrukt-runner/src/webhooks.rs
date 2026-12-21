@@ -29,7 +29,9 @@ use crate::events::{
 };
 
 pub use _github::{GithubView, github_view};
-pub use _helpdesk::{HELPDESK_VERIFY_PREFIX, handle_helpdesk_verify_request};
+pub use _helpdesk::{
+    HELPDESK_VERIFY_PREFIX, handle_helpdesk_verify_http, handle_helpdesk_verify_request,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WebhookError {
@@ -533,8 +535,16 @@ fn is_hex_128(text: &str) -> bool {
 fn receive_http(home: &Home, computer: &str, request: &mut Request, now: Timestamp) -> HttpReply {
     let url = request.url();
     if url.starts_with(HELPDESK_VERIFY_PREFIX) {
-        let (status, headers, body) =
-            handle_helpdesk_verify_request(home, request.method().as_str(), url, now);
+        let origin = header(request, "Origin");
+        let sec_fetch_site = header(request, "Sec-Fetch-Site");
+        let (status, headers, body) = handle_helpdesk_verify_http(
+            home,
+            request.method().as_str(),
+            url,
+            origin.as_deref(),
+            sec_fetch_site.as_deref(),
+            now,
+        );
         return HttpReply {
             status,
             body,
@@ -650,7 +660,7 @@ fn parse_sign_in_params(raw: &str) -> Result<Option<ParsedSignInParams>, &'stati
     }))
 }
 
-fn ingress_origin(ingress_url: Option<&str>) -> Option<String> {
+pub(crate) fn ingress_origin(ingress_url: Option<&str>) -> Option<String> {
     let parsed = url::Url::parse(ingress_url?).ok()?;
     let origin = parsed.origin();
     origin.is_tuple().then(|| origin.ascii_serialization())
