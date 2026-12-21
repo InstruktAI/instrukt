@@ -92,6 +92,29 @@ pub trait McpToolExecutor: Send + Sync {
 #[derive(Debug, Default)]
 pub struct CompanyMcpToolExecutor;
 
+fn load_jailed_mcp_server(
+    home: &Home,
+    company: &ProjectSlug,
+    server: &ProjectSlug,
+) -> Result<instrukt_core::config::McpServer, String> {
+    let config = instrukt_core::config::Configuration::load_company(home, company)
+        .map_err(|e| format!("company configuration unavailable: {e}"))?;
+    let servers = config
+        .mcp_servers(instrukt_core::config::LayerKind::Company)
+        .map_err(|e| format!("company MCP configuration unavailable: {e}"))?;
+    let Some(declared) = servers.get(server) else {
+        return Err(format!(
+            "refused: MCP server `{server}` is not declared for company `{company}`"
+        ));
+    };
+    if !declared.allow_in_jail {
+        return Err(format!(
+            "refused: MCP server `{server}` for company `{company}` does not set `allow_in_jail: true` and cannot run inside a jailed turn"
+        ));
+    }
+    Ok(declared.clone())
+}
+
 impl McpToolExecutor for CompanyMcpToolExecutor {
     fn call_customer_tool(&self, req: McpToolCallRequest<'_>) -> Result<Value, String> {
         let McpToolCallRequest {
@@ -103,16 +126,7 @@ impl McpToolExecutor for CompanyMcpToolExecutor {
             verified_customer,
             meter,
         } = req;
-        let config = instrukt_core::config::Configuration::load_company(home, company)
-            .map_err(|e| format!("company configuration unavailable: {e}"))?;
-        let servers = config
-            .mcp_servers(instrukt_core::config::LayerKind::Company)
-            .map_err(|e| format!("company MCP configuration unavailable: {e}"))?;
-        let Some(declared) = servers.get(server) else {
-            return Err(format!(
-                "MCP server `{server}` is not declared for company `{company}`"
-            ));
-        };
+        let declared = load_jailed_mcp_server(home, company, server)?;
         let (authorization, scrub) = match declared.login.as_deref() {
             Some(reference) => {
                 let raw = instrukt_core::config::resolve_secret_from(
@@ -465,6 +479,7 @@ fn authorize_call<'a>(
                 ));
             }
             check_customer_selector_tampering(&req.arguments, ctx.verified_customer)?;
+            load_jailed_mcp_server(ctx.home, ctx.company, &server)?;
             Ok(AuthorizedCall::McpCall {
                 server,
                 tool: tool_name.to_owned(),
