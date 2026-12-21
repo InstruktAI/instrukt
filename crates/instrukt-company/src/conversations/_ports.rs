@@ -642,10 +642,11 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
                     Arc::clone(&state.website_hub),
                     state.visitor_verification.clone(),
                 ),
-                None => (
-                    Arc::new(crate::website_chat::WebsiteChatHub::default()),
-                    None,
-                ),
+                None => {
+                    return Err(CompanyError(
+                        "website chat connector host is not active in this process".into(),
+                    ));
+                }
             }
         };
         instrukt_outside::runtime::block_on(crate::website_chat::deliver_persisted_reply(

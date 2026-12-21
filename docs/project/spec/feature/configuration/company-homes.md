@@ -247,7 +247,7 @@ entry rather than discovered by the running runner):
   canonical lowercase HTTPS `allowed_origins` (`SiteOrigin` format, no port,
   path, trailing slash, or IP literal) and a non-privileged loopback
   `listen_port` (`1024..=65535`) that does not collide with `ingress.port`,
-  `ingress.tunnel.metrics_port`, `nats.local_url`, or another connector's
+  `ingress.tunnel.metrics_port`, `nats.local.url`, or another connector's
   `listen_port` on the same host. Its public route prefix derives as
   `/chat/<connector-key>=<listen_port>` without a separate declared path field.
 <!-- /planned:website-chat-widget -->

@@ -281,6 +281,8 @@ async fn uc_emc1_widget_script_shadow_dom_profiles_static_safety_and_config_vali
         "MutationObserver",
         "prefers-color-scheme: dark",
         "referrerPolicy = \"no-referrer\"",
+        "all: initial;",
+        "letter-spacing: normal;",
     ] {
         assert!(
             WIDGET_JS.contains(token),
@@ -324,6 +326,14 @@ async fn uc_emc1_widget_script_shadow_dom_profiles_static_safety_and_config_vali
             .and_then(|v| v.to_str().ok())
             .is_some_and(|cc| cc.contains("max-age="))
     );
+    // Shared-cache safety: Vary: Origin must always be emitted on widget.js
+    // (absent Origin, unlisted Origin, listed Origin, and 304 Not Modified),
+    // while Access-Control-Allow-Origin is only emitted for listed origins.
+    assert_eq!(
+        resp.headers().get("vary").and_then(|v| v.to_str().ok()),
+        Some("Origin")
+    );
+    assert!(resp.headers().get("access-control-allow-origin").is_none());
     let etag = resp
         .headers()
         .get("etag")
@@ -348,12 +358,60 @@ async fn uc_emc1_widget_script_shadow_dom_profiles_static_safety_and_config_vali
     ));
     assert_ne!(etag, other_etag);
 
+    let unlisted_js = client
+        .get(format!("http://127.0.0.1:{port}/chat/website/widget.js"))
+        .header("Origin", "https://unlisted.example")
+        .send()
+        .await?;
+    assert_eq!(unlisted_js.status(), StatusCode::OK);
+    assert_eq!(
+        unlisted_js
+            .headers()
+            .get("vary")
+            .and_then(|v| v.to_str().ok()),
+        Some("Origin")
+    );
+    assert!(
+        unlisted_js
+            .headers()
+            .get("access-control-allow-origin")
+            .is_none()
+    );
+
+    let listed_js = client
+        .get(format!("http://127.0.0.1:{port}/chat/website/widget.js"))
+        .header("Origin", "https://example.com")
+        .send()
+        .await?;
+    assert_eq!(listed_js.status(), StatusCode::OK);
+    assert_eq!(
+        listed_js
+            .headers()
+            .get("vary")
+            .and_then(|v| v.to_str().ok()),
+        Some("Origin")
+    );
+    assert_eq!(
+        listed_js
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://example.com")
+    );
+
     let not_modified = client
         .get(format!("http://127.0.0.1:{port}/chat/website/widget.js"))
         .header("If-None-Match", &etag)
         .send()
         .await?;
     assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(
+        not_modified
+            .headers()
+            .get("vary")
+            .and_then(|v| v.to_str().ok()),
+        Some("Origin")
+    );
 
     // 4. Verify SiteOrigin syntax rules and port-collision validation.
     assert!(IdentifierFormat::SiteOrigin.is_valid("https://example.com"));
@@ -375,7 +433,7 @@ async fn uc_emc1_widget_script_shadow_dom_profiles_static_safety_and_config_vali
     }
 
     let global_yaml = format!(
-        "schema_version: {GLOBAL_SCHEMA_VERSION}\ningress:\n  computer: box-1\n  port: 8788\nnats:\n  local_url: nats://127.0.0.1:4222\n"
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\ningress:\n  computer: box-1\n  port: 8788\nnats:\n  local:\n    url: nats://127.0.0.1:4222\n"
     );
     let colliding_company = format!(
         "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nconnectors:\n  website:\n    handle: '@help'\n    allowed_origins:\n      - https://example.com\n    listen_port: 8788\n"
@@ -390,6 +448,27 @@ async fn uc_emc1_widget_script_shadow_dom_profiles_static_safety_and_config_vali
             |f| f.key == "connectors.website.listen_port" && f.message.contains("ingress.port")
         ),
         "expected ingress.port collision finding, got: {findings:?}"
+    );
+
+    // Collision against global `nats.local.url` port must also be rejected.
+    let nats_colliding = format!(
+        "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\nconnectors:\n  website:\n    handle: '@help'\n    allowed_origins:\n      - https://example.com\n    listen_port: 4222\n"
+    );
+    fsx::write(
+        home.company_dir(&ProjectSlug::parse("acme")?)
+            .join(COMPANY_DOCUMENT),
+        &nats_colliding,
+    )?;
+    let nats_findings = instrukt_core::config::validate(
+        &home,
+        &instrukt_core::config::Layer::company(ProjectSlug::parse("acme")?),
+    )?;
+    assert!(
+        nats_findings
+            .iter()
+            .any(|f| f.key == "connectors.website.listen_port"
+                && f.message.contains("nats.local.url")),
+        "expected nats.local.url collision finding, got: {nats_findings:?}"
     );
 
     let _ = shutdown.send(true);
@@ -683,6 +762,24 @@ async fn uc_emc3_live_sse_keepalive_reconnect_catchup_and_allowlisted_activity()
     )?;
     assert!(!payload.contains("Monday to Friday"));
     assert!(payload.contains(&conv_id));
+
+    // Verify Ports::deliver_website_chat_reply refuses delivery (does not silently ACK
+    // with an empty hub) when connector hosting has not been started in this process.
+    let unhosted_ports = Ports::new(Vec::new(), CallMeter::default());
+    let unhosted_err = unhosted_ports
+        .deliver_website_chat_reply(
+            &home,
+            &ProjectSlug::parse("acme")?,
+            "website",
+            &conv_id,
+            seq2,
+            now,
+        )
+        .expect_err("unhosted process must refuse reply_posted delivery");
+    assert!(
+        unhosted_err.0.contains("not active"),
+        "expected inactive-host error, got: {unhosted_err:?}"
+    );
 
     // Deliver reply via retained-consumer helper -> pushes live over SSE.
     let meter = CallMeter::default();

@@ -353,7 +353,7 @@ fn connector_secrets(
 
 /// Checks `Rule::Port` fields on a company's connectors against duplicate ports
 /// within the company and against machine-local ports declared in the global
-/// layer (`ingress.port`, `ingress.tunnel.metrics_port`, `nats.local_url`).
+/// layer (`ingress.port`, `ingress.tunnel.metrics_port`, `nats.local.url`).
 pub(super) fn connector_ports(value: &Value, global: Option<&Value>) -> Vec<KeyFinding> {
     let Some(connectors) = value.get("connectors").and_then(Value::as_mapping) else {
         return Vec::new();
@@ -432,11 +432,13 @@ fn global_reserved_ports(global: Option<&Value>) -> std::collections::BTreeMap<u
     if let Some(local_url) = global
         .get(super::NATS_KEY)
         .and_then(Value::as_mapping)
-        .and_then(|nats| nats.get("local_url"))
+        .and_then(|nats| nats.get("local"))
+        .and_then(Value::as_mapping)
+        .and_then(|local| local.get("url"))
         .and_then(Value::as_str)
         && let Some(port) = super::nats_loopback_port(local_url)
     {
-        reserved.insert(port, "nats.local_url".to_owned());
+        reserved.insert(port, "nats.local.url".to_owned());
     }
     reserved
 }

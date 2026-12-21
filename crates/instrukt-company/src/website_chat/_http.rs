@@ -299,9 +299,10 @@ fn handle_widget_js(req: &Request<HyperIncoming>, state: &HttpState) -> HttpResp
             .header(
                 header::CACHE_CONTROL,
                 "public, max-age=300, stale-while-revalidate=60",
-            );
+            )
+            .header(header::VARY, "Origin");
         if let Some(origin) = allowed_origin {
-            builder = add_cors_headers(builder, origin);
+            builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
         }
         return builder
             .body(full_body(Bytes::new()))
@@ -318,9 +319,10 @@ fn handle_widget_js(req: &Request<HyperIncoming>, state: &HttpState) -> HttpResp
             "public, max-age=300, stale-while-revalidate=60",
         )
         .header(header::ETAG, &state.widget_etag)
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::VARY, "Origin");
     if let Some(origin) = allowed_origin {
-        builder = add_cors_headers(builder, origin);
+        builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
     }
     builder
         .body(full_body(state.widget_js.clone()))

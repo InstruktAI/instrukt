@@ -43,21 +43,30 @@ pub(crate) use _website_chat_reply::consumer as website_chat_reply_consumer;
 
 /// The runner's retained consumers, shared by `instrukt run`/`tick`,
 /// `instrukt install`, and `instrukt events status`.
+///
+/// `include_hosted_connectors` is `true` for long-lived `instrukt run`,
+/// `instrukt install`, and `instrukt events status`, and `false` for one-shot
+/// `instrukt tick` so `tick` never steals `company.website_chat.reply_posted`
+/// deliveries from a live `instrukt run` process holding the SSE hub.
 pub(crate) fn runner_consumers(
     home: &instrukt_core::home::Home,
     state: &RunnerState,
     wakeup: tokio::sync::mpsc::Sender<()>,
     alert_delivery: Option<OperatorAlertDelivery>,
     notices: ChangeNoticeBox,
+    include_hosted_connectors: bool,
 ) -> Result<Vec<Consumer>, crate::events::TypePatternError> {
     let company = alert_delivery.as_ref().and_then(|d| d.company.clone());
-    Ok(vec![
+    let mut list = vec![
         activation_consumer(home, state, wakeup.clone())?,
         review_delivery_consumer(state, wakeup)?,
         operator_alert_consumer(home, alert_delivery)?,
         change_notices_consumer(home, notices)?,
-        website_chat_reply_consumer(home, company)?,
-    ])
+    ];
+    if include_hosted_connectors {
+        list.push(website_chat_reply_consumer(home, company)?);
+    }
+    Ok(list)
 }
 pub const MAX_HANDLING_ATTEMPTS: u32 = 3;
 /// How long an attempt may run without an outcome before its message is
@@ -384,7 +393,7 @@ fn activation_runtime(
         state.clone(),
         Arc::new(EventTransport::from_config(config)?),
         computer.as_str(),
-        runner_consumers(home, &state, wakeup, None, ChangeNoticeBox::default())?,
+        runner_consumers(home, &state, wakeup, None, ChangeNoticeBox::default(), true)?,
     )?)
 }
 
@@ -525,7 +534,7 @@ pub(crate) fn inspect(
             state.clone(),
             Arc::clone(&transport),
             computer.as_str(),
-            runner_consumers(home, &state, wakeup, None, ChangeNoticeBox::default())?,
+            runner_consumers(home, &state, wakeup, None, ChangeNoticeBox::default(), true)?,
         )?;
         for (consumer, gate, scope) in runtime.readers() {
             let slot = scope_slot(scope);
@@ -685,4 +694,44 @@ pub(crate) fn dead_letters(
         letters.extend(_parking::read(&transport, scope)?);
     }
     Ok(letters)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::_website_chat_reply::WEBSITE_CHAT_REPLY_CONSUMER;
+    use super::*;
+    use instrukt_core::fsx;
+
+    #[test]
+    fn tick_omits_hosted_connector_consumers_while_run_includes_them() {
+        let dir = fsx::temp_dir(&tempfile::Builder::new()).expect("temp dir");
+        let home = instrukt_core::home::Home::at_user_home(dir.path().to_path_buf());
+        let state = RunnerState::new(&home);
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+
+        let tick_list = runner_consumers(
+            &home,
+            &state,
+            tx.clone(),
+            None,
+            ChangeNoticeBox::default(),
+            false,
+        )
+        .expect("tick consumers");
+        assert!(
+            tick_list
+                .iter()
+                .all(|c| c.name != WEBSITE_CHAT_REPLY_CONSUMER),
+            "one-shot tick must not attach website-chat-reply consumer"
+        );
+
+        let run_list = runner_consumers(&home, &state, tx, None, ChangeNoticeBox::default(), true)
+            .expect("run consumers");
+        assert!(
+            run_list
+                .iter()
+                .any(|c| c.name == WEBSITE_CHAT_REPLY_CONSUMER),
+            "long-lived run must attach website-chat-reply consumer"
+        );
+    }
 }
