@@ -281,3 +281,41 @@ pub(crate) fn preview_output(text: &str) -> String {
 pub(crate) fn now_iso(now: Timestamp) -> String {
     now.to_string()
 }
+
+/// Best-effort purges ephemeral live-activity frames for erased conversation
+/// subjects from local `INSTRUKT_JAILED_ACTIVITY` when local NATS is configured
+/// and reachable. Never fails a completed SQLite GDPR erasure.
+pub fn purge_conversation_activity(home: &Home, conversation_ids: &[String]) {
+    if conversation_ids.is_empty() {
+        return;
+    }
+    let Ok(config) = Configuration::load_global(home) else {
+        return;
+    };
+    let Ok(Some(declared)) = config.nats_declaration() else {
+        return;
+    };
+    if declared.local_url.is_none() {
+        return;
+    }
+    let Ok(transport) = EventTransport::from_config(&config) else {
+        return;
+    };
+    let Ok(client) = transport.endpoint(EventScope::Local) else {
+        return;
+    };
+    let js = client.jetstream().clone();
+    let subjects: Vec<String> = conversation_ids
+        .iter()
+        .map(|id| activity_subject(id))
+        .collect();
+    let _ = crate::transport::nats::wait("purge jailed activity subjects", async move {
+        let Ok(stream) = js.get_stream(JAILED_ACTIVITY_STREAM).await else {
+            return Ok(());
+        };
+        for subject in subjects {
+            let _ = stream.purge().filter(subject).await;
+        }
+        Ok(())
+    });
+}

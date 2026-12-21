@@ -421,6 +421,22 @@ impl Home {
         self.state_dir().join("activity.db")
     }
 
+    /// `~/.instrukt/state/helpdesk.lock` — the help-desk store's
+    /// write-isolation unit: every help-desk conversation, turn, step,
+    /// retention, and GDPR erasure write runs under it, never taking
+    /// `state/writer.lock`.
+    pub fn helpdesk_lock_file(&self) -> PathBuf {
+        self.state_dir().join("helpdesk.lock")
+    }
+
+    /// `~/.instrukt/state/helpdesk.db` — the dedicated help-desk store for
+    /// stranger-facing conversations, turns, audited tool steps, and
+    /// downstream help-desk state across public channels
+    /// (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
+    pub fn helpdesk_db_file(&self) -> PathBuf {
+        self.state_dir().join("helpdesk.db")
+    }
+
     /// `~/.instrukt/state/company-turn-status/` — single-writer active-turn
     /// status files written atomically by `instrukt company status`.
     pub fn company_turn_status_dir(&self) -> PathBuf {

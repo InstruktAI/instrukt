@@ -5,8 +5,8 @@
 //! customer identity from guest-owned turn state (refusing conflicting
 //! customer-selector arguments), executes declared guest CLIs directly via
 //! argument vectors with cleared environment and zero shell, writes pre- and
-//! post-execution audit records to `jailed_steps`, and emits live tool
-//! activity frames.
+//! post-execution audit records to `helpdesk_steps` in `state/helpdesk.db`,
+//! and emits live tool activity frames.
 
 use std::collections::BTreeSet;
 use std::io::Read as _;
@@ -29,8 +29,8 @@ use jiff::Timestamp;
 use serde_json::{Map, Value};
 
 use super::_activity::{ActivityEvent, ActivitySink, now_iso, preview_output};
+use super::_helpdesk_db::HelpdeskStore;
 use super::_store::{NewStepAudit, finish_step_audit, insert_step_audit};
-use crate::state::RunnerState;
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
@@ -92,6 +92,29 @@ pub trait McpToolExecutor: Send + Sync {
 #[derive(Debug, Default)]
 pub struct CompanyMcpToolExecutor;
 
+fn load_jailed_mcp_server(
+    home: &Home,
+    company: &ProjectSlug,
+    server: &ProjectSlug,
+) -> Result<instrukt_core::config::McpServer, String> {
+    let config = instrukt_core::config::Configuration::load_company(home, company)
+        .map_err(|e| format!("company configuration unavailable: {e}"))?;
+    let servers = config
+        .mcp_servers(instrukt_core::config::LayerKind::Company)
+        .map_err(|e| format!("company MCP configuration unavailable: {e}"))?;
+    let Some(declared) = servers.get(server) else {
+        return Err(format!(
+            "refused: MCP server `{server}` is not declared for company `{company}`"
+        ));
+    };
+    if !declared.allow_in_jail {
+        return Err(format!(
+            "refused: MCP server `{server}` for company `{company}` does not set `allow_in_jail: true` and cannot run inside a jailed turn"
+        ));
+    }
+    Ok(declared.clone())
+}
+
 impl McpToolExecutor for CompanyMcpToolExecutor {
     fn call_customer_tool(&self, req: McpToolCallRequest<'_>) -> Result<Value, String> {
         let McpToolCallRequest {
@@ -103,16 +126,7 @@ impl McpToolExecutor for CompanyMcpToolExecutor {
             verified_customer,
             meter,
         } = req;
-        let config = instrukt_core::config::Configuration::load_company(home, company)
-            .map_err(|e| format!("company configuration unavailable: {e}"))?;
-        let servers = config
-            .mcp_servers(instrukt_core::config::LayerKind::Company)
-            .map_err(|e| format!("company MCP configuration unavailable: {e}"))?;
-        let Some(declared) = servers.get(server) else {
-            return Err(format!(
-                "MCP server `{server}` is not declared for company `{company}`"
-            ));
-        };
+        let declared = load_jailed_mcp_server(home, company, server)?;
         let (authorization, scrub) = match declared.login.as_deref() {
             Some(reference) => {
                 let raw = instrukt_core::config::resolve_secret_from(
@@ -191,7 +205,7 @@ pub struct ProxyCallResponse {
 pub struct ProxyContext<'a> {
     pub home: &'a Home,
     pub env: &'a Env,
-    pub state: &'a RunnerState,
+    pub helpdesk: &'a HelpdeskStore,
     pub company: &'a ProjectSlug,
     pub company_dir: &'a Path,
     pub procedure_id: &'a SnippetId,
@@ -224,7 +238,7 @@ pub fn dispatch_tool_call(
     // Helper to durably record a refusal and emit ToolCompleted.
     let refuse = |reason: String| -> ProxyCallResponse {
         let step_id = match insert_step_audit(
-            ctx.state,
+            ctx.helpdesk,
             &NewStepAudit {
                 conversation_id: ctx.conversation_id,
                 turn_id: ctx.turn_id,
@@ -288,7 +302,7 @@ pub fn dispatch_tool_call(
 
     // 2. Mandatory pre-execution audit write: refuse execution if audit fails.
     let step_id = match insert_step_audit(
-        ctx.state,
+        ctx.helpdesk,
         &NewStepAudit {
             conversation_id: ctx.conversation_id,
             turn_id: ctx.turn_id,
@@ -335,7 +349,7 @@ pub fn dispatch_tool_call(
     };
 
     let finished_at = (ctx.clock)();
-    if let Err(error) = finish_step_audit(ctx.state, step_id, outcome, &output, finished_at) {
+    if let Err(error) = finish_step_audit(ctx.helpdesk, step_id, outcome, &output, finished_at) {
         tracing::warn!(
             event = "jailed_step_audit_finish_failed",
             company = %ctx.company,
@@ -465,6 +479,7 @@ fn authorize_call<'a>(
                 ));
             }
             check_customer_selector_tampering(&req.arguments, ctx.verified_customer)?;
+            load_jailed_mcp_server(ctx.home, ctx.company, &server)?;
             Ok(AuthorizedCall::McpCall {
                 server,
                 tool: tool_name.to_owned(),

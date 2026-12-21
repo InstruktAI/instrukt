@@ -777,6 +777,16 @@ impl StoreDb {
         Ok(value)
     }
 
+    /// Enables SQLite `PRAGMA secure_delete = ON` on this connection so
+    /// deleted row content is overwritten with zeros immediately.
+    pub fn enable_secure_delete(&mut self) -> Result<(), StoreError> {
+        let sql = StoreError::sqlite(self.store, &self.path);
+        self.conn
+            .pragma_update(None, "secure_delete", "ON")
+            .map_err(&sql)?;
+        Ok(())
+    }
+
     /// Reclaims the store's free pages under the lock this handle holds: a
     /// rewrite without them (`VACUUM`), then one passive checkpoint. Once
     /// the rewrite has committed no free page remains. The checkpoint
@@ -795,6 +805,35 @@ impl StoreDb {
             })
             .map_err(&sql)?;
         Ok(())
+    }
+
+    /// Reclaims free pages (`VACUUM`) and truncates the WAL file
+    /// (`PRAGMA wal_checkpoint(TRUNCATE)`) under the store lock so erased
+    /// personal data does not linger in SQLite freelist or WAL pages.
+    /// Returns `true` if the WAL checkpoint completed unblocked (`busy == 0`).
+    pub fn reclaim_and_truncate(&mut self) -> Result<bool, StoreError> {
+        let sql = StoreError::sqlite(self.store, &self.path);
+        self.conn.execute_batch("VACUUM").map_err(&sql)?;
+        let (busy, _log, _checkpointed): (i64, i64, i64) = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(&sql)?;
+        Ok(busy == 0)
+    }
+
+    /// Truncates the WAL file (`PRAGMA wal_checkpoint(TRUNCATE)`) without a
+    /// full `VACUUM`. Returns `true` when unblocked (`busy == 0`).
+    pub fn checkpoint_truncate(&mut self) -> Result<bool, StoreError> {
+        let sql = StoreError::sqlite(self.store, &self.path);
+        let (busy, _log, _checkpointed): (i64, i64, i64) = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(&sql)?;
+        Ok(busy == 0)
     }
 }
 
@@ -1835,15 +1874,15 @@ mod tests {
     }
 
     #[test]
-    fn migration_v67_to_v68_adds_website_chat_tables_with_cascade_and_idempotency() {
+    fn migration_v68_to_v69_adds_website_chat_tables_with_cascade_and_idempotency() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         conn.execute_batch(_schema::SCHEMA.create).unwrap();
         let baseline = _schema::SCHEMA.baseline.get();
         conn.pragma_update(None, "user_version", baseline).unwrap();
-        // Apply migrations up through v67 (all except the last v68 migration).
-        let before_v68 = &_schema::SCHEMA.migrations[.._schema::SCHEMA.migrations.len() - 1];
-        for (idx, step) in before_v68.iter().enumerate() {
+        // Apply migrations up through v68 (all except the last v69 migration).
+        let before_v69 = &_schema::SCHEMA.migrations[.._schema::SCHEMA.migrations.len() - 1];
+        for (idx, step) in before_v69.iter().enumerate() {
             let tx = conn.transaction().unwrap();
             match step {
                 Migration::Sql(sql) => tx.execute_batch(sql).unwrap(),
@@ -1853,14 +1892,14 @@ mod tests {
                 .unwrap();
             tx.commit().unwrap();
         }
-        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 67);
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 68);
 
         migrate(&mut conn, Path::new(":memory:")).unwrap();
         assert_eq!(
             user_version(&conn, Path::new(":memory:")).unwrap(),
             schema_version()
         );
-        assert_eq!(schema_version(), 68);
+        assert_eq!(schema_version(), 69);
 
         // Verify unique token_hash, unique (conversation, client_id), author CHECK,
         // and ON DELETE CASCADE from conversations to messages.

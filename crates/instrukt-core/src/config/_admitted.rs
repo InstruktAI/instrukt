@@ -113,6 +113,8 @@ pub struct AdmittedCompany {
     pub email: EmailAdmission,
     /// Optional per-company jailed runtime configuration (`jailed_runtime`).
     pub jailed_runtime: Option<super::JailedRuntimeConfig>,
+    /// Per-company help-desk lifecycle configuration (`helpdesk`, defaults when omitted).
+    pub helpdesk: super::HelpdeskConfig,
     /// Each `${NAME}` reference its connectors make, resolved from its own
     /// secrets file by the read admission validated.
     pub secrets: AdmittedSecrets,
@@ -813,6 +815,9 @@ fn admit_company(
     let jailed_runtime = config
         .jailed_runtime()
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
+    let helpdesk = config
+        .helpdesk()
+        .map_err(|error| vec![unreadable(document.clone(), &error)])?;
     let mut resolved = std::collections::BTreeMap::new();
     for declared in &connectors {
         let Some(kind) = super::_connectors::declaration(&declared.kind) else {
@@ -847,6 +852,7 @@ fn admit_company(
             procedures,
             email,
             jailed_runtime,
+            helpdesk,
             secrets: AdmittedSecrets(resolved),
         },
         email_findings,

@@ -159,6 +159,22 @@ pub(super) const SCHEMA: Schema = Schema {
                  PRIMARY KEY (company, slot_key, kind)
              );",
         ),
+        // Version 68: jailed visitor conversations, turns, and audited steps
+        // moved into the dedicated registered store `state/helpdesk.db`
+        // (ADR-0013). `jailed_failure_episodes` stays in `state/instrukt.db`
+        // so opening an episode stays atomic with `OperatorAttentionRequested`
+        // in `events`. The upgrade boundary copies and verifies any existing
+        // pre-v68 rows into `state/helpdesk.db` before running this migration.
+        Migration::Sql(
+            "DROP TABLE IF EXISTS jailed_steps;
+             DROP TABLE IF EXISTS jailed_turns;
+             DROP TABLE IF EXISTS jailed_conversations;",
+        ),
+        // Version 69: website chat visitor sessions and transcript rows stay
+        // in `state/instrukt.db` because agent replies and verification
+        // completions append `company.website_chat.reply_posted` and
+        // `company.website_chat.visitor_verified` to `events` atomically in
+        // the same transaction.
         Migration::Sql(
             "CREATE TABLE website_chat_conversations (
                  id            TEXT PRIMARY KEY,

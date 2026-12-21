@@ -1,12 +1,13 @@
 //! Spec-bound integration tests for `project/instrukt/spec/feature/runner/procedure-isolation`
-//! (`UC-IP1` through `UC-IP7`).
+//! (`UC-IP1` through `UC-IP8`).
 //!
 //! Exercises the real `JailedRuntime` coordinator, real guest Provider Gateway
 //! (against loopback HTTP endpoints), real guest Command Proxy, real
 //! `ReadAccess::PublicOnly` docs retrieval, real direct-argv guest CLI
-//! execution, real `state/instrukt.db` v67 persistence & audit logging, real
-//! deduplicated `OperatorAttentionRequested` failure episodes, and live
-//! activity streaming.
+//! execution, real `state/helpdesk.db` persistence & audit logging, bounded
+//! history replay, tiered retention pruning + `VACUUM`/WAL truncation, GDPR
+//! export/erase, real deduplicated `OperatorAttentionRequested` failure
+//! episodes in `state/instrukt.db`, and live activity streaming.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -16,8 +17,8 @@ use std::thread;
 use std::time::Duration;
 
 use instrukt_core::config::{
-    COMPANY_SCHEMA_VERSION, Env, GLOBAL_SCHEMA_VERSION, PROJECT_SCHEMA_VERSION, SecretSource,
-    set_secret_in,
+    COMPANY_SCHEMA_VERSION, DEFAULT_JAILED_IMAGE, Env, GLOBAL_SCHEMA_VERSION,
+    HelpdeskRetentionConfig, PROJECT_SCHEMA_VERSION, SecretSource, set_secret_in,
 };
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
@@ -27,10 +28,12 @@ use instrukt_core::publication::{SyncRequest, sync};
 use instrukt_outside::CallMeter;
 use instrukt_runner::jailed::{
     ActivityEvent, AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec,
-    CompanyMcpToolExecutor, ContainerDriver, GatewayFailureKind, GatewayRequest, HistoryEntry,
-    JailedError, JailedRuntime, McpToolCallRequest, McpToolExecutor, NullActivitySink,
-    ProxyCallRequest, RecordingActivitySink, TurnAdmission, container_name, docker_run_args,
-    events_status_json, forward_request, forward_request_metered,
+    CompanyMcpToolExecutor, ContainerDriver, EphemeralRunSpec, GatewayFailureKind, GatewayRequest,
+    HistoryEntry, JAILED_ACTIVITY_STREAM, JailedError, JailedRuntime, MAX_HISTORY_BYTES,
+    MAX_HISTORY_TURNS, McpToolCallRequest, McpToolExecutor, NullActivitySink,
+    ObservedJailContainer, ProxyCallRequest, RecordingActivitySink, TurnAdmission,
+    build_bounded_history_entries, docker_run_args, ephemeral_container_name, events_status_json,
+    forward_request, forward_request_metered, home_label_tag, should_reap_container,
 };
 use instrukt_runner::state::RunnerState;
 use instrukt_test_support::repo;
@@ -234,8 +237,9 @@ impl ContainerDriver for ScriptedGatewayDriver {
             guard.push((spec.candidate.provider.clone(), spec.history.to_vec()));
         }
         let reply = (self.handler)(spec, callbacks)?;
+        let home_tag = home_label_tag(spec.home);
         Ok(AttemptResult {
-            container_id: container_name(spec.company, spec.procedure_id),
+            container_id: ephemeral_container_name(None, &home_tag, spec.turn_id, spec.attempt),
             reply_text: reply,
             streamed_any_text: true,
         })
@@ -392,10 +396,23 @@ fn visitor_runs_in_per_procedure_jail_with_only_allowed_tools_and_cross_visitor_
     .unwrap();
     fx.set_secret("OR_KEY", "sk-or-test-key-ip1").unwrap();
 
-    // Verify hardened Docker run args: networkless, read-only, dropped caps, zero mounts, zero secrets.
+    // Verify hardened ephemeral Docker run args: --rm, networkless, read-only,
+    // dropped caps, --log-driver none, label=instrukt.jail=true, zero mounts, zero secrets.
     let proc_id = SnippetId::parse("project/company-acme/procedure/help-desk").unwrap();
-    let cname = container_name(&fx.company, &proc_id);
-    let args = docker_run_args(&cname, &fx.company, &proc_id, "instrukt-jailed-pi:1.10.0");
+    let home_tag = home_label_tag(&fx.home);
+    let cname = ephemeral_container_name(None, &home_tag, "jturn_test", 1);
+    let args = docker_run_args(&EphemeralRunSpec {
+        name: &cname,
+        home_tag: &home_tag,
+        company: &fx.company,
+        procedure_id: &proc_id,
+        turn_id: "jturn_test",
+        deadline_unix: 1_800_000_000,
+        image: DEFAULT_JAILED_IMAGE,
+    });
+    assert!(args.contains(&"--rm".to_owned()), "{args:?}");
+    assert!(args.contains(&"-i".to_owned()), "{args:?}");
+    assert!(!args.contains(&"-d".to_owned()), "{args:?}");
     assert!(
         args.windows(2).any(|w| w == ["--network", "none"]),
         "{args:?}"
@@ -408,6 +425,15 @@ fn visitor_runs_in_per_procedure_jail_with_only_allowed_tools_and_cross_visitor_
     assert!(
         args.windows(2)
             .any(|w| w == ["--security-opt", "no-new-privileges"]),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2).any(|w| w == ["--log-driver", "none"]),
+        "{args:?}"
+    );
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--label", "instrukt.jail=true"]),
         "{args:?}"
     );
     assert!(
@@ -500,8 +526,8 @@ fn visitor_runs_in_per_procedure_jail_with_only_allowed_tools_and_cross_visitor_
         .with_driver(driver)
         .with_meter(meter.clone());
 
-    // Visitor 1 and Visitor 2 share the same per-procedure container identity,
-    // while Visitor 2 cannot access Visitor 1's conversation.
+    // Visitor 1 and Visitor 2 run in distinct ephemeral per-turn containers
+    // sharing zero container lifetime, and Visitor 2 cannot access Visitor 1's conversation.
     let v1 = TurnAdmission::visitor(fx.company.clone(), "visitor-1");
     let v2 = TurnAdmission::visitor(fx.company.clone(), "visitor-2");
     let conv1 = runtime.open_conversation(&v1, &proc_id).unwrap();
@@ -519,7 +545,14 @@ fn visitor_runs_in_per_procedure_jail_with_only_allowed_tools_and_cross_visitor_
     let out2 = runtime
         .run_turn(&v2, &conv2, "req-2", "Shipping areas?", &NullActivitySink)
         .unwrap();
-    assert_eq!(out1.container_id, out2.container_id);
+    assert_ne!(
+        out1.container_id, out2.container_id,
+        "visitors must execute in distinct ephemeral containers"
+    );
+    assert!(
+        fx.home.helpdesk_db_file().exists(),
+        "jailed conversations, turns, and steps must live in state/helpdesk.db"
+    );
     assert_eq!(out1.steps.len(), 2);
     assert!(
         out1.steps
@@ -712,7 +745,7 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             cli_script.display()
         ),
         &format!(
-            "mcp:\n  erpnext:\n    url: {}\n    description: ERPNext orders\n    credential: erpnext_member\n    login: ${{ERPNEXT_LOGIN}}\n  signin-only:\n    url: {}\n    description: Interactive sign-in\n    speaker_login: sign-in\n  member-only:\n    url: {}\n    description: Member credential only\n    credential: erp_member\n",
+            "mcp:\n  erpnext:\n    url: {}\n    description: ERPNext orders\n    credential: erpnext_member\n    login: ${{ERPNEXT_LOGIN}}\n    allow_in_jail: true\n  signin-only:\n    url: {}\n    description: Interactive sign-in\n    speaker_login: sign-in\n  member-only:\n    url: {}\n    description: Member credential only\n    credential: erp_member\n",
             mcp_server.url, mcp_server.url, mcp_server.url
         ),
     )
@@ -896,8 +929,8 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
     assert_eq!(v_out.steps[0].decision, "refused");
     assert_eq!(mcp_server.calls.lock().unwrap().len(), 1);
 
-    // C1: CompanyMcpToolExecutor refuses `speaker_login: sign-in` and member-only
-    // `credential:` servers without a company `login`.
+    // C1: CompanyMcpToolExecutor refuses servers without `allow_in_jail: true`
+    // (including `speaker_login: sign-in` and member-only `credential:` servers).
     let exec = CompanyMcpToolExecutor;
     let signin_err = exec
         .call_customer_tool(McpToolCallRequest {
@@ -910,10 +943,7 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             meter: None,
         })
         .unwrap_err();
-    assert!(
-        signin_err.contains("interactive user sign-in"),
-        "{signin_err}"
-    );
+    assert!(signin_err.contains("allow_in_jail: true"), "{signin_err}");
 
     let member_err = exec
         .call_customer_tool(McpToolCallRequest {
@@ -926,10 +956,7 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             meter: None,
         })
         .unwrap_err();
-    assert!(
-        member_err.contains("member-scoped credentials"),
-        "{member_err}"
-    );
+    assert!(member_err.contains("allow_in_jail: true"), "{member_err}");
 }
 
 // spec: project/instrukt/spec/feature/runner/procedure-isolation UC-IP4
@@ -940,7 +967,7 @@ fn company_authored_jailed_procedures_enforce_independent_tool_allowlists() {
         "    - provider: openai\n      model: gpt-4.1-mini\n      api_key: ${OPENAI_KEY}\n",
         "",
         &format!(
-            "mcp:\n  erpnext:\n    url: {}\n    description: ERPNext orders\n    credential: erpnext_member\n    login: ${{ERPNEXT_LOGIN}}\n",
+            "mcp:\n  erpnext:\n    url: {}\n    description: ERPNext orders\n    credential: erpnext_member\n    login: ${{ERPNEXT_LOGIN}}\n    allow_in_jail: true\n",
             mcp_server.url
         ),
     )
@@ -1337,4 +1364,413 @@ fn ordered_api_key_failover_preserves_conversation_continuity_and_emits_attempt_
         last_google.1[1].content,
         "provider=openrouter history_len=0"
     );
+}
+
+// spec: project/instrukt/spec/feature/runner/procedure-isolation UC-IP8
+#[test]
+fn bounded_replay_tiered_retention_gdpr_erasure_and_orphan_reaper_work_end_to_end() {
+    use jiff::SignedDuration;
+    use std::collections::BTreeSet;
+    use std::sync::atomic::AtomicI64;
+
+    let _ = JAILED_ACTIVITY_STREAM;
+    let fx = TestFixture::new(
+        "    - provider: openrouter\n      model: google/gemini-2.5-flash\n      api_key: ${OR_KEY}\n",
+        "",
+    )
+    .unwrap();
+    fx.set_secret("OR_KEY", "sk-or-uc-ip8").unwrap();
+
+    // Advanceable test clock starting at 2026-01-01T00:00:00Z.
+    let epoch_secs = Arc::new(AtomicI64::new(1_767_225_600));
+    let clock_ref = Arc::clone(&epoch_secs);
+    let clock = Arc::new(move || Timestamp::from_second(clock_ref.load(Ordering::SeqCst)).unwrap());
+
+    let driver = Arc::new(ScriptedGatewayDriver::new(|spec, cb| {
+        if spec.input.contains("lookup-doc") {
+            let _ = cb.on_tool_call(ProxyCallRequest {
+                kind: "docs".into(),
+                target: "get".into(),
+                arguments: json!({"ids": ["project/company-acme/concept/public-faq"]}),
+            });
+        }
+        Ok(format!("ack:{}", spec.input))
+    }));
+    let histories = Arc::clone(&driver.observed_histories);
+    let runtime = JailedRuntime::new(fx.home.clone(), fx.env.clone())
+        .with_driver(driver)
+        .with_clock(clock);
+
+    let proc_id = SnippetId::parse("project/company-acme/procedure/help-desk").unwrap();
+
+    // 1. Bounded (user, assistant) history replay: exceed 50-turn cap and 32 KiB cap.
+    let alice =
+        TurnAdmission::verified_customer(fx.company.clone(), "cust-alice", "Alice@Example.com");
+    let alice_conv = runtime.open_conversation(&alice, &proc_id).unwrap();
+    for i in 1..=55 {
+        epoch_secs.fetch_add(60, Ordering::SeqCst);
+        let msg = if i == 1 {
+            "lookup-doc SECRET_ALICE_MARKER_1".to_owned()
+        } else {
+            format!("turn-{i} message")
+        };
+        runtime
+            .run_turn(
+                &alice,
+                &alice_conv,
+                &format!("req-{i}"),
+                &msg,
+                &NullActivitySink,
+            )
+            .unwrap();
+    }
+    // 55th turn should have received at most MAX_HISTORY_TURNS (50) prior pairs = 100 entries,
+    // starting at turn-5 (dropping turns 1..=4).
+    {
+        let seen = histories.lock().unwrap();
+        let last_hist = &seen.last().unwrap().1;
+        assert_eq!(last_hist.len(), MAX_HISTORY_TURNS * 2);
+        assert_eq!(last_hist[0].content, "turn-5 message");
+        assert_eq!(last_hist[last_hist.len() - 2].content, "turn-54 message");
+    }
+
+    // Verify 32 KiB byte cap directly on build_bounded_history_entries.
+    let big_payload = "x".repeat(12 * 1024);
+    let big_turns: Vec<instrukt_runner::jailed::JailedTurnRecord> = (1..=5)
+        .rev()
+        .map(|ord| instrukt_runner::jailed::JailedTurnRecord {
+            id: format!("t{ord}"),
+            conversation_id: "c".into(),
+            ordinal: ord,
+            request_id: format!("r{ord}"),
+            verified_email: None,
+            input_text: big_payload.clone(),
+            reply_text: Some(big_payload.clone()),
+            provider: Some("openrouter".into()),
+            model: Some("m".into()),
+            status: "completed".into(),
+            error_summary: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            completed_at: Some("2026-01-01T00:00:01Z".into()),
+        })
+        .collect();
+    let capped = build_bounded_history_entries(&big_turns, MAX_HISTORY_TURNS, MAX_HISTORY_BYTES);
+    // Each pair is 24 KiB, so only the newest 1 pair (24 KiB <= 32 KiB) fits.
+    assert_eq!(capped.len(), 2);
+    assert_eq!(capped[0].content.len() + capped[1].content.len(), 24 * 1024);
+
+    // 2. GDPR export & erase by (company, email) — case-insensitive match,
+    //    leaves other customers intact, wipes zero-residual bytes from disk,
+    //    and leaves state/instrukt.db untouched.
+    let bob = TurnAdmission::verified_customer(fx.company.clone(), "cust-bob", "bob@example.com");
+    let bob_conv = runtime.open_conversation(&bob, &proc_id).unwrap();
+    runtime
+        .run_turn(
+            &bob,
+            &bob_conv,
+            "bob-1",
+            "lookup-doc KEEP_BOB_MARKER",
+            &NullActivitySink,
+        )
+        .unwrap();
+
+    let exported = runtime
+        .export_by_email(&fx.company, "  alice@example.com ")
+        .unwrap();
+    assert_eq!(exported.conversations.len(), 1);
+    assert_eq!(exported.turns.len(), 55);
+    assert_eq!(exported.steps.len(), 1);
+
+    // Record state/instrukt.db existence/state before erase (should stay untouched).
+    let state_db_before = fx.home.state_db_file().exists();
+    let erased = runtime
+        .erase_by_email(&fx.company, "ALICE@example.com")
+        .unwrap();
+    assert_eq!(erased.conversations_deleted, 1);
+    assert_eq!(erased.turns_deleted, 55);
+    assert_eq!(erased.steps_deleted, 1);
+    assert!(erased.vacuumed);
+    assert_eq!(fx.home.state_db_file().exists(), state_db_before);
+
+    // Confirm zero erased bytes linger in state/helpdesk.db or its WAL sidecar!
+    let db_bytes = std::fs::read(fx.home.helpdesk_db_file()).unwrap();
+    assert!(
+        !db_bytes
+            .windows(b"SECRET_ALICE_MARKER_1".len())
+            .any(|w| w == b"SECRET_ALICE_MARKER_1"),
+        "erased personal data lingered in state/helpdesk.db bytes after VACUUM"
+    );
+    assert!(
+        !db_bytes
+            .windows(b"Alice@Example.com".len())
+            .any(|w| w == b"Alice@Example.com"),
+        "erased email lingered in state/helpdesk.db bytes after VACUUM"
+    );
+    let wal_path = fx.home.state_dir().join("helpdesk.db-wal");
+    if wal_path.exists() {
+        let wal_bytes = std::fs::read(&wal_path).unwrap();
+        assert!(
+            !wal_bytes
+                .windows(b"SECRET_ALICE_MARKER_1".len())
+                .any(|w| w == b"SECRET_ALICE_MARKER_1"),
+            "erased personal data lingered in helpdesk.db-wal after TRUNCATE checkpoint"
+        );
+    }
+
+    // Bob's conversation & step remain completely intact.
+    let bob_export = runtime
+        .export_by_email(&fx.company, "bob@example.com")
+        .unwrap();
+    assert_eq!(bob_export.conversations.len(), 1);
+    assert_eq!(bob_export.turns.len(), 1);
+    assert_eq!(bob_export.steps.len(), 1);
+
+    // 3. Tiered automatic retention pruning:
+    //    - After 35 days: bob's helpdesk_steps (30d) are pruned while bob's conversation (90d) stays.
+    //    - After 95 days: bob's inactive conversation + turn are pruned and reclaimed.
+    let mut retentions = BTreeMap::new();
+    retentions.insert(
+        fx.company.clone(),
+        HelpdeskRetentionConfig {
+            conversations: SignedDuration::from_hours(90 * 24),
+            tool_steps: SignedDuration::from_hours(30 * 24),
+            verified_links: SignedDuration::from_hours(180 * 24),
+        },
+    );
+    let now_35d = Timestamp::from_second(epoch_secs.load(Ordering::SeqCst) + 35 * 86_400).unwrap();
+    let prune_steps = runtime.prune_retention(&retentions, now_35d).unwrap();
+    assert_eq!(prune_steps.steps_pruned, 1);
+    assert_eq!(prune_steps.conversations_pruned, 0);
+    assert!(prune_steps.vacuumed);
+    let bob_mid = runtime
+        .export_by_email(&fx.company, "bob@example.com")
+        .unwrap();
+    assert_eq!(bob_mid.conversations.len(), 1);
+    assert_eq!(bob_mid.turns.len(), 1);
+    assert_eq!(bob_mid.steps.len(), 0);
+
+    let now_95d = Timestamp::from_second(epoch_secs.load(Ordering::SeqCst) + 95 * 86_400).unwrap();
+    let prune_conv = runtime.prune_retention(&retentions, now_95d).unwrap();
+    assert_eq!(prune_conv.conversations_pruned, 1);
+    assert!(prune_conv.vacuumed);
+    let bob_after = runtime
+        .export_by_email(&fx.company, "bob@example.com")
+        .unwrap();
+    assert!(bob_after.conversations.is_empty());
+    assert!(bob_after.turns.is_empty());
+    let db_bytes_after = std::fs::read(fx.home.helpdesk_db_file()).unwrap();
+    assert!(
+        !db_bytes_after
+            .windows(b"KEEP_BOB_MARKER".len())
+            .any(|w| w == b"KEEP_BOB_MARKER"),
+        "retention-pruned data lingered in state/helpdesk.db after VACUUM"
+    );
+
+    // 4. Orphan reaper decision invariant: preserves active in-flight turn, reaps expired orphan.
+    let active = BTreeSet::from(["active-turn-container".to_owned()]);
+    let orphan = ObservedJailContainer {
+        id: "deadbeef".into(),
+        name: "orphan-container".into(),
+        state: "running".into(),
+        turn_id: "jturn_crashed".into(),
+        deadline_unix: Some(1_767_225_500),
+    };
+    let live = ObservedJailContainer {
+        id: "cafebabe".into(),
+        name: "active-turn-container".into(),
+        state: "running".into(),
+        turn_id: "jturn_live".into(),
+        deadline_unix: Some(1_767_226_000),
+    };
+    assert!(should_reap_container(
+        &orphan,
+        &active,
+        |_| false,
+        1_767_225_600
+    ));
+    assert!(!should_reap_container(
+        &live,
+        &active,
+        |_| true,
+        1_767_225_600
+    ));
+}
+
+// spec: project/instrukt/spec/feature/runner/procedure-isolation UC-IP9
+#[test]
+fn jailed_mcp_calls_require_explicit_allow_in_jail_opt_in() {
+    let mcp_server = LoopbackMcpServer::start().unwrap();
+    let fx = TestFixture::new_with_mcp(
+        "    - provider: anthropic\n      model: claude-sonnet-4-6\n      api_key: ${ANTHROPIC_KEY}\n",
+        "",
+        &format!(
+            "mcp:\n  staff-omitted:\n    url: {}\n    description: Internal staff MCP omitting allow_in_jail\n    credential: staff_cred\n    login: ${{STAFF_OMITTED_LOGIN}}\n  staff-false:\n    url: {}\n    description: Internal staff MCP explicitly disabling jail\n    credential: staff_cred\n    login: ${{STAFF_FALSE_LOGIN}}\n    allow_in_jail: false\n  wordpress-helpdesk:\n    url: {}\n    description: Dedicated read-only customer help-desk MCP\n    login: ${{WP_HELPDESK_LOGIN}}\n    allow_in_jail: true\n  public-catalog:\n    url: {}\n    description: Open public catalog MCP\n    allow_in_jail: true\n",
+            mcp_server.url, mcp_server.url, mcp_server.url, mcp_server.url
+        ),
+    )
+    .unwrap();
+    fx.set_secret("ANTHROPIC_KEY", "sk-ant-test-ip9").unwrap();
+    fx.set_secret("STAFF_OMITTED_LOGIN", "Basic c3RhZmY6b21pdHRlZA==")
+        .unwrap();
+    fx.set_secret("STAFF_FALSE_LOGIN", "Basic c3RhZmY6ZmFsc2U=")
+        .unwrap();
+    fx.set_secret("WP_HELPDESK_LOGIN", "Basic aGVscGRlc2s6cmVhZG9ubHk=")
+        .unwrap();
+
+    // Author a jailed procedure that lists tools on ALL FOUR servers in `jail.tools`
+    // so only `company.yaml`'s `allow_in_jail: true` separates admitted from refused.
+    let company_dir = fx.home.company_dir(&fx.company);
+    write_file(
+        &company_dir.join("docs/project/procedure/helpdesk-opt-in.md"),
+        "---\ndescription: Help-desk opt-in test procedure.\nvisibility: internal\njail:\n  tools:\n    - mcp:\n        server: staff-omitted\n        tool: get_order_status\n    - mcp:\n        server: staff-false\n        tool: get_order_status\n    - mcp:\n        server: wordpress-helpdesk\n        tool: get_order_status\n    - mcp:\n        server: public-catalog\n        tool: search_catalog\n---\n# HelpdeskOptIn — Procedure\n\n## Goal\n\nVerify allow_in_jail opt-in.\n\n## Preconditions\n\n- Authenticated customer.\n\n## Steps\n\n1. Invoke MCP tools.\n\n## Outputs\n\n- Tool outcomes.\n\n## Recovery\n\n- Report refusal.\n",
+    )
+    .unwrap();
+    repo::git(&company_dir, ["add", "-A"]).unwrap();
+    repo::git(&company_dir, ["commit", "-q", "-m", "add opt-in procedure"]).unwrap();
+    sync(&SyncRequest {
+        home: &fx.home,
+        cwd: &company_dir,
+        wiring: &CoreWiring::default(),
+        now: Timestamp::now(),
+    })
+    .unwrap();
+
+    let driver = Arc::new(ScriptedGatewayDriver::new(|_spec, cb| {
+        let omitted = cb.on_tool_call(ProxyCallRequest {
+            kind: "mcp".into(),
+            target: "staff-omitted/get_order_status".into(),
+            arguments: json!({"order_id": "SO-1"}),
+        });
+        assert!(!omitted.ok, "expected omitted allow_in_jail to be refused");
+        assert!(
+            omitted.output.contains("allow_in_jail: true"),
+            "{}",
+            omitted.output
+        );
+
+        let explicit_false = cb.on_tool_call(ProxyCallRequest {
+            kind: "mcp".into(),
+            target: "staff-false/get_order_status".into(),
+            arguments: json!({"order_id": "SO-2"}),
+        });
+        assert!(
+            !explicit_false.ok,
+            "expected allow_in_jail: false to be refused"
+        );
+        assert!(
+            explicit_false.output.contains("allow_in_jail: true"),
+            "{}",
+            explicit_false.output
+        );
+
+        let allowed_helpdesk = cb.on_tool_call(ProxyCallRequest {
+            kind: "mcp".into(),
+            target: "wordpress-helpdesk/get_order_status".into(),
+            arguments: json!({"order_id": "SO-3"}),
+        });
+        assert!(allowed_helpdesk.ok, "{}", allowed_helpdesk.output);
+        assert!(
+            allowed_helpdesk.output.contains("dana@acme.test"),
+            "{}",
+            allowed_helpdesk.output
+        );
+        assert!(
+            !allowed_helpdesk.output.contains("aGVscGRlc2s6cmVhZG9ubHk="),
+            "company login leaked in output: {}",
+            allowed_helpdesk.output
+        );
+
+        let allowed_open = cb.on_tool_call(ProxyCallRequest {
+            kind: "mcp".into(),
+            target: "public-catalog/search_catalog".into(),
+            arguments: json!({"query": "hiking"}),
+        });
+        assert!(allowed_open.ok, "{}", allowed_open.output);
+
+        Ok("Done.".into())
+    }));
+
+    let runtime = JailedRuntime::new(fx.home.clone(), fx.env.clone()).with_driver(driver);
+    let proc_id = SnippetId::parse("project/company-acme/procedure/helpdesk-opt-in").unwrap();
+    let dana = TurnAdmission::verified_customer(fx.company.clone(), "cust-dana", "dana@acme.test");
+    let conv = runtime.open_conversation(&dana, &proc_id).unwrap();
+    let out = runtime
+        .run_turn(&dana, &conv, "req-ip9", "Check orders", &NullActivitySink)
+        .unwrap();
+
+    // Only the two `allow_in_jail: true` servers reached the upstream loopback MCP server.
+    let calls = mcp_server.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].tool, "get_order_status");
+    assert_eq!(
+        calls[0].authorization.as_deref(),
+        Some("Basic aGVscGRlc2s6cmVhZG9ubHk=")
+    );
+    assert_eq!(
+        calls[0].arguments["_verified_customer_id"],
+        json!("cust-dana")
+    );
+    assert_eq!(
+        calls[0].arguments["_verified_customer_email"],
+        json!("dana@acme.test")
+    );
+    assert_eq!(calls[1].tool, "search_catalog");
+    assert_eq!(calls[1].authorization, None);
+    drop(calls);
+
+    // Audit log recorded refused decisions for omitted/false and allowed for opt-in true,
+    // with zero leaked credentials.
+    assert_eq!(out.steps.len(), 4);
+    assert_eq!(out.steps[0].decision, "refused");
+    assert_eq!(out.steps[0].outcome, "refused");
+    assert_eq!(out.steps[1].decision, "refused");
+    assert_eq!(out.steps[1].outcome, "refused");
+    assert_eq!(out.steps[2].decision, "allowed");
+    assert_eq!(out.steps[2].outcome, "succeeded");
+    assert_eq!(out.steps[3].decision, "allowed");
+    assert_eq!(out.steps[3].outcome, "succeeded");
+    assert!(out.steps.iter().all(|s| {
+        let text = s.result_text.as_deref().unwrap_or("");
+        !text.contains("c3RhZmY6b21pdHRlZA==")
+            && !text.contains("c3RhZmY6ZmFsc2U=")
+            && !text.contains("aGVscGRlc2s6cmVhZG9ubHk=")
+    }));
+
+    // Direct CompanyMcpToolExecutor enforcement independently refuses omitted & false
+    // and admits allow_in_jail: true.
+    let exec = CompanyMcpToolExecutor;
+    for denied in ["staff-omitted", "staff-false"] {
+        let err = exec
+            .call_customer_tool(McpToolCallRequest {
+                home: &fx.home,
+                company: &fx.company,
+                server: &ProjectSlug::parse(denied).unwrap(),
+                tool: "get_order_status",
+                arguments: json!({}),
+                verified_customer: None,
+                meter: None,
+            })
+            .unwrap_err();
+        assert!(err.contains("allow_in_jail: true"), "{denied}: {err}");
+    }
+    let direct_ok = exec
+        .call_customer_tool(McpToolCallRequest {
+            home: &fx.home,
+            company: &fx.company,
+            server: &ProjectSlug::parse("wordpress-helpdesk").unwrap(),
+            tool: "get_order_status",
+            arguments: json!({"order_id": "SO-4"}),
+            verified_customer: None,
+            meter: None,
+        })
+        .unwrap();
+    let direct_text = direct_ok.to_string();
+    assert!(direct_text.contains("shipped"), "{direct_text}");
+    assert!(
+        !direct_text.contains("aGVscGRlc2s6cmVhZG9ubHk="),
+        "company login leaked in direct output: {direct_text}"
+    );
+    let calls = mcp_server.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2].tool, "get_order_status");
 }

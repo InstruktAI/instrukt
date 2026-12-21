@@ -164,6 +164,19 @@ back it up with the other stores before migrating it under its own lock,
 A home without the
 store has nothing to migrate.
 
+Runner also declares its help-desk store `state/helpdesk.db` to this upgrade
+boundary in the same way: `instrukt install --check` reports an older or newer
+store without modifying disk, and `instrukt install` and live
+`instrukt backup restore` back up `state/helpdesk.db` (when present) alongside
+`state/instrukt.db` before migrating it under `state/helpdesk.lock`. When
+upgrading `state/instrukt.db` across schema v68, the boundary copies any
+existing `jailed_conversations`, `jailed_turns`, and `jailed_steps` rows into
+`state/helpdesk.db` under `state/writer.lock` → `state/helpdesk.lock`, verifies
+every copied primary key before dropping those tables from `state/instrukt.db`,
+and leaves `state/helpdesk.db` uncreated when no rows exist
+(`project/instrukt/spec/feature/runner/procedure-isolation`,
+`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
+
 ### Runtime projects of execution roots
 
 A session starts in its execution root only where the selected runtime holds a
