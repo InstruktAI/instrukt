@@ -420,6 +420,14 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         whole_json["properties"]["connectors"]["properties"]["whatsapp"],
         whatsapp_json
     );
+    assert_eq!(
+        whatsapp_json["properties"]["phone_number_id"]["pattern"],
+        serde_json::json!("^[0-9]{1,32}$")
+    );
+    assert_eq!(
+        whatsapp_json["properties"]["api_version"]["pattern"],
+        serde_json::json!("^v[0-9]{1,3}\\.[0-9]{1,3}$")
+    );
     // And a member entry as validation reads it.
     let members: serde_json::Value =
         serde_json::from_str(&common::stdout(&schema(&["--json", "members"]).success())).unwrap();
@@ -472,6 +480,18 @@ fn an_operators_agent_learns_from_the_program_what_a_company_home_can_declare() 
         env.normalized_stdout(&env.run(&here, ["config", "validate", "--company", "acme"]));
     insta::assert_snapshot!("company-connectors-validate", validation);
     company_patch("connectors: {teams: {unknown_field: 'x'}}").failure();
+    company_patch(
+        "connectors: {whatsapp: {handle: '@wa', phone_number_id: 'not-a-number-123', access_token: '${WA_TOKEN}', app_secret: '${WA_SECRET}', verify_token: '${WA_VERIFY}'}}",
+    )
+    .failure();
+    company_patch(
+        "connectors: {whatsapp: {handle: '@wa', phone_number_id: '15550001111', api_version: 'v22.0/../evil', access_token: '${WA_TOKEN}', app_secret: '${WA_SECRET}', verify_token: '${WA_VERIFY}'}}",
+    )
+    .failure();
+    company_patch(
+        "connectors: {whatsapp: {handle: '@wa', phone_number_id: '15550001111', api_version: '22.0', access_token: '${WA_TOKEN}', app_secret: '${WA_SECRET}', verify_token: '${WA_VERIFY}'}}",
+    )
+    .failure();
     let refused =
         company_patch("connectors: {slack: {signing_secret: '${SLACK_SIGNING}'}}").failure();
     insta::assert_snapshot!(

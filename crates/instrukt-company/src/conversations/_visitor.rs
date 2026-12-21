@@ -248,18 +248,18 @@ pub(super) struct PublicVisitorContext<'a> {
 }
 
 async fn post_visitor_reply(
+    ctx: &PublicVisitorContext<'_>,
     connector: &dyn instrukt_connector::Connector,
-    validated: &ValidatedIncoming,
     text: &str,
 ) -> Result<(), String> {
     let parts = split(text, connector.limits().message_chars);
     for part in &parts {
         if let Err(err) = connector
             .answer(
-                &validated.provider_conversation,
+                &ctx.validated.provider_conversation,
                 part,
                 None,
-                validated.request_context(),
+                ctx.validated.request_context(),
             )
             .await
         {
@@ -270,7 +270,11 @@ async fn post_visitor_reply(
                 tracing::warn!(
                     target: LOG_TARGET,
                     event = "public_visitor_reply_window_closed",
-                    conversation = %validated.storage_conversation,
+                    company = %ctx.company.name,
+                    connector = %ctx.incoming.connector,
+                    conversation = %ctx.incoming.conversation,
+                    message_id = %ctx.incoming.message,
+                    item = "visitor_reply",
                     disposition = ?err.disposition,
                     error = %err,
                     "automated public visitor reply could not be delivered because channel or reply window is closed; settling without retry"
@@ -311,12 +315,7 @@ pub(super) async fn process_public_visitor_message(
                 problems = %problems.join("; "),
                 "refusing public visitor traffic fail-closed due to missing or invalid prerequisites"
             );
-            let _ = post_visitor_reply(
-                connector.as_ref(),
-                ctx.validated,
-                VISITOR_UNAVAILABLE_NOTICE,
-            )
-            .await;
+            let _ = post_visitor_reply(&ctx, connector.as_ref(), VISITOR_UNAVAILABLE_NOTICE).await;
             return Ok(());
         }
     };
@@ -470,7 +469,7 @@ async fn process_claimed_visitor_message(
                 item = "ingress.url",
                 "cannot mint verification link because global https ingress.url is not configured"
             );
-            post_visitor_reply(connector, ctx.validated, VISITOR_UNAVAILABLE_NOTICE).await?;
+            post_visitor_reply(ctx, connector, VISITOR_UNAVAILABLE_NOTICE).await?;
             return Ok(());
         };
         let mint = mint_verification_token(
@@ -483,7 +482,7 @@ async fn process_claimed_visitor_message(
         .map_err(|e| e.to_string())?;
         match mint {
             MintVerificationOutcome::Throttled => {
-                post_visitor_reply(connector, ctx.validated, VERIFICATION_THROTTLED_NOTICE).await?;
+                post_visitor_reply(ctx, connector, VERIFICATION_THROTTLED_NOTICE).await?;
                 return Ok(());
             }
             MintVerificationOutcome::Issued(challenge) => {
@@ -518,12 +517,7 @@ async fn process_claimed_visitor_message(
                 };
                 match crate::mail::send(ctx.company, &mail_req, &mail_ctx).await {
                     Ok(_) => {
-                        post_visitor_reply(
-                            connector,
-                            ctx.validated,
-                            VERIFICATION_EMAIL_SENT_NOTICE,
-                        )
-                        .await?;
+                        post_visitor_reply(ctx, connector, VERIFICATION_EMAIL_SENT_NOTICE).await?;
                         return Ok(());
                     }
                     Err(err) => {
@@ -541,8 +535,7 @@ async fn process_claimed_visitor_message(
                             error = %err,
                             "failed to send email-wall verification message"
                         );
-                        post_visitor_reply(connector, ctx.validated, VISITOR_UNAVAILABLE_NOTICE)
-                            .await?;
+                        post_visitor_reply(ctx, connector, VISITOR_UNAVAILABLE_NOTICE).await?;
                         return Ok(());
                     }
                 }
@@ -559,8 +552,8 @@ async fn process_claimed_visitor_message(
         let _ = record_initial_greeting(helpdesk_store, channel_input, &ctx.incoming.text, ctx.now)
             .map_err(|e| e.to_string())?;
         post_visitor_reply(
+            ctx,
             connector,
-            ctx.validated,
             &format_greeting(&ctx.company.name, &ready.helpdesk),
         )
         .await?;
@@ -606,12 +599,7 @@ async fn process_claimed_visitor_message(
         }
     }
     if waiting.should_reply_visitor {
-        post_visitor_reply(
-            connector,
-            ctx.validated,
-            &format_owner_notified(&ready.helpdesk),
-        )
-        .await?;
+        post_visitor_reply(ctx, connector, &format_owner_notified(&ready.helpdesk)).await?;
     }
     Ok(())
 }
@@ -782,7 +770,7 @@ async fn run_verified_visitor_turn(
         emit_typing,
     } = turn;
     let Some(verified_email) = channel.verified_email.as_deref() else {
-        post_visitor_reply(connector, ctx.validated, VISITOR_UNAVAILABLE_NOTICE).await?;
+        post_visitor_reply(ctx, connector, VISITOR_UNAVAILABLE_NOTICE).await?;
         return Ok(VerifiedTurnOutcome::Unavailable);
     };
 
@@ -796,7 +784,7 @@ async fn run_verified_visitor_turn(
     )
     .map_err(|e| e.to_string())?;
     if matches!(reservation, DailyCapDecision::LimitReached { .. }) {
-        post_visitor_reply(connector, ctx.validated, DAILY_CAP_REACHED_NOTICE).await?;
+        post_visitor_reply(ctx, connector, DAILY_CAP_REACHED_NOTICE).await?;
         return Ok(VerifiedTurnOutcome::Unavailable);
     }
 
@@ -953,7 +941,7 @@ async fn run_verified_visitor_turn(
                     }
                 }
             }
-            post_visitor_reply(connector, ctx.validated, &outcome.reply_text).await?;
+            post_visitor_reply(ctx, connector, &outcome.reply_text).await?;
             Ok(VerifiedTurnOutcome::Completed)
         }
         Err(err) => {
@@ -970,7 +958,7 @@ async fn run_verified_visitor_turn(
                 error = %err,
                 "jailed help-desk turn failed; returning non-disclosing notice"
             );
-            post_visitor_reply(connector, ctx.validated, VISITOR_UNAVAILABLE_NOTICE).await?;
+            post_visitor_reply(ctx, connector, VISITOR_UNAVAILABLE_NOTICE).await?;
             Ok(VerifiedTurnOutcome::Unavailable)
         }
     }

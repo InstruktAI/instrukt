@@ -155,6 +155,12 @@ pub enum IdentifierFormat {
     /// credentials, explicit port, path, query, fragment, whitespace, or IP
     /// literal) for exact browser `Origin` matching.
     SiteOrigin,
+    /// Strict ASCII digit string of length `min..=max` (no whitespace or sign),
+    /// for example a Meta WhatsApp Business `phone_number_id`.
+    AsciiDigits { min: usize, max: usize },
+    /// Strict `v<major>.<minor>` API version segment (`1..=3` ASCII digits per
+    /// part, for example `v22.0`) preventing path traversal or malformed paths.
+    MajorMinorVersion,
 }
 
 impl IdentifierFormat {
@@ -177,6 +183,10 @@ impl IdentifierFormat {
                 allowed_host_suffixes,
             } => is_https_origin(value, allowed_host_suffixes),
             Self::SiteOrigin => is_site_origin(value),
+            Self::AsciiDigits { min, max } => {
+                (min..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+            }
+            Self::MajorMinorVersion => is_major_minor_version(value),
         }
     }
 
@@ -203,6 +213,8 @@ impl IdentifierFormat {
             Self::SiteOrigin => Cow::Borrowed(
                 "^https://([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z][a-z0-9-]*[a-z0-9]$",
             ),
+            Self::AsciiDigits { min, max } => Cow::Owned(format!("^[0-9]{{{min},{max}}}$")),
+            Self::MajorMinorVersion => Cow::Borrowed("^v[0-9]{1,3}\\.[0-9]{1,3}$"),
         }
     }
 
@@ -221,8 +233,27 @@ impl IdentifierFormat {
             Self::SiteOrigin => Cow::Borrowed(
                 "a canonical lowercase HTTPS website origin (`https://<host>`, no port, path, trailing slash, or IP literal)",
             ),
+            Self::AsciiDigits { min, max } => {
+                Cow::Owned(format!("between {min} and {max} ASCII digits"))
+            }
+            Self::MajorMinorVersion => {
+                Cow::Borrowed("a `v<major>.<minor>` API version segment (for example `v22.0`)")
+            }
         }
     }
+}
+
+fn is_major_minor_version(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix('v') else {
+        return false;
+    };
+    let Some((major, minor)) = rest.split_once('.') else {
+        return false;
+    };
+    (1..=3).contains(&major.len())
+        && (1..=3).contains(&minor.len())
+        && major.bytes().all(|b| b.is_ascii_digit())
+        && minor.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn is_guid(s: &str) -> bool {

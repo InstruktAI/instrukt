@@ -58,7 +58,7 @@ pub static WHATSAPP_DECLARATION: Declaration = Declaration {
             rule: Rule::Identifier {
                 required: true,
                 default: None,
-                format: IdentifierFormat::Plain,
+                format: IdentifierFormat::AsciiDigits { min: 1, max: 32 },
                 meaning: "Meta WhatsApp Business phone number ID (ASCII digits) served by this connector",
             },
         },
@@ -95,7 +95,7 @@ pub static WHATSAPP_DECLARATION: Declaration = Declaration {
             rule: Rule::Identifier {
                 required: false,
                 default: Some(DEFAULT_API_VERSION),
-                format: IdentifierFormat::Plain,
+                format: IdentifierFormat::MajorMinorVersion,
                 meaning: "Meta Graph API version segment such as `v22.0` (defaults to `v22.0`)",
             },
         },
@@ -105,21 +105,12 @@ pub static WHATSAPP_DECLARATION: Declaration = Declaration {
 /// Strict validation of a Meta WhatsApp Business `phone_number_id` (1..=32
 /// ASCII digits) so URL path interpolation can never traverse paths.
 pub fn is_valid_phone_number_id(value: &str) -> bool {
-    (1..=32).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+    IdentifierFormat::AsciiDigits { min: 1, max: 32 }.is_valid(value)
 }
 
 /// Strict validation of a Meta Graph API version segment (`v<digits>.<digits>`).
 pub fn is_valid_api_version(value: &str) -> bool {
-    let Some(rest) = value.strip_prefix('v') else {
-        return false;
-    };
-    let Some((major, minor)) = rest.split_once('.') else {
-        return false;
-    };
-    (1..=3).contains(&major.len())
-        && (1..=3).contains(&minor.len())
-        && major.bytes().all(|b| b.is_ascii_digit())
-        && minor.bytes().all(|b| b.is_ascii_digit())
+    IdentifierFormat::MajorMinorVersion.is_valid(value)
 }
 
 /// Strict validation of a Meta media object ID (1..=128 ASCII alphanumeric,
