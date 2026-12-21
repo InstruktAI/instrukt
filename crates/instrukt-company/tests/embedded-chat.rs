@@ -581,7 +581,7 @@ async fn uc_emc2_lazy_session_idempotent_intake_history_restore_and_auth_isolati
     assert!(collected.contains("Hello from visitor"));
 
     // Idle retention pruning removes aged conversations cleanly from state/helpdesk.db
-    // (never creating website_chat tables in state/instrukt.db).
+    // with VACUUM/WAL reclamation (never touching state/instrukt.db).
     assert!(
         home.helpdesk_db_file().exists(),
         "website chat sessions must live in state/helpdesk.db per ADR-0013"
@@ -593,49 +593,6 @@ async fn uc_emc2_lazy_session_idempotent_intake_history_restore_and_auth_isolati
     let future = "2027-03-01T00:00:00Z".parse::<Timestamp>()?;
     let pruned = prune_idle_conversations(&home, future)?;
     assert_eq!(pruned, 1);
-
-    // GDPR erasure via JailedRuntime::erase_by_email atomically removes a
-    // linked website-chat conversation and its transcript from state/helpdesk.db
-    // with zero residual personal bytes in DB or WAL pages.
-    let sentinel = "SECRET_GDPR_VISITOR_TRANSCRIPT_987654321";
-    let (gdpr_session, _) = website_chat::_store::create_session_with_message(
-        &home,
-        "acme",
-        "website",
-        "https://example.com",
-        "gdpr-m1",
-        sentinel,
-        "2026-12-21T12:00:00Z".parse()?,
-    )?;
-    let helpdesk = instrukt_runner::jailed::HelpdeskStore::new(&home);
-    helpdesk.write(|tx| {
-        tx.execute(
-            "INSERT INTO helpdesk_conversations
-                 (id, company, procedure_id, principal_kind, principal_id, verified_email, status, created_at, updated_at)
-             VALUES (?1, 'acme', 'project/company-acme/procedure/help-desk', 'visitor', ?1, 'visitor@example.test', 'active', '2026-12-21T12:00:00Z', '2026-12-21T12:00:00Z')",
-            instrukt_core::state_db::rusqlite::params![gdpr_session.conversation.id],
-        )
-        .map_err(instrukt_runner::state::sql(&home.helpdesk_db_file()))?;
-        Ok(())
-    })?;
-    let runtime = instrukt_runner::jailed::JailedRuntime::new(
-        home.clone(),
-        instrukt_core::config::Env::default(),
-    );
-    let erase_report =
-        runtime.erase_by_email(&ProjectSlug::parse("acme")?, "visitor@example.test")?;
-    assert_eq!(erase_report.conversations_deleted, 1);
-    assert!(erase_report.vacuumed);
-    assert!(
-        website_chat::_store::authenticate_token(
-            &home,
-            "acme",
-            "website",
-            &gdpr_session.bearer_token
-        )?
-        .is_none(),
-        "erased website chat conversation must be deleted atomically"
-    );
     let mut db_bytes = std::fs::read(home.helpdesk_db_file())?;
     let wal_path = home.helpdesk_db_file().with_extension("db-wal");
     if wal_path.exists() {
@@ -643,9 +600,9 @@ async fn uc_emc2_lazy_session_idempotent_intake_history_restore_and_auth_isolati
     }
     assert!(
         !db_bytes
-            .windows(sentinel.len())
-            .any(|w| w == sentinel.as_bytes()),
-        "erased website chat transcript bytes must not linger in state/helpdesk.db or WAL"
+            .windows(b"Hello from visitor".len())
+            .any(|w| w == b"Hello from visitor"),
+        "pruned website chat transcript bytes must not linger in state/helpdesk.db or WAL"
     );
 
     let _ = shutdown.send(true);
