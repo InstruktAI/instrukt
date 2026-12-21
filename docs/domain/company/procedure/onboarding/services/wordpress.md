@@ -41,9 +41,17 @@ opt-in.
    - Confirm WordPress 6.9+ is active and install and activate the official
      `WordPress/mcp-adapter` plugin
      (`https://github.com/WordPress/mcp-adapter`), which bridges WordPress's
-     native Abilities API to Streamable HTTP MCP at
-     `https://<site-fqdn>/wp-json/mcp/mcp-adapter-default-server` (or the
-     site's configured custom MCP server slug under `/wp-json/mcp/<server>`).
+     native Abilities API to Streamable HTTP MCP. The adapter's default server
+     (`https://<site-fqdn>/wp-json/mcp/mcp-adapter-default-server`) exposes
+     generic discovery/execution meta-tools suited to internal staff
+     exploration (`mcp.wordpress`). For stranger-facing jailed help-desk use
+     (`mcp.wordpress-helpdesk`), register a dedicated custom `mcp-adapter`
+     server (for example under `/wp-json/mcp/<helpdesk-server>`) that exposes
+     each read-only help-desk ability as a direct MCP tool rather than through
+     a generic `execute-ability` meta-tool, so `jail.tools` allowlists
+     individual tools by name and the proxy's top-level
+     `_verified_customer_email` injection reaches each customer-scoped
+     ability's input directly.
    - Bypass full-page caching and edge buffering on `/wp-json/mcp/*` in
      Cloudflare, CDN/WAF rules, managed WordPress host caching, and WordPress
      cache plugins so `POST`/`GET`/`DELETE` MCP requests and `Authorization`
@@ -99,8 +107,8 @@ opt-in.
        internal routines), leaving `allow_in_jail` omitted (`false`) so jailed
        procedures can never invoke internal staff tools.
      - `mcp.wordpress-helpdesk` (when used by jailed help-desk procedures):
-       dedicated read-only server with `login: ${WORDPRESS_HELPDESK_LOGIN}`
-       and explicit `allow_in_jail: true`.
+       dedicated read-only direct-tool server URL with
+       `login: ${WORDPRESS_HELPDESK_LOGIN}` and explicit `allow_in_jail: true`.
    - Validate with `instrukt config validate --company <name>`.
 
 5. **Prove both declarations and record company knowledge.**
@@ -142,11 +150,13 @@ opt-in.
   abilities.** Confirm Cloudflare/CDN/host page caching is bypassed on
   `/wp-json/mcp/*` and that each intended ability sets public MCP discovery
   metadata and passes the dedicated WordPress user's `permission_callback`.
-- **A jailed turn refuses `mcp wordpress/...` or `mcp wordpress-helpdesk/...`.**
+- **A jailed turn refuses `mcp wordpress/...` or `mcp wordpress-helpdesk/...`,
+  or customer-scoped abilities do not receive `_verified_customer_email`.**
   Internal `mcp.wordpress` must remain `allow_in_jail: false`; point jailed
-  procedures exclusively at `mcp.wordpress-helpdesk` (which sets
-  `allow_in_jail: true`) and list the exact read-only tools in the procedure's
-  `jail.tools` front matter.
+  procedures exclusively at `mcp.wordpress-helpdesk` (`allow_in_jail: true`)
+  backed by a dedicated custom direct-tool `mcp-adapter` server (not the
+  meta-tool `mcp-adapter-default-server`), and list the exact read-only tool
+  names in the procedure's `jail.tools` front matter.
 
 ## See Also
 
