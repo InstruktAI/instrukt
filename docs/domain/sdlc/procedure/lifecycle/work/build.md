@@ -54,10 +54,17 @@ reports missing build-entry standing to `todo-owner`).
 `instrukt todo stamp {slug} --build-complete`, including on an evidence-only
 rejection pass.)
 
-1. **Orient in repository reality.** List and read relevant todo artifacts
-   (`instrukt todo artifacts list {slug}` — `input`, `prd`, `log`, and any
-   existing design or `diagnosis`). Ground in the actual codebase before
-   designing:
+1. **Orient in repository reality once and carry it forward.** When this same
+   continuing `todo-owner` session already grounded the owning bounded context,
+   `homes` entry, nearest working sibling capability, and surrounding todos
+   during feature intake or entry orientation, extend that hot grounding with
+   the code-level seams and authoritative local checks below rather than
+   repeating discovery cold (re-checking mutable external state such as
+   `instrukt todo list` and active worktrees only when time passed across a
+   wait, rollover, or handoff). On cold entry (`change`, `bug`, a fresh/resumed
+   session, or a delegated `builder`), run the full pass once:
+   - List and read relevant todo artifacts (`instrukt todo artifacts list
+     {slug}` — `input`, `prd`, `log`, and any existing design or `diagnosis`).
    - Identify the owning bounded context, its `homes` entry (when the project
      maintains one), and a working sibling capability to trace end-to-end.
    - Check `instrukt todo list` and active worktrees for overlapping work on

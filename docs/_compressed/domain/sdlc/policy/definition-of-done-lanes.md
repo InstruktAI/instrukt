@@ -1,9 +1,9 @@
 ---
-source_sha256: 05b43ab795b3af6a0e2e35720beced8c5a38cc3afd987a0caf8f16535e3995e1
+source_sha256: 15c2c4f16cafa3f3be47ef14db52445a1bbd17dce83d4f5a3ef895ca19ea9bb0
 model: gemini-4-neon
 ---
 - primary review question = is this change a good, economical evolution of this system in service of the authorized outcome?
-- catalog = five organizing lenses + surface-triggered specialist checks, defined once here; loaded on demand by `sdlc/procedure/lifecycle/review` (owns severity tiers, citation rules, consequence thresholds, verdict arithmetic), `sdlc/procedure/lifecycle/work/review-build`, `sdlc/procedure/lifecycle/work/review-commits`, `sdlc/procedure/lifecycle/prepare/review-prd` (required before human PRD approval on `kind: feature` except narrow owner-directed literal-correction exception in `sdlc/policy/preparation-artifact-quality`), and optional specialist preparation reviews `sdlc/procedure/lifecycle/prepare/review-architecture` and `sdlc/procedure/lifecycle/prepare/review-plan`.
+- catalog = five organizing lenses + surface-triggered specialist checks, defined once here; loaded on demand by `sdlc/procedure/lifecycle/review` (owns severity tiers, citation rules, consequence thresholds, verdict arithmetic), `sdlc/procedure/lifecycle/work/review-build`, `sdlc/procedure/lifecycle/work/review-commits`, `sdlc/procedure/lifecycle/prepare/review-prd` (required before recording `prd_approved` on `kind: feature`), and optional specialist preparation reviews `sdlc/procedure/lifecycle/prepare/review-architecture` and `sdlc/procedure/lifecycle/prepare/review-plan`.
 - MUST cite violated contract and establish material consequence (`sdlc/policy/code-quality`) for every finding; NEVER prescribe functionality, instrumentation or subsystems beyond approved intent; genuine intent gap = investigation lead, never blocking demand (`sdlc/policy/preparation-artifact-quality`).
 - MUST honor project testing opt-out (`sdlc/policy/testing`, `general/policy/conflict-resolution`): supersedes test authorship checks, Schema evolution golden-fixture test requirements (without suspending forward migration), and per-criterion named-test demands in Scope verification; judge each criterion against changed code and approved intent; demanding/rewarding forbidden test authorship violates ruling.
 

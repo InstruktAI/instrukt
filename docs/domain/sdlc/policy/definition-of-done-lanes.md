@@ -21,9 +21,7 @@ by:
   `sdlc/procedure/lifecycle/work/review-commits` — independent code and commit
   reviews.
 - `sdlc/procedure/lifecycle/prepare/review-prd` — independent PRD and
-  pending-scenario review before human approval on `kind: feature` (except the
-  narrow owner-directed literal-correction exception in
-  `sdlc/policy/preparation-artifact-quality`).
+  pending-scenario review before recording `prd_approved` on `kind: feature`.
 - `sdlc/procedure/lifecycle/prepare/review-architecture` and
   `sdlc/procedure/lifecycle/prepare/review-plan` — optional specialist
   preparation reviews when invoked.

@@ -46,11 +46,13 @@ be left to judgment (`sdlc/policy/code-quality`).
    once its CI is green.
 3. **Human-owned approval gates:** a human approves the PRD (required for
    `feature` todos and any todo carrying a `prd` artifact before build or
-   finalization), the task plan (required before its preparer executes a
-   `task` todo), and — when `workflow.irreversible_sign_off` is enabled for the
-   project and a repository todo is classified irreversible — the todo's current
-   preparation before build start and finalize hand-off (never carried). Each
-   approval is a person's decision (`general/policy/leadership`,
+   finalization, with independent `prd-reviewer` verifying fidelity and
+   authorization coverage before `prd_approved` is recorded), the task plan
+   (required before its preparer executes a `task` todo), and — when
+   `workflow.irreversible_sign_off` is enabled for the project and a repository
+   todo is classified irreversible — the todo's current preparation before
+   build start and finalize hand-off (never carried). Each approval is a
+   person's decision (`general/policy/leadership`,
    `general/principle/trust-and-guardrails`).
 
 ### Continuing Engineering Ownership (Default Route)
@@ -80,26 +82,33 @@ used only when an optional specialist pass runs (or when `--build-complete`
 clears a stale finalize-ready state on a same-head revision).
 
 - **Repository work (`bug`, `change`, or `feature` after human PRD approval):**
-  1. **Orient in repository reality first.** Ground five things before designing
-     or writing code: (a) **the outcome** — read `input`, approved `prd`, `log`,
-     material constraints, exclusions, and human decisions; (b) **the existing
-     system** — locate the owning bounded context, read the project's
-     architecture homes map (`homes` when present), and trace a working sibling
-     capability end-to-end; (c) **surrounding work** — check `instrukt todo list`
-     and active worktrees for overlapping shared-contract work or contested
-     ownership (serialize genuinely conflicting decisions through
-     `instrukt todo update`, preserving every still-live prerequisite and
-     omitting already-delivered ones under
-     `sdlc/policy/todo-creation-discipline`, while independent work continues);
-     (d) **executable evidence** — identify how to exercise existing behavior,
-     where tests live, and which checks are authoritative; and (e) **the
-     mandate** — own the smallest complete solution justified by the outcome and
-     reconsider it whenever evidence changes
-     (`sdlc/procedure/lifecycle/work/build`). For a non-obvious bug, establish
-     the verified root cause first (`sdlc/procedure/lifecycle/prepare/diagnose`
-     or an optional independent `diagnoser`). If the factual ledger reports
-     pending drift on a retained preparation artifact (`prd`, `architecture`, or
-     `implementation-plan`), adjudicate and record `--drift-reviewed` yourself
+  1. **Orient in repository reality once and carry it forward.** Ground five
+     things before designing or writing code — reusing what this continuing
+     `todo-owner` session already grounded at feature intake (extending it with
+     code-level seams and authoritative local checks, and re-checking mutable
+     external state such as `instrukt todo list`, active worktrees, and the
+     canonical branch only when time passed across a wait, session rollover, or
+     handoff), and running the full five-point pass on cold entry (`change`,
+     `bug`, a fresh/resumed session, or an optional delegated worker): (a)
+     **the outcome** — read `input`, approved `prd`, `log`, material
+     constraints, exclusions, and human decisions; (b) **the existing system**
+     — locate the owning bounded context, read the project's architecture homes
+     map (`homes` when present), and trace a working sibling capability
+     end-to-end; (c) **surrounding work** — check `instrukt todo list` and
+     active worktrees for overlapping shared-contract work or contested
+     ownership (serialize genuinely conflicting decisions through `instrukt
+     todo update`, preserving every still-live prerequisite and omitting
+     already-delivered ones under `sdlc/policy/todo-creation-discipline`, while
+     independent work continues); (d) **executable evidence** — identify how to
+     exercise existing behavior, where tests live, and which checks are
+     authoritative; and (e) **the mandate** — own the smallest complete
+     solution justified by the outcome and reconsider it whenever evidence
+     changes (`sdlc/procedure/lifecycle/work/build`). For a non-obvious bug,
+     establish the verified root cause first
+     (`sdlc/procedure/lifecycle/prepare/diagnose` or an optional independent
+     `diagnoser`). If the factual ledger reports pending drift on a retained
+     preparation artifact (`prd`, `architecture`, or `implementation-plan`),
+     adjudicate and record `--drift-reviewed` yourself
      (`sdlc/procedure/lifecycle/prepare/drift-analyze`) before building so
      substantive PRD drift re-engages human approval.
   2. **Design and challenge before crossing build entry.**
@@ -199,17 +208,27 @@ clears a stale finalize-ready state on a same-head revision).
 
 - **Feature intake (`kind: feature`, before step 1 above):**
   1. Perform intake yourself in conversation with the human: read
-     `sdlc/procedure/lifecycle/prepare/intake`, author `prd` and applicable
-     pending feature-spec material in `<slug>/work` while no workspace attempt
-     is open, and dispatch an independent `prd-reviewer`
-     (`sdlc/procedure/lifecycle/prepare/review-prd`) before presenting the PRD
-     (except for the narrow literal human-correction exception in
-     `sdlc/policy/preparation-artifact-quality`). Handle any `prd-review-findings`
-     directly as PRD author.
-  2. Present the reviewed PRD clearly for human approval, release your claim
-     (`instrukt todo update <slug> --unclaim`), and stop — the runner wakes you
-     automatically once approval arrives. Then continue directly into the
-     repository-work flow above.
+     `sdlc/procedure/lifecycle/prepare/intake`, ground in `homes`, governing
+     contracts, bounded-context owners, the nearest working sibling, and active
+     todos **before** eliciting or drafting scope, settle only the remaining
+     human-owned product choices once (amending `input` only when product
+     intent materially changed, leaving `input` unchanged otherwise), author
+     `prd` and applicable pending feature-spec material in `<slug>/work` while
+     no workspace attempt is open, and dispatch an independent `prd-reviewer`
+     (`sdlc/procedure/lifecycle/prepare/review-prd`) before recording
+     `prd_approved`. Handle any `prd-review-findings` directly as PRD author.
+  2. Act on the independent `prd-reviewer`'s `## Authorization and approval
+     carry` conclusion once `prd_review` is `approve`:
+     - **Verified prior human authorization** (or **`carries`** from an earlier
+       `prd_approved` stamp) — record `prd_approved` directly against the
+       reviewed digest (citing the authorizing session or `--carry-from`), keep
+       your claim, and continue immediately into the repository-work flow above
+       (reusing the grounding already established at intake) without re-asking
+       the human.
+     - **Awaiting human authorization** — present the reviewed PRD clearly once
+       for human approval, release your claim (`instrukt todo update <slug>
+       --unclaim`), and stop — the runner wakes you automatically once approval
+       arrives. Then continue directly into the repository-work flow above.
 
 - **Task (`kind: task`):** Use
   `sdlc/procedure/lifecycle/task/prepare-task` directly or delegate to

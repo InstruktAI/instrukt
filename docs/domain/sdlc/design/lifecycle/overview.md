@@ -79,10 +79,13 @@ Produces:
 
 Rigor is preserved by:
 
-- grounding in repository reality (architecture `homes`, working sibling flow,
-  relevant specs, overlapping work, authoritative checks) before designing
+- grounding once in repository reality (architecture `homes`, owning contracts,
+  working sibling flow, relevant specs, overlapping work) before intake
+  elicitation and carrying that grounding forward in the continuing
+  `todo-owner` session into design and build (orienting in full on cold entry)
 - keeping acceptance scenarios close to intent while context is hot
-- independent `prd-reviewer` review before human PRD approval on features
+- independent `prd-reviewer` verification of fidelity, ownership boundaries,
+  and authorization coverage before `prd_approved` is recorded on features
 - adversarial peer challenge (`sdlc/policy/peer-invocation`) on consequential
   architectural choices for substantial, cross-cutting, or external-boundary
   work before committing broad code (omitted on routine localized changes)
@@ -136,7 +139,7 @@ The lifecycle separates **continuing engineering ownership** from
 
 | Lifecycle boundary          | Owner                                                | Independent check                                        |
 | --------------------------- | ---------------------------------------------------- | -------------------------------------------------------- |
-| Feature `prd` & scenarios   | `todo-owner` (with human)                     | `prd-reviewer` -> human `prd_approved`                   |
+| Feature `prd` & scenarios   | `todo-owner` (grounds first, settles once with human) | `prd-reviewer` verifies fidelity & authorization before `prd_approved` |
 | Discovery, design & build   | `todo-owner` (or optional specialists)        | adversarial peer (`sdlc/policy/peer-invocation`, on consequential architectural work) |
 | Candidate static review     | —                                                    | independent `build-reviewer` (whole-change, exact HEAD)  |
 | Live behavioral proof       | —                                                    | independent `verifier` (black-box, exact HEAD)           |
