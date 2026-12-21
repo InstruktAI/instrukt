@@ -917,8 +917,8 @@ impl KeyedHandler for ConversationHandler {
                 .is_some_and(|(_, admit, _)| *admit == ConnectorAdmit::PublicVisitors)
         {
             return Ok(format!(
-                "visitor:{company}:{}:{storage_conv}",
-                wire.incoming.connector
+                "visitor:{company}:{}:{storage_conv}:{}",
+                wire.incoming.connector, wire.incoming.sender
             ));
         }
         let scope = policy.map_or(SessionScope::Conversation, |(_, _, scope)| scope);

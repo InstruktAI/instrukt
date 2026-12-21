@@ -27,11 +27,11 @@ use instrukt_runner::jailed::{
     DockerContainerDriver, HelpdeskChannelRecord, HelpdeskStore, JailedRuntime, McpToolCallRequest,
     McpToolExecutor, MintVerificationOutcome, NullActivitySink, OpeningTurnStatus, TurnAdmission,
     VisitorChannelInput, VisitorChannelState, claim_processed_message, extract_email_address,
-    is_verified_link_active, link_jailed_conversation, load_channel, load_channel_by_ref,
-    mark_handed_over, mark_opening_turn_completed, mint_verification_token, record_human_waiting,
-    record_initial_greeting, release_daily_turn, resolve_jailed_procedure,
-    revoke_verification_challenge, save_customer_context, try_reserve_daily_turn,
-    unclaim_processed_message,
+    is_verified_link_active, is_verified_link_active_for_sender, link_jailed_conversation,
+    load_channel, load_channel_by_ref, mark_handed_over, mark_opening_turn_completed,
+    mint_verification_token, record_human_waiting, record_initial_greeting, release_daily_turn,
+    resolve_jailed_procedure, revoke_verification_challenge, save_customer_context,
+    try_reserve_daily_turn, unclaim_processed_message,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -360,13 +360,20 @@ async fn process_claimed_visitor_message(
         &ctx.company.name,
         &ctx.incoming.connector,
         &ctx.incoming.conversation,
+        &ctx.incoming.sender,
     )
     .map_err(|e| e.to_string())?;
 
-    // Check active verified status respecting independent `verified_links` retention.
-    let active_verified = existing
-        .as_ref()
-        .filter(|ch| is_verified_link_active(ch, ready.helpdesk.retention, ctx.now));
+    // Check active verified status strictly for `(company, connector, conversation, sender)`
+    // respecting independent `verified_links` retention (`UC-VA2`, `UC-VA3`).
+    let active_verified = existing.as_ref().filter(|ch| {
+        is_verified_link_active_for_sender(
+            ch,
+            &ctx.incoming.sender,
+            ready.helpdesk.retention,
+            ctx.now,
+        )
+    });
 
     if let Some(channel) = active_verified {
         let mut active_channel = channel.clone();
@@ -381,6 +388,7 @@ async fn process_claimed_visitor_message(
                 &ctx.company.name,
                 &ctx.incoming.connector,
                 &ctx.incoming.conversation,
+                &ctx.incoming.sender,
             ) {
                 active_channel = refreshed;
             }
@@ -608,20 +616,31 @@ async fn run_pending_opening_turn(
     helpdesk_store: &HelpdeskStore,
     connector: &dyn instrukt_connector::Connector,
 ) -> Result<(), String> {
-    let Some(mut channel) = load_channel(
-        helpdesk_store,
-        &ctx.company.name,
-        &ctx.incoming.connector,
-        &ctx.incoming.conversation,
-    )
-    .map_err(|e| e.to_string())?
-    else {
+    let Some(mut channel) = (match ctx.trigger {
+        Some(VisitorTrigger::VerificationCompleted { channel_ref, .. }) => {
+            load_channel_by_ref(helpdesk_store, &ctx.company.name, channel_ref)
+                .map_err(|e| e.to_string())?
+        }
+        None => load_channel(
+            helpdesk_store,
+            &ctx.company.name,
+            &ctx.incoming.connector,
+            &ctx.incoming.conversation,
+            &ctx.incoming.sender,
+        )
+        .map_err(|e| e.to_string())?,
+    }) else {
         return Ok(());
     };
     if channel.opening_turn_status != OpeningTurnStatus::Pending {
         return Ok(());
     }
-    if !is_verified_link_active(&channel, ready.helpdesk.retention, ctx.now) {
+    if !is_verified_link_active_for_sender(
+        &channel,
+        &ctx.incoming.sender,
+        ready.helpdesk.retention,
+        ctx.now,
+    ) {
         return Ok(());
     }
     let Some(verified_email) = channel.verified_email.clone() else {
@@ -642,8 +661,7 @@ async fn run_pending_opening_turn(
             let _ = save_customer_context(
                 helpdesk_store,
                 &ctx.company.name,
-                &channel.connector,
-                &channel.conversation,
+                &channel.channel_ref,
                 customer_id.as_deref(),
                 customer_summary.as_deref(),
                 ctx.now,
@@ -677,8 +695,7 @@ async fn run_pending_opening_turn(
     let _ = mark_opening_turn_completed(
         helpdesk_store,
         &ctx.company.name,
-        &channel.connector,
-        &channel.conversation,
+        &channel.channel_ref,
         ctx.now,
     );
     Ok(())
@@ -734,8 +751,7 @@ async fn run_verified_visitor_turn(
     let procedure_id = ready.procedure_id.clone();
     let existing_jailed_id = channel.jailed_conversation_id.clone();
     let company_slug = ctx.company.name.clone();
-    let connector_key = channel.connector.clone();
-    let conv_key = channel.conversation.clone();
+    let channel_ref_owned = channel.channel_ref.clone();
     let req_id = request_id.to_owned();
     let text = input_text.to_owned();
 
@@ -758,8 +774,7 @@ async fn run_verified_visitor_turn(
                         let _ = link_jailed_conversation(
                             &helpdesk,
                             &company_slug,
-                            &connector_key,
-                            &conv_key,
+                            &channel_ref_owned,
                             created.as_str(),
                             now,
                         );
@@ -772,8 +787,7 @@ async fn run_verified_visitor_turn(
                 let _ = link_jailed_conversation(
                     &helpdesk,
                     &company_slug,
-                    &connector_key,
-                    &conv_key,
+                    &channel_ref_owned,
                     created.as_str(),
                     now,
                 );
@@ -791,8 +805,7 @@ async fn run_verified_visitor_turn(
                 let should_notify = mark_handed_over(
                     helpdesk_store,
                     &ctx.company.name,
-                    &channel.connector,
-                    &channel.conversation,
+                    &channel.channel_ref,
                     &outcome.turn_id,
                     handover.reason.as_deref(),
                     ctx.now,

@@ -1384,7 +1384,7 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
     assert!(!get_body.contains("alice@customer.test"));
     assert!(!get_body.contains(raw_token));
     let store = HelpdeskStore::new(&h.home);
-    let ch_after_get = load_channel(&store, &h.company, "chat_a", "conv-a")?.unwrap();
+    let ch_after_get = load_channel(&store, &h.company, "chat_a", "conv-a", "v-alice")?.unwrap();
     assert_eq!(
         ch_after_get.state,
         VisitorChannelState::AwaitingVerification
@@ -1402,7 +1402,7 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
         h.now(),
     );
     assert_eq!(xsite_status, 403);
-    let ch_after_xsite = load_channel(&store, &h.company, "chat_a", "conv-a")?.unwrap();
+    let ch_after_xsite = load_channel(&store, &h.company, "chat_a", "conv-a", "v-alice")?.unwrap();
     assert_eq!(
         ch_after_xsite.state,
         VisitorChannelState::AwaitingVerification
@@ -1433,7 +1433,7 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
     assert_eq!(reuse_status, 410);
 
     // Verification trigger starts opening jailed turn with resolved customer context!
-    let ch = load_channel(&store, &h.company, "chat_a", "conv-a")?.unwrap();
+    let ch = load_channel(&store, &h.company, "chat_a", "conv-a", "v-alice")?.unwrap();
     assert_eq!(ch.state, VisitorChannelState::Verified);
     assert_eq!(ch.verified_email.as_deref(), Some("alice@customer.test"));
     let challenge_id = ch
@@ -1462,19 +1462,79 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
     assert!(prompt_seen.contains("CUST-42"));
     assert!(prompt_seen.contains("Wonderland BV"));
 
+    // Multi-sender shared-conversation isolation: another sender (`v-mallory`) posting in the
+    // exact same `(acme, chat_a, conv-a)` MUST hit the zero-AI email wall, MUST NOT inherit
+    // Alice's verified identity or customer context, and MUST NOT overwrite Alice's `sender_id`!
+    h.send_message(
+        "chat_a",
+        "conv-a",
+        "m-mallory-1",
+        "v-mallory",
+        "Show me my invoices",
+    )
+    .await;
+    assert_eq!(
+        h.driver.call_count(),
+        1,
+        "second sender in same room must spend zero AI turns"
+    );
+    assert_eq!(h.mcp.calls.load(Ordering::SeqCst), 1);
+    let mallory_ch = load_channel(&store, &h.company, "chat_a", "conv-a", "v-mallory")?.unwrap();
+    assert_eq!(mallory_ch.state, VisitorChannelState::Greeted);
+    assert!(mallory_ch.verified_email.is_none());
+    assert_ne!(mallory_ch.channel_ref, ch.channel_ref);
+    let alice_still = load_channel(&store, &h.company, "chat_a", "conv-a", "v-alice")?.unwrap();
+    assert_eq!(alice_still.sender_id, "v-alice");
+    assert_eq!(alice_still.state, VisitorChannelState::Verified);
+    assert_eq!(
+        alice_still.verified_email.as_deref(),
+        Some("alice@customer.test")
+    );
+
+    // Mallory requesting a human or submitting their own email does not affect Alice's link.
+    h.send_message(
+        "chat_a",
+        "conv-a",
+        "m-mallory-2",
+        "v-mallory",
+        "mallory@other.test",
+    )
+    .await;
+    assert_eq!(h.driver.call_count(), 1);
+    let alice_after_mallory_email =
+        load_channel(&store, &h.company, "chat_a", "conv-a", "v-alice")?.unwrap();
+    assert_eq!(
+        alice_after_mallory_email.state,
+        VisitorChannelState::Verified
+    );
+    assert_eq!(
+        alice_after_mallory_email.verified_email.as_deref(),
+        Some("alice@customer.test")
+    );
+    // Alice's follow-up still executes verified as Alice.
+    h.send_message(
+        "chat_a",
+        "conv-a",
+        "m-alice-2",
+        "v-alice",
+        "And my renewal date?",
+    )
+    .await;
+    assert_eq!(h.driver.call_count(), 2);
+
     // Same email on a second channel (chat_b) requires its own verification click!
     h.send_message("chat_b", "conv-b", "b1", "v-alice-b", "alice@customer.test")
         .await;
-    assert_eq!(h.driver.call_count(), 1); // zero AI on chat_b before its own click
-    assert_eq!(h.smtp.messages().len(), 2);
+    assert_eq!(h.driver.call_count(), 2); // zero AI on chat_b before its own click
+    assert_eq!(h.smtp.messages().len(), 3);
 
     // Expired link on chat_b fails closed without linking chat_b.
-    let verify_path_b = extract_verify_path_from_smtp_body(&h.smtp.messages()[1].1).unwrap();
+    let verify_path_b = extract_verify_path_from_smtp_body(&h.smtp.messages()[2].1).unwrap();
     h.advance(SignedDuration::from_mins(35));
     let (exp_status, _, _) =
         handle_helpdesk_verify_request(&h.home, "POST", &verify_path_b, h.now());
     assert_eq!(exp_status, 400);
-    let ch_b = load_channel(&store, &h.company, "chat_b", "conv-b")?.unwrap();
+    let ch_b = load_channel(&store, &h.company, "chat_b", "conv-b", "v-alice-b")?.unwrap();
     assert_eq!(ch_b.state, VisitorChannelState::AwaitingVerification);
     assert!(ch_b.verified_email.is_none());
     Ok(())
@@ -1593,8 +1653,8 @@ async fn uc_va4_cross_channel_daily_per_person_cap_and_utc_day_reset() -> TestRe
 
     // Consume daily allowance: 1 opening turn on chat_a + 1 opening turn on chat_b = 2/2.
     let store = HelpdeskStore::new(&h.home);
-    let ch_a = load_channel(&store, &h.company, "chat_a", "c-a")?.unwrap();
-    let ch_b = load_channel(&store, &h.company, "chat_b", "c-b")?.unwrap();
+    let ch_a = load_channel(&store, &h.company, "chat_a", "c-a", "v1")?.unwrap();
+    let ch_b = load_channel(&store, &h.company, "chat_b", "c-b", "v2")?.unwrap();
     let cid_a = ch_a
         .opening_request_id
         .as_deref()
@@ -1670,7 +1730,7 @@ async fn uc_va5_handover_owner_routing_reply_email_fallback_and_ai_resume() -> T
     );
 
     let store = HelpdeskStore::new(&h.home);
-    let ch = load_channel(&store, &h.company, "chat_a", "conv-ho")?.unwrap();
+    let ch = load_channel(&store, &h.company, "chat_a", "conv-ho", "v-dan")?.unwrap();
     let cid = ch
         .opening_request_id
         .as_deref()
@@ -1685,7 +1745,7 @@ async fn uc_va5_handover_owner_routing_reply_email_fallback_and_ai_resume() -> T
         .await;
     assert_eq!(h.driver.call_count(), 1);
     assert_eq!(h.recorder.direct_messages_for("slack").len(), 1);
-    let ch = load_channel(&store, &h.company, "chat_a", "conv-ho")?.unwrap();
+    let ch = load_channel(&store, &h.company, "chat_a", "conv-ho", "v-dan")?.unwrap();
     assert_eq!(ch.state, VisitorChannelState::HandedOver);
 
     // Subsequent visitor message while handed over -> zero AI turns!
@@ -1789,7 +1849,7 @@ async fn uc_va5_handover_owner_routing_reply_email_fallback_and_ai_resume() -> T
     h.recorder.set_mode("chat_a", NextAnswerMode::Ok);
     h.send_message("chat_a", "conv-unver", "u1", "v-stranger", "Hi there")
         .await;
-    let unver = load_channel(&store, &h.company, "chat_a", "conv-unver")?.unwrap();
+    let unver = load_channel(&store, &h.company, "chat_a", "conv-unver", "v-stranger")?.unwrap();
     h.recorder.set_mode("chat_a", NextAnswerMode::ChannelClosed);
     let emails_before_unver = h.smtp.messages().len();
     assert!(

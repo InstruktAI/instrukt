@@ -316,13 +316,31 @@ pub fn is_verified_link_active(
     verified_at >= cutoff
 }
 
-fn channel_ref_for(company: &ProjectSlug, connector: &str, conversation: &str) -> String {
+/// Whether `channel` currently holds an active, unexpired verified email link
+/// bound specifically to `sender_id` under `retention.verified_links` at `now`.
+pub fn is_verified_link_active_for_sender(
+    channel: &HelpdeskChannelRecord,
+    sender_id: &str,
+    retention: HelpdeskRetentionConfig,
+    now: Timestamp,
+) -> bool {
+    channel.sender_id == sender_id && is_verified_link_active(channel, retention, now)
+}
+
+fn channel_ref_for(
+    company: &ProjectSlug,
+    connector: &str,
+    conversation: &str,
+    sender_id: &str,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(company.as_str().as_bytes());
     hasher.update([0]);
     hasher.update(connector.as_bytes());
     hasher.update([0]);
     hasher.update(conversation.as_bytes());
+    hasher.update([0]);
+    hasher.update(sender_id.as_bytes());
     let digest = hex::encode(hasher.finalize());
     format!("hdch_{}", &digest[..20])
 }
@@ -466,13 +484,20 @@ pub fn load_channel(
     company: &ProjectSlug,
     connector: &str,
     conversation: &str,
+    sender_id: &str,
 ) -> Result<Option<HelpdeskChannelRecord>, StateError> {
-    let sql =
-        format!("{CHANNEL_SELECT} WHERE company = ?1 AND connector = ?2 AND conversation = ?3");
+    let sql = format!(
+        "{CHANNEL_SELECT} WHERE company = ?1 AND connector = ?2 AND conversation = ?3 AND sender_id = ?4"
+    );
     let found = helpdesk.read(|conn, path| {
         let mut stmt = conn.prepare(&sql).map_err(state::sql(path))?;
         let mut rows = stmt
-            .query(params![company.as_str(), connector, conversation])
+            .query(params![
+                company.as_str(),
+                connector,
+                conversation,
+                sender_id
+            ])
             .map_err(state::sql(path))?;
         match rows.next().map_err(state::sql(path))? {
             Some(row) => row_to_channel(path, row).map(Some),
@@ -546,7 +571,12 @@ pub fn record_initial_greeting(
     initial_text: &str,
     now: Timestamp,
 ) -> Result<String, StateError> {
-    let cref = channel_ref_for(input.company, input.connector, input.conversation);
+    let cref = channel_ref_for(
+        input.company,
+        input.connector,
+        input.conversation,
+        input.sender_id,
+    );
     let ts = now.to_string();
     let trimmed = initial_text.trim();
     let opening = (!trimmed.is_empty()).then_some(trimmed);
@@ -558,8 +588,7 @@ pub fn record_initial_greeting(
                  sender_display, reply_context_json, state, pending_opening_text,
                  created_at, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'greeted', ?8, ?9, ?9)
-             ON CONFLICT(company, connector, conversation) DO UPDATE SET
-                 sender_id = excluded.sender_id,
+             ON CONFLICT(company, connector, conversation, sender_id) DO UPDATE SET
                  sender_display = COALESCE(excluded.sender_display, helpdesk_channels.sender_display),
                  reply_context_json = COALESCE(excluded.reply_context_json, helpdesk_channels.reply_context_json),
                  state = 'greeted',
@@ -600,7 +629,12 @@ pub fn record_human_waiting(
     keep_handed_over: bool,
     now: Timestamp,
 ) -> Result<HumanWaitingOutcome, StateError> {
-    let cref = channel_ref_for(input.company, input.connector, input.conversation);
+    let cref = channel_ref_for(
+        input.company,
+        input.connector,
+        input.conversation,
+        input.sender_id,
+    );
     let ts = now.to_string();
     let target_state = if keep_handed_over {
         VisitorChannelState::HandedOver.as_str()
@@ -612,8 +646,13 @@ pub fn record_human_waiting(
         let prev_notified: Option<String> = tx
             .query_row(
                 "SELECT last_owner_notified_at FROM helpdesk_channels
-                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
-                params![input.company.as_str(), input.connector, input.conversation],
+                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3 AND sender_id = ?4",
+                params![
+                    input.company.as_str(),
+                    input.connector,
+                    input.conversation,
+                    input.sender_id,
+                ],
                 |r| r.get(0),
             )
             .optional()
@@ -640,8 +679,7 @@ pub fn record_human_waiting(
                  sender_display, reply_context_json, state, last_owner_notified_at,
                  created_at, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
-             ON CONFLICT(company, connector, conversation) DO UPDATE SET
-                 sender_id = excluded.sender_id,
+             ON CONFLICT(company, connector, conversation, sender_id) DO UPDATE SET
                  sender_display = COALESCE(excluded.sender_display, helpdesk_channels.sender_display),
                  reply_context_json = COALESCE(excluded.reply_context_json, helpdesk_channels.reply_context_json),
                  state = excluded.state,
@@ -669,10 +707,10 @@ pub fn record_human_waiting(
     })
 }
 
-/// Atomically enforces per-conversation and per-target-email throttling,
-/// invalidates any unused prior token for this conversation, and mints a fresh
-/// CSPRNG single-use expiring verification challenge (persisting only its
-/// SHA-256 hash).
+/// Atomically enforces per-channel-sender and per-target-email throttling,
+/// invalidates any unused prior token for this `(company, connector, conversation, sender)`,
+/// and mints a fresh CSPRNG single-use expiring verification challenge
+/// (persisting only its SHA-256 hash).
 pub fn mint_verification_token(
     helpdesk: &HelpdeskStore,
     input: &VisitorChannelInput<'_>,
@@ -686,7 +724,12 @@ pub fn mint_verification_token(
             message: msg,
         })
     })?;
-    let cref = channel_ref_for(input.company, input.connector, input.conversation);
+    let cref = channel_ref_for(
+        input.company,
+        input.connector,
+        input.conversation,
+        input.sender_id,
+    );
     let raw_token = random_hex(RAW_TOKEN_BYTES)?;
     let token_hash = hash_verification_token(&raw_token);
     let challenge_id = format!("hdv_{}", random_hex(12)?);
@@ -697,13 +740,18 @@ pub fn mint_verification_token(
     helpdesk.write(|tx| {
         let path = state::db_path(tx);
 
-        // 1. Check per-conversation throttle.
+        // 1. Check per-(conversation, sender) throttle.
         let conv_throttle: Option<(Option<String>, Option<String>, i64)> = tx
             .query_row(
                 "SELECT last_verification_sent_at, verification_window_start, verification_window_count
                  FROM helpdesk_channels
-                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
-                params![input.company.as_str(), input.connector, input.conversation],
+                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3 AND sender_id = ?4",
+                params![
+                    input.company.as_str(),
+                    input.connector,
+                    input.conversation,
+                    input.sender_id,
+                ],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
@@ -766,11 +814,17 @@ pub fn mint_verification_token(
             (ts.clone(), 1)
         };
 
-        // 3. Invalidate any prior unused verification tokens for this conversation.
+        // 3. Invalidate any prior unused verification tokens for this (conversation, sender).
         tx.execute(
             "DELETE FROM helpdesk_verification_tokens
-             WHERE company = ?1 AND connector = ?2 AND conversation = ?3 AND consumed_at IS NULL",
-            params![input.company.as_str(), input.connector, input.conversation],
+             WHERE company = ?1 AND connector = ?2 AND conversation = ?3
+               AND sender_id = ?4 AND consumed_at IS NULL",
+            params![
+                input.company.as_str(),
+                input.connector,
+                input.conversation,
+                input.sender_id,
+            ],
         )
         .map_err(state::sql(&path))?;
 
@@ -782,8 +836,7 @@ pub fn mint_verification_token(
                  last_verification_sent_at, verification_window_start, verification_window_count,
                  created_at, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'awaiting_verification', ?8, ?9, ?10, ?8, ?8)
-             ON CONFLICT(company, connector, conversation) DO UPDATE SET
-                 sender_id = excluded.sender_id,
+             ON CONFLICT(company, connector, conversation, sender_id) DO UPDATE SET
                  sender_display = COALESCE(excluded.sender_display, helpdesk_channels.sender_display),
                  reply_context_json = COALESCE(excluded.reply_context_json, helpdesk_channels.reply_context_json),
                  state = 'awaiting_verification',
@@ -958,12 +1011,12 @@ pub fn consume_verification_token(
             return Ok(VerificationOutcome::AlreadyUsed);
         }
 
-        // Invalidate any other unconsumed tokens for this same channel.
+        // Invalidate any other unconsumed tokens for this same (channel, sender).
         tx.execute(
             "DELETE FROM helpdesk_verification_tokens
              WHERE company = ?1 AND connector = ?2 AND conversation = ?3
-               AND challenge_id != ?4 AND consumed_at IS NULL",
-            params![company_raw, connector, conversation, challenge_id],
+               AND sender_id = ?4 AND challenge_id != ?5 AND consumed_at IS NULL",
+            params![company_raw, connector, conversation, sender_id, challenge_id],
         )
         .map_err(state::sql(&path))?;
 
@@ -984,8 +1037,8 @@ pub fn consume_verification_token(
             .query_row(
                 "SELECT verified_email, jailed_conversation_id, pending_opening_text, reply_context_json
                  FROM helpdesk_channels
-                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
-                params![company.as_str(), connector, conversation],
+                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3 AND sender_id = ?4",
+                params![company.as_str(), connector, conversation, sender_id],
                 |r| {
                     Ok(ExistingChannelLink {
                         prev_email: r.get(0)?,
@@ -998,18 +1051,18 @@ pub fn consume_verification_token(
             .optional()
             .map_err(state::sql(&path))?;
 
-        let (prev_email, prev_jailed_id, pending_opening_text, reply_context_json) =
-            match existing {
-                Some(row) => (
-                    row.prev_email,
-                    row.prev_jailed_id,
-                    row.pending_opening_text,
-                    row.reply_context_json,
-                ),
-                None => (None, None, None, None),
-            };
+        let (prev_email, prev_jailed_id, pending_opening_text, reply_context_json) = match existing
+        {
+            Some(row) => (
+                row.prev_email,
+                row.prev_jailed_id,
+                row.pending_opening_text,
+                row.reply_context_json,
+            ),
+            None => (None, None, None, None),
+        };
 
-        // If this channel previously belonged to a different verified email,
+        // If this (channel, sender) previously belonged to a different verified email,
         // detach the prior jailed conversation so history never crosses emails.
         let keep_jailed_id = prev_email
             .as_deref()
@@ -1017,7 +1070,7 @@ pub fn consume_verification_token(
             .then_some(prev_jailed_id)
             .flatten();
 
-        let cref = channel_ref_for(&company, &connector, &conversation);
+        let cref = channel_ref_for(&company, &connector, &conversation, &sender_id);
         let opening_request_id = format!("verify:{challenge_id}");
 
         tx.execute(
@@ -1027,8 +1080,7 @@ pub fn consume_verification_token(
                  opening_turn_status, opening_request_id,
                  created_at, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, 'verified', ?6, ?7, ?8, 'pending', ?9, ?7, ?7)
-             ON CONFLICT(company, connector, conversation) DO UPDATE SET
-                 sender_id = excluded.sender_id,
+             ON CONFLICT(company, connector, conversation, sender_id) DO UPDATE SET
                  state = 'verified',
                  verified_email = excluded.verified_email,
                  verified_at = excluded.verified_at,
@@ -1150,8 +1202,7 @@ pub fn release_daily_turn(
 pub fn save_customer_context(
     helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
-    connector: &str,
-    conversation: &str,
+    channel_ref: &str,
     customer_id: Option<&str>,
     customer_summary: Option<&str>,
     now: Timestamp,
@@ -1161,12 +1212,11 @@ pub fn save_customer_context(
         let path = state::db_path(tx);
         tx.execute(
             "UPDATE helpdesk_channels
-             SET customer_id = ?4, customer_summary = ?5, updated_at = ?6
-             WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
+             SET customer_id = ?3, customer_summary = ?4, updated_at = ?5
+             WHERE company = ?1 AND channel_ref = ?2",
             params![
                 company.as_str(),
-                connector,
-                conversation,
+                channel_ref,
                 customer_id,
                 customer_summary,
                 ts,
@@ -1181,8 +1231,7 @@ pub fn save_customer_context(
 pub fn link_jailed_conversation(
     helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
-    connector: &str,
-    conversation: &str,
+    channel_ref: &str,
     jailed_conversation_id: &str,
     now: Timestamp,
 ) -> Result<(), StateError> {
@@ -1191,15 +1240,9 @@ pub fn link_jailed_conversation(
         let path = state::db_path(tx);
         tx.execute(
             "UPDATE helpdesk_channels
-             SET jailed_conversation_id = ?4, updated_at = ?5
-             WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
-            params![
-                company.as_str(),
-                connector,
-                conversation,
-                jailed_conversation_id,
-                ts,
-            ],
+             SET jailed_conversation_id = ?3, updated_at = ?4
+             WHERE company = ?1 AND channel_ref = ?2",
+            params![company.as_str(), channel_ref, jailed_conversation_id, ts],
         )
         .map_err(state::sql(&path))?;
         Ok(())
@@ -1210,8 +1253,7 @@ pub fn link_jailed_conversation(
 pub fn mark_opening_turn_completed(
     helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
-    connector: &str,
-    conversation: &str,
+    channel_ref: &str,
     now: Timestamp,
 ) -> Result<(), StateError> {
     let ts = now.to_string();
@@ -1221,9 +1263,9 @@ pub fn mark_opening_turn_completed(
             "UPDATE helpdesk_channels
              SET opening_turn_status = 'completed',
                  pending_opening_text = NULL,
-                 updated_at = ?4
-             WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
-            params![company.as_str(), connector, conversation, ts],
+                 updated_at = ?3
+             WHERE company = ?1 AND channel_ref = ?2",
+            params![company.as_str(), channel_ref, ts],
         )
         .map_err(state::sql(&path))?;
         Ok(())
@@ -1236,8 +1278,7 @@ pub fn mark_opening_turn_completed(
 pub fn mark_handed_over(
     helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
-    connector: &str,
-    conversation: &str,
+    channel_ref: &str,
     turn_id: &str,
     reason: Option<&str>,
     now: Timestamp,
@@ -1248,8 +1289,8 @@ pub fn mark_handed_over(
         let existing_turn: Option<String> = tx
             .query_row(
                 "SELECT handover_turn_id FROM helpdesk_channels
-                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
-                params![company.as_str(), connector, conversation],
+                 WHERE company = ?1 AND channel_ref = ?2",
+                params![company.as_str(), channel_ref],
                 |r| r.get(0),
             )
             .optional()
@@ -1262,19 +1303,12 @@ pub fn mark_handed_over(
             .execute(
                 "UPDATE helpdesk_channels
                  SET state = 'handed_over',
-                     handover_reason = ?4,
-                     handover_turn_id = ?5,
-                     last_owner_notified_at = ?6,
-                     updated_at = ?6
-                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
-                params![
-                    company.as_str(),
-                    connector,
-                    conversation,
-                    reason,
-                    turn_id,
-                    ts
-                ],
+                     handover_reason = ?3,
+                     handover_turn_id = ?4,
+                     last_owner_notified_at = ?5,
+                     updated_at = ?5
+                 WHERE company = ?1 AND channel_ref = ?2",
+                params![company.as_str(), channel_ref, reason, turn_id, ts],
             )
             .map_err(state::sql(&path))?;
         Ok(updated == 1)

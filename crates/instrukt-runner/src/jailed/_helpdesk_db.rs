@@ -139,7 +139,7 @@ CREATE TABLE helpdesk_channels (
     verification_window_count INTEGER NOT NULL DEFAULT 0,
     created_at                TEXT NOT NULL,
     updated_at                TEXT NOT NULL,
-    UNIQUE (company, connector, conversation)
+    UNIQUE (company, connector, conversation, sender_id)
 );
 CREATE INDEX helpdesk_channels_company_email
     ON helpdesk_channels (company, lower(verified_email))
@@ -166,7 +166,7 @@ CREATE TABLE helpdesk_verification_tokens (
     created_at    TEXT NOT NULL
 );
 CREATE INDEX helpdesk_verification_tokens_channel
-    ON helpdesk_verification_tokens (company, connector, conversation);
+    ON helpdesk_verification_tokens (company, connector, conversation, sender_id);
 CREATE INDEX helpdesk_verification_tokens_company_email
     ON helpdesk_verification_tokens (company, lower(email));
 CREATE INDEX helpdesk_verification_tokens_expires

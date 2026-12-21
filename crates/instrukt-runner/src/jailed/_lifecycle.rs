@@ -345,18 +345,23 @@ pub(crate) fn erase_for_email(
             }
         }
 
-        // Collect matching channel keys so processed-message markers for those
-        // channels are wiped alongside the channels themselves.
-        let channel_keys: Vec<(String, String)> = {
+        // Collect matching `(connector, conversation, sender_id)` keys so
+        // verification tokens for those exact channels are wiped without
+        // touching other senders in a shared room.
+        let channel_keys: Vec<(String, String, String)> = {
             let mut stmt = tx
                 .prepare(
-                    "SELECT connector, conversation FROM helpdesk_channels
+                    "SELECT connector, conversation, sender_id FROM helpdesk_channels
                      WHERE company = ?1 AND lower(verified_email) = ?2",
                 )
                 .map_err(state::sql(&path))?;
             let rows = stmt
                 .query_map(params![company.as_str(), normalized_email], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
                 })
                 .map_err(state::sql(&path))?;
             rows.collect::<Result<Vec<_>, _>>()
@@ -409,19 +414,12 @@ pub(crate) fn erase_for_email(
             )
             .map_err(state::sql(&path))?;
 
-        for (conn_key, conv_key) in &channel_keys {
+        for (conn_key, conv_key, sender_key) in &channel_keys {
             tokens_deleted += tx
                 .execute(
                     "DELETE FROM helpdesk_verification_tokens
-                     WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
-                    params![company.as_str(), conn_key, conv_key],
-                )
-                .map_err(state::sql(&path))?;
-            let _ = tx
-                .execute(
-                    "DELETE FROM helpdesk_processed_messages
-                     WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
-                    params![company.as_str(), conn_key, conv_key],
+                     WHERE company = ?1 AND connector = ?2 AND conversation = ?3 AND sender_id = ?4",
+                    params![company.as_str(), conn_key, conv_key, sender_key],
                 )
                 .map_err(state::sql(&path))?;
         }
@@ -514,18 +512,37 @@ pub(crate) fn erase_for_channel(
         vacuumed,
     ) = helpdesk.write_and_reclaim(|tx| {
         let path = state::db_path(tx);
-        let found: Option<(String, String, Option<String>)> = tx
+        struct ChannelEraseRow {
+            conn_key: String,
+            conv_key: String,
+            sender_key: String,
+            jailed_id: Option<String>,
+        }
+        let found = tx
             .query_row(
-                "SELECT connector, conversation, jailed_conversation_id
+                "SELECT connector, conversation, sender_id, jailed_conversation_id
                  FROM helpdesk_channels
                  WHERE company = ?1 AND channel_ref = ?2",
                 params![company.as_str(), channel_ref],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| {
+                    Ok(ChannelEraseRow {
+                        conn_key: r.get(0)?,
+                        conv_key: r.get(1)?,
+                        sender_key: r.get(2)?,
+                        jailed_id: r.get(3)?,
+                    })
+                },
             )
             .optional()
             .map_err(state::sql(&path))?;
 
-        let Some((conn_key, conv_key, jailed_id)) = found else {
+        let Some(ChannelEraseRow {
+            conn_key,
+            conv_key,
+            sender_key,
+            jailed_id,
+        }) = found
+        else {
             return Ok(((0, 0, 0, 0, 0, Vec::new()), false));
         };
 
@@ -568,15 +585,8 @@ pub(crate) fn erase_for_channel(
         let tokens_deleted = tx
             .execute(
                 "DELETE FROM helpdesk_verification_tokens
-                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
-                params![company.as_str(), conn_key, conv_key],
-            )
-            .map_err(state::sql(&path))?;
-        let _ = tx
-            .execute(
-                "DELETE FROM helpdesk_processed_messages
-                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3",
-                params![company.as_str(), conn_key, conv_key],
+                 WHERE company = ?1 AND connector = ?2 AND conversation = ?3 AND sender_id = ?4",
+                params![company.as_str(), conn_key, conv_key, sender_key],
             )
             .map_err(state::sql(&path))?;
 
