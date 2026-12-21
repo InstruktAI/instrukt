@@ -1,5 +1,5 @@
 ---
-description: Telegram conversations — people converse privately with a company's agent through a Telegram bot over an outbound connection with no public address, preserving stable Telegram user identities, voice and file attachments, formatted replies, and fail-closed admission.
+description: Telegram conversations — people converse privately with a company's agent through a Telegram bot over an outbound connection with no public address, integrating with public visitor assistance while preserving stable Telegram user identities, formatted replies, attachments, and fail-closed workspace admission.
 delivered_by:
   - telegram-connector
 ---
@@ -8,10 +8,11 @@ delivered_by:
 
 ## What it is
 
-The Telegram connector joins a company's Telegram bot to that company's agent
-as one of the company's customer channels. instrukt polls Telegram outward,
-so the computer or company guest needs no public inbound address and no
-webhook. A person opens a private chat with the bot and every message they
+The Telegram connector joins a company's Telegram bot to that company's
+public help desk as one of the company's equal customer channels alongside
+WhatsApp and the embeddable website chat widget. instrukt polls Telegram
+outward, so the computer or company guest needs no public inbound address and
+no webhook. A person opens a private chat with the bot and every message they
 write addresses the agent without needing a mention. The connector acts as a
 thin protocol adapter translating Telegram traffic to and from the company
 conversation event lane (`project/instrukt/spec/feature/company/conversations`)
@@ -19,13 +20,14 @@ and implements the company connector contract
 (`project/instrukt/spec/domain/company`).
 
 Telegram is a customer conversation channel, not a company-internal workspace
-or owner notification channel. Admitting public strangers through an email wall
-belongs to the downstream help-desk flow; under current company admission
-policies (`members` and `admins_only`), because Telegram has no company
-workspace directory and nobody is listed locally, the connector fails closed
-while preserving every sender's stable Telegram identity so returning
-conversations and downstream customer-identity binding work without changing
-the Telegram adapter.
+or owner notification channel. When declared with public visitor admission
+(`admit: public_visitors`), private Telegram chats route directly into the
+channel-neutral public visitor assistance flow
+(`project/instrukt/spec/feature/company/visitor-assistance`), preserving every
+sender's stable numeric Telegram identity across returning visits. Under
+workspace-only admission policies (`members` and `admins_only`), because
+Telegram has no company workspace directory and nobody is listed locally, the
+connector fails closed.
 
 ## Canonical fields
 
@@ -84,17 +86,21 @@ Telegram username, no email address, and no company membership. Because
 Telegram provides no email address, canonical email is absent on Telegram
 sender records.
 
-Under current company admission policies (`members` and `admins_only`), the
-company conversation contract decides admission strictly from what the
-provider says about company workspace membership and administrator standing,
-with nobody listed locally
-(`project/instrukt/spec/feature/company/conversations`, Who is answered).
-Because Telegram has no company workspace directory or administrator
-membership for a bot, the connector treats every sender as not one of the
-company's own under `members` and `admins_only`: the sender receives the
-conversation core's standard fixed refusal, no agent session starts, and no
-attachments are fetched (`sdlc/policy/security-awareness`). Admitting
-strangers through an email wall belongs to the downstream help-desk flow.
+- **Public visitor admission (`admit: public_visitors`):** Private Telegram
+  messages route strictly into the channel-neutral public visitor assistance
+  flow (`project/instrukt/spec/feature/company/visitor-assistance`), where the
+  email wall links the visitor's stable Telegram sender and private-chat
+  conversation identifiers to their verified email address and runs jailed
+  assistance — never an unjailed `company-agent` session.
+- **Workspace-only admission (`members` and `admins_only`):** Under
+  `project/instrukt/spec/feature/company/conversations` (Who is answered),
+  membership and administrator standing come strictly from the provider's
+  workspace directory, with nobody listed locally. Because Telegram has no
+  company workspace directory or administrator membership for a bot, the
+  connector treats every sender as not one of the company's own under
+  `members` and `admins_only`: the sender receives the conversation core's
+  standard fixed refusal, no agent session starts, and no attachments are
+  fetched (`sdlc/policy/security-awareness`).
 
 ### Context and attachments
 
@@ -107,24 +113,34 @@ Voice messages, audio files, documents, and photos carried by an addressed
 private message are handed to the conversation core as provider-neutral
 attachments with credential-free file locators
 (`project/instrukt/spec/feature/company/message-attachments`). The connector
-fetches file bytes from Telegram only after admission, strictly from
-Telegram's own file host over HTTPS and within the caller's byte cap and
+fetches file bytes from Telegram only when requested after admission, strictly
+from Telegram's own file host over HTTPS and within the caller's byte cap and
 Telegram's Bot API download ceiling, never exposing the bot token in stored
 locators or logs. A refused sender's attachments are never fetched.
 
 ### Posting, formatting, and working indicator
 
-Explicit replies post back strictly into the private chat they answer
-(`project/instrukt/spec/feature/company/conversations`). Agent Markdown is
+Explicit replies and public visitor responses post back strictly into the
+private chat they answer (`project/instrukt/spec/feature/company/conversations`,
+`project/instrukt/spec/feature/company/visitor-assistance`). Agent Markdown is
 rendered cleanly for Telegram with safe escaping and automatic plain-text
 fallback if Telegram rejects markup so formatting issues never drop an answer.
 Replies longer than Telegram's 4,096-character message limit split cleanly and
 post in order.
 
-While an admitted message is unfinished, the connector periodically sends
-Telegram's native typing indicator on a best-effort basis without posting
-extra status messages into the chat. A typing failure never delays or fails
-the conversation. Unavailability notices and standard error replies follow
+When Telegram explicitly rejects a post because the recipient blocked the bot
+or deactivated their account, the connector reports a closed-channel delivery
+failure rather than a transient error so late human replies in
+`project/instrukt/spec/feature/company/visitor-assistance` can fall back
+cleanly to the visitor's verified email address when zero pieces were
+delivered. Transient outages, rate limits, and ambiguous failures never report
+a closed channel.
+
+While an unfinished conversation turn requests a working indicator, the
+connector periodically sends Telegram's native typing indicator on a
+best-effort basis without posting extra status messages into the chat. A
+typing failure never delays or fails the conversation. Unavailability notices
+and standard error replies follow
 `project/instrukt/spec/feature/company/conversations`.
 
 ### Unsupported workspace-channel operations
@@ -133,22 +149,23 @@ Because Telegram is a customer conversation channel rather than a company
 workspace or owner notification channel, workspace member listing, reachable
 channel listing, proactive direct outreach, private workspace sign-in DMs, and
 native scheduled chat messages are unsupported and refuse cleanly without
-issuing Telegram API calls.
+issuing Telegram API calls. Telegram is also excluded from internal owner
+hand-over notification channels
+(`project/instrukt/spec/feature/company/visitor-assistance`).
 
 ### Telegram call cost
 
 Every Telegram Bot API request is counted under its caller through the outside
 gate (`sdlc/policy/outside-call-cost`).
 
-- **Startup:** One bot-identity check per declared connector (plus webhook
-  status check if needed).
+- **Startup:** One bot-identity check per declared connector.
 - **Idle polling:** One long-poll request per poll window per declared
   connector while waiting for updates; zero background directory or history
   scans.
 - **Per addressed turn:** Zero admission lookup calls, zero history-read
-  calls, optional file-metadata plus download calls only for attachments on
-  admitted messages, best-effort periodic typing indicator calls while
-  working, and one send call per posted reply part.
+  calls, optional file-metadata plus download calls only when attachments are
+  fetched for an admitted message, best-effort periodic typing indicator calls
+  when active, and one send call per posted reply part.
 
 ## Known caveats
 
@@ -166,10 +183,6 @@ gate (`sdlc/policy/outside-call-cost`).
   the split; plain-text fallback guarantees delivery if markup is rejected.
 - Group, supergroup, and channel chats are ignored in this scope; only 1:1
   private chats with the bot address the agent.
-- Until the downstream public help-desk flow introduces stranger admission
-  behind the email wall, current `members` and `admins_only` policies refuse
-  every Telegram sender because Telegram provides no company workspace
-  directory.
 
 ## Use cases
 
@@ -183,10 +196,10 @@ But when Telegram refuses the declared bot token or reports a conflicting consum
 Then that connector's failure is visible to the operator and the company's other work continues
 ```
 
-### UC-TG3: Fail closed under current company admission policies
+### UC-TG3: Fail closed under workspace-only admission policies
 
 ```gherkin
-Given a company's Telegram connector operates under current members-only or administrators-only admission
+Given a company's Telegram connector operates under members-only or administrators-only admission
 When a Telegram user sends a private message with an attachment to the bot
 Then the connector refuses the sender as not one of the company's own
 And no attachment on that message is fetched from Telegram
@@ -200,10 +213,22 @@ When both connectors receive private messages and one encounters a Telegram rate
 Then each connector keeps its own bot identity and rate-limit waits and posts through its own Telegram bot without colliding with the other
 ```
 
+### UC-TG6: Converse privately with a company's public help desk on Telegram
+
+```gherkin
+Given a company declares a Telegram connector configured for public visitor assistance
+When a person sends a private message to the company's Telegram bot, including an initial start message
+Then the message addresses the company's public visitor assistance without requiring a bot mention and preserves the sender's stable numeric Telegram identity across returning messages
+And formatted replies post back strictly into that private chat, splitting cleanly in order within Telegram's per-message length limit
+When they edit an earlier message, another bot sends a message, or someone writes in a group chat
+Then none of those starts a turn
+```
+
 ## See Also
 
 - [project/instrukt/spec/domain/company](../../domain/company.md)
 - [project/instrukt/spec/feature/company/conversations](conversations.md)
+- [project/instrukt/spec/feature/company/visitor-assistance](visitor-assistance.md)
 - [project/instrukt/spec/feature/company/message-attachments](message-attachments.md)
 - [project/instrukt/spec/feature/company/slack-connector](slack-connector.md)
 - [project/instrukt/spec/feature/company/teams-conversations](teams-conversations.md)
