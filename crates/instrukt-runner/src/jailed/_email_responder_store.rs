@@ -347,44 +347,6 @@ pub fn record_email_skipped_automated(
     })
 }
 
-/// Counts confirmed automatic sends (`status = 'sent'`) to `sender_email` for
-/// `(company, responder_key, mailbox)` at or after `since`, used to bound
-/// headerless auto-responder reply loops in `send` mode.
-pub fn count_recent_email_sends_for_sender(
-    helpdesk: &HelpdeskStore,
-    company: &ProjectSlug,
-    responder_key: &str,
-    mailbox: &str,
-    sender_email: &str,
-    since: Timestamp,
-) -> Result<u64, StateError> {
-    let mailbox_norm = mailbox.trim().to_lowercase();
-    let sender_norm = sender_email.trim().to_lowercase();
-    let since_str = since.to_string();
-    let count = helpdesk.read(|conn, path| {
-        conn.query_row(
-            "SELECT COUNT(*)
-             FROM email_responder_messages
-             WHERE company = ?1
-               AND responder_key = ?2
-               AND mailbox = ?3
-               AND lower(sender_email) = ?4
-               AND status = 'sent'
-               AND COALESCE(sent_at, updated_at) >= ?5",
-            params![
-                company.as_str(),
-                responder_key,
-                mailbox_norm,
-                sender_norm,
-                since_str,
-            ],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(state::sql(path))
-    })?;
-    Ok(u64::try_from(count.unwrap_or(0)).unwrap_or(0))
-}
-
 /// Reads the last saved sweep cursor for `(company, responder_key)`.
 pub fn load_email_responder_cursor(
     helpdesk: &HelpdeskStore,

@@ -33,12 +33,6 @@ pub enum StaffAlertKind {
         findings_count: usize,
         sent_by_hard_switch: bool,
     },
-    /// Automatic send suppressed because the same sender reached the rolling
-    /// automatic-send loop cap; reply was kept as a draft for staff review.
-    AutoSendLoopSuppressed {
-        recent_sends: u64,
-        window_hours: u64,
-    },
 }
 
 /// Strictly metadata-only staff alert payload (no subject, no body, no raw
@@ -85,18 +79,6 @@ impl StaffAlert {
                 };
                 lines.push(format!(
                     "Status: second review assessment retained {findings_count} finding(s); reply was {delivery}."
-                ));
-            }
-            StaffAlertKind::AutoSendLoopSuppressed {
-                recent_sends,
-                window_hours,
-            } => {
-                lines.push(format!(
-                    "Automatic email send paused for company `{}` mailbox `{}` (responder `{}`).",
-                    self.company, self.mailbox, self.responder_key
-                ));
-                lines.push(format!(
-                    "Status: sender already received {recent_sends} automatic send(s) within the last {window_hours}h; reply was saved as a draft to prevent an automated reply loop."
                 ));
             }
         }

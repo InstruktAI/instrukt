@@ -149,18 +149,16 @@ drafts.
   outside the jail sends the finalized draft through the company's declared
   mailbox MCP server so the jailed agent remains restricted strictly to
   creating drafts in both modes.
-- **Automated-mail and reply-loop protection:** Self-originated messages (from
-  the responder's own mailbox or the company's outbound email address), RFC 3834
+- **Automated-mail suppression:** Self-originated messages (from the
+  responder's own mailbox or the company's outbound email address), RFC 3834
   auto-generated/auto-replied/bulk/mailing-list/DSN messages (`Auto-Submitted`,
   `Precedence`, `X-Auto-Response-Suppress`, `X-Autoreply`, `X-Autorespond`,
   `List-Id`, `List-Unsubscribe`, empty `Return-Path: <>`), and standard
   non-human/bounce/no-reply sender addresses (`mailer-daemon`, `postmaster`,
   `noreply`, `no-reply`, `bounce`, etc.) are suppressed deterministically before
-  jailed drafting or sending. In addition, `send` mode bounds automatic sends to
-  the same external sender within a rolling 24-hour window (3 sends max); if an
-  unflagged auto-acknowledger exceeds that cap, the reply is kept as a draft and
-  staff receive a metadata-only loop-protection alert while ordinary human
-  correspondence retains unconditional hard-switch sending.
+  jailed drafting or sending so automated exchanges do not loop, while
+  non-automated human correspondence follows the hard delivery switch
+  unconditionally.
 
 ## Use cases
 

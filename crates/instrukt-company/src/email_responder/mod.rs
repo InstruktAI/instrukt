@@ -39,9 +39,9 @@ use instrukt_runner::jailed::{
     ActivitySink, CompanyMcpToolExecutor, ContainerDriver, DockerContainerDriver, EMAIL_DRAFT_TOOL,
     EMAIL_REVIEW_VERDICT_TOOL, EmailMessageStatus, HelpdeskStore, JailedRuntime, McpToolExecutor,
     NullActivitySink, RecordDraftedEmail, RecordUnsafeEmail, ReviewVerdictKind, TurnAdmission,
-    count_recent_email_sends_for_sender, load_email_responder_cursor, load_email_responder_message,
-    record_email_drafted, record_email_screened_unsafe, record_email_sent,
-    record_email_skipped_automated, resolve_jailed_procedure, save_email_responder_cursor,
+    load_email_responder_cursor, load_email_responder_message, record_email_drafted,
+    record_email_screened_unsafe, record_email_sent, record_email_skipped_automated,
+    resolve_jailed_procedure, save_email_responder_cursor,
 };
 use jiff::Timestamp;
 
@@ -63,15 +63,6 @@ pub use _sanitize::{
 };
 
 const SCREENING_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Rolling window (hours) for the per-sender automatic-send loop guard in
-/// `send` mode.
-pub const AUTO_SEND_LOOP_WINDOW_HOURS: u64 = 24;
-
-/// Maximum automatic sends permitted to the same external sender within
-/// [`AUTO_SEND_LOOP_WINDOW_HOURS`] before further replies stay drafted and
-/// alert staff (prevents unbounded loops with headerless auto-acknowledgers).
-pub const MAX_AUTO_SENDS_PER_SENDER_24H: u64 = 3;
 
 /// Injectable runtime dependencies for inbound email answering (production uses
 /// Docker + real company MCP + `TextScreening` + real connector/SMTP alerts;
@@ -276,11 +267,6 @@ fn company_outbound_addresses(company: &AdmittedCompany) -> Vec<String> {
     addrs
 }
 
-fn auto_send_window_start(now: Timestamp) -> Timestamp {
-    let secs = i64::try_from(AUTO_SEND_LOOP_WINDOW_HOURS.saturating_mul(3600)).unwrap_or(86_400);
-    Timestamp::from_second(now.as_second().saturating_sub(secs)).unwrap_or(now)
-}
-
 /// Processes a single incoming email for one admitted shared-mailbox responder.
 pub fn process_inbound_message(
     home: &Home,
@@ -330,18 +316,6 @@ pub fn process_inbound_message(
                         responder.key.as_str(),
                         &responder.mailbox,
                     )? {
-                        return Ok(ProcessedEmailOutcome::SkippedAlreadyDrafted);
-                    }
-                    let recent_sends = count_recent_email_sends_for_sender(
-                        &helpdesk,
-                        &company.name,
-                        responder.key.as_str(),
-                        &responder.mailbox,
-                        &existing.sender_email,
-                        auto_send_window_start(now),
-                    )
-                    .map_err(|e| format!("failed to check recent automatic send count: {e}"))?;
-                    if recent_sends >= MAX_AUTO_SENDS_PER_SENDER_24H {
                         return Ok(ProcessedEmailOutcome::SkippedAlreadyDrafted);
                     }
                     let send_key = idempotency_key(
@@ -666,8 +640,7 @@ pub fn process_inbound_message(
 
     // 8. Unconditional hard delivery switch (`UC-IMA3`):
     //    Revalidate committed authority immediately before sending; send
-    //    deterministically outside the jail independently of review findings,
-    //    subject only to the per-sender 24h automated-loop guard.
+    //    deterministically outside the jail independently of review findings.
     let mut sent = false;
     if responder.mode == EmailResponderMode::Send
         && committed_send_still_authorized(
@@ -677,79 +650,35 @@ pub fn process_inbound_message(
             &responder.mailbox,
         )?
     {
-        let send_now = (deps.clock)();
-        let recent_sends = count_recent_email_sends_for_sender(
+        let send_key = idempotency_key(
+            &company.name,
+            responder.key.as_str(),
+            &responder.mailbox,
+            &sanitized.id,
+            "send",
+        );
+        deps.mailbox_mcp.send_draft(
+            home,
+            &company.name,
+            responder,
+            &SendDraftRequest {
+                mailbox: &responder.mailbox,
+                draft_id: &draft_id,
+                thread_id: &sanitized.thread_id,
+                idempotency_key: &send_key,
+            },
+            meter,
+        )?;
+        record_email_sent(
             &helpdesk,
             &company.name,
             responder.key.as_str(),
             &responder.mailbox,
-            &sanitized.from,
-            auto_send_window_start(send_now),
+            &sanitized.id,
+            (deps.clock)(),
         )
-        .map_err(|e| format!("failed to check recent automatic send count: {e}"))?;
-        if recent_sends >= MAX_AUTO_SENDS_PER_SENDER_24H {
-            let alert = StaffAlert {
-                company: company.name.to_string(),
-                responder_key: responder.key.to_string(),
-                mailbox: responder.mailbox.clone(),
-                provider_message_id: sanitized.id.clone(),
-                thread_id: sanitized.thread_id.clone(),
-                sender_email: Some(sanitized.from.clone()),
-                received_at: sanitized.received_at.clone(),
-                kind: StaffAlertKind::AutoSendLoopSuppressed {
-                    recent_sends,
-                    window_hours: AUTO_SEND_LOOP_WINDOW_HOURS,
-                },
-            };
-            let alert_ctx = AlertDeliveryContext {
-                home,
-                env,
-                company,
-                responder,
-                meter,
-                now: send_now,
-            };
-            if let Err(err) = deps.alerts.notify(&alert_ctx, &alert) {
-                tracing::warn!(
-                    target: "instrukt_company",
-                    event = "email_responder_loop_alert_failed",
-                    company = %company.name,
-                    responder = %responder.key,
-                    error = %err,
-                    "failed to notify staff of suppressed automated send loop"
-                );
-            }
-        } else {
-            let send_key = idempotency_key(
-                &company.name,
-                responder.key.as_str(),
-                &responder.mailbox,
-                &sanitized.id,
-                "send",
-            );
-            deps.mailbox_mcp.send_draft(
-                home,
-                &company.name,
-                responder,
-                &SendDraftRequest {
-                    mailbox: &responder.mailbox,
-                    draft_id: &draft_id,
-                    thread_id: &sanitized.thread_id,
-                    idempotency_key: &send_key,
-                },
-                meter,
-            )?;
-            record_email_sent(
-                &helpdesk,
-                &company.name,
-                responder.key.as_str(),
-                &responder.mailbox,
-                &sanitized.id,
-                (deps.clock)(),
-            )
-            .map_err(|e| format!("failed to record email send receipt: {e}"))?;
-            sent = true;
-        }
+        .map_err(|e| format!("failed to record email send receipt: {e}"))?;
+        sent = true;
     }
 
     // Surface unresolved 2nd-review findings to staff without overriding delivery.

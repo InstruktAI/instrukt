@@ -1916,11 +1916,11 @@ fn helpdesk_db_v3_migrates_forward_to_v4_and_supports_email_responder_gdpr_expor
 }
 
 // ---------------------------------------------------------------------
-// Automated / self-originated suppression & 24h per-sender loop cap
+// Automated / self-originated suppression with unconditional human sends
 // ---------------------------------------------------------------------
 
 #[test]
-fn send_mode_suppresses_automated_mail_and_caps_headerless_reply_loops() -> TestResult {
+fn send_mode_suppresses_automated_mail_while_sending_human_replies_unconditionally() -> TestResult {
     let mcp_server = LoopbackMailboxMcpServer::start(vec![
         json!({
             "id": "msg-self",
@@ -2042,16 +2042,15 @@ fn send_mode_suppresses_automated_mail_and_caps_headerless_reply_loops() -> Test
         ]
     );
 
-    // 2. A headerless auto-acknowledger using a normal-looking sender address
-    //    is bounded at 3 automatic sends in 24h; the 4th message stays drafted
-    //    and triggers a metadata-only loop-suppression staff alert.
+    // 2. Non-automated human correspondence in an ongoing exchange follows the
+    //    hard delivery switch unconditionally with no send cap override.
     for i in 1..=4 {
         let msg = RawInboundEmail {
-            id: format!("msg-loop-{i}"),
-            thread_id: format!("thr-loop-{i}"),
-            from: "tickets@headerless-supplier.example".into(),
-            subject: format!("LOOP_SUBJECT_CANARY_{i}"),
-            text: Some(format!("LOOP_BODY_CANARY_{i} Thank you for contacting us.")),
+            id: format!("msg-human-{i}"),
+            thread_id: format!("thr-human-{i}"),
+            from: "buyer@customer.example".into(),
+            subject: format!("Follow-up #{i}"),
+            text: Some(format!("Question #{i} about my order.")),
             html: None,
             received_at: Some("2026-12-21T15:10:00Z".into()),
             attachment_count: 0,
@@ -2067,33 +2066,13 @@ fn send_mode_suppresses_automated_mail_and_caps_headerless_reply_loops() -> Test
             &deps,
             &harness.meter,
         )?;
-        if i <= 3 {
-            assert!(
-                matches!(out, ProcessedEmailOutcome::Sent { .. }),
-                "send #{i} within cap must proceed, got {out:?}"
-            );
-        } else {
-            assert!(
-                matches!(out, ProcessedEmailOutcome::Drafted { .. }),
-                "send #4 exceeding 24h cap must stay drafted, got {out:?}"
-            );
-        }
+        assert!(
+            matches!(out, ProcessedEmailOutcome::Sent { .. }),
+            "human reply #{i} must send unconditionally in send mode, got {out:?}"
+        );
     }
-    assert_eq!(mcp_server.calls_for("send_draft").len(), 3);
+    assert_eq!(mcp_server.calls_for("send_draft").len(), 4);
     assert_eq!(mcp_server.calls_for("create_reply_draft").len(), 4);
-
-    let recorded_alerts = alerts.alerts.lock().map(|g| g.clone()).unwrap_or_default();
-    assert_eq!(recorded_alerts.len(), 1);
-    assert_eq!(
-        recorded_alerts[0].kind,
-        StaffAlertKind::AutoSendLoopSuppressed {
-            recent_sends: 3,
-            window_hours: 24,
-        }
-    );
-    let rendered = recorded_alerts[0].render_metadata_only();
-    assert!(rendered.contains("orders@acme.example"));
-    assert!(!rendered.contains("LOOP_SUBJECT_CANARY"));
-    assert!(!rendered.contains("LOOP_BODY_CANARY"));
+    assert!(alerts.alerts.lock().map(|g| g.is_empty()).unwrap_or(false));
     Ok(())
 }
