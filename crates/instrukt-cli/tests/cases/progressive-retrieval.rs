@@ -1608,10 +1608,9 @@ fn jailed_command_proxy_retrieves_only_public_docs_and_suppresses_local_paths() 
     use instrukt_core::home::Home;
     use instrukt_core::ids::{ProjectSlug, SnippetId};
     use instrukt_runner::jailed::{
-        CompanyMcpToolExecutor, NullActivitySink, ProxyCallRequest, ProxyContext,
-        dispatch_tool_call,
+        CompanyMcpToolExecutor, HelpdeskStore, NullActivitySink, ProxyCallRequest, ProxyContext,
+        dispatch_tool_call, helpdesk_store,
     };
-    use instrukt_runner::state::RunnerState;
     use std::sync::Arc;
 
     let env = TestEnv::new();
@@ -1721,7 +1720,6 @@ fn jailed_command_proxy_retrieves_only_public_docs_and_suppresses_local_paths() 
     sync(&env, &acme);
 
     let home = Home::at_user_home(env.home().to_path_buf());
-    let state = RunnerState::new(&home);
     let runtime_env = Env::from_pairs(Vec::<(String, String)>::new());
     let proc_id = SnippetId::parse("project/company-acme/procedure/help").unwrap();
     let jail = JailSpec {
@@ -1745,17 +1743,19 @@ fn jailed_command_proxy_retrieves_only_public_docs_and_suppresses_local_paths() 
     let sink = NullActivitySink;
     let clock = || jiff::Timestamp::from_second(1_760_000_000).unwrap();
 
-    // Seed parent conversation/turn rows so pre-execution audit rows succeed.
-    state
-        .write::<_, instrukt_runner::state::StateError>(|tx| {
+    let helpdesk = HelpdeskStore::new(&home);
+    // Seed parent conversation/turn rows in state/helpdesk.db so pre-execution audit rows succeed.
+    {
+        let mut db = instrukt_core::state_db::StoreDb::open(&helpdesk_store(&home)).unwrap();
+        db.write(|tx| -> Result<(), instrukt_core::state_db::StoreError> {
             tx.execute(
-                "INSERT INTO jailed_conversations (id, company, procedure_id, principal_kind, principal_id, status, created_at, updated_at)
+                "INSERT INTO helpdesk_conversations (id, company, procedure_id, principal_kind, principal_id, status, created_at, updated_at)
                  VALUES ('conv_dr17', 'acme', 'project/company-acme/procedure/help', 'visitor', 'v1', 'active', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
                 [],
             )
             .unwrap();
             tx.execute(
-                "INSERT INTO jailed_turns (id, conversation_id, ordinal, request_id, input_text, status, created_at)
+                "INSERT INTO helpdesk_turns (id, conversation_id, ordinal, request_id, input_text, status, created_at)
                  VALUES ('turn_dr17', 'conv_dr17', 1, 'req_1', 'hello', 'running', '2026-01-01T00:00:00Z')",
                 [],
             )
@@ -1763,11 +1763,13 @@ fn jailed_command_proxy_retrieves_only_public_docs_and_suppresses_local_paths() 
             Ok(())
         })
         .unwrap();
+    }
 
+    let handover_slot = std::sync::Mutex::new(None);
     let ctx = ProxyContext {
         home: &home,
         env: &runtime_env,
-        state: &state,
+        helpdesk: &helpdesk,
         company: &company_slug,
         company_dir: &company_dir,
         procedure_id: &proc_id,
@@ -1778,7 +1780,9 @@ fn jailed_command_proxy_retrieves_only_public_docs_and_suppresses_local_paths() 
         attempt: 1,
         provider: "openrouter",
         model: "google/gemini-2.5-flash",
+        verified_email: None,
         verified_customer: None,
+        handover_slot: &handover_slot,
         mcp_executor: &mcp_exec,
         meter: None,
         activity: &sink,

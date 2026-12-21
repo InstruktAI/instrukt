@@ -1,11 +1,14 @@
-//! Durable SQLite persistence for jailed conversations, turns, audited tool
-//! steps, and provider failure episodes inside `state/instrukt.db` (ADR 0003).
+//! Durable SQLite persistence for stranger-facing help-desk conversations,
+//! turns, and audited tool steps inside `state/helpdesk.db` (ADR-0013), plus
+//! deduplicated provider failure episodes in `state/instrukt.db` so episode
+//! opening stays atomic with `OperatorAttentionRequested` in `events`.
 
 use instrukt_core::ids::{ProjectSlug, SnippetId};
 use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use super::_helpdesk_db::HelpdeskStore;
 use crate::events::{EmissionContext, EventHomeOwner, OperatorAttentionRequested};
 use crate::standing::BindingHome;
 use crate::state::{self, RunnerState, StateError};
@@ -63,7 +66,7 @@ impl FailureEpisodeKind {
     }
 }
 
-/// Stored conversation metadata row from `jailed_conversations`.
+/// Stored conversation metadata row from `helpdesk_conversations`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JailedConversationRecord {
     pub id: String,
@@ -77,7 +80,7 @@ pub struct JailedConversationRecord {
     pub updated_at: String,
 }
 
-/// Stored turn row from `jailed_turns`.
+/// Stored turn row from `helpdesk_turns`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JailedTurnRecord {
     pub id: String,
@@ -95,7 +98,7 @@ pub struct JailedTurnRecord {
     pub completed_at: Option<String>,
 }
 
-/// Stored step & call audit row from `jailed_steps`.
+/// Stored step & call audit row from `helpdesk_steps`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JailedStepRecord {
     pub id: i64,
@@ -118,7 +121,8 @@ pub struct JailedStepRecord {
     pub completed_at: Option<String>,
 }
 
-/// Open or closed jailed provider failure episode from `jailed_failure_episodes`.
+/// Open or closed jailed provider failure episode from `jailed_failure_episodes`
+/// in `state/instrukt.db`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailureEpisode {
     pub company: ProjectSlug,
@@ -133,7 +137,7 @@ pub struct FailureEpisode {
     pub updated_at: String,
 }
 
-/// Input required to open a new pre-execution audit step in `jailed_steps`.
+/// Input required to open a new pre-execution audit step in `helpdesk_steps`.
 pub struct NewStepAudit<'a> {
     pub conversation_id: &'a str,
     pub turn_id: &'a str,
@@ -164,14 +168,14 @@ pub(crate) struct NewConversation<'a> {
 }
 
 pub(crate) fn insert_conversation(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     conv: &NewConversation<'_>,
 ) -> Result<(), StateError> {
     let ts = conv.now.to_string();
-    state.write(|tx| {
+    helpdesk.write(|tx| {
         let path = state::db_path(tx);
         tx.execute(
-            "INSERT INTO jailed_conversations
+            "INSERT INTO helpdesk_conversations
                  (id, company, procedure_id, principal_kind, principal_id, verified_email, status, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?7)",
             params![
@@ -190,84 +194,39 @@ pub(crate) fn insert_conversation(
 }
 
 pub(crate) fn load_conversation(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     id: &str,
 ) -> Result<Option<JailedConversationRecord>, StateError> {
-    state
+    helpdesk
         .read(|conn, path| {
             let row = conn
                 .query_row(
                     "SELECT id, company, procedure_id, principal_kind, principal_id,
                             verified_email, status, created_at, updated_at
-                     FROM jailed_conversations
+                     FROM helpdesk_conversations
                      WHERE id = ?1",
                     params![id],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, Option<String>>(5)?,
-                            r.get::<_, String>(6)?,
-                            r.get::<_, String>(7)?,
-                            r.get::<_, String>(8)?,
-                        ))
-                    },
+                    row_to_raw_conversation,
                 )
                 .optional()
                 .map_err(state::sql(path))?;
-            let Some((
-                id,
-                company_raw,
-                procedure_raw,
-                principal_kind_raw,
-                principal_id,
-                verified_email,
-                status,
-                created_at,
-                updated_at,
-            )) = row
-            else {
-                return Ok(None);
-            };
-            let company = ProjectSlug::parse(&company_raw).map_err(|e| state::invalid(path, e))?;
-            let procedure_id =
-                SnippetId::parse(&procedure_raw).map_err(|e| state::invalid(path, e))?;
-            let principal_kind = PrincipalKind::parse(&principal_kind_raw).ok_or_else(|| {
-                state::invalid(
-                    path,
-                    format!("invalid principal_kind `{principal_kind_raw}`"),
-                )
-            })?;
-            Ok(Some(JailedConversationRecord {
-                id,
-                company,
-                procedure_id,
-                principal_kind,
-                principal_id,
-                verified_email,
-                status,
-                created_at,
-                updated_at,
-            }))
+            row.map(|r| parse_conversation(path, r)).transpose()
         })
         .map(|opt| opt.flatten())
 }
 
 pub(crate) fn find_turn_by_request(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     conversation_id: &str,
     request_id: &str,
 ) -> Result<Option<JailedTurnRecord>, StateError> {
-    state
+    helpdesk
         .read(|conn, path| {
             conn.query_row(
                 "SELECT id, conversation_id, ordinal, request_id, verified_email,
                         input_text, reply_text, provider, model, status, error_summary,
                         created_at, completed_at
-                 FROM jailed_turns
+                 FROM helpdesk_turns
                  WHERE conversation_id = ?1 AND request_id = ?2",
                 params![conversation_id, request_id],
                 row_to_turn,
@@ -278,8 +237,23 @@ pub(crate) fn find_turn_by_request(
         .map(|opt| opt.flatten())
 }
 
+pub(crate) fn is_turn_running(helpdesk: &HelpdeskStore, turn_id: &str) -> Result<bool, StateError> {
+    Ok(helpdesk
+        .read(|conn, path| {
+            let running: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM helpdesk_turns WHERE id = ?1 AND status = 'running')",
+                    params![turn_id],
+                    |r| r.get(0),
+                )
+                .map_err(state::sql(path))?;
+            Ok(running)
+        })?
+        .unwrap_or(false))
+}
+
 pub(crate) fn create_turn(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     turn_id: &str,
     conversation_id: &str,
     request_id: &str,
@@ -288,17 +262,17 @@ pub(crate) fn create_turn(
     now: Timestamp,
 ) -> Result<i64, StateError> {
     let ts = now.to_string();
-    state.write(|tx| {
+    helpdesk.write(|tx| {
         let path = state::db_path(tx);
         let ordinal: i64 = tx
             .query_row(
-                "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM jailed_turns WHERE conversation_id = ?1",
+                "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM helpdesk_turns WHERE conversation_id = ?1",
                 params![conversation_id],
                 |r| r.get(0),
             )
             .map_err(state::sql(&path))?;
         tx.execute(
-            "INSERT INTO jailed_turns
+            "INSERT INTO helpdesk_turns
                  (id, conversation_id, ordinal, request_id, verified_email, input_text, status, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)",
             params![
@@ -313,7 +287,7 @@ pub(crate) fn create_turn(
         )
         .map_err(state::sql(&path))?;
         tx.execute(
-            "UPDATE jailed_conversations SET updated_at = ?2 WHERE id = ?1",
+            "UPDATE helpdesk_conversations SET updated_at = ?2 WHERE id = ?1",
             params![conversation_id, ts],
         )
         .map_err(state::sql(&path))?;
@@ -322,39 +296,43 @@ pub(crate) fn create_turn(
 }
 
 pub(crate) fn reopen_failed_turn(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     turn_id: &str,
     conversation_id: &str,
     now: Timestamp,
-) -> Result<u32, StateError> {
+) -> Result<Option<u32>, StateError> {
     let ts = now.to_string();
-    state.write(|tx| {
+    helpdesk.write(|tx| {
         let path = state::db_path(tx);
+        let updated = tx
+            .execute(
+                "UPDATE helpdesk_turns
+                 SET status = 'running', error_summary = NULL, completed_at = NULL
+                 WHERE id = ?1 AND status = 'failed'",
+                params![turn_id],
+            )
+            .map_err(state::sql(&path))?;
+        if updated != 1 {
+            return Ok(None);
+        }
         let max_attempt: i64 = tx
             .query_row(
-                "SELECT COALESCE(MAX(attempt), 0) FROM jailed_steps WHERE turn_id = ?1",
+                "SELECT COALESCE(MAX(attempt), 0) FROM helpdesk_steps WHERE turn_id = ?1",
                 params![turn_id],
                 |r| r.get(0),
             )
             .map_err(state::sql(&path))?;
         tx.execute(
-            "UPDATE jailed_turns
-             SET status = 'running', error_summary = NULL, completed_at = NULL
-             WHERE id = ?1 AND status = 'failed'",
-            params![turn_id],
-        )
-        .map_err(state::sql(&path))?;
-        tx.execute(
-            "UPDATE jailed_conversations SET updated_at = ?2 WHERE id = ?1",
+            "UPDATE helpdesk_conversations SET updated_at = ?2 WHERE id = ?1",
             params![conversation_id, ts],
         )
         .map_err(state::sql(&path))?;
-        Ok(u32::try_from(max_attempt).unwrap_or(0))
+        Ok(Some(u32::try_from(max_attempt).unwrap_or(0)))
     })
 }
 
 pub(crate) fn complete_turn(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     turn_id: &str,
     conversation_id: &str,
     reply_text: &str,
@@ -363,10 +341,10 @@ pub(crate) fn complete_turn(
     now: Timestamp,
 ) -> Result<(), StateError> {
     let ts = now.to_string();
-    state.write(|tx| {
+    helpdesk.write(|tx| {
         let path = state::db_path(tx);
         tx.execute(
-            "UPDATE jailed_turns
+            "UPDATE helpdesk_turns
              SET status = 'completed', reply_text = ?2, provider = ?3, model = ?4,
                  error_summary = NULL, completed_at = ?5
              WHERE id = ?1",
@@ -374,7 +352,7 @@ pub(crate) fn complete_turn(
         )
         .map_err(state::sql(&path))?;
         tx.execute(
-            "UPDATE jailed_conversations SET updated_at = ?2 WHERE id = ?1",
+            "UPDATE helpdesk_conversations SET updated_at = ?2 WHERE id = ?1",
             params![conversation_id, ts],
         )
         .map_err(state::sql(&path))?;
@@ -383,24 +361,24 @@ pub(crate) fn complete_turn(
 }
 
 pub(crate) fn fail_turn(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     turn_id: &str,
     conversation_id: &str,
     error_summary: &str,
     now: Timestamp,
 ) -> Result<(), StateError> {
     let ts = now.to_string();
-    state.write(|tx| {
+    helpdesk.write(|tx| {
         let path = state::db_path(tx);
         tx.execute(
-            "UPDATE jailed_turns
+            "UPDATE helpdesk_turns
              SET status = 'failed', error_summary = ?2, completed_at = ?3
              WHERE id = ?1",
             params![turn_id, error_summary, ts],
         )
         .map_err(state::sql(&path))?;
         tx.execute(
-            "UPDATE jailed_conversations SET updated_at = ?2 WHERE id = ?1",
+            "UPDATE helpdesk_conversations SET updated_at = ?2 WHERE id = ?1",
             params![conversation_id, ts],
         )
         .map_err(state::sql(&path))?;
@@ -411,15 +389,15 @@ pub(crate) fn fail_turn(
 /// Inserts a step/audit row BEFORE executing a proxied command (or recording a refusal).
 /// If this fails, the caller must refuse execution so no unlogged call ever runs.
 pub(crate) fn insert_step_audit(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     step: &NewStepAudit<'_>,
 ) -> Result<i64, StateError> {
     let ts = step.now.to_string();
     let completed_at = (step.outcome != "pending").then_some(ts.as_str());
-    state.write(|tx| {
+    helpdesk.write(|tx| {
         let path = state::db_path(tx);
         tx.execute(
-            "INSERT INTO jailed_steps
+            "INSERT INTO helpdesk_steps
                  (conversation_id, turn_id, attempt, ordinal, company, procedure_id,
                   verified_email, provider, model, tool_kind, tool_target, arguments_json,
                   decision, outcome, result_text, created_at, completed_at)
@@ -450,17 +428,17 @@ pub(crate) fn insert_step_audit(
 }
 
 pub(crate) fn finish_step_audit(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     step_id: i64,
     outcome: &str,
     result_text: &str,
     now: Timestamp,
 ) -> Result<(), StateError> {
     let ts = now.to_string();
-    state.write(|tx| {
+    helpdesk.write(|tx| {
         let path = state::db_path(tx);
         tx.execute(
-            "UPDATE jailed_steps
+            "UPDATE helpdesk_steps
              SET outcome = ?2, result_text = ?3, completed_at = ?4
              WHERE id = ?1",
             params![step_id, outcome, result_text, ts],
@@ -471,17 +449,17 @@ pub(crate) fn finish_step_audit(
 }
 
 pub(crate) fn load_turns(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     conversation_id: &str,
 ) -> Result<Vec<JailedTurnRecord>, StateError> {
-    Ok(state
+    Ok(helpdesk
         .read(|conn, path| {
             let mut stmt = conn
                 .prepare(
                     "SELECT id, conversation_id, ordinal, request_id, verified_email,
                             input_text, reply_text, provider, model, status, error_summary,
                             created_at, completed_at
-                     FROM jailed_turns
+                     FROM helpdesk_turns
                      WHERE conversation_id = ?1
                      ORDER BY ordinal ASC",
                 )
@@ -496,49 +474,203 @@ pub(crate) fn load_turns(
         .unwrap_or_default())
 }
 
+/// Loads at most `limit` newest completed turns for `conversation_id`, ordered
+/// newest-first (`ordinal DESC`) for bounded `(user, assistant)` replay.
+pub(crate) fn load_recent_completed_turns(
+    helpdesk: &HelpdeskStore,
+    conversation_id: &str,
+    limit: usize,
+) -> Result<Vec<JailedTurnRecord>, StateError> {
+    let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+    Ok(helpdesk
+        .read(|conn, path| {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, conversation_id, ordinal, request_id, verified_email,
+                            input_text, reply_text, provider, model, status, error_summary,
+                            created_at, completed_at
+                     FROM helpdesk_turns
+                     WHERE conversation_id = ?1 AND status = 'completed'
+                     ORDER BY ordinal DESC
+                     LIMIT ?2",
+                )
+                .map_err(state::sql(path))?;
+            let rows = stmt
+                .query_map(params![conversation_id, limit_i64], row_to_turn)
+                .map_err(state::sql(path))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(state::sql(path))?;
+            Ok(rows)
+        })?
+        .unwrap_or_default())
+}
+
 pub(crate) fn load_steps_for_conversation(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     conversation_id: &str,
 ) -> Result<Vec<JailedStepRecord>, StateError> {
     query_steps(
-        state,
+        helpdesk,
         "WHERE conversation_id = ?1 ORDER BY id ASC",
         params![conversation_id],
     )
 }
 
 pub(crate) fn load_steps_for_turn(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     turn_id: &str,
 ) -> Result<Vec<JailedStepRecord>, StateError> {
     query_steps(
-        state,
+        helpdesk,
         "WHERE turn_id = ?1 ORDER BY id ASC",
         params![turn_id],
     )
 }
 
 pub(crate) fn load_audit_log(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
     procedure_id: Option<&SnippetId>,
 ) -> Result<Vec<JailedStepRecord>, StateError> {
     match procedure_id {
         Some(proc_id) => query_steps(
-            state,
+            helpdesk,
             "WHERE company = ?1 AND procedure_id = ?2 ORDER BY id ASC",
             params![company.as_str(), proc_id.as_str()],
         ),
         None => query_steps(
-            state,
+            helpdesk,
             "WHERE company = ?1 ORDER BY id ASC",
             params![company.as_str()],
         ),
     }
 }
 
+pub(super) type RawConversation = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+);
+
+pub(super) fn row_to_raw_conversation(
+    r: &instrukt_core::state_db::rusqlite::Row<'_>,
+) -> instrukt_core::state_db::rusqlite::Result<RawConversation> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+    ))
+}
+
+pub(super) fn parse_conversation(
+    path: &std::path::Path,
+    row: RawConversation,
+) -> Result<JailedConversationRecord, StateError> {
+    let company = ProjectSlug::parse(&row.1).map_err(|e| state::invalid(path, e))?;
+    let procedure_id = SnippetId::parse(&row.2).map_err(|e| state::invalid(path, e))?;
+    let principal_kind = PrincipalKind::parse(&row.3)
+        .ok_or_else(|| state::invalid(path, format!("invalid principal_kind `{}`", row.3)))?;
+    Ok(JailedConversationRecord {
+        id: row.0,
+        company,
+        procedure_id,
+        principal_kind,
+        principal_id: row.4,
+        verified_email: row.5,
+        status: row.6,
+        created_at: row.7,
+        updated_at: row.8,
+    })
+}
+
+pub(super) type RawStep = (
+    i64,
+    String,
+    String,
+    i64,
+    i64,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+);
+
+pub(super) fn row_to_raw_step(
+    r: &instrukt_core::state_db::rusqlite::Row<'_>,
+) -> instrukt_core::state_db::rusqlite::Result<RawStep> {
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        r.get(3)?,
+        r.get(4)?,
+        r.get(5)?,
+        r.get(6)?,
+        r.get(7)?,
+        r.get(8)?,
+        r.get(9)?,
+        r.get(10)?,
+        r.get(11)?,
+        r.get(12)?,
+        r.get(13)?,
+        r.get(14)?,
+        r.get(15)?,
+        r.get(16)?,
+        r.get(17)?,
+    ))
+}
+
+pub(super) fn parse_step(
+    path: &std::path::Path,
+    row: RawStep,
+) -> Result<JailedStepRecord, StateError> {
+    let company = ProjectSlug::parse(&row.5).map_err(|e| state::invalid(path, e))?;
+    let procedure_id = SnippetId::parse(&row.6).map_err(|e| state::invalid(path, e))?;
+    Ok(JailedStepRecord {
+        id: row.0,
+        conversation_id: row.1,
+        turn_id: row.2,
+        attempt: row.3,
+        ordinal: row.4,
+        company,
+        procedure_id,
+        verified_email: row.7,
+        provider: row.8,
+        model: row.9,
+        tool_kind: row.10,
+        tool_target: row.11,
+        arguments_json: row.12,
+        decision: row.13,
+        outcome: row.14,
+        result_text: row.15,
+        created_at: row.16,
+        completed_at: row.17,
+    })
+}
+
 fn query_steps(
-    state: &RunnerState,
+    helpdesk: &HelpdeskStore,
     filter_sql: &str,
     values: impl instrukt_core::state_db::rusqlite::Params,
 ) -> Result<Vec<JailedStepRecord>, StateError> {
@@ -546,68 +678,26 @@ fn query_steps(
         "SELECT id, conversation_id, turn_id, attempt, ordinal, company, procedure_id,
                 verified_email, provider, model, tool_kind, tool_target, arguments_json,
                 decision, outcome, result_text, created_at, completed_at
-         FROM jailed_steps {filter_sql}"
+         FROM helpdesk_steps {filter_sql}"
     );
-    Ok(state
+    Ok(helpdesk
         .read(|conn, path| {
             let mut stmt = conn.prepare(&sql).map_err(state::sql(path))?;
             let raw_rows = stmt
-                .query_map(values, |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, i64>(4)?,
-                        r.get::<_, String>(5)?,
-                        r.get::<_, String>(6)?,
-                        r.get::<_, Option<String>>(7)?,
-                        r.get::<_, String>(8)?,
-                        r.get::<_, String>(9)?,
-                        r.get::<_, String>(10)?,
-                        r.get::<_, String>(11)?,
-                        r.get::<_, String>(12)?,
-                        r.get::<_, String>(13)?,
-                        r.get::<_, String>(14)?,
-                        r.get::<_, Option<String>>(15)?,
-                        r.get::<_, String>(16)?,
-                        r.get::<_, Option<String>>(17)?,
-                    ))
-                })
+                .query_map(values, row_to_raw_step)
                 .map_err(state::sql(path))?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(state::sql(path))?;
             let mut out = Vec::with_capacity(raw_rows.len());
             for row in raw_rows {
-                let company = ProjectSlug::parse(&row.5).map_err(|e| state::invalid(path, e))?;
-                let procedure_id = SnippetId::parse(&row.6).map_err(|e| state::invalid(path, e))?;
-                out.push(JailedStepRecord {
-                    id: row.0,
-                    conversation_id: row.1,
-                    turn_id: row.2,
-                    attempt: row.3,
-                    ordinal: row.4,
-                    company,
-                    procedure_id,
-                    verified_email: row.7,
-                    provider: row.8,
-                    model: row.9,
-                    tool_kind: row.10,
-                    tool_target: row.11,
-                    arguments_json: row.12,
-                    decision: row.13,
-                    outcome: row.14,
-                    result_text: row.15,
-                    created_at: row.16,
-                    completed_at: row.17,
-                });
+                out.push(parse_step(path, row)?);
             }
             Ok(out)
         })?
         .unwrap_or_default())
 }
 
-fn row_to_turn(
+pub(super) fn row_to_turn(
     r: &instrukt_core::state_db::rusqlite::Row<'_>,
 ) -> instrukt_core::state_db::rusqlite::Result<JailedTurnRecord> {
     Ok(JailedTurnRecord {
@@ -636,9 +726,10 @@ pub(crate) struct NewFailureEpisode<'a> {
     pub now: Timestamp,
 }
 
-/// Opens a deduplicated failure episode for `(company, slot_key, kind)` and,
-/// when transitioning from absent or closed into `open`, atomically records one
-/// `OperatorAttentionRequested` (`session: None`) occurrence in the local event log.
+/// Opens a deduplicated failure episode for `(company, slot_key, kind)` in
+/// `state/instrukt.db` and, when transitioning from absent or closed into
+/// `open`, atomically records one `OperatorAttentionRequested` (`session: None`)
+/// occurrence in the local event log.
 /// Returns `Ok(Some(generation))` when a new alert was recorded, `Ok(None)` when
 /// an open episode already suppressed duplicates.
 pub(crate) fn open_failure_episode(
@@ -771,6 +862,25 @@ pub(crate) fn close_failure_episode(
     kind: FailureEpisodeKind,
     now: Timestamp,
 ) -> Result<bool, StateError> {
+    // Lock-free fast-path: healthy visitor turns never acquire
+    // `state/writer.lock` or create `state/instrukt.db` when no matching
+    // failure episode is open (ADR-0013 write/lock isolation).
+    let has_open = state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM jailed_failure_episodes
+                     WHERE company = ?1 AND slot_key = ?2 AND kind = ?3 AND state = 'open'
+                 )",
+                params![company.as_str(), slot_key, kind.as_str()],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(state::sql(path))
+        })?
+        .unwrap_or(false);
+    if !has_open {
+        return Ok(false);
+    }
     let ts = now.to_string();
     state.write(|tx| {
         let path = state::db_path(tx);

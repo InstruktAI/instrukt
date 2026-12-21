@@ -25,7 +25,8 @@ use instrukt_outside::CallMeter;
 use instrukt_runner::jailed::{
     ActivityEvent, AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec, ContainerDriver,
     GatewayRequest, JAILED_ACTIVITY_STREAM, JailedError, JailedRuntime, NullActivitySink,
-    TurnAdmission, activity_subject, container_name, events_status_json, forward_request_streaming,
+    TurnAdmission, activity_subject, ephemeral_container_name, events_status_json,
+    forward_request_streaming, home_label_tag,
 };
 use instrukt_runner::transport::NatsClient;
 use instrukt_test_support::repo;
@@ -295,7 +296,12 @@ fn run_turn_publishes_live_activity_events_to_local_nats_jetstream() {
             callbacks.on_text_delta("Live ");
             callbacks.on_text_delta("NATS!");
             Ok(AttemptResult {
-                container_id: container_name(spec.company, spec.procedure_id),
+                container_id: ephemeral_container_name(
+                    None,
+                    &home_label_tag(spec.home),
+                    spec.turn_id,
+                    spec.attempt,
+                ),
                 reply_text: "Live NATS!".into(),
                 streamed_any_text: true,
             })

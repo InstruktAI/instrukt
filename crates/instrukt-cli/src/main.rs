@@ -26,9 +26,9 @@ use std::process::ExitCode;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::commands::{
-    agents, backup, blueprint, bugs, company, config, docs, eval, events, feedback, fleet, history,
-    ingress, is_safe, jail, mcp, repository, review, runner, secrets, specs, sync, todo, webhooks,
-    workspace,
+    agents, backup, blueprint, bugs, company, config, docs, eval, events, feedback, fleet,
+    helpdesk, history, ingress, is_safe, jail, mcp, repository, review, runner, secrets, specs,
+    sync, todo, webhooks, workspace,
 };
 use crate::context::Ctx;
 use instrukt_core::home::Opening;
@@ -125,6 +125,8 @@ enum Command {
     Feedback(feedback::FeedbackArgs),
     /// Inspect and exercise jailed stranger-facing procedure execution on this guest.
     Jail(jail::JailArgs),
+    /// Export or erase stranger-facing help-desk records in `state/helpdesk.db`.
+    Helpdesk(helpdesk::HelpdeskArgs),
 }
 
 fn main() -> ExitCode {
@@ -484,6 +486,7 @@ fn run() -> ExitCode {
         Command::IsSafe(args) => is_safe::run(args, &mut ctx),
         Command::Feedback(args) => feedback::run(args, &mut ctx),
         Command::Jail(args) => jail::run(args, &mut ctx),
+        Command::Helpdesk(args) => helpdesk::run(args, &mut ctx),
     };
     let result = outcome.and_then(|code| ctx.out.flush().map(|()| code));
     if !ctx.meter.is_empty()
@@ -688,6 +691,7 @@ fn init_tracing(command: &Command) -> anyhow::Result<()> {
         Command::IsSafe(_) => "is-safe",
         Command::Feedback(_) => "feedback",
         Command::Jail(_) => "jail",
+        Command::Helpdesk(_) => "helpdesk",
     };
     diagnostics::init(
         source,

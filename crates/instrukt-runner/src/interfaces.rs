@@ -1537,6 +1537,21 @@ pub trait CompanyPorts: Send + Sync {
             "company connector alert delivery is unavailable".into(),
         ))
     }
+    /// Deliver a persisted website chat reply (`company.website_chat.reply_posted`):
+    /// push to any connected SSE stream in `instrukt run`, or send a late-reply
+    /// email via `mail-delivery` when disconnected and a verified visitor email
+    /// is available from the active email-wall contract.
+    fn deliver_website_chat_reply(
+        &self,
+        _home: &instrukt_core::home::Home,
+        _company: &ProjectSlug,
+        _connector: &str,
+        _conversation: &str,
+        _seq: i64,
+        _now: jiff::Timestamp,
+    ) -> Result<(), CompanyError> {
+        Ok(())
+    }
     /// Provider-neutral conversation ingress verifier and local acceptance
     /// validator, independent of whether `Ports::start` has been called.
     fn conversation_intake(

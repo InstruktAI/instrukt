@@ -13,11 +13,25 @@ use super::_envelopes::control_field;
 use super::read_back::blocking;
 use super::{ConversationError, LOG_TARGET};
 
-/// Wire message published by thin protocol connectors onto `INSTRUKT_CONVERSATIONS`.
+/// Trusted internal trigger attached by the verification landing endpoint
+/// (never constructible from visitor chat text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum VisitorTrigger {
+    VerificationCompleted {
+        channel_ref: String,
+        challenge_id: String,
+    },
+}
+
+/// Wire message published by thin protocol connectors (or internal verification
+/// triggers) onto `INSTRUKT_CONVERSATIONS`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InboundConversationMessage {
     pub company: String,
     pub incoming: Incoming,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visitor_trigger: Option<VisitorTrigger>,
 }
 
 /// Deterministic JetStream `Nats-Msg-Id` for an inbound company conversation
@@ -44,6 +58,7 @@ pub(crate) fn encode_incoming(
     let payload = serde_json::to_vec(&InboundConversationMessage {
         company: company.to_owned(),
         incoming,
+        visitor_trigger: None,
     })
     .map_err(|error| ConnectorError::new(error.to_string()))?;
     Ok((msg_id, payload))

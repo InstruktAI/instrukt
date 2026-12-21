@@ -564,6 +564,122 @@ impl CompanyProcedureDue {
     }
 }
 
+/// Local company event recorded in the same SQLite transaction as a persisted
+/// `website_chat_messages` reply row so `instrukt run` pushes the frame over
+/// any live SSE stream or falls back to late-reply transactional email. Carries
+/// coordinates only — never reply text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebsiteChatReplyPosted {
+    pub company: ProjectSlug,
+    pub connector: String,
+    pub conversation: String,
+    pub seq: i64,
+}
+
+impl WebsiteChatReplyPosted {
+    pub const EVENT_TYPE: &'static str = "company.website_chat.reply_posted";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence,
+            version: 1,
+            description: "A website chat reply or notice was persisted and is ready for live SSE push or late-reply email delivery.".into(),
+            subject_kind: Some(ReferenceKind::Conversation),
+            home_kinds: vec![super::HomeKind::Company],
+            data_fields: vec![
+                DataField::of::<ProjectSlug>("company"),
+                DataField::of::<String>("connector"),
+                DataField::of::<String>("conversation"),
+                DataField::of::<i64>("seq"),
+            ],
+            related_kinds: Vec::new(),
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "website_chat_reply_posted facts must be an object".into(),
+            ));
+        };
+        let subject = EventRef::new(
+            ReferenceKind::Conversation,
+            &format!("{}/{}/{}", self.company, self.connector, self.conversation),
+        )?;
+        let home = EventHome::Company(self.company.clone());
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, home, data);
+        let seq = self.seq.to_string();
+        producer.id = Some(occurrence_id(&[
+            Self::EVENT_TYPE,
+            self.company.as_str(),
+            &self.connector,
+            &self.conversation,
+            &seq,
+        ]));
+        producer.emit(context, String::new)
+    }
+}
+
+/// Local company event recorded in the same SQLite transaction as the
+/// verification-complete transcript notice when a visitor completes email
+/// verification on the connector's verify landing endpoint, handing off
+/// conversation resumption to `help-desk-flow`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebsiteChatVisitorVerified {
+    pub company: ProjectSlug,
+    pub connector: String,
+    pub conversation: String,
+    pub seq: i64,
+}
+
+impl WebsiteChatVisitorVerified {
+    pub const EVENT_TYPE: &'static str = "company.website_chat.visitor_verified";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::Occurrence,
+            version: 1,
+            description: "A website chat visitor completed email verification and the conversation is ready to resume answering.".into(),
+            subject_kind: Some(ReferenceKind::Conversation),
+            home_kinds: vec![super::HomeKind::Company],
+            data_fields: vec![
+                DataField::of::<ProjectSlug>("company"),
+                DataField::of::<String>("connector"),
+                DataField::of::<String>("conversation"),
+                DataField::of::<i64>("seq"),
+            ],
+            related_kinds: Vec::new(),
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "website_chat_visitor_verified facts must be an object".into(),
+            ));
+        };
+        let subject = EventRef::new(
+            ReferenceKind::Conversation,
+            &format!("{}/{}/{}", self.company, self.connector, self.conversation),
+        )?;
+        let home = EventHome::Company(self.company.clone());
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, home, data);
+        let seq = self.seq.to_string();
+        producer.id = Some(occurrence_id(&[
+            Self::EVENT_TYPE,
+            self.company.as_str(),
+            &self.connector,
+            &self.conversation,
+            &seq,
+        ]));
+        producer.emit(context, String::new)
+    }
+}
+
 /// The same episode remains recorded if the session gains or loses a binding.
 fn session_episode(
     context: &EmissionContext,

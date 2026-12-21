@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde_yaml_ng::Value;
 
-use super::_error::{ConfigError, FindingKind};
+use super::_error::{ConfigError, Finding, FindingKind};
 use super::_interpolate::{join, key_text};
 use super::_schema::{KeyFinding, NON_BLANK_PATTERN, company_secret_field};
 use super::_secrets::{SecretSnapshot, reference};
@@ -15,8 +15,21 @@ use crate::ids::ProjectSlug;
 /// Top-level `company.yaml` key for jailed procedure execution settings.
 pub const JAILED_RUNTIME_KEY: &str = "jailed_runtime";
 
-/// Default Docker image built for running Pi inside per-procedure jail containers.
-pub const DEFAULT_JAILED_IMAGE: &str = "instrukt-jailed-pi:1.10.0";
+/// Whether `key` belongs to the `jailed_runtime` section.
+pub(super) fn is_jailed_runtime_key(key: &str) -> bool {
+    key == JAILED_RUNTIME_KEY
+        || key.starts_with("jailed_runtime.")
+        || key.starts_with("jailed_runtime[")
+}
+
+/// Whether `finding` withholds jailed-runtime admission without breaking
+/// unrelated company capabilities.
+pub fn withholds_jailed_runtime(finding: &Finding) -> bool {
+    is_jailed_runtime_key(&finding.key)
+}
+
+/// Default Docker image built for running Pi inside ephemeral per-turn jail containers.
+pub const DEFAULT_JAILED_IMAGE: &str = "instrukt-jailed-pi:1.10.0-2";
 
 /// Admitted API-key provider families supported by Pi's built-in catalog and
 /// the guest Provider Gateway.
@@ -246,6 +259,12 @@ fn check_cli_tools(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
                 &at,
                 FindingKind::InvalidValue,
                 "a cli_tools key follows the grammar of a project slug",
+            ));
+        } else if name == "helpdesk-hand-over" {
+            out.push(finding(
+                &at,
+                FindingKind::InvalidValue,
+                "`helpdesk-hand-over` is reserved for the built-in deterministic guest hand-over action",
             ));
         }
         let Some(entry_map) = entry.as_mapping() else {

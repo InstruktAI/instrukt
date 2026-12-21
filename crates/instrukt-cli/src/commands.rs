@@ -12,6 +12,7 @@ pub mod eval;
 pub mod events;
 pub mod feedback;
 pub mod fleet;
+pub mod helpdesk;
 pub mod history;
 pub mod ingress;
 pub mod is_safe;

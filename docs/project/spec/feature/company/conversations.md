@@ -296,13 +296,20 @@ Under `admit: members` (the default), the agent answers the company's own
 people, as the connector's provider knows them; nobody is listed for it. Under
 `admit: admins_only`, the agent answers only authenticated workspace
 administrators (`is_admin = true` on a full member of the company's workspace).
-Whether a sender is admitted is decided for each addressed message, from what
-the provider says about the sender after that message was written. An earlier
-answer about the same person admits nothing. A message is delivered only once
-that is decided; while the provider cannot be asked, the message waits, nothing
-is delivered and nothing is replied, and the cause shows in
-`instrukt events status`. A message that was admitted is delivered, and a turn
-that has started runs to its end.
+Under `admit: public_visitors`, the connector routes external visitors strictly
+into the channel-neutral public visitor assistance flow
+(`project/instrukt/spec/feature/company/visitor-assistance`) — never to an
+unjailed `company-agent` session or `state/instrukt.db` conversation binding —
+with optional per-connector `procedure` override and typed
+`AnswerDisposition` (`ReplyWindowExpired`, `ChannelClosed`) on `AnswerError` so
+late human replies can fall back cleanly to verified email when zero pieces
+were delivered. Whether a sender is admitted is decided for each addressed
+message, from what the provider says about the sender after that message was
+written. An earlier answer about the same person admits nothing. A message is
+delivered only once that is decided; while the provider cannot be asked, the
+message waits, nothing is delivered and nothing is replied, and the cause shows
+in `instrukt events status`. A message that was admitted is delivered, and a
+turn that has started runs to its end.
 
 The core selects the fixed refusal for the admission policy. Members-only
 admission tells outsiders that the agent answers workspace members only.

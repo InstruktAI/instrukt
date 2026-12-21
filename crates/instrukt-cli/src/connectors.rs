@@ -3,15 +3,25 @@
 //! is built for a process from its environment and clock.
 use std::sync::LazyLock;
 
-use instrukt_company::{BuildKind, RegisteredKind};
-use instrukt_connector::Declaration;
+use instrukt_company::website_chat::{WEBSITE_DECLARATION, WebsiteKind};
+use instrukt_company::{BuildKind, KindBuildContext, RegisteredKind};
+use instrukt_connector::{ConnectorError, Declaration, Kind};
 use instrukt_connector_slack::{SLACK_DECLARATION, SlackKind};
 use instrukt_connector_teams::{TEAMS_DECLARATION, TeamsKind};
 
+fn build_slack(ctx: KindBuildContext<'_>) -> Result<Box<dyn Kind>, ConnectorError> {
+    SlackKind::build(ctx.env, ctx.gate, ctx.meter, ctx.caller, ctx.mode)
+}
+
+fn build_teams(ctx: KindBuildContext<'_>) -> Result<Box<dyn Kind>, ConnectorError> {
+    TeamsKind::build(ctx.env, ctx.gate, ctx.meter, ctx.caller, ctx.mode)
+}
+
 /// Every connector kind of this build.
-pub static REGISTRY: [(&Declaration, BuildKind); 2] = [
-    (&SLACK_DECLARATION, SlackKind::build),
-    (&TEAMS_DECLARATION, TeamsKind::build),
+pub static REGISTRY: [(&Declaration, BuildKind); 3] = [
+    (&SLACK_DECLARATION, build_slack),
+    (&TEAMS_DECLARATION, build_teams),
+    (&WEBSITE_DECLARATION, WebsiteKind::build),
 ];
 
 /// The declarations of [`REGISTRY`], as configuration takes them.

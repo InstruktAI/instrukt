@@ -1,7 +1,12 @@
 ---
 source: crates/instrukt-cli/tests/cases/event-discovery.rs
+assertion_line: 11
 expression: "String::from_utf8_lossy(&run.get_output().stdout)"
 ---
+company.website_chat.reply_posted v1 — A website chat reply or notice was persisted and is ready for live SSE push or late-reply email delivery. (subject: conversation, delivery: occurrence)
+  instrukt events schema company.website_chat.reply_posted
+company.website_chat.visitor_verified v1 — A website chat visitor completed email verification and the conversation is ready to resume answering. (subject: conversation, delivery: occurrence)
+  instrukt events schema company.website_chat.visitor_verified
 instrukt.installation.release_held v1 — A breaking stable release was held on this computer pending upgrade. (subject: install, delivery: state)
   instrukt events schema instrukt.installation.release_held
 instrukt.operator.attention_requested v1 — A caller requested operator attention for a session or computer. (subject: any reference, delivery: occurrence)

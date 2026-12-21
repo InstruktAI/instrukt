@@ -10,10 +10,11 @@ rebased floor fails closed rather than migrating in place:
 
 | Owned surface | Minimum supported floor | Current schema |
 | --- | --- | --- |
-| `state/instrukt.db` | `62` (retains migrations `63`–`67`) | `67` |
+| `state/instrukt.db` | `62` (retains migrations `63`–`68`) | `68` |
 | Global `~/.instrukt/instrukt.yaml` | `17` | `18` |
 | Project `instrukt.yaml` | `8` | `9` |
-| Company `company.yaml` | `7` | `10` |
+| Company `company.yaml` | `7` | `12` |
+| Dedicated help-desk store `state/helpdesk.db` | `1` (retains migrations `2`–`3`) | `3` |
 | Agents `~/.instrukt/agents.yaml` | `5` (overrides-only) | `5` |
 | Published docs index `state/index.yaml` | `4` | `4` |
 
@@ -41,6 +42,18 @@ rebased floor fails closed rather than migrating in place:
    deleted safely. Earlier `backups/pre-migrate-*` copies that still hold
    pre-v56 plaintext credentials continue to be detected and encrypted in place
    by `instrukt install`.
+
+### Company `company.yaml` v12 and `state/helpdesk.db` v3 (public visitor assistance)
+
+Company schema v12 adds `admit: public_visitors`, optional per-connector
+`procedure` overrides on `public_visitors` connectors, and visitor-assistance
+settings under `helpdesk` (`assistant_name`, `owner_name`, `daily_message_cap`,
+`quiet_window`, `verification_ttl`, `procedure`, `handover`,
+`customer_lookup`). Existing v7–v11 `company.yaml` documents convert forward in
+memory without manual edits. `state/helpdesk.db` migrates forward cleanly from
+v1/v2 to v3 during `instrukt install` (adding `helpdesk_channels`,
+`helpdesk_verification_tokens`, `helpdesk_email_throttles`,
+`helpdesk_daily_usage`, and `helpdesk_processed_messages`).
 
 ### Shipped roles take Claude Opus 5.5 in place of Claude Fable 5.2
 
@@ -425,10 +438,13 @@ type.
 
 `company.yaml` is committed alongside `instrukt.yaml` in each private company
 repository (`company-<key>`). Schema version `8` introduced connector handles.
-Version `9` added optional outbound `email` settings. Version `10` adds
-optional `jailed_runtime` settings. Instrukt reads versions `7` through `9`
-in memory and writes version `10` on the next configuration edit.
-Existing companies can upgrade without configuring either feature.
+Version `9` added optional outbound `email` settings. Version `10` added
+optional `jailed_runtime` settings. Version `11` added optional `helpdesk`
+retention settings. Version `12` adds `admit: public_visitors`, optional
+per-connector `procedure` overrides on `public_visitors` connectors, and
+visitor-assistance settings under `helpdesk`. Instrukt reads versions `7`
+through `11` in memory and writes version `12` on the next configuration edit.
+Existing companies can upgrade without configuring these features.
 
 `secrets.env`, `projects/`, and `.instrukt/` remain strictly machine-local
 and gitignored. Every `connectors.<name>` entry
@@ -449,7 +465,7 @@ complete these steps in order for each serving host and existing company home:
    host stores, restarts the runner service, and leaves git-tracked
    `company.yaml` untouched). Pin the company repository's CI skill-publication
    workflow (`InstruktAI/workflows`) to the matching released `instrukt` version
-   that reads schema version `10` of committed `company.yaml`.
+   that reads schema version `12` of committed `company.yaml`.
 2. **Confirm local secrets and runtime paths stay excluded.** In each company
    home (`~/.instrukt/companies/<name>/`), verify that `/secrets.env`,
    `/projects/`, and `/.instrukt/` remain ignored and untracked in git, and that
@@ -459,16 +475,16 @@ complete these steps in order for each serving host and existing company home:
    `~/.instrukt/companies/<name>/.gitignore` to remove the legacy
    `/company.yaml` entry while keeping `/secrets.env`, `/projects/`, and
    `/.instrukt/`.
-4. **Supply each connector's real workspace `handle` (and optional `purpose`) and convert `company.yaml` to schema version `10`.**
+4. **Supply each connector's real workspace `handle` (and optional `purpose`) and convert `company.yaml` to schema version `12`.**
    - For companies declaring any `connectors.<name>` entry, add each connector's
      real single-line workspace channel handle (and optional `purpose`) through
      `instrukt config patch --company <name> --revision <rev> --yaml ...`, which
-     validates the document and converts `company.yaml` to schema version `10` in
+     validates the document and converts `company.yaml` to schema version `12` in
      the checkout.
    - For companies with no connectors, run
      `instrukt config init --company <name>` (or let the installed `pre-commit`
      hook convert `company.yaml` on commit) to bring `company.yaml` to schema
-     version `10`.
+     version `12`.
 5. **Stage `company.yaml` and `.gitignore`, validate, commit with regenerated `AGENTS.md`, and push `main`.**
    Stage `.gitignore` and `company.yaml` in `~/.instrukt/companies/<name>/`, run
    `instrukt config validate --company <name>` to confirm zero findings (tracked

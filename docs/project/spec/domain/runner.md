@@ -22,7 +22,9 @@ owned service keeps `instrukt run` itself running alongside the local NATS
 server.
 
 A separate opt-in loopback receiver on the designated ingress computer
-accepts signed external events, MCP sign-in returns and conversation requests.
+accepts signed external events, MCP sign-in returns, public help-desk
+verification clicks (`/hooks/inbound/helpdesk/verify/<token>`), and
+conversation requests.
 The work context owns work content, artifacts and stamps. Workflow owns
 authorization and derived workflow state.
 

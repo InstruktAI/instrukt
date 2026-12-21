@@ -242,6 +242,23 @@ entry rather than discovered by the running runner):
   what the provider can establish before a message arrives
   (`project/instrukt/spec/feature/company/slack-connector`,
   `project/instrukt/spec/feature/company/teams-conversations`).
+- for a connector declaring `admit: public_visitors`, the additional
+  public-visitor prerequisites (`project/instrukt/spec/feature/company/visitor-assistance`):
+  admitted `jailed_runtime`, admitted outbound `email`, valid `helpdesk`
+  configuration (including a resolvable `helpdesk.handover` route pointing at an
+  internal Slack/Teams connector or transactional email, never WhatsApp or
+  Telegram, and any optional `helpdesk.customer_lookup` MCP server reference),
+  and a resolvable target jailed procedure (`connectors.<name>.procedure`,
+  `helpdesk.procedure`, or default `company/procedure/public-help-desk`). Missing
+  or invalid prerequisites withhold only that public-visitor connector without
+  disabling sibling internal connectors.
+- for a `website` connector (`project/instrukt/spec/feature/company/embedded-chat`),
+  canonical lowercase HTTPS `allowed_origins` (`SiteOrigin` format, no port,
+  path, trailing slash, or IP literal) and a non-privileged loopback
+  `listen_port` (`1024..=65535`) that does not collide with `ingress.port`,
+  `ingress.tunnel.metrics_port`, `nats.local.url`, or another connector's
+  `listen_port` on the same host. Its public route prefix derives as
+  `/chat/<connector-key>=<listen_port>` without a separate declared path field.
 
 Every declared connector also carries a required non-blank `handle` naming the
 channel handle people address for that connector (for example `@office` or
@@ -383,6 +400,17 @@ outbound SMTP delivery configuration
 - `instrukt config schema --company <name> email` prints the `email` schema
   contract, and runner admission reads `email` from the company home's
   committed configuration alongside its local `secrets.env`.
+
+### Jailed customer-facing MCP servers
+
+A company home keeps internal staff MCP servers (`mcp.<service>`, default
+`allow_in_jail: false`) separate from any MCP server exposed to stranger-facing
+jailed procedures (`mcp.<service>-helpdesk`, declaring explicit
+`allow_in_jail: true` with a dedicated read-only service `login` in
+`secrets.env`, or an open read-only server). The `mcp` field contract and
+validation rules live in `project/instrukt/spec/feature/runner/mcp-access`;
+jailed command-proxy enforcement and `_verified_customer_*` identity binding
+live in `project/instrukt/spec/feature/runner/procedure-isolation`.
 
 ## Use cases
 

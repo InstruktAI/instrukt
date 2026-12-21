@@ -18,5 +18,7 @@ expression: "redact_machine(&unprovisioned[\"findings\"])"
   "NATS: the local endpoint lacks the reader park-operator-alert-<MACHINE_ID>; run instrukt install",
   "NATS: the local endpoint lacks the reader operator-alert-<MACHINE_ID>; run instrukt install",
   "NATS: the cluster endpoint lacks the reader park-change-notices-<MACHINE_ID>; run instrukt install",
-  "NATS: the cluster endpoint lacks the reader change-notices-<MACHINE_ID>; run instrukt install"
+  "NATS: the cluster endpoint lacks the reader change-notices-<MACHINE_ID>; run instrukt install",
+  "NATS: the local endpoint lacks the reader park-website-chat-reply-<MACHINE_ID>; run instrukt install",
+  "NATS: the local endpoint lacks the reader website-chat-reply-<MACHINE_ID>; run instrukt install"
 ]

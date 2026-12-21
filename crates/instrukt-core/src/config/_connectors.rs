@@ -9,7 +9,7 @@ use instrukt_connector::Declaration;
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
 
-use crate::ids::RoleName;
+use crate::ids::{RoleName, SnippetId};
 
 /// The installed declarations: immutable data describing the build, set
 /// once and never replaced.
@@ -48,6 +48,7 @@ pub enum ConnectorAdmit {
     #[default]
     Members,
     AdminsOnly,
+    PublicVisitors,
 }
 
 impl ConnectorAdmit {
@@ -55,6 +56,7 @@ impl ConnectorAdmit {
         match self {
             Self::Members => "members",
             Self::AdminsOnly => "admins_only",
+            Self::PublicVisitors => "public_visitors",
         }
     }
 
@@ -62,9 +64,16 @@ impl ConnectorAdmit {
         match text {
             "members" => Some(Self::Members),
             "admins_only" => Some(Self::AdminsOnly),
+            "public_visitors" => Some(Self::PublicVisitors),
             _ => None,
         }
     }
+}
+
+/// Whether `finding` withholds public visitor assistance on a connector while
+/// keeping sibling capabilities and the connector transport admitted.
+pub fn withholds_visitor_admission(finding: &super::Finding) -> bool {
+    finding.key.starts_with("connectors.") && finding.key.ends_with(".visitor_prerequisites")
 }
 
 /// How sessions are scoped for a company connector.
@@ -109,6 +118,8 @@ pub struct DeclaredConnector {
     pub role: RoleName,
     pub admit: ConnectorAdmit,
     pub session_scope: SessionScope,
+    /// Optional jailed procedure override (valid only when `admit == PublicVisitors`).
+    pub procedure: Option<SnippetId>,
     pub entry: Value,
 }
 

@@ -339,7 +339,7 @@ pub(super) fn tick_phase(
         instrukt_outside::Report::log(),
     );
     let owed = OwedSources::default();
-    let woke = event_platform(cx, &state, &admitted).and_then(|platform| {
+    let woke = event_platform(cx, &state, &admitted, false).and_then(|platform| {
         wake(
             cx,
             &state,
@@ -519,6 +519,7 @@ fn run(
     let (supervise, mut supervision) = tokio::sync::mpsc::channel::<()>(8);
     let company = cx.wiring.company.as_ref();
     let initial = current.get();
+    crate::jailed::reap_on_startup(cx.home, &initial, clock());
     if let Some(company) = company {
         let now = clock();
         if let Err(error) = company.maintain_conversations(cx.home, &initial, now) {
@@ -714,7 +715,7 @@ fn run(
             });
         let events_enabled = admitted.events_admitted();
         if platform.is_none() && events_enabled {
-            match event_platform(cx, &state, &admitted) {
+            match event_platform(cx, &state, &admitted, true) {
                 Ok(Some(prepared)) => match prepared.runtime.start(Arc::clone(&clock)) {
                     Ok(started) => {
                         crate::state::worker_state(cx.home, consumers::RUNNER_TRANSITION, None);
@@ -1107,7 +1108,7 @@ fn capture_activity(
 fn retain(
     home: &Home,
     env: &Env,
-    admitted: &Admitted,
+    admitted: &Arc<Admitted>,
     wiring: &RunnerWiring,
     clock: &Arc<dyn Fn() -> Timestamp + Send + Sync>,
     pass: DeferredPass<crate::thread_retention::Reported>,
@@ -1116,16 +1117,30 @@ fn retain(
         Ok(reported) => reported,
         Err(running) => return running,
     };
-    let Some(retention) = crate::thread_retention::Pass::prepare(home, env, admitted, wiring)
-    else {
+    let retention = crate::thread_retention::Pass::prepare(home, env, admitted, wiring);
+    let helpdesk_needed = home.helpdesk_db_file().exists()
+        || admitted
+            .companies()
+            .iter()
+            .any(|c| c.jailed_runtime.is_some());
+    if retention.is_none() && !helpdesk_needed {
         return DeferredPass::Idle(reported);
-    };
+    }
     let clock = Arc::clone(clock);
+    let home = home.clone();
+    let admitted = Arc::clone(admitted);
     DeferredPass::start(
         "thread-retention",
         "thread_retention_unstarted",
         reported,
-        move |reported| retention.run(clock(), reported),
+        move |reported| {
+            if helpdesk_needed {
+                let _ = crate::jailed::maintain_helpdesk(&home, &admitted, clock());
+            }
+            if let Some(retention) = retention {
+                retention.run(clock(), reported);
+            }
+        },
     )
 }
 
@@ -1193,6 +1208,7 @@ fn event_platform(
     cx: &RunnerContext<'_>,
     state: &RunnerState,
     admitted: &Admitted,
+    hosted_connectors: bool,
 ) -> Result<Option<EventPlatform>, RunnerError> {
     if !admitted.events_admitted() {
         return Ok(None);
@@ -1214,6 +1230,7 @@ fn event_platform(
                 company: cx.wiring.company.clone(),
             }),
             notices.clone(),
+            hosted_connectors,
         )?,
     )?;
     Ok(Some(EventPlatform {

@@ -25,8 +25,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_connector::{
-    AnswerReceipt, Connector, ConnectorError, ReachableChannel, ReachableMember, RequestContext,
-    SecretResolver, TargetSpec,
+    AnswerDisposition, AnswerReceipt, Connector, ConnectorError, ReachableChannel, ReachableMember,
+    RequestContext, SecretResolver, TargetSpec,
 };
 use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
 use instrukt_core::home::Home;
@@ -182,13 +182,17 @@ pub(super) fn open_company_connector(
                 declared.kind
             ))
         })?;
-    let kind = (entry.build)(
-        env_lookup,
+    let kind = (entry.build)(crate::KindBuildContext {
+        home: Some(home),
+        env: env_lookup,
         gate,
-        kinds.meter.clone(),
-        meter_caller,
-        instrukt_connector::CallMode::OneShot,
-    )?;
+        meter: kinds.meter.clone(),
+        caller: meter_caller,
+        mode: instrukt_connector::CallMode::OneShot,
+        clock: crate::website_chat::system_clock(),
+        website_hub: None,
+        visitor_verification: None,
+    })?;
     let secrets = CompanySecretResolver {
         home,
         company: company.clone(),
@@ -370,6 +374,58 @@ pub(super) struct PostOriginScope<'a> {
     pub company: &'a str,
     pub connector: &'a str,
     pub session: &'a SessionRef,
+}
+
+/// Detailed failure returned when posting ordered pieces through a connector,
+/// preserving the provider's [`AnswerDisposition`] and how many leading pieces
+/// were already accepted so late-reply email fallback never duplicates partial
+/// deliveries or triggers on transient outages.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{cause}")]
+pub struct PostPiecesError {
+    pub cause: String,
+    pub disposition: AnswerDisposition,
+    pub pieces_delivered: usize,
+}
+
+pub(super) fn post_direct_pieces_detailed(
+    connector: &dyn Connector,
+    conversation: &str,
+    parts: &[String],
+    origin_scope: Option<PostOriginScope<'_>>,
+    context: RequestContext<'_>,
+    now: Timestamp,
+) -> Result<Vec<AnswerReceipt>, PostPiecesError> {
+    let mut receipts = Vec::with_capacity(parts.len());
+    for part in parts {
+        let origin = origin_scope
+            .map(|scope| create_post_origin(scope.company, scope.connector, scope.session))
+            .transpose()
+            .map_err(|err| PostPiecesError {
+                cause: err.to_string(),
+                disposition: AnswerDisposition::Other,
+                pieces_delivered: receipts.len(),
+            })?;
+        let mut receipt = instrukt_outside::runtime::block_on(connector.answer(
+            conversation,
+            part,
+            origin.as_ref(),
+            context,
+        ))
+        .map_err(|err| PostPiecesError {
+            cause: err.to_string(),
+            disposition: AnswerDisposition::Other,
+            pieces_delivered: receipts.len(),
+        })?
+        .map_err(|err| PostPiecesError {
+            cause: err.cause,
+            disposition: err.disposition,
+            pieces_delivered: receipts.len(),
+        })?;
+        receipt.posted_at.get_or_insert(now);
+        receipts.push(receipt);
+    }
+    Ok(receipts)
 }
 
 /// Post ordered text pieces directly through `connector` outside any database

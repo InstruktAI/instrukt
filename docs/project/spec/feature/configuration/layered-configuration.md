@@ -418,7 +418,7 @@ unrelated settings, and the generated editor schema declares the key.
 | `company` | company home only; equals the home folder's name | configuration |
 | `members.<member>` (`name`, `email`, `credentials.<tool>` references) | company home only | configuration stores and validates; runner resolves a speaker's tool logins |
 | `profiles` (ordered list of profile names the machine's `agents.yaml` declares) | company home only | configuration validates the names; agent selection uses the order for sessions in that home |
-| `connectors.<name>` (required non-blank `handle`, optional non-blank `purpose`, optional `kind` defaulting to `<name>`, optional `role` defaulting to `company-agent`, optional `admit` (`members` \| `admins_only`), optional `session_scope` (`conversation` \| `company`), plus the provider fields that `kind` declares; `slack`'s are in `project/instrukt/spec/feature/company/slack-connector`) | company home only | company conversations |
+| `connectors.<name>` (required non-blank `handle`, optional non-blank `purpose`, optional `kind` defaulting to `<name>`, optional `role` defaulting to `company-agent`, optional `admit` (`members` \| `admins_only`), optional `session_scope` (`conversation` \| `company`), plus the provider fields that `kind` declares; `slack`'s are in `project/instrukt/spec/feature/company/slack-connector`, `teams`'s in `project/instrukt/spec/feature/company/teams-conversations`, and `website`'s in `project/instrukt/spec/feature/company/embedded-chat`) | company home only | company conversations |
 | `mcp_clients.<name>` | Global only. Both machine and company servers can reference a host client by name in `sign_in.client_ref`. | `project/instrukt/spec/feature/runner/mcp-access` |
 | `mcp.<name>` | Global or company. A global server can omit authentication, reference a static `login` or declare `sign_in` with a required host `client_ref` and optional `mode`, `scopes` and `accept_return_without_issuer`. Only a company can set `speaker_login`, `credential`, `sign_in.client` or `sign_in.identity`. A company declaration replaces the machine declaration of the same name in that home. | `project/instrukt/spec/feature/runner/mcp-access` |
 | `ingress.computer`, `ingress.port`, `ingress.reactions`, `ingress.url` | global only; stable existing machine ID of the ingress, loopback port, stable existing machine ID of the computer that reacts to external facts (default: the ingress), and the public `https` address at which the operator's edge forwards the receiver's paths | runner intake and MCP sign-in |
@@ -517,6 +517,31 @@ definitions (`executable`, optional `customer_env`, `reject_customer_flags`,
 `jailed_runtime` outside `company.yaml`, supplying a literal API key, or
 listing an unsupported provider or relative executable path is a validation
 finding.
+
+`helpdesk` (company home only, introduced in company schema v11 and extended
+for visitor assistance in company schema v12; additive forward conversion from
+v7–v11) configures per-company public help-desk settings: optional
+`assistant_name`, `owner_name`, `daily_message_cap` (positive integer, default
+`20` automated jailed turns per canonical verified email per UTC day across
+channels), `quiet_window` (default `30m`), `verification_ttl` (default `30m`),
+`procedure` (default `company/procedure/public-help-desk`), `handover`
+(either `{connector, target}` referencing a declared internal `slack` or
+`teams` connector — never `public_visitors`, WhatsApp, or Telegram — or
+`{email}` for transactional SMTP delivery), optional `customer_lookup`
+(`{server, tool, email_arg}` referencing a declared company MCP server with
+company service `login` rather than interactive member sign-in), and tiered
+`helpdesk.retention` windows: optional `conversations` (default `90d`,
+inactivity window after last conversation activity), optional `tool_steps`
+(default `30d`, must not exceed `conversations`), and optional `verified_links`
+(default `180d`, independent retention window for verified-channel links).
+Each duration uses the whole-unit duration grammar (`[1-9][0-9]*[smhdw]`, finite
+spans only). Connectors declaring `admit: public_visitors` may also declare an
+optional per-connector `procedure` override and require valid `jailed_runtime`,
+valid outbound `email`, valid `helpdesk`, and a delivered published jailed
+procedure in company reach; missing or invalid prerequisites withhold only
+public visitor assistance fail-closed without rejecting unrelated company
+capabilities (`project/instrukt/spec/feature/company/visitor-assistance`,
+`project/instrukt/spec/feature/runner/procedure-isolation`).
 
 Runtime choice is global-only: a cloned repository does not decide which runtime
 executes on the machine. Procedures run checks as the project documents them;

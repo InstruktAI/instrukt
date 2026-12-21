@@ -224,7 +224,11 @@ impl Configuration {
         // connectors, `config get`, `secrets set`).
         let mut findings = _schema::check(value, LayerKind::Company);
         findings.extend(super::_validate::company_identity(name, value));
-        findings.retain(|finding| !super::_email::is_email_key(&finding.key));
+        findings.retain(|finding| {
+            !super::_email::is_email_key(&finding.key)
+                && !super::_jailed::is_jailed_runtime_key(&finding.key)
+                && !super::_helpdesk::is_helpdesk_key(&finding.key)
+        });
         if !findings.is_empty() {
             return Err(ConfigError::NotACompany {
                 dir: home.company_dir(name),
@@ -439,6 +443,12 @@ impl Configuration {
     /// Optional jailed-runtime configuration declared by a company document.
     pub fn jailed_runtime(&self) -> Result<Option<super::JailedRuntimeConfig>, ConfigError> {
         super::_jailed::parse_jailed_runtime(self.value.get(super::JAILED_RUNTIME_KEY))
+    }
+
+    /// Help-desk lifecycle configuration declared by a company document
+    /// (returns shipped defaults when omitted).
+    pub fn helpdesk(&self) -> Result<super::HelpdeskConfig, ConfigError> {
+        super::_helpdesk::parse_helpdesk(self.value.get(super::HELPDESK_KEY))
     }
 
     pub fn webhooks(&self) -> Result<super::WebhookSources, ConfigError> {

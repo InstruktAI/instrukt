@@ -1147,7 +1147,7 @@ mod tests {
                 .expect("v7 company document converts in a company repository");
         let text = String::from_utf8(converted).unwrap();
         insta::assert_snapshot!(text, @r"
-        schema_version: 10
+        schema_version: 12
         company: acme
         ");
     }

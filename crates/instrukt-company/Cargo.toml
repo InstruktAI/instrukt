@@ -8,8 +8,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+async-nats.workspace = true
 async-trait.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
 hex.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util = { workspace = true, features = ["tokio"] }
 instrukt-connector.workspace = true
 instrukt-core.workspace = true
 instrukt-outside.workspace = true
@@ -18,7 +25,9 @@ instrukt-runtime.workspace = true
 jiff.workspace = true
 lettre = { workspace = true, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 minijinja.workspace = true
+pulldown-cmark.workspace = true
 reqwest.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
@@ -37,6 +46,8 @@ workspace = true
 insta.workspace = true
 instrukt-connector-teams.workspace = true
 instrukt-test-support.workspace = true
+nkeys.workspace = true
+proptest.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 tempfile.workspace = true

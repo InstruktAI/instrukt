@@ -777,6 +777,16 @@ impl StoreDb {
         Ok(value)
     }
 
+    /// Enables SQLite `PRAGMA secure_delete = ON` on this connection so
+    /// deleted row content is overwritten with zeros immediately.
+    pub fn enable_secure_delete(&mut self) -> Result<(), StoreError> {
+        let sql = StoreError::sqlite(self.store, &self.path);
+        self.conn
+            .pragma_update(None, "secure_delete", "ON")
+            .map_err(&sql)?;
+        Ok(())
+    }
+
     /// Reclaims the store's free pages under the lock this handle holds: a
     /// rewrite without them (`VACUUM`), then one passive checkpoint. Once
     /// the rewrite has committed no free page remains. The checkpoint
@@ -795,6 +805,35 @@ impl StoreDb {
             })
             .map_err(&sql)?;
         Ok(())
+    }
+
+    /// Reclaims free pages (`VACUUM`) and truncates the WAL file
+    /// (`PRAGMA wal_checkpoint(TRUNCATE)`) under the store lock so erased
+    /// personal data does not linger in SQLite freelist or WAL pages.
+    /// Returns `true` if the WAL checkpoint completed unblocked (`busy == 0`).
+    pub fn reclaim_and_truncate(&mut self) -> Result<bool, StoreError> {
+        let sql = StoreError::sqlite(self.store, &self.path);
+        self.conn.execute_batch("VACUUM").map_err(&sql)?;
+        let (busy, _log, _checkpointed): (i64, i64, i64) = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(&sql)?;
+        Ok(busy == 0)
+    }
+
+    /// Truncates the WAL file (`PRAGMA wal_checkpoint(TRUNCATE)`) without a
+    /// full `VACUUM`. Returns `true` when unblocked (`busy == 0`).
+    pub fn checkpoint_truncate(&mut self) -> Result<bool, StoreError> {
+        let sql = StoreError::sqlite(self.store, &self.path);
+        let (busy, _log, _checkpointed): (i64, i64, i64) = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(&sql)?;
+        Ok(busy == 0)
     }
 }
 
