@@ -28,7 +28,7 @@ pub const PROJECT_SCHEMA_VERSION: u64 = 9;
 
 /// The schema version of a company home's committed document
 /// (`company.yaml`) this instrukt writes. The first is 1.
-pub const COMPANY_SCHEMA_VERSION: u64 = 9;
+pub const COMPANY_SCHEMA_VERSION: u64 = 12;
 
 pub(super) const DEFAULT_DEPENDENCY_BRANCH_PREFIX: &str = "renovate/";
 
@@ -174,6 +174,9 @@ enum Shape {
     Timezone,
     Procedures,
     Email,
+    EmailResponders,
+    Helpdesk,
+    JailedRuntime,
     Mcp,
     McpClients,
     IngressUrl,
@@ -259,6 +262,18 @@ fn schema() -> Node {
         (
             super::_email::EMAIL_KEY,
             Leaf(Rule::CompanyOnly, Shape::Email),
+        ),
+        (
+            super::_email_responder::EMAIL_RESPONDERS_KEY,
+            Leaf(Rule::CompanyOnly, Shape::EmailResponders),
+        ),
+        (
+            super::_jailed::JAILED_RUNTIME_KEY,
+            Leaf(Rule::CompanyOnly, Shape::JailedRuntime),
+        ),
+        (
+            super::_helpdesk::HELPDESK_KEY,
+            Leaf(Rule::CompanyOnly, Shape::Helpdesk),
         ),
         ("profiles", Leaf(Rule::CompanyOnly, Shape::Profiles)),
         ("mcp", Leaf(Rule::GlobalOrCompany, Shape::Mcp)),
@@ -571,6 +586,9 @@ fn check_shape(
         Shape::Timezone => super::_company::check_timezone(value, path, out),
         Shape::Procedures => super::_company::check_procedures(value, path, out),
         Shape::Email => super::_email::check(value, path, out),
+        Shape::EmailResponders => super::_email_responder::check_email_responders(value, path, out),
+        Shape::Helpdesk => super::_helpdesk::check_helpdesk(value, path, out),
+        Shape::JailedRuntime => super::_jailed::check_jailed_runtime(value, path, out),
         Shape::Mcp => super::_mcp::check(value, path, layer, out),
         Shape::McpClients => super::_mcp::check_clients(value, path, out),
         Shape::IngressUrl => {

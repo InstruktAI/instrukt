@@ -14,14 +14,15 @@ Define how preparation turns a problem impulse into grounded intent and
 falsifiable technical direction for continuing engineering ownership.
 
 One continuing `todo-owner` drives the todo in prose from the factual
-ledger. For `feature` work it performs intake itself in the human's
-conversation, routes the PRD through independent `prd-reviewer`, and obtains
-human PRD approval. Once intent is settled, the continuing engineering owner
-handles discovery, design, and early
-thin-slice proof directly in `<slug>/work` by default — invoking optional
-specialist `architect` or `planner` passes (and their reviewers) when
-cross-cutting scale, multi-session coordination, or architectural contention
-warrants separate artifacts.
+ledger. For `feature` work it grounds in existing homes, owners, working
+siblings, and active todos first, settles remaining product choices once with
+the human in conversation, authors the PRD and pending feature-spec scenarios,
+and routes them through independent `prd-reviewer` before `prd_approved` is
+recorded. Once intent is settled, the continuing engineering owner carries that
+grounding directly forward into design and early thin-slice proof in
+`<slug>/work` by default — invoking optional specialist `architect` or
+`planner` passes (and their reviewers) when cross-cutting scale, multi-session
+coordination, or architectural contention warrants separate artifacts.
 
 ## Inputs/Outputs
 
@@ -45,9 +46,15 @@ warrants separate artifacts.
   factual ledger (`instrukt todo show <slug> --json`), retaining its configured
   frontier model through repository delivery (`sdlc/procedure/lifecycle/overview`).
 - Feature intake (`sdlc/procedure/lifecycle/prepare/intake`) is the
-  orchestrator's own work so the human's words reach the PRD's author directly,
-  with independent `prd-reviewer` review before human approval (`prd_approved`
-  enforced in code before build or finalization).
+  orchestrator's own work: `todo-owner` grounds in `homes`, governing
+  contracts, bounded-context owners, nearest working siblings, and active todos
+  before eliciting from the human or drafting scope so the PRD stays minimal to
+  the gap this delivery owns. Independent `prd-reviewer` verifies fidelity,
+  ownership boundaries, and authorization coverage before `prd_approved` is
+  recorded (`prd_approved` enforced in code before build or finalization).
+- Grounding established at intake stays hot in the continuing `todo-owner`
+  session and carries forward into design and build through the PRD and `log`
+  rather than being re-mandated cold at later stages.
 - Separate `architect`/`architecture-reviewer` and `planner`/`plan-reviewer`
   passes are optional callable specialists. Technical designs and plans
   remain falsifiable hypotheses subject to revision whenever early executable
@@ -81,12 +88,22 @@ than a fixed state machine:
 
 ### Intake
 
-`todo-owner` interviews the Product Owner — the human — and fills the PRD template
-via elicitation. PRD success criteria are outcome-shaped, in PO language. For
-Category A work it also authors the feature spec snippet's Gherkin acceptance
-scenarios in `<slug>/work`. It writes the PRD, dispatches independent
-`prd-reviewer`, and presents the reviewed PRD for human approval. The human is
-the sole authority on PRD correctness because only the human owns intent.
+`todo-owner` grounds in existing homes, owning contracts, the nearest working
+sibling, and active todos first, then brings the Product Owner only the
+genuine remaining product choices with grounded defaults and reasoning. Once
+the human settles those choices and releases execution (recording material
+intent refinements in `input` only when intent changed), `todo-owner` writes
+the settled PRD with outcome-shaped success criteria in PO language and, for
+Category A work, authors the feature spec snippet's Gherkin acceptance
+scenarios in `<slug>/work`. Independent `prd-reviewer` audits fidelity,
+minimal specification, ownership boundaries, and authorization coverage before
+`prd_approved` is recorded. When `prd-reviewer` approves and confirms that the
+human's attended intake release already covers the exact PRD (or that an
+earlier approval carries), `todo-owner` records `prd_approved` directly and
+continues into design and build without re-asking the human; when authorization
+is still owed (for example, an unattended draft), `todo-owner` presents the
+reviewed PRD once for human approval. The human remains the sole authority on
+intent.
 
 ### Optional specialist passes (architecture, plan)
 
@@ -127,13 +144,19 @@ the affected artifact is re-derived before continuing.
 
 ## Failure modes
 
+- Intake elicits or drafts scope before grounding in existing homes and owners,
+  absorbing capabilities owned elsewhere or questioning already-settled choices.
+- Already-settled choices from attended intake are presented a second time as
+  open decisions instead of proceeding once independent `prd-reviewer` verifies
+  the human's intake release.
 - PRD success criteria stay vague because intake elicitation was shallow.
 - The BA front-loads Gherkin into the PRD instead of the feature spec
   snippet, pushing the PO into a test author's grammar.
 - A procedure drifts into orchestrator-shaped action (dispatching workers
   for sub-phases) instead of doing the phase work itself.
-- A PRD the human has never approved is auto-stamped `prd_approved`
-  without the human's review.
+- Recording `prd_approved` with no verified human authorization (from attended
+  intake or post-review confirmation) or verified carry from an earlier
+  approval.
 - Reviewer findings cannot be addressed by the active procedure, and the
   chain grinds rather than surfacing the blocker.
 - Drift is detected but the affected phase isn't re-derived, leaving

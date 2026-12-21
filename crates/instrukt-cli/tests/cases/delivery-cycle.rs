@@ -599,6 +599,132 @@ fn readiness_stamp_and_finalized_event_identify_the_approved_head() {
         |row| row.get(0),
     ).unwrap();
     assert_eq!(recorded["finalize_ready_commit"], revision.as_str());
+
+    // Making PRD review evidence stale on a feature candidate blocks finalize-ready
+    // (recording neither stamp nor workflow.finalized event) until restored.
+    let feat_crew = Crew::new();
+    let feat_slug = "prd-gated-candidate";
+    let feat_wt = feat_crew.prepare_for_build(
+        feat_slug,
+        "Deliver PRD-gated candidate.",
+        "Feature PRD v1.",
+        "1. Implement feature.",
+    );
+    let feat_builder = feat_crew.worker(feat_slug, "builder", Some("crew/procedure/build"));
+    let feat_builder_id = feat_builder["session"].as_str().unwrap().to_owned();
+    let feat_builder_path = PathBuf::from(feat_builder["worktree"].as_str().unwrap());
+    std::fs::write(feat_builder_path.join("feat.txt"), "ok\n").unwrap();
+    feat_crew
+        .project
+        .env
+        .git(&feat_builder_path, ["add", "feat.txt"]);
+    feat_crew
+        .project
+        .env
+        .git(&feat_builder_path, ["commit", "--quiet", "-m", "feat: add"]);
+    feat_crew.project.env.git(
+        &feat_builder_path,
+        [
+            "push",
+            "--quiet",
+            "origin",
+            &format!("HEAD:{feat_slug}/work"),
+        ],
+    );
+    feat_crew.project.repo.git(["fetch", "--quiet", "origin"]);
+    feat_crew
+        .project
+        .env
+        .instrukt(&feat_builder_path)
+        .env(
+            "T3CODE_THREAD_ID",
+            feat_builder_id.strip_prefix("t3:").unwrap(),
+        )
+        .args(["todo", "stamp", feat_slug, "--build-complete"])
+        .assert()
+        .success();
+    let feat_rev = feat_crew.worker(
+        feat_slug,
+        "build-reviewer",
+        Some("crew/procedure/review-build"),
+    );
+    let feat_rev_id = feat_rev["session"].as_str().unwrap().to_owned();
+    let feat_rev_path = PathBuf::from(feat_rev["worktree"].as_str().unwrap());
+    feat_crew.write(feat_slug, "review-findings", "Approved build.");
+    feat_crew
+        .project
+        .env
+        .instrukt(&feat_rev_path)
+        .env("T3CODE_THREAD_ID", feat_rev_id.strip_prefix("t3:").unwrap())
+        .args([
+            "todo",
+            "stamp",
+            feat_slug,
+            "--verdict",
+            "approve",
+            "--phase",
+            "build_review",
+        ])
+        .assert()
+        .success();
+    feat_crew.tier_0_skip(feat_slug);
+
+    // Rewriting prd-review-findings makes the PRD review stale and blocks finalize-ready.
+    feat_crew.write(feat_slug, "prd-review-findings", "Needs reassessment.");
+    let stale_finalize = feat_crew
+        .project
+        .env
+        .instrukt(&feat_wt)
+        .env("T3CODE_THREAD_ID", "lead-1")
+        .args(["todo", "stamp", feat_slug, "--finalize-ready"])
+        .assert()
+        .failure();
+    assert!(
+        String::from_utf8_lossy(&stale_finalize.get_output().stderr)
+            .contains("current independent `prd_review` verdict `approve`"),
+        "expected PRD review refusal, got: {}",
+        String::from_utf8_lossy(&stale_finalize.get_output().stderr)
+    );
+    let feat_db = instrukt_core::state_db::rusqlite::Connection::open(
+        feat_crew
+            .project
+            .env
+            .instrukt_home()
+            .join("state/instrukt.db"),
+    )
+    .unwrap();
+    let events_before: i64 = feat_db
+        .query_row(
+            "SELECT count(*) FROM events WHERE name = 'workflow.finalized' AND json_extract(payload, '$.todo') = ?1",
+            [feat_slug],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(events_before, 0);
+
+    // Restoring independent prd_review + subsequent human approval admits finalize-ready.
+    feat_crew.stamp_as(
+        "prd-reviewer-2",
+        feat_slug,
+        &["--verdict", "approve", "--phase", "prd_review"],
+    );
+    feat_crew.stamp(feat_slug, &["--prd-approved", "--by", "human"]);
+    feat_crew
+        .project
+        .env
+        .instrukt(&feat_wt)
+        .env("T3CODE_THREAD_ID", "lead-1")
+        .args(["todo", "stamp", feat_slug, "--finalize-ready"])
+        .assert()
+        .success();
+    let events_after: i64 = feat_db
+        .query_row(
+            "SELECT count(*) FROM events WHERE name = 'workflow.finalized' AND json_extract(payload, '$.todo') = ?1",
+            [feat_slug],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(events_after, 1);
 }
 
 // spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC10
@@ -665,9 +791,56 @@ fn feature_blocks_finalize_ready_until_configured_prd_approval_is_recorded() {
     crew.next("work", slug);
     crew.write(slug, "prd", "Headings receive stable slug anchors.");
     crew.write(slug, "prd-review-findings", "PRD reviewed and approved.");
-    crew.stamp(slug, &["--verdict", "approve", "--phase", "prd_review"]);
 
-    // Invariant 3: without human PRD approval, --finalize-ready is refused.
+    // Invariant 3: before independent prd_review, --build-started and direct --prd-approved are refused.
+    let unreviewed_build = crew
+        .project
+        .env
+        .instrukt(&wt)
+        .env("T3CODE_THREAD_ID", "lead-1")
+        .args(["todo", "stamp", slug, "--build-started"])
+        .assert()
+        .failure();
+    assert!(
+        String::from_utf8_lossy(&unreviewed_build.get_output().stderr)
+            .contains("current independent `prd_review` verdict `approve`")
+    );
+    // Self-review by the claimant/PRD writer is refused.
+    crew.project
+        .env
+        .instrukt(&wt)
+        .env("T3CODE_THREAD_ID", "lead-1")
+        .args([
+            "todo",
+            "stamp",
+            slug,
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ])
+        .assert()
+        .failure();
+
+    // Independent prd-reviewer approves the current PRD and findings.
+    crew.stamp_as(
+        "prd-reviewer-1",
+        slug,
+        &["--verdict", "approve", "--phase", "prd_review"],
+    );
+
+    // Invariant 3: without human PRD approval, both --build-started and --finalize-ready are refused.
+    let build_refused = crew
+        .project
+        .env
+        .instrukt(&wt)
+        .env("T3CODE_THREAD_ID", "lead-1")
+        .args(["todo", "stamp", slug, "--build-started"])
+        .assert()
+        .failure();
+    let build_err = String::from_utf8_lossy(&build_refused.get_output().stderr);
+    insta::assert_snapshot!(support::redact(&crew.project.env.normalized_text(&build_err)), @"instrukt: PRD approval is required before implementation or finalization; record it with `instrukt todo stamp gated-feature --prd-approved --by human`");
+
     let finalize_refused = crew
         .project
         .env
@@ -679,16 +852,17 @@ fn feature_blocks_finalize_ready_until_configured_prd_approval_is_recorded() {
     let finalize_err = String::from_utf8_lossy(&finalize_refused.get_output().stderr);
     insta::assert_snapshot!(support::redact(&crew.project.env.normalized_text(&finalize_err)), @"instrukt: PRD approval is required before implementation or finalization; record it with `instrukt todo stamp gated-feature --prd-approved --by human`");
 
-    // Once human PRD approval is stamped, the builder reservation succeeds
-    // and the PRD gate is satisfied.
+    // Once human PRD approval is stamped after the independent review,
+    // --build-started succeeds and the builder reservation is admitted.
     crew.stamp(
         slug,
         &["--prd-approved", "--by", "human", "--session", "t3:lead-1"],
     );
+    crew.todo_in(&wt, ["stamp", slug, "--build-started"]);
     let builder_assignment = crew.worker(slug, "builder", Some("crew/procedure/build"));
     assert_eq!(builder_assignment["role"], "builder");
 
-    // Non-feature todo carrying a prd artifact is also gated by a human PRD approval at handoff.
+    // Non-feature todo carrying a prd artifact is also gated by independent prd_review + human approval at build start and handoff.
     let crew2 = Crew::new();
     let change_slug = "change-with-prd";
     crew2
@@ -697,6 +871,15 @@ fn feature_blocks_finalize_ready_until_configured_prd_approval_is_recorded() {
     let wt2 = crew2.workspace(change_slug);
     crew2.next("work", change_slug);
     crew2.write(change_slug, "prd", "Explicit PRD for change todo.");
+    let change_build_refused = crew2
+        .project
+        .env
+        .instrukt(&wt2)
+        .env("T3CODE_THREAD_ID", "lead-1")
+        .args(["todo", "stamp", change_slug, "--build-started"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(support::redact(&crew2.project.env.normalized_stderr(&change_build_refused)), @"instrukt: PRD approval is required before implementation or finalization; a current independent `prd_review` verdict `approve` is required first (no `prd_review` verdict is recorded), then record human approval with `instrukt todo stamp change-with-prd --prd-approved --by human`");
     let change_refused = crew2
         .project
         .env
@@ -705,7 +888,22 @@ fn feature_blocks_finalize_ready_until_configured_prd_approval_is_recorded() {
         .args(["todo", "stamp", change_slug, "--finalize-ready"])
         .assert()
         .failure();
-    insta::assert_snapshot!(support::redact(&crew2.project.env.normalized_stderr(&change_refused)), @"instrukt: PRD approval is required before implementation or finalization; record it with `instrukt todo stamp change-with-prd --prd-approved --by human`");
+    insta::assert_snapshot!(support::redact(&crew2.project.env.normalized_stderr(&change_refused)), @"instrukt: PRD approval is required before implementation or finalization; a current independent `prd_review` verdict `approve` is required first (no `prd_review` verdict is recorded), then record human approval with `instrukt todo stamp change-with-prd --prd-approved --by human`");
+    crew2.write(
+        change_slug,
+        "prd-review-findings",
+        "Independent review passed.",
+    );
+    crew2.stamp_as(
+        "prd-reviewer-1",
+        change_slug,
+        &["--verdict", "approve", "--phase", "prd_review"],
+    );
+    crew2.stamp(
+        change_slug,
+        &["--prd-approved", "--by", "human", "--session", "t3:lead-1"],
+    );
+    crew2.todo_in(&wt2, ["stamp", change_slug, "--build-started"]);
 }
 
 #[test]
@@ -886,7 +1084,11 @@ fn v63_upgrade_retires_unbound_drivers_migrates_bound_driver_and_preserves_resum
 
     fn downgrade_to_v62(db: &Connection) {
         db.execute_batch(
-            "DROP TABLE IF EXISTS outside_pull_requests;
+            "DROP TABLE IF EXISTS jailed_failure_episodes;
+             DROP TABLE IF EXISTS jailed_steps;
+             DROP TABLE IF EXISTS jailed_turns;
+             DROP TABLE IF EXISTS jailed_conversations;
+             DROP TABLE IF EXISTS outside_pull_requests;
              CREATE TABLE withdrawal_intents (todo_id TEXT PRIMARY KEY REFERENCES todos(id) ON DELETE CASCADE, branch TEXT, branch_head TEXT, worktrees TEXT NOT NULL, workspace_path TEXT NOT NULL, workspace TEXT NOT NULL, branch_state TEXT NOT NULL DEFAULT 'pending', started_at TEXT NOT NULL);
              CREATE TABLE connector_states (company TEXT NOT NULL, connector TEXT NOT NULL, state TEXT NOT NULL, failure TEXT, updated_at TEXT NOT NULL, PRIMARY KEY (company, connector));
              ALTER TABLE connected_conversations ADD COLUMN needs_explicit_rollover INTEGER NOT NULL DEFAULT 0;
@@ -1061,14 +1263,17 @@ fn v63_upgrade_retires_unbound_drivers_migrates_bound_driver_and_preserves_resum
         "prd-review-findings",
         "PRD approved.",
     ]);
-    project2.todo([
-        "stamp",
-        "adopt-legacy-owner",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    project2.todo_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "adopt-legacy-owner",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     project2.todo_as(&native_s1, ["update", "adopt-legacy-owner", "--unclaim"]);
     project2
         .rt

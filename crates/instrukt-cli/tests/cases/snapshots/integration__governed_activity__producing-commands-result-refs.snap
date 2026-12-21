@@ -17,11 +17,11 @@ expression: observed
   },
   {
     "action": "todo.artifacts.write",
-    "result_ref": "prd@sha256:939f54666f4869a7e1701b92eb14af3f8fad15c083e40bfd75de01996b30bdca"
+    "result_ref": "prd-review-findings@sha256:7e0019a3769b3e37d8a83d04a70720b100041b63e8000b03eafc85071a7a67bf"
   },
   {
     "action": "todo.stamp",
-    "result_ref": "stamp:ref-todo:3"
+    "result_ref": "stamp:ref-todo:5"
   },
   {
     "action": "repo.commit",

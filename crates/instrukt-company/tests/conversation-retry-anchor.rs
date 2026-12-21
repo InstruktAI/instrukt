@@ -114,9 +114,7 @@ impl Connector for StubConnector {
         _origin: Option<&instrukt_connector::PostOrigin>,
         _context: instrukt_connector::RequestContext<'_>,
     ) -> Result<AnswerReceipt, AnswerError> {
-        Err(AnswerError {
-            cause: "unused in reattached retry test".into(),
-        })
+        Err(AnswerError::new("unused in reattached retry test"))
     }
 
     async fn turn_away(
@@ -172,11 +170,7 @@ impl Kind for StubKind {
 }
 
 fn build_stub_kind(
-    _lookup: &dyn Fn(&str) -> Option<String>,
-    _gate: instrukt_outside::Gate,
-    _meter: instrukt_outside::CallMeter,
-    _caller: &str,
-    _mode: instrukt_connector::CallMode,
+    _ctx: instrukt_company::KindBuildContext<'_>,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     Ok(Box::new(StubKind))
 }
@@ -315,6 +309,7 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
             registration: None,
             reply_reference: None,
         },
+        visitor_trigger: None,
     };
     let make_delivery = |delivered| KeyedDelivery {
         payload: serde_json::to_vec(&wire).unwrap(),

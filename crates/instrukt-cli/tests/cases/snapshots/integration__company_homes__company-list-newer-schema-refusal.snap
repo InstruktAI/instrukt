@@ -2,4 +2,4 @@
 source: crates/instrukt-cli/tests/cases/company-homes.rs
 expression: "crate::common::lossy_stderr(&refused).replace(&home, \"[INSTRUKT_HOME]\")"
 ---
-instrukt: [INSTRUKT_HOME]/companies/future/company.yaml has schema_version 10, newer than this instrukt supports (9); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+instrukt: [INSTRUKT_HOME]/companies/future/company.yaml has schema_version 13, newer than this instrukt supports (12); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`

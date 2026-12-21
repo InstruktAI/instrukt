@@ -89,6 +89,9 @@ pub struct McpServer {
     pub login: Option<String>,
     /// The operator's sign-in options or those of the company's speakers.
     pub sign_in: Option<McpSignIn>,
+    /// Company home only: explicit opt-in allowing jailed stranger-facing
+    /// procedures to invoke tools on this server through the guest command proxy.
+    pub allow_in_jail: bool,
 }
 
 impl McpServer {
@@ -284,6 +287,7 @@ pub(super) fn check(value: &Value, path: &str, layer: LayerKind, out: &mut Vec<K
             }
         }
         let has_credential = fields.contains_key("credential");
+        let has_login = fields.contains_key("login");
         let raw_speaker_login = fields.get("speaker_login").and_then(Value::as_str);
         let is_sign_in = raw_speaker_login == Some("sign-in");
         let is_explicit_stored = raw_speaker_login == Some("stored");
@@ -387,6 +391,30 @@ pub(super) fn check(value: &Value, path: &str, layer: LayerKind, out: &mut Vec<K
                         check_sign_in(&name, value, &field_at, layer, out);
                     }
                 }
+                "allow_in_jail" if layer != LayerKind::Company => out.push(finding(
+                    &field_at,
+                    FindingKind::NotPermittedInLayer,
+                    format!(
+                        "server `{name}`: `allow_in_jail` is declared in a company home only"
+                    ),
+                )),
+                "allow_in_jail" => match value.as_bool() {
+                    Some(true) if !has_login && (is_sign_in || has_credential) => {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            format!(
+                                "server `{name}`: `allow_in_jail: true` requires a company `login` or an open server; jailed turns cannot use `credential` or `speaker_login: sign-in` without `login`"
+                            ),
+                        ));
+                    }
+                    Some(_) => {}
+                    None => out.push(finding(
+                        &field_at,
+                        FindingKind::InvalidValue,
+                        format!("server `{name}`: `allow_in_jail` expects true or false"),
+                    )),
+                },
                 "login" => {
                     if !value.as_str().is_some_and(super::is_secret_reference) {
                         out.push(finding(
@@ -396,21 +424,13 @@ pub(super) fn check(value: &Value, path: &str, layer: LayerKind, out: &mut Vec<K
                                 "server `{name}`: `login` expects an exact ${{NAME}} reference into the secrets file; a literal login is not stored"
                             ),
                         ));
-                    } else if layer == LayerKind::Company && !has_credential && !is_sign_in {
-                        out.push(finding(
-                            &field_at,
-                            FindingKind::Missing,
-                            format!(
-                                "server `{name}`: a company's `login` requires `credential` or `speaker_login: sign-in`"
-                            ),
-                        ));
                     }
                 }
                 _ => out.push(finding(
                     &field_at,
                     FindingKind::UnknownKey,
                     format!(
-                        "server `{name}`: unknown field; a server takes url, description, speaker_login, credential, sign_in and login"
+                        "server `{name}`: unknown field; a server takes url, description, allow_in_jail, speaker_login, credential, sign_in and login"
                     ),
                 )),
             }
@@ -748,6 +768,10 @@ struct CompanyMcpServerWire {
     /// Sign-in options when `speaker_login: sign-in`.
     #[serde(default)]
     sign_in: Option<CompanySignInWire>,
+    /// Explicit opt-in allowing jailed stranger-facing procedures to reach this server through the guest command proxy.
+    #[serde(default)]
+    #[schemars(extend("default" = false))]
+    allow_in_jail: bool,
 }
 
 /// One server, under a name following the grammar of a project slug.
@@ -865,6 +889,7 @@ pub(super) fn servers(
                     credential: None,
                     login: wire.login.map(|s| s.trim().to_owned()),
                     sign_in: wire.sign_in.map(McpSignIn::from),
+                    allow_in_jail: false,
                 },
             );
         }
@@ -895,6 +920,7 @@ pub(super) fn servers(
                 credential: wire.credential.map(|s| s.trim().to_owned()),
                 login: wire.login.map(|s| s.trim().to_owned()),
                 sign_in,
+                allow_in_jail: wire.allow_in_jail,
             },
         );
     }
@@ -1058,7 +1084,6 @@ mod tests {
                 ("mcp.a.login".to_owned(), InvalidValue),
                 ("mcp.a.extra".to_owned(), UnknownKey),
                 ("mcp.b.url".to_owned(), Missing),
-                ("mcp.b.login".to_owned(), Missing),
             ]
         );
         assert_eq!(
@@ -1246,6 +1271,84 @@ a:
                 "mcp_clients.str_val.signed_return".to_owned(),
                 FindingKind::InvalidValue
             )]
+        );
+    }
+
+    #[test]
+    fn allow_in_jail_defaults_false_and_parses_explicit_booleans() {
+        let yaml = "\
+internal:
+  url: 'https://staff.example/mcp'
+  description: Staff tools
+  credential: staff
+  login: '${STAFF_LOGIN}'
+explicit_false:
+  url: 'https://staff2.example/mcp'
+  description: Staff tools explicit false
+  credential: staff
+  login: '${STAFF2_LOGIN}'
+  allow_in_jail: false
+helpdesk:
+  url: 'https://shop.example/wp-json/mcp/mcp-adapter-default-server'
+  description: Read-only customer help-desk tools
+  login: '${WP_HELPDESK_LOGIN}'
+  allow_in_jail: true
+public_catalog:
+  url: 'https://catalog.example/mcp'
+  description: Open public catalog tools
+  allow_in_jail: true
+";
+        assert_eq!(judged(yaml, LayerKind::Company), []);
+        let parsed = servers(
+            Some(&serde_yaml_ng::from_str(yaml).unwrap()),
+            LayerKind::Company,
+        )
+        .unwrap();
+        assert!(!parsed[&ProjectSlug::parse("internal").unwrap()].allow_in_jail);
+        assert!(!parsed[&ProjectSlug::parse("explicit_false").unwrap()].allow_in_jail);
+        let helpdesk = &parsed[&ProjectSlug::parse("helpdesk").unwrap()];
+        assert!(helpdesk.allow_in_jail);
+        assert!(helpdesk.credential.is_none());
+        assert_eq!(helpdesk.login.as_deref(), Some("${WP_HELPDESK_LOGIN}"));
+        assert!(!helpdesk.is_open());
+        let catalog = &parsed[&ProjectSlug::parse("public_catalog").unwrap()];
+        assert!(catalog.allow_in_jail);
+        assert!(catalog.is_open());
+    }
+
+    #[test]
+    fn allow_in_jail_validation_enforces_layer_type_and_login_rules() {
+        use FindingKind::{InvalidValue, NotPermittedInLayer};
+        assert_eq!(
+            judged(
+                "g: {url: 'https://g.example/mcp', description: G, allow_in_jail: true}\n",
+                LayerKind::Global
+            ),
+            [("mcp.g.allow_in_jail".to_owned(), NotPermittedInLayer)]
+        );
+        assert_eq!(
+            judged(
+                "p: {url: 'https://p.example/mcp', description: P, allow_in_jail: true}\n",
+                LayerKind::Project
+            ),
+            [("mcp.p.allow_in_jail".to_owned(), NotPermittedInLayer)]
+        );
+        assert_eq!(
+            judged(
+                "bad_type: {url: 'https://a.example/mcp', description: A, allow_in_jail: 'yes'}\n",
+                LayerKind::Company
+            ),
+            [("mcp.bad_type.allow_in_jail".to_owned(), InvalidValue)]
+        );
+        assert_eq!(
+            judged(
+                "signin_no_login: {url: 'https://b.example/mcp', description: B, speaker_login: sign-in, allow_in_jail: true}\ncred_no_login: {url: 'https://c.example/mcp', description: C, credential: erp, allow_in_jail: true}\nhost_service_login_only: {url: 'https://d.example/mcp', description: D, login: '${D}', allow_in_jail: false}\n",
+                LayerKind::Company
+            ),
+            [
+                ("mcp.signin_no_login.allow_in_jail".to_owned(), InvalidValue),
+                ("mcp.cred_no_login.allow_in_jail".to_owned(), InvalidValue),
+            ]
         );
     }
 }

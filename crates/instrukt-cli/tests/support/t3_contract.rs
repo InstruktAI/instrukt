@@ -2099,7 +2099,7 @@ pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path
         "non-null activityRunStatus must report Active"
     );
 
-    // pendingBackgroundTasks & blockedOnThreadWait -> Active and read_state Running
+    // pendingBackgroundTasks & blockedOnThreadWait -> Active and read_state Waiting
     seed(
         "ctrl-req",
         json!({"status":"idle","pendingRequestCount":0,"archived":false,"pendingBackgroundTasks":[{"taskId":"bg-1"}],"worktreePath":wt_ctrl}),
@@ -2115,8 +2115,8 @@ pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path
         adapter
             .read_state(&SessionRef::parse("t3:ctrl-req")?)?
             .state()
-            == SessionState::Running,
-        "read_state must observe pendingBackgroundTasks as Running"
+            == SessionState::Waiting,
+        "read_state must observe pendingBackgroundTasks as Waiting"
     );
 
     seed(
@@ -2134,8 +2134,26 @@ pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path
         adapter
             .read_state(&SessionRef::parse("t3:ctrl-req")?)?
             .state()
-            == SessionState::Running,
-        "read_state must observe blockedOnThreadWait as Running"
+            == SessionState::Waiting,
+        "read_state must observe blockedOnThreadWait as Waiting"
+    );
+
+    // Passive waiting (e.g. PR watch without pendingBackgroundTasks or blockedOnThreadWait) ->
+    // read_state Waiting and worktree_activity Idle
+    seed(
+        "ctrl-req",
+        json!({"status":"waiting","pendingRequestCount":0,"archived":false,"pendingBackgroundTasks":[],"blockedOnThreadWait":false,"worktreePath":wt_ctrl}),
+    )?;
+    ensure!(
+        adapter
+            .read_state(&SessionRef::parse("t3:ctrl-req")?)?
+            .state()
+            == SessionState::Waiting,
+        "read_state must observe passive waiting as Waiting"
+    );
+    ensure!(
+        adapter.worktree_activity(project, &wt_ctrl, None)? == WorktreeActivity::Idle,
+        "passive waiting without background tasks or blocked wait must report Idle"
     );
     fs::remove_file(state.join("ctrl-req.json"))?;
 
@@ -2153,8 +2171,8 @@ pub fn fake_worktree_activity_controls(adapter: &T3, root: &Path, project: &Path
         adapter
             .read_state(&SessionRef::parse("t3:ctrl-parent")?)?
             .state()
-            == SessionState::Running,
-        "read_state must observe parent parked on live delegate as Running"
+            == SessionState::Waiting,
+        "read_state must observe parent parked on live delegate as Waiting"
     );
     ensure!(
         matches!(

@@ -16,6 +16,8 @@ pub enum LaunchError {
     UnknownProcedure(SnippetId),
     #[error("`{0}` is not a procedure")]
     NotAProcedure(SnippetId),
+    #[error("`{0}` declares jailed execution and cannot launch on the general runtime")]
+    JailedProcedure(SnippetId),
     #[error("`{procedure}` requires the argument `{name}`")]
     MissingArgument { procedure: SnippetId, name: String },
     #[error("`{procedure}` takes no argument for `{surplus}`")]
@@ -72,6 +74,9 @@ pub fn prepare(
     args: Option<&str>,
     brief: Option<&str>,
 ) -> Result<Launch, LaunchError> {
+    if entry.jail.is_some() {
+        return Err(LaunchError::JailedProcedure(entry.id.clone()));
+    }
     let mut message = compose_assignment(entry, args, brief)?;
     if let Some(role) = entry.role.as_deref()
         && entry.subscriptions.is_empty()

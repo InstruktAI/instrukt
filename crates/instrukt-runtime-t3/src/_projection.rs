@@ -43,12 +43,10 @@ impl ThreadStatus {
 
     pub(crate) fn state(self) -> SessionState {
         match self {
-            Self::Running
-            | Self::Preparing
-            | Self::Starting
-            | Self::Resuming
-            | Self::Queued
-            | Self::Waiting => SessionState::Running,
+            Self::Running | Self::Preparing | Self::Starting | Self::Resuming | Self::Queued => {
+                SessionState::Running
+            }
+            Self::Waiting => SessionState::Waiting,
             Self::WaitingForInput | Self::WaitingForApproval => SessionState::NeedsInput,
             Self::Idle | Self::Completed | Self::Stopped => SessionState::InputReady,
             Self::Failed | Self::Interrupted | Self::Cancelled | Self::RolledBack => {
@@ -86,10 +84,12 @@ impl LiveShell {
             (SessionState::Running, self.status_raw.clone())
         } else if let Some(ref run_status) = self.activity_run_status {
             (SessionState::Running, run_status.clone())
+        } else if self.status.state() == SessionState::Waiting {
+            (SessionState::Waiting, self.status_raw.clone())
         } else if self.status.state() == SessionState::InputReady
             && (self.has_pending_background_tasks || self.blocked_on_thread_wait)
         {
-            (SessionState::Running, "waiting".to_owned())
+            (SessionState::Waiting, "waiting".to_owned())
         } else {
             (self.status.state(), self.status_raw.clone())
         }
@@ -592,7 +592,10 @@ impl PresentProjection {
             };
         let split_turn_exit = presence == Presence::Present
             && active_turn.is_some()
-            && matches!(state, SessionState::InputReady | SessionState::EndedFailed);
+            && matches!(
+                state,
+                SessionState::Waiting | SessionState::InputReady | SessionState::EndedFailed
+            );
         let lifecycle =
             instrukt_runtime::ThreadLifecycle::from_observation(state, presence, active_turn)
                 .map_err(|err| {
@@ -1117,34 +1120,46 @@ mod tests {
     }
 
     #[test]
-    fn shell_waiting_and_wait_flags_hold_completed_parent_running() {
+    fn shell_waiting_and_wait_flags_decode_as_waiting_while_active_runs_decode_as_running() {
         // Real T3 shape: last run completed, shell status is `waiting` with pendingBackgroundTasks.
         let mut waiting = base_family("waiting");
         waiting["threads"][0]["pendingBackgroundTasks"] = json!([{"taskId": "bg-1"}]);
         let thread = decode_pair(completed_parent_projection(), waiting).unwrap();
-        assert_eq!(thread.state(), SessionState::Running);
+        assert_eq!(thread.state(), SessionState::Waiting);
         assert_eq!(thread.native_status, "waiting");
         assert_eq!(thread.active_turn(), None);
 
-        // Even if shell status is `idle`/`completed`, pendingBackgroundTasks, blockedOnThreadWait,
-        // or non-null activityRunStatus keep the thread Running.
+        // Passive watch: shell status is `waiting` with no active run, no background tasks, not blocked.
+        let thread = decode_pair(completed_parent_projection(), base_family("waiting")).unwrap();
+        assert_eq!(thread.state(), SessionState::Waiting);
+        assert_eq!(thread.native_status, "waiting");
+        assert_eq!(thread.active_turn(), None);
+
+        // Even if shell status is `idle`/`completed`, pendingBackgroundTasks or blockedOnThreadWait
+        // decode as Waiting, while non-null activityRunStatus trumps Waiting and decodes as Running.
         let mut with_bg = base_family("completed");
         with_bg["threads"][0]["pendingBackgroundTasks"] = json!([{"taskId": "bg-1"}]);
         let thread = decode_pair(completed_parent_projection(), with_bg).unwrap();
-        assert_eq!(thread.state(), SessionState::Running);
+        assert_eq!(thread.state(), SessionState::Waiting);
         assert_eq!(thread.native_status, "waiting");
 
         let mut blocked = base_family("idle");
         blocked["threads"][0]["blockedOnThreadWait"] = json!(true);
         let thread = decode_pair(completed_parent_projection(), blocked).unwrap();
-        assert_eq!(thread.state(), SessionState::Running);
+        assert_eq!(thread.state(), SessionState::Waiting);
         assert_eq!(thread.native_status, "waiting");
 
-        let mut act = base_family("idle");
+        let mut act = base_family("waiting");
         act["threads"][0]["activityRunStatus"] = json!("preparing");
         let thread = decode_pair(completed_parent_projection(), act).unwrap();
         assert_eq!(thread.state(), SessionState::Running);
         assert_eq!(thread.native_status, "preparing");
+
+        // Split-snapshot race: projection still has an active run, shell transitioned to waiting -> SplitSnapshot.
+        assert!(matches!(
+            decode_pair(base_projection(), base_family("waiting")),
+            Err(FamilyJoinError::SplitSnapshot(RuntimeError::Observation(_)))
+        ));
 
         // When all background work clears and status is completed, the thread is InputReady.
         let thread = decode_pair(completed_parent_projection(), base_family("completed")).unwrap();

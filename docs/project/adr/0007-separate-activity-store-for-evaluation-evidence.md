@@ -85,3 +85,7 @@ its own.
   accept.
 - **Precluded:** placing evaluation evidence in `state/instrukt.db`,
   `state/history.db` or a per-feature store.
+
+## Status
+
+Superseded in part by ADR-0013: the numeric three-store ceiling is replaced by the registered-stores rule; the `state/activity.db` decision and the four separation criteria remain in force.

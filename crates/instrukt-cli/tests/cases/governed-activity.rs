@@ -462,6 +462,35 @@ fn producing_commands_record_result_ref_and_non_producing_leave_it_none() {
             repo_path,
             [
                 "todo",
+                "artifacts",
+                "write",
+                "ref-todo",
+                "prd-review-findings",
+                "Approved.",
+            ],
+        )
+        .success();
+    project
+        .env
+        .instrukt(repo_path)
+        .env("T3CODE_THREAD_ID", "prd-reviewer-1")
+        .args([
+            "todo",
+            "stamp",
+            "ref-todo",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ])
+        .assert()
+        .success();
+    project
+        .env
+        .run(
+            repo_path,
+            [
+                "todo",
                 "stamp",
                 "ref-todo",
                 "--prd-approved",

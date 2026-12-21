@@ -392,6 +392,12 @@ are omitted from listings, domain reads, and closures without disclosing their
 existence or foreign checkout paths
 (`project/instrukt/spec/feature/docs/progressive-retrieval`).
 
+`ReadAccess::PublicOnly` admits strictly `visibility: public` snippets across
+own company and global/domain positions for jailed procedure retrieval through
+the guest Command Proxy, omitting all `local` and `internal` entries and
+suppressing local checkout paths and host warnings. Procedure front-matter also
+admits `jail:` declarations validated before publication (`UC-SV12`).
+
 Docs supplies current bodies and section/reference spans to publication, which
 provides destinations for transforming structured slots. Free prose is preserved;
 its completeness is intelligence-reviewed

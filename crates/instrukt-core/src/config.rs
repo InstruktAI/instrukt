@@ -24,13 +24,16 @@ mod _disk_headroom;
 mod _edit;
 mod _effective;
 mod _email;
+mod _email_responder;
 mod _error;
 mod _features;
 mod _feedback;
 mod _generation;
 mod _github_org;
+mod _helpdesk;
 mod _identity;
 mod _interpolate;
+mod _jailed;
 mod _layer;
 mod _llm;
 mod _machine;
@@ -82,7 +85,7 @@ pub use _company::{DeclaredCompanyProcedure, Member, Members};
 pub use _company_document::{COMPANY_DOCUMENT, write_company_settings};
 pub use _connectors::{
     ConnectorAdmit, DeclaredConnector, SessionScope, connector_declaration,
-    install_connector_declarations,
+    install_connector_declarations, withholds_visitor_admission,
 };
 pub use _conversation_routes::{
     AdmittedConversationRoute, AdmittedRouteDelivery, AdmittedRoutePairing,
@@ -100,6 +103,11 @@ pub use _email::{
     DEFAULT_EMAIL_TLS, EMAIL_KEY, EmailAdmission, EmailConfig, EmailTlsMode, has_control_chars,
     parse_mailbox, withholds_email,
 };
+pub use _email_responder::{
+    DEFAULT_EMAIL_ANSWERING_PROCEDURE, DEFAULT_EMAIL_REVIEWING_PROCEDURE, EMAIL_RESPONDERS_KEY,
+    EmailDraftToolConfig, EmailListToolConfig, EmailResponderAlertConfig, EmailResponderConfig,
+    EmailResponderMode, EmailResponderToolsConfig, EmailSendToolConfig, withholds_email_responders,
+};
 pub use _error::{ConfigError, Finding, FindingDoor, FindingKind, Findings};
 pub use _features::{Feature, Unavailable, availability as feature_availability};
 pub use _feedback::{
@@ -114,10 +122,23 @@ pub use _generation::{
     write_skeleton,
 };
 pub use _github_org::{GITHUB_ORG_KEY, admit_github_org};
+pub use _helpdesk::{
+    DEFAULT_HELPDESK_CONVERSATIONS_RETENTION_SECS, DEFAULT_HELPDESK_DAILY_MESSAGE_CAP,
+    DEFAULT_HELPDESK_QUIET_WINDOW_SECS, DEFAULT_HELPDESK_TOOL_STEPS_RETENTION_SECS,
+    DEFAULT_HELPDESK_VERIFICATION_TTL_SECS, DEFAULT_HELPDESK_VERIFIED_LINKS_RETENTION_SECS,
+    DEFAULT_PUBLIC_HELPDESK_PROCEDURE, HELPDESK_KEY, HelpdeskConfig, HelpdeskCustomerLookupConfig,
+    HelpdeskHandoverConfig, HelpdeskRetentionConfig, INTERNAL_HANDOVER_CONNECTOR_KINDS,
+    withholds_helpdesk,
+};
 pub use _identity::{
     COMPANY_NAME_KEY, CatalogOwner, CatalogOwnerFinding, CompanyIdentity, CompanyName,
     CompanyNameError, IdentityFinding, catalog_owner, company_identity,
     company_key_from_repository,
+};
+pub use _jailed::{
+    DEFAULT_JAILED_IMAGE, DEFAULT_REJECTED_CUSTOMER_FLAGS, JAILED_RUNTIME_KEY, JailedCliTool,
+    JailedProviderCandidate, JailedRuntimeConfig, SUPPORTED_JAILED_PROVIDERS,
+    withholds_jailed_runtime,
 };
 pub use _layer::{
     CONFIG_FILE_NAME, InitOutcome, Layer, LayerInspection, MigrationOutcome, Revision,

@@ -427,18 +427,28 @@ finding against the remediation, not a closure.
 
 ### PRD quality
 
-The PRD states what and why, never how. It is a product contract whose natural
-sections make the scope choice reviewable:
+The PRD specifies the observable change this delivery owns. At an existing
+boundary, state what the feature requests, what it supplies, and how it
+responds to the result. Reference the owning contract for the behavior it
+supplies. Each additional requirement earns its place through an authorized
+product outcome that would otherwise remain unsatisfied.
+
+The PRD states what and why, never how. It is a settled product contract whose
+natural sections make the scope choice reviewable:
 
 - the authorized outcome horizon;
 - the better target and why it matters here;
 - consequential inclusions and exclusions, each grounded in an inspectable
   premise or a named assumption;
-- meaningful deferrals with triggers;
-- observable success outcomes;
-- unresolved decisions that genuinely belong to the human.
+- current and intended context naming existing owners and homes;
+- meaningful deferrals with triggers, real risks, and irreversibility
+  crossing/mitigation/recovery when classified;
+- observable success outcomes.
 
-An open human decision is admissible only when at least two distinct realizations
+Genuine human-owned product choices are settled with the human during intake
+before writing the PRD (or held waiting on a person when no human is present);
+the PRD does not carry a standing open-decisions list. During intake, raising a
+choice to the human is admissible only when at least two distinct realizations
 each honor standing principles and the system's existing standard path — or
 prove a concrete gap where that standard path fails — and diverge on a
 genuinely human-owned axis (product, business, strategic, or exposure). A
@@ -448,7 +458,7 @@ fallback for unmigrated owned data instead of forward-migrating once
 standard path without proving why that path cannot satisfy the outcome
 (`sdlc/policy/definition-of-done-lanes`), is not an admissible option. When
 standing principles and the existing standard path leave only one compliant
-realization, the PRD states that aligned decision as decided scope with its
+realization, intake states that aligned decision as decided scope with its
 grounded basis rather than asking the human to pick between the standard path
 and an exception or fallback.
 
@@ -486,27 +496,6 @@ because it always does, to the author.
 A qualifier that appears where the source stated none, or a condition attached
 to something the source stated unconditionally, is a defect regardless of how
 reasonable it reads.
-
-### Owner-directed literal PRD corrections
-
-An exact correction supplied by the human owner in a live conversation does
-not require a fresh independent PRD review when all of the following hold:
-
-- the human names the precise value, order, label, or sentence to replace and
-  its exact replacement;
-- the active prepare claimant applies only that bounded replacement, with no
-  inferred companion edits, new scope, or agent-authored interpretation; and
-- the human explicitly directs the claimant to approve the corrected digest.
-
-In that case the claimant writes the complete `prd-review-findings` report
-before stamping. The report records the bounded replacement, the closure
-rationale, and the authenticated transcript that carries the human's authority;
-it does not claim that an independent reviewer ran. The claimant may then stamp
-`prd_review=approve` against the new PRD and report digests without dispatching
-`sdlc/procedure/lifecycle/prepare/review-prd`. The stamp's caller remains the claimant and never
-impersonates or names the human. If applying the correction requires synthesis,
-reconciliation, or judgment beyond the exact replacement, the exception does
-not apply and normal independent review remains mandatory.
 
 ### Architecture artifact quality
 

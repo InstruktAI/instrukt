@@ -24,7 +24,8 @@ Gates (all required):
 - Success criteria describe observable outcomes rather than mechanisms or
   concrete proof.
 - For `kind: feature` (and any todo carrying a PRD), product intent passes
-  independent PRD review before human approval. For no-PRD work (`change` or
+  independent PRD review before human approval (`prd_approved`) is recorded
+  against the PRD. For no-PRD work (`change` or
   `bug`), the continuing engineering owner's design/scope (or optional
   `implementation-plan`'s _Intent & scope_ when drafted) stays anchored to
   `input` (and `diagnosis` for bugs) and is checked at independent build review

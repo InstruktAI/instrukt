@@ -143,7 +143,9 @@ once, deduplicated, while preserving the existing restoration obligation.
   the lifecycle as a `feature` or `change`, use the conversation and the
   bounded creation check. Is the outcome already settled? File a `change`
   for bounded work. If defining the capability still takes product decisions
-  with the human, file a `feature` and name what remains open in `input`.
+  with the human, file a `feature` and name only the genuine unresolved product
+  decisions in `input` (keeping technical investigation leads distinct from
+  product choices).
   In either case preserve the outcome, constraints and origin
   (`general/policy/human-contract`). Leave technical investigation to
   preparation when only the kind is at issue.
@@ -374,7 +376,16 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
     scope still left unresolved).
   Do this read-only as part of entry audit: dispatch no separate outsider
   checker, record no `--intent-checked` stamp, and do not rewrite human-lineage
-  `input` on your own authority. Leave conversation content in the runtime:
+  `input` on your own authority. **The session receiving the human's decision
+  records it** (being human-attended alone supplies no authority): during
+  attended intake, unchanged intent leaves `input` unchanged; when the human
+  materially refines product intent in that conversation, the attended
+  `todo-owner` records the new direction in `input` — retaining prior version
+  history, the original originating-conversation provenance and constraints,
+  and identifying the authorizing conversation — and `prd-reviewer` verifies
+  that newly recorded delta once against the authorizing conversation.
+  Unattended claimants still follow the origin-return and verified-settlement
+  rules below. Leave conversation content in the runtime:
   write only a concise, publishable summary and release condition into
   work-record fields that external issue tracking or record reflection
   publishes (such as hold reasons, review findings, or `log`), never verbatim
@@ -459,8 +470,10 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   `input` version has cleared preparation entry against its authorizing human
   conversation above, only a material revision to `input` receives a fresh
   read-only comparison on the changed direction under the same
-  authorizing-conversation rule; revising a derived requirement, architecture,
-  or plan leaves the earlier comparison intact.
+  authorizing-conversation rule (for an attended intake refinement,
+  `prd-reviewer` checks that delta once against the authorizing conversation
+  without repeating the original entry comparison); revising a derived
+  requirement, architecture, or plan leaves the earlier comparison intact.
 
 - **Confirm the route at entry.** The `todo-owner` checks the
   starting kind against the outcome above using the evidence already in the

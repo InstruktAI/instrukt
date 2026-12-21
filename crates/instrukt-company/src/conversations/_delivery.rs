@@ -678,6 +678,14 @@ pub(super) fn execute_succeed(
     Ok(())
 }
 
+/// Observed state of a healthy session that is currently unable to accept a new turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HealthyWait {
+    pub session: SessionRef,
+    pub state: instrukt_runner::runtime::SessionState,
+    pub native_status: String,
+}
+
 /// Outcome of one synchronous binding-locked dispatch attempt.
 pub(super) enum DispatchStep {
     Dispatched {
@@ -688,7 +696,7 @@ pub(super) enum DispatchStep {
     /// The effective receiving session changed under the binding lock after
     /// framing; return to the outer loop to recapture and reframe before sending.
     ReceiverChanged,
-    WaitHealthy,
+    WaitHealthy(Option<HealthyWait>),
     Failed(String),
 }
 
@@ -732,7 +740,7 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
                 let _ = set_binding_failure(&state, &current, Some(&cause));
                 return DispatchStep::Failed(cause);
             }
-            return DispatchStep::WaitHealthy;
+            return DispatchStep::WaitHealthy(None);
         }
         Ok(None) => {}
         Err(error) => return DispatchStep::Failed(diagnostic_for(adapter, &error)),
@@ -770,7 +778,7 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
                     let _ = set_binding_failure(&state, &current, Some(&cause));
                     return DispatchStep::Failed(cause);
                 }
-                return DispatchStep::WaitHealthy;
+                return DispatchStep::WaitHealthy(None);
             }
             let finding = presence_finding_text(
                 home,
@@ -802,18 +810,23 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
                     let _ = set_binding_failure(&state, &current, Some(&cause));
                     return DispatchStep::Failed(cause);
                 }
-                return DispatchStep::WaitHealthy;
+                return DispatchStep::WaitHealthy(None);
             }
             return DispatchStep::Failed(diagnostic_for(adapter, &conv_err));
         }
         let is_idle = thread.active_turn().is_none()
             && matches!(
                 thread.state(),
-                instrukt_runner::runtime::SessionState::InputReady
+                instrukt_runner::runtime::SessionState::Waiting
+                    | instrukt_runner::runtime::SessionState::InputReady
                     | instrukt_runner::runtime::SessionState::EndedFailed
             );
         if !is_idle {
-            return DispatchStep::WaitHealthy;
+            return DispatchStep::WaitHealthy(Some(HealthyWait {
+                session,
+                state: thread.state(),
+                native_status: thread.native_status,
+            }));
         }
         match send_to_bound_session(&current_ctx, &session) {
             Ok(()) => {
@@ -850,7 +863,7 @@ pub(super) fn dispatch_once_blocking(ctx: &DeliveryContext<'_>) -> DispatchStep 
                         let _ = set_binding_failure(&state, &current, Some(&cause));
                         return DispatchStep::Failed(cause);
                     }
-                    return DispatchStep::WaitHealthy;
+                    return DispatchStep::WaitHealthy(None);
                 }
                 DispatchStep::Failed(diagnostic_for(adapter, &error))
             }

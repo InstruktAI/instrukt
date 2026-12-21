@@ -159,7 +159,7 @@ pub(super) fn classify_turn(
     let is_idle = thread.active_turn().is_none()
         && matches!(
             thread.state(),
-            SessionState::InputReady | SessionState::EndedFailed
+            SessionState::Waiting | SessionState::InputReady | SessionState::EndedFailed
         );
 
     // If an explicit reply was already posted and the thread is idle (or the

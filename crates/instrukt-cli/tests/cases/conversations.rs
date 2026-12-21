@@ -4612,7 +4612,7 @@ fn events_status_shows_which_conversation_facts_are_unknown_while_the_state_data
     }
   ],
   "conversations": null,
-  "state_database": "the state database at [DB] is at schema version 65, older than the 66 this instrukt requires; migrate it with `instrukt install`"
+  "state_database": "the state database at [DB] is at schema version 67, older than the 68 this instrukt requires; migrate it with `instrukt install`"
 }
 "#);
 }
@@ -5647,4 +5647,128 @@ fn company_scheduled_messages_schedule_list_cancel_validate_and_refuse_unsupport
             String::from_utf8_lossy(&teams_cancel.get_output().stderr).trim(),
         )
     );
+}
+
+// spec: project/instrukt/spec/feature/company/conversations UC-CV32
+#[test]
+fn waiting_session_delivers_and_settles_while_prolonged_running_wait_surfaces_to_operator() {
+    let at: jiff::Timestamp = "2026-12-21T14:00:00Z".parse().unwrap();
+    let (c, clock) = status_company(at);
+    let channel = "C1";
+    let steven = "USTEVEN";
+    projected(&c);
+
+    // 1. First turn opens the bound conversation session, replies, and returns
+    //    directly to passive T3 `waiting` (e.g., active PR watch: activeRunId
+    //    null, pendingBackgroundTasks empty, blockedOnThreadWait false).
+    let root = c
+        .slack
+        .mention(channel, steven, "<@UAGENT> Watch PR #4 for me.", None);
+    let session = started(&c, &[]);
+    wait_for_binding(&c.env, &session);
+    c.reply(&session, None, "Watching PR #4.");
+    c.runtime.park_on_passive_watch(&session);
+    wait("first turn settled directly in waiting state", || {
+        c.answer_bodies().len() == 1 && all_turns_settled(&c)
+    });
+    assert!(c.conversations().conversations.is_empty());
+
+    // 2. Second message arrives while the thread sits in passive `waiting`.
+    //    It must deliver immediately (never blocking behind `waiting`) and
+    //    settle cleanly when the thread returns to `waiting` after replying.
+    let _second = c.slack.mention(
+        channel,
+        steven,
+        "<@UAGENT> Quick question while you watch.",
+        Some(&root),
+    );
+    wait("second message delivered to waiting thread", || {
+        c.runtime.message_count(&session) == 2
+    });
+    c.reply(&session, None, "Answered while waiting.");
+    c.runtime.park_on_passive_watch(&session);
+    wait("second turn answered and settled in waiting state", || {
+        c.answer_bodies().len() == 2 && all_turns_settled(&c)
+    });
+    assert!(c.conversations().conversations.is_empty());
+
+    // 3. A direct operator turn puts the bound session into `running`. A third
+    //    Slack message must wait cleanly; once the wait persists past the 15s
+    //    grace threshold, `instrukt events status` surfaces the waiting state
+    //    and native_status and a structured WARN is logged, without opening an
+    //    unavailable outage for the member.
+    c.runtime.set_status(&session, "running");
+    let acks_before = c.slack.acknowledged().len();
+    let _third = c.slack.mention(
+        channel,
+        steven,
+        "<@UAGENT> Follow up after your direct run.",
+        Some(&root),
+    );
+    wait("third message acknowledged", || {
+        c.slack.acknowledged().len() > acks_before
+    });
+    wait(
+        "calm working status shown while waiting on running turn",
+        || c.slack.status(channel, &root).as_deref() == Some(WORKING),
+    );
+    assert_eq!(c.runtime.message_count(&session), 2);
+    assert!(
+        c.conversations().conversations.is_empty(),
+        "short healthy wait before grace threshold must not report a waiting diagnostic"
+    );
+
+    // Advance clock past the 15s grace threshold (and past 1m to confirm no outage notice).
+    set_clock(&clock, at + jiff::SignedDuration::from_secs(20));
+    wait(
+        "prolonged healthy wait surfaced in instrukt events status",
+        || {
+            c.conversations().conversations.iter().any(|row| {
+                row.pending_messages == 1
+                    && row.failures.iter().any(|f| {
+                        f.contains("state: running") && f.contains("native_status: running")
+                    })
+            })
+        },
+    );
+    // Verify structured WARN log emitted with state and native_status.
+    let log_text = std::fs::read_dir(c.env.log_dir())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        log_text.contains("level=WARNING")
+            && log_text.contains("event=conversation_delivery_waiting")
+            && log_text.contains("state=running")
+            && log_text.contains("native_status=running"),
+        "expected structured WARN conversation_delivery_waiting in runner logs, got:\n{log_text}"
+    );
+    set_clock(&clock, at + jiff::SignedDuration::from_secs(90));
+    assert_eq!(c.slack.status(channel, &root).as_deref(), Some(WORKING));
+    assert_eq!(
+        notices(&c, steven),
+        0,
+        "prolonged healthy wait must never open an unavailable outage notice"
+    );
+
+    // 4. Once the direct turn returns to `waiting`, the third message delivers
+    //    immediately, answers, settles cleanly, and clears `events status`.
+    c.runtime.park_on_passive_watch(&session);
+    wait(
+        "third message delivered once running turn returns to waiting",
+        || c.runtime.message_count(&session) == 3,
+    );
+    c.reply(&session, None, "All done.");
+    c.runtime.park_on_passive_watch(&session);
+    wait("third turn answered and settled", || {
+        c.answer_bodies().len() == 3 && all_turns_settled(&c)
+    });
+    assert!(
+        c.conversations().conversations.is_empty(),
+        "events status must clear once waiting message delivers and settles: {:?}",
+        c.conversations().conversations
+    );
+    assert_eq!(notices(&c, steven), 0);
 }

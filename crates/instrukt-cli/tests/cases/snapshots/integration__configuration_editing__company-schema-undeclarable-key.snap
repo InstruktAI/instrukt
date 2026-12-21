@@ -2,4 +2,4 @@
 source: crates/instrukt-cli/tests/cases/configuration-editing.rs
 expression: env.normalized_stderr(&unknown)
 ---
-instrukt: `board` `board` cannot be declared under a company home; declarable keys: company, connectors, email, mcp, members, procedures, profiles, schema_version, timezone, webhooks
+instrukt: `board` `board` cannot be declared under a company home; declarable keys: company, connectors, email, email_responders, helpdesk, jailed_runtime, mcp, members, procedures, profiles, schema_version, timezone, webhooks

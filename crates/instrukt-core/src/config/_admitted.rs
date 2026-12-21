@@ -111,6 +111,27 @@ pub struct AdmittedCompany {
     /// separate from [`AdmittedCompany::secrets`] so SMTP key rotation or
     /// withholding never restarts or affects messaging connectors.
     pub email: EmailAdmission,
+    /// Optional per-company jailed runtime configuration (`jailed_runtime`),
+    /// `None` when unconfigured or withheld.
+    pub jailed_runtime: Option<super::JailedRuntimeConfig>,
+    /// Findings withholding `jailed_runtime` admission without breaking
+    /// unrelated company capabilities.
+    pub jailed_runtime_findings: Vec<Finding>,
+    /// Per-company help-desk configuration (`helpdesk`, defaults when omitted
+    /// or withheld).
+    pub helpdesk: super::HelpdeskConfig,
+    /// Findings withholding `helpdesk` configuration without breaking
+    /// unrelated company capabilities.
+    pub helpdesk_findings: Vec<Finding>,
+    /// Admitted shared-mailbox inbound email responders (`email_responders`,
+    /// excluding any entries withheld by `email_responder_findings`).
+    pub email_responders: Vec<super::EmailResponderConfig>,
+    /// Findings withholding `email_responders` entries without breaking
+    /// unrelated company capabilities.
+    pub email_responder_findings: Vec<Finding>,
+    /// Per-connector prerequisite findings withholding `public_visitors`
+    /// execution on each named public connector (empty when ready).
+    pub visitor_findings: BTreeMap<String, Vec<Finding>>,
     /// Each `${NAME}` reference its connectors make, resolved from its own
     /// secrets file by the read admission validated.
     pub secrets: AdmittedSecrets,
@@ -348,14 +369,15 @@ impl Admitted {
                     } else {
                         let mut retained = Vec::with_capacity(company.connectors.len());
                         for connector in company.connectors {
-                            if let Some(finding) =
-                                super::_validate::connector_role_procedure_finding(
-                                    home,
-                                    &name,
-                                    &connector.key,
-                                    connector.role.as_str(),
-                                    Some(&agents),
-                                )
+                            if connector.admit != super::ConnectorAdmit::PublicVisitors
+                                && let Some(finding) =
+                                    super::_validate::connector_role_procedure_finding(
+                                        home,
+                                        &name,
+                                        &connector.key,
+                                        connector.role.as_str(),
+                                        Some(&agents),
+                                    )
                             {
                                 findings.push(finding);
                             } else {
@@ -372,6 +394,57 @@ impl Admitted {
                     findings.extend(found);
                 }
             }
+        }
+        // Reject cross-company loopback port collisions among admitted
+        // connectors declaring `Rule::Port` fields.
+        let mut claimed_ports: BTreeMap<u16, (ProjectSlug, String)> = BTreeMap::new();
+        for company in &mut companies {
+            let doc_path = company.dir.join(super::COMPANY_DOCUMENT);
+            let mut retained = Vec::with_capacity(company.connectors.len());
+            for connector in std::mem::take(&mut company.connectors) {
+                let mut collision = None;
+                if let Some(kind) = super::_connectors::declaration(&connector.kind) {
+                    for field in kind.fields {
+                        if !matches!(field.rule, instrukt_connector::Rule::Port { .. }) {
+                            continue;
+                        }
+                        if let Some(port) = connector
+                            .entry
+                            .get(field.name)
+                            .and_then(Value::as_u64)
+                            .and_then(|n| u16::try_from(n).ok())
+                            .filter(|p| *p >= 1024)
+                        {
+                            if let Some((owner_company, owner_connector)) = claimed_ports.get(&port)
+                            {
+                                collision = Some((
+                                    field.name,
+                                    port,
+                                    owner_company.clone(),
+                                    owner_connector.clone(),
+                                ));
+                                break;
+                            }
+                            claimed_ports
+                                .insert(port, (company.name.clone(), connector.key.clone()));
+                        }
+                    }
+                }
+                if let Some((field_name, port, owner_company, owner_connector)) = collision {
+                    findings.push(Finding {
+                        document: doc_path.clone(),
+                        key: format!("connectors.{}.{field_name}", connector.key),
+                        kind: FindingKind::InvalidValue,
+                        message: format!(
+                            "port {port} collides with company `{owner_company}` connector `{owner_connector}`"
+                        ),
+                        door: super::_error::FindingDoor::ConfigValidate,
+                    });
+                } else {
+                    retained.push(connector);
+                }
+            }
+            company.connectors = retained;
         }
         let conversation_routes = if let Some(value) = &global_layer {
             let this = crate::machine::existing_machine_id(home).ok().flatten();
@@ -707,16 +780,57 @@ fn admit_company(
         ..given
     };
     // Every finding the document has is reported together, the secrets it
-    // references among them. Invalid `email` findings withhold outbound email
-    // alone without rejecting unrelated connectors, MCP servers, or procedures.
+    // references among them. Invalid `email`, `jailed_runtime`, `helpdesk`,
+    // and `connectors.<name>.visitor_prerequisites` findings withhold only
+    // their own capabilities without rejecting unrelated connectors, MCP
+    // servers, or procedures (and allow a live reload to replace an older
+    // healthy generation with a fail-closed withheld generation).
     let found = findings_given(home, &layer, &document, &value, given)
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
-    let (email_findings, other_findings): (Vec<Finding>, Vec<Finding>) =
-        found.into_iter().partition(withholds_email);
+    let (withheld_findings, other_findings): (Vec<Finding>, Vec<Finding>) =
+        found.into_iter().partition(|f| {
+            withholds_email(f)
+                || super::_jailed::withholds_jailed_runtime(f)
+                || super::_helpdesk::withholds_helpdesk(f)
+                || super::_email_responder::withholds_email_responders(f)
+                || super::_connectors::withholds_visitor_admission(f)
+        });
     if !other_findings.is_empty() {
         let mut all = other_findings;
-        all.extend(email_findings);
+        all.extend(withheld_findings);
         return Err(all);
+    }
+    let email_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| withholds_email(f))
+        .cloned()
+        .collect();
+    let jailed_runtime_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| super::_jailed::withholds_jailed_runtime(f))
+        .cloned()
+        .collect();
+    let helpdesk_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| super::_helpdesk::withholds_helpdesk(f))
+        .cloned()
+        .collect();
+    let email_responder_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| super::_email_responder::withholds_email_responders(f))
+        .cloned()
+        .collect();
+    let mut visitor_findings: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
+    for f in &withheld_findings {
+        if super::_connectors::withholds_visitor_admission(f)
+            && let Some(rest) = f.key.strip_prefix("connectors.")
+            && let Some(conn_key) = rest.strip_suffix(".visitor_prerequisites")
+        {
+            visitor_findings
+                .entry(conn_key.to_owned())
+                .or_default()
+                .push(f.clone());
+        }
     }
     let email = super::_email::admit_company_email(&value, &email_findings, &secrets)
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
@@ -757,6 +871,27 @@ fn admit_company(
     let procedures = config
         .company_procedures()
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
+    let jailed_runtime = if jailed_runtime_findings.is_empty() {
+        config
+            .jailed_runtime()
+            .map_err(|error| vec![unreadable(document.clone(), &error)])?
+    } else {
+        None
+    };
+    let helpdesk = if helpdesk_findings.is_empty() {
+        config
+            .helpdesk()
+            .map_err(|error| vec![unreadable(document.clone(), &error)])?
+    } else {
+        super::HelpdeskConfig::default()
+    };
+    let email_responders = if email_responder_findings.is_empty() {
+        config
+            .email_responders()
+            .map_err(|error| vec![unreadable(document.clone(), &error)])?
+    } else {
+        Vec::new()
+    };
     let mut resolved = std::collections::BTreeMap::new();
     for declared in &connectors {
         let Some(kind) = super::_connectors::declaration(&declared.kind) else {
@@ -790,9 +925,16 @@ fn admit_company(
             timezone,
             procedures,
             email,
+            jailed_runtime,
+            jailed_runtime_findings,
+            helpdesk,
+            helpdesk_findings,
+            email_responders,
+            email_responder_findings,
+            visitor_findings,
             secrets: AdmittedSecrets(resolved),
         },
-        email_findings,
+        withheld_findings,
     )))
 }
 

@@ -24,6 +24,7 @@ const FIXED_STATE_LOCKS: &[&str] = &[
     "writer.lock",
     "history.lock",
     "activity.lock",
+    "helpdesk.lock",
     "reflection.lock",
     "worktree-release.lock",
     "company-generation.lock",
@@ -291,6 +292,28 @@ mod tests {
 
         let su_lock = home.self_update_lock_file();
         let _held = LockGuard::try_acquire(&su_lock).unwrap().unwrap();
+
+        let err = acquire_live_home_locks(
+            &home,
+            &resolved_home,
+            &resolved_state,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BackupError::LiveHomeBusy { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn refuses_held_helpdesk_lock_on_live_home_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let resolved_home = home.root().canonicalize().unwrap();
+        let resolved_state = home.state_dir().canonicalize().unwrap();
+
+        let hd_lock = home.helpdesk_lock_file();
+        let _held = LockGuard::try_acquire(&hd_lock).unwrap().unwrap();
 
         let err = acquire_live_home_locks(
             &home,

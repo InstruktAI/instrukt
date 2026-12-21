@@ -577,7 +577,8 @@ fn a_delivered_todo_shows_its_intent_artifacts_decisions_and_commit_on_github() 
         "prd-review-findings",
         "The product requirement is approved.",
     );
-    crew.stamp(
+    crew.stamp_as(
+        "prd-reviewer-1",
         "nested-lists",
         &["--verdict", "approve", "--phase", "prd_review"],
     );
@@ -1509,14 +1510,17 @@ impl Gr8Fixture {
             "prd-review-findings",
             review_body,
         ]);
-        project.todo([
-            "stamp",
-            "gr8-todo",
-            "--verdict",
-            "approve",
-            "--phase",
-            "prd_review",
-        ]);
+        project.todo_as(
+            "prd-reviewer-1",
+            [
+                "stamp",
+                "gr8-todo",
+                "--verdict",
+                "approve",
+                "--phase",
+                "prd_review",
+            ],
+        );
         // Reflect `gr8-todo` first so it deterministically receives issue `#1`.
         project.tick();
         assert_eq!(project.rt.started_count(), 0);
@@ -1680,14 +1684,17 @@ fn gr8_retired_slash_commands_provenance_and_negative_guards() {
         "prd-review-findings",
         "Other review passed.",
     ]);
-    fx.project.todo([
-        "stamp",
-        "other-todo",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    fx.project.todo_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "other-todo",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     fx.project.tick_sweep();
     assert_eq!(fx.project.rt.started_count(), 0);
     let other_issue = fx.issue_of("other-todo");
@@ -2157,6 +2164,69 @@ fn gr8_post_delivery_edit_approval_and_immutability() {
         fx.show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
         "approved"
     );
+
+    // (5b) When `prd-review-findings` changes (no standing independent `prd_review`
+    // approve), a verified owner's `--prd-approved --github-comment` is refused
+    // without recording any stamp, while `--request-changes prd --github-comment`
+    // remains admissible.
+    fx.project.todo([
+        "artifacts",
+        "write",
+        "gr8-todo",
+        "prd-review-findings",
+        "Findings changed; needs fresh review.",
+    ]);
+    assert_ne!(
+        fx.show_json("gr8-todo")["ledger"]["gates"]["prd_approval"]["status"],
+        "approved"
+    );
+    let unreviewed_owner_id = fx
+        .project
+        .github
+        .seed_comment(
+            flavor::REPOSITORY,
+            fx.gr8_issue,
+            "listed_approver",
+            "COLLABORATOR",
+            "@instruktai-author Please update section 3 before approving.",
+        )
+        .unwrap();
+    let unreviewed_owner_key = format!("issue-comment:{unreviewed_owner_id}");
+    fx.deliver_to_session("s1", &native_s1, &unreviewed_owner_key, 5);
+    let stamps_before_unreviewed_gh = fx.stamps_in_db(&gr8_todo_id);
+    let refused_gh_approve = fx
+        .stamp_as(
+            &native_s1,
+            &[
+                "--prd-approved",
+                "--github-comment",
+                &unreviewed_owner_key,
+                "--digest",
+                &fx.prd_prefix,
+            ],
+        )
+        .failure();
+    assert!(
+        String::from_utf8_lossy(&refused_gh_approve.get_output().stderr)
+            .contains("current independent `prd_review` verdict `approve`")
+    );
+    assert_eq!(
+        fx.stamps_in_db(&gr8_todo_id),
+        stamps_before_unreviewed_gh,
+        "GitHub PRD approval without current independent review must commit zero stamps"
+    );
+    fx.stamp_as(
+        &native_s1,
+        &[
+            "--request-changes",
+            "prd",
+            "--github-comment",
+            &unreviewed_owner_key,
+            "--digest",
+            &fx.prd_prefix,
+        ],
+    )
+    .success();
 }
 
 #[test]
@@ -2801,6 +2871,12 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
     ]);
     project.tick();
     assert!(!marked_needs_you(&project, 2, 1));
+    assert!(
+        !github.issues("acme/demo").unwrap()[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("**Awaiting approval:** prd")
+    );
     project.ok([
         "artifacts",
         "write",
@@ -2810,16 +2886,31 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
     ]);
     project.tick();
     assert!(!marked_needs_you(&project, 2, 1));
-    project.ok([
-        "stamp",
-        "person-wait",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    assert!(
+        !github.issues("acme/demo").unwrap()[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("**Awaiting approval:** prd")
+    );
+    project.ok_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "person-wait",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     project.tick();
     assert!(marked_needs_you(&project, 2, 1));
+    assert!(
+        github.issues("acme/demo").unwrap()[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("**Awaiting approval:** prd")
+    );
     project.ok([
         "artifacts",
         "write",
@@ -2829,14 +2920,23 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
     ]);
     project.tick();
     assert!(!marked_needs_you(&project, 2, 1));
-    project.ok([
-        "stamp",
-        "person-wait",
-        "--verdict",
-        "needs_work",
-        "--phase",
-        "prd_review",
-    ]);
+    assert!(
+        !github.issues("acme/demo").unwrap()[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("**Awaiting approval:** prd")
+    );
+    project.ok_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "person-wait",
+            "--verdict",
+            "needs_work",
+            "--phase",
+            "prd_review",
+        ],
+    );
     project.tick();
     assert!(!marked_needs_you(&project, 2, 1));
     project.ok([
@@ -2846,16 +2946,25 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
         "prd-review-findings",
         "Approved again.",
     ]);
-    project.ok([
-        "stamp",
-        "person-wait",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    project.ok_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "person-wait",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
     project.tick();
     assert!(marked_needs_you(&project, 2, 1));
+    assert!(
+        github.issues("acme/demo").unwrap()[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("**Awaiting approval:** prd")
+    );
     // A condition hold placed while an approval gate is open still retains
     // `Needs you` until the gate clears, then clears `Needs you` while staying held.
     project.ok([
@@ -2905,7 +3014,40 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
         "The intended outcome.",
     ]);
     project.tick();
+    // Reverting PRD back to earlier bytes does not resurrect the superseded review.
+    assert!(!marked_needs_you(&project, 2, 1));
+    assert!(
+        !github.issues("acme/demo").unwrap()[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("**Awaiting approval:** prd")
+    );
+    project.ok([
+        "artifacts",
+        "write",
+        "person-wait",
+        "prd-review-findings",
+        "Approved reverted PRD.",
+    ]);
+    project.ok_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "person-wait",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
+    project.tick();
     assert!(marked_needs_you(&project, 2, 1));
+    assert!(
+        github.issues("acme/demo").unwrap()[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("**Awaiting approval:** prd")
+    );
     project.create(
         "task-person-wait",
         "task",

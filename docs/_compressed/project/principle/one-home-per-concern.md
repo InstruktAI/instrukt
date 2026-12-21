@@ -1,5 +1,5 @@
 ---
-source_sha256: e9f5812a7f934b0f0618f6b1e2d0c618ce9cd82aefe15b2b1915b388588b75dc
+source_sha256: 836244da25dbbfae01b9264acb1862c10a4eddc3076ce9e1e49a87fd7e4ced8d
 model: gemini-4-neon
 ---
 - home = the one place in instrukt that owns a concern; where something is delivered, retried, queued, scheduled or stored is decided once, in the architecture, and a feature inherits the answer.
@@ -11,7 +11,7 @@ model: gemini-4-neon
 - NEVER bring a table, queue, schedule or module of the feature's own for a concern that has a home -- a second mechanism is the coupling this principle removes.
 - MUST return a spec that prescribes such a mechanism: it is the defect.
 - MUST keep a change inside a known divergence the map lists in its current shape, adding no state to it; MUST report an unlisted divergence to the dispatcher.
-- local SQLite storage is capped at three databases: `state/instrukt.db` (authoritative operational state), optional `state/history.db` (searchable history indexing), and `state/activity.db` (evaluation evidence); NEVER introduce a new per-feature/per-concern SQLite database or build a local pre-effect outbox for third-party SDK/CLI/broker writes (`sdlc/policy/state-storage`).
+- local SQLite storage follows the registered-stores rule (`sdlc/policy/state-storage`, `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`): authoritative operational state consolidates in `state/instrukt.db` by default; NEVER introduce single-table/single-row satellite DBs, per-writer lock-splitting DBs, unregistered per-feature DBs, or local pre-effect outboxes for third-party SDK/CLI/broker writes; a distinct workload with no shared transaction with `state/instrukt.db` earns its own registered SQLite store (and paired lock file) only via an ADR and a `project/instrukt/design/architecture/homes` entry proving an incompatible retention/erasure lifecycle, independent write/lock isolation, or blast-radius boundary (currently `state/history.db`, `state/activity.db`, `state/helpdesk.db`).
 - NATS JetStream = single messaging spine for reactive runner features; external connectors = thin protocol adapters translating external traffic to/from internal NATS events, NEVER feature-local queues or retry loops.
 - fast vs shared: a feature's own mechanism builds quicker than extending a home; the cost arrives with the next feature.
 - uniform vs native: inside a todo the runtime already carries the work between an orchestrator and its workers; events do not replace it.

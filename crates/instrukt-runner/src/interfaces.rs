@@ -1476,6 +1476,19 @@ pub trait CompanyPorts: Send + Sync {
     ) -> Result<(), CompanyError> {
         Ok(())
     }
+    /// Sweeps enabled company inbound email responders through their declared
+    /// mailbox MCP servers on the runner's sweep cadence.
+    fn sweep_email_responders(
+        &self,
+        _home: &instrukt_core::home::Home,
+        _env: &instrukt_core::config::Env,
+        _admitted: &instrukt_core::config::Admitted,
+        _screening: Option<&Arc<dyn TextScreening>>,
+        _meter: &instrukt_outside::CallMeter,
+        _now: jiff::Timestamp,
+    ) -> Result<(), CompanyError> {
+        Ok(())
+    }
     /// Whether `admitted` hosts any company's connector.
     fn demand(&self, admitted: &instrukt_core::config::Admitted) -> bool;
     /// Prepares hosted connection supervision without opening outward
@@ -1536,6 +1549,21 @@ pub trait CompanyPorts: Send + Sync {
         Err(CompanyError(
             "company connector alert delivery is unavailable".into(),
         ))
+    }
+    /// Deliver a persisted website chat reply (`company.website_chat.reply_posted`):
+    /// push to any connected SSE stream in `instrukt run`, or send a late-reply
+    /// email via `mail-delivery` when disconnected and a verified visitor email
+    /// is available from the active email-wall contract.
+    fn deliver_website_chat_reply(
+        &self,
+        _home: &instrukt_core::home::Home,
+        _company: &ProjectSlug,
+        _connector: &str,
+        _conversation: &str,
+        _seq: i64,
+        _now: jiff::Timestamp,
+    ) -> Result<(), CompanyError> {
+        Ok(())
     }
     /// Provider-neutral conversation ingress verifier and local acceptance
     /// validator, independent of whether `Ports::start` has been called.

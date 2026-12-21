@@ -450,6 +450,7 @@ fn a_technical_coordinator_connector_opens_from_its_own_procedure_not_company_as
                 default_schedule: None,
                 default_catch_up: None,
                 default_subscriptions: Vec::new(),
+                jail: None,
                 content_sha256: None,
                 compressed_source_sha256: None,
                 compressed_content_sha256: None,
@@ -1432,6 +1433,60 @@ fn cold_membership_preserves_safety_across_retry_count_and_turns_pruned() {
         ),
         Membership::Unavailable
     );
+}
+
+#[test]
+fn waiting_session_settles_turns_and_active_speaker_still_fails_closed() {
+    let session: SessionRef = "t3:thread-wait".parse().unwrap();
+    let t0: Timestamp = "2026-11-20T10:00:00Z".parse().unwrap();
+    let replied_turn = sample_turn("cmd-wait-1", Some(t0 + SignedDuration::from_secs(5)));
+    let waiting_thread = stub_thread(&session, SessionState::Waiting);
+    assert_eq!(
+        classify_turn(
+            &replied_turn,
+            &waiting_thread,
+            t0 + SignedDuration::from_secs(6),
+            t0
+        ),
+        TurnObservation::Completed
+    );
+    let unreplied = sample_turn("cmd-wait-2", None);
+    assert_eq!(
+        classify_turn(
+            &unreplied,
+            &waiting_thread,
+            t0 + SignedDuration::from_secs(30),
+            t0
+        ),
+        TurnObservation::PreStart
+    );
+    assert_eq!(
+        classify_turn(&unreplied, &waiting_thread, t0 + UNOBSERVED_SENT_GRACE, t0),
+        TurnObservation::UnobservedGraceExpired
+    );
+    let root = instrukt_core::fsx::temp_dir(&tempfile::Builder::new()).unwrap();
+    let home = Home::at_user_home(root.path().to_path_buf());
+    let state = RunnerState::new(&home);
+    let binding = ensure_binding(
+        &state,
+        &ProjectSlug::parse("acme").unwrap(),
+        "slack",
+        "D_WAIT",
+        None,
+        &RoleName::parse("company-agent").unwrap(),
+        SessionScope::Conversation,
+    )
+    .unwrap();
+    set_binding_session(&state, &binding, &session).unwrap();
+    let err =
+        super::speaker(&home, &session, &StubAdapter::with_thread(waiting_thread)).unwrap_err();
+    assert!(matches!(
+        err,
+        SpeakerError::NotRunning {
+            presence: Presence::Present,
+            state: SessionState::Waiting
+        }
+    ));
 }
 
 #[test]

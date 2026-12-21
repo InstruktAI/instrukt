@@ -105,7 +105,9 @@ pub use _finding::{Finding, FindingCode, Notice, NoticeCode};
 pub use _fold::{FoldOutcome, fold};
 pub(crate) use _fold::{apply_plan as apply_fold, plan_tree as plan_fold};
 pub(crate) use _frontmatter::parse_mapping;
-pub use _frontmatter::{Frontmatter, Parameter, ProcedureEntry, Visibility};
+pub use _frontmatter::{
+    Frontmatter, JailDocsOp, JailSpec, JailTool, Parameter, ProcedureEntry, Visibility,
+};
 pub use _identity::{
     DocDomain, Scope, Taxonomy, published_destination, published_origin, published_source,
 };

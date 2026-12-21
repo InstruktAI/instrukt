@@ -63,6 +63,7 @@ fn lookup(value: &Value, path: Option<&str>, env: &Env) -> Result<Value, ConfigE
     super::_llm::redact(&mut value);
     super::_feedback::redact(&mut value);
     super::_email::redact(&mut value);
+    super::_jailed::redact(&mut value);
     if let Some(apps) = value
         .get_mut("github")
         .and_then(|g| g.get_mut("apps"))
@@ -223,7 +224,11 @@ impl Configuration {
         // connectors, `config get`, `secrets set`).
         let mut findings = _schema::check(value, LayerKind::Company);
         findings.extend(super::_validate::company_identity(name, value));
-        findings.retain(|finding| !super::_email::is_email_key(&finding.key));
+        findings.retain(|finding| {
+            !super::_email::is_email_key(&finding.key)
+                && !super::_jailed::is_jailed_runtime_key(&finding.key)
+                && !super::_helpdesk::is_helpdesk_key(&finding.key)
+        });
         if !findings.is_empty() {
             return Err(ConfigError::NotACompany {
                 dir: home.company_dir(name),
@@ -433,6 +438,31 @@ impl Configuration {
             .and_then(Value::as_str)
             .and_then(|s| ProjectSlug::parse(s).ok());
         super::_company::procedures(self.value.get("procedures"), company.as_ref())
+    }
+
+    /// Optional jailed-runtime configuration declared by a company document.
+    pub fn jailed_runtime(&self) -> Result<Option<super::JailedRuntimeConfig>, ConfigError> {
+        super::_jailed::parse_jailed_runtime(self.value.get(super::JAILED_RUNTIME_KEY))
+    }
+
+    /// Help-desk lifecycle configuration declared by a company document
+    /// (returns shipped defaults when omitted).
+    pub fn helpdesk(&self) -> Result<super::HelpdeskConfig, ConfigError> {
+        super::_helpdesk::parse_helpdesk(self.value.get(super::HELPDESK_KEY))
+    }
+
+    /// Shared-mailbox inbound email responders declared by a company document,
+    /// sorted by responder key.
+    pub fn email_responders(&self) -> Result<Vec<super::EmailResponderConfig>, ConfigError> {
+        let company = self
+            .value
+            .get("company")
+            .and_then(Value::as_str)
+            .and_then(|s| ProjectSlug::parse(s).ok());
+        super::_email_responder::parse_email_responders(
+            self.value.get(super::EMAIL_RESPONDERS_KEY),
+            company.as_ref(),
+        )
     }
 
     pub fn webhooks(&self) -> Result<super::WebhookSources, ConfigError> {

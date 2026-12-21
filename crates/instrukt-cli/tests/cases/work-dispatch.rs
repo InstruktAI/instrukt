@@ -1426,14 +1426,17 @@ fn waiting_for_human_approval_wakes_only_on_mention_preserves_task_placement_and
         "prd-review-findings",
         "Approved.",
     ]);
-    project.todo([
-        "stamp",
-        "feat-wait",
-        "--verdict",
-        "approve",
-        "--phase",
-        "prd_review",
-    ]);
+    project.todo_as(
+        "prd-reviewer-1",
+        [
+            "stamp",
+            "feat-wait",
+            "--verdict",
+            "approve",
+            "--phase",
+            "prd_review",
+        ],
+    );
 
     // 2. `kind: task` todo waiting on human task-plan approval whose bound orchestrator is gone.
     project.todo([

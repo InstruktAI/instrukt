@@ -61,7 +61,7 @@ pub(crate) async fn post_answer(
             conversation,
             context,
         )
-        .map_err(|err| AnswerError { cause: err.cause })?;
+        .map_err(|err| AnswerError::new(err.cause))?;
 
         let payload = match &dest.target {
             TeamsTarget::Personal { .. } => OutboundPayload::PersonalText {
@@ -80,9 +80,7 @@ pub(crate) async fn post_answer(
 
         let receipt = send_to_destination(inputs, &dest, &service_url, &payload)
             .await
-            .map_err(|err| AnswerError {
-                cause: connector_error(err).cause,
-            })?;
+            .map_err(|err| AnswerError::new(connector_error(err).cause))?;
 
         Ok(AnswerReceipt {
             message_id: (!receipt.id.is_empty()).then_some(receipt.id),

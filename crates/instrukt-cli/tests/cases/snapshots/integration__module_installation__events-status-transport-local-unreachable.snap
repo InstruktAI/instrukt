@@ -39,5 +39,10 @@ expression: transport
     "position": 0,
     "pending": 0,
     "lag": 0
+  },
+  {
+    "consumer": "website-chat-reply",
+    "scope": "local",
+    "reachable": false
   }
 ]

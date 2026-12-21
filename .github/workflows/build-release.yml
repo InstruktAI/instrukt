@@ -30,6 +30,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Dedicated CI release runners override `.cargo/config.toml`'s `build.jobs = 1`
+  # multi-worktree dev budget so release builds use full runner parallelism.
+  CARGO_BUILD_JOBS: default
+
 jobs:
   build:
     name: build ${{ matrix.target }}

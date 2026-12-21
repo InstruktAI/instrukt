@@ -30,6 +30,8 @@ struct HostedState {
     connectors: Arc<dyn Connectors>,
     ephemeral: Arc<EphemeralTracker>,
     gate: instrukt_outside::Gate,
+    website_hub: Arc<crate::website_chat::WebsiteChatHub>,
+    visitor_verification: Option<Arc<dyn crate::website_chat::VisitorVerification>>,
 }
 
 /// The company's ports as the runner hosts it: built by the CLI with its
@@ -41,6 +43,7 @@ pub struct Ports {
     builders: Vec<crate::RegisteredKind>,
     meter: instrukt_outside::CallMeter,
     hosted: Mutex<Option<HostedState>>,
+    extra_smtp_root_ca_der: Option<Arc<Vec<u8>>>,
 }
 
 /// Standalone provider-neutral conversation ingress port built from registered
@@ -52,6 +55,7 @@ pub struct CompanyConversationIntake {
     env: Env,
     meter: instrukt_outside::CallMeter,
     gate: instrukt_outside::Gate,
+    clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     kinds: Mutex<BTreeMap<String, Arc<dyn Kind>>>,
 }
 
@@ -63,7 +67,7 @@ impl CompanyConversationIntake {
         clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     ) -> Self {
         let gate = instrukt_outside::Gate::new(
-            clock,
+            Arc::clone(&clock),
             Arc::new(std::time::Instant::now),
             instrukt_outside::Report::log(),
         );
@@ -72,6 +76,7 @@ impl CompanyConversationIntake {
             env,
             meter,
             gate,
+            clock,
             kinds: Mutex::new(BTreeMap::new()),
         }
     }
@@ -93,13 +98,17 @@ impl CompanyConversationIntake {
         let lookup = |name: &str| self.env.get(name).map(str::to_owned);
         let caller = format!("ingress.{}", entry.declaration.key);
         let built: Arc<dyn Kind> = Arc::from(
-            (entry.build)(
-                &lookup,
-                self.gate.clone(),
-                self.meter.clone(),
-                &caller,
-                CallMode::LongLived,
-            )
+            (entry.build)(crate::KindBuildContext {
+                home: None,
+                env: &lookup,
+                gate: self.gate.clone(),
+                meter: self.meter.clone(),
+                caller: &caller,
+                mode: CallMode::LongLived,
+                clock: Arc::clone(&self.clock),
+                website_hub: None,
+                visitor_verification: None,
+            })
             .map_err(|err| ConversationIntakeError::Unavailable(err.cause))?,
         );
         let mut guard = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
@@ -240,7 +249,15 @@ impl Ports {
             builders,
             meter,
             hosted: Mutex::default(),
+            extra_smtp_root_ca_der: None,
         }
+    }
+
+    /// Configures an extra root CA certificate (DER) for loopback TLS SMTP
+    /// verification in tests exercising the hosted website and visitor paths.
+    pub fn with_extra_smtp_root_ca_der(mut self, ca_der: Vec<u8>) -> Self {
+        self.extra_smtp_root_ca_der = Some(Arc::new(ca_der));
+        self
     }
 
     fn hosted(
@@ -496,7 +513,26 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
     ) -> Result<(), CompanyError> {
         prune_settled_turns(home, now).map_err(company_error)?;
         prune_removed_connectors(home).map_err(company_error)?;
+        crate::website_chat::prune_idle_conversations(home, now).map_err(company_error)?;
         Ok(())
+    }
+
+    fn sweep_email_responders(
+        &self,
+        home: &Home,
+        env: &Env,
+        admitted: &Admitted,
+        screening: Option<&Arc<dyn instrukt_runner::interfaces::TextScreening>>,
+        meter: &instrukt_outside::CallMeter,
+        now: Timestamp,
+    ) -> Result<(), CompanyError> {
+        let deps = crate::email_responder::EmailResponderDeps::production(
+            self.builders.clone(),
+            screening.cloned(),
+            Arc::new(move || now),
+        );
+        crate::email_responder::sweep_admitted(home, env, admitted, &deps, meter)
+            .map_err(CompanyError)
     }
 
     fn demand(&self, admitted: &Admitted) -> bool {
@@ -511,19 +547,29 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             Arc::new(std::time::Instant::now),
             instrukt_outside::Report::log(),
         );
+        let website_hub = Arc::new(crate::website_chat::WebsiteChatHub::default());
+        let visitor_verification: Option<Arc<dyn crate::website_chat::VisitorVerification>> =
+            Some(Arc::new(super::_visitor::HelpdeskVisitorVerification::new(
+                start.home.clone(),
+                Arc::clone(&start.clock),
+            )));
         let kinds = self
             .builders
             .iter()
             .map(|entry| {
                 let lookup = |name: &str| start.env.get(name).map(str::to_owned);
                 let caller = format!("connector.{}", entry.declaration.key);
-                (entry.build)(
-                    &lookup,
-                    gate.clone(),
-                    self.meter.clone(),
-                    &caller,
-                    CallMode::LongLived,
-                )
+                (entry.build)(crate::KindBuildContext {
+                    home: Some(start.home),
+                    env: &lookup,
+                    gate: gate.clone(),
+                    meter: self.meter.clone(),
+                    caller: &caller,
+                    mode: CallMode::LongLived,
+                    clock: Arc::clone(&start.clock),
+                    website_hub: Some(Arc::clone(&website_hub)),
+                    visitor_verification: visitor_verification.clone(),
+                })
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| CompanyError(error.cause))?;
@@ -534,6 +580,8 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             connectors: Arc::clone(&directory),
             ephemeral: Arc::clone(&ephemeral),
             gate: gate.clone(),
+            website_hub,
+            visitor_verification,
         });
         let alert_ports: Arc<dyn CompanyPorts> = Arc::new(AlertPorts {
             builders: self.builders.clone(),
@@ -568,18 +616,26 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             meter: self.meter.clone(),
         });
         let transcriber = Arc::new(OpenAiTranscriber::new(gate, self.meter.clone()));
-        Ok(Arc::new(ConversationHandler::new(HandlerArgs {
-            home: cx.home,
-            current: cx.current,
-            connectors,
-            ephemeral,
-            transcriber,
-            alert_ports: Some(alert_ports),
-            env: cx.env,
-            runtimes: Arc::new(cx.runtimes),
-            clock: cx.clock,
-            session_attribution: cx.session_attribution,
-        })))
+        let visitor_deps = super::_visitor::VisitorRuntimeDeps {
+            meter: self.meter.clone(),
+            extra_smtp_root_ca_der: self.extra_smtp_root_ca_der.clone(),
+            ..Default::default()
+        };
+        Ok(Arc::new(
+            ConversationHandler::new(HandlerArgs {
+                home: cx.home,
+                current: cx.current,
+                connectors,
+                ephemeral,
+                transcriber,
+                alert_ports: Some(alert_ports),
+                env: cx.env,
+                runtimes: Arc::new(cx.runtimes),
+                clock: cx.clock,
+                session_attribution: cx.session_attribution,
+            })
+            .with_visitor_deps(visitor_deps),
+        ))
     }
 
     fn status(&self, home: &Home, now: Timestamp) -> Result<serde_json::Value, CompanyError> {
@@ -607,6 +663,47 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             text,
             now,
         )
+    }
+
+    fn deliver_website_chat_reply(
+        &self,
+        home: &Home,
+        company: &instrukt_core::ids::ProjectSlug,
+        connector: &str,
+        conversation: &str,
+        seq: i64,
+        now: Timestamp,
+    ) -> Result<(), CompanyError> {
+        let (hub, verification) = {
+            let guard = self.hosted.lock().unwrap_or_else(PoisonError::into_inner);
+            match guard.as_ref() {
+                Some(state) => (
+                    Arc::clone(&state.website_hub),
+                    state.visitor_verification.clone(),
+                ),
+                None => {
+                    return Err(CompanyError(
+                        "website chat connector host is not active in this process".into(),
+                    ));
+                }
+            }
+        };
+        instrukt_outside::runtime::block_on(crate::website_chat::deliver_persisted_reply(
+            crate::website_chat::ReplyDeliveryContext {
+                home,
+                hub: &hub,
+                verification: verification.as_deref(),
+                meter: &self.meter,
+                company,
+                connector,
+                conversation,
+                seq,
+                now,
+                extra_root_ca_der: self.extra_smtp_root_ca_der.as_deref().map(Vec::as_slice),
+            },
+        ))
+        .map_err(company_error)?
+        .map(|_| ())
     }
 
     fn conversation_intake(

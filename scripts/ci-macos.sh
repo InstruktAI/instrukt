@@ -235,6 +235,12 @@ if [ "$stt_timings" = true ]; then
     export INSTRUKT_STT_TIMINGS_DIR="$timings_dir"
 fi
 
+# Dedicated CI macOS runners run one build per host; restore Cargo's CPU
+# default over `.cargo/config.toml`'s multi-worktree `build.jobs = 1` cap
+# unless the caller explicitly set CARGO_BUILD_JOBS.
+CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-default}"
+export CARGO_BUILD_JOBS
+
 if [ -n "$test_filter" ]; then
     status=0
     run_nextest || status=$?
