@@ -1,11 +1,11 @@
 ---
-source_sha256: 9e654b98fd67176f54cd3819de2471cc2914050b288eac3b9dc26da7ff5d64a0
+source_sha256: ada7923f40967af57fd1f54bbb389b2b929a509bfe5a19920e0fd7090c27eb1e
 model: gemini-4-neon
 ---
 - MUST satisfy ALL gates below before a todo enters build (applies to all todos before entering the build phase): Ready ONLY when all gates are satisfied -> proceed to build; any failed gate blocks the item until clarified, split, or deferred; emergency hotfix MAY bypass with explicit risk acceptance and follow-up.
 ### 1. Intent & success
 - MUST state authorized horizon, enrich target where domain intelligence warrants; NEVER convert advice into human intent. Explain consequential inclusions/exclusions via inspectable premises or named assumptions. Success = observable outcomes, not mechanism or concrete proof.
-- MUST for `kind: feature` (and any todo carrying a PRD) pass independent PRD review before human approval; for no-PRD work (`change`/`bug`), continuing engineering owner's design/scope (or optional `implementation-plan` Intent & scope when drafted) stays anchored to `input` (and `diagnosis` for bugs) and is checked at independent build review (or optional plan review).
+- MUST for `kind: feature` (and any todo carrying a PRD) pass independent PRD review before human approval (`prd_approved`) is recorded against the PRD; for no-PRD work (`change`/`bug`), continuing engineering owner's design/scope (or optional `implementation-plan` Intent & scope when drafted) stays anchored to `input` (and `diagnosis` for bugs) and is checked at independent build review (or optional plan review).
 ### 2. Scope, increments & engineering feedback
 - MUST separate indivisible product cutover from engineering feedback increments: before build entry on substantial work, identify riskiest seam/external boundary and thin compiling increment that will prove it first; execute that thin increment immediately after crossing build entry (`--build-started`) and challenge interfaces before broad expansion.
 - MUST justify cross-cutting changes against nearest existing end-to-end operation; name one bounded-context owner per behavior/invariant/state transition/validation rule/vocabulary decision, partitioning crossings into owner-local changes via explicit contracts (never shared ownership).
