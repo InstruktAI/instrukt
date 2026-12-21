@@ -40,14 +40,36 @@ sign-in`) matching their canonical email address.
      the company's site key.
    - Self-hosted or custom-domain ERPNext sites:
      `https://<site-fqdn>/api/v2/mcp`.
-2. **Apply per-site issuer scope during generic connection.** Each Frappe site
-   acts as its own OAuth authorization server (`https://<site-fqdn>`, per
-   [Frappe's OAuth2 documentation](https://docs.frappe.io/framework/oauth2)):
-   any pre-registered OAuth client used when `Enable Dynamic Client
-   Registration` is disabled is scoped to that single site rather than shared
-   across companies. Run discovery (`instrukt mcp discover`), ingress
-   verification, `speaker_login: sign-in` declaration, validation,
-   company-knowledge recording, and proof through
+2. **Declare per-site `speaker_login: sign-in` with Frappe's required scopes
+   and identity endpoint (platform operator).** Each Frappe site acts as its
+   own OAuth authorization server (`https://<site-fqdn>`, per [Frappe's OAuth2
+   documentation](https://docs.frappe.io/framework/oauth2)): any pre-registered
+   OAuth client used when `Enable Dynamic Client Registration` is disabled is
+   scoped to that single site rather than shared across companies. Frappe v16
+   omits `jwks_uri` (`instrukt mcp discover` reports `openid_provider: false`)
+   and `scopes_supported`, and its `openid_profile` endpoint requires the
+   `openid` scope. Because declaring `sign_in.identity` is platform-operator
+   only (`company/procedure/onboarding/service-connection`), the platform
+   operator declares the ERPNext entry with `speaker_login: sign-in`,
+   `sign_in.scopes: [all, openid]`, and `sign_in.identity` (`url:
+   https://<site-fqdn>/api/method/frappe.integrations.oauth2.openid_profile`,
+   `email_field: email`):
+
+   ```yaml
+   mcp:
+     erpnext:
+       url: https://<site-fqdn>/api/v2/mcp
+       description: Operate the company's ERPNext records
+       speaker_login: sign-in
+       sign_in:
+         scopes: [all, openid]
+         identity:
+           url: https://<site-fqdn>/api/method/frappe.integrations.oauth2.openid_profile
+           email_field: email
+   ```
+
+   Run discovery (`instrukt mcp discover`), ingress verification, declaration,
+   validation, company-knowledge recording, and proof through
    `company/procedure/onboarding/service-connection`.
 3. **Verify per-person role enforcement on proof.** During proof under
    `company/procedure/onboarding/service-connection`, each person signs
@@ -95,8 +117,10 @@ sign-in`) matching their canonical email address.
 
 - The company's ERPNext site declared in `mcp` at
   `https://<company>.erpnext.instrukt.ai/api/v2/mcp` (or
-  `https://<site-fqdn>/api/v2/mcp`) with `speaker_login: sign-in`, validated and
-  listed by `instrukt mcp list`.
+  `https://<site-fqdn>/api/v2/mcp`) with `speaker_login: sign-in`,
+  `sign_in.scopes: [all, openid]`, and `sign_in.identity` pointing to
+  `/api/method/frappe.integrations.oauth2.openid_profile`
+  (`email_field: email`), validated and listed by `instrukt mcp list`.
 - ERPNext usage recorded in the company's knowledge documents in a separate
   worktree.
 - Per-person ERPNext sign-in and tool access proven, or reported as awaiting the
@@ -121,10 +145,16 @@ sign-in`) matching their canonical email address.
   `Show Auth Server Metadata`, per [Frappe's OAuth2
   documentation](https://docs.frappe.io/framework/oauth2)). Have the site
   administrator enable them and run `instrukt mcp discover` again.
-- **A person's sign-in or tool call is refused with 401 or 403.** Confirm the
-  person holds an enabled ERPNext `User` under the exact canonical email address
-  shown in their messaging workspace with permissions required on that site
-  ([Frappe's MCP
+- **A person's sign-in or tool call is refused with 401 or 403.** When sign-in
+  fails at the identity check (`identity request returned HTTP 401`), confirm
+  `company.yaml` declares `sign_in.scopes: [all, openid]` and
+  `sign_in.identity` pointing to
+  `https://<site-fqdn>/api/method/frappe.integrations.oauth2.openid_profile`
+  (`email_field: email`) — updating `sign_in.scopes` automatically retires and
+  re-registers any cached dynamic OAuth client on the next sign-in. Also confirm
+  the person holds an enabled ERPNext `User` under the exact canonical email
+  address shown in their messaging workspace with permissions required on that
+  site ([Frappe's MCP
   guide](https://docs.frappe.io/framework/guides-integration/mcp)). If they
   signed in under a different ERPNext account, end their sign-in per
   `company/procedure/onboarding/service-connection`

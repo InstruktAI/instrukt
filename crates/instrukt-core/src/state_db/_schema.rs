@@ -170,6 +170,10 @@ pub(super) const SCHEMA: Schema = Schema {
              DROP TABLE IF EXISTS jailed_turns;
              DROP TABLE IF EXISTS jailed_conversations;",
         ),
+        // Version 69: record space-joined configured `sign_in.scopes` on
+        // dynamic `mcp_registrations` rows so changing `sign_in.scopes`
+        // retires and re-registers the cached dynamic OAuth client.
+        Migration::Sql("ALTER TABLE mcp_registrations ADD COLUMN scopes TEXT;"),
     ],
 };
 
