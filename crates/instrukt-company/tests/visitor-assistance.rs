@@ -1375,10 +1375,13 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
             .iter()
             .any(|(k, v)| *k == "Cache-Control" && *v == "no-store")
     );
+    // Confirmation page MUST send `Referrer-Policy: same-origin` (NOT `no-referrer`)
+    // so real browsers send the real tuple `Origin` on `<form method="POST">` under
+    // WHATWG Fetch while still stripping `Referer` cross-origin.
     assert!(
         get_headers
             .iter()
-            .any(|(k, v)| *k == "Referrer-Policy" && *v == "no-referrer")
+            .any(|(k, v)| *k == "Referrer-Policy" && *v == "same-origin")
     );
     assert!(get_body.contains("<form method=\"POST\">"));
     assert!(!get_body.contains("alice@customer.test"));
@@ -1392,7 +1395,8 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
     assert!(ch_after_get.verified_email.is_none());
     assert_eq!(h.driver.call_count(), 0);
 
-    // Cross-site POST or mismatched Origin fails closed (403) without consuming the token.
+    // Cross-site POST, mismatched Origin, or `Origin: null` (sandboxed iframe) fails closed (403)
+    // without consuming the token.
     let (xsite_status, _, _) = handle_helpdesk_verify_http(
         &h.home,
         "POST",
@@ -1402,6 +1406,18 @@ async fn uc_va2_verification_link_landing_customer_lookup_and_per_channel_indepe
         h.now(),
     );
     assert_eq!(xsite_status, 403);
+    let (null_origin_status, _, _) =
+        handle_helpdesk_verify_http(&h.home, "POST", &verify_path, Some("null"), None, h.now());
+    assert_eq!(null_origin_status, 403);
+    let (mismatch_origin_status, _, _) = handle_helpdesk_verify_http(
+        &h.home,
+        "POST",
+        &verify_path,
+        Some("https://evil.example.test"),
+        None,
+        h.now(),
+    );
+    assert_eq!(mismatch_origin_status, 403);
     let ch_after_xsite = load_channel(&store, &h.company, "chat_a", "conv-a", "v-alice")?.unwrap();
     assert_eq!(
         ch_after_xsite.state,

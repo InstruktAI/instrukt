@@ -25,13 +25,17 @@ const HELPDESK_VERIFY_CSP: &str =
 /// Security invariants:
 /// - Rejects `HEAD` and methods other than `GET` / `POST` with `405` without mutating state.
 /// - `GET` is strictly non-mutating: it validates token syntax and renders a static HTML
-///   confirmation form (`<form method="POST">`) without touching `state/helpdesk.db`, consuming
-///   tokens, or starting AI turns — defeating automated mail-security link scanners
-///   (Microsoft Safe Links, Proofpoint, Mimecast).
+///   confirmation form (`<form method="POST">`) with `Referrer-Policy: same-origin` (so real
+///   browsers send the real tuple `Origin` on same-origin form submission under the WHATWG Fetch
+///   Standard while still sending zero `Referer` cross-origin), without touching
+///   `state/helpdesk.db`, consuming tokens, or starting AI turns — defeating automated
+///   mail-security link scanners (Microsoft Safe Links, Proofpoint, Mimecast).
 /// - `POST` alone consumes the single-use token, rejecting cross-site fetches (`Sec-Fetch-Site:
-///   cross-site`) and mismatched `Origin` headers against configured `ingress.url` when present.
-/// - Sets `Cache-Control: no-store`, `Referrer-Policy: no-referrer`,
-///   `X-Content-Type-Options: nosniff`, and strict CSP on every response.
+///   cross-site`) and `Origin: null` or mismatched `Origin` headers against configured
+///   `ingress.url` when present, and sets `Referrer-Policy: no-referrer` on all terminal/error
+///   responses.
+/// - Sets `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and strict CSP on every
+///   response.
 /// - Never logs raw verification tokens, URLs, or visitor email addresses.
 /// - Renders static non-redirecting HTML without echoing tokens or visitor email addresses.
 pub fn handle_helpdesk_verify_request(
@@ -53,16 +57,16 @@ pub fn handle_helpdesk_verify_http(
     sec_fetch_site: Option<&str>,
     now: Timestamp,
 ) -> (u16, Vec<(&'static str, &'static str)>, String) {
-    let html_headers_with_csp = |csp: &'static str| {
+    let html_headers_with = |referrer_policy: &'static str, csp: &'static str| {
         vec![
             ("Content-Type", "text/html; charset=utf-8"),
             ("Cache-Control", SIGN_IN_CACHE_CONTROL),
-            ("Referrer-Policy", SIGN_IN_REFERRER_POLICY),
+            ("Referrer-Policy", referrer_policy),
             ("X-Content-Type-Options", SIGN_IN_X_CONTENT_TYPE_OPTIONS),
             ("Content-Security-Policy", csp),
         ]
     };
-    let html_headers = || html_headers_with_csp(HELPDESK_VERIFY_CSP);
+    let html_headers = || html_headers_with(SIGN_IN_REFERRER_POLICY, HELPDESK_VERIFY_CSP);
     let page = |title: &str, body_html: &str| {
         format!(
             "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1>{body_html}</body></html>\n"
@@ -98,10 +102,13 @@ pub fn handle_helpdesk_verify_http(
 
     // `GET` NEVER consumes the token or mutates state so automated mail-security
     // link scanners fetching the URL cannot complete verification on a stranger's behalf.
+    // `Referrer-Policy: same-origin` is required under the WHATWG Fetch Standard so a plain
+    // HTML `<form method="POST">` sends the real tuple `Origin` header (rather than `Origin: null`)
+    // on same-origin submission while still sending no `Referer` to any cross-origin destination.
     if method == "GET" {
         return (
             200,
-            html_headers_with_csp(HELPDESK_VERIFY_CONFIRM_CSP),
+            html_headers_with("same-origin", HELPDESK_VERIFY_CONFIRM_CSP),
             page(
                 "Confirm email verification",
                 "<p>Click below to verify your email address and continue your conversation.</p><form method=\"POST\"><button type=\"submit\">Confirm email verification</button></form>",
@@ -121,13 +128,18 @@ pub fn handle_helpdesk_verify_http(
         );
     }
     if let Some(req_origin) = origin.map(str::trim).filter(|v| !v.is_empty()) {
-        let expected_origin = Configuration::load_global(home)
-            .ok()
-            .and_then(|cfg| cfg.ingress().ok())
-            .and_then(|ing| ingress_origin(ing.url.as_deref()));
-        if let Some(expected) = expected_origin
-            && req_origin != expected
-        {
+        let expected_origin = Configuration::load_global(home).ok().and_then(|cfg| {
+            let url = cfg.ingress().ok().and_then(|ing| ing.url).or_else(|| {
+                cfg.get_str("ingress.url", &instrukt_core::config::Env::default())
+                    .ok()
+            });
+            ingress_origin(url.as_deref())
+        });
+        let mismatch = req_origin.eq_ignore_ascii_case("null")
+            || expected_origin
+                .as_deref()
+                .is_some_and(|expected| req_origin != expected);
+        if mismatch {
             return (
                 403,
                 html_headers(),
