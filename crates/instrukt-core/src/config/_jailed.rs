@@ -15,8 +15,8 @@ use crate::ids::ProjectSlug;
 /// Top-level `company.yaml` key for jailed procedure execution settings.
 pub const JAILED_RUNTIME_KEY: &str = "jailed_runtime";
 
-/// Default Docker image built for running Pi inside per-procedure jail containers.
-pub const DEFAULT_JAILED_IMAGE: &str = "instrukt-jailed-pi:1.10.0";
+/// Default Docker image built for running Pi inside ephemeral per-turn jail containers.
+pub const DEFAULT_JAILED_IMAGE: &str = "instrukt-jailed-pi:1.10.0-2";
 
 /// Admitted API-key provider families supported by Pi's built-in catalog and
 /// the guest Provider Gateway.

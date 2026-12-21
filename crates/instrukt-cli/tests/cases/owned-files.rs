@@ -151,7 +151,7 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
         older_company
     );
 
-    // Validating the company inspects v7 as v10 in memory without mutating disk.
+    // Validation reads the older company document without rewriting it.
     let company_validated = env
         .run(repo.path(), ["config", "validate", "--company", "acme"])
         .success();
@@ -159,7 +159,7 @@ fn machine_configuration_converts_only_at_the_upgrade_boundary() {
         .replace(company_yaml.to_str().unwrap(), "[COMPANY]");
     insta::assert_snapshot!(
         company_notice.trim_end(),
-        @"instrukt: [COMPANY]: schema_version 7 inspected as 10; file migrates on the next writing command"
+        @"instrukt: [COMPANY]: schema_version 7 inspected as 11; file migrates on the next writing command"
     );
     assert_eq!(
         std::fs::read_to_string(&company_yaml).unwrap(),

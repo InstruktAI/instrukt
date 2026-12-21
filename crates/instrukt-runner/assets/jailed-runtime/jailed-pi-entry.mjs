@@ -96,6 +96,12 @@ function handleHostFrame(frame) {
 
 let stdinRemainder = "";
 process.stdin.setEncoding("utf8");
+process.stdin.on("end", () => {
+  process.exit(0);
+});
+process.stdin.on("close", () => {
+  process.exit(0);
+});
 process.stdin.on("data", (chunk) => {
   stdinRemainder += chunk;
   let nl = stdinRemainder.indexOf("\n");

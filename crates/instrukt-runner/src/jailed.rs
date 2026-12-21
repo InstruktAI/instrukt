@@ -1,24 +1,30 @@
 //! Isolated procedure execution (`project/instrukt/spec/feature/runner/procedure-isolation`).
 //!
-//! Runs stranger-facing procedures in one networkless Docker container per
-//! `(company, procedure)` using Pi over an ordered per-company list of API-key
-//! providers, with raw API keys kept strictly on the guest inside the Provider
-//! Gateway, a single shell-free guest Command Proxy enforcing front-matter
-//! `jail.tools`, `ReadAccess::PublicOnly` docs lookup, verified customer
-//! identity binding, guest-owned durable history & call audit log in
-//! `state/instrukt.db`, local NATS live activity streaming, and deduplicated
-//! `OperatorAttentionRequested` failure episodes.
+//! Runs stranger-facing procedures in ephemeral per-turn networkless Docker
+//! containers (`docker run --rm -i`, `--log-driver none`, `instrukt.jail=true`,
+//! zero mounts) using Pi over an ordered per-company list of API-key providers,
+//! with raw API keys kept strictly on the guest inside the Provider Gateway,
+//! a single shell-free guest Command Proxy enforcing front-matter `jail.tools`,
+//! `ReadAccess::PublicOnly` docs lookup, verified customer identity binding,
+//! guest-owned durable history & call audit log in `state/helpdesk.db`
+//! (ADR-0013) with bounded replay, tiered retention pruning, and GDPR
+//! erase/export, local NATS live activity streaming, startup/periodic orphan
+//! container reaping, and deduplicated `OperatorAttentionRequested` failure
+//! episodes in `state/instrukt.db`.
 
 mod _activity;
 mod _container;
 mod _gateway;
+mod _helpdesk_db;
+mod _lifecycle;
 mod _proxy;
 mod _store;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use instrukt_core::config::{
-    Configuration, Env, JailedRuntimeConfig, SecretSource, SecretValue,
+    Configuration, Env, HelpdeskRetentionConfig, JailedRuntimeConfig, SecretSource, SecretValue,
     company_key_from_repository, resolve_secret_from,
 };
 use instrukt_core::docs::{GetRequest, JailSpec, ReadAccess};
@@ -33,16 +39,28 @@ use sha2::{Digest, Sha256};
 pub use _activity::{
     ActivityEvent, ActivitySink, JAILED_ACTIVITY_STREAM, JAILED_ACTIVITY_SUBJECT_PATTERN,
     NatsActivitySink, NullActivitySink, RecordingActivitySink, activity_subject,
-    connect_local_activity_sink, prepare_activity_stream,
+    connect_local_activity_sink, prepare_activity_stream, purge_conversation_activity,
 };
 pub use _container::{
     AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec, ContainerDriver,
-    DockerContainerDriver, HistoryEntry, build_jailed_image, container_name, docker_run_args,
+    DEFAULT_ATTEMPT_TIMEOUT, DockerContainerDriver, EphemeralRunSpec, HistoryEntry,
+    JAIL_CONTAINER_LABEL, JAIL_DEADLINE_LABEL_KEY, JAIL_HOME_LABEL_KEY, JAIL_TURN_LABEL_KEY,
+    MAX_CONCURRENT_JAIL_CONTAINERS, ObservedJailContainer, ReapReport, build_jailed_image,
+    docker_run_args, ephemeral_container_name, home_label_tag, reap_orphaned_containers,
+    should_reap_container,
 };
 pub use _gateway::{
     GatewayError, GatewayFailureKind, GatewayRequest, GatewayResponse, canonical_origin,
     classify_http_status, enforce_openrouter_no_training, forward_request, forward_request_metered,
     forward_request_streaming, resolve_upstream_url,
+};
+pub use _helpdesk_db::{HelpdeskStore, helpdesk_store};
+pub(crate) use _helpdesk_db::{
+    STATE_DB_HELPDESK_SPLIT_VERSION, copy_legacy_jailed_rows_from_state_db,
+};
+pub use _lifecycle::{
+    HelpdeskEraseReport, HelpdeskExport, HelpdeskRetentionReport, build_bounded_history_entries,
+    maintain_helpdesk, normalize_email, reap_on_startup,
 };
 pub use _proxy::{
     CompanyMcpToolExecutor, McpToolCallRequest, McpToolExecutor, ProxyCallRequest,
@@ -55,15 +73,24 @@ pub use _store::{
 
 use crate::state::RunnerState;
 use _activity::{FanoutActivitySink, now_iso};
+use _lifecycle::{erase_for_email, export_for_email, prune_expired};
 use _proxy::describe_allowed_tools;
 use _store::{
     NewConversation, NewFailureEpisode, close_failure_episode, complete_turn, create_turn,
     fail_turn, find_turn_by_request, insert_conversation, load_audit_log, load_conversation,
-    load_steps_for_conversation, load_steps_for_turn, load_turns, open_failure_episode,
-    reopen_failed_turn,
+    load_recent_completed_turns, load_steps_for_conversation, load_steps_for_turn, load_turns,
+    open_failure_episode, reopen_failed_turn,
 };
 
-/// Opaque identifier of one jailed conversation stored in `state/instrukt.db`.
+/// Hard safety cap on the number of recent completed `(user, assistant)` turns
+/// replayed into a jailed turn (no LLM compaction).
+pub const MAX_HISTORY_TURNS: usize = 50;
+
+/// Hard safety cap on total UTF-8 bytes of replayed `(user, assistant)` history
+/// text per jailed turn (32 KiB).
+pub const MAX_HISTORY_BYTES: usize = 32 * 1024;
+
+/// Opaque identifier of one jailed conversation stored in `state/helpdesk.db`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConversationId(pub String);
 
@@ -150,6 +177,8 @@ pub enum JailedError {
     ContainerRuntime(String),
     #[error("all configured jailed API-key candidates failed for company `{0}`")]
     AllCandidatesExhausted(ProjectSlug),
+    #[error("invalid email address: {0}")]
+    InvalidEmail(String),
     #[error("configuration error: {0}")]
     Config(#[from] instrukt_core::config::ConfigError),
     #[error("documentation error: {0}")]
@@ -220,9 +249,9 @@ impl JailedRuntime {
                 &now.as_nanosecond().to_string(),
             ],
         );
-        let state = RunnerState::new(&self.home);
+        let helpdesk = HelpdeskStore::new(&self.home);
         insert_conversation(
-            &state,
+            &helpdesk,
             &NewConversation {
                 id: &id,
                 company: &admission.company,
@@ -239,8 +268,8 @@ impl JailedRuntime {
         Ok(ConversationId(id))
     }
 
-    /// Executes one visitor or authenticated-customer turn inside the
-    /// procedure's jail container with ordered API-key provider failover.
+    /// Executes one visitor or authenticated-customer turn inside an ephemeral
+    /// jail container with ordered API-key provider failover.
     pub fn run_turn(
         &self,
         admission: &TurnAdmission,
@@ -250,7 +279,8 @@ impl JailedRuntime {
         activity: &dyn ActivitySink,
     ) -> Result<TurnOutcome, JailedError> {
         let state = RunnerState::new(&self.home);
-        let conv = load_conversation(&state, conversation_id.as_str())?
+        let helpdesk = HelpdeskStore::new(&self.home);
+        let conv = load_conversation(&helpdesk, conversation_id.as_str())?
             .ok_or_else(|| JailedError::ConversationNotFound(conversation_id.0.clone()))?;
         if conv.company != admission.company
             || conv.principal_kind != admission.principal_kind
@@ -264,10 +294,10 @@ impl JailedRuntime {
         // Idempotent replay when `request_id` already completed, safe retry if
         // a previous attempt for the same `request_id` failed, or refusal while
         // still in flight.
-        let existing_turn = find_turn_by_request(&state, conversation_id.as_str(), request_id)?;
+        let existing_turn = find_turn_by_request(&helpdesk, conversation_id.as_str(), request_id)?;
         if let Some(ref existing) = existing_turn {
             if existing.status == "completed" {
-                let steps = load_steps_for_turn(&state, &existing.id)?;
+                let steps = load_steps_for_turn(&helpdesk, &existing.id)?;
                 return Ok(TurnOutcome {
                     conversation_id: conversation_id.0.clone(),
                     turn_id: existing.id.clone(),
@@ -290,14 +320,16 @@ impl JailedRuntime {
         let system_prompt =
             load_procedure_prompt(&self.home, &self.env, &admission.company, &proc_entry)?;
         let tool_description = describe_allowed_tools(&jail);
-        let prior_turns = load_turns(&state, conversation_id.as_str())?;
-        let history = build_history_entries(&prior_turns);
+        let recent_turns_desc =
+            load_recent_completed_turns(&helpdesk, conversation_id.as_str(), MAX_HISTORY_TURNS)?;
+        let history =
+            build_bounded_history_entries(&recent_turns_desc, MAX_HISTORY_TURNS, MAX_HISTORY_BYTES);
 
         let now = (self.clock)();
         let (turn_id, attempt_offset) = match existing_turn {
             Some(existing) => {
                 let offset =
-                    reopen_failed_turn(&state, &existing.id, conversation_id.as_str(), now)?;
+                    reopen_failed_turn(&helpdesk, &existing.id, conversation_id.as_str(), now)?;
                 (existing.id, offset)
             }
             None => {
@@ -310,7 +342,7 @@ impl JailedRuntime {
                     ],
                 );
                 let _ordinal = create_turn(
-                    &state,
+                    &helpdesk,
                     &id,
                     conversation_id.as_str(),
                     request_id,
@@ -387,7 +419,7 @@ impl JailedRuntime {
             let proxy_ctx = ProxyContext {
                 home: &self.home,
                 env: &self.env,
-                state: &state,
+                helpdesk: &helpdesk,
                 company: &admission.company,
                 company_dir: &company_dir,
                 procedure_id: &conv.procedure_id,
@@ -415,8 +447,11 @@ impl JailedRuntime {
             };
 
             let spec = AttemptSpec {
+                home: &self.home,
                 company: &admission.company,
                 procedure_id: &conv.procedure_id,
+                turn_id: &turn_id,
+                attempt,
                 image: &runtime_config.image,
                 candidate,
                 api_key: &api_key,
@@ -424,6 +459,7 @@ impl JailedRuntime {
                 tool_description: &tool_description,
                 history: &history,
                 input: input_text,
+                now: attempt_now,
                 meter: self.meter.as_ref(),
             };
 
@@ -461,7 +497,7 @@ impl JailedRuntime {
                         );
                     }
                     complete_turn(
-                        &state,
+                        &helpdesk,
                         &turn_id,
                         conversation_id.as_str(),
                         &result.reply_text,
@@ -478,7 +514,7 @@ impl JailedRuntime {
                         reply_text: result.reply_text.clone(),
                         timestamp: now_iso(done_at),
                     });
-                    let steps = load_steps_for_turn(&state, &turn_id)?;
+                    let steps = load_steps_for_turn(&helpdesk, &turn_id)?;
                     return Ok(TurnOutcome {
                         conversation_id: conversation_id.0.clone(),
                         turn_id,
@@ -494,7 +530,7 @@ impl JailedRuntime {
                     let fail_at = (self.clock)();
                     if failure.is_container_runtime {
                         fail_turn(
-                            &state,
+                            &helpdesk,
                             &turn_id,
                             conversation_id.as_str(),
                             &failure.summary,
@@ -577,7 +613,7 @@ impl JailedRuntime {
             );
         }
         fail_turn(
-            &state,
+            &helpdesk,
             &turn_id,
             conversation_id.as_str(),
             &last_failure_summary,
@@ -595,22 +631,23 @@ impl JailedRuntime {
     }
 
     /// Reads the complete guest-persisted history (turns + audited tool steps)
-    /// of one jailed conversation for channel reloads and `lead-pickup`.
+    /// of one jailed conversation from `state/helpdesk.db` for channel reloads
+    /// and `lead-pickup`.
     pub fn history(
         &self,
         company: &ProjectSlug,
         conversation_id: &ConversationId,
     ) -> Result<ConversationHistory, JailedError> {
-        let state = RunnerState::new(&self.home);
-        let conv = load_conversation(&state, conversation_id.as_str())?
+        let helpdesk = HelpdeskStore::new(&self.home);
+        let conv = load_conversation(&helpdesk, conversation_id.as_str())?
             .ok_or_else(|| JailedError::ConversationNotFound(conversation_id.0.clone()))?;
         if &conv.company != company {
             return Err(JailedError::UnauthorizedConversation(
                 conversation_id.0.clone(),
             ));
         }
-        let turns = load_turns(&state, conversation_id.as_str())?;
-        let steps = load_steps_for_conversation(&state, conversation_id.as_str())?;
+        let turns = load_turns(&helpdesk, conversation_id.as_str())?;
+        let steps = load_steps_for_conversation(&helpdesk, conversation_id.as_str())?;
         Ok(ConversationHistory {
             conversation: conv,
             turns,
@@ -618,14 +655,58 @@ impl JailedRuntime {
         })
     }
 
-    /// Reads the durable call audit log for one company (optionally filtered to one procedure).
+    /// Reads the durable call audit log for one company (optionally filtered to
+    /// one procedure) from `state/helpdesk.db`.
     pub fn audit_log(
         &self,
         company: &ProjectSlug,
         procedure_id: Option<&SnippetId>,
     ) -> Result<Vec<JailedStepRecord>, JailedError> {
-        let state = RunnerState::new(&self.home);
-        Ok(load_audit_log(&state, company, procedure_id)?)
+        let helpdesk = HelpdeskStore::new(&self.home);
+        Ok(load_audit_log(&helpdesk, company, procedure_id)?)
+    }
+
+    /// GDPR right-of-access export: reads all conversations, turns, and audited
+    /// tool steps matching `(company, email)` from one read-only snapshot of
+    /// `state/helpdesk.db` without touching `state/instrukt.db`.
+    pub fn export_by_email(
+        &self,
+        company: &ProjectSlug,
+        email: &str,
+    ) -> Result<HelpdeskExport, JailedError> {
+        let normalized = normalize_email(email).map_err(JailedError::InvalidEmail)?;
+        let helpdesk = HelpdeskStore::new(&self.home);
+        Ok(export_for_email(&helpdesk, company, &normalized)?)
+    }
+
+    /// GDPR right-to-erasure deletion: atomically removes all conversations
+    /// (cascading to turns and tool steps) and associated help-desk records for
+    /// `(company, email)` from `state/helpdesk.db`, immediately runs `VACUUM` +
+    /// `PRAGMA wal_checkpoint(TRUNCATE)`, and best-effort purges erased subjects
+    /// from local `INSTRUKT_JAILED_ACTIVITY` without touching `state/instrukt.db`.
+    pub fn erase_by_email(
+        &self,
+        company: &ProjectSlug,
+        email: &str,
+    ) -> Result<HelpdeskEraseReport, JailedError> {
+        let normalized = normalize_email(email).map_err(JailedError::InvalidEmail)?;
+        let helpdesk = HelpdeskStore::new(&self.home);
+        let report = erase_for_email(&helpdesk, company, &normalized)?;
+        if !report.erased_conversation_ids.is_empty() {
+            purge_conversation_activity(&self.home, &report.erased_conversation_ids);
+        }
+        Ok(report)
+    }
+
+    /// Runs tiered automatic retention pruning and freelist reclamation over
+    /// `state/helpdesk.db` using explicit per-company retention windows.
+    pub fn prune_retention(
+        &self,
+        company_retentions: &BTreeMap<ProjectSlug, HelpdeskRetentionConfig>,
+        now: Timestamp,
+    ) -> Result<HelpdeskRetentionReport, JailedError> {
+        let helpdesk = HelpdeskStore::new(&self.home);
+        Ok(prune_expired(&helpdesk, company_retentions, now)?)
     }
 }
 
@@ -778,39 +859,6 @@ fn sanitize_procedure_prompt(rendered: &str) -> String {
         }
     }
     out.join("\n").trim().to_owned()
-}
-
-fn build_history_entries(turns: &[JailedTurnRecord]) -> Vec<HistoryEntry> {
-    let mut out = Vec::new();
-    for turn in turns {
-        if turn.status != "completed" {
-            continue;
-        }
-        let ts = turn
-            .created_at
-            .parse::<Timestamp>()
-            .map(|t| t.as_millisecond())
-            .unwrap_or(0);
-        out.push(HistoryEntry {
-            role: "user".into(),
-            content: turn.input_text.clone(),
-            timestamp: ts,
-        });
-        if let Some(reply) = turn.reply_text.as_ref() {
-            let reply_ts = turn
-                .completed_at
-                .as_deref()
-                .and_then(|s| s.parse::<Timestamp>().ok())
-                .map(|t| t.as_millisecond())
-                .unwrap_or(ts);
-            out.push(HistoryEntry {
-                role: "assistant".into(),
-                content: reply.clone(),
-                timestamp: reply_ts,
-            });
-        }
-    }
-    out
 }
 
 fn sanitize_slot_key(secret_ref: &str) -> String {

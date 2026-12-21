@@ -81,9 +81,10 @@ resolves current and previous signing references at each request for rotation.
 ### Owned-shape migration
 
 Owned file shapes are versioned and migrated when they change. The files
-instrukt owns on the machine — the global layer, `agents.yaml` and the machine's stores —
-convert only at the upgrade boundary: `instrukt install`, and
-`instrukt backup restore` into the live home
+instrukt owns on the machine — the global layer, `agents.yaml` and the machine's
+registered stores (`state/instrukt.db`, `state/history.db`, `state/activity.db`,
+and `state/helpdesk.db`) — convert only at the upgrade boundary:
+`instrukt install`, and `instrukt backup restore` into the live home
 (`project/instrukt/spec/feature/runner/module-installation`, which owns the
 backup taken before anything converts). Every other command, reading or
 writing, publication and ticks among them, refuses an older machine-owned

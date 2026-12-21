@@ -51,7 +51,7 @@ regenerable, ephemeral, and git-governed trees.
 
 | Category | Included |
 | --- | --- |
-| Machine SQLite stores | Every `*.db` and `*.sqlite` database discovered dynamically under `state/` (including `state/instrukt.db`, which holds work, runner, conversation, and review evidence tables, optional `state/history.db`, and optional `state/activity.db`). |
+| Machine SQLite stores | Every `*.db` and `*.sqlite` database discovered dynamically under `state/` (including `state/instrukt.db`, which holds work, runner, conversation, and review evidence tables, optional `state/history.db`, optional `state/activity.db`, and optional `state/helpdesk.db`). |
 | Machine configuration, secrets and durable state | Global `instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/machine-id`, `state/eval-fingerprint/`, `state/known-issues/` (excluding lock files), and `state/company-generation/` when present. |
 | Living workspaces | Durable living workspaces under `workspaces/` (`global/` and `project/<slug>/`, `project/instrukt/spec/feature/workspace/living-workspaces`), included when present and skipped cleanly when absent. |
 | Company home local state | Under `companies/<name>/` (`project/instrukt/spec/feature/configuration/company-homes`): `company.yaml` (git-governed in the company repository, captured from the home checkout beside local state), `secrets.env`, local state under `.instrukt/` (including per-commit `proposals/<commit_sha>.json` records), and any `*.db` and `*.sqlite` database discovered dynamically under `.instrukt/`. |
@@ -212,6 +212,9 @@ symlink entries (`sdlc/policy/security-awareness`).
   no governed command, session
   attribution or capture writes the activity store during the swap
   (`project/instrukt/spec/domain/work`, Activity store).
+  It also includes `state/helpdesk.lock`, so no jailed turn, retention sweep,
+  or GDPR erasure writes `state/helpdesk.db` during the swap
+  (`project/instrukt/spec/feature/runner/procedure-isolation`).
 - **Rollback-preserving swap:** During swap, replaced destination files are
   moved into same-filesystem rollback staging before renaming staged files into
   place, and pre-existing SQLite sidecars (`-wal`, `-shm`, `-journal`) are

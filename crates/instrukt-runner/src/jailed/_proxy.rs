@@ -5,8 +5,8 @@
 //! customer identity from guest-owned turn state (refusing conflicting
 //! customer-selector arguments), executes declared guest CLIs directly via
 //! argument vectors with cleared environment and zero shell, writes pre- and
-//! post-execution audit records to `jailed_steps`, and emits live tool
-//! activity frames.
+//! post-execution audit records to `helpdesk_steps` in `state/helpdesk.db`,
+//! and emits live tool activity frames.
 
 use std::collections::BTreeSet;
 use std::io::Read as _;
@@ -29,8 +29,8 @@ use jiff::Timestamp;
 use serde_json::{Map, Value};
 
 use super::_activity::{ActivityEvent, ActivitySink, now_iso, preview_output};
+use super::_helpdesk_db::HelpdeskStore;
 use super::_store::{NewStepAudit, finish_step_audit, insert_step_audit};
-use crate::state::RunnerState;
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
@@ -191,7 +191,7 @@ pub struct ProxyCallResponse {
 pub struct ProxyContext<'a> {
     pub home: &'a Home,
     pub env: &'a Env,
-    pub state: &'a RunnerState,
+    pub helpdesk: &'a HelpdeskStore,
     pub company: &'a ProjectSlug,
     pub company_dir: &'a Path,
     pub procedure_id: &'a SnippetId,
@@ -224,7 +224,7 @@ pub fn dispatch_tool_call(
     // Helper to durably record a refusal and emit ToolCompleted.
     let refuse = |reason: String| -> ProxyCallResponse {
         let step_id = match insert_step_audit(
-            ctx.state,
+            ctx.helpdesk,
             &NewStepAudit {
                 conversation_id: ctx.conversation_id,
                 turn_id: ctx.turn_id,
@@ -288,7 +288,7 @@ pub fn dispatch_tool_call(
 
     // 2. Mandatory pre-execution audit write: refuse execution if audit fails.
     let step_id = match insert_step_audit(
-        ctx.state,
+        ctx.helpdesk,
         &NewStepAudit {
             conversation_id: ctx.conversation_id,
             turn_id: ctx.turn_id,
@@ -335,7 +335,7 @@ pub fn dispatch_tool_call(
     };
 
     let finished_at = (ctx.clock)();
-    if let Err(error) = finish_step_audit(ctx.state, step_id, outcome, &output, finished_at) {
+    if let Err(error) = finish_step_audit(ctx.helpdesk, step_id, outcome, &output, finished_at) {
         tracing::warn!(
             event = "jailed_step_audit_finish_failed",
             company = %ctx.company,

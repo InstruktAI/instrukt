@@ -10,4 +10,4 @@ RUN useradd --create-home --shell /usr/sbin/nologin jailed \
 USER jailed
 
 ENV HOME=/tmp
-CMD ["node", "-e", "setInterval(() => {}, 2147483647)"]
+CMD ["node", "/app/jailed-pi-entry.mjs"]
