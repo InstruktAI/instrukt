@@ -16,8 +16,7 @@ use std::time::Duration;
 use instrukt_company::RegisteredKind;
 use instrukt_company::conversations::{InboundConversationMessage, Ports};
 use instrukt_connector::{
-    Attachment, CallMode, ConnectorError, Incoming, Kind, ReplyReferenceEnvelope,
-    canonical_registration,
+    Attachment, ConnectorError, Incoming, Kind, ReplyReferenceEnvelope, canonical_registration,
 };
 use instrukt_connector_teams::{
     API_URL_SETTING, LOOPBACK_TARGET_HOST_HEADER, TEAMS, TEAMS_DECLARATION, TeamsDestination,
@@ -31,7 +30,7 @@ use instrukt_core::config::{
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::ProjectSlug;
-use instrukt_outside::{CallMeter, Gate};
+use instrukt_outside::CallMeter;
 use instrukt_runner::consumers::{KeyedDelivery, KeyedOutcome};
 use instrukt_runner::interfaces::{CompanyPorts, CompanyStart, ConversationConsumerContext};
 use instrukt_runner::runtime::{RuntimeAdapter, RuntimeRegistry, SessionState, TurnFile};
@@ -363,13 +362,10 @@ struct CapturedTurn {
 }
 
 fn build_teams_kind(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    gate: Gate,
-    meter: CallMeter,
-    caller: &str,
-    mode: CallMode,
+    ctx: instrukt_company::KindBuildContext<'_>,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
-    let endpoint = TeamsEndpoint::from_lookup_metered(lookup, gate, meter, caller, mode)?;
+    let endpoint =
+        TeamsEndpoint::from_lookup_metered(ctx.env, ctx.gate, ctx.meter, ctx.caller, ctx.mode)?;
     Ok(Box::new(TeamsKind::new(endpoint)))
 }
 

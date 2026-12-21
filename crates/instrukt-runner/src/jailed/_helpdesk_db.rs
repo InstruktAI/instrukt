@@ -107,11 +107,40 @@ CREATE TABLE helpdesk_reclaim (
 );
 "#;
 
-/// Version 2 migration for `state/helpdesk.db`: channel-neutral public visitor
+/// Version 2 migration for `state/helpdesk.db`: website chat visitor sessions
+/// and ordered transcript messages (`project/instrukt/spec/feature/company/embedded-chat`,
+/// `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
+const V2_WEBSITE_CHAT: &str = r#"
+CREATE TABLE website_chat_conversations (
+    id            TEXT PRIMARY KEY,
+    company       TEXT NOT NULL,
+    connector     TEXT NOT NULL,
+    token_hash    BLOB NOT NULL UNIQUE,
+    origin        TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    last_seen_at  TEXT NOT NULL
+);
+CREATE INDEX website_chat_conversations_scope
+    ON website_chat_conversations (company, connector, last_seen_at);
+
+CREATE TABLE website_chat_messages (
+    seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation  TEXT NOT NULL REFERENCES website_chat_conversations(id) ON DELETE CASCADE,
+    author        TEXT NOT NULL CHECK (author IN ('visitor', 'agent', 'notice')),
+    client_id     TEXT,
+    body          TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    UNIQUE (conversation, client_id)
+);
+CREATE INDEX website_chat_messages_conversation_seq
+    ON website_chat_messages (conversation, seq);
+"#;
+
+/// Version 3 migration for `state/helpdesk.db`: channel-neutral public visitor
 /// assistance tables (channels/email-wall state, single-use hashed verification
 /// tokens, target-email throttles, cross-channel UTC daily AI turn counts, and
 /// idempotent inbound message deduplication).
-const V2_MIGRATION: &str = r#"
+const V3_VISITOR_ASSISTANCE: &str = r#"
 CREATE TABLE helpdesk_channels (
     channel_ref               TEXT PRIMARY KEY,
     company                   TEXT NOT NULL,
@@ -207,7 +236,10 @@ CREATE INDEX helpdesk_processed_messages_created
 const SCHEMA: Schema = Schema {
     baseline: Schema::baseline(1),
     create: V1,
-    migrations: &[Migration::Sql(V2_MIGRATION)],
+    migrations: &[
+        Migration::Sql(V2_WEBSITE_CHAT),
+        Migration::Sql(V3_VISITOR_ASSISTANCE),
+    ],
 };
 
 /// Descriptor for `state/helpdesk.db` used by runtime reads/writes,
@@ -261,7 +293,7 @@ impl HelpdeskStore {
 
     /// Runs `change` in one IMMEDIATE write transaction under `state/helpdesk.lock`
     /// with `PRAGMA secure_delete = ON` and `PRAGMA foreign_keys = ON`.
-    pub(crate) fn write<T>(
+    pub fn write<T>(
         &self,
         change: impl FnOnce(&Transaction<'_>) -> Result<T, StateError>,
     ) -> Result<T, StateError> {
@@ -274,7 +306,7 @@ impl HelpdeskStore {
     /// transaction and then runs `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)`
     /// (also finishing any previously pending `helpdesk_reclaim` marker) so
     /// erased personal data does not linger in freelist or WAL pages.
-    pub(crate) fn write_and_reclaim<T>(
+    pub fn write_and_reclaim<T>(
         &self,
         change: impl FnOnce(&Transaction<'_>) -> Result<(T, bool), StateError>,
     ) -> Result<(T, bool), StateError> {
@@ -294,7 +326,7 @@ impl HelpdeskStore {
 
     /// Runs a read-only query against `state/helpdesk.db` without acquiring
     /// any lock. Returns `Ok(None)` when `state/helpdesk.db` does not exist yet.
-    pub(crate) fn read<T>(
+    pub fn read<T>(
         &self,
         query: impl FnOnce(&Connection, &Path) -> Result<T, StateError>,
     ) -> Result<Option<T>, StateError> {
@@ -677,4 +709,77 @@ pub(crate) fn copy_legacy_jailed_rows_from_state_db(home: &Home) -> Result<usize
         "copied and verified pre-v68 jailed rows from state/instrukt.db into state/helpdesk.db"
     );
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use instrukt_core::fsx;
+
+    #[test]
+    fn migration_v1_to_v2_adds_website_chat_tables_with_cascade_and_constraints() {
+        let dir = fsx::temp_dir(&tempfile::Builder::new()).expect("temp dir");
+        let home = Home::at_user_home(dir.path().to_path_buf());
+        fsx::create_dir_all(home.state_dir()).expect("state dir");
+        fsx::create_dir_all(home.locks_dir()).expect("locks dir");
+
+        // Seed a v1 state/helpdesk.db file and migrate it via StoreDb::open_migrating.
+        let v1_store = Store {
+            name: HELPDESK_STORE,
+            file: home.helpdesk_db_file(),
+            lock: StoreLock::Exclusive(home.helpdesk_lock_file(), LOCK_TIMEOUT),
+            schema: Schema {
+                baseline: Schema::baseline(1),
+                create: V1,
+                migrations: &[],
+            },
+        };
+        drop(StoreDb::open(&v1_store).expect("create v1 helpdesk.db"));
+        let store = helpdesk_store(&home);
+        assert_eq!(store.stored_schema().expect("schema"), Some(1));
+
+        let db = StoreDb::open_migrating(&store).expect("migrate v1 -> current");
+        assert_eq!(
+            store.stored_schema().expect("schema"),
+            Some(store.schema.version())
+        );
+
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO website_chat_conversations (id, company, connector, token_hash, origin, created_at, last_seen_at)
+             VALUES ('c1', 'acme', 'website', X'0102', 'https://example.com', '2026-12-21T00:00:00Z', '2026-12-21T00:00:00Z')",
+            [],
+        )
+        .expect("insert conversation");
+        conn.execute(
+            "INSERT INTO website_chat_messages (conversation, author, client_id, body, created_at)
+             VALUES ('c1', 'visitor', 'm1', 'hello', '2026-12-21T00:00:00Z')",
+            [],
+        )
+        .expect("insert message");
+        assert!(
+            conn.execute(
+                "INSERT INTO website_chat_messages (conversation, author, client_id, body, created_at)
+                 VALUES ('c1', 'visitor', 'm1', 'dup', '2026-12-21T00:00:01Z')",
+                [],
+            )
+            .is_err()
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO website_chat_messages (conversation, author, client_id, body, created_at)
+                 VALUES ('c1', 'bogus', NULL, 'bad', '2026-12-21T00:00:02Z')",
+                [],
+            )
+            .is_err()
+        );
+        conn.execute("DELETE FROM website_chat_conversations WHERE id = 'c1'", [])
+            .expect("delete conversation");
+        let remaining: i64 = conn
+            .query_row("SELECT count(*) FROM website_chat_messages", [], |r| {
+                r.get(0)
+            })
+            .expect("count messages");
+        assert_eq!(remaining, 0);
+    }
 }

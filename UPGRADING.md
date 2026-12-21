@@ -14,7 +14,7 @@ rebased floor fails closed rather than migrating in place:
 | Global `~/.instrukt/instrukt.yaml` | `17` | `18` |
 | Project `instrukt.yaml` | `8` | `9` |
 | Company `company.yaml` | `7` | `12` |
-| Dedicated help-desk store `state/helpdesk.db` | `1` (retains migration `2`) | `2` |
+| Dedicated help-desk store `state/helpdesk.db` | `1` (retains migrations `2`–`3`) | `3` |
 | Agents `~/.instrukt/agents.yaml` | `5` (overrides-only) | `5` |
 | Published docs index `state/index.yaml` | `4` | `4` |
 
@@ -43,7 +43,7 @@ rebased floor fails closed rather than migrating in place:
    pre-v56 plaintext credentials continue to be detected and encrypted in place
    by `instrukt install`.
 
-### Company `company.yaml` v12 and `state/helpdesk.db` v2 (public visitor assistance)
+### Company `company.yaml` v12 and `state/helpdesk.db` v3 (public visitor assistance)
 
 Company schema v12 adds `admit: public_visitors`, optional per-connector
 `procedure` overrides on `public_visitors` connectors, and visitor-assistance
@@ -51,7 +51,7 @@ settings under `helpdesk` (`assistant_name`, `owner_name`, `daily_message_cap`,
 `quiet_window`, `verification_ttl`, `procedure`, `handover`,
 `customer_lookup`). Existing v7–v11 `company.yaml` documents convert forward in
 memory without manual edits. `state/helpdesk.db` migrates forward cleanly from
-v1 to v2 during `instrukt install` (adding `helpdesk_channels`,
+v1/v2 to v3 during `instrukt install` (adding `helpdesk_channels`,
 `helpdesk_verification_tokens`, `helpdesk_email_throttles`,
 `helpdesk_daily_usage`, and `helpdesk_processed_messages`).
 

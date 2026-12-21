@@ -99,6 +99,23 @@ pub struct ConnectorStatus {
     pub connector: String,
     pub state: ConnectionState,
     pub failure: Option<FailureStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_route: Option<String>,
+}
+
+fn website_tunnel_route(declared: &instrukt_core::config::DeclaredConnector) -> Option<String> {
+    if declared.kind != crate::website_chat::WEBSITE {
+        return None;
+    }
+    let port = declared
+        .entry
+        .get("listen_port")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u16::try_from(n).ok())?;
+    Some(crate::website_chat::derived_tunnel_route(
+        &declared.key,
+        port,
+    ))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -213,6 +230,7 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
                 connector: entry.connector,
                 state,
                 failure: combined,
+                tunnel_route: None,
             })
         })
         .collect::<Result<Vec<_>, ConversationError>>()?;
@@ -237,10 +255,12 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
             .get(&(company.to_string(), declared.key.clone()))
             .cloned()
             .map(FailureStatus::Cause);
+        let route = website_tunnel_route(&declared);
         if let Some(known) = connectors
             .iter_mut()
             .find(|known| known.company == company.as_str() && known.connector == declared.key)
         {
+            known.tunnel_route = route;
             if local_failure.is_some()
                 && (known.state == ConnectionState::Stopped
                     || declared.admit == instrukt_core::config::ConnectorAdmit::PublicVisitors)
@@ -255,6 +275,7 @@ pub fn status_at(home: &Home, now: Timestamp) -> Result<Status, ConversationErro
                 connector: declared.key,
                 state: ConnectionState::Stopped,
                 failure: local_failure.or(watermark_failure),
+                tunnel_route: route,
             });
         }
     }
@@ -370,6 +391,7 @@ fn unavailable(
                 global.as_ref(),
                 admitted.as_ref(),
             );
+            let route = website_tunnel_route(&declared);
             match live {
                 Some(entry) => ConnectorStatus {
                     company: company.to_string(),
@@ -383,6 +405,7 @@ fn unavailable(
                             .or(configured)
                             .map_or(FailureStatus::Unavailable, FailureStatus::Cause),
                     ),
+                    tunnel_route: route,
                 },
                 None => ConnectorStatus {
                     company: company.to_string(),
@@ -391,6 +414,7 @@ fn unavailable(
                     failure: Some(
                         configured.map_or(FailureStatus::Unavailable, FailureStatus::Cause),
                     ),
+                    tunnel_route: route,
                 },
             }
         })

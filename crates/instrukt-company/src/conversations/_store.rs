@@ -778,19 +778,19 @@ pub fn prune_removed_connectors(home: &Home) -> Result<(), ConversationError> {
             .map_err(state::sql(path))
         })?
         .unwrap_or(false);
-    if !needs_work {
-        return Ok(());
+    if needs_work {
+        state.write::<_, StateError>(|tx| {
+            let path = state::db_path(tx);
+            for sql in [
+                format!("DELETE FROM connector_watermarks WHERE {absent}"),
+                format!("DELETE FROM conversation_turns WHERE settled_at IS NOT NULL AND {absent}"),
+            ] {
+                tx.execute(&sql, [&configured_json])
+                    .map_err(state::sql(&path))?;
+            }
+            Ok(())
+        })?;
     }
-    state.write::<_, StateError>(|tx| {
-        let path = state::db_path(tx);
-        for sql in [
-            format!("DELETE FROM connector_watermarks WHERE {absent}"),
-            format!("DELETE FROM conversation_turns WHERE settled_at IS NOT NULL AND {absent}"),
-        ] {
-            tx.execute(&sql, [&configured_json])
-                .map_err(state::sql(&path))?;
-        }
-        Ok(())
-    })?;
+    crate::website_chat::_store::prune_removed_connector_conversations(home, &configured_json)?;
     Ok(())
 }

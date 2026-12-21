@@ -415,7 +415,10 @@ REST/GraphQL or LLM screening network I/O (`reflection.lock` → `writer.lock`):
   Jailed visitor/customer conversations, turns, and audited tool steps moved
   from `state/instrukt.db` into the dedicated registered store
   `state/helpdesk.db` in schema v68
-  (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
+  (`project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`), which
+  also holds stranger-facing website chat sessions and transcripts
+  (`website_chat_conversations`, `website_chat_messages`, `state/helpdesk.db`
+  schema v2; `project/instrukt/spec/feature/company/embedded-chat`).
   Containers never mount or read `state/instrukt.db` or `state/helpdesk.db`.
 
 - **`github_surface_cursors`** — Nature: `External bookkeeping` (compact

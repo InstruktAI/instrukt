@@ -213,24 +213,16 @@ impl Kind for TeamsKind {
 }
 
 fn build_unused_kind(
-    _lookup: &dyn Fn(&str) -> Option<String>,
-    _gate: instrukt_outside::Gate,
-    _meter: instrukt_outside::CallMeter,
-    _caller: &str,
-    _mode: instrukt_connector::CallMode,
+    _ctx: instrukt_company::KindBuildContext<'_>,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     UNUSED_BUILDS.fetch_add(1, Ordering::SeqCst);
     Err(ConnectorError::new("unused kind should not be built"))
 }
 
 fn build_teams_kind(
-    _lookup: &dyn Fn(&str) -> Option<String>,
-    _gate: instrukt_outside::Gate,
-    _meter: instrukt_outside::CallMeter,
-    caller: &str,
-    _mode: instrukt_connector::CallMode,
+    ctx: instrukt_company::KindBuildContext<'_>,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
-    lock(&LAST_CALLERS).push(caller.to_owned());
+    lock(&LAST_CALLERS).push(ctx.caller.to_owned());
     Ok(Box::new(TeamsKind))
 }
 

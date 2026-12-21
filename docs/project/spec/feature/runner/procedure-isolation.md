@@ -169,9 +169,20 @@ missing tool list refuses launch before any container starts.
   may author its own jailed procedure declaring additional guest commands for
   authenticated customers beyond base public documentation reads — primarily
   scoped `instrukt` CLI commands such as `instrukt mcp` calls against declared
-  company services, or other explicitly allowlisted guest CLIs. The proxy
-  enforces each procedure's declared list under the same shell-free,
-  identity-bound, and audited rules.
+  company services, or other explicitly allowlisted guest CLIs. For MCP calls,
+  the guest command proxy enforces **two independent gates**: the exact
+  `<server>/<tool>` pair must appear in the active procedure's `jail.tools`
+  allowlist, AND the target `mcp.<server>` declaration in `company.yaml` must
+  explicitly opt in with `allow_in_jail: true` (default `false`; contract in
+  `project/instrukt/spec/feature/runner/mcp-access`). Any MCP server omitting
+  `allow_in_jail` or setting `allow_in_jail: false` is refused before secret
+  resolution or upstream contact and recorded as `refused` in the call audit
+  log, preventing a jailed procedure from accidentally exposing internal staff
+  or member MCP servers. Companies separate internal staff MCP entries
+  (`mcp.<service>`, `allow_in_jail: false`) from dedicated read-only
+  customer-facing help-desk entries (`mcp.<service>-helpdesk`,
+  `allow_in_jail: true`). The proxy enforces every admitted call under the same
+  shell-free, identity-bound, credential-scrubbed, and audited rules.
 
 - **Deterministic help-desk hand-over tool (`cli: helpdesk-hand-over`):** A
   jailed procedure (including the shipped `company/procedure/public-help-desk`)
@@ -320,6 +331,16 @@ Then export returns all matching conversations, turns, and steps from `state/hel
 And erase atomically removes every matching conversation, turn, and step from `state/helpdesk.db` with zero erased personal bytes lingering in database or WAL pages while leaving `state/instrukt.db` untouched
 And when an orphaned `label=instrukt.jail=true` container remains after a crash past its deadline without an active in-flight turn
 Then the startup and periodic safety reaper removes the orphaned container while leaving active in-flight turns untouched
+```
+
+### UC-IP9: Jailed MCP calls require explicit `allow_in_jail: true` opt-in in `company.yaml`
+
+```gherkin
+Given a company home declares an internal MCP server with `allow_in_jail` omitted, another internal MCP server with `allow_in_jail: false`, and a dedicated read-only help-desk MCP server with `allow_in_jail: true`
+And a company-authored jailed procedure lists tools on all three servers in its `jail.tools` front matter
+When a jailed turn invokes tools on each server through the guest command proxy
+Then invocations targeting the server with `allow_in_jail` omitted and the server with `allow_in_jail: false` are refused before secret resolution or upstream MCP contact and recorded as refused in the call audit log
+And invocations targeting the server with `allow_in_jail: true` execute through the proxy with guest-bound `_verified_customer_*` identity and scrubbed credentials
 ```
 
 ## Known caveats

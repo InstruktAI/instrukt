@@ -16,7 +16,7 @@ use instrukt_company::conversations::{
     send_explicit_reply,
 };
 use instrukt_connector::{
-    Admission, AnswerError, AnswerReceipt, CallMode, CapturedSource, Connector, ConnectorError,
+    Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
     ContextSelector, Declaration, Declared, DirectMessageError, DirectMessageReceipt, Field,
     IdentifierFormat, Inbox, Incoming, Kind, Limits, PermissionCheck, Place, PostOrigin,
     ReplyReferenceEnvelope, RequestContext, Rule, SecretResolver, Sender, Transport,
@@ -30,7 +30,7 @@ use instrukt_core::config::{
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SessionRef};
-use instrukt_outside::{CallMeter, Gate};
+use instrukt_outside::CallMeter;
 use instrukt_runner::consumers::{KeyedDelivery, KeyedOutcome};
 use instrukt_runner::interfaces::{CompanyPorts, CompanyStart, ConversationConsumerContext};
 use instrukt_runner::runtime::{RuntimeAdapter, RuntimeRegistry};
@@ -403,14 +403,10 @@ impl Kind for RecordingTeamsKind {
 }
 
 fn build_recording_kind(
-    lookup: &dyn Fn(&str) -> Option<String>,
-    _: Gate,
-    _: CallMeter,
-    _: &str,
-    _: CallMode,
+    ctx: instrukt_company::KindBuildContext<'_>,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     Ok(Box::new(RecordingTeamsKind {
-        recorder: lookup_recorder(lookup("TEST_RECORDER_ID")),
+        recorder: lookup_recorder((ctx.env)("TEST_RECORDER_ID")),
     }))
 }
 
@@ -1674,11 +1670,7 @@ impl Kind for RotatingKind {
 }
 
 fn build_rotating_kind(
-    _: &dyn Fn(&str) -> Option<String>,
-    _: Gate,
-    _: CallMeter,
-    _: &str,
-    _: CallMode,
+    _: instrukt_company::KindBuildContext<'_>,
 ) -> Result<Box<dyn Kind>, ConnectorError> {
     Ok(Box::new(RotatingKind))
 }

@@ -15,15 +15,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use instrukt_company::RegisteredKind;
 use instrukt_company::connector_host::Connectors;
 use instrukt_company::conversations::{
     ConversationHandler, DAILY_CAP_REACHED_NOTICE, HelpdeskReplyRequest, HelpdeskReplyTransport,
     InboundConversationMessage, PublicVisitorHandlerArgs, VERIFICATION_EMAIL_SENT_NOTICE,
     VISITOR_UNAVAILABLE_NOTICE, VisitorRuntimeDeps, VisitorTrigger, send_helpdesk_reply, status_at,
 };
+use instrukt_company::{KindBuildContext, RegisteredKind};
 use instrukt_connector::{
-    Admission, AnswerError, AnswerReceipt, CallMode, CapturedSource, Connector, ConnectorError,
+    Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
     ContextSelector, Declaration, Declared, DirectMessageError, DirectMessageReceipt, Field, Inbox,
     Incoming, Kind, Limits, Place, PostOrigin, RequestContext, ResolvedTarget, Rule,
     SecretResolver, TargetError, TargetKind, TargetSpec, Transport,
@@ -37,7 +37,7 @@ use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SnippetId};
 use instrukt_core::index::{GlobalIndex, IndexEntry, IndexScope};
-use instrukt_outside::{CallMeter, Gate};
+use instrukt_outside::CallMeter;
 use instrukt_runner::consumers::{KeyedDelivery, KeyedHandler, KeyedOutcome};
 use instrukt_runner::jailed::{
     AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec, ContainerDriver,
@@ -436,33 +436,15 @@ fn build_fake_kind(decl: &'static Declaration) -> Result<Box<dyn Kind>, Connecto
     }))
 }
 
-fn build_slack_kind(
-    _: &dyn Fn(&str) -> Option<String>,
-    _: Gate,
-    _: CallMeter,
-    _: &str,
-    _: CallMode,
-) -> Result<Box<dyn Kind>, ConnectorError> {
+fn build_slack_kind(_: KindBuildContext<'_>) -> Result<Box<dyn Kind>, ConnectorError> {
     build_fake_kind(&SLACK_DECL)
 }
 
-fn build_chat_a_kind(
-    _: &dyn Fn(&str) -> Option<String>,
-    _: Gate,
-    _: CallMeter,
-    _: &str,
-    _: CallMode,
-) -> Result<Box<dyn Kind>, ConnectorError> {
+fn build_chat_a_kind(_: KindBuildContext<'_>) -> Result<Box<dyn Kind>, ConnectorError> {
     build_fake_kind(&CHAT_A_DECL)
 }
 
-fn build_chat_b_kind(
-    _: &dyn Fn(&str) -> Option<String>,
-    _: Gate,
-    _: CallMeter,
-    _: &str,
-    _: CallMode,
-) -> Result<Box<dyn Kind>, ConnectorError> {
+fn build_chat_b_kind(_: KindBuildContext<'_>) -> Result<Box<dyn Kind>, ConnectorError> {
     build_fake_kind(&CHAT_B_DECL)
 }
 
