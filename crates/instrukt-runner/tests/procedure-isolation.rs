@@ -939,6 +939,7 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             server: &ProjectSlug::parse("signin-only").unwrap(),
             tool: "get_order_status",
             arguments: json!({}),
+            verified_email: None,
             verified_customer: None,
             meter: None,
         })
@@ -952,6 +953,7 @@ fn verified_customer_identity_is_bound_by_proxy_and_conflicting_arguments_are_re
             server: &ProjectSlug::parse("member-only").unwrap(),
             tool: "get_order_status",
             arguments: json!({}),
+            verified_email: None,
             verified_customer: None,
             meter: None,
         })
@@ -1747,6 +1749,7 @@ fn jailed_mcp_calls_require_explicit_allow_in_jail_opt_in() {
                 server: &ProjectSlug::parse(denied).unwrap(),
                 tool: "get_order_status",
                 arguments: json!({}),
+                verified_email: None,
                 verified_customer: None,
                 meter: None,
             })
@@ -1760,6 +1763,7 @@ fn jailed_mcp_calls_require_explicit_allow_in_jail_opt_in() {
             server: &ProjectSlug::parse("wordpress-helpdesk").unwrap(),
             tool: "get_order_status",
             arguments: json!({"order_id": "SO-4"}),
+            verified_email: None,
             verified_customer: None,
             meter: None,
         })

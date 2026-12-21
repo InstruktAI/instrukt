@@ -42,6 +42,7 @@ use super::_transcribe::Transcriber;
 use super::_turns::{
     STANDARD_ERROR_REPLY, TURN_AWAY, TURN_AWAY_NOT_ADMIN, find_recent_turn, matches_active,
 };
+use super::_visitor::{PublicVisitorContext, VisitorRuntimeDeps, process_public_visitor_message};
 use super::{ConversationError, LOG_TARGET};
 
 const TURN_POLL: Duration = Duration::from_millis(250);
@@ -60,6 +61,7 @@ pub struct ConversationHandler {
     runtimes: Arc<RuntimeRegistry>,
     clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
     session_attribution: Option<Arc<dyn instrukt_runner::interfaces::SessionAttribution>>,
+    visitor_deps: VisitorRuntimeDeps,
 }
 
 pub(super) struct HandlerArgs {
@@ -75,7 +77,45 @@ pub(super) struct HandlerArgs {
     pub session_attribution: Option<Arc<dyn instrukt_runner::interfaces::SessionAttribution>>,
 }
 
+pub struct PublicVisitorHandlerArgs {
+    pub home: Home,
+    pub current: Current,
+    pub connectors: Arc<dyn Connectors>,
+    pub env: Env,
+    pub runtimes: Arc<RuntimeRegistry>,
+    pub clock: Arc<dyn Fn() -> Timestamp + Send + Sync>,
+    pub visitor_deps: VisitorRuntimeDeps,
+}
+
 impl ConversationHandler {
+    /// Constructs a [`ConversationHandler`] with explicit visitor dependencies
+    /// (container driver, MCP executor, activity sink, SMTP test CA, and
+    /// verification base URL) for real-boundary visitor-assistance flows.
+    pub fn with_public_visitor_args(args: PublicVisitorHandlerArgs) -> Self {
+        let gate = instrukt_outside::Gate::new(
+            Arc::clone(&args.clock),
+            Arc::new(Instant::now),
+            instrukt_outside::Report::to(|_| {}),
+        );
+        let transcriber = Arc::new(super::_transcribe::OpenAiTranscriber::new(
+            gate,
+            args.visitor_deps.meter.clone(),
+        ));
+        Self {
+            home: args.home,
+            current: args.current,
+            connectors: args.connectors,
+            transcriber,
+            ephemeral: Arc::new(EphemeralTracker::new()),
+            alert_ports: None,
+            env: args.env,
+            runtimes: args.runtimes,
+            clock: args.clock,
+            session_attribution: None,
+            visitor_deps: args.visitor_deps,
+        }
+    }
+
     pub(super) fn new(args: HandlerArgs) -> Self {
         Self {
             home: args.home,
@@ -88,7 +128,13 @@ impl ConversationHandler {
             runtimes: args.runtimes,
             clock: args.clock,
             session_attribution: args.session_attribution,
+            visitor_deps: VisitorRuntimeDeps::default(),
         }
+    }
+
+    pub fn with_visitor_deps(mut self, deps: VisitorRuntimeDeps) -> Self {
+        self.visitor_deps = deps;
+        self
     }
 
     fn now(&self) -> Timestamp {
@@ -861,12 +907,21 @@ impl KeyedHandler for ConversationHandler {
         let company = ProjectSlug::parse(&wire.company)
             .map_err(|err| format!("invalid company `{}`: {err}", wire.company))?;
         let admitted = self.current.get();
-        let scope = self
-            .connector_policy(&admitted, &company, &wire.incoming.connector)
-            .map_or(SessionScope::Conversation, |(_, _, scope)| scope);
+        let policy = self.connector_policy(&admitted, &company, &wire.incoming.connector);
         let registration = wire.incoming.registration.as_deref();
         let storage_conv = storage_conversation(&wire.incoming.conversation, registration)
             .map_err(|err| err.to_string())?;
+        if wire.visitor_trigger.is_some()
+            || policy
+                .as_ref()
+                .is_some_and(|(_, admit, _)| *admit == ConnectorAdmit::PublicVisitors)
+        {
+            return Ok(format!(
+                "visitor:{company}:{}:{storage_conv}:{}",
+                wire.incoming.connector, wire.incoming.sender
+            ));
+        }
+        let scope = policy.map_or(SessionScope::Conversation, |(_, _, scope)| scope);
         binding_key_for(
             &RunnerState::new(&self.home),
             &company,
@@ -906,6 +961,7 @@ impl KeyedHandler for ConversationHandler {
                 }
             };
             let mut incoming = wire.incoming;
+            let visitor_trigger = wire.visitor_trigger;
             if let Some(reg) = incoming.registration.as_deref() {
                 match storage_conversation(&incoming.conversation, Some(reg)) {
                     Ok(storage) => incoming.conversation = storage,
@@ -916,6 +972,76 @@ impl KeyedHandler for ConversationHandler {
                     }
                 }
             }
+
+            // Strict fail-closed boundary (`visitor-assistance`, `UC-VA1`–`UC-VA6`):
+            // connectors declaring `admit: public_visitors` (and verification
+            // triggers) NEVER enter member admission, `state/instrukt.db`
+            // conversation bindings, or unjailed `company-agent` sessions.
+            let initial_admitted = self.current.get();
+            let is_public_visitor = visitor_trigger.is_some()
+                || self
+                    .connector_policy(&initial_admitted, &company, &incoming.connector)
+                    .is_some_and(|(_, admit, _)| admit == ConnectorAdmit::PublicVisitors);
+            if is_public_visitor {
+                if !self
+                    .wait_for_ready(&company, &incoming.connector, &mut shutdown)
+                    .await
+                {
+                    return KeyedOutcome::Interrupted;
+                }
+                let admitted_gen = self.current.get();
+                let Some(admitted_company) = admitted_gen.company(&company) else {
+                    return KeyedOutcome::Ack;
+                };
+                if !self
+                    .connector_policy(&admitted_gen, &company, &incoming.connector)
+                    .is_some_and(|(_, admit, _)| admit == ConnectorAdmit::PublicVisitors)
+                {
+                    // Never allow a message queued for public visitors to cross
+                    // over into member handling if config changed in flight.
+                    return KeyedOutcome::Ack;
+                }
+                let validated = match self.validate_incoming(&admitted_gen, &company, &incoming) {
+                    Ok(validated) => validated,
+                    Err(error) => {
+                        return KeyedOutcome::DeadLetter {
+                            failure: error.to_string(),
+                        };
+                    }
+                };
+                incoming.conversation = validated.storage_conversation.clone();
+                return match process_public_visitor_message(PublicVisitorContext {
+                    home: &self.home,
+                    env: &self.env,
+                    admitted: &admitted_gen,
+                    company: admitted_company,
+                    connectors: self.connectors.as_ref(),
+                    deps: &self.visitor_deps,
+                    validated: &validated,
+                    incoming: &incoming,
+                    trigger: visitor_trigger.as_ref(),
+                    now: self.now(),
+                })
+                .await
+                {
+                    Ok(()) => KeyedOutcome::Ack,
+                    Err(error) => {
+                        tracing::warn!(
+                            target: LOG_TARGET,
+                            event = "public_visitor_delivery_retry",
+                            company = %company,
+                            connector = %incoming.connector,
+                            error = %error,
+                            "public visitor delivery failed transiently"
+                        );
+                        KeyedOutcome::RetryAfter {
+                            delay: RETRY_POLL,
+                            scheduled_at: self.now(),
+                        }
+                    }
+                };
+            }
+
             let state = RunnerState::new(&self.home);
             let tentative_key = TurnKey {
                 company: &company,
@@ -1047,6 +1173,16 @@ impl KeyedHandler for ConversationHandler {
         let Ok(company) = ProjectSlug::parse(&wire.company) else {
             return;
         };
+        let admitted = self.current.get();
+        if wire.visitor_trigger.is_some()
+            || self
+                .connector_policy(&admitted, &company, &wire.incoming.connector)
+                .is_some_and(|(_, admit, _)| admit == ConnectorAdmit::PublicVisitors)
+        {
+            // Public visitor traffic never touches `state/instrukt.db`
+            // member conversation bindings or member dead-letter settlement.
+            return;
+        }
         let mut incoming = wire.incoming;
         if let Some(reg) = incoming.registration.as_deref()
             && let Ok(storage) = storage_conversation(&incoming.conversation, Some(reg))
@@ -1162,7 +1298,7 @@ fn classify_admission(admission: Admission, admit: ConnectorAdmit) -> AdmitDecis
         }
         Admission::Admitted(sender) => AdmitDecision::Admitted(sender),
         Admission::NotOwn => AdmitDecision::Refused(match admit {
-            ConnectorAdmit::Members => RefusalReason::NotOwn,
+            ConnectorAdmit::Members | ConnectorAdmit::PublicVisitors => RefusalReason::NotOwn,
             ConnectorAdmit::AdminsOnly => RefusalReason::NotAdmin,
         }),
         Admission::Undecided { cause, wait } => {

@@ -300,10 +300,21 @@ pub(crate) fn reopen_failed_turn(
     turn_id: &str,
     conversation_id: &str,
     now: Timestamp,
-) -> Result<u32, StateError> {
+) -> Result<Option<u32>, StateError> {
     let ts = now.to_string();
     helpdesk.write(|tx| {
         let path = state::db_path(tx);
+        let updated = tx
+            .execute(
+                "UPDATE helpdesk_turns
+                 SET status = 'running', error_summary = NULL, completed_at = NULL
+                 WHERE id = ?1 AND status = 'failed'",
+                params![turn_id],
+            )
+            .map_err(state::sql(&path))?;
+        if updated != 1 {
+            return Ok(None);
+        }
         let max_attempt: i64 = tx
             .query_row(
                 "SELECT COALESCE(MAX(attempt), 0) FROM helpdesk_steps WHERE turn_id = ?1",
@@ -312,18 +323,11 @@ pub(crate) fn reopen_failed_turn(
             )
             .map_err(state::sql(&path))?;
         tx.execute(
-            "UPDATE helpdesk_turns
-             SET status = 'running', error_summary = NULL, completed_at = NULL
-             WHERE id = ?1 AND status = 'failed'",
-            params![turn_id],
-        )
-        .map_err(state::sql(&path))?;
-        tx.execute(
             "UPDATE helpdesk_conversations SET updated_at = ?2 WHERE id = ?1",
             params![conversation_id, ts],
         )
         .map_err(state::sql(&path))?;
-        Ok(u32::try_from(max_attempt).unwrap_or(0))
+        Ok(Some(u32::try_from(max_attempt).unwrap_or(0)))
     })
 }
 
@@ -858,6 +862,25 @@ pub(crate) fn close_failure_episode(
     kind: FailureEpisodeKind,
     now: Timestamp,
 ) -> Result<bool, StateError> {
+    // Lock-free fast-path: healthy visitor turns never acquire
+    // `state/writer.lock` or create `state/instrukt.db` when no matching
+    // failure episode is open (ADR-0013 write/lock isolation).
+    let has_open = state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM jailed_failure_episodes
+                     WHERE company = ?1 AND slot_key = ?2 AND kind = ?3 AND state = 'open'
+                 )",
+                params![company.as_str(), slot_key, kind.as_str()],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(state::sql(path))
+        })?
+        .unwrap_or(false);
+    if !has_open {
+        return Ok(false);
+    }
     let ts = now.to_string();
     state.write(|tx| {
         let path = state::db_path(tx);

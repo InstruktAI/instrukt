@@ -95,6 +95,13 @@ pub enum ActivityEvent {
         summary: String,
         timestamp: String,
     },
+    VerificationCompleted {
+        conversation_id: String,
+        company: String,
+        connector: String,
+        channel_ref: String,
+        timestamp: String,
+    },
 }
 
 /// Sink receiving real-time jailed turn activity frames.
@@ -188,6 +195,14 @@ impl NatsActivitySink {
             | ActivityEvent::Failed {
                 conversation_id, ..
             } => activity_subject(conversation_id),
+            // Route VerificationCompleted under `channel_ref` (`hdch_<hex>`)
+            // so the NATS subject is always a single safe token matching
+            // `instrukt.local.jailed.*.activity` regardless of connector
+            // conversation ID syntax, while `conversation_id` inside the
+            // payload carries the connector conversation ID.
+            ActivityEvent::VerificationCompleted { channel_ref, .. } => {
+                activity_subject(channel_ref)
+            }
         };
         let payload = serde_json::to_vec(event).map_err(|e| NatsError::Failed {
             what: "encode jailed activity event",
@@ -241,6 +256,33 @@ pub fn connect_local_activity_sink(home: &Home) -> Option<NatsActivitySink> {
             None
         }
     }
+}
+
+/// Best-effort emits a `VerificationCompleted` frame onto local
+/// `INSTRUKT_JAILED_ACTIVITY` carrying the originating connector
+/// `conversation` ID alongside `company`, `connector`, and `channel_ref`
+/// (routed on NATS subject `instrukt.local.jailed.<channel_ref>.activity`) so
+/// live channel stream listeners such as `website-chat-widget` can validate
+/// company/connector/sender ownership and resume the exact open chat without
+/// ever placing visitor email addresses on the NATS bus.
+pub fn emit_verification_completed(
+    home: &Home,
+    company: &str,
+    connector: &str,
+    conversation: &str,
+    channel_ref: &str,
+    now: Timestamp,
+) {
+    let Some(sink) = connect_local_activity_sink(home) else {
+        return;
+    };
+    sink.emit(ActivityEvent::VerificationCompleted {
+        conversation_id: conversation.to_owned(),
+        company: company.to_owned(),
+        connector: connector.to_owned(),
+        channel_ref: channel_ref.to_owned(),
+        timestamp: now_iso(now),
+    });
 }
 
 /// Forwards each activity event to a primary caller sink and an optional

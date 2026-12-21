@@ -111,10 +111,21 @@ pub struct AdmittedCompany {
     /// separate from [`AdmittedCompany::secrets`] so SMTP key rotation or
     /// withholding never restarts or affects messaging connectors.
     pub email: EmailAdmission,
-    /// Optional per-company jailed runtime configuration (`jailed_runtime`).
+    /// Optional per-company jailed runtime configuration (`jailed_runtime`),
+    /// `None` when unconfigured or withheld.
     pub jailed_runtime: Option<super::JailedRuntimeConfig>,
-    /// Per-company help-desk lifecycle configuration (`helpdesk`, defaults when omitted).
+    /// Findings withholding `jailed_runtime` admission without breaking
+    /// unrelated company capabilities.
+    pub jailed_runtime_findings: Vec<Finding>,
+    /// Per-company help-desk configuration (`helpdesk`, defaults when omitted
+    /// or withheld).
     pub helpdesk: super::HelpdeskConfig,
+    /// Findings withholding `helpdesk` configuration without breaking
+    /// unrelated company capabilities.
+    pub helpdesk_findings: Vec<Finding>,
+    /// Per-connector prerequisite findings withholding `public_visitors`
+    /// execution on each named public connector (empty when ready).
+    pub visitor_findings: BTreeMap<String, Vec<Finding>>,
     /// Each `${NAME}` reference its connectors make, resolved from its own
     /// secrets file by the read admission validated.
     pub secrets: AdmittedSecrets,
@@ -352,14 +363,15 @@ impl Admitted {
                     } else {
                         let mut retained = Vec::with_capacity(company.connectors.len());
                         for connector in company.connectors {
-                            if let Some(finding) =
-                                super::_validate::connector_role_procedure_finding(
-                                    home,
-                                    &name,
-                                    &connector.key,
-                                    connector.role.as_str(),
-                                    Some(&agents),
-                                )
+                            if connector.admit != super::ConnectorAdmit::PublicVisitors
+                                && let Some(finding) =
+                                    super::_validate::connector_role_procedure_finding(
+                                        home,
+                                        &name,
+                                        &connector.key,
+                                        connector.role.as_str(),
+                                        Some(&agents),
+                                    )
                             {
                                 findings.push(finding);
                             } else {
@@ -762,16 +774,51 @@ fn admit_company(
         ..given
     };
     // Every finding the document has is reported together, the secrets it
-    // references among them. Invalid `email` findings withhold outbound email
-    // alone without rejecting unrelated connectors, MCP servers, or procedures.
+    // references among them. Invalid `email`, `jailed_runtime`, `helpdesk`,
+    // and `connectors.<name>.visitor_prerequisites` findings withhold only
+    // their own capabilities without rejecting unrelated connectors, MCP
+    // servers, or procedures (and allow a live reload to replace an older
+    // healthy generation with a fail-closed withheld generation).
     let found = findings_given(home, &layer, &document, &value, given)
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
-    let (email_findings, other_findings): (Vec<Finding>, Vec<Finding>) =
-        found.into_iter().partition(withholds_email);
+    let (withheld_findings, other_findings): (Vec<Finding>, Vec<Finding>) =
+        found.into_iter().partition(|f| {
+            withholds_email(f)
+                || super::_jailed::withholds_jailed_runtime(f)
+                || super::_helpdesk::withholds_helpdesk(f)
+                || super::_connectors::withholds_visitor_admission(f)
+        });
     if !other_findings.is_empty() {
         let mut all = other_findings;
-        all.extend(email_findings);
+        all.extend(withheld_findings);
         return Err(all);
+    }
+    let email_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| withholds_email(f))
+        .cloned()
+        .collect();
+    let jailed_runtime_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| super::_jailed::withholds_jailed_runtime(f))
+        .cloned()
+        .collect();
+    let helpdesk_findings: Vec<Finding> = withheld_findings
+        .iter()
+        .filter(|f| super::_helpdesk::withholds_helpdesk(f))
+        .cloned()
+        .collect();
+    let mut visitor_findings: BTreeMap<String, Vec<Finding>> = BTreeMap::new();
+    for f in &withheld_findings {
+        if super::_connectors::withholds_visitor_admission(f)
+            && let Some(rest) = f.key.strip_prefix("connectors.")
+            && let Some(conn_key) = rest.strip_suffix(".visitor_prerequisites")
+        {
+            visitor_findings
+                .entry(conn_key.to_owned())
+                .or_default()
+                .push(f.clone());
+        }
     }
     let email = super::_email::admit_company_email(&value, &email_findings, &secrets)
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
@@ -812,12 +859,20 @@ fn admit_company(
     let procedures = config
         .company_procedures()
         .map_err(|error| vec![unreadable(document.clone(), &error)])?;
-    let jailed_runtime = config
-        .jailed_runtime()
-        .map_err(|error| vec![unreadable(document.clone(), &error)])?;
-    let helpdesk = config
-        .helpdesk()
-        .map_err(|error| vec![unreadable(document.clone(), &error)])?;
+    let jailed_runtime = if jailed_runtime_findings.is_empty() {
+        config
+            .jailed_runtime()
+            .map_err(|error| vec![unreadable(document.clone(), &error)])?
+    } else {
+        None
+    };
+    let helpdesk = if helpdesk_findings.is_empty() {
+        config
+            .helpdesk()
+            .map_err(|error| vec![unreadable(document.clone(), &error)])?
+    } else {
+        super::HelpdeskConfig::default()
+    };
     let mut resolved = std::collections::BTreeMap::new();
     for declared in &connectors {
         let Some(kind) = super::_connectors::declaration(&declared.kind) else {
@@ -852,10 +907,13 @@ fn admit_company(
             procedures,
             email,
             jailed_runtime,
+            jailed_runtime_findings,
             helpdesk,
+            helpdesk_findings,
+            visitor_findings,
             secrets: AdmittedSecrets(resolved),
         },
-        email_findings,
+        withheld_findings,
     )))
 }
 

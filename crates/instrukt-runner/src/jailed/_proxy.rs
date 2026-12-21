@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::io::Read as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,10 +22,15 @@ use instrukt_core::config::{
 use instrukt_core::docs::{
     DomainRequest, GetRequest, IndexRequest, JailDocsOp, JailSpec, JailTool, ReadAccess, Taxonomy,
 };
+
+/// Reserved built-in guest proxy CLI tool slug for deterministic visitor-to-human
+/// hand-over (`project/instrukt/spec/feature/company/visitor-assistance`, `UC-VA5`).
+pub const HELPDESK_HAND_OVER_TOOL: &str = "helpdesk-hand-over";
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, SnippetId};
 use instrukt_outside::CallMeter;
 use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::_activity::{ActivityEvent, ActivitySink, now_iso, preview_output};
@@ -54,6 +59,14 @@ const CUSTOMER_SELECTOR_KEYS: [&str; 10] = [
     "on_behalf_of",
 ];
 
+/// Deterministic human hand-over request emitted when an allowlisted jailed
+/// procedure calls `cli: helpdesk-hand-over`. Carries only an optional short
+/// operator-facing reason — never destination, identity, or arbitrary routing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoverRequest {
+    pub reason: Option<String>,
+}
+
 /// Verified customer identity established by trusted guest channel admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedCustomer {
@@ -75,6 +88,7 @@ pub struct McpToolCallRequest<'a> {
     pub server: &'a ProjectSlug,
     pub tool: &'a str,
     pub arguments: Value,
+    pub verified_email: Option<&'a str>,
     pub verified_customer: Option<&'a VerifiedCustomer>,
     pub meter: Option<&'a CallMeter>,
 }
@@ -123,6 +137,7 @@ impl McpToolExecutor for CompanyMcpToolExecutor {
             server,
             tool,
             arguments,
+            verified_email,
             verified_customer,
             meter,
         } = req;
@@ -171,6 +186,11 @@ impl McpToolExecutor for CompanyMcpToolExecutor {
                 "_verified_customer_email".to_owned(),
                 Value::String(customer.email.clone()),
             );
+        } else if let Some(email) = verified_email {
+            bound_args.insert(
+                "_verified_customer_email".to_owned(),
+                Value::String(email.to_owned()),
+            );
         }
         let target = crate::mcp::Target {
             name: declared.name.as_str(),
@@ -216,7 +236,9 @@ pub struct ProxyContext<'a> {
     pub attempt: u32,
     pub provider: &'a str,
     pub model: &'a str,
+    pub verified_email: Option<&'a str>,
     pub verified_customer: Option<&'a VerifiedCustomer>,
+    pub handover_slot: &'a Mutex<Option<HandoverRequest>>,
     pub mcp_executor: &'a Arc<dyn McpToolExecutor>,
     pub meter: Option<&'a CallMeter>,
     pub activity: &'a dyn ActivitySink,
@@ -233,7 +255,9 @@ pub fn dispatch_tool_call(
 ) -> ProxyCallResponse {
     let now = (ctx.clock)();
     let sanitized_args = serde_json::to_string(&req.arguments).unwrap_or_else(|_| "{}".into());
-    let verified_email = ctx.verified_customer.map(|c| c.email.as_str());
+    let verified_email = ctx
+        .verified_email
+        .or_else(|| ctx.verified_customer.map(|c| c.email.as_str()));
 
     // Helper to durably record a refusal and emit ToolCompleted.
     let refuse = |reason: String| -> ProxyCallResponse {
@@ -397,6 +421,9 @@ enum AuthorizedCall<'a> {
         tool: &'a JailedCliTool,
         args: Vec<String>,
     },
+    HelpdeskHandOver {
+        reason: Option<String>,
+    },
 }
 
 fn authorize_call<'a>(
@@ -478,7 +505,11 @@ fn authorize_call<'a>(
                     ctx.procedure_id
                 ));
             }
-            check_customer_selector_tampering(&req.arguments, ctx.verified_customer)?;
+            check_customer_selector_tampering(
+                &req.arguments,
+                ctx.verified_customer,
+                ctx.verified_email,
+            )?;
             load_jailed_mcp_server(ctx.home, ctx.company, &server)?;
             Ok(AuthorizedCall::McpCall {
                 server,
@@ -495,6 +526,41 @@ fn authorize_call<'a>(
                     ctx.procedure_id
                 ));
             }
+            if slug.as_str() == HELPDESK_HAND_OVER_TOOL {
+                let reason = match &req.arguments {
+                    Value::Null => None,
+                    Value::Object(map) => {
+                        for k in map.keys() {
+                            if k != "reason" {
+                                return Err(format!(
+                                    "refused: `cli {HELPDESK_HAND_OVER_TOOL}` accepts only optional `reason`, not `{k}`"
+                                ));
+                            }
+                        }
+                        match map.get("reason") {
+                            None | Some(Value::Null) => None,
+                            Some(Value::String(text)) => {
+                                let cleaned: String = text
+                                    .trim()
+                                    .chars()
+                                    .map(|c| if c.is_control() { ' ' } else { c })
+                                    .take(240)
+                                    .collect();
+                                (!cleaned.is_empty()).then_some(cleaned)
+                            }
+                            Some(_) => {
+                                return Err("refused: `reason` must be a string".into());
+                            }
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "refused: `cli {HELPDESK_HAND_OVER_TOOL}` arguments must be a JSON object"
+                        ));
+                    }
+                };
+                return Ok(AuthorizedCall::HelpdeskHandOver { reason });
+            }
             let Some(cli_tool) = ctx.runtime_config.cli_tools.get(&slug) else {
                 return Err(format!(
                     "refused: `cli {slug}` is not configured in company `{}`'s `jailed_runtime.cli_tools`",
@@ -502,7 +568,7 @@ fn authorize_call<'a>(
                 ));
             };
             let args = extract_cli_args(&req.arguments)?;
-            validate_cli_args(cli_tool, &args, ctx.verified_customer)?;
+            validate_cli_args(cli_tool, &args, ctx.verified_customer, ctx.verified_email)?;
             Ok(AuthorizedCall::CliExec {
                 tool: cli_tool,
                 args,
@@ -531,10 +597,23 @@ fn string_list_field(obj: &Map<String, Value>, key: &str) -> Result<Vec<String>,
     Ok(out)
 }
 
+fn selector_matches_identity(
+    candidate: &str,
+    verified: Option<&VerifiedCustomer>,
+    verified_email: Option<&str>,
+) -> bool {
+    if let Some(customer) = verified {
+        return customer.matches_selector(candidate);
+    }
+    verified_email.is_some_and(|email| candidate.trim().eq_ignore_ascii_case(email))
+}
+
 fn check_customer_selector_tampering(
     value: &Value,
     verified: Option<&VerifiedCustomer>,
+    verified_email: Option<&str>,
 ) -> Result<(), String> {
+    let has_identity = verified.is_some() || verified_email.is_some();
     match value {
         Value::Object(map) => {
             for (k, v) in map {
@@ -554,27 +633,25 @@ fn check_customer_selector_tampering(
                             ));
                         }
                     };
-                    match verified {
-                        Some(customer) if customer.matches_selector(supplied) => {}
-                        Some(_) => {
+                    if has_identity {
+                        if !selector_matches_identity(supplied, verified, verified_email) {
                             return Err(format!(
                                 "refused: argument `{k}` attempts to select a different customer than the turn's verified customer identity"
                             ));
                         }
-                        None => {
-                            return Err(format!(
-                                "refused: argument `{k}` names a customer on an unauthenticated turn"
-                            ));
-                        }
+                    } else {
+                        return Err(format!(
+                            "refused: argument `{k}` names a customer on an unauthenticated turn"
+                        ));
                     }
                 }
-                check_customer_selector_tampering(v, verified)?;
+                check_customer_selector_tampering(v, verified, verified_email)?;
             }
             Ok(())
         }
         Value::Array(items) => {
             for item in items {
-                check_customer_selector_tampering(item, verified)?;
+                check_customer_selector_tampering(item, verified, verified_email)?;
             }
             Ok(())
         }
@@ -612,6 +689,7 @@ fn validate_cli_args(
     tool: &JailedCliTool,
     args: &[String],
     verified: Option<&VerifiedCustomer>,
+    verified_email: Option<&str>,
 ) -> Result<(), String> {
     let mut rejected: BTreeSet<&str> = DEFAULT_REJECTED_CUSTOMER_FLAGS.iter().copied().collect();
     for flag in &tool.reject_customer_flags {
@@ -634,14 +712,14 @@ fn validate_cli_args(
         if let Some((flag_name, inline_val)) = arg.split_once('=')
             && rejected.contains(flag_name)
         {
-            if !verified.is_some_and(|c| c.matches_selector(inline_val)) {
+            if !selector_matches_identity(inline_val, verified, verified_email) {
                 return Err(format!(
                     "refused: CLI flag `{flag_name}` cannot override the turn's verified customer identity"
                 ));
             }
         } else if rejected.contains(arg.as_str()) {
             let next_val = args.get(i + 1).map(String::as_str);
-            if !next_val.is_some_and(|v| verified.is_some_and(|c| c.matches_selector(v))) {
+            if !next_val.is_some_and(|v| selector_matches_identity(v, verified, verified_email)) {
                 return Err(format!(
                     "refused: CLI flag `{arg}` cannot override the turn's verified customer identity"
                 ));
@@ -715,13 +793,24 @@ fn execute_authorized(ctx: &ProxyContext<'_>, call: AuthorizedCall<'_>) -> Resul
                 server: &server,
                 tool: &tool,
                 arguments,
+                verified_email: ctx
+                    .verified_email
+                    .or_else(|| ctx.verified_customer.map(|c| c.email.as_str())),
                 verified_customer: ctx.verified_customer,
                 meter: ctx.meter,
             })?;
             serde_json::to_string_pretty(&result).map_err(|e| e.to_string())
         }
         AuthorizedCall::CliExec { tool, args } => {
-            run_cli_no_shell(tool, &args, ctx.verified_customer)
+            run_cli_no_shell(tool, &args, ctx.verified_customer, ctx.verified_email)
+        }
+        AuthorizedCall::HelpdeskHandOver { reason } => {
+            if let Ok(mut guard) = ctx.handover_slot.lock()
+                && guard.is_none()
+            {
+                *guard = Some(HandoverRequest { reason });
+            }
+            Ok("Human hand-over accepted. Tell the visitor that the company owner has been notified and will follow up shortly, and stop automated actions.".into())
         }
     }
 }
@@ -737,6 +826,7 @@ fn run_cli_no_shell(
     tool: &JailedCliTool,
     args: &[String],
     verified_customer: Option<&VerifiedCustomer>,
+    verified_email: Option<&str>,
 ) -> Result<String, String> {
     let mut cmd = Command::new(&tool.executable);
     cmd.env_clear()
@@ -744,9 +834,13 @@ fn run_cli_no_shell(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let (Some(env_key), Some(customer)) = (tool.customer_env.as_deref(), verified_customer) {
-        cmd.env(env_key, &customer.email);
-        cmd.env(format!("{env_key}_ID"), &customer.customer_id);
+    if let Some(env_key) = tool.customer_env.as_deref() {
+        if let Some(customer) = verified_customer {
+            cmd.env(env_key, &customer.email);
+            cmd.env(format!("{env_key}_ID"), &customer.customer_id);
+        } else if let Some(email) = verified_email {
+            cmd.env(env_key, email);
+        }
     }
     let mut child = cmd
         .spawn()
@@ -830,6 +924,9 @@ pub(crate) fn describe_allowed_tools(jail: &JailSpec) -> String {
             JailTool::Mcp { server, tool } => lines.push(format!(
                 "- kind=\"mcp\", target=\"{server}/{tool}\", arguments={{...}} (scoped to verified customer)"
             )),
+            JailTool::Cli(slug) if slug.as_str() == HELPDESK_HAND_OVER_TOOL => lines.push(
+                "- kind=\"cli\", target=\"helpdesk-hand-over\", arguments={reason?: string} (escalate this verified conversation to a human owner and pause automated assistance)".into(),
+            ),
             JailTool::Cli(slug) => lines.push(format!(
                 "- kind=\"cli\", target=\"{slug}\", arguments={{args: string[]}}"
             )),

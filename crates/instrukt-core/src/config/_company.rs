@@ -200,6 +200,10 @@ struct CommonConnectorWire {
     #[serde(default)]
     #[schemars(extend("default" = "conversation"))]
     session_scope: SessionScope,
+    /// optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
+    #[serde(default)]
+    #[schemars(regex(pattern = super::_schema::NON_BLANK_PATTERN))]
+    procedure: Option<String>,
 }
 
 /// The editor schema of a company home's `connectors` map: one named entry per
@@ -644,7 +648,7 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                         out.push(finding(
                             &field_at,
                             FindingKind::InvalidValue,
-                            "expected `members` or `admins_only`",
+                            "expected `members`, `admins_only`, or `public_visitors`",
                         ));
                     }
                 }
@@ -657,6 +661,26 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                             &field_at,
                             FindingKind::InvalidValue,
                             "expected `conversation` or `company`",
+                        ));
+                    }
+                }
+                "procedure" => {
+                    let admit = fields
+                        .get("admit")
+                        .and_then(Value::as_str)
+                        .and_then(ConnectorAdmit::parse)
+                        .unwrap_or_default();
+                    if admit != ConnectorAdmit::PublicVisitors {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "`procedure` may only be set on connectors with `admit: public_visitors`",
+                        ));
+                    } else if !value.as_str().is_some_and(|s| SnippetId::parse(s).is_ok()) {
+                        out.push(finding(
+                            &field_at,
+                            FindingKind::InvalidValue,
+                            "expected a valid jailed procedure snippet id",
                         ));
                     }
                 }
@@ -811,6 +835,18 @@ pub(super) fn connectors(raw: Option<&Value>) -> Result<Vec<DeclaredConnector>, 
             let role_str = common.role.as_deref().unwrap_or(COMPANY_AGENT_ROLE);
             let role = RoleName::parse(role_str)
                 .map_err(|e| invalid(&join("connectors", &join(&name, "role")), &e.to_string()))?;
+            let procedure = common
+                .procedure
+                .as_deref()
+                .map(|raw| {
+                    SnippetId::parse(raw).map_err(|e| {
+                        invalid(
+                            &join("connectors", &join(&name, "procedure")),
+                            &e.to_string(),
+                        )
+                    })
+                })
+                .transpose()?;
             Ok(DeclaredConnector {
                 handle: common.handle.trim().to_owned(),
                 purpose: common.purpose.map(|text| text.trim().to_owned()),
@@ -819,6 +855,7 @@ pub(super) fn connectors(raw: Option<&Value>) -> Result<Vec<DeclaredConnector>, 
                 role,
                 admit: common.admit,
                 session_scope: common.session_scope,
+                procedure,
                 entry: entry.clone(),
             })
         })

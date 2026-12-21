@@ -416,18 +416,31 @@ pub fn append_reply_and_event(
     Ok(message)
 }
 
+/// Standardized transcript notice appended when a website chat visitor
+/// completes email verification.
+pub const VERIFIED_NOTICE_TEXT: &str = "Email verified — your conversation is now continuing.";
+
 /// Persists a verification-complete transcript notice in `state/helpdesk.db`
 /// under `state/helpdesk.lock` and then appends
 /// `company.website_chat.visitor_verified` to `events` in `state/instrukt.db`
-/// so `help-desk-flow` resumes answering in that conversation.
+/// when newly inserted so `help-desk-flow` resumes answering in that
+/// conversation.
+///
+/// When `client_id` is `Some(key)`, insertion is idempotent by
+/// `(conversation, client_id)` and returns `inserted = false` on duplicate
+/// deliveries without re-emitting the event. Returns
+/// `Err(WebsiteStoreError::UnknownConversation(_))` when no website chat
+/// conversation matches `(company, connector, conversation_id)`, preserving
+/// company and connector isolation.
 pub fn append_verified_notice_and_event(
     home: &Home,
     company: &ProjectSlug,
     connector: &str,
     conversation_id: &str,
+    client_id: Option<&str>,
     notice_text: &str,
     now: Timestamp,
-) -> Result<StoredMessage, WebsiteStoreError> {
+) -> Result<(StoredMessage, bool), WebsiteStoreError> {
     let ctx = emission_context(home, now);
     let now_str = now.to_string();
     let helpdesk = HelpdeskStore::new(home);
@@ -445,45 +458,88 @@ pub fn append_verified_notice_and_event(
         if exists.is_none() {
             return Ok(None);
         }
-        tx.execute(
-            "INSERT INTO website_chat_messages
-                 (conversation, author, client_id, body, created_at)
-             VALUES (?1, 'notice', NULL, ?2, ?3)",
-            params![conversation_id, notice_text, now_str],
-        )
-        .map_err(state::sql(&path))?;
-        let seq = tx.last_insert_rowid();
-        tx.execute(
-            "UPDATE website_chat_conversations SET last_seen_at = ?1 WHERE id = ?2",
-            params![now_str, conversation_id],
-        )
-        .map_err(state::sql(&path))?;
-        Ok(Some(StoredMessage {
-            seq,
-            conversation: conversation_id.to_owned(),
-            author: ChatAuthor::Notice,
-            client_id: None,
-            body: notice_text.to_owned(),
-            created_at: now,
-        }))
+        let (message, inserted) = match client_id {
+            Some(key) => {
+                let changed = tx
+                    .execute(
+                        "INSERT OR IGNORE INTO website_chat_messages
+                             (conversation, author, client_id, body, created_at)
+                         VALUES (?1, 'notice', ?2, ?3, ?4)",
+                        params![conversation_id, key, notice_text, now_str],
+                    )
+                    .map_err(state::sql(&path))?;
+                let inserted = changed > 0;
+                let (seq, author_str, stored_body, created_str): (i64, String, String, String) = tx
+                    .query_row(
+                        "SELECT seq, author, body, created_at
+                         FROM website_chat_messages
+                         WHERE conversation = ?1 AND client_id = ?2",
+                        params![conversation_id, key],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    )
+                    .map_err(state::sql(&path))?;
+                (
+                    StoredMessage {
+                        seq,
+                        conversation: conversation_id.to_owned(),
+                        author: parse_author(&path, &author_str)?,
+                        client_id: Some(key.to_owned()),
+                        body: stored_body,
+                        created_at: parse_timestamp(&path, &created_str)?,
+                    },
+                    inserted,
+                )
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO website_chat_messages
+                         (conversation, author, client_id, body, created_at)
+                     VALUES (?1, 'notice', NULL, ?2, ?3)",
+                    params![conversation_id, notice_text, now_str],
+                )
+                .map_err(state::sql(&path))?;
+                let seq = tx.last_insert_rowid();
+                (
+                    StoredMessage {
+                        seq,
+                        conversation: conversation_id.to_owned(),
+                        author: ChatAuthor::Notice,
+                        client_id: None,
+                        body: notice_text.to_owned(),
+                        created_at: now,
+                    },
+                    true,
+                )
+            }
+        };
+        if inserted {
+            tx.execute(
+                "UPDATE website_chat_conversations SET last_seen_at = ?1 WHERE id = ?2",
+                params![now_str, conversation_id],
+            )
+            .map_err(state::sql(&path))?;
+        }
+        Ok(Some((message, inserted)))
     })?;
-    let Some(message) = written else {
+    let Some((message, inserted)) = written else {
         return Err(WebsiteStoreError::UnknownConversation(
             conversation_id.to_owned(),
         ));
     };
-    let fact = WebsiteChatVisitorVerified {
-        company: company.clone(),
-        connector: connector.to_owned(),
-        conversation: conversation_id.to_owned(),
-        seq: message.seq,
-    };
-    let envelope = fact
-        .envelope(&ctx)
-        .map_err(|err| WebsiteStoreError::EventEncode(err.to_string()))?;
-    let state = RunnerState::new(home);
-    state.write::<_, StateError>(|tx| record_local_on(tx, &envelope, now))?;
-    Ok(message)
+    if inserted {
+        let fact = WebsiteChatVisitorVerified {
+            company: company.clone(),
+            connector: connector.to_owned(),
+            conversation: conversation_id.to_owned(),
+            seq: message.seq,
+        };
+        let envelope = fact
+            .envelope(&ctx)
+            .map_err(|err| WebsiteStoreError::EventEncode(err.to_string()))?;
+        let state = RunnerState::new(home);
+        state.write::<_, StateError>(|tx| record_local_on(tx, &envelope, now))?;
+    }
+    Ok((message, inserted))
 }
 
 /// Lock-free WAL lookup of one persisted message and its conversation scoped to

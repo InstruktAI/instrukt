@@ -224,7 +224,11 @@ impl Configuration {
         // connectors, `config get`, `secrets set`).
         let mut findings = _schema::check(value, LayerKind::Company);
         findings.extend(super::_validate::company_identity(name, value));
-        findings.retain(|finding| !super::_email::is_email_key(&finding.key));
+        findings.retain(|finding| {
+            !super::_email::is_email_key(&finding.key)
+                && !super::_jailed::is_jailed_runtime_key(&finding.key)
+                && !super::_helpdesk::is_helpdesk_key(&finding.key)
+        });
         if !findings.is_empty() {
             return Err(ConfigError::NotACompany {
                 dir: home.company_dir(name),

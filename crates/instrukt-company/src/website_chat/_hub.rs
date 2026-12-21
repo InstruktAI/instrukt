@@ -181,6 +181,17 @@ pub fn project_activity(event: &ActivityEvent) -> (&str, WidgetActivity) {
                 timestamp: timestamp.clone(),
             },
         ),
+        ActivityEvent::VerificationCompleted {
+            conversation_id,
+            timestamp,
+            ..
+        } => (
+            conversation_id.as_str(),
+            WidgetActivity::Working {
+                turn_id: String::new(),
+                timestamp: timestamp.clone(),
+            },
+        ),
     }
 }
 
@@ -442,8 +453,7 @@ async fn run_jailed_activity_bridge(
                             match next {
                                 Some(Ok(message)) => {
                                     if let Ok(event) = serde_json::from_slice::<ActivityEvent>(&message.payload) {
-                                        let (conv_id, projected) = project_activity(&event);
-                                        hub.publish_activity(conv_id, projected);
+                                        handle_bridge_activity_event(&home, &hub, &event).await;
                                     }
                                 }
                                 Some(Err(err)) => {
@@ -481,6 +491,88 @@ async fn run_jailed_activity_bridge(
             _ = tokio::time::sleep(Duration::from_secs(3)) => {}
         }
     }
+}
+
+/// Dispatches one `INSTRUKT_JAILED_ACTIVITY` frame into the website chat hub.
+///
+/// For `VerificationCompleted`, strictly verifies `(company, connector,
+/// conversation, visitor:<conversation>)` ownership before persisting the
+/// idempotent verified notice and pushing both `event: verified` and a
+/// `working` indicator to the originating live SSE stream — preserving
+/// company, connector, and sender isolation.
+async fn handle_bridge_activity_event(home: &Home, hub: &WebsiteChatHub, event: &ActivityEvent) {
+    if let ActivityEvent::VerificationCompleted {
+        conversation_id,
+        company,
+        connector,
+        channel_ref,
+        timestamp,
+    } = event
+    {
+        let Ok(company_slug) = ProjectSlug::parse(company) else {
+            return;
+        };
+        let expected_sender = format!("visitor:{conversation_id}");
+        let expected_ref = instrukt_runner::jailed::channel_ref_for(
+            &company_slug,
+            connector,
+            conversation_id,
+            &expected_sender,
+        );
+        if channel_ref != &expected_ref {
+            return;
+        }
+        let home_bg = home.clone();
+        let connector_owned = connector.clone();
+        let conv_owned = conversation_id.clone();
+        let client_id = format!("verified:{channel_ref}:{timestamp}");
+        let now = timestamp
+            .parse::<Timestamp>()
+            .unwrap_or_else(|_| Timestamp::now());
+        let recorded = tokio::task::spawn_blocking(move || {
+            match _store::append_verified_notice_and_event(
+                &home_bg,
+                &company_slug,
+                &connector_owned,
+                &conv_owned,
+                Some(&client_id),
+                _store::VERIFIED_NOTICE_TEXT,
+                now,
+            ) {
+                Ok((msg, inserted)) => {
+                    if inserted {
+                        instrukt_runner::transport::announce(&home_bg, now);
+                    }
+                    Ok(Some(msg))
+                }
+                Err(_store::WebsiteStoreError::UnknownConversation(_)) => Ok(None),
+                Err(err) => Err(err),
+            }
+        })
+        .await;
+        let Ok(Ok(Some(msg))) = recorded else {
+            return;
+        };
+        hub.publish_message(
+            conversation_id,
+            SseFrame::Verified(WireVerified {
+                seq: msg.seq,
+                text: msg.body,
+                created_at: msg.created_at.to_string(),
+            }),
+        );
+        hub.publish_activity(
+            conversation_id,
+            WidgetActivity::Working {
+                turn_id: String::new(),
+                timestamp: timestamp.clone(),
+            },
+        );
+        return;
+    }
+
+    let (conv_id, projected) = project_activity(event);
+    hub.publish_activity(conv_id, projected);
 }
 
 /// Connects to the local NATS JetStream endpoint using the runner's nkey-authenticated

@@ -242,6 +242,16 @@ entry rather than discovered by the running runner):
   what the provider can establish before a message arrives
   (`project/instrukt/spec/feature/company/slack-connector`,
   `project/instrukt/spec/feature/company/teams-conversations`).
+- for a connector declaring `admit: public_visitors`, the additional
+  public-visitor prerequisites (`project/instrukt/spec/feature/company/visitor-assistance`):
+  admitted `jailed_runtime`, admitted outbound `email`, valid `helpdesk`
+  configuration (including a resolvable `helpdesk.handover` route pointing at an
+  internal Slack/Teams connector or transactional email, never WhatsApp or
+  Telegram, and any optional `helpdesk.customer_lookup` MCP server reference),
+  and a resolvable target jailed procedure (`connectors.<name>.procedure`,
+  `helpdesk.procedure`, or default `company/procedure/public-help-desk`). Missing
+  or invalid prerequisites withhold only that public-visitor connector without
+  disabling sibling internal connectors.
 - for a `website` connector (`project/instrukt/spec/feature/company/embedded-chat`),
   canonical lowercase HTTPS `allowed_origins` (`SiteOrigin` format, no port,
   path, trailing slash, or IP literal) and a non-privileged loopback

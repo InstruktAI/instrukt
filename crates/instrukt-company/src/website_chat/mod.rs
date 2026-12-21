@@ -379,12 +379,8 @@ impl Connector for WebsiteConnector {
             Ok::<_, WebsiteStoreError>(msg)
         })
         .await
-        .map_err(|err| AnswerError {
-            cause: format!("website answer worker failed: {err}"),
-        })?
-        .map_err(|err| AnswerError {
-            cause: err.to_string(),
-        })?;
+        .map_err(|err| AnswerError::new(format!("website answer worker failed: {err}")))?
+        .map_err(|err| AnswerError::new(err.to_string()))?;
         Ok(AnswerReceipt {
             message_id: Some(format!("m:{}", stored.seq)),
             posted_at: Some(stored.created_at),

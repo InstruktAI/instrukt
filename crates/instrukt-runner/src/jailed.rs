@@ -19,9 +19,10 @@ mod _helpdesk_db;
 mod _lifecycle;
 mod _proxy;
 mod _store;
+mod _visitor;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use instrukt_core::config::{
     Configuration, Env, HelpdeskRetentionConfig, JailedRuntimeConfig, SecretSource, SecretValue,
@@ -39,7 +40,8 @@ use sha2::{Digest, Sha256};
 pub use _activity::{
     ActivityEvent, ActivitySink, JAILED_ACTIVITY_STREAM, JAILED_ACTIVITY_SUBJECT_PATTERN,
     NatsActivitySink, NullActivitySink, RecordingActivitySink, activity_subject,
-    connect_local_activity_sink, prepare_activity_stream, purge_conversation_activity,
+    connect_local_activity_sink, emit_verification_completed, prepare_activity_stream,
+    purge_conversation_activity,
 };
 pub use _container::{
     AttemptCallbacks, AttemptFailure, AttemptResult, AttemptSpec, ContainerDriver,
@@ -59,21 +61,37 @@ pub(crate) use _helpdesk_db::{
     STATE_DB_HELPDESK_SPLIT_VERSION, copy_legacy_jailed_rows_from_state_db,
 };
 pub use _lifecycle::{
-    HelpdeskEraseReport, HelpdeskExport, HelpdeskRetentionReport, build_bounded_history_entries,
-    maintain_helpdesk, normalize_email, reap_on_startup,
+    HelpdeskEraseReport, HelpdeskExport, HelpdeskRetentionReport, WebsiteChatConversationExport,
+    WebsiteChatMessageExport, build_bounded_history_entries, maintain_helpdesk, normalize_email,
+    reap_on_startup,
 };
 pub use _proxy::{
-    CompanyMcpToolExecutor, McpToolCallRequest, McpToolExecutor, ProxyCallRequest,
+    CompanyMcpToolExecutor, HandoverRequest, McpToolCallRequest, McpToolExecutor, ProxyCallRequest,
     ProxyCallResponse, ProxyContext, VerifiedCustomer, dispatch_tool_call,
 };
 pub use _store::{
     FailureEpisode, FailureEpisodeKind, JailedConversationRecord, JailedStepRecord,
     JailedTurnRecord, PrincipalKind, open_failure_episodes,
 };
+pub use _visitor::{
+    DailyCapDecision, DailyUsageRecord, HelpdeskChannelRecord, HumanWaitingOutcome,
+    MAX_VERIFICATION_SENDS_PER_CONVERSATION, MAX_VERIFICATION_SENDS_PER_EMAIL,
+    MIN_CONVERSATION_VERIFICATION_SPACING, MintVerificationOutcome, OpeningTurnStatus,
+    VERIFICATION_THROTTLE_WINDOW, VerificationChallenge, VerificationOutcome, VerifiedChannelLink,
+    VisitorChannelInput, VisitorChannelState, channel_ref_for, claim_processed_message,
+    consume_verification_token, consume_verification_token_for_connector, extract_email_address,
+    hash_verification_token, is_valid_verification_token_syntax, is_verified_link_active,
+    is_verified_link_active_for_sender, link_jailed_conversation, list_channels,
+    list_pending_opening_channels, load_channel, load_channel_by_ref, mark_handed_over,
+    mark_opening_turn_completed, mint_verification_token, record_human_waiting,
+    record_initial_greeting, release_daily_turn, resume_automated_handling,
+    revoke_verification_challenge, save_customer_context, try_reserve_daily_turn,
+    unclaim_processed_message, utc_day_string,
+};
 
 use crate::state::RunnerState;
 use _activity::{FanoutActivitySink, now_iso};
-use _lifecycle::{erase_for_email, export_for_email, prune_expired};
+use _lifecycle::{erase_for_channel, erase_for_email, export_for_email, prune_expired};
 use _proxy::describe_allowed_tools;
 use _store::{
     NewConversation, NewFailureEpisode, close_failure_episode, complete_turn, create_turn,
@@ -107,7 +125,9 @@ pub struct TurnAdmission {
     pub company: ProjectSlug,
     pub principal_kind: PrincipalKind,
     pub principal_id: String,
+    pub verified_email: Option<String>,
     pub verified_customer: Option<VerifiedCustomer>,
+    pub customer_summary: Option<String>,
 }
 
 impl TurnAdmission {
@@ -116,7 +136,26 @@ impl TurnAdmission {
             company,
             principal_kind: PrincipalKind::Visitor,
             principal_id: visitor_id.into(),
+            verified_email: None,
             verified_customer: None,
+            customer_summary: None,
+        }
+    }
+
+    /// Creates a verified visitor admission carrying canonical verified email
+    /// even when no company customer record matched.
+    pub fn verified_visitor(
+        company: ProjectSlug,
+        visitor_id: impl Into<String>,
+        email: impl Into<String>,
+    ) -> Self {
+        Self {
+            company,
+            principal_kind: PrincipalKind::Visitor,
+            principal_id: visitor_id.into(),
+            verified_email: Some(email.into().trim().to_lowercase()),
+            verified_customer: None,
+            customer_summary: None,
         }
     }
 
@@ -126,16 +165,31 @@ impl TurnAdmission {
         email: impl Into<String>,
     ) -> Self {
         let cid = customer_id.into();
-        let em = email.into();
+        let em = email.into().trim().to_lowercase();
         Self {
             company,
             principal_kind: PrincipalKind::Customer,
             principal_id: cid.clone(),
+            verified_email: Some(em.clone()),
             verified_customer: Some(VerifiedCustomer {
                 customer_id: cid,
                 email: em,
             }),
+            customer_summary: None,
         }
+    }
+
+    pub fn with_customer_summary(mut self, summary: Option<String>) -> Self {
+        self.customer_summary = summary;
+        self
+    }
+
+    /// Canonical verified email bound to this turn, whether or not a customer
+    /// record matched.
+    pub fn effective_verified_email(&self) -> Option<&str> {
+        self.verified_email
+            .as_deref()
+            .or_else(|| self.verified_customer.as_ref().map(|c| c.email.as_str()))
     }
 }
 
@@ -158,6 +212,8 @@ pub struct TurnOutcome {
     pub model: String,
     pub attempts: u32,
     pub steps: Vec<JailedStepRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handover: Option<HandoverRequest>,
 }
 
 /// Errors returned by `jailed-runtime` operations (never containing secrets).
@@ -258,10 +314,7 @@ impl JailedRuntime {
                 procedure_id,
                 principal_kind: admission.principal_kind,
                 principal_id: &admission.principal_id,
-                verified_email: admission
-                    .verified_customer
-                    .as_ref()
-                    .map(|c| c.email.as_str()),
+                verified_email: admission.effective_verified_email(),
                 now,
             },
         )?;
@@ -282,9 +335,18 @@ impl JailedRuntime {
         let helpdesk = HelpdeskStore::new(&self.home);
         let conv = load_conversation(&helpdesk, conversation_id.as_str())?
             .ok_or_else(|| JailedError::ConversationNotFound(conversation_id.0.clone()))?;
+        let email_matches = match (
+            conv.verified_email.as_deref(),
+            admission.effective_verified_email(),
+        ) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            (None, None) => true,
+            _ => false,
+        };
         if conv.company != admission.company
             || conv.principal_kind != admission.principal_kind
             || conv.principal_id != admission.principal_id
+            || !email_matches
         {
             return Err(JailedError::UnauthorizedConversation(
                 conversation_id.0.clone(),
@@ -298,6 +360,21 @@ impl JailedRuntime {
         if let Some(ref existing) = existing_turn {
             if existing.status == "completed" {
                 let steps = load_steps_for_turn(&helpdesk, &existing.id)?;
+                let handover = steps
+                    .iter()
+                    .find(|s| {
+                        s.tool_kind == "cli"
+                            && s.tool_target == _proxy::HELPDESK_HAND_OVER_TOOL
+                            && s.decision == "allowed"
+                            && s.outcome == "succeeded"
+                    })
+                    .map(|s| HandoverRequest {
+                        reason: serde_json::from_str::<serde_json::Value>(&s.arguments_json)
+                            .ok()
+                            .and_then(|v| {
+                                v.get("reason").and_then(|r| r.as_str()).map(str::to_owned)
+                            }),
+                    });
                 return Ok(TurnOutcome {
                     conversation_id: conversation_id.0.clone(),
                     turn_id: existing.id.clone(),
@@ -307,6 +384,7 @@ impl JailedRuntime {
                     model: existing.model.clone().unwrap_or_default(),
                     attempts: 0,
                     steps,
+                    handover,
                 });
             }
             if existing.status == "running" {
@@ -317,8 +395,9 @@ impl JailedRuntime {
         let (proc_entry, jail) =
             resolve_jailed_procedure(&self.home, &admission.company, &conv.procedure_id)?;
         let runtime_config = load_company_jailed_config(&self.home, &admission.company)?;
-        let system_prompt =
+        let base_prompt =
             load_procedure_prompt(&self.home, &self.env, &admission.company, &proc_entry)?;
+        let system_prompt = append_guest_identity_context(&base_prompt, admission);
         let tool_description = describe_allowed_tools(&jail);
         let recent_turns_desc =
             load_recent_completed_turns(&helpdesk, conversation_id.as_str(), MAX_HISTORY_TURNS)?;
@@ -328,8 +407,11 @@ impl JailedRuntime {
         let now = (self.clock)();
         let (turn_id, attempt_offset) = match existing_turn {
             Some(existing) => {
-                let offset =
-                    reopen_failed_turn(&helpdesk, &existing.id, conversation_id.as_str(), now)?;
+                let Some(offset) =
+                    reopen_failed_turn(&helpdesk, &existing.id, conversation_id.as_str(), now)?
+                else {
+                    return Err(JailedError::TurnInFlight(request_id.to_owned()));
+                };
                 (existing.id, offset)
             }
             None => {
@@ -346,10 +428,7 @@ impl JailedRuntime {
                     &id,
                     conversation_id.as_str(),
                     request_id,
-                    admission
-                        .verified_customer
-                        .as_ref()
-                        .map(|c| c.email.as_str()),
+                    admission.effective_verified_email(),
                     input_text,
                     now,
                 )?;
@@ -416,6 +495,7 @@ impl JailedRuntime {
                 }
             };
 
+            let handover_slot = Mutex::new(None);
             let proxy_ctx = ProxyContext {
                 home: &self.home,
                 env: &self.env,
@@ -430,7 +510,9 @@ impl JailedRuntime {
                 attempt,
                 provider: &candidate.provider,
                 model: &candidate.model,
+                verified_email: admission.effective_verified_email(),
                 verified_customer: admission.verified_customer.as_ref(),
+                handover_slot: &handover_slot,
                 mcp_executor: &self.mcp_executor,
                 meter: self.meter.as_ref(),
                 activity,
@@ -514,6 +596,7 @@ impl JailedRuntime {
                         reply_text: result.reply_text.clone(),
                         timestamp: now_iso(done_at),
                     });
+                    let handover = handover_slot.lock().ok().and_then(|mut g| g.take());
                     let steps = load_steps_for_turn(&helpdesk, &turn_id)?;
                     return Ok(TurnOutcome {
                         conversation_id: conversation_id.0.clone(),
@@ -524,9 +607,48 @@ impl JailedRuntime {
                         model: candidate.model.clone(),
                         attempts: attempt,
                         steps,
+                        handover,
                     });
                 }
                 Err(failure) => {
+                    // If `cli: helpdesk-hand-over` already succeeded on this attempt,
+                    // treat hand-over as terminal: do not fail over to a second
+                    // provider or re-run tools.
+                    if let Some(handover) = handover_slot.lock().ok().and_then(|mut g| g.take()) {
+                        let done_at = (self.clock)();
+                        let fallback_reply =
+                            "A human team member has been notified and will follow up shortly.";
+                        complete_turn(
+                            &helpdesk,
+                            &turn_id,
+                            conversation_id.as_str(),
+                            fallback_reply,
+                            &candidate.provider,
+                            &candidate.model,
+                            done_at,
+                        )?;
+                        activity.emit(ActivityEvent::Completed {
+                            conversation_id: conversation_id.0.clone(),
+                            turn_id: turn_id.clone(),
+                            attempt,
+                            provider: candidate.provider.clone(),
+                            model: candidate.model.clone(),
+                            reply_text: fallback_reply.to_owned(),
+                            timestamp: now_iso(done_at),
+                        });
+                        let steps = load_steps_for_turn(&helpdesk, &turn_id)?;
+                        return Ok(TurnOutcome {
+                            conversation_id: conversation_id.0.clone(),
+                            turn_id,
+                            container_id: String::new(),
+                            reply_text: fallback_reply.to_owned(),
+                            provider: candidate.provider.clone(),
+                            model: candidate.model.clone(),
+                            attempts: attempt,
+                            steps,
+                            handover: Some(handover),
+                        });
+                    }
                     let fail_at = (self.clock)();
                     if failure.is_container_runtime {
                         fail_turn(
@@ -698,6 +820,23 @@ impl JailedRuntime {
         Ok(report)
     }
 
+    /// Atomically erases one visitor channel record by opaque `channel_ref`
+    /// (covering never-verified human-only contacts that have no email address),
+    /// runs `VACUUM` + `PRAGMA wal_checkpoint(TRUNCATE)`, and purges local
+    /// `INSTRUKT_JAILED_ACTIVITY` subjects.
+    pub fn erase_by_channel(
+        &self,
+        company: &ProjectSlug,
+        channel_ref: &str,
+    ) -> Result<HelpdeskEraseReport, JailedError> {
+        let helpdesk = HelpdeskStore::new(&self.home);
+        let report = erase_for_channel(&helpdesk, company, channel_ref)?;
+        if !report.erased_conversation_ids.is_empty() {
+            purge_conversation_activity(&self.home, &report.erased_conversation_ids);
+        }
+        Ok(report)
+    }
+
     /// Runs tiered automatic retention pruning and freelist reclamation over
     /// `state/helpdesk.db` using explicit per-company retention windows.
     pub fn prune_retention(
@@ -736,7 +875,7 @@ impl AttemptCallbacks for CoordinatorCallbacks<'_> {
     }
 }
 
-fn resolve_jailed_procedure(
+pub fn resolve_jailed_procedure(
     home: &Home,
     company: &ProjectSlug,
     procedure_id: &SnippetId,
@@ -859,6 +998,26 @@ fn sanitize_procedure_prompt(rendered: &str) -> String {
         }
     }
     out.join("\n").trim().to_owned()
+}
+
+fn append_guest_identity_context(base_prompt: &str, admission: &TurnAdmission) -> String {
+    let Some(email) = admission.effective_verified_email() else {
+        return base_prompt.to_owned();
+    };
+    let mut section = String::from("\n\n## Verified Visitor Context (Guest-Verified)\n\n");
+    section.push_str(&format!("- Verified email: `{email}`\n"));
+    if let Some(customer) = &admission.verified_customer {
+        section.push_str(&format!(
+            "- Matched customer ID: `{}`\n",
+            customer.customer_id
+        ));
+    }
+    if let Some(summary) = &admission.customer_summary
+        && !summary.trim().is_empty()
+    {
+        section.push_str(&format!("- Customer summary: {}\n", summary.trim()));
+    }
+    format!("{base_prompt}{section}")
 }
 
 fn sanitize_slot_key(secret_ref: &str) -> String {

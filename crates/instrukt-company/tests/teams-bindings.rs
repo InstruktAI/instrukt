@@ -483,6 +483,7 @@ fn deliver_incoming(
     let wire = InboundConversationMessage {
         company: "acme".to_owned(),
         incoming,
+        visitor_trigger: None,
     };
     let delivery = KeyedDelivery {
         payload: serde_json::to_vec(&wire)?,
