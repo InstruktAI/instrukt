@@ -356,6 +356,31 @@ fn upgrade_boundary_migrates_v67_jailed_rows_to_helpdesk_db_and_drops_legacy_tab
             r.get(0)
         })?;
     assert_eq!(episode_count, 1);
+    let freelist_count: i64 =
+        state_conn.pragma_query_value(None, "freelist_count", |r| r.get(0))?;
+    assert_eq!(
+        freelist_count, 0,
+        "v68 migration must vacuum dropped jailed rows out of state/instrukt.db freelist"
+    );
+    drop(state_conn);
+
+    // No migrated visitor personal data may linger in state/instrukt.db or its WAL.
+    let mut state_bytes = std::fs::read(home.state_db_file())?;
+    let state_wal = home.state_db_file().with_extension("db-wal");
+    if state_wal.exists() {
+        state_bytes.extend(std::fs::read(&state_wal)?);
+    }
+    for sentinel in [
+        b"alice@example.com".as_slice(),
+        b"Where is my order?".as_slice(),
+        b"Shipped yesterday.".as_slice(),
+    ] {
+        assert!(
+            !state_bytes.windows(sentinel.len()).any(|w| w == sentinel),
+            "dropped visitor data {:?} must not linger in state/instrukt.db or its WAL",
+            String::from_utf8_lossy(sentinel)
+        );
+    }
 
     // Migrated rows are readable via JailedRuntime on state/helpdesk.db with exact PKs preserved.
     let exported = runtime.export_by_email(&company, "alice@example.com")?;

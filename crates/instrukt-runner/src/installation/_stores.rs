@@ -184,9 +184,18 @@ impl MigrationParticipant for Stores {
                         home.helpdesk_db_file().display()
                     ));
                 }
-                StoreDb::open_migrating(store)
-                    .map(drop)
-                    .map_err(MigrationError::from)
+                match StoreDb::open_migrating(store) {
+                    Ok(mut db) if copied > 0 => {
+                        // Wipe dropped visitor rows from state/instrukt.db
+                        // freelist and WAL pages under the already-held writer
+                        // lock so personal data does not linger after v68.
+                        db.reclaim_and_truncate()
+                            .map(|_| ())
+                            .map_err(MigrationError::from)
+                    }
+                    Ok(_) => Ok(()),
+                    Err(error) => Err(MigrationError::from(error)),
+                }
             } else {
                 StoreDb::open_migrating(store)
                     .map(drop)
