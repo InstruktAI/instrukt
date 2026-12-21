@@ -380,9 +380,17 @@ knowledge and never published.
   context defines.
 
 **Connector kind**
-: A registered channel provider (such as `slack`), selected by a connector's
-  `kind` field or by its map key under `connectors:` when `kind` is omitted.
-  Each kind declares the provider settings its entry takes.
+: A registered channel provider (such as `slack`, `teams`, or `website`),
+  selected by a connector's `kind` field or by its map key under `connectors:`
+  when `kind` is omitted. Each kind declares the provider settings its entry
+  takes.
+  The `website` connector kind serves a company's public Shadow DOM chat
+  widget, browser session/SSE API, and email-verification landing endpoint on a
+  guest-local loopback port exposed through `guest-public-ingress`
+  (`project/instrukt/spec/feature/company/embedded-chat`), keeping visitor
+  sessions and transcripts in `state/helpdesk.db`
+  (`website_chat_conversations` and `website_chat_messages`, per
+  `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
 
 **Conversation**
 : A person talking to a company's agent in one place of a connected channel,

@@ -329,7 +329,7 @@ fn upgrade_boundary_migrates_v67_jailed_rows_to_helpdesk_db_and_drops_legacy_tab
     assert_eq!(Store::state(&home).stored_schema()?, Some(68));
     assert_eq!(
         instrukt_runner::jailed::helpdesk_store(&home).stored_schema()?,
-        Some(1)
+        Some(2)
     );
 
     // Pre-migration backup was written before migration.

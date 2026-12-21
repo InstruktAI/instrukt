@@ -1,6 +1,6 @@
 ---
-source_sha256: a85a0cf0e9fd90ad18a22542aa4d2658455f22d9dbdcd687f19bc0d208203922
-model: gpt-6.3-astra
+source_sha256: 06334fb997c7b9210d73c39f1183bbb18353dc1412f9662a3d55652ec5106f5b
+model: gemini-4-neon
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
 ### System archetypes and cheapest honest oracles
@@ -28,6 +28,9 @@ model: gpt-6.3-astra
 ### Product feedback
 - MUST use local CLI/webhook/daemon slots for `project/instrukt/spec/feature/runner/product-feedback`, separate isolated sender/ingress/reacting roots and local stores, loopback HTTPS collector, ephemeral TLS-first cluster NATS with machine credentials, controlled screening endpoint, disposable runtime, local notification command, trust checks on, synthetic text/credentials only -- observe handoff and link without real submissions (`sdlc/policy/security-awareness`).
 - blind spots = public routing, edge abuse limits, hosted collector readiness, model judgment, hosted client private access, external admin receipt. No live collector or paid model account assumed.
+### Website chat widget connector
+- MUST use isolated local slot with candidate `instrukt run` hosting synthetic company `website` connector (`allowed_origins`, loopback `listen_port`), ephemeral local NATS and optional loopback TLS SMTP sink; exercise `/chat/<key>/widget.js`, CORS preflight/refusal, `POST /messages` lazy sessions, `GET /stream` SSE framing/keepalives/`Last-Event-ID`, `GET`/`POST /verify/<token>` SafeLinks-safe handoff and disconnected late-reply email.
+- blind spots = live Cloudflare Tunnel edge caching/rate limiting and cross-browser Shadow DOM rendering across third-party host sites unless exercised in a real browser against loopback slot.
 ### Execution host, isolation primitive, and concurrency
 - execution host = `local` by default for local CLI, daemon, hook, relocatable-runtime, and loopback webhook/NATS surfaces (Docker-free isolated-root execution on verification host; runs on workstations and containerized company workspaces without container privileges); CI macOS-runner-only surface class -> execution host = `ci` via trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` (`candidate_ref`, `candidate_sha`, optional `test_filter`, optional `stt_timings`).
 - MUST build `cargo build -p instrukt-cli` once per candidate HEAD and invoke `./target/debug/instrukt` explicitly, NEVER `PATH`-resolved installed binary.

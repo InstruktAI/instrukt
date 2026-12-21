@@ -250,6 +250,20 @@ pub(super) fn connectors_schema() -> serde_json::Value {
                     "default": default,
                     "description": meaning,
                 }),
+                Rule::Port {
+                    required: needed,
+                    meaning,
+                } => {
+                    if needed {
+                        required.push(field.name);
+                    }
+                    serde_json::json!({
+                        "type": "integer",
+                        "minimum": 1024,
+                        "maximum": 65535,
+                        "description": meaning,
+                    })
+                }
                 Rule::Identifier {
                     required: needed,
                     default,
@@ -545,6 +559,16 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                             "missing; a ${NAME} reference into the home's secrets file",
                         ));
                     }
+                    Rule::Port {
+                        required: true,
+                        meaning,
+                    } => {
+                        out.push(finding(
+                            &join(&at, field.name),
+                            FindingKind::Missing,
+                            format!("missing; {meaning}"),
+                        ));
+                    }
                     Rule::Identifier {
                         required: true,
                         meaning,
@@ -650,6 +674,18 @@ pub(super) fn check_connectors(value: &Value, path: &str, out: &mut Vec<KeyFindi
                         Rule::PositiveCount { meaning, .. } => {
                             if !value.as_u64().is_some_and(|count| count > 0) {
                                 out.push(finding(&field_at, FindingKind::InvalidValue, meaning));
+                            }
+                        }
+                        Rule::Port { meaning, .. } => {
+                            if !value
+                                .as_u64()
+                                .is_some_and(|port| (1024..=65535).contains(&port))
+                            {
+                                out.push(finding(
+                                    &field_at,
+                                    FindingKind::InvalidValue,
+                                    format!("{meaning}; expected a TCP port from 1024 to 65535"),
+                                ));
                             }
                         }
                         Rule::Identifier {

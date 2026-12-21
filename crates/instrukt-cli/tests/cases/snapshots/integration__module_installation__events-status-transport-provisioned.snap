@@ -57,5 +57,16 @@ expression: "redact_machine(&status[\"transport\"])"
     "position": 0,
     "pending": 0,
     "lag": 0
+  },
+  {
+    "consumer": "website-chat-reply",
+    "scope": "local",
+    "reachable": true,
+    "stream": "INSTRUKT_LOCAL",
+    "reader": "website-chat-reply-<MACHINE_ID>",
+    "dead_letters": 0,
+    "position": 0,
+    "pending": 0,
+    "lag": 0
   }
 ]

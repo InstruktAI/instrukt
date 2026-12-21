@@ -339,7 +339,7 @@ pub(super) fn tick_phase(
         instrukt_outside::Report::log(),
     );
     let owed = OwedSources::default();
-    let woke = event_platform(cx, &state, &admitted).and_then(|platform| {
+    let woke = event_platform(cx, &state, &admitted, false).and_then(|platform| {
         wake(
             cx,
             &state,
@@ -715,7 +715,7 @@ fn run(
             });
         let events_enabled = admitted.events_admitted();
         if platform.is_none() && events_enabled {
-            match event_platform(cx, &state, &admitted) {
+            match event_platform(cx, &state, &admitted, true) {
                 Ok(Some(prepared)) => match prepared.runtime.start(Arc::clone(&clock)) {
                     Ok(started) => {
                         crate::state::worker_state(cx.home, consumers::RUNNER_TRANSITION, None);
@@ -1208,6 +1208,7 @@ fn event_platform(
     cx: &RunnerContext<'_>,
     state: &RunnerState,
     admitted: &Admitted,
+    hosted_connectors: bool,
 ) -> Result<Option<EventPlatform>, RunnerError> {
     if !admitted.events_admitted() {
         return Ok(None);
@@ -1229,6 +1230,7 @@ fn event_platform(
                 company: cx.wiring.company.clone(),
             }),
             notices.clone(),
+            hosted_connectors,
         )?,
     )?;
     Ok(Some(EventPlatform {
