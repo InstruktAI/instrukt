@@ -422,7 +422,9 @@ inbound email responders decoupled through declared company MCP servers
 - Each entry is keyed by a company-unique slug and declares a shared `mailbox`
   address (unique across responders; personal `members.<key>.email` addresses
   are refused), a declared company `mcp.<server>` key with a company service
-  `login` (excluding interactive `sign_in` and member `credential` entries),
+  `login` (standing alone without requiring `credential`, `speaker_login:
+  sign-in`, or `allow_in_jail: true`; interactive `sign-in` and member
+  `credential` entries without a company `login` are refused),
   an unconditional hard delivery `mode` (`draft` default, or `send` requiring
   `tools.send`), an independent `review` boolean (defaulting to `true` in
   `send` mode and `false` in `draft` mode), optional `enabled` (default `true`),

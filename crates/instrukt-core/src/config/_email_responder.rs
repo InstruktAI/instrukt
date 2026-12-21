@@ -658,7 +658,7 @@ pub(super) fn check_email_responders_references(
                     let is_sign_in = server_entry
                         .get("speaker_login")
                         .and_then(Value::as_str)
-                        .is_some_and(|s| s == "sign_in")
+                        .is_some_and(|s| s == "sign-in")
                         || server_entry.get("sign_in").is_some_and(|v| !v.is_null());
                     let has_member_cred = server_entry
                         .get("credential")

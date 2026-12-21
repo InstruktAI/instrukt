@@ -291,7 +291,6 @@ pub(super) fn check(value: &Value, path: &str, layer: LayerKind, out: &mut Vec<K
         let raw_speaker_login = fields.get("speaker_login").and_then(Value::as_str);
         let is_sign_in = raw_speaker_login == Some("sign-in");
         let is_explicit_stored = raw_speaker_login == Some("stored");
-        let is_allow_in_jail = fields.get("allow_in_jail").and_then(Value::as_bool) == Some(true);
 
         if layer == LayerKind::Company && is_explicit_stored && !has_credential {
             out.push(finding(
@@ -423,18 +422,6 @@ pub(super) fn check(value: &Value, path: &str, layer: LayerKind, out: &mut Vec<K
                             FindingKind::InvalidValue,
                             format!(
                                 "server `{name}`: `login` expects an exact ${{NAME}} reference into the secrets file; a literal login is not stored"
-                            ),
-                        ));
-                    } else if layer == LayerKind::Company
-                        && !has_credential
-                        && !is_sign_in
-                        && !is_allow_in_jail
-                    {
-                        out.push(finding(
-                            &field_at,
-                            FindingKind::Missing,
-                            format!(
-                                "server `{name}`: a company's `login` requires `credential`, `speaker_login: sign-in`, or `allow_in_jail: true`"
                             ),
                         ));
                     }
@@ -1097,7 +1084,6 @@ mod tests {
                 ("mcp.a.login".to_owned(), InvalidValue),
                 ("mcp.a.extra".to_owned(), UnknownKey),
                 ("mcp.b.url".to_owned(), Missing),
-                ("mcp.b.login".to_owned(), Missing),
             ]
         );
         assert_eq!(
@@ -1332,7 +1318,7 @@ public_catalog:
 
     #[test]
     fn allow_in_jail_validation_enforces_layer_type_and_login_rules() {
-        use FindingKind::{InvalidValue, Missing, NotPermittedInLayer};
+        use FindingKind::{InvalidValue, NotPermittedInLayer};
         assert_eq!(
             judged(
                 "g: {url: 'https://g.example/mcp', description: G, allow_in_jail: true}\n",
@@ -1356,13 +1342,12 @@ public_catalog:
         );
         assert_eq!(
             judged(
-                "signin_no_login: {url: 'https://b.example/mcp', description: B, speaker_login: sign-in, allow_in_jail: true}\ncred_no_login: {url: 'https://c.example/mcp', description: C, credential: erp, allow_in_jail: true}\nfalse_login_only: {url: 'https://d.example/mcp', description: D, login: '${D}', allow_in_jail: false}\n",
+                "signin_no_login: {url: 'https://b.example/mcp', description: B, speaker_login: sign-in, allow_in_jail: true}\ncred_no_login: {url: 'https://c.example/mcp', description: C, credential: erp, allow_in_jail: true}\nhost_service_login_only: {url: 'https://d.example/mcp', description: D, login: '${D}', allow_in_jail: false}\n",
                 LayerKind::Company
             ),
             [
                 ("mcp.signin_no_login.allow_in_jail".to_owned(), InvalidValue),
                 ("mcp.cred_no_login.allow_in_jail".to_owned(), InvalidValue),
-                ("mcp.false_login_only.login".to_owned(), Missing),
             ]
         );
     }

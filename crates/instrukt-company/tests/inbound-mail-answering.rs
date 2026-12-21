@@ -616,7 +616,6 @@ mcp:
   mail:
     url: {mcp_url}
     description: Shared company mailbox MCP server
-    credential: mail
     login: '${{MAIL_MCP_TOKEN}}'
 jailed_runtime:
   candidates:
