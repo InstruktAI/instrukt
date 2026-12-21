@@ -246,7 +246,7 @@ CREATE TABLE email_responder_messages (
     thread_id                TEXT NOT NULL,
     sender_email             TEXT NOT NULL,
     received_at              TEXT,
-    status                   TEXT NOT NULL CHECK (status IN ('screened_unsafe', 'skipped_automated', 'drafted', 'sent')),
+    status                   TEXT NOT NULL CHECK (status IN ('screened_unsafe', 'skipped_automated', 'drafted', 'send_pending', 'sent')),
     draft_id                 TEXT,
     sent_at                  TEXT,
     author_conversation_id   TEXT REFERENCES helpdesk_conversations(id) ON DELETE SET NULL,
@@ -255,7 +255,7 @@ CREATE TABLE email_responder_messages (
     unresolved_findings_json TEXT,
     created_at               TEXT NOT NULL,
     updated_at               TEXT NOT NULL,
-    PRIMARY KEY (company, responder_key, mailbox, provider_message_id)
+    PRIMARY KEY (company, mailbox, provider_message_id)
 );
 CREATE INDEX email_responder_messages_company_sender
     ON email_responder_messages (company, lower(sender_email));
@@ -263,11 +263,11 @@ CREATE INDEX email_responder_messages_company_updated
     ON email_responder_messages (company, updated_at);
 
 CREATE TABLE email_responder_cursors (
-    company       TEXT NOT NULL,
-    responder_key TEXT NOT NULL,
-    cursor        TEXT NOT NULL,
-    updated_at    TEXT NOT NULL,
-    PRIMARY KEY (company, responder_key)
+    company    TEXT NOT NULL,
+    mailbox    TEXT NOT NULL,
+    cursor     TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (company, mailbox)
 );
 "#;
 

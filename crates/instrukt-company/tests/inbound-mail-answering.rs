@@ -136,6 +136,8 @@ struct RecordedMailboxCall {
 struct LoopbackMailboxMcpServer {
     url: String,
     calls: Arc<Mutex<Vec<RecordedMailboxCall>>>,
+    list_messages: Arc<Mutex<Vec<Value>>>,
+    fail_next_send: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
@@ -153,6 +155,8 @@ impl LoopbackMailboxMcpServer {
         let calls_clone = Arc::clone(&calls);
         let list_messages = Arc::new(Mutex::new(initial_messages));
         let list_clone = Arc::clone(&list_messages);
+        let fail_next_send = Arc::new(AtomicBool::new(false));
+        let fail_send_clone = Arc::clone(&fail_next_send);
         let draft_counter = Arc::new(AtomicUsize::new(0));
         let counter_clone = Arc::clone(&draft_counter);
         let stop = Arc::new(AtomicBool::new(false));
@@ -216,6 +220,7 @@ impl LoopbackMailboxMcpServer {
                                 arguments: args.clone(),
                             });
                         }
+                        let mut is_error = false;
                         let payload = match tool.as_str() {
                             "list_messages" => {
                                 let items =
@@ -232,10 +237,17 @@ impl LoopbackMailboxMcpServer {
                                     "status": "saved",
                                 })
                             }
-                            "send_draft" => json!({
-                                "status": "sent",
-                                "draft_id": args["draft_id"].clone(),
-                            }),
+                            "send_draft" => {
+                                if fail_send_clone.swap(false, Ordering::SeqCst) {
+                                    is_error = true;
+                                    json!({"error": "simulated transient send failure"})
+                                } else {
+                                    json!({
+                                        "status": "sent",
+                                        "draft_id": args["draft_id"].clone(),
+                                    })
+                                }
+                            }
                             other => json!({ "error": format!("unknown tool {other}") }),
                         };
                         json_answer(json!({
@@ -243,7 +255,7 @@ impl LoopbackMailboxMcpServer {
                                 "type": "text",
                                 "text": payload.to_string(),
                             }],
-                            "isError": false,
+                            "isError": is_error,
                         }))
                     }
                     _ => tiny_http::Response::from_string("").with_status_code(400),
@@ -254,9 +266,17 @@ impl LoopbackMailboxMcpServer {
         Ok(Self {
             url,
             calls,
+            list_messages,
+            fail_next_send,
             stop,
             handle: Some(handle),
         })
+    }
+
+    fn set_messages(&self, items: Vec<Value>) {
+        if let Ok(mut g) = self.list_messages.lock() {
+            *g = items;
+        }
     }
 
     fn calls_for(&self, tool: &str) -> Vec<RecordedMailboxCall> {
@@ -1252,15 +1272,10 @@ fn uc_ima3_sends_outside_jail_independently_of_review_and_revalidates_hard_switc
     // `mode: draft` halts sending on a previously drafted message even when a
     // stale in-memory responder still says `mode: send`.
     let store = HelpdeskStore::new(&harness.home);
-    let existing_conv_id = load_email_responder_message(
-        &store,
-        &company.name,
-        responder.key.as_str(),
-        &responder.mailbox,
-        "msg-ima3",
-    )?
-    .and_then(|r| r.author_conversation_id)
-    .ok_or("missing persisted author_conversation_id for msg-ima3")?;
+    let existing_conv_id =
+        load_email_responder_message(&store, &company.name, &responder.mailbox, "msg-ima3")?
+            .and_then(|r| r.author_conversation_id)
+            .ok_or("missing persisted author_conversation_id for msg-ima3")?;
     instrukt_runner::jailed::record_email_drafted(
         &store,
         &instrukt_runner::jailed::RecordDraftedEmail {
@@ -1276,6 +1291,7 @@ fn uc_ima3_sends_outside_jail_independently_of_review_and_revalidates_hard_switc
             reviewer_conversation_id: None,
             review_rounds: 0,
             unresolved_findings: &[],
+            send_pending: true,
             now: (harness.clock)(),
         },
     )?;
@@ -1466,7 +1482,6 @@ fn uc_ima4_fails_closed_on_unsafe_or_unsettled_screening_with_metadata_only_aler
         load_email_responder_message(
             &helpdesk_store,
             &company.name,
-            responder.key.as_str(),
             &responder.mailbox,
             "msg-unsafe-retry-3",
         )?
@@ -1902,14 +1917,8 @@ fn helpdesk_db_v3_migrates_forward_to_v4_and_supports_email_responder_gdpr_expor
     assert_eq!(erased.email_responder_messages_deleted, 1);
     assert!(erased.vacuumed);
     assert!(
-        load_email_responder_message(
-            &store,
-            &company,
-            "support",
-            "support@acme.example",
-            "msg-gdpr-1"
-        )?
-        .is_none()
+        load_email_responder_message(&store, &company, "support@acme.example", "msg-gdpr-1")?
+            .is_none()
     );
     Ok(())
 }
@@ -2073,5 +2082,430 @@ fn send_mode_suppresses_automated_mail_while_sending_human_replies_unconditional
     assert_eq!(mcp_server.calls_for("send_draft").len(), 4);
     assert_eq!(mcp_server.calls_for("create_reply_draft").len(), 4);
     assert!(alerts.alerts.lock().map(|g| g.is_empty()).unwrap_or(false));
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Regression: responder key rename deduplication & mailbox cursor scoping
+// ---------------------------------------------------------------------
+
+#[test]
+fn renaming_responder_key_preserves_deduplication_idempotency_key_and_mailbox_cursor() -> TestResult
+{
+    let mcp_server = LoopbackMailboxMcpServer::start(vec![json!({
+        "id": "msg-rename-1",
+        "thread_id": "thr-rename-1",
+        "from": "buyer@customer.example",
+        "subject": "Order status",
+        "text": "When will order #77 ship?",
+        "received_at": "2026-12-21T16:00:00Z",
+    })])?;
+
+    let harness = MailTestHarness::build(&[CompanySpec {
+        slug: "acme",
+        email_doctrine: "# Acme Doctrine\nAnswer concisely.",
+        internal_secret: "ACME_SECRET",
+        custom_procedure: None,
+        company_yaml: base_company_yaml(
+            "acme",
+            &mcp_server.url,
+            "orders@acme.example",
+            "send",
+            "    review: false\n",
+            "",
+            true,
+        ),
+    }])?;
+
+    let driver = Arc::new(ScriptedDriver::new(Box::new(move |_spec, callbacks| {
+        let res = callbacks.on_tool_call(ProxyCallRequest {
+            kind: "cli".into(),
+            target: EMAIL_DRAFT_TOOL.into(),
+            arguments: json!({"body": "Order #77 ships tomorrow."}),
+        });
+        assert!(res.ok, "{}", res.output);
+        Ok(AttemptResult {
+            container_id: "fake-jail".into(),
+            reply_text: "ok".into(),
+            streamed_any_text: false,
+        })
+    })));
+    let deps = EmailResponderDeps {
+        driver: driver.clone(),
+        jail_mcp_executor: Arc::new(CompanyMcpToolExecutor),
+        mailbox_mcp: Arc::new(CompanyMailboxMcp),
+        screening: Some(Arc::new(RecordingScreening::new(ScreeningOutcome::Safe))),
+        alerts: Arc::new(RecordingAlertSink::default()),
+        activity_sink: Arc::new(RecordingActivitySink::default()),
+        clock: Arc::clone(&harness.clock),
+    };
+
+    let acme_slug = ProjectSlug::parse("acme")?;
+    let company_v1 = harness.admitted.company(&acme_slug).ok_or("missing acme")?;
+    let first_outcomes = sweep_company_responder(
+        &harness.home,
+        &harness.env,
+        company_v1,
+        &company_v1.email_responders[0],
+        &deps,
+        &harness.meter,
+    )?;
+    assert_eq!(first_outcomes.len(), 1);
+    assert!(matches!(
+        first_outcomes[0],
+        ProcessedEmailOutcome::Sent { .. }
+    ));
+    assert_eq!(mcp_server.calls_for("create_reply_draft").len(), 1);
+    assert_eq!(mcp_server.calls_for("send_draft").len(), 1);
+    let expected_send_key = instrukt_company::email_responder::idempotency_key(
+        &acme_slug,
+        "orders@acme.example",
+        "msg-rename-1",
+        "send",
+    );
+    assert_eq!(
+        mcp_server.calls_for("send_draft")[0].arguments["idempotency_key"],
+        expected_send_key
+    );
+
+    // Rename ONLY the responder map key (`support` -> `fulfillment`) for the SAME mailbox
+    // and add a second responder for a different mailbox (`billing@acme.example`).
+    let renamed_yaml = format!(
+        r#"schema_version: {COMPANY_SCHEMA_VERSION}
+company: acme
+members:
+  alice:
+    name: Alice Staff
+    email: alice@acme.example
+connectors:
+  staff:
+    kind: slack
+    handle: '@staff'
+    bot_token: '${{SLACK_BOT_TOKEN}}'
+mcp:
+  mail:
+    url: {}
+    description: Shared company mailbox MCP server
+    login: '${{MAIL_MCP_TOKEN}}'
+jailed_runtime:
+  candidates:
+    - provider: openrouter
+      model: google/gemini-2.5-flash
+      api_key: '${{JAIL_API_KEY}}'
+email_responders:
+  fulfillment:
+    mailbox: orders@acme.example
+    server: mail
+    mode: send
+    review: false
+    alerts:
+      connector: staff
+      target: '#support'
+    tools:
+      draft:
+        idempotency_key_arg: idempotency_key
+      send:
+        name: send_draft
+        idempotency_key_arg: idempotency_key
+  billing:
+    mailbox: billing@acme.example
+    server: mail
+    mode: draft
+    alerts:
+      connector: staff
+      target: '#support'
+"#,
+        mcp_server.url
+    );
+    let acme_dir = harness.home.company_dir(&acme_slug);
+    write_file_mkdir(&acme_dir.join(COMPANY_DOCUMENT), renamed_yaml.as_bytes())?;
+    git_init_commit(&acme_dir)?;
+
+    let reloaded = Admitted::load(&harness.home)?;
+    assert!(reloaded.findings.is_empty(), "{:#?}", reloaded.findings);
+    let company_v2 = reloaded
+        .generation
+        .company(&acme_slug)
+        .ok_or("missing reloaded acme")?;
+    let fulfillment = company_v2
+        .email_responders
+        .iter()
+        .find(|r| r.key.as_str() == "fulfillment")
+        .ok_or("missing renamed fulfillment responder")?;
+    let billing = company_v2
+        .email_responders
+        .iter()
+        .find(|r| r.key.as_str() == "billing")
+        .ok_or("missing billing responder")?;
+
+    // Replay identical message under renamed responder key: ZERO duplicate drafts/sends,
+    // and `list_messages` receives the mailbox's preserved cursor (`cursor-page-2`).
+    let replay_outcomes = sweep_company_responder(
+        &harness.home,
+        &harness.env,
+        company_v2,
+        fulfillment,
+        &deps,
+        &harness.meter,
+    )?;
+    assert_eq!(
+        replay_outcomes,
+        vec![ProcessedEmailOutcome::SkippedAlreadySent]
+    );
+    assert_eq!(mcp_server.calls_for("create_reply_draft").len(), 1);
+    assert_eq!(mcp_server.calls_for("send_draft").len(), 1);
+    assert_eq!(driver.turn_count.load(Ordering::SeqCst), 1);
+
+    let list_calls_after_rename = mcp_server.calls_for("list_messages");
+    assert_eq!(list_calls_after_rename.len(), 2);
+    assert_eq!(
+        list_calls_after_rename[1].arguments["cursor"],
+        "cursor-page-2"
+    );
+
+    // Sweeping a different mailbox (`billing@acme.example`) must NOT inherit `orders@acme.example`'s cursor.
+    mcp_server.set_messages(Vec::new());
+    let _ = sweep_company_responder(
+        &harness.home,
+        &harness.env,
+        company_v2,
+        billing,
+        &deps,
+        &harness.meter,
+    )?;
+    let all_list_calls = mcp_server.calls_for("list_messages");
+    assert_eq!(all_list_calls.len(), 3);
+    assert!(
+        all_list_calls[2].arguments.get("cursor").is_none(),
+        "billing mailbox must not inherit orders mailbox cursor: {:?}",
+        all_list_calls[2].arguments
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// Regression: draft -> send mode transition vs unfinished send_pending retry
+// ---------------------------------------------------------------------
+
+#[test]
+fn draft_to_send_transition_preserves_completed_drafts_while_resuming_send_pending_and_sending_new_messages()
+-> TestResult {
+    let mcp_server = LoopbackMailboxMcpServer::start(vec![json!({
+        "id": "msg-draft-old",
+        "thread_id": "thr-draft-old",
+        "from": "buyer@customer.example",
+        "subject": "Pre-switch question",
+        "text": "Can I get a quote?",
+        "received_at": "2026-12-21T16:10:00Z",
+    })])?;
+
+    // Start in `mode: draft` with default review (`false`).
+    let harness = MailTestHarness::build(&[CompanySpec {
+        slug: "acme",
+        email_doctrine: "# Acme Doctrine\nAnswer politely.",
+        internal_secret: "ACME_SECRET",
+        custom_procedure: None,
+        company_yaml: base_company_yaml(
+            "acme",
+            &mcp_server.url,
+            "support@acme.example",
+            "draft",
+            "",
+            "",
+            true,
+        ),
+    }])?;
+
+    let reviewer_turns = Arc::new(AtomicUsize::new(0));
+    let rev_clone = Arc::clone(&reviewer_turns);
+    let driver = Arc::new(ScriptedDriver::new(Box::new(move |spec, callbacks| {
+        if spec.procedure_id.as_str() == "company/procedure/email-answering" {
+            let res = callbacks.on_tool_call(ProxyCallRequest {
+                kind: "cli".into(),
+                target: EMAIL_DRAFT_TOOL.into(),
+                arguments: json!({"body": "Here is our reply."}),
+            });
+            assert!(res.ok, "{}", res.output);
+        } else {
+            rev_clone.fetch_add(1, Ordering::SeqCst);
+            let res = callbacks.on_tool_call(ProxyCallRequest {
+                kind: "cli".into(),
+                target: EMAIL_REVIEW_VERDICT_TOOL.into(),
+                arguments: json!({"verdict": "findings", "findings": ["Consider mentioning FAQ"]}),
+            });
+            assert!(res.ok, "{}", res.output);
+        }
+        Ok(AttemptResult {
+            container_id: "fake-jail".into(),
+            reply_text: "ok".into(),
+            streamed_any_text: false,
+        })
+    })));
+    let deps = EmailResponderDeps {
+        driver: driver.clone(),
+        jail_mcp_executor: Arc::new(CompanyMcpToolExecutor),
+        mailbox_mcp: Arc::new(CompanyMailboxMcp),
+        screening: Some(Arc::new(RecordingScreening::new(ScreeningOutcome::Safe))),
+        alerts: Arc::new(RecordingAlertSink::default()),
+        activity_sink: Arc::new(RecordingActivitySink::default()),
+        clock: Arc::clone(&harness.clock),
+    };
+
+    let acme_slug = ProjectSlug::parse("acme")?;
+    let company_draft = harness.admitted.company(&acme_slug).ok_or("missing acme")?;
+    assert!(!company_draft.email_responders[0].review);
+
+    // 1. Finish draft-only sweep: 1 draft (`draft-1`), 0 sends, 0 review rounds.
+    let draft_sweep = sweep_company_responder(
+        &harness.home,
+        &harness.env,
+        company_draft,
+        &company_draft.email_responders[0],
+        &deps,
+        &harness.meter,
+    )?;
+    assert!(matches!(
+        draft_sweep.as_slice(),
+        [ProcessedEmailOutcome::Drafted {
+            draft_id,
+            review_rounds: 0,
+            ..
+        }] if draft_id == "draft-1"
+    ));
+    assert!(mcp_server.calls_for("send_draft").is_empty());
+    assert_eq!(reviewer_turns.load(Ordering::SeqCst), 0);
+
+    // 2. Switch same responder to `mode: send` (omitting `review`, so default `review: true`),
+    //    reload committed config, and relist `msg-draft-old` alongside new `msg-send-new`.
+    let acme_dir = harness.home.company_dir(&acme_slug);
+    let send_yaml = base_company_yaml(
+        "acme",
+        &mcp_server.url,
+        "support@acme.example",
+        "send",
+        "",
+        "",
+        true,
+    );
+    write_file_mkdir(&acme_dir.join(COMPANY_DOCUMENT), send_yaml.as_bytes())?;
+    git_init_commit(&acme_dir)?;
+
+    let reloaded = Admitted::load(&harness.home)?;
+    assert!(reloaded.findings.is_empty(), "{:#?}", reloaded.findings);
+    let company_send = reloaded
+        .generation
+        .company(&acme_slug)
+        .ok_or("missing reloaded acme")?;
+    let send_resp = &company_send.email_responders[0];
+    assert!(send_resp.review, "review must default true in send mode");
+
+    mcp_server.set_messages(vec![
+        json!({
+            "id": "msg-draft-old",
+            "thread_id": "thr-draft-old",
+            "from": "buyer@customer.example",
+            "subject": "Pre-switch question",
+            "text": "Can I get a quote?",
+            "received_at": "2026-12-21T16:10:00Z",
+        }),
+        json!({
+            "id": "msg-send-new",
+            "thread_id": "thr-send-new",
+            "from": "buyer@customer.example",
+            "subject": "Post-switch question",
+            "text": "Is express shipping available?",
+            "received_at": "2026-12-21T16:15:00Z",
+        }),
+    ]);
+
+    let post_switch = sweep_company_responder(
+        &harness.home,
+        &harness.env,
+        company_send,
+        send_resp,
+        &deps,
+        &harness.meter,
+    )?;
+    assert_eq!(post_switch.len(), 2);
+    // Old completed draft-only message MUST NOT be retroactively sent unreviewed!
+    assert_eq!(post_switch[0], ProcessedEmailOutcome::SkippedAlreadyDrafted);
+    // New send-mode message runs default review (2 rounds with findings) and sends unconditionally!
+    assert!(matches!(
+        post_switch[1],
+        ProcessedEmailOutcome::Sent {
+            ref draft_id,
+            review_rounds: 2,
+            rewrites: 1,
+            ref unresolved_findings,
+        } if draft_id == "draft-2" && unresolved_findings.len() == 1
+    ));
+    assert_eq!(reviewer_turns.load(Ordering::SeqCst), 2);
+    let sends = mcp_server.calls_for("send_draft");
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].arguments["draft_id"], "draft-2");
+
+    // 3. Unfinished send-mode retry (`send_pending`): if `send_draft` fails transiently after
+    //    `create_reply_draft` succeeds, the next sweep resumes sending `draft-3` with the exact
+    //    same idempotency key and zero duplicate drafts or LLM re-runs.
+    mcp_server.fail_next_send.store(true, Ordering::SeqCst);
+    mcp_server.set_messages(vec![json!({
+        "id": "msg-send-retry",
+        "thread_id": "thr-send-retry",
+        "from": "buyer@customer.example",
+        "subject": "Transient send outage",
+        "text": "Please confirm warranty.",
+        "received_at": "2026-12-21T16:20:00Z",
+    })]);
+    let turns_before_retry_msg = driver.turn_count.load(Ordering::SeqCst);
+    let failed_sweep = sweep_company_responder(
+        &harness.home,
+        &harness.env,
+        company_send,
+        send_resp,
+        &deps,
+        &harness.meter,
+    )?;
+    assert!(
+        failed_sweep.is_empty(),
+        "transient send error leaves message uncompleted on sweep 1"
+    );
+    let turns_after_draft = driver.turn_count.load(Ordering::SeqCst);
+    assert!(turns_after_draft > turns_before_retry_msg);
+    let store = HelpdeskStore::new(&harness.home);
+    let pending_rec =
+        load_email_responder_message(&store, &acme_slug, "support@acme.example", "msg-send-retry")?
+            .ok_or("missing send_pending record")?;
+    assert_eq!(
+        pending_rec.status,
+        instrukt_runner::jailed::EmailMessageStatus::SendPending
+    );
+
+    // Retry sweep succeeds without creating another draft or re-running the LLM!
+    let resumed_sweep = sweep_company_responder(
+        &harness.home,
+        &harness.env,
+        company_send,
+        send_resp,
+        &deps,
+        &harness.meter,
+    )?;
+    assert!(matches!(
+        resumed_sweep.as_slice(),
+        [ProcessedEmailOutcome::Sent { draft_id, .. }] if draft_id == "draft-3"
+    ));
+    assert_eq!(
+        driver.turn_count.load(Ordering::SeqCst),
+        turns_after_draft,
+        "resuming send_pending must not re-run jailed turns"
+    );
+    assert_eq!(mcp_server.calls_for("create_reply_draft").len(), 3);
+    let all_sends = mcp_server.calls_for("send_draft");
+    assert_eq!(all_sends.len(), 3);
+    assert_eq!(all_sends[1].arguments["draft_id"], "draft-3");
+    assert_eq!(all_sends[2].arguments["draft_id"], "draft-3");
+    assert_eq!(
+        all_sends[1].arguments["idempotency_key"],
+        all_sends[2].arguments["idempotency_key"]
+    );
     Ok(())
 }

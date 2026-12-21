@@ -39,9 +39,9 @@ use instrukt_runner::jailed::{
     ActivitySink, CompanyMcpToolExecutor, ContainerDriver, DockerContainerDriver, EMAIL_DRAFT_TOOL,
     EMAIL_REVIEW_VERDICT_TOOL, EmailMessageStatus, HelpdeskStore, JailedRuntime, McpToolExecutor,
     NullActivitySink, RecordDraftedEmail, RecordUnsafeEmail, ReviewVerdictKind, TurnAdmission,
-    load_email_responder_cursor, load_email_responder_message, record_email_drafted,
-    record_email_screened_unsafe, record_email_sent, record_email_skipped_automated,
-    resolve_jailed_procedure, save_email_responder_cursor,
+    load_email_responder_cursor, load_email_responder_message, record_email_draft_finalized,
+    record_email_drafted, record_email_screened_unsafe, record_email_sent,
+    record_email_skipped_automated, resolve_jailed_procedure, save_email_responder_cursor,
 };
 use jiff::Timestamp;
 
@@ -286,12 +286,12 @@ pub fn process_inbound_message(
     let now = (deps.clock)();
     let helpdesk = HelpdeskStore::new(home);
 
-    // 1. Check durable post-effect idempotency record before any external call or AI turn.
+    // 1. Check durable post-effect idempotency record keyed by (company, mailbox, message_id)
+    //    before any external call or AI turn so responder key renames never duplicate effects.
     if !raw.id.trim().is_empty()
         && let Some(existing) = load_email_responder_message(
             &helpdesk,
             &company.name,
-            responder.key.as_str(),
             &responder.mailbox,
             raw.id.trim(),
         )
@@ -306,21 +306,32 @@ pub fn process_inbound_message(
                 return Ok(ProcessedEmailOutcome::SkippedAlreadyAutomated);
             }
             EmailMessageStatus::Drafted => {
-                if responder.mode == EmailResponderMode::Draft {
-                    return Ok(ProcessedEmailOutcome::SkippedAlreadyDrafted);
-                }
-                if let Some(draft_id) = existing.draft_id.as_deref() {
-                    if !committed_send_still_authorized(
+                // Completed draft-only outcome: never retroactively send an
+                // unreviewed draft-mode reply if the responder later switches to `send`.
+                return Ok(ProcessedEmailOutcome::SkippedAlreadyDrafted);
+            }
+            EmailMessageStatus::SendPending => {
+                if responder.mode == EmailResponderMode::Draft
+                    || !committed_send_still_authorized(
                         home,
                         &company.name,
                         responder.key.as_str(),
                         &responder.mailbox,
-                    )? {
-                        return Ok(ProcessedEmailOutcome::SkippedAlreadyDrafted);
-                    }
+                    )?
+                {
+                    record_email_draft_finalized(
+                        &helpdesk,
+                        &company.name,
+                        &responder.mailbox,
+                        &existing.provider_message_id,
+                        now,
+                    )
+                    .map_err(|e| format!("failed to finalize halted send-pending draft: {e}"))?;
+                    return Ok(ProcessedEmailOutcome::SkippedAlreadyDrafted);
+                }
+                if let Some(draft_id) = existing.draft_id.as_deref() {
                     let send_key = idempotency_key(
                         &company.name,
-                        responder.key.as_str(),
                         &responder.mailbox,
                         &existing.provider_message_id,
                         "send",
@@ -340,7 +351,6 @@ pub fn process_inbound_message(
                     record_email_sent(
                         &helpdesk,
                         &company.name,
-                        responder.key.as_str(),
                         &responder.mailbox,
                         &existing.provider_message_id,
                         (deps.clock)(),
@@ -353,6 +363,7 @@ pub fn process_inbound_message(
                         unresolved_findings: existing.unresolved_findings,
                     });
                 }
+                return Ok(ProcessedEmailOutcome::SkippedAlreadyDrafted);
             }
         }
     }
@@ -594,13 +605,7 @@ pub fn process_inbound_message(
 
     // 7. Deterministic out-of-jail host MCP draft materialization (guest-bound
     //    mailbox, recipient, thread, reply-to, and subject).
-    let draft_key = idempotency_key(
-        &company.name,
-        responder.key.as_str(),
-        &responder.mailbox,
-        &sanitized.id,
-        "draft",
-    );
+    let draft_key = idempotency_key(&company.name, &responder.mailbox, &sanitized.id, "draft");
     let reply_subject = sanitized.reply_subject();
     let draft_id = deps.mailbox_mcp.create_reply_draft(
         home,
@@ -618,6 +623,7 @@ pub fn process_inbound_message(
         meter,
     )?;
 
+    let send_mode_active = responder.mode == EmailResponderMode::Send;
     record_email_drafted(
         &helpdesk,
         &RecordDraftedEmail {
@@ -633,6 +639,7 @@ pub fn process_inbound_message(
             reviewer_conversation_id: reviewer_conv_id.as_deref(),
             review_rounds,
             unresolved_findings: &unresolved_findings,
+            send_pending: send_mode_active,
             now: (deps.clock)(),
         },
     )
@@ -642,43 +649,46 @@ pub fn process_inbound_message(
     //    Revalidate committed authority immediately before sending; send
     //    deterministically outside the jail independently of review findings.
     let mut sent = false;
-    if responder.mode == EmailResponderMode::Send
-        && committed_send_still_authorized(
+    if send_mode_active {
+        if committed_send_still_authorized(
             home,
             &company.name,
             responder.key.as_str(),
             &responder.mailbox,
-        )?
-    {
-        let send_key = idempotency_key(
-            &company.name,
-            responder.key.as_str(),
-            &responder.mailbox,
-            &sanitized.id,
-            "send",
-        );
-        deps.mailbox_mcp.send_draft(
-            home,
-            &company.name,
-            responder,
-            &SendDraftRequest {
-                mailbox: &responder.mailbox,
-                draft_id: &draft_id,
-                thread_id: &sanitized.thread_id,
-                idempotency_key: &send_key,
-            },
-            meter,
-        )?;
-        record_email_sent(
-            &helpdesk,
-            &company.name,
-            responder.key.as_str(),
-            &responder.mailbox,
-            &sanitized.id,
-            (deps.clock)(),
-        )
-        .map_err(|e| format!("failed to record email send receipt: {e}"))?;
-        sent = true;
+        )? {
+            let send_key =
+                idempotency_key(&company.name, &responder.mailbox, &sanitized.id, "send");
+            deps.mailbox_mcp.send_draft(
+                home,
+                &company.name,
+                responder,
+                &SendDraftRequest {
+                    mailbox: &responder.mailbox,
+                    draft_id: &draft_id,
+                    thread_id: &sanitized.thread_id,
+                    idempotency_key: &send_key,
+                },
+                meter,
+            )?;
+            record_email_sent(
+                &helpdesk,
+                &company.name,
+                &responder.mailbox,
+                &sanitized.id,
+                (deps.clock)(),
+            )
+            .map_err(|e| format!("failed to record email send receipt: {e}"))?;
+            sent = true;
+        } else {
+            record_email_draft_finalized(
+                &helpdesk,
+                &company.name,
+                &responder.mailbox,
+                &sanitized.id,
+                (deps.clock)(),
+            )
+            .map_err(|e| format!("failed to finalize halted send-pending draft: {e}"))?;
+        }
     }
 
     // Surface unresolved 2nd-review findings to staff without overriding delivery.
@@ -746,7 +756,7 @@ pub fn sweep_company_responder(
         return Ok(Vec::new());
     }
     let helpdesk = HelpdeskStore::new(home);
-    let cursor = load_email_responder_cursor(&helpdesk, &company.name, responder.key.as_str())
+    let cursor = load_email_responder_cursor(&helpdesk, &company.name, &responder.mailbox)
         .map_err(|e| format!("failed to load email responder cursor: {e}"))?;
     let page =
         deps.mailbox_mcp
@@ -774,7 +784,7 @@ pub fn sweep_company_responder(
         save_email_responder_cursor(
             &helpdesk,
             &company.name,
-            responder.key.as_str(),
+            &responder.mailbox,
             next_cursor,
             (deps.clock)(),
         )

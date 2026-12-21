@@ -14,7 +14,7 @@ rebased floor fails closed rather than migrating in place:
 | Global `~/.instrukt/instrukt.yaml` | `17` | `18` |
 | Project `instrukt.yaml` | `8` | `9` |
 | Company `company.yaml` | `7` | `12` |
-| Dedicated help-desk store `state/helpdesk.db` | `1` (retains migrations `2`–`3`) | `3` |
+| Dedicated help-desk store `state/helpdesk.db` | `1` (retains migrations `2`–`4`) | `4` |
 | Agents `~/.instrukt/agents.yaml` | `5` (overrides-only) | `5` |
 | Published docs index `state/index.yaml` | `4` | `4` |
 
@@ -42,6 +42,29 @@ rebased floor fails closed rather than migrating in place:
    deleted safely. Earlier `backups/pre-migrate-*` copies that still hold
    pre-v56 plaintext credentials continue to be detected and encrypted in place
    by `instrukt install`.
+
+### Inbound shared-mailbox email responders and `state/helpdesk.db` v4
+
+Company homes gain optional `email_responders` configuration in `company.yaml`
+(no `company.yaml` schema version bump), and standalone company service MCP
+`login` entries are admitted without `credential`, `speaker_login: sign-in`, or
+`allow_in_jail: true`. `state/helpdesk.db` migrates forward additively from v3
+to v4 during `instrukt install` (adding `email_responder_messages` keyed by
+`(company, mailbox, provider_message_id)` and `email_responder_cursors` keyed
+by `(company, mailbox)`), with an automatic pre-migration backup under
+`backups/pre-migrate-*`.
+
+1. **Immediate operational stop/rollback:** set `email_responders.<name>.mode:
+   draft` (or `enabled: false`) in committed `company.yaml`. Pre-send authority
+   revalidation stops automatic sending immediately without touching
+   `state/helpdesk.db`.
+2. **Older-binary rollback limit:** once `state/helpdesk.db` migrates to v4,
+   reverting to an older `instrukt` binary that only knows schema v3 causes that
+   older binary to fail closed and refuse `state/helpdesk.db` (including
+   existing visitor help-desk operations). Before downgrading to a pre-v4
+   binary, stop the runner, restore `state/helpdesk.db` from the matching
+   `backups/pre-migrate-*` snapshot (or re-upgrade to a v4-capable release), and
+   remove any `email_responders` entries from `company.yaml`.
 
 ### Company `company.yaml` v12 and `state/helpdesk.db` v3 (public visitor assistance)
 

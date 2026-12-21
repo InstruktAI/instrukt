@@ -2,9 +2,10 @@
 //! (`project/instrukt/spec/feature/company/inbound-mail-answering`,
 //! `project/instrukt/adr/0013-registered-sqlite-stores-and-helpdesk-db`).
 //!
-//! Stores confirmed post-effect receipts (`screened_unsafe`, `drafted`, `sent`)
-//! keyed by `(company, responder_key, mailbox, provider_message_id)` and
-//! compact per-responder sweep cursors. Never acts as a local pre-effect outbox.
+//! Stores confirmed post-effect receipts (`screened_unsafe`, `skipped_automated`,
+//! `drafted`, `send_pending`, `sent`) keyed by `(company, mailbox, provider_message_id)`
+//! so deduplication survives responder key renames, and compact per-mailbox sweep
+//! cursors keyed by `(company, mailbox)`. Never acts as a local pre-effect outbox.
 
 use instrukt_core::ids::ProjectSlug;
 use instrukt_core::state_db::rusqlite::{OptionalExtension, Row, params};
@@ -22,8 +23,12 @@ pub enum EmailMessageStatus {
     ScreenedUnsafe,
     /// Suppressed before drafting/sending as self-originated or automated/bounce/list mail.
     SkippedAutomated,
-    /// Finalized draft materialized through the company's declared mailbox MCP server.
+    /// Completed draft-only reply materialized through the company's declared mailbox MCP server.
+    /// Terminal: switching the responder to `send` mode later never retroactively sends it.
     Drafted,
+    /// `send`-mode reply whose draft (after any configured review) is materialized
+    /// and awaiting host-side MCP send confirmation on crash/transient retry.
+    SendPending,
     /// Finalized draft sent through the deterministic out-of-jail host MCP step.
     Sent,
 }
@@ -34,6 +39,7 @@ impl EmailMessageStatus {
             Self::ScreenedUnsafe => "screened_unsafe",
             Self::SkippedAutomated => "skipped_automated",
             Self::Drafted => "drafted",
+            Self::SendPending => "send_pending",
             Self::Sent => "sent",
         }
     }
@@ -43,6 +49,7 @@ impl EmailMessageStatus {
             "screened_unsafe" => Some(Self::ScreenedUnsafe),
             "skipped_automated" => Some(Self::SkippedAutomated),
             "drafted" => Some(Self::Drafted),
+            "send_pending" => Some(Self::SendPending),
             "sent" => Some(Self::Sent),
             _ => None,
         }
@@ -85,6 +92,9 @@ pub struct RecordDraftedEmail<'a> {
     pub reviewer_conversation_id: Option<&'a str>,
     pub review_rounds: u32,
     pub unresolved_findings: &'a [String],
+    /// When `true`, records `send_pending` (an authorized `send`-mode draft awaiting
+    /// host-side send confirmation); when `false`, records terminal `drafted`.
+    pub send_pending: bool,
     pub now: Timestamp,
 }
 
@@ -154,11 +164,10 @@ pub(crate) fn row_to_email_message(
     })
 }
 
-/// Loads an existing processed-message record for `(company, responder_key, mailbox, provider_message_id)`.
+/// Loads an existing processed-message record for `(company, mailbox, provider_message_id)`.
 pub fn load_email_responder_message(
     helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
-    responder_key: &str,
     mailbox: &str,
     provider_message_id: &str,
 ) -> Result<Option<EmailResponderMessageRecord>, StateError> {
@@ -171,17 +180,12 @@ pub fn load_email_responder_message(
                         author_conversation_id, reviewer_conversation_id, review_rounds,
                         unresolved_findings_json, created_at, updated_at
                  FROM email_responder_messages
-                 WHERE company = ?1 AND responder_key = ?2 AND mailbox = ?3
-                   AND provider_message_id = ?4",
+                 WHERE company = ?1 AND mailbox = ?2
+                   AND provider_message_id = ?3",
             )
             .map_err(state::sql(path))?;
         let mut rows = stmt
-            .query(params![
-                company.as_str(),
-                responder_key,
-                mailbox_norm,
-                provider_message_id
-            ])
+            .query(params![company.as_str(), mailbox_norm, provider_message_id])
             .map_err(state::sql(path))?;
         match rows.next().map_err(state::sql(path))? {
             Some(row) => row_to_email_message(path, row).map(Some),
@@ -208,8 +212,10 @@ pub fn record_email_screened_unsafe(
                  author_conversation_id, reviewer_conversation_id, review_rounds,
                  unresolved_findings_json, created_at, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'screened_unsafe', NULL, NULL, NULL, NULL, 0, NULL, ?8, ?8)
-             ON CONFLICT (company, responder_key, mailbox, provider_message_id)
-             DO UPDATE SET updated_at = excluded.updated_at",
+             ON CONFLICT (company, mailbox, provider_message_id)
+             DO UPDATE SET
+                 responder_key = excluded.responder_key,
+                 updated_at = excluded.updated_at",
             params![
                 entry.company.as_str(),
                 entry.responder_key,
@@ -234,6 +240,11 @@ pub fn record_email_drafted(
     let mailbox_norm = entry.mailbox.trim().to_lowercase();
     let sender_norm = entry.sender_email.trim().to_lowercase();
     let now_str = entry.now.to_string();
+    let status_str = if entry.send_pending {
+        EmailMessageStatus::SendPending.as_str()
+    } else {
+        EmailMessageStatus::Drafted.as_str()
+    };
     let findings_json = if entry.unresolved_findings.is_empty() {
         None
     } else {
@@ -247,10 +258,14 @@ pub fn record_email_drafted(
                  sender_email, received_at, status, draft_id, sent_at,
                  author_conversation_id, reviewer_conversation_id, review_rounds,
                  unresolved_findings_json, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'drafted', ?8, NULL, ?9, ?10, ?11, ?12, ?13, ?13)
-             ON CONFLICT (company, responder_key, mailbox, provider_message_id)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?14, ?14)
+             ON CONFLICT (company, mailbox, provider_message_id)
              DO UPDATE SET
-                 status = CASE WHEN email_responder_messages.status = 'sent' THEN 'sent' ELSE 'drafted' END,
+                 responder_key = excluded.responder_key,
+                 status = CASE
+                     WHEN email_responder_messages.status = 'sent' THEN 'sent'
+                     ELSE excluded.status
+                 END,
                  draft_id = excluded.draft_id,
                  author_conversation_id = excluded.author_conversation_id,
                  reviewer_conversation_id = excluded.reviewer_conversation_id,
@@ -265,6 +280,7 @@ pub fn record_email_drafted(
                 entry.thread_id,
                 sender_norm,
                 entry.received_at,
+                status_str,
                 entry.draft_id,
                 entry.author_conversation_id,
                 entry.reviewer_conversation_id,
@@ -278,11 +294,37 @@ pub fn record_email_drafted(
     })
 }
 
+/// Finalizes a `send_pending` record as terminal `drafted` when committed
+/// authority was withdrawn or switched back to `draft` before sending.
+pub fn record_email_draft_finalized(
+    helpdesk: &HelpdeskStore,
+    company: &ProjectSlug,
+    mailbox: &str,
+    provider_message_id: &str,
+    now: Timestamp,
+) -> Result<(), StateError> {
+    let mailbox_norm = mailbox.trim().to_lowercase();
+    let now_str = now.to_string();
+    helpdesk.write(|tx| {
+        let path = state::db_path(tx);
+        tx.execute(
+            "UPDATE email_responder_messages
+             SET status = 'drafted',
+                 updated_at = ?4
+             WHERE company = ?1 AND mailbox = ?2
+               AND provider_message_id = ?3
+               AND status = 'send_pending'",
+            params![company.as_str(), mailbox_norm, provider_message_id, now_str],
+        )
+        .map_err(state::sql(&path))?;
+        Ok(())
+    })
+}
+
 /// Persists a confirmed external send receipt AFTER the out-of-jail host MCP send succeeds.
 pub fn record_email_sent(
     helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
-    responder_key: &str,
     mailbox: &str,
     provider_message_id: &str,
     now: Timestamp,
@@ -294,17 +336,11 @@ pub fn record_email_sent(
         tx.execute(
             "UPDATE email_responder_messages
              SET status = 'sent',
-                 sent_at = COALESCE(sent_at, ?5),
-                 updated_at = ?5
-             WHERE company = ?1 AND responder_key = ?2 AND mailbox = ?3
-               AND provider_message_id = ?4",
-            params![
-                company.as_str(),
-                responder_key,
-                mailbox_norm,
-                provider_message_id,
-                now_str,
-            ],
+                 sent_at = COALESCE(sent_at, ?4),
+                 updated_at = ?4
+             WHERE company = ?1 AND mailbox = ?2
+               AND provider_message_id = ?3",
+            params![company.as_str(), mailbox_norm, provider_message_id, now_str],
         )
         .map_err(state::sql(&path))?;
         Ok(())
@@ -329,8 +365,10 @@ pub fn record_email_skipped_automated(
                  author_conversation_id, reviewer_conversation_id, review_rounds,
                  unresolved_findings_json, created_at, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'skipped_automated', NULL, NULL, NULL, NULL, 0, NULL, ?8, ?8)
-             ON CONFLICT (company, responder_key, mailbox, provider_message_id)
-             DO UPDATE SET updated_at = excluded.updated_at",
+             ON CONFLICT (company, mailbox, provider_message_id)
+             DO UPDATE SET
+                 responder_key = excluded.responder_key,
+                 updated_at = excluded.updated_at",
             params![
                 entry.company.as_str(),
                 entry.responder_key,
@@ -347,17 +385,18 @@ pub fn record_email_skipped_automated(
     })
 }
 
-/// Reads the last saved sweep cursor for `(company, responder_key)`.
+/// Reads the last saved sweep cursor for `(company, mailbox)`.
 pub fn load_email_responder_cursor(
     helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
-    responder_key: &str,
+    mailbox: &str,
 ) -> Result<Option<String>, StateError> {
+    let mailbox_norm = mailbox.trim().to_lowercase();
     let res = helpdesk.read(|conn, path| {
         conn.query_row(
             "SELECT cursor FROM email_responder_cursors
-             WHERE company = ?1 AND responder_key = ?2",
-            params![company.as_str(), responder_key],
+             WHERE company = ?1 AND mailbox = ?2",
+            params![company.as_str(), mailbox_norm],
             |r| r.get::<_, String>(0),
         )
         .optional()
@@ -366,23 +405,24 @@ pub fn load_email_responder_cursor(
     Ok(res.flatten())
 }
 
-/// Persists the latest sweep cursor for `(company, responder_key)`.
+/// Persists the latest sweep cursor for `(company, mailbox)`.
 pub fn save_email_responder_cursor(
     helpdesk: &HelpdeskStore,
     company: &ProjectSlug,
-    responder_key: &str,
+    mailbox: &str,
     cursor: &str,
     now: Timestamp,
 ) -> Result<(), StateError> {
+    let mailbox_norm = mailbox.trim().to_lowercase();
     let now_str = now.to_string();
     helpdesk.write(|tx| {
         let path = state::db_path(tx);
         tx.execute(
-            "INSERT INTO email_responder_cursors (company, responder_key, cursor, updated_at)
+            "INSERT INTO email_responder_cursors (company, mailbox, cursor, updated_at)
              VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (company, responder_key)
+             ON CONFLICT (company, mailbox)
              DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at",
-            params![company.as_str(), responder_key, cursor, now_str],
+            params![company.as_str(), mailbox_norm, cursor, now_str],
         )
         .map_err(state::sql(&path))?;
         Ok(())

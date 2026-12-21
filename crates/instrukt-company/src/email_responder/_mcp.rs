@@ -76,10 +76,11 @@ pub trait MailboxMcpPort: Send + Sync {
     ) -> Result<(), String>;
 }
 
-/// Computes a deterministic idempotency key for a `(company, responder, mailbox, message, op)` tuple.
+/// Computes a deterministic idempotency key for a `(company, mailbox, message, op)` tuple,
+/// independent of the responder configuration map key so renaming a responder key
+/// never produces duplicate drafts or sends for the same mailbox message (`SC-1`).
 pub fn idempotency_key(
     company: &ProjectSlug,
-    responder_key: &str,
     mailbox: &str,
     provider_message_id: &str,
     op: &str,
@@ -87,9 +88,8 @@ pub fn idempotency_key(
     let mut hasher = Sha256::new();
     for part in [
         company.as_str(),
-        responder_key,
         &mailbox.trim().to_lowercase(),
-        provider_message_id,
+        provider_message_id.trim(),
         op,
     ] {
         hasher.update(part.as_bytes());
