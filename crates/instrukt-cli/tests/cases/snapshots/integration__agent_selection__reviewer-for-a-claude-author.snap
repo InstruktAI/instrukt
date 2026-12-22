@@ -1,0 +1,14 @@
+---
+source: crates/instrukt-cli/tests/cases/agent-selection.rs
+expression: "select(\"claude-opus-5-5\")"
+---
+{
+  "profile": "codex",
+  "kind": "codex",
+  "instance": "codex",
+  "model": "gpt-6-astra",
+  "effort": "high",
+  "options": {
+    "reasoningEffort": "high"
+  }
+}

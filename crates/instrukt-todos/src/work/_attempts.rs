@@ -241,21 +241,20 @@ fn native_selection(
         .as_ref()
         .and_then(|p| p.role.as_deref())
         .unwrap_or(role.as_str());
-    let candidates = s.config.agents()?.select(Some(role), None)?;
-    let runtime = s.config.runner_runtime()?;
-    let adapter = s
-        .work
-        .runtimes()
-        .adapter(runtime.name, s.work.env())
-        .map_err(|e| WorkError::refused(e.to_string()))?;
-    let selected = instrukt_runner::agents::select(
+    // The orchestrator reserving the check is the author of all of its
+    // todo's work, whoever it had write a part.
+    let makers: Vec<_> = s.caller_session()?.into_iter().collect();
+    instrukt_runner::agents::select_native(
         s.home(),
-        &candidates,
-        adapter.last_snapshot().as_ref().map(|s| &s.snapshot),
+        &s.config,
+        s.work.env(),
+        s.work.runtimes(),
+        role,
+        &makers,
         s.now,
     )
-    .map_err(|e| WorkError::refused(e.to_string()))?;
-    Ok(Some(adapter.native_selection(&selected)))
+    .map(Some)
+    .map_err(|e| WorkError::refused(e.to_string()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -399,7 +398,8 @@ pub struct WorkspaceRequest<'a> {
 }
 
 impl Work {
-    /// Reserve immutable native dispatch inputs without runtime I/O.
+    /// Reserve immutable native dispatch inputs. The runtime is only read: a
+    /// role that checks work asks it which model the orchestrator runs on.
     pub fn prepare_attempt(
         &self,
         project: &ProjectRef,

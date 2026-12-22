@@ -269,11 +269,12 @@ acquires them on the start path. The runner keeps those facts current in the
 background on a wake of its own. A refresh that fails or runs past its limit
 retains the last known facts and reports the cause in `instrukt events status`;
 it never refuses a start. With no facts known yet, a start proceeds in the
-configured order; a runtime refusal at launch is handled as any refused start.
-Existing keyed sessions retain their captured selection without a new-start
-probe.
+order of its candidates; a runtime refusal at launch is handled as any refused
+start. Existing keyed sessions retain their captured selection without a
+new-start probe.
 
-The runner walks the effective candidates from configuration in order.
+The runner walks the effective candidates in the order
+`project/instrukt/spec/feature/configuration/agent-selection` gives the start.
 A profile restriction covers every occurrence of the account. A model
 restriction covers every occurrence of that model on the profile regardless
 of effort or settings. The inventory for usage windows is the union of

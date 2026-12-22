@@ -1,6 +1,6 @@
 ---
-source_sha256: 751fc84eb0832b6b904f39fa0f16467f3e533e7196ca11b3903509af7d189b3a
-model: claude-opus-5-5
+source_sha256: 5cb60e0220b794c18d17d8343ee23e8a9485a4fc14ad782adc92e21cd3770c0d
+model: claude-opus-5-6
 ---
 - MUST read general/policy/commits; place, commit, hand off per `general/policy/commits`.
 - Preconditions = registered repo, canonical branch fetchable, change authority by explicit execution request | human conversation release (`general/policy/commits`).
@@ -23,7 +23,7 @@ model: claude-opus-5-5
 - MUST verify staged files, commit subject/body and both effective git identities (author and committer) satisfy `system/policy/public-surface-privacy`, then commit via `instrukt repo commit` declaring human involvement; `--todo <slug>` when carrying pending docs for that todo.
 ## 5. Review
 - MUST decide independent review owed by `general/policy/commits` routing rule.
-- MUST when owed pick `commit-reviewer` provider/model order and options from `instrukt agents list` (honoring local availability under `instrukt agents availability`) and delegate independent `commit-reviewer` child sub-thread with shared workspace isolation before handoff.
+- MUST when owed take provider, model, effort and options `instrukt agents select commit-reviewer` prints, own provider last (`general/principle/verification-independence`), and delegate independent `commit-reviewer` child sub-thread with shared workspace isolation before handoff.
 <!-- @config: runtime.dispatch -->
 - MUST pass concise coordinates-only assignment (`worktree`, `branch`, `base..head` against canonical main, id of `commit-reviewer` role's procedure (`instrukt docs index --areas procedure` lists it as reviewing a committed head), optional `report` destination, optional widening source pointers by snippet id or `repo@commit:path`, and on re-review/dispute prior report path and any disposition file path) with no narrative summary, classification or asserted constraint.
 - ad-hoc commit reviews outside a todo = no todo attempt reservation or instrukt binding; MUST delegate directly with shared isolation and resolved `commit-reviewer` provider/model/options and receive completion natively through runtime.

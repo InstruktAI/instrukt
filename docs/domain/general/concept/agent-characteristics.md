@@ -26,11 +26,12 @@ and its fallback.
 
 Automation follows the declared order mechanically, taking the first agent
 that is available; how availability is established is the configuration's and
-the runner's concern. Composing and maintaining the order is judgment: the
+the runner's concern. For a role that checks work, the maker's provider goes
+last in that order (`general/principle/verification-independence`). Composing and maintaining the order is judgment: the
 profiles inform that judgment, rather than supplying a scoring algorithm.
 
-The shipped role map preserves a cross-model pattern: authors prefer Claude,
-reviewers prefer Codex. Defaults cover every harness T3 builds in, including
+Each role in the shipped map has one order, weighed for its own work; no
+provider is set aside for making work or for reviewing it. Defaults cover every harness T3 builds in, including
 capable inexpensive and open-model routes. Orders are heuristics the user owns;
 DeepSeek has no special fallback position in instrukt's defaults.
 

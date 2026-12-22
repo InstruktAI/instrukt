@@ -1,0 +1,18 @@
+---
+source: crates/instrukt-runner/src/agents/_makers.rs
+expression: "(order(&[\"claude-opus-5-5\"]), order(&[\"claude-opus-5-5\", \"gemini-4-neon\"]),)"
+---
+(
+    [
+        "antigravity",
+        "codex",
+        "kiro",
+        "claude",
+    ],
+    [
+        "codex",
+        "kiro",
+        "antigravity",
+        "claude",
+    ],
+)

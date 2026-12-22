@@ -14,6 +14,13 @@ enum AgentCommand {
     List,
     /// Show normalized local agent/model availability; expired marks lapse.
     Availability,
+    /// The account and model to start a role on now, as native delegation
+    /// takes them. For a role that checks work, the provider of the model the
+    /// calling session runs on comes last.
+    Select {
+        /// Role to start, such as commit-reviewer.
+        role: instrukt_core::ids::RoleName,
+    },
     /// Mark an agent profile or one model available, unavailable or degraded.
     Status {
         /// Configured profile name.
@@ -45,6 +52,20 @@ pub fn run(args: AgentsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
         }
         AgentCommand::Availability => {
             serde_json::to_string_pretty(&agents::availability(&ctx.home, ctx.clock.now())?)?
+        }
+        AgentCommand::Select { role } => {
+            let env = crate::wiring::environment(ctx)?;
+            let config = instrukt_core::config::Configuration::load_at(&ctx.home, &ctx.cwd)?;
+            let makers: Vec<_> = config.caller(&env)?.into_iter().collect();
+            serde_json::to_string_pretty(&agents::select_native(
+                &ctx.home,
+                &config,
+                &env,
+                &ctx.runtimes,
+                role.as_str(),
+                &makers,
+                ctx.clock.now(),
+            )?)?
         }
         AgentCommand::Status {
             profile,

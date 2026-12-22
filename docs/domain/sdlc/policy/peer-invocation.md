@@ -23,8 +23,9 @@ visibility: local
   standing settles a disagreement; the observation that separates the two
   positions does. `sdlc/procedure/lifecycle/prepare/diagnose` carries the
   steps.
-- **Prefer a peer from a different frontier model family** where available, to
-  reduce correlated blind spots.
+- **The peer checks your work**, so it comes from another provider than yours
+  as `general/principle/verification-independence` has it, preferably another
+  frontier model.
 - **Dispatched sessions invoke none.** A reviewer, verifier, or other
   dispatched child puts unresolved questions into its own output and
   artifacts so the dispatching owner decides the next move.

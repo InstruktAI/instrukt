@@ -321,25 +321,11 @@ pub(crate) fn commit_sessions(
     root: &Path,
     revisions: &[&str],
 ) -> Result<Vec<(CommitSha, Vec<String>)>, ReviewError> {
-    let mut args = vec![
-        "log",
-        "--format=%H%x1f%(trailers:key=Session,valueonly,separator=%x1e)%x1d",
-    ];
-    args.extend(revisions);
-    let text = git::run(root, args)?;
-    text.split('\u{1d}')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-        .map(|entry| {
-            let (sha, sessions) = entry.split_once('\u{1f}').unwrap_or((entry, ""));
-            let sha = CommitSha::parse(sha.trim())
+    git::commit_sessions(root, revisions)?
+        .into_iter()
+        .map(|(sha, sessions)| {
+            let sha = CommitSha::parse(&sha)
                 .map_err(|_| ReviewError::Record(format!("commit id `{sha}` from git")))?;
-            let sessions = sessions
-                .split('\u{1e}')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
             Ok((sha, sessions))
         })
         .collect()

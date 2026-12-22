@@ -1,7 +1,10 @@
 //! Ordered role/profile selection and expiring local capacity marks.
 mod _capacity;
+mod _makers;
 
 pub use _capacity::observe as observe_capacity;
+pub use _makers::select_native;
+pub(crate) use _makers::{commit_makers, makers_last};
 
 const QUOTA_DEFAULT_SECONDS: i64 = 3600;
 use instrukt_core::config::{AgentSelection, Configuration};

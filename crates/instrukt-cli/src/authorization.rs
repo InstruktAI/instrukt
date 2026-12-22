@@ -299,6 +299,7 @@ pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
         ["helpdesk", "erase"] => D::excluded(A::RunnerExecute, Write, false),
         ["agents", "list"] => D::read(A::AgentsRead, G::AgentsList),
         ["agents", "availability"] => D::read(A::AgentsRead, G::AgentsAvailability),
+        ["agents", "select"] => D::read(A::AgentsRead, G::AgentsSelect),
         ["agents", "status"] => D::write(A::AgentsWrite, G::AgentsStatus),
         ["config", "get"] => D::read(A::ConfigRead, G::ConfigGet),
         ["config", "show"] => D::read(A::ConfigRead, G::ConfigShow),

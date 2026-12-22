@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-core/src/config/_vendor.rs
+expression: checkers
+---
+[
+    "architecture-reviewer",
+    "build-reviewer",
+    "commit-reviewer",
+    "legal-reader",
+    "plan-reviewer",
+    "prd-reviewer",
+    "verifier",
+]

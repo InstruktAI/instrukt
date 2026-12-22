@@ -76,9 +76,11 @@ main.
    `instrukt repo commit`, declaring human involvement, and with
    `--todo <slug>` when the change carries pending documentation for that todo.
 5. **Route review.** Decide by the routing rule of `general/policy/commits`
-   whether independent review is owed. When it is, pick the `commit-reviewer`
-   role's provider/model order and options from `instrukt agents list` (honoring
-   local availability under `instrukt agents availability`) and delegate an
+   whether independent review is owed.
+
+   When it is, take the provider, model, effort and options that
+   `instrukt agents select commit-reviewer` prints, which puts your own provider
+   last (`general/principle/verification-independence`), and delegate an
    independent `commit-reviewer` child sub-thread with shared workspace
    isolation before handoff:
 

@@ -12,8 +12,8 @@ pub use _wait::{
     AlertKind, AlertRequest, FEEDBACK_DIGEST_EPISODE, FEEDBACK_DIGEST_SUMMARY,
     FOCUSED_CURATOR_ALERT_REFUSAL, alert, is_focused_feedback_curator,
 };
-use instrukt_core::config::Configuration;
-use instrukt_core::ids::{ProjectSlug, SessionRef};
+use instrukt_core::config::{AgentSelection, Configuration};
+use instrukt_core::ids::{CommitSha, ProfileName, ProjectSlug, SessionRef};
 use instrukt_core::index::{GlobalIndex, IndexEntry};
 use instrukt_core::publication::PublishedRecord;
 use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
@@ -444,9 +444,14 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
             return Ok(());
         }
         let home_order = crate::agents::home_order(state.home(), &first.home)?;
-        let candidates = config
-            .agents()?
-            .select(fixed.role.as_deref(), home_order.as_deref())?;
+        let makers = review_makers(&root, selected.iter().map(|item| item.envelope.as_str()));
+        let candidates = standing_candidates(
+            &config,
+            adapter.as_ref(),
+            fixed.role.as_deref(),
+            home_order.as_deref(),
+            &makers,
+        )?;
         let selection = crate::agents::select(
             invocation.home(),
             &candidates,
@@ -523,6 +528,84 @@ fn deliver_group(delivery: &GroupDelivery<'_>) -> Result<(), SessionsError> {
         state.write::<_,StateError>(|tx|{for p in &selected{tx.execute("UPDATE procedure_activations SET state='delivered',failure=NULL WHERE event_id=?1 AND procedure=?2 AND exact_home=?3",params![p.event,p.procedure,p.home]).map_err(state::sql(&state::db_path(tx)))?;tx.execute("UPDATE standing_deliveries SET state='delivered',failure=NULL WHERE event_id=?1 AND procedure=?2 AND exact_home=?3",params![p.event,p.procedure,p.home]).map_err(state::sql(&state::db_path(tx)))?;}Ok(())})?;
     }
     Ok(())
+}
+
+/// The candidates a standing start of `role` takes, in order, for work made
+/// by `makers`.
+fn standing_candidates(
+    config: &Configuration,
+    adapter: &dyn RuntimeAdapter,
+    role: Option<&str>,
+    home_order: Option<&[ProfileName]>,
+    makers: &[SessionRef],
+) -> Result<Vec<AgentSelection>, SessionsError> {
+    let agents = config.agents()?;
+    let candidates = agents.select(role, home_order)?;
+    Ok(match role {
+        Some(role) => crate::agents::makers_last(&agents, role, candidates, adapter, makers),
+        None => candidates,
+    })
+}
+
+/// The sessions that made the commits the newest review request among
+/// `envelopes`, oldest first, asks to have checked; none when they ask for
+/// no review. A later request of one responsibility covers its whole range.
+fn review_makers<'a>(
+    root: &std::path::Path,
+    envelopes: impl DoubleEndedIterator<Item = &'a str>,
+) -> Vec<SessionRef> {
+    for envelope in envelopes.rev() {
+        // A set-aside delivery holds the text it would have sent instead of
+        // its event.
+        let Ok(event) = crate::events::EventEnvelope::decode(envelope) else {
+            continue;
+        };
+        if !matches!(
+            event.event_type.as_str(),
+            instrukt_core::config::REVIEW_NEEDED_EVENT
+                | crate::events::Event::REVIEW_SUCCESSOR_NEEDED
+        ) {
+            continue;
+        }
+        let commit = |field: &str| {
+            event
+                .data
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .and_then(|sha| CommitSha::parse(sha).ok())
+        };
+        if let (Some(base), Some(head)) = (commit("base"), commit("head")) {
+            return crate::agents::commit_makers(root, &base, &head);
+        }
+    }
+    Vec::new()
+}
+
+/// What `responsibility` was asked, oldest first: every event handed to its
+/// sessions so far, then those still waiting.
+fn asked_envelopes(
+    state: &RunnerState,
+    responsibility: &str,
+) -> Result<Vec<String>, SessionsError> {
+    let mut asked = state
+        .read(|conn, path| {
+            conn.prepare(
+                "SELECT envelope FROM standing_deliveries WHERE responsibility=?1 ORDER BY rowid",
+            )
+            .and_then(|mut query| {
+                query
+                    .query_map([responsibility], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .map_err(state::sql(path))
+        })?
+        .unwrap_or_default();
+    for item in pending(state)? {
+        if self::responsibility(&item).is_ok_and(|(own, ..)| own == responsibility) {
+            asked.push(item.envelope);
+        }
+    }
+    Ok(asked)
 }
 
 fn retained_standing_key(
@@ -1510,9 +1593,15 @@ fn prepare_successor(
     let prefix = loader(state.home(), cx.current, cx.home, cx.subject)?;
     let config = execution_config(state.home(), cx.home, cx.root)?;
     let home_order = crate::agents::home_order(state.home(), cx.home)?;
-    let candidates = config
-        .agents()?
-        .select(cx.current.role.as_deref(), home_order.as_deref())?;
+    let asked = asked_envelopes(state, cx.responsibility)?;
+    let makers = review_makers(cx.root, asked.iter().map(String::as_str));
+    let candidates = standing_candidates(
+        &config,
+        adapter,
+        cx.current.role.as_deref(),
+        home_order.as_deref(),
+        &makers,
+    )?;
     let selection = Some(crate::agents::select(
         state.home(),
         &candidates,
