@@ -620,8 +620,8 @@ fn wait_for_slack_sign_in_link(
     });
     let (body, link) = found.unwrap();
     let display = body.replace(&link, "[LINK]").replacen(
-        &format!("To let the agent use {server} as you,"),
-        "To let the agent use [SERVER] as you,",
+        &format!("Sign in to {server} here."),
+        "Sign in to [SERVER] here.",
         1,
     );
     insta::assert_snapshot!("slack-sign-in", display);
@@ -2985,6 +2985,134 @@ fn expired_company_exchange_releases_the_next_sign_in() {
     company.kill_runner();
 }
 
+fn dm_link(company: &Company, channel: &str, skip: usize) -> String {
+    let server = "archive";
+    wait_for_slack_sign_in_link(&company.slack, channel, skip, server)
+}
+
+fn age_open_sign_ins(env: &TestEnv, hours: u32) {
+    let db = instrukt_core::state_db::rusqlite::Connection::open(
+        env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap();
+    let made = jiff::Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_hours(hours.into()))
+        .unwrap();
+    db.execute(
+        "UPDATE mcp_sign_ins SET created_at = ?1,
+             expires_at = strftime('%Y-%m-%dT%H:%M:%fZ', julianday(expires_at)
+                 - (julianday(created_at) - julianday(?1)))
+         WHERE state = 'open'",
+        [made.to_string()],
+    )
+    .unwrap();
+}
+
+// spec: project/instrukt/spec/feature/runner/mcp-access UC-MA23
+#[test]
+fn a_member_receives_their_own_sign_in_link_and_uses_it_hours_later() {
+    let (mut company, _cluster, _receiver, oauth, home, session) = start_hybrid_company("archive");
+    company.slack.set_dm_channel("UANNA", "D2");
+    // The runner completes a late sign-in on its minute; a tick stands in for it here.
+    company.kill_runner();
+    let env = &company.env;
+    let anna = "anna@example.com";
+    let send = ["sign-in", "archive", "--to", anna];
+    let posts = company.slack.posts().len();
+
+    let sent = mcp_in(env, &home, &session, &send).success();
+    insta::assert_snapshot!(common::stdout(&sent), @"Sent anna@example.com a link to sign in to archive. It works for one day.");
+    let first = dm_link(&company, "D2", posts);
+    assert_eq!(company.slack.posts().len(), posts + 1);
+
+    // Sent again, a fresh link arrives and the earlier one signs nobody in.
+    let posts = company.slack.posts().len();
+    mcp_in(env, &home, &session, &send).success();
+    let second = dm_link(&company, "D2", posts);
+    assert_ne!(first, second);
+    oauth.approve_fragment_return(&first, anna);
+    age_open_sign_ins(env, 20);
+    let posts = company.slack.posts().len();
+    assert_eq!(oauth.approve_fragment_return(&second, anna).0, 200);
+    env.run(&env.path(""), ["tick"]).success();
+    let told = company.slack.posts().split_off(posts);
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].channel, "D2");
+    assert_eq!(
+        told[0].text.as_deref(),
+        Some("You're signed in to archive. Say \"done\" and I'll carry on.")
+    );
+
+    let again = mcp_in(env, &home, &session, &send).success();
+    insta::assert_snapshot!(common::stdout(&again), @"Already signed in to archive: anna@example.com. No link was sent.");
+    let unknown = mcp_in(
+        env,
+        &home,
+        &session,
+        &["sign-in", "archive", "--to", "nobody@example.com"],
+    )
+    .failure();
+    insta::assert_snapshot!(common::stderr(&unknown), @"instrukt: conversation: no member of company `acme` on connector `slack` has the address `nobody@example.com`");
+
+    company.run();
+    company.slack.direct("D2", "UANNA", "done");
+    let theirs = company.wait_for_new_session(std::slice::from_ref(&session));
+    let env = &company.env;
+    wait_for_binding(env, &theirs);
+    let called = mcp_in(
+        env,
+        &home,
+        &theirs,
+        &["call", "archive", "whoami", "--json", "{}"],
+    )
+    .success();
+    assert!(common::stdout(&called).contains(anna));
+    company.kill_runner();
+}
+
+#[test]
+fn a_call_replaces_an_old_link_unless_the_person_has_used_it() {
+    let (mut company, _cluster, _receiver, oauth, home, session) = start_hybrid_company("archive");
+    company.kill_runner();
+    let env = &company.env;
+    let posts = company.slack.posts().len();
+    mcp_in(env, &home, &session, &["sign-in", "archive"]).success();
+    dm_link(&company, "D1", posts);
+
+    age_open_sign_ins(env, 1);
+    let posts = company.slack.posts().len();
+    let call = || {
+        mcp_in(
+            env,
+            &home,
+            &session,
+            &["call", "archive", "whoami", "--json", "{}"],
+        )
+    };
+    std::thread::scope(|s| {
+        let waiting = s.spawn(call);
+        let link = dm_link(&company, "D1", posts);
+        assert_eq!(
+            oauth.approve_fragment_return(&link, "steven@example.com").0,
+            200
+        );
+        waiting.join().unwrap().success();
+    });
+
+    mcp_in(env, &home, &session, &["sign-out", "archive"]).success();
+    let posts = company.slack.posts().len();
+    mcp_in(env, &home, &session, &["sign-in", "archive"]).success();
+    let link = dm_link(&company, "D1", posts);
+    age_open_sign_ins(env, 1);
+    assert_eq!(
+        oauth.approve_fragment_return(&link, "steven@example.com").0,
+        200
+    );
+    let posts = company.slack.posts().len();
+    call().success();
+    assert_eq!(company.slack.posts().len(), posts);
+}
+
 #[test]
 fn operator_clears_company_logins_after_the_home_is_removed() {
     let (mut company, _cluster, _receiver, oauth, home, session) = start_hybrid_company("archive");
@@ -4819,7 +4947,7 @@ fn late_sign_in_maintenance_preserves_unclaimed_return_across_discovery_outage_a
         c.slack.posts().iter().skip(dm_skip_done).any(|p| {
             p.channel == "D1"
                 && p.text.as_deref()
-                    == Some("You are signed in to late_srv. Ask the agent again to continue.")
+                    == Some("You're signed in to late_srv. Say \"done\" and I'll carry on.")
         }),
         "expected late completion DM after recovery"
     );

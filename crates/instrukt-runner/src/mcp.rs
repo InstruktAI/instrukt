@@ -306,6 +306,17 @@ pub enum Consent {
     Exchanging,
 }
 
+/// What came of sending a person their sign-in link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInLink {
+    /// The link is in their direct messages.
+    Sent,
+    /// They have just signed in; their login is being stored.
+    Completing,
+    /// They were signed in already, so no link was sent.
+    AlreadySignedIn,
+}
+
 struct ReadyLogin {
     scrub: Scrub,
     authorization: Option<String>,
@@ -457,6 +468,7 @@ impl View {
         };
         if let Some(owner) = owner {
             return _oauth::resolve_sign_in_login(_oauth::ResolveSignInRequest {
+                purpose: _oauth::SignInPurpose::Call,
                 home,
                 owner,
                 server: &visible.server,
@@ -469,6 +481,52 @@ impl View {
         }
         let login = self.login(visible, &StoredLogins::new(home))?;
         Ok(ReadyLogin::stored(login))
+    }
+
+    /// Send the person this view serves their own link to sign in to
+    /// `visible`, unless they are signed in already.
+    fn send_sign_in_link(
+        &self,
+        home: &Home,
+        visible: &Visible,
+        sign_in_dm: &dyn Fn(SignInDirectMessage<'_>) -> Result<(), String>,
+        now: Timestamp,
+    ) -> Result<SignInLink, McpError> {
+        let server = &visible.server;
+        let Origin::Company(company) = &visible.origin else {
+            return Err(McpError::Operation(format!(
+                "`{}` is this computer's own server; call it to sign in",
+                server.name
+            )));
+        };
+        if server.speaker_login != SpeakerLogin::SignIn {
+            return Err(McpError::Operation(format!(
+                "nobody signs in to `{}` themselves; company {company} declares it without `speaker_login: sign-in`",
+                server.name
+            )));
+        }
+        let speaker = self.speaker.as_ref().ok_or_else(|| {
+            McpError::Operation(
+                "nobody is asking in this session's current turn; name the person with --to <email>"
+                    .into(),
+            )
+        })?;
+        let login = _oauth::resolve_sign_in_login(_oauth::ResolveSignInRequest {
+            purpose: _oauth::SignInPurpose::SendLink,
+            home,
+            owner: _oauth::Owner::Company(company, speaker),
+            server,
+            rejected: None,
+            now,
+            meter: self.meter.as_ref(),
+            caller: self.caller.as_str(),
+            sign_in_dm,
+        })?;
+        Ok(match login {
+            CallLogin::Ready(_) => SignInLink::AlreadySignedIn,
+            CallLogin::Consent(Consent::Exchanging) => SignInLink::Completing,
+            CallLogin::Consent(Consent::Pending | Consent::Authorize(_)) => SignInLink::Sent,
+        })
     }
 }
 

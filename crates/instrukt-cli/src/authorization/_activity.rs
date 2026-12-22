@@ -133,7 +133,7 @@ fn extract_subject(
                 _ => None,
             }
         }
-        McpListTools | McpSignOut => raw_first(leaf, "name"),
+        McpListTools | McpSignIn | McpSignOut => raw_first(leaf, "name"),
         CompanyReply | CompanyStatus | CompanyMessage | CompanyScheduledList | CompanyMembers
         | CompanyChannels => raw_first(leaf, "company").or_else(|| parent_arg(matches, "company")),
         CompanyScheduledCancel => raw_first(leaf, "id"),

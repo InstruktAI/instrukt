@@ -1,4 +1,4 @@
-//! `instrukt mcp list|list-tools|call|clients|discover|check-ingress|sign-out`:
+//! `instrukt mcp list|list-tools|call|clients|discover|check-ingress|sign-in|sign-out`:
 //! an agent reaches the MCP servers its scope declares, each call carrying the
 //! login the rules select.
 use std::process::ExitCode;
@@ -58,6 +58,17 @@ enum Command {
     CheckIngress {
         #[arg(long)]
         json: bool,
+    },
+    /// Send a person their own link to sign in to a company server, as a direct
+    /// message. The link is never shown here.
+    SignIn {
+        name: String,
+        /// The member to send it to. Omit to send it to whoever is asking.
+        #[arg(long, value_name = "EMAIL")]
+        to: Option<String>,
+        /// With --company, outside a company conversation: the connector to reach them through.
+        #[arg(long, requires = "to", value_name = "NAME")]
+        connector: Option<String>,
     },
     /// Clear a named machine login or a company speaker's logins and cancel pending sign-in.
     SignOut {
@@ -191,6 +202,38 @@ pub fn run(args: McpArgs, ctx: &mut Ctx, caller: Caller) -> anyhow::Result<ExitC
                     report.ingress_url
                 ))?;
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::SignIn {
+            name,
+            to,
+            connector,
+        } => {
+            let person = to
+                .as_deref()
+                .map(|email| {
+                    wiring::sign_in_recipient(
+                        ctx,
+                        caller.session.as_ref(),
+                        asked.as_ref(),
+                        connector.as_deref(),
+                        email,
+                    )
+                })
+                .transpose()?;
+            let whom = to.as_deref().unwrap_or("the person asking");
+            let outcome = match access.sign_in(&name, person)? {
+                mcp::SignInLink::Sent => {
+                    format!("Sent {whom} a link to sign in to {name}. It works for one day.")
+                }
+                mcp::SignInLink::Completing => {
+                    format!("The sign-in of {whom} to {name} is just being completed.")
+                }
+                mcp::SignInLink::AlreadySignedIn => {
+                    format!("Already signed in to {name}: {whom}. No link was sent.")
+                }
+            };
+            ctx.out.line(&outcome)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::SignOut { name, email } => {

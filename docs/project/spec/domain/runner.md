@@ -283,7 +283,7 @@ authorization and derived workflow state.
 - **Published contracts:** `instrukt run`, `instrukt tick`, the runtime-neutral
   operational `instrukt sessions list` surface,
   `instrukt history extract|search|show`,
-  `instrukt ticks status`, `instrukt mcp list|list-tools|call|sign-out`,
+  `instrukt ticks status`, `instrukt mcp list|list-tools|call|sign-in|sign-out`,
   `instrukt backup run|list|restore`,
   `instrukt fleet members`, `instrukt fleet check-removal`, the local-only
   home backup standing query (core-declared, CLI-wired for publication), the

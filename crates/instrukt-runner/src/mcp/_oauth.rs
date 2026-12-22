@@ -45,7 +45,12 @@ use super::_tokens::{bearer_logins, cached_login_usable, is_token_fresh};
 use super::{CallLogin, Consent, Login, McpError, ReadyLogin, Scrub, Speaker};
 
 const SIGN_IN_WAIT_SECS: u64 = 90;
-const SIGN_IN_LIFETIME_SECS: i64 = 600;
+const COMPANY_SIGN_IN_LIFETIME_SECS: i64 = 86_400;
+const OPERATOR_SIGN_IN_LIFETIME_SECS: i64 = 600;
+/// How long an open link is waited on before a call replaces it with a fresh one.
+const FRESH_LINK_AFTER_SECS: i64 = 600;
+/// How long a claimed return may take to exchange before a new sign-in may start.
+const EXCHANGE_LIFETIME_SECS: i64 = 600;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Result of `instrukt mcp check-ingress [--json]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -846,7 +851,17 @@ impl<'a> LoginKey<'a> {
     }
 }
 
+/// What the caller needs from a sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SignInPurpose {
+    /// A login for a call, which waits for the person to sign in.
+    Call,
+    /// A fresh link in the person's direct messages, without waiting for it.
+    SendLink,
+}
+
 pub(super) struct ResolveSignInRequest<'a> {
+    pub purpose: SignInPurpose,
     pub home: &'a Home,
     pub owner: Owner<'a>,
     pub server: &'a McpServer,
@@ -859,6 +874,7 @@ pub(super) struct ResolveSignInRequest<'a> {
 
 pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<CallLogin, McpError> {
     let ResolveSignInRequest {
+        purpose,
         home,
         owner,
         server,
@@ -1241,7 +1257,13 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
     let state_digest = sha256_hex(state.as_bytes());
     let waiter_id = random_hex_128()?;
     let expires_at = now
-        .checked_add(jiff::SignedDuration::from_secs(SIGN_IN_LIFETIME_SECS))
+        .checked_add(jiff::SignedDuration::from_secs(
+            if login_key.is_operator() {
+                OPERATOR_SIGN_IN_LIFETIME_SECS
+            } else {
+                COMPANY_SIGN_IN_LIFETIME_SECS
+            },
+        ))
         .unwrap_or(now);
     let waiting_until = now
         .checked_add(jiff::SignedDuration::from_secs(SIGN_IN_WAIT_SECS as i64))
@@ -1260,6 +1282,12 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         &code_verifier,
     )?;
 
+    let replaced_link = if login_key.is_operator() {
+        None
+    } else {
+        replaceable_link(home, login_key, &store, purpose, now)?
+    };
+
     let pending = {
         let mut db = StateDb::open(home)?;
         let path = db.path().to_path_buf();
@@ -1272,6 +1300,16 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
                 return Ok(Err("another caller completed sign-in. Repeat the command".into()));
             }
             login_key.expire(tx, &path, Timestamp::now(), None)?;
+            if let Some(digest) = &replaced_link {
+                tx.execute(
+                    "UPDATE mcp_sign_ins
+                     SET state='expired', failure='a newer sign-in link replaced it', closed_at=?1,
+                         code_verifier=NULL, nonce=NULL
+                     WHERE state_digest=?2 AND state='open'",
+                    params![now.to_string(), digest],
+                )
+                .map_err(StateDbError::sqlite(&path))?;
+            }
             let pending = match PendingSignIn::load_existing(
                 tx,
                 &path,
@@ -1313,7 +1351,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
                 )?,
             };
 
-            if speaker.is_none() {
+            if speaker.is_none() || purpose == SignInPurpose::SendLink {
                 return Ok(Ok(pending));
             }
             tx.execute(
@@ -1368,7 +1406,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
     let created_new = pending.state_digest == state_digest;
     if created_new {
         let message = format!(
-            "To let the agent use {} as you, sign in here. The link works once, for ten minutes: {}",
+            "Sign in to {} here. The link works for one day: {}",
             server.name, auth_link
         );
         if let Err(cause) = (sign_in_dm)(super::SignInDirectMessage {
@@ -1403,6 +1441,15 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         }
     }
 
+    if purpose == SignInPurpose::SendLink {
+        // A sign-in kept instead of replaced already has its return on the way.
+        return Ok(CallLogin::Consent(if created_new {
+            Consent::Pending
+        } else {
+            Consent::Exchanging
+        }));
+    }
+
     // Company callers wait for a direct message and can share completion.
     let deadline = Instant::now() + Duration::from_secs(SIGN_IN_WAIT_SECS);
     let result = wait_and_complete(
@@ -1432,6 +1479,50 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         });
     }
     result.map(|login| login_key.ready(generation, &registration.return_id, login, false))
+}
+
+/// The open sign-in a fresh link takes the place of: any when a link is asked
+/// for, otherwise one old enough that its link may be lost. One whose return has
+/// arrived is kept, so signing in and then asking again never asks twice.
+fn replaceable_link(
+    home: &Home,
+    login_key: LoginKey<'_>,
+    store: &SignInStore,
+    purpose: SignInPurpose,
+    now: Timestamp,
+) -> Result<Option<String>, McpError> {
+    let made_before = match purpose {
+        SignInPurpose::SendLink => now,
+        SignInPurpose::Call => now
+            .checked_sub(jiff::SignedDuration::from_secs(FRESH_LINK_AFTER_SECS))
+            .unwrap_or(now),
+    };
+    let Some(read) = StateRead::open(home)? else {
+        return Ok(None);
+    };
+    let digest: Option<String> = read
+        .conn()
+        .query_row(
+            "SELECT state_digest FROM mcp_sign_ins
+             WHERE company = ?1 AND person = ?2 AND server = ?3 AND state = 'open'
+               AND julianday(created_at) <= julianday(?4)",
+            params![
+                login_key.company,
+                login_key.person,
+                login_key.server,
+                made_before.to_string()
+            ],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(StateDbError::sqlite(read.path()))?;
+    let Some(digest) = digest else {
+        return Ok(None);
+    };
+    let returned = store
+        .has_return(&digest)
+        .map_err(|_| login_key.error("could not check for the sign-in return"))?;
+    Ok((!returned).then_some(digest))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1573,7 +1664,7 @@ fn send_outcome_dm(
     };
     let text = match state_name {
         "completed" => {
-            format!("You are signed in to {server_name}. Ask the agent again to continue.")
+            format!("You're signed in to {server_name}. Say \"done\" and I'll carry on.")
         }
         "refused" => {
             format!("That sign-in to {server_name} was not for your address and was not kept.")
@@ -2119,6 +2210,11 @@ fn complete_claimed_return(
 ) -> Result<(Login, Vec<Login>), McpError> {
     let person = login_key.person;
     let state_digest = pending.state_digest.as_str();
+    let now = Timestamp::now();
+    // An exchange that never finishes must not hold up the next sign-in for a day.
+    let exchange_by = now
+        .checked_add(jiff::SignedDuration::from_secs(EXCHANGE_LIFETIME_SECS))
+        .unwrap_or(now);
     let claimed = {
         let mut db = StateDb::open(home)?;
         let path = db.path().to_path_buf();
@@ -2128,10 +2224,10 @@ fn complete_claimed_return(
             }
             let changed = tx
                 .execute(
-                    "UPDATE mcp_sign_ins SET state = 'exchanging'
+                    "UPDATE mcp_sign_ins SET state = 'exchanging', expires_at = MIN(expires_at, ?9)
                      WHERE state_digest = ?1 AND state = 'open' AND expires_at > ?2 AND company=?3 AND person=?4
                        AND server=?5 AND resource=?6 AND return_id=?7 AND generation=?8",
-                    params![state_digest, Timestamp::now().to_string(),login_key.company,person,login_key.server,server.url,registration.return_id,pending.generation],
+                    params![state_digest, now.to_string(),login_key.company,person,login_key.server,server.url,registration.return_id,pending.generation,exchange_by.to_string()],
                 )
                 .map_err(StateDbError::sqlite(&path))?;
             Ok(changed > 0)

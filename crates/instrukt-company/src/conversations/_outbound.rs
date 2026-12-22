@@ -646,6 +646,42 @@ pub fn list_members(ctx: &OutreachContext<'_>) -> Result<Vec<ReachableMember>, C
     Ok(result?)
 }
 
+/// The workspace member with `email`, as the person a sign-in link is for:
+/// found and written to through the resolved `(company, connector)`.
+pub fn sign_in_recipient(
+    ctx: &OutreachContext<'_>,
+    email: &str,
+) -> Result<instrukt_runner::mcp::Speaker, ConversationError> {
+    let resolved = open_outreach_connector(ctx, "mcp.sign-in")?;
+    let members = instrukt_outside::runtime::block_on(resolved.client.list_members())
+        .map_err(|err| ConversationError::Refused(err.to_string()))??;
+    let member = members
+        .into_iter()
+        .find(|member| {
+            member
+                .email
+                .as_deref()
+                .is_some_and(|own| own.trim().eq_ignore_ascii_case(email.trim()))
+        })
+        .ok_or_else(|| {
+            ConversationError::Refused(format!(
+                "no member of company `{}` on connector `{}` has the address `{email}`",
+                resolved.company, resolved.connector
+            ))
+        })?;
+    Ok(instrukt_runner::mcp::Speaker {
+        company: resolved.company,
+        identity: Some(member.id),
+        name: member.name,
+        email: member.email,
+        is_admin: member.is_admin,
+        is_direct: true,
+        connector: Some(resolved.connector),
+        conversation: None,
+        message: None,
+    })
+}
+
 /// List reachable joined channels for the resolved `(company, connector)`
 /// (defaulting to the calling session's bound conversation, or using explicit
 /// `--company` + `--connector` from an unbound standing or human session).

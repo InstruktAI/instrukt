@@ -350,6 +350,7 @@ pub fn base_descriptor(path: &[&str]) -> Option<CommandDescriptor> {
         ["mcp", "discover"] => D::read(A::McpAccess, G::McpDiscover),
         ["mcp", "check-ingress"] => D::read(A::McpAccess, G::McpCheckIngress),
         ["mcp", "clients"] => D::write(A::McpAccess, G::McpClients),
+        ["mcp", "sign-in"] => D::write(A::McpAccess, G::McpSignIn),
         ["mcp", "sign-out"] => D::write(A::McpAccess, G::McpSignOut),
         ["is-safe"] => D::excluded(A::SafetyCheck, Quiet, true),
         ["feedback"] => D::write(A::FeedbackSubmit, G::Feedback),

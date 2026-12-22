@@ -578,6 +578,32 @@ pub fn active_speaker(
         .map_err(map_speaker_error)
 }
 
+/// The member with `email`, reached through the session's own company
+/// conversation or the named company and connector.
+pub fn sign_in_recipient(
+    ctx: &Ctx,
+    session: Option<&instrukt_core::ids::SessionRef>,
+    company: Option<&instrukt_core::ids::ProjectSlug>,
+    connector: Option<&str>,
+    email: &str,
+) -> anyhow::Result<Speaker> {
+    let env = environment(ctx)?;
+    let builders = crate::connectors::builders();
+    let env_lookup = |key: &str| env.get(key).map(str::to_owned);
+    Ok(instrukt_company::conversations::sign_in_recipient(
+        &instrukt_company::conversations::OutreachContext {
+            home: &ctx.home,
+            caller: session,
+            target: instrukt_company::conversations::OutreachTarget { company, connector },
+            builders: &builders,
+            env_lookup: &env_lookup,
+            meter: &ctx.meter,
+            now: ctx.clock.now(),
+        },
+        email,
+    )?)
+}
+
 /// Delivers a private MCP sign-in link or outcome direct message directly
 /// through the company's declared connector outside any SQLite lock.
 pub fn send_sign_in_dm(
