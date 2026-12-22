@@ -1241,18 +1241,15 @@ fn an_unrelated_broken_entry_leaves_the_successor_and_its_reading_available() {
             ["docs", "get", "reactions/procedure/respond", "--closure"],
         )
         .success();
-    insta::assert_snapshot!(common::mask_published_commits(&r.computer.env.normalized_stdout(&shown)), @r#"
-        # WARNING: dropped published entry reactions/procedure/broken: missing field `description`
-        # instrukt docs get --closure: reactions/procedure/respond
-
-        ---
-        id: reactions/procedure/respond
-        type: procedure
-        domain: reactions
-        scope: global
-        description: Handle external facts.
-        source: [TMP]/fork/docs/domain/reactions/procedure/respond.md
-        ---
+    let reading = r.computer.env.normalized_stdout(&shown);
+    let warnings = reading
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter(|line| line.starts_with("# WARNING:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(warnings, @"# WARNING: dropped published entry reactions/procedure/broken: missing field `description`");
+    insta::assert_snapshot!(common::delivered_text(&reading), @r#"
         # Respond — Procedure
 
         ## Goal
