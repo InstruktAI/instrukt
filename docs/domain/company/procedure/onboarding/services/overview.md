@@ -25,8 +25,10 @@ stranger-facing jailed help-desk procedures, declare a separate dedicated
 read-only `mcp.<service>-helpdesk` entry with `allow_in_jail: true` and its
 own read-only service credential so jailed turns never reach internal staff
 MCP servers. A server that only the company's own routines may read, such as
-Traccar, declares a company `login` and no `speaker_login`: a conversation with
-the company's agent is refused there, whoever started its turn.
+Traccar, declares a company `login` and no `speaker_login`: a person who asks the
+company's agent is refused there, administrators included. Work that runs with
+nobody asking reaches it: a company routine, or a timer an administrator set on a
+conversation.
 
 ## Preconditions
 

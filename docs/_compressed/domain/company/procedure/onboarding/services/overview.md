@@ -1,10 +1,10 @@
 ---
-source_sha256: 8300e96f196222aefbc9fe3f59153574fb254f44dff8feb546dc2a316eb1ecca
+source_sha256: c5cc6a0f05c64688d296a354b7a71f526f4ecd5afde4db278436eaf97ba31370
 model: claude-opus-5-6
 ---
 - goal = route operator or verified company administrator from named service to vendor-specific guide, separate from generic flow and company knowledge documents.
 - MUST internal staff connect under own accounts (`speaker_login: sign-in` by canonical messaging email, or least-privilege per-member `speaker_login: stored` when service lacks OAuth sign-in) with `allow_in_jail: false` (default); stranger-facing jailed help-desk procedures -> MUST declare separate dedicated read-only `mcp.<service>-helpdesk` with `allow_in_jail: true` and own read-only service credential so jailed turns never reach internal staff MCP servers.
-- server only the company's own routines may read (such as Traccar) = declares company `login` and no `speaker_login` -> a conversation with company's agent is refused there, whoever started its turn.
+- server only the company's own routines may read (such as Traccar) = declares company `login` and no `speaker_login` -> a person asking the company's agent is refused there, administrators included; work running with nobody asking (company routine | timer an administrator set on a conversation) reaches it.
 - preconditions = named service; connecting or repairing under [company/procedure/onboarding/service-connection](../service-connection.md) as platform operator | company agent answering verified administrator in direct message.
 
 ## Steps
