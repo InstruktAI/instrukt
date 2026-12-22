@@ -85,7 +85,8 @@ company; a company reaches its own phones only.
 A person whose staff record is marked as left loses their phone's access within minutes. The
 phone and its places are deleted a week later. Clearing `attendance_device_id` does the same
 for one code and gives the person a new one. For a company, take it out of the phone sync
-first, then delete its phones and its user, then the declaration, the secret and the round.
+first, then delete its phones, its calendars with people's working hours and its user, then
+the declaration, the secret and the round.
 
 ## Outputs
 

@@ -1,5 +1,5 @@
 ---
-source_sha256: 0a8827f3ed6cf82d65f045b22470e7fdd2da958a8ef25fe1f88d5fc6c850c3e2
+source_sha256: f83e6f5d28c3f339fee0300b86784fe2b2ce8bcc5a1924199152ab1d27ea0f57
 model: claude-opus-5-6
 ---
 - MUST read company/procedure/onboarding/services/overview.
@@ -23,7 +23,7 @@ model: claude-opus-5-6
 ## Removing a person or a company
 
 - person: staff record marked as left -> phone loses access within minutes, phone and places deleted a week later; clearing `attendance_device_id` does same for one code and gives person a new one.
-- company: take out of phone sync first, then delete its phones and user, then declaration, secret and round.
+- company: take out of phone sync first, then delete its phones, its calendars with people's working hours and its user, then declaration, secret and round.
 
 ## Outputs
 
