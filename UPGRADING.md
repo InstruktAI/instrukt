@@ -79,13 +79,27 @@ v1/v2 to v3 during `instrukt install` (adding `helpdesk_channels`,
 `helpdesk_verification_tokens`, `helpdesk_email_throttles`,
 `helpdesk_daily_usage`, and `helpdesk_processed_messages`).
 
-### Shipped roles take Claude Opus 5.5 in place of Claude Fable 5.2
+### Shipped Claude choices move to Opus 5.6 and Sonnet 5.6
 
-Every shipped role that listed Claude Fable 5.2 now lists Claude Opus 5.5 at the
-same effort, in the same place in its order, except `architect`, which keeps
-Claude Fable 5.2 as its third candidate. An `agents.yaml` of your own keeps
-the candidates it sets. To keep Fable 5.2 in a role, name it in your own
-`roles.<role>.candidates` with `instrukt config patch --agents`.
+Every shipped `claude` profile candidate now names Claude Opus 5.6 where it
+named Opus 5.5, and Claude Sonnet 5.6 where it named Sonnet 5.5, at the same
+effort and in the same place in its order. The company-only `kiro` and
+`opencode` candidates stay on their 5.5 models. An `agents.yaml` of your own
+keeps the candidates it sets.
+
+1. **Check that your runtime offers both models.** Update T3 Code and Claude
+   Code if `claude-opus-5-6` or `claude-sonnet-5-6` is missing from its models.
+2. **Check data retention.** Claude Opus 5.6 requires 30-day data retention
+   unless your organization is eligible to use it with zero data retention.
+   If it is not, keep Claude Opus 5.5 by naming it in your own
+   `roles.<role>.candidates` with `instrukt config patch --agents`.
+
+### Shipped roles no longer list Claude Fable 5.2
+
+Shipped roles that listed Claude Fable 5.2 now list Claude Opus in its place.
+An `agents.yaml` of your own keeps the candidates it sets. To keep Fable 5.2 in
+a role, name it in your own `roles.<role>.candidates` with
+`instrukt config patch --agents`.
 
 ### Review the thread retention window before upgrading
 
@@ -105,24 +119,17 @@ the window to `off` and validate the global configuration. Changing the
 setting or reverting the binary cannot restore deleted runtime threads.
 Captured dialogue preserves text only.
 
-### Feature intake by the todo-orchestrator
+### Feature intake by the todo owner
 
-The `todo-orchestrator` now performs a feature's intake itself, and the
-shipped `intaker` role is gone. The shipped `roles.todo-orchestrator.candidates`
-take the models the `intaker` entry named, except that the Claude candidate is
-Claude Opus 5.5. Where its runtime can switch a
-conversation's model, the orchestrator steps down to its profile's candidate
-under `default` once intake is over.
+The `todo-owner` role handles feature intake and continues through design
+and build. Its shipped Claude candidate is Opus 5.6 at high effort.
 
-1. Read `instrukt config show agents`. An `agents.yaml` that sets its own
-   `roles.todo-orchestrator.candidates` keeps them, so intake runs on those
-   models. Set the models you want intake to run on with
-   `instrukt config patch --agents`.
-2. Check `default.candidates`: they are the models the orchestrator steps
-   down to. On a runtime that cannot switch, the orchestrator keeps its
-   starting model for the whole todo.
-3. Remove a `roles.intaker` entry of your own. It stays valid, and no
-   procedure uses it.
+1. Check `roles.todo-owner.candidates` with `instrukt config show agents`.
+   Existing overrides under the retired `roles.todo-orchestrator` key apply
+   to `roles.todo-owner`. If your file names both keys, combine your settings
+   under `roles.todo-owner` before upgrading.
+2. Use `instrukt config patch --agents` to change the owner's candidates.
+   You can remove a local `roles.intaker` entry. No procedure uses it.
 
 ### Disk headroom for unattended work
 
@@ -551,7 +558,7 @@ On upgrade, run `instrukt install`:
 ### GitHub `@mention` todo collaboration replaces `/instrukt` slash commands
 
 Collaborators with repository write access now talk directly with a todo's
-`todo-orchestrator` on GitHub by mentioning the configured author App handle
+`todo-owner` on GitHub by mentioning the configured author App handle
 (for example `@instruktai-author`) on the reflected issue, linked pull request,
 pull request review, or inline review thread. The runner hands admitted mentions
 to the orchestrator with bounded thread context (screening outside/external-bot
@@ -566,7 +573,7 @@ steps in order:
 
 1. **Grant `issues: write` on the configured author GitHub App.** Update the
    author App (`instruktai-author`, or whichever App is mapped to authoring /
-   `todo-orchestrator`) in GitHub App settings to include **Issues: Read and
+   `todo-owner`) in GitHub App settings to include **Issues: Read and
    write** (`issues: write`) alongside `contents: write` and
    `pull_requests: write`, and accept the updated permissions on every
    installation. `instrukt todo reply` uses this App to answer on issues and

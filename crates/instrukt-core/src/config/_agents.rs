@@ -1053,7 +1053,7 @@ mod tests {
         assert!(owner.iter().all(|c| c.effort == Some(super::Effort::High)));
         let architect = shipped.select(Some("architect"), None).unwrap();
         assert!(architect.iter().all(|c| c.model != "claude-fable-5-2"));
-        assert!(architect.iter().any(|c| c.model == "claude-opus-5-5"));
+        assert!(architect.iter().any(|c| c.model == "claude-opus-5-6"));
     }
 
     #[test]
@@ -1117,7 +1117,7 @@ mod tests {
             .select(Some("builder"), Some(std::slice::from_ref(&claude)))
             .unwrap();
         assert_eq!(builder_claude.len(), 1);
-        assert_eq!(builder_claude[0].model, "claude-opus-5-5");
+        assert_eq!(builder_claude[0].model, "claude-opus-5-6");
 
         // When neither the role nor `default` lists the routed profile, selection is empty.
         let narrowed = Agents::parse(
