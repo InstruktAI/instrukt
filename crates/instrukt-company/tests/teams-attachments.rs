@@ -604,10 +604,14 @@ fn deliver_group_turn_with_options(
         matches!(outcome, KeyedOutcome::Ack | KeyedOutcome::Interrupted),
         "unexpected handler outcome: {outcome:?}"
     );
+    drop(handler);
+    drop(supervision);
+
     if redeliver_after_retry_pending {
         // Simulate a runner restart + redelivery while the turn is retry_pending:
-        // create a brand-new handler (fresh EphemeralTracker) against the same
-        // persisted state/instrukt.db and redeliver the exact same message.
+        // tear down the first handler above, construct a brand-new Ports +
+        // handler (fresh EphemeralTracker) against the same persisted
+        // state/instrukt.db, and redeliver the exact same message.
         let state = instrukt_runner::state::RunnerState::new(&home);
         state.write::<_, instrukt_runner::state::StateError>(|tx| {
             let path = instrukt_runner::state::db_path(tx);
@@ -623,20 +627,58 @@ fn deliver_group_turn_with_options(
             .on_dispatched
             .lock()
             .map_err(|_| std::io::Error::other("lock poisoned"))? = Some(shutdown_tx2);
+        let candidate2 = Admitted::load(&home)?;
+        assert!(
+            candidate2.complete,
+            "reloaded admitted generation must be complete: {:?}",
+            candidate2.findings
+        );
+        let current2 = Current::new(candidate2.generation);
+        let adapter2: Arc<dyn RuntimeAdapter> =
+            Arc::clone(&fake_adapter) as Arc<dyn RuntimeAdapter>;
+        let runtimes2 =
+            RuntimeRegistry::new().with(Arc::new(StubRuntimeFactory { adapter: adapter2 }));
+        let env2 = Env::from_pairs([(API_URL_SETTING, mock.base_url.as_str())]);
+        let clock2: Arc<dyn Fn() -> Timestamp + Send + Sync> = Arc::new(move || now);
+        let ports2 = Ports::new(
+            vec![RegisteredKind {
+                declaration: &TEAMS_DECLARATION,
+                build: build_teams_kind,
+            }],
+            CallMeter::new(),
+        );
+        let (supervise_tx2, _supervise_rx2) = mpsc::channel(4);
+        let mut supervision2 = ports2.start(CompanyStart {
+            home: &home,
+            current: &current2,
+            env: &env2,
+            clock: Arc::clone(&clock2),
+            publisher: Arc::new(NoopPublisher),
+            supervise: supervise_tx2,
+        })?;
+        supervision2.check();
+        let handler2 = ports2.conversation_handler(ConversationConsumerContext {
+            home: home.clone(),
+            current: current2,
+            env: env2,
+            runtimes: runtimes2,
+            clock: clock2,
+            session_attribution: None,
+        })?;
         let redeliver = KeyedDelivery {
             payload: serde_json::to_vec(&wire)?,
             sequence: 2,
             delivered: 2,
             published: now,
         };
-        let outcome2 = rt.block_on(handler.handle(redeliver, shutdown_rx2));
+        let outcome2 = rt.block_on(handler2.handle(redeliver, shutdown_rx2));
         assert!(
             matches!(outcome2, KeyedOutcome::Ack | KeyedOutcome::Interrupted),
             "unexpected redelivery outcome: {outcome2:?}"
         );
+        drop(handler2);
+        drop(supervision2);
     }
-    drop(handler);
-    drop(supervision);
 
     let denied_hits = mock.denied_content_hits.load(Ordering::SeqCst);
     let denied_perm_hits = mock.denied_permissions_hits.load(Ordering::SeqCst);
@@ -649,6 +691,13 @@ fn deliver_group_turn_with_options(
         .captured
         .lock()
         .map_err(|_| std::io::Error::other("lock poisoned"))?;
+    if redeliver_after_retry_pending {
+        assert_eq!(
+            turns.len(),
+            2,
+            "both initial delivery and restarted redelivery must reach runtime dispatch"
+        );
+    }
     let (prompt, files) = turns.pop().ok_or("expected runtime turn creation")?;
     let turn = CapturedTurn {
         prompt,
