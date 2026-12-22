@@ -17,9 +17,7 @@
 use std::path::PathBuf;
 
 use instrukt_core::ids::{CommitSha, ProjectSlug, RoleName, SessionRef, TodoSlug};
-use instrukt_runner::interfaces::{
-    ProjectRef, SessionBinding, TaskTiming, TodoKind, WorkInterfaceError,
-};
+use instrukt_runner::interfaces::{ProjectRef, TaskTiming, TodoKind, WorkInterfaceError};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -87,8 +85,8 @@ pub struct TodoEvidence {
     pub stamps: Vec<StampRecord>,
     /// The item-level execution claim, while held (`claim.held`).
     pub claim: Option<ClaimRecord>,
-    /// Per-role session bindings, retained after their sessions end
-    /// (`sessions.bound`, `worktree.path`).
+    /// Per-role assignments, from their reservation on and retained after
+    /// their sessions end (`sessions.bound`, `worktree.path`).
     pub bindings: Vec<RoleBinding>,
     pub branch: Option<String>,
     /// The dispatch hold, while set.
@@ -851,19 +849,15 @@ pub struct ClaimRecord {
     pub at: Timestamp,
 }
 
-/// A session binding with the role it is recorded for.
+/// An assignment with the role it is recorded for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleBinding {
     pub role: RoleName,
-    pub binding: SessionBinding,
-    pub attempt: crate::work::Attempt,
-}
-
-impl RoleBinding {
+    /// The session bound to it; `None` while the reservation awaits one.
+    pub session: Option<SessionRef>,
     /// The worktree path the binding retained, if the runtime returned one.
-    pub fn worktree(&self) -> Option<&PathBuf> {
-        self.binding.worktree.as_ref()
-    }
+    pub worktree: Option<PathBuf>,
+    pub attempt: crate::work::Attempt,
 }
 
 /// Where a dispatch hold came from.

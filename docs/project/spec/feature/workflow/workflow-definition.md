@@ -78,6 +78,18 @@ Then instrukt refuses naming the runtime, flow and missing capability
 And the configuration remains unchanged
 ```
 
+<!-- planned:fix-ledger-omits-unbound-attempt -->
+### UC-WD3: A developer sees which reserved role keeps other work off a todo
+
+```gherkin
+Given a developer's claimed todo has a role reserved for a worker that has not started
+And that reservation keeps every other role off the todo
+When the developer reads the todo's ledger
+Then the ledger lists the reservation among the active attempts, with no session
+And it names the reservation as what holds the todo
+```
+<!-- /planned:fix-ledger-omits-unbound-attempt -->
+
 ## Known caveats
 
 - `workflow.yaml` declares runtime capability requirements explicitly; validation
