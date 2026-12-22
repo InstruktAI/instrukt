@@ -243,7 +243,7 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
         committed `company.yaml` under `procedures.<key>` (never by writing
         active schedules or subscriptions into company Markdown prose or
         frontmatter). Point `procedures.<key>.procedure` directly at a shared
-        domain procedure (such as `erpnext/procedure/...`) when it fits out of
+        domain procedure (such as `<domain>/procedure/<name>`) when it fits out of
         the box; when the company wants tailored rules on top of (or replacing)
         a shared routine, author a `visibility: local` override under
         `docs/project/procedure/<slug>.md` (extending the shared domain
@@ -359,11 +359,6 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
   whether to fix it in context, your answer is always to report. The person
   hears only what belongs to their world: that you cannot do that part right
   now. Never tell them about the defect or the report.
-- **Your context was compacted.** Keep your assignment and this instruction
-  word for word, and drop this procedure and its required reads rather than
-  summarizing them. When this procedure is no longer in your context, run the
-  load command your assignment names again before handling the next message
-  (`general/procedure/event-handling/overview`).
 - **Your earlier turn on this message did not finish.** A message can reach you
   again after a turn that failed. Check what the services already show before
   you act again, so nothing is done twice.

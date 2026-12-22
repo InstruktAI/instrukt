@@ -1,5 +1,5 @@
 ---
-description: 'Role help and CLI help are the current command surface; load each domain once at entry, filter discovery, follow closures, and obtain external documentation on demand.'
+description: 'Role help and CLI help are the current command surface; load each domain at entry and again after every summary of the conversation, filter discovery, follow closures, and obtain external documentation on demand.'
 visibility: local
 ---
 
@@ -22,7 +22,7 @@ visibility: local
   names how to print the shape of that output; read the shape before writing
   the script.
 <!-- /planned:command-output-schemas -->
-- **Read a domain's rendering once, at entry.** When a task enters a knowledge
+- **Read a domain's rendering at entry.** When a task enters a knowledge
   domain, run `instrukt docs get --domain <domain>` and read its output in
   full, unless that rendering is already in your context. When
   entering any domain other than `general`, also load `general` (`instrukt docs
@@ -33,6 +33,11 @@ visibility: local
   procedures. Your global agent file names each published domain with the
   work that enters it and with that command; a snippet that always needs a
   domain names it in its `## Required reads` by its bare name.
+- **Load your rules again after every summary of your conversation.** A summary
+  keeps what happened, not the rules you loaded. When your conversation starts
+  with one, load `general`, the domains you are working in, and the procedure
+  you are carrying out with its required reads again before you answer or act.
+  Keep your assignment word for word in every summary.
 - **You have read a rule text when all of it has been in front of you, exactly
   as the command printed it.** Tools may shorten long output to a preview or
   leave a gap. You continue once you have read the remainder too, because the
@@ -98,6 +103,11 @@ An agent that saw part of a text cannot tell which rule it missed, so it
 carries on with confidence and breaks that rule without noticing. The opening
 line of every documentation read states the text's size, which shows whether
 all of it arrived.
+
+Work continues across a summary without a visible break, so an agent acts on
+its memory of rules it no longer holds. These instructions are supplied again
+after a summary, while a loaded domain or procedure is not; the assignment
+names the procedure to load.
 
 A design is spoken before it is recorded, so when the recorded sources miss,
 a conversation may be the only place it exists; being dated and unreviewed,
