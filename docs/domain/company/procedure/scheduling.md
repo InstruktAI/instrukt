@@ -1,5 +1,5 @@
 ---
-description: Route, execute, and manage reminders, follow-ups, and scheduled actions in company conversations using native scheduled messages, personal runtime scheduling, and committed company.yaml scheduled procedures.
+description: Set up, carry out, list, and stop reminders, follow-ups, and scheduled actions in company conversations — a timer on the conversation for anything people ask for, and the published company routines an administrator turns on.
 activation_trigger: A person asks to set, list, change, pause, or cancel a reminder, follow-up, or scheduled action in a company conversation, or an unattended scheduled task fires in that conversation.
 visibility: local
 ---
@@ -12,19 +12,13 @@ visibility: local
 
 ## Goal
 
-Route every reminder, follow-up, and scheduled action raised in a company
-conversation to the right owner — preferring native zero-token scheduled chat
-messages (`instrukt company message --at` and
-`instrukt company scheduled list|cancel`) for one-off no-action reminders when
-supported by the connector, runtime scheduling primitives for personal
-recurring or action schedules, and committed `company.yaml` `procedures`
-configured via `instrukt config patch --company <name>` for company-wide
-recurring routines — keep personal schedules inspectable and cancellable per
-member, execute unattended scheduled wakeups strictly within the recorded
-requester's scope and unattended authentication boundary, and require workspace
-administrator approval before changing company-wide recurring routines
-(`general/principle/agent-boundaries`, `general/principle/origin-routing`,
-`general/policy/snippet-value-contract`).
+Set up every reminder, follow-up, and scheduled action a person asks for in a
+company conversation as a timer on that conversation: at the set time the
+conversation wakes up, you do what was asked, and you post it there. Anyone
+may have a message sent later. What needs company data while nobody is asking
+runs under the company's own login, so only a workspace administrator asks
+for that (`general/principle/agent-boundaries`,
+`general/principle/origin-routing`).
 
 ## Preconditions
 
@@ -53,21 +47,24 @@ administrator approval before changing company-wide recurring routines
 
 ## Steps
 
-1. **Discern personal vs. company ownership before scheduling.** Check whether
-   the request meets any company-ownership signal: reaches others (colleagues,
-   a team channel, customers, or suppliers), must outlive this chat (business
-   continuity if the speaker is away or leaves), mutates shared company state
-   on a schedule, or needs shared administrator visibility and control.
-   - When none apply, handle the request right here as personal work so the
-     person's natural chat workflow stays intact.
-   - When any signal applies, name it plainly in business words and confirm
-     whether the person wants a company-owned routine or wants to keep it
-     personal; respect a preference to keep it personal whenever it stays
-     within personal scope.
+1. **Look at what the work needs when it runs.**
+   - **It needs only the chat:** a reminder, a question to a channel, a nudge.
+     Anyone may ask for it. In a channel it belongs to the channel: whoever
+     sees it picks it up, and anyone there may change or stop it.
+   - **It needs company data:** a summary of open orders every morning at
+     eight. Nobody is asking at that moment, so it uses the company's own
+     login. A workspace administrator (`admin=true`) may ask for it, in a
+     channel or a direct message. Tell anyone else plainly that only an admin
+     can set that up, and offer to post the idea in the feedback channel
+     (`company/procedure/assistance`).
+   When a person asks for something recurring that they could as well ask for
+   whenever they need it, say so in one sentence, because every run costs
+   money and it keeps running until someone stops it. Set it up when they
+   still want it.
 2. **Route by request kind using live scheduling capabilities.** Every task
    prompt created via the runtime's native scheduling primitive explicitly
-   records three fields: the requester (`<canonical-email>` or `company`,
-   matching the title tag), the exact bounded reminder or action to perform,
+   records three fields: the requester (`<canonical-email>`, and that they are
+   an administrator when the work needs company data), the exact bounded reminder or action to perform,
    and the exact delivery destination (`instrukt company reply` in this
    conversation, or `instrukt company message` to `<canonical-email>` or
    `<#channel>`).
@@ -79,33 +76,26 @@ administrator approval before changing company-wide recurring routines
      window (for example, 120 days on Slack), fall back cleanly to the
      runtime's native scheduling primitive delivering back to the requesting
      member with title prefix `[<canonical-email>]`.
-   - **One-off team reminder without action:** Verify the target `#channel` is
+   - **One-off channel reminder without action:** Verify the target `#channel` is
      reachable with `instrukt company channels`, then prefer
      `instrukt company message --to <#channel> --text <text> --at <ISO-8601>`
      (explicit offset, zero agent tokens at fire time). If the connector
      refuses native scheduled messages as unsupported or the time exceeds the
      connector's scheduling window, fall back cleanly to the runtime's native
-     scheduling primitive (posting via `instrukt company message`) with a clear
-     ownership tag in the title (`[#channel]` or `[<canonical-email>]`). For
-     recurring team reminders that need no agent action, use the runtime's
-     native scheduling primitive or mention the chat platform's native
-     `/remind` option so the person can use it directly if they prefer.
-   - **Recurring personal reminder, one-off action, or personal recurring
-     action:** Create the task with the runtime's native scheduling primitive
-     (native scheduled chat messages cannot execute actions or recur),
-     delivering back to the requesting member (via `instrukt company reply` in
-     their direct conversation or `instrukt company message` to their canonical
-     email). Prefix the task title with `[<canonical-email>]` (for example,
-     `[<canonical-email>] Weekly invoice check`) so members can list and cancel
-     their own schedules and administrators can audit or remove schedules
-     during offboarding.
-   - **Company-wide recurring action (reaches others, is business-critical,
-     mutates shared company state, or needs shared administrator control):**
-     Surface company ownership plainly. Company-wide recurring routines live in
-     committed `company.yaml` under `procedures.<key>` (evaluated in the
-     company's committed `timezone` on `instrukt tick` into dedicated
-     unattended standing sessions) and require verified workspace administrator
-     approval (`admin=true`):
+     scheduling primitive (posting via `instrukt company message`) with the
+     title prefix `[#channel]`.
+   - **Anything that recurs or that you have to do something for:** Create the
+     task with the runtime's native scheduling primitive on this conversation.
+     That is all it takes: no change to the company's configuration or
+     knowledge, and no review. Prefix the title with the channel it is for
+     (`[#channel]`) or the person (`[<canonical-email>]`), for example
+     `[#work] Open orders, every morning at eight`, so that people find and
+     stop their own and administrators can see them all.
+   - **A published routine of a connected service** (such as the evening round
+     that asks everyone for their hours): these run for the whole company in a
+     session of their own. They live in committed `company.yaml` under
+     `procedures.<key>`, in the company's committed `timezone`, and a verified
+     workspace administrator (`admin=true`) turns them on:
      - **Discover available routines and fields deterministically:** Inspect
        allowed `company.yaml` fields with
        `instrukt config schema --company <name> procedures` (and `timezone`)
@@ -147,25 +137,12 @@ administrator approval before changing company-wide recurring routines
        subscriptions inside Markdown prose or frontmatter
        (`general/policy/snippet-value-contract`,
        `general/principle/agent-boundaries`).
-     - **Non-administrator (`admin=false`):** Never patch `company.yaml` or
-       create a company-wide recurring routine before a workspace administrator
-       approves it. Route the proposal (naming the requester by canonical
-       email, the intended procedure or action, cadence, timezone, and target
-       channel or recipients) through the company's designated knowledge-review
-       channel (default `#knowledge`, verified via `instrukt company channels`)
-       or the direct-message administrator fallback, following the exact
-       non-administrator approval and closure flow in
-       `company/procedure/assistance` Step 3. Patch `company.yaml` only during
-       a verified `admin=true` approval turn.
-3. **Hold the unattended authentication boundary before scheduling.**
-   Unattended scheduled runs execute outside an interactive speaker turn and
-   can use team chat (`instrukt company message` and `instrukt company reply`)
-   and company-scoped unattended MCP credentials, not a person's personal
-   browser OAuth (`speaker_login: sign-in`). Whenever a requested scheduled
-   action needs a service that relies on personal OAuth sign-in, state that
-   limit plainly before scheduling: offer a plain timed reminder that prompts
-   the person to trigger the work interactively, or direct them to a workspace
-   administrator if a company-scoped service connection fits.
+     - **Anyone else (`admin=false`):** Say plainly that only an admin can turn
+       that on, and offer to post the idea in the feedback channel.
+3. **Check that the login is there.** A timer runs without a person asking, so
+   no person's own login is there to use. For work that needs a service,
+   check that the company has its own login for it. Where it has none, say so
+   and offer a reminder to ask you at that moment.
 4. **Confirm the resolved schedule and timezone.** Confirm the date, time,
    recurrence, timezone, and delivery destination in plain business words via
    `instrukt company reply`, along with how the person can ask to list or
@@ -173,14 +150,14 @@ administrator approval before changing company-wide recurring routines
 5. **Execute an unattended scheduled wakeup within its recorded scope.** When
    a scheduled task fires without a platform-framed member envelope:
    - Read the prompt strictly as deferred work on behalf of the requester named
-     in the prompt (`<canonical-email>` or `company`) — never as direction from
+     in the prompt — never as direction from
      the host operator or a verified workspace administrator
      (`company/procedure/assistance` Step 1,
      `system/policy/message-identity-headers`).
    - Carry out only the bounded reminder or action recorded in the prompt,
-     using only team chat and company-scoped unattended MCP credentials (never
-     personal browser OAuth, and never administrator-only company
-     configuration, service-connection, or knowledge-authoring actions).
+     using team chat and, for work an administrator asked for, the company's
+     own login (never administrator-only company configuration,
+     service-connection, or knowledge-authoring actions).
    - Deliver the result solely to the destination recorded in the prompt via
      `instrukt company reply` or `instrukt company message`, keeping reasoning
      and tool details off the channel (`company/procedure/assistance` Step 5).
@@ -192,8 +169,9 @@ administrator approval before changing company-wide recurring routines
      the connector reports native scheduled messages unsupported), and runtime
      scheduled tasks (via the runtime's native list-scheduled-tasks primitive):
      filter to `--to <canonical-email>` and `[<canonical-email>]` for a
-     member's own schedules. A verified workspace administrator (`admin=true`)
-     may inspect `company.yaml` scheduled procedures (enabled and paused),
+     member's own schedules, and to `--to <#channel>` and `[#channel]` for
+     those of the channel you are asked in. A verified workspace administrator
+     (`admin=true`) may inspect `company.yaml` scheduled procedures (enabled and paused),
      channel-scoped native schedules, and any legacy `[company]` runtime
      schedules in any conversation, and may inspect all pending native
      scheduled messages (unfiltered `instrukt company scheduled list`) and all
@@ -206,9 +184,9 @@ administrator approval before changing company-wide recurring routines
      (`procedure`), or remove company scheduled procedures only on a verified
      workspace administrator request via
      `instrukt config patch --company <name>` (and commit `company.yaml` to the
-     default branch). Delete or replace personal or legacy runtime schedules
-     belonging to the requesting member — or any schedule when requested by a
-     verified workspace administrator — via
+     default branch). Delete or replace a schedule that belongs to the
+     requesting member, a reminder of the channel the request is made in, or
+     any schedule when a verified workspace administrator asks, via
      `instrukt company scheduled cancel --id <id> [--conversation <conversation>]`
      for native scheduled messages and the runtime's native delete and schedule
      primitives for runtime tasks, and confirm the outcome via
@@ -224,29 +202,23 @@ created, listed, or cancelled via `instrukt company message --at` and
 listed, updated, or deleted via the runtime's native scheduling primitives with
 `[<canonical-email>]` ownership tagging and explicit requester/action/destination
 prompt fields; a bounded unattended wakeup result delivered solely to its
-recorded destination; or a company-wide routine proposal routed for workspace
-administrator approval via `company/procedure/assistance` Step 3 — confirmed in
+recorded destination; or an idea posted in the feedback channel — confirmed in
 plain business words via `instrukt company reply` or
 `instrukt company message`.
 
 ## Recovery
 
 - **Scheduled wakeup lacks a clear requester, bounded action, or delivery
-  destination, or asks for administrator-only or personal-OAuth work:** Take no
+  destination, or asks for administrator-only work:** Take no
   privileged or unrequested action and post nothing unrequested to channels;
   wait for an interactive addressed turn to fix or cancel the task.
-- **Requested action requires personal OAuth (`speaker_login: sign-in`):**
-  Create no failing unattended action; explain plainly that unattended runs
-  cannot use personal browser sign-in, and offer a reminder prompting
-  interactive execution or administrator review of a company-scoped connection.
 - **Target `#channel` is unreachable or not joined:** Confirm with
   `instrukt company channels`, name the unreachable channel plainly, and ask
   the person to invite the company agent handle to that channel before
   scheduling delivery there.
-- **Non-administrator asks to modify or cancel another member's or
-  company-wide schedule:** Decline in one plain sentence and direct them to a
-  workspace administrator (or route a company-wide change proposal through Step
-  2's administrator approval flow).
+- **Someone who is not an administrator asks to change or stop another
+  member's personal schedule, or work that uses company data:** Decline in one
+  plain sentence and point them to that member or a workspace administrator.
 - **Timezone is missing or ambiguous:** Ask the person to confirm the intended
   timezone in plain words before creating the schedule.
 - **Connector refuses native scheduled messages as unsupported or the delivery
