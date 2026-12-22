@@ -352,6 +352,11 @@ impl TestEnv {
             "$1.[HOME]",
         );
         snapshots.add_filter(r"(instrukt-[a-zA-Z0-9_-]+)-[0-9a-f]{8}(\b)", "$1-[HOME]$2");
+        // A reading's size follows the length of this run's temporary paths.
+        snapshots.add_filter(
+            r"# This text is [\d,]+ characters",
+            "# This text is [SIZE] characters",
+        );
         let inherited = session
             .home
             .chars()

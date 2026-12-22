@@ -93,6 +93,16 @@ IDs reports each of them.
 
 ### Get
 
+- **Opening line.** Every read the command prints, whether of ids, of a closure
+  or of a domain, opens with the size of the text that follows, in characters:
+
+  ```text
+  # This text is <characters> characters, which may be more than your tool shows at once. Continue once you have read all of it: the rules you have not seen apply to your work too.
+  ```
+
+  An agent's tool may shorten what a command printed; the size tells the agent
+  whether it has the whole text. The text is always printed whole, in one read.
+  A jailed session's read through the guest command proxy carries no such line.
 - Every id resolves to its published file in the home; a project id resolves
   under `docs/project/<slug>/…`. A project
   id of another project is read from any location; no project flag is needed.

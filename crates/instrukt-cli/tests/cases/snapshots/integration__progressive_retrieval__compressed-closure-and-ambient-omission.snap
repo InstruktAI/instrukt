@@ -3,6 +3,7 @@ source: crates/instrukt-cli/tests/cases/progressive-retrieval.rs
 expression: "format!(\"PROJECT_CLOSURE\\n{}\\nSYSTEM_CLOSURE\\n{}\\nDIRECT_READ\\n{}\\nDEGRADED_CLOSURE\\n{}\",\nstdout(&env, &project_closure), stdout(&env, &system_closure),\nstdout(&env, &direct_read), stdout(&env, &degraded_closure),)"
 ---
 PROJECT_CLOSURE
+# This text is [SIZE] characters, which may be more than your tool shows at once. Continue once you have read all of it: the rules you have not seen apply to your work too.
 # instrukt docs get --closure: project/demo/procedure/run
 # Required reads (included): system/policy/extra, general, general/policy/doctrine, acme/policy/rules, project/demo/policy/local
 # Ambient system reads (omitted): system/policy/core, system/principle/ground
@@ -110,6 +111,7 @@ Text.
 Text.
 
 SYSTEM_CLOSURE
+# This text is [SIZE] characters, which may be more than your tool shows at once. Continue once you have read all of it: the rules you have not seen apply to your work too.
 # instrukt docs get --closure: system/procedure/audit
 # Required reads (included): system/policy/core, system/principle/ground
 
@@ -170,6 +172,7 @@ Text.
 Text.
 
 DIRECT_READ
+# This text is [SIZE] characters, which may be more than your tool shows at once. Continue once you have read all of it: the rules you have not seen apply to your work too.
 # instrukt docs get: acme/policy/rules
 
 ---
@@ -207,6 +210,7 @@ Text.
 Text.
 
 DEGRADED_CLOSURE
+# This text is [SIZE] characters, which may be more than your tool shows at once. Continue once you have read all of it: the rules you have not seen apply to your work too.
 # instrukt docs get --closure: project/demo/procedure/run
 # Required reads (included): system/policy/extra, general, general/policy/doctrine, acme/policy/rules, project/demo/policy/local
 # Ambient system reads (omitted): system/policy/core, system/principle/ground

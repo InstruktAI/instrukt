@@ -33,6 +33,10 @@ visibility: local
   procedures. Your global agent file names each published domain with the
   work that enters it and with that command; a snippet that always needs a
   domain names it in its `## Required reads` by its bare name.
+- **You have read a rule text when all of it has been in front of you, exactly
+  as the command printed it.** Tools may shorten long output to a preview or
+  leave a gap. You continue once you have read the remainder too, because the
+  rules you have not seen apply to your work as well.
 - **`instrukt docs` is the entry point for discovery, and always filtered.** Use
   `--domain`, `--areas` and the other filters; an unfiltered index floods the
   context. Retrieve before any task where missing context could alter
@@ -89,6 +93,11 @@ procedure. The rendering, not the files behind it, is what an agent reads: it
 leaves undelivered content out and resolves every reference, so the agent
 grounds in the current contract. External behavior is checked against its
 upstream authority when the task needs it.
+
+An agent that saw part of a text cannot tell which rule it missed, so it
+carries on with confidence and breaks that rule without noticing. The opening
+line of every documentation read states the text's size, which shows whether
+all of it arrived.
 
 A design is spoken before it is recorded, so when the recorded sources miss,
 a conversation may be the only place it exists; being dated and unreviewed,

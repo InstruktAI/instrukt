@@ -648,7 +648,7 @@ fn get(args: GetArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
     if !reading.delivered_ids.is_empty() {
         ctx.activity_subject = Some(reading.delivered_ids.join(","));
     }
-    ctx.out.text(&reading.text)?;
+    ctx.out.text(&reading.printed())?;
     if reading.unresolved {
         ctx.out.could_not(
             "a configured value in what was asked could not be resolved; the output says where",

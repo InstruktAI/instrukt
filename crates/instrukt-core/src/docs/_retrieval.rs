@@ -135,7 +135,7 @@ pub struct DomainRequest<'a> {
     pub access: ReadAccess,
 }
 
-/// The text `docs get` prints, whether a configured value in it could not be
+/// The text of what `docs get` reads, whether a configured value in it could not be
 /// resolved (the read then reports failure), and the canonical ids of the
 /// snippets whose bodies were delivered by this read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +143,34 @@ pub struct Reading {
     pub text: String,
     pub unresolved: bool,
     pub delivered_ids: Vec<String>,
+}
+
+impl Reading {
+    /// The reading as `docs get` prints it to an agent: a line stating its
+    /// size, then the text. The agent's tool may show less than was printed,
+    /// and only the size tells the agent so.
+    pub fn printed(&self) -> String {
+        format!(
+            "# This text is {} characters, which may be more than your tool shows at once. \
+             Continue once you have read all of it: the rules you have not seen apply to \
+             your work too.\n{}",
+            grouped(self.text.chars().count()),
+            self.text
+        )
+    }
+}
+
+/// `count` with a comma between each group of three digits.
+fn grouped(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 /// A retained phase belongs to the immutable todo, even when its slug changed.
@@ -1529,6 +1557,19 @@ fn elapsed_ms(started: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_printed_reading_opens_with_its_size_in_characters() {
+        let reading = Reading {
+            text: "\u{e9}".repeat(42_946),
+            unresolved: false,
+            delivered_ids: Vec::new(),
+        };
+        let printed = reading.printed();
+        let (opening, text) = printed.split_once('\n').unwrap();
+        insta::assert_snapshot!(opening, @"# This text is 42,946 characters, which may be more than your tool shows at once. Continue once you have read all of it: the rules you have not seen apply to your work too.");
+        assert_eq!(text, reading.text);
+    }
 
     fn entry(id: &str, scope: IndexScope, path: &str) -> IndexEntry {
         IndexEntry {
