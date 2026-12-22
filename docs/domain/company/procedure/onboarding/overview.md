@@ -30,7 +30,7 @@ goes through the same onboarding.
   stands. It gives one company its home, its knowledge, its messaging and its
   services, and proves business assistance
   (`company/procedure/assistance`). Software building for a company is
-  a later addition the operator asks for (step 11); baseline onboarding never
+  a later addition the operator asks for (step 12); baseline onboarding never
   raises it.
 
 A service the company works with may need setting up for the company before
@@ -66,10 +66,10 @@ this procedure names none.
 ## Steps
 
 **Routes.** Onboarding a company, or bringing an onboarded one in line, runs
-steps 1 to 10 in order, skipping what already stands. Connecting or repairing
+steps 1 to 11 in order, skipping what already stands. Connecting or repairing
 an onboarded company's services runs step 6, then steps 7 and 8, then step 9
-for the services it touched, then step 10. Turning on software building for an
-onboarded company runs step 11, then step 7, then step 10.
+for the services it touched, then step 11. Turning on software building for an
+onboarded company runs step 12, then step 7, then step 11.
 
 1. **Explain usage and take the intake.** Tell the operator in one plain
    sentence that every message the company's assistant answers uses the AI
@@ -93,6 +93,8 @@ onboarded company runs step 11, then step 7, then step 10.
    - Where do its people talk to each other: which messaging app, and which
      workspace there?
    - Which services do you use?
+   - What does the company expect of everyone who works there, from their first day: when
+     hours are due, how to report being ill, who to ask for what?
    - Where is the company's public line — what information can be shared with
      outsiders (such as on a website or help desk), and what stays internal?
    - Does the company already have existing material (handbooks, policies,
@@ -135,7 +137,7 @@ onboarded company runs step 11, then step 7, then step 10.
      completes the creation it recorded.
    - **Automatic review is withheld for the home.** The report names what
      this computer is missing for it. Correct it through platform onboarding,
-     or carry it to step 10 as open.
+     or carry it to step 11 as open.
 
    Where the repository was created and the company's GitHub administrator
    is not a member of the owning organisation, GitHub has sent them an
@@ -146,7 +148,7 @@ onboarded company runs step 11, then step 7, then step 10.
    worktree of the company repository, keeping the serving home on its reviewed
    default branch (`general/policy/commits`). Use the ordinary project position,
    index and optional schema under `general/spec/snippet-authoring-schema`.
-   Record the company's purpose, work, each person's business function and area
+   Record the company's purpose, work, what it expects of its people, each person's business function and area
    ownership, documented service routes and access rules there. Identify every
    area owner in company knowledge by canonical email address — recording who
    owns business operations, HR, accounts, and platform administration — so the
@@ -299,14 +301,14 @@ onboarded company runs step 11, then step 7, then step 10.
    every adopted project's checkout holds its default branch, and you remove
    the unsubmitted one-off worktree (`general/policy/shared-machine-resources`).
    Where the head cannot be integrated yet, keep the reviewed worktree and
-   report it as open in step 10. The proof of step 9 runs on the home once it
+   report it as open in step 11. The proof of step 9 runs on the home once it
    holds the knowledge.
    The integrator reproduces and checks the root entrypoint only. Skill/catalog updates come from the
    compatible released shared publication workflow under the bounded writer
    contract in `general/policy/commits`. Arrange that target's source conversion
    and workflow adoption with its owner before replacing its previous outputs;
    inspect its actual Actions result and installed output after publication.
-   A missing identity or source finding stays open in step 10 with the prior
+   A missing identity or source finding stays open in step 11 with the prior
    outputs preserved. This procedure grants no writes to another company's
    repository and imposes no all-company release gate.
 9. **Prove that a person is answered.** For a public endpoint, verify that
@@ -314,7 +316,7 @@ onboarded company runs step 11, then step 7, then step 10.
    the protected route in both directions. Run each kind's setup checks in
    every installed scope with the company and its approvers. A valid
    declaration alone cannot establish provider access. Report a missing
-   grant or failed check in step 10 and keep that route out of service
+   grant or failed check in step 11 and keep that route out of service
    until the check passes. With a person of the company present, have
    them address the agent where they talk, and read:
    - the answer arrives in the same conversation and nowhere else;
@@ -339,12 +341,17 @@ onboarded company runs step 11, then step 7, then step 10.
    Any other outcome is corrected and that part of the proof repeated before
    the company's people start (`general/policy/grounding`, confirmation is
    reserved for inspected claims).
-10. **Report to the operator.** In their words: the company's home and its
+10. **Welcome the company's people.** Once the proof stands, ask the operator or the
+    company's administrator whether everyone can be welcomed now. On their yes, run
+    `company/procedure/onboarding/person` for every member of the workspace, so each of them
+    has their accounts, knows what the company expects of them and has the links to start.
+    Someone who joins later is welcomed the same way by the company's agent.
+11. **Report to the operator.** In their words: the company's home and its
     repository, and whether the repository was created or already existed;
     the messaging and its state; each service's outcome from
     `company/procedure/onboarding/service-connection`; each outcome of
-    step 9; and every step still open with what it waits on.
-11. **Turn on software building.** Run this when the operator asks for
+    step 9; who was welcomed; and every step still open with what it waits on.
+12. **Turn on software building.** Run this when the operator asks for
     software or apps to be built for an onboarded company. Skip each part
     that already stands, so running it again changes nothing more.
     - **Where the company's software lives.** Ask the operator which GitHub
@@ -385,7 +392,8 @@ onboarded company runs step 11, then step 7, then step 10.
   handed to its repository's integrator, or reported as open.
 - The company's messaging connector declared and connected, or reported as
   unfinished, and its services declared.
-- The proof of step 9 and the report of step 10.
+- The company's people welcomed, each with their accounts and first instructions.
+- The proof of step 9 and the report of step 11.
 - When software building is turned on: the company's software organisation
   recorded in its knowledge and the coding assistant's connector declared.
 
@@ -413,6 +421,7 @@ onboarded company runs step 11, then step 7, then step 10.
 
 ## See Also
 
+- [company/procedure/onboarding/person](person.md)
 - [company/procedure/onboarding/service-connection](service-connection.md)
 - [company/procedure/onboarding/services/overview](services/overview.md)
 - [company/procedure/hosting](../hosting.md)

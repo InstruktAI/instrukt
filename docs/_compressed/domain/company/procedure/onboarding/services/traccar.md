@@ -1,35 +1,35 @@
 ---
-source_sha256: 96a50447fd76199eb01bc0aeb5f0d2e2a660ac8774c7f3343664c5dc07fa5c64
+source_sha256: 90c4ae1e02ade25dde17ded5194b43d9ccfc5c772e6583f7dba6773daf75ccd2
 model: claude-opus-5-6
 ---
 - MUST read company/procedure/onboarding/services/overview.
 - goal = people of the company who choose to have their phone record where they worked; company's unattended round turns that into proposed hours; one Traccar server serves every company, a company reaches its own phones only.
-- preconditions = platform operator runs it (needs Traccar administrator, company secrets, company ERPNext administration); shared Traccar runs with MCP server on and its deployment deletes old locations and those of removed phones; company ERPNext connected (`company/procedure/onboarding/services/erpnext`), people have staff records with logins.
+- preconditions = platform operator runs it (needs Traccar administrator, company secrets, company ERPNext administration); shared Traccar runs with MCP server on and its deployment looks up addresses itself, deletes old locations and those of removed phones, and runs phone sync of step 5; company ERPNext connected (`company/procedure/onboarding/services/erpnext`), people have staff records with logins.
 
 ## Steps
 
-1. MUST give each company its own public HTTPS phone address -- company can move servers without touching a phone; name neutral, visible to anyone, NEVER tells which company it serves.
+1. MUST give company its phone address `https://<company>.traccar.instrukt.ai/` (company's key, as every service of a company has its address); add name to deployment's public route for phones -- name per company lets it move to another server without touching a phone.
 2. MUST as administrator create ordinary Traccar user: unlimited devices, no administrator, manager or server rights -- such a user sees its own phones only ([user management](https://www.traccar.org/user-management/)); as that user request token with expiry years ahead (without one it ends after a week); store `Bearer <token>` in company home's secrets; administrator's own login stays with the deployment.
-3. MUST declare through `company/procedure/onboarding/service-connection`: `mcp.traccar` with `url: https://<traccar-host>/api/mcp`, `description: Places recorded by people's phones, read by the unattended hours round only. Phones send to https://<phone-address>/.`, `login: ${TRACCAR_LOGIN}`.
+3. MUST declare through `company/procedure/onboarding/service-connection`: `mcp.traccar` with `url: https://<traccar-host>/api/mcp`, `description: Places recorded by people's phones, read by the unattended hours round only.`, `login: ${TRACCAR_LOGIN}`.
 - declaration carries no `speaker_login` -> no conversation with a person reads anyone's places, administrators included; only unattended work can (`general/principle/agent-boundaries`).
-- description = where the company's agent finds the phone address for an invitation.
-4. MUST give company's ERPNext declaration a `login` of its own (company's unattended ERPNext user) next to `speaker_login: sign-in` -- round reads staff records, hours, customers, projects and tasks with it.
-5. MUST make a random code of at least 16 characters per person; as company's Traccar user register device with code as `uniqueId` and neutral `name` (unregistered phone is refused); write same code into person's ERPNext staff record field `attendance_device_id` -- joins phone to person without Traccar holding a name.
-- code lets its holder report places as that person -> appears in no chat, document or log.
+4. MUST give company's ERPNext declaration a `login` of its own (company's unattended ERPNext user) next to `speaker_login: sign-in` -- round reads staff records, hours, customers, projects and tasks with it, phone sync writes codes, so this user may change staff records (`HR User`).
+5. MUST add company to phone sync: its ERPNext address and the two logins of steps 2 and 4 into sync's secret in the deployment -> every active staff record with a login gets a random code in `attendance_device_id` within minutes and a Traccar phone with that code, named by staff record ID; unknown phone refused; Traccar holds no person's name.
+- code lets its holder report places as that person -> appears only in that person's own invitation.
 6. MUST set company `timezone` and add the round to `procedures` with its advised schedule; `instrukt docs index --areas procedure --domain erpnext` lists it and the invitation procedure.
-7. MUST prove: administrator asks company's agent to invite one person; proven when that phone shows online in Traccar and next round sends a proposal for a real visit.
+7. MUST prove: administrator asks company's agent to invite one person, or to welcome everyone, which includes the invitation (`company/procedure/onboarding/person`); proven when that phone shows online in Traccar and next round sends a proposal for a real visit.
 
 ## Removing a person or a company
 
-- person: MUST delete device in Traccar and clear code in staff record; Traccar keeps places of a deleted device, deployment's clean-up removes them.
-- company: delete its devices first, then its user, then declaration, secret and round.
+- person: staff record marked as left -> phone loses access within minutes, phone and places deleted a week later; clearing `attendance_device_id` does same for one code and gives person a new one.
+- company: take out of phone sync first, then delete its phones and user, then declaration, secret and round.
 
 ## Outputs
 
-- outputs = Traccar user and phone address, token in company secrets; `mcp.traccar`, ERPNext `login`, `timezone` and round in committed `company.yaml`; registered device and staff-record code per person who may join.
+- outputs = Traccar user and phone address, token in company secrets; `mcp.traccar`, ERPNext `login`, `timezone` and round in committed `company.yaml`; Traccar phone and staff-record code per person with a login.
 
 ## Recovery
 
 - server answers 401 -> it takes a token, not name and password; replace expired | revoked token in company secrets.
-- phone refused | never appears -> code not registered or differs from invitation; compare device `uniqueId` with staff record.
-- proposal shows another person's day -> two staff records or two phones share one code; give each person a new code and invite again.
+- staff record with login gets no code -> phone sync restarts repeatedly while a company's ERPNext or Traccar refuses it, log names refusal; correct that login.
+- phone refused | never appears -> its code differs from staff record, usually because person got a new one; invite again.
+- proposal shows another person's day -> two phones share one code; clear it in staff record, wait for new one, invite again.
