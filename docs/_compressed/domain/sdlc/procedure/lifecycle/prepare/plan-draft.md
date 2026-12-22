@@ -1,6 +1,6 @@
 ---
-source_sha256: 5c703a79373bab533b867faa72057619e7892e0f65ddd9d6a3d14bd6ec65c756
-model: gemini-4-neon
+source_sha256: e2c9feb8ef2eeb4bd1090d198dc8048b19aaf08abbee5a615a3d4c4676f2f787
+model: claude-opus-5-6
 ---
 - goal = optional specialist procedure invoked when coordination, multi-session resumption or complex cross-cutting work genuinely earns a formal `implementation-plan` (on the standard route, continuing engineering owner works directly from discovery and thin-slice proof in `<slug>/work`, `sdlc/procedure/lifecycle/overview`); load specialist policies (`sdlc/policy/testing`, `sdlc/policy/quality-predicate-registry`, `sdlc/policy/no-semantic-validators`, `sdlc/policy/code-quality-practices`, `sdlc/policy/definition-of-done-lanes`) on demand for touched surfaces.
 - outcome = concise falsifiable `implementation-plan` from approved intent and any optional `architecture` + pending design snippets in `<slug>/work` giving clear boundaries, owners, architectural-cost reasoning and first thin-slice proving step without micromanaging implementation details (`sdlc/policy/preparation-artifact-quality`), or propose/create dependent child work items when step 2 finds multiple independently shippable product outcomes.
@@ -25,7 +25,7 @@ model: gemini-4-neon
 - MUST read resolved approved intent: independently reviewed/approved `prd` for feature, `input` for change/bug; seeded plan's Intent & scope = claim to check against input.
 - MUST read `instrukt todo artifacts read {slug} architecture` if present, else skip reason; actual design content in pending domain-spec/design-doc snippets in `<slug>/work`.
 - MUST read `instrukt todo artifacts read {slug} input`: authorized product intent feature/change, reported concern not agent-added cause/remedy for bug; supplied plan/input technical hypotheses allowed, unsupported business constraints not approved.
-- MUST read `instrukt todo artifacts read {slug} diagnosis` when present (bug carries it); verified code-grounded root cause/causal mechanism only; derive fix removing cause and verification proving gone from diagnosis root-cause section and code, not re-derive; consume like architecture, no further kind-specific branching for reading; shared-contract root implementation census = complete starting denominator, account for every entry even if no edit.
+- MUST read `instrukt todo artifacts read {slug} diagnosis` when present (bug carries it); verified code-grounded root cause/causal mechanism only; derive fix removing cause and verification proving gone from diagnosis root-cause section and code, not re-derive; consume like architecture, no further kind-specific branching for reading; shared-contract root's affected sites = complete starting denominator, account for every site even if no edit.
 - MUST read `instrukt todo artifacts read {slug} investigation` when present (bug carries it) for evidence substrate (repro, avenues walked, observations), plan consumes diagnosis not investigation.
 - MUST read affected code, adjacent patterns/similar implementations; filtered `instrukt docs index --areas policy,spec` (+ `--domain <domain>` to narrow); every task output satisfies DoD gates.
 - MUST walk governing-contract entrypoints before drafting (`sdlc/policy/preparation-artifact-quality`); reference approved architecture's Governing contracts section if present, otherwise plan supplies it.
@@ -43,7 +43,7 @@ model: gemini-4-neon
 
 ### 1c. Situate premise in todo landscape
 
-- MUST fresh derivation only for `change`/`bug`, feature already intake (`sdlc/procedure/lifecycle/prepare/intake`); broader unrelated overlap not same-defect duplicate (retired earlier in `sdlc/procedure/lifecycle/prepare/diagnose`).
+- MUST fresh derivation only for `change`/`bug`, feature already intake (`sdlc/procedure/lifecycle/prepare/intake`); broader unrelated overlap not same-defect duplicate (retired earlier at entry audit, `sdlc/policy/todo-creation-discipline`).
 - MUST scan only active and prepared-unclaimed todos (`instrukt todo list`), exclude delivered/removed/icebox; slug then `input`, deeper artifacts only genuinely related.
 - direction = precedence default, intent overrides.
 - premise yields -> descope overlap, note boundary Intent & scope; true intent duplicate surface human not silent continuation/drop.
@@ -72,7 +72,7 @@ model: gemini-4-neon
 ### 2c. Blast radius before drafting
 
 - MUST follow `sdlc/procedure/blast-radius-discovery` for every intended changed file, ground surface/test adjacency in verified candidates; Blueprint unavailable -> name gap in plan/manual exploration; stale answer still use with named range checked per procedure; never silently skip.
-- MUST shared-contract bug also seed owner and every producer/entry path/consumer in diagnosis implementation census, not just expected edited files; reconcile every entry (how uses single owner | why change | evidence-backed independence leaves untouched); horizon reported bug, consolidate rule into established owner/adapt existing consumers = causal completion, moving adjacent owner's rule into bug context = scope/ownership creep.
+- MUST shared-contract bug also seed owner and every producer/entry path/consumer diagnosis records as affected site, not just expected edited files; reconcile every site (how uses single owner | why change | evidence-backed independence leaves untouched); horizon reported bug, consolidate rule into established owner/adapt existing consumers = causal completion, moving adjacent owner's rule into bug context = scope/ownership creep.
 
 ### 2d. Reserve scenario test bindings before tasks
 
@@ -115,8 +115,8 @@ model: gemini-4-neon
 
 ### 3c. Bug scope clamp (kind == bug)
 
-- MUST remove `diagnosis#mechanism` where diagnosed (reproducing site + shared-contract implementation census) with smallest change, scenario-bound regression unless project opts out per `sdlc/policy/testing`; `diagnosis#family-census` remains diagnosis record, outside-boundary family sites excluded unless own evidence (`sdlc/concept/defect-evidence`, family site).
-- MUST every task trace to mechanism removal except permitted structural deepening; strike guards for undiagnosed causes (extra validation, defensive defaults/fallbacks), adjacent refactors, new capability or scenarios beyond single regression; same-prepare authored snippet/scenario grants no scope; diagnosis and input symptom sole bug scope authorities (`sdlc/policy/definition-of-done-lanes`).
+- MUST remove diagnosed cause where diagnosis places it (reproducing site + every recorded affected site for shared-contract root) with smallest change, scenario-bound regression unless project opts out per `sdlc/policy/testing`; family site noted in diagnosis stays a record there, outside plan, enters lifecycle only on own evidence (`sdlc/concept/defect-evidence`, family site).
+- MUST every task trace to cause removal except permitted structural deepening; strike guards for undiagnosed causes (extra validation, defensive defaults/fallbacks), adjacent refactors, new capability or scenarios beyond single regression; same-prepare authored snippet/scenario grants no scope; diagnosis and input symptom sole bug scope authorities (`sdlc/policy/definition-of-done-lanes`).
 - MUST state post-fix operation observable outcome/effects under diagnosed triggers; unsupported by settled diagnosis -> return gap to diagnosis not narrower outcome; unresolved reported concern recorded undelivered, follow-up name no discharge.
 - MAY structural ratchet direct-path deepening only all five conditions (`sdlc/policy/definition-of-done`); other structural work out of scope, deferral with reason.
 - regression scenario = ONLY bug scenario authoring: no matching owning feature-spec scenario -> exactly one pending `Given / When / Then` encoding reported symptom, nothing adjacent/speculative; matching failing situation and outcomes -> use existing single binding; happy path cannot bind different failure; contract-defining declaration with no bindable scenario (`sdlc/policy/testing`) -> no test/scenario.
@@ -128,7 +128,7 @@ model: gemini-4-neon
 
 - MUST ground plan's design economy explicitly before finalizing:
   - Smallest working extension & falsifying experiment: name nearest existing end-to-end operation in repo, precise missing capability, every new durable store/protocol/recovery obligation and why existing owner cannot absorb it, rejected smaller working extension, and first executable thin-slice experiment proving hardest seam before broad expansion (`sdlc/policy/preparation-artifact-quality`).
-  - Reuse & duplication check: verify against `referenced-paths` (and any diagnosis implementation census) that no task re-derives/mirrors/re-implements logic an existing symbol or project home already provides; extract once and reuse.
+  - Reuse & duplication check: verify against `referenced-paths` (and any affected sites diagnosis records) that no task re-derives/mirrors/re-implements logic an existing symbol or project home already provides; extract once and reuse.
   - Triggered surface risks: briefly note how plan satisfies only specialist obligations actually triggered by changed surfaces (tests/scenario bindings, security boundaries, config surface, schema forward migrations, ADR discipline, process-change authority); omit untriggered surfaces; NEVER add a task solely to satisfy a checklist.
 
 ### 4a. Standing-agent event subscriptions

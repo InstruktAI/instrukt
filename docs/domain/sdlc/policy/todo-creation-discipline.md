@@ -285,7 +285,7 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
 
 - **A worker's observation is decided by the session that governs it.** A
   worker is a session executing one job for a governing session it reports back to: a
-  builder, reviewer, verifier, or diagnosis peer. What it notices
+  builder, reviewer, verifier, or consulted peer. What it notices
   outside that job reaches the governing session as an observation — what it
   saw, where, and how it came to see it — through the channel its own
   procedure names, or else in its final report. The governing session decides
@@ -317,8 +317,8 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   apart from them: each transition with its evidence, the alternatives checked,
   and what remains unknown, or the statement that the cause is not established.
   Filing does not require a completed diagnosis. An account that is present lets
-  preparation confirm it against its sources and spend no peer on what the
-  filing already settles (`sdlc/procedure/lifecycle/prepare/diagnose`).
+  the investigation open its sources and build on what they show
+  (`sdlc/procedure/lifecycle/prepare/diagnose`).
 
 - **Every durable todo record honors public-surface privacy from its first
   write.** Keep slugs, titles, `input`, observations, comments, and artifacts
@@ -334,9 +334,8 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   file leaves the claim agent-originated; it still owes evidence.
 
 - **Preparation decides.** The filer establishes that its evidence exists and
-  does not classify the claim. Preparation judges it before spending further
-  work — diagnose triage for a bug (`sdlc/procedure/lifecycle/prepare/diagnose`),
-  the entry audit for any other kind — by opening a cited occurrence's address
+  does not classify the claim. Preparation judges it at the entry audit, before
+  spending further work, by opening a cited occurrence's address
   and confirming it shows the claimed defect in real use, or by confirming each
   step of a cited dangerous path against current sources: the actor holds that
   access, the surface permits that act, any real-use input is shown, and the
@@ -487,8 +486,11 @@ The terms below are defined in `sdlc/concept/defect-evidence`.
   checks are not equivalent and do not all occur at creation:
   - `feature` — intake reconciles the broader todo landscape before scoping
     (`sdlc/procedure/lifecycle/prepare/intake`).
-  - `bug` — diagnose triage retires an exact-defect duplicate before
-    investigation (`sdlc/procedure/lifecycle/prepare/diagnose`); plan drafting
+  - `bug` — the entry audit retires an exact-defect duplicate before
+    investigation: another bug todo with the same root symptom, not merely the
+    same file or area. The todo that is further along survives; between equals,
+    the earliest created, then the lexically first slug. The survivor's `log`
+    or live claimant receives any observation it lacks. Plan drafting
     later handles broader overlap (`sdlc/procedure/lifecycle/prepare/plan-draft`).
   - `change` — plan drafting handles broader overlap before planning
     (`sdlc/procedure/lifecycle/prepare/plan-draft`).
@@ -727,7 +729,7 @@ a guard filed as a `change` adds the same conjectural code a bug fix would.
 
 Kind routes the work, and evidence cannot choose it: a real failure proves that
 something happened, never that a contract forbids it. The bug lane spends an
-independent diagnosis on finding why behavior departs from its contract; when
+diagnosis and its challenge on finding why behavior departs from its contract; when
 no contract states the wanted behavior, that diagnosis rediscovers the gap and
 the work still needs the contract authored first, as a change does. Naming the
 violated contract at filing makes that difference visible before the lane is

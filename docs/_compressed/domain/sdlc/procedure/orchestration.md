@@ -1,6 +1,6 @@
 ---
-source_sha256: 0dbab95c353cea1597bb925381174cc92d4ab4b373a4144d982f8a1856ed2d42
-model: gemini-4-neon
+source_sha256: 2bb6d0455d00adf8c22da6dc415750fd5a49d6ee202d0ea2cb2f3a4529b672de
+model: claude-opus-5-6
 ---
 ## Dispatch Rules
 - MUST classify change for reviewer selection only, never in brief: code, mixed code/docs, directive docs and other substantive changes -> stronger; docs changing what snippet establishes but directing no agent differently -> lighter (`general/policy/documentation-discipline`); reviewer sizes review from diff (`sdlc/procedure/lifecycle/review`).
@@ -25,7 +25,7 @@ model: gemini-4-neon
 ## Continuing vs. Starting Fresh
 - MUST every new round reserve first with `instrukt todo attempt`, reporting retained `prior_session` and resolved selection.
 - MUST continue via attempt -> `instrukt todo bind` new attempt to `prior_session` + recorded shared placement BEFORE configured child messaging sends new brief, whenever prior present, reachable same runtime, matches resolved selection, current orchestrator can continue with native result delivery to itself (not former claim holder), AND round is producer follow-up (`architect`, `planner`, `builder`) | reviewer finding-closure re-check (`prd-reviewer`, `architecture-reviewer`, `plan-reviewer`, `build-reviewer`) with ALL target changes only addressing that reviewer's findings (no unrelated edits/substantive scope or design rewrite), loop not deadlocked, brief re-review coordinates per Dispatch Rules (`general/principle/session-lifecycle`).
-- MUST every other admitted round start fresh: attempt -> configured delegation -> immediately `instrukt todo bind` new native child id + recorded placement if any; default attempt 1, roles outside list (`diagnoser`), confirmed unusable/former-orchestrator `prior_session` chosen before bind, changed selection, reviewer unrelated edits/substantive scope or design rewrite, deadlocked review loop.
+- MUST every other admitted round start fresh: attempt -> configured delegation -> immediately `instrukt todo bind` new native child id + recorded placement if any; default attempt 1, roles outside list, confirmed unusable/former-orchestrator `prior_session` chosen before bind, changed selection, reviewer unrelated edits/substantive scope or design rewrite, deadlocked review loop.
 - MUST mid-attempt recovery (missing stamp | bounded recovery stopped turn) continue active attempt directly via configured child messaging, no new reserve.
 ## Terminal Child Cleanup
 - MUST handoff clear scheduled reply check (`general/procedure/ai-to-ai-operations`), execute `instrukt todo update <slug> --unclaim` and confirm outcome; next owner waits claim release not session end; unfinished human conversation retains session never claim; refused release unresolved.

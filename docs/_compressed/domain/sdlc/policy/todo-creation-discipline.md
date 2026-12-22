@@ -1,6 +1,6 @@
 ---
-source_sha256: 42f69e0b6d45417f22fac046883e2e2598d6cbcfdf40b0eea08d15d168856cd0
-model: gemini-4-neon
+source_sha256: 45480f9567ea67e24748f63f31d1afe4178f2be2db1c7b3f41525f11af8a5d37
+model: claude-opus-5-6
 ---
 - MUST apply configured action values to identified assignment and session.
 
@@ -60,14 +60,14 @@ model: gemini-4-neon
 ## Ground every defect claim in evidence
 
 - terms = `sdlc/concept/defect-evidence`.
-- worker = session executing one job for governing session it reports to (builder/reviewer/verifier/diagnosis peer); MUST send outside-job observation (what, where, how seen) via procedure channel | final report, governing session decides per standard; build entries and verifier pre-existing observations decided by continuing engineering owner (`todo-owner`) directly (`sdlc/procedure/lifecycle/work/deferrals`): deciding them, and creating or filing what this policy admits, happens before finalization.
+- worker = session executing one job for governing session it reports to (builder/reviewer/verifier/consulted peer); MUST send outside-job observation (what, where, how seen) via procedure channel | final report, governing session decides per standard; build entries and verifier pre-existing observations decided by continuing engineering owner (`todo-owner`) directly (`sdlc/procedure/lifecycle/work/deferrals`): deciding them, and creating or filing what this policy admits, happens before finalization.
 - defect = observed contradiction of current contract (snippet without pending ownership | declared outcome of misbehaving surface); fix restores contract and corrects contradictory lower text; bug report names contract and contradiction; no current expected-behavior contract -> not defect even if real failure, `change` via `instrukt todo create --kind change --approved` only if wanted, otherwise no filing; evidence shows occurrence, contract shows wrongness.
 - MUST any filed defect or defense premise cite occurrence | dangerous path, file by kind: defect via `general/procedure/bug-reporting`, defense as work it is; neither -> observation remains with holder.
-- MUST bug report separate observations/addresses first from causal account (each transition/evidence, alternatives checked, unknowns | cause not established); completed diagnosis not required; existing account -> preparation confirms sources, no peer for already settled facts (`sdlc/procedure/lifecycle/prepare/diagnose`).
+- MUST bug report separate observations/addresses first from causal account (each transition/evidence, alternatives checked, unknowns | cause not established); completed diagnosis not required; existing account -> investigation opens its sources and builds on what they show (`sdlc/procedure/lifecycle/prepare/diagnose`).
 - MUST every durable todo record (slugs, titles, `input`, observations, comments, artifacts) stay within destination privacy boundary from first write (`system/policy/public-surface-privacy`).
 - MUST consider eventual reflection before creating even held record; unsafe disclosures -> `general/procedure/exposure-response` before filing.
 - human's own-word request = authorized intent, not defect claim; file by content, preparation recovers from creating session, never retire for missing defect evidence; human acknowledgment of agent filing proposal stays agent-originated, owes evidence.
-- MUST filer establish evidence exists, not classify; preparation judges before further work (bug diagnose triage `sdlc/procedure/lifecycle/prepare/diagnose`, other kinds entry audit): open occurrence address and confirm claimed defect in real use | confirm each dangerous path step against current sources (actor has access, surface permits act, any real-use input shown, consequence meets bar); evidence holds -> process, absent/fails check -> retire; preparation confirms cited evidence, never supplies missing filing evidence.
+- MUST filer establish evidence exists, not classify; preparation judges at entry audit before further work: open occurrence address and confirm claimed defect in real use | confirm each dangerous path step against current sources (actor has access, surface permits act, any real-use input shown, consequence meets bar); evidence holds -> process, absent/fails check -> retire; preparation confirms cited evidence, never supplies missing filing evidence.
 
 ## Audit at preparation entry
 
@@ -83,7 +83,7 @@ model: gemini-4-neon
 - MUST repair before retire: correct project, docs, dependencies, repairable operational omissions in place, also input for agent-originated no-human-lineage; human-lineage discrepancy returns to origin, never downstream rewrite; retire only confirmed duplicate, owner uncorrectable in place, process intent defensible by neither authorized intent nor principles, defect claim lacking grounding evidence and human request, input with no defensible intent, no actionable continuation; human-owned consequence returns only that consequence to owner, technical process intent agent-owned; scheduling/`hold` do not decide validity.
 - MUST re-compare cleared human-lineage `input` only on material new input version, changed direction read-only under same origin rule (attended intake refinement -> `prd-reviewer` checks delta once against authorizing conversation without repeating original entry comparison); derived requirements/architecture/plan changes leave comparison intact.
 - MUST `todo-owner` confirm starting kind by same outcome test from entry-audit evidence before dispatch incl fast-track; revisit on preparation mismatch; observable behavior decides doc duty, complexity/blast radius engineering depth, neither alone needs product decisions; route correction preserves intent and cleared origin comparison, intent discrepancy follows origin path above.
-- MUST deeper landscape at kind's actual phase, not equivalent creation checks: `feature` intake broader reconciliation before scoping (`sdlc/procedure/lifecycle/prepare/intake`); `bug` diagnose triage exact-defect duplicate before investigation (`sdlc/procedure/lifecycle/prepare/diagnose`), later plan drafting broader overlap (`sdlc/procedure/lifecycle/prepare/plan-draft`); `change` plan draft broader overlap before planning (same plan-draft); `task` bounded entry audit only, deep task landscape not implemented.
+- MUST deeper landscape at kind's actual phase, not equivalent creation checks: `feature` intake broader reconciliation before scoping (`sdlc/procedure/lifecycle/prepare/intake`); `bug` entry audit retires exact-defect duplicate before investigation (another bug todo with same root symptom, not merely same file/area; further-along todo survives, between equals earliest created, then lexically first slug; survivor's `log` or live claimant receives any observation it lacks), later plan drafting broader overlap (`sdlc/procedure/lifecycle/prepare/plan-draft`); `change` plan draft broader overlap before planning (same plan-draft); `task` bounded entry audit only, deep task landscape not implemented.
 
 ## Reconcile a flagged live todo
 

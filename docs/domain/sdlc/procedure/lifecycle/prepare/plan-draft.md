@@ -97,8 +97,8 @@ Read the full context before writing anything:
   the code — reference the diagnosis's root-cause section as the grounding rather
   than re-deriving the cause. Consume it exactly as `architecture` is consumed when
   present; no kind-specific branching beyond reading the artifact. When the root
-  implicates a shared contract, its implementation census is the complete starting
-  denominator for the plan's technical change surface: every listed implementation
+  implicates a shared contract, its affected sites are the complete starting
+  denominator for the plan's technical change surface: every listed site
   must be accounted for even when only some require edits.
 - `instrukt todo artifacts read {slug} investigation` — when present (a `bug` carries
   this). The evidence substrate behind the diagnosis: reproduction, avenues walked,
@@ -166,7 +166,7 @@ Applies only on fresh derivation, for `change` and `bug` — a
 before it ever reaches this phase. Before drafting, compare this premise
 against the existing todo landscape: the same collecting discipline intake
 applies, pointed at the todo list instead of the domain, and distinct from a
-`bug`'s diagnosis (`sdlc/procedure/lifecycle/prepare/diagnose`)
+`bug`'s entry audit (`sdlc/policy/todo-creation-discipline`)
 (which retires an exact-defect duplicate earlier in the lifecycle, before this
 phase runs) — this step catches broader scope overlap with _unrelated_ todos,
 not same-defect duplicates.
@@ -298,9 +298,9 @@ exploration; a stale answer is still used, with its named range checked as that
 procedure describes; never silently skip the step.
 
 For a bug whose diagnosis identifies a shared-contract root, seed discovery also from
-the contract owner and every producer, entry path, and consumer in the diagnosis's
-implementation census — not only from files already expected to change. Reconcile
-the intended change surface against every census entry: name how it uses the single
+the contract owner and every producer, entry path, and consumer the diagnosis
+records as an affected site — not only from files already expected to change. Reconcile
+the intended change surface against every such site: name how it uses the single
 owner, why it must change, or why its evidence-backed independence leaves it untouched.
 The outcome horizon remains the reported bug; widening the technical surface enough
 to consolidate the rule into its established owner and adapt existing
@@ -540,15 +540,14 @@ the briefing instead.
 
 ### 3c. Bug-scope clamp (kind == bug)
 
-A bug plan removes the diagnosed mechanism (`diagnosis#mechanism`) where the
+A bug plan removes the diagnosed cause where the
 diagnosis places it — the reproducing site and, for a shared-contract root,
-every entry in its implementation census — with the smallest change that does
+every affected site it records — with the smallest change that does
 so, plus a scenario-bound regression test unless the project opts out under `sdlc/policy/testing`.
-The family census (`diagnosis#family-census`) stays a record in the diagnosis;
-its sites outside that boundary are outside the plan, and a family site enters
-the lifecycle only on evidence of its own (`sdlc/concept/defect-evidence`,
+A family site the diagnosis notes stays a record there: it is outside the plan
+and enters the lifecycle only on evidence of its own (`sdlc/concept/defect-evidence`,
 family site). Except for a structural-ratchet deepening permitted below, every
-task traces to removing that mechanism. Guards against causes no diagnosis has established — extra
+task traces to removing that cause. Guards against causes no diagnosis has established — extra
 validation layers, defensive defaults, fallbacks — and adjacent refactors, new
 capability, or any scenario beyond the single regression scenario below, are
 scope violations to strike before the plan is written, regardless of how
@@ -610,7 +609,7 @@ Ground the plan's design economy explicitly before finalizing it:
   that proves the hardest seam before broad expansion
   (`sdlc/policy/preparation-artifact-quality`).
 - **Reuse & duplication check:** Verify against `referenced-paths` (and any
-  diagnosis implementation census) that no task re-derives, mirrors, or
+  affected sites the diagnosis records) that no task re-derives, mirrors, or
   re-implements logic an existing symbol or project home already provides;
   extract once and reuse.
 - **Triggered surface risks:** Briefly note how the plan satisfies only the

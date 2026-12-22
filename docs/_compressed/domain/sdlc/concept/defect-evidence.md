@@ -1,6 +1,6 @@
 ---
-source_sha256: ae56d502bce240dccdcd68b66e7bbd7f212513e880e185bd248dae4c2b9d5e6f
-model: gpt-6.3-astra
+source_sha256: 75c68c5f2ce8f98cccaad44f1c55d5eb6a3218ecd6c2e189600f695b556be7c9
+model: claude-opus-5-6
 ---
 - defect evidence = shared terms governing every defect claim in filing, triage, building and review.
 - occurrence (organic trigger in diagnosis) = defect in real use, with triggering input/state produced by person or system acting for its own purpose, evidenced by openable address (log, delivered message, transcript, person's account).
@@ -10,7 +10,7 @@ model: gpt-6.3-astra
 - MUST judge hard-to-reverse by consequences after restoration (`system/principle/security-under-compromise`); NEVER count transient, self-clearing, cosmetic or lossless waiting-until-undone outcomes; "someone could" names no actor.
 - ordinary-use path = every step ordinary surface operation with real-use inputs; artificial failure sequences, persisted-state tampering, runtime permission/environment sabotage or injected timing controls = synthetic fault injection even with real dependencies.
 - deliberate-misuse path = actor whose relationships grant no reach to exposed asset constructs inputs reaching or impairing asset; only this form admits constructed inputs; agent acting on input is surface, not actor; agents and parties within granted reach otherwise trusted and never this actor (`general/principle/trust-and-guardrails`).
-- family site = recorded lead matching settled diagnosis mechanism in census (`sdlc/procedure/lifecycle/prepare/diagnose-peer`), carries no evidence; occurrence/path stays at original site.
+- family site = site elsewhere a diagnosis notes as having same shape as the cause it found; recorded lead, carries no evidence; occurrence/path stays at original site.
 - MUST establish family site's own occurrence or dangerous path against current expected-behavior contract before claiming defect.
 - real-use input = observed real-use instance (need not trigger defect) or output of producer code actually receives input from; theoretical type range proves no particular value.
 - design derivation = unexecuted preparation target defect derived directly from current files, measurements or contracts: arithmetic on measured substrate, concrete ordinary-operation sequence (incl. concurrent branches/updates), or direct contradiction of own success criteria; subject to tail-risk and external-substrate exclusions; speculation without substrate steps carries no evidence.

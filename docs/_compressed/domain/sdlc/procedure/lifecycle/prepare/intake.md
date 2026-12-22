@@ -1,6 +1,6 @@
 ---
-source_sha256: 7162b7c8037f4ab1f25ab764056e8969e99949db108e6a73b99cfcc4c88d6f3f
-model: gemini-4-neon
+source_sha256: 0c89fd1ca9b70e55bc23a2ef7b196c5938d6d08aed65547b629215a645df4daf
+model: claude-opus-5-6
 ---
 - MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.
 - reader = todo's `todo-owner`, intake own work: MUST author PRD and pending feature-spec material itself in the conversation the human reaches it in -- PO's words reach PRD author without a second session; independent `prd-reviewer` = check on what it writes.

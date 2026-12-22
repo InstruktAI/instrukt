@@ -1,6 +1,6 @@
 ---
 eval: true
-description: 'How the todo orchestrator takes a design judgment still uncertain after grounding to one adversarial peer, and why no dispatched session invokes one.'
+description: 'When a todo''s owner has a written diagnosis or an uncertain design judgment challenged by one independent adversarial peer, and why no dispatched session invokes one.'
 visibility: local
 ---
 
@@ -14,10 +14,19 @@ visibility: local
   architectural choice is uncertain after grounding, before committing large
   implementation effort to an unproved design, or when implementation evidence
   or repeated review failures suggest the design itself is disproportionate or
-  wrong. Prefer a different frontier model family where available to reduce
-  correlated blind spots.
-- **Dispatched sessions invoke none.** A reviewer, verifier, diagnoser, or
-  other dispatched child puts unresolved questions into its own output and
+  wrong.
+- **Every written `diagnosis` is challenged before a fix is written.** One
+  independent peer, a fresh session that took no part in the investigation,
+  forms its own explanation from the reported symptom and the raw evidence
+  first, and only then reads the diagnosis and tries to break it. The owner
+  keeps the pen and answers each objection with evidence. Neither side's
+  standing settles a disagreement; the observation that separates the two
+  positions does. `sdlc/procedure/lifecycle/prepare/diagnose` carries the
+  steps.
+- **Prefer a peer from a different frontier model family** where available, to
+  reduce correlated blind spots.
+- **Dispatched sessions invoke none.** A reviewer, verifier, or other
+  dispatched child puts unresolved questions into its own output and
   artifacts so the dispatching owner decides the next move.
 - **Send the problem, never the answer.** For independent judgment formation
   and design challenge, send the problem, real constraints, and primary-source
@@ -34,6 +43,10 @@ visibility: local
   callers or external contracts. Restricting peer challenge to pre-build
   paperwork leaves the owner patching a bad design instead of reconsidering it
   while change is still cheap.
+- An investigator who has found an explanation reads further evidence as
+  support for it, and being wrong feels the same as being right. A challenge
+  that waited for the owner's doubt would miss exactly those diagnoses, so it
+  is owed on every one that is written.
 - A dispatched session consulting peers on its own fragments coordination and
   hides design turns from the owner.
 - A peer handed a pre-baked frame grades that frame instead of independently
@@ -50,6 +63,8 @@ visibility: local
 
 - An orchestrator that observes a dispatched session consulting another session
   stops it under `sdlc/procedure/orchestration`.
+- The build reviewer checks that a bug's `diagnosis` carries its challenge
+  (`sdlc/policy/definition-of-done-lanes`, Bug-fix review).
 
 ## Exceptions
 
