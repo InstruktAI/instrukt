@@ -119,23 +119,18 @@ the window to `off` and validate the global configuration. Changing the
 setting or reverting the binary cannot restore deleted runtime threads.
 Captured dialogue preserves text only.
 
-### Feature intake by the todo-orchestrator
+### Feature intake by the todo-owner
 
-The `todo-orchestrator` now performs a feature's intake itself, and the
-shipped `intaker` role is gone. The shipped `roles.todo-orchestrator.candidates`
-take the models the `intaker` entry named, except that the Claude candidate is
-Claude Opus 5.6. Where its runtime can switch a
-conversation's model, the orchestrator steps down to its profile's candidate
-under `default` once intake is over.
+The `todo-owner`, named `todo-orchestrator` in earlier builds, now performs a
+feature's intake itself, and the shipped `intaker` role is gone. The todo-owner
+stays on the model it starts with for the whole todo.
 
 1. Read `instrukt config show agents`. An `agents.yaml` that sets its own
-   `roles.todo-orchestrator.candidates` keeps them, so intake runs on those
-   models. Set the models you want intake to run on with
+   `roles.todo-owner.candidates` keeps them, so intake runs on those models.
+   An override under the old name applies to `todo-owner`; a file that sets
+   both names is refused. Set the models you want with
    `instrukt config patch --agents`.
-2. Check `default.candidates`: they are the models the orchestrator steps
-   down to. On a runtime that cannot switch, the orchestrator keeps its
-   starting model for the whole todo.
-3. Remove a `roles.intaker` entry of your own. It stays valid, and no
+2. Remove a `roles.intaker` entry of your own. It stays valid, and no
    procedure uses it.
 
 ### Disk headroom for unattended work
@@ -565,11 +560,11 @@ On upgrade, run `instrukt install`:
 ### GitHub `@mention` todo collaboration replaces `/instrukt` slash commands
 
 Collaborators with repository write access now talk directly with a todo's
-`todo-orchestrator` on GitHub by mentioning the configured author App handle
+`todo-owner` on GitHub by mentioning the configured author App handle
 (for example `@instruktai-author`) on the reflected issue, linked pull request,
 pull request review, or inline review thread. The runner hands admitted mentions
-to the orchestrator with bounded thread context (screening outside/external-bot
-context comments through `llm.screening`), and the orchestrator replies as the
+to the todo-owner with bounded thread context (screening outside/external-bot
+context comments through `llm.screening`), and the todo-owner replies as the
 author App via `instrukt todo reply` and records plain-language owner decisions
 via `instrukt todo stamp ... --github-comment <comment-key>`. The legacy
 `/instrukt approve` and `/instrukt request-changes` comment commands are
@@ -580,7 +575,7 @@ steps in order:
 
 1. **Grant `issues: write` on the configured author GitHub App.** Update the
    author App (`instruktai-author`, or whichever App is mapped to authoring /
-   `todo-orchestrator`) in GitHub App settings to include **Issues: Read and
+   `todo-owner`) in GitHub App settings to include **Issues: Read and
    write** (`issues: write`) alongside `contents: write` and
    `pull_requests: write`, and accept the updated permissions on every
    installation. `instrukt todo reply` uses this App to answer on issues and
@@ -1638,7 +1633,7 @@ upgraded. Upgrade instrukt on each computer that serves this repository.
 ### One thread-finishing action: `retire_thread` is removed
 
 The runtime action `retire_thread` is gone; `finish_thread` is now the only
-action that ends a thread, for a resting conversation and for the orchestrator
+action that ends a thread, for a resting conversation and for the todo-owner
 of a delivered or withdrawn todo alike.
 
 The machine layer, `~/.instrukt/instrukt.yaml`, moves to global schema 7.
