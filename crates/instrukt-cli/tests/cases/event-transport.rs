@@ -443,10 +443,12 @@ fn state_db(
 fn finalize_ready_keeps_its_stamp_and_occurrence_through_a_publication_failure() {
     let crew = workflow::Crew::new();
     let project = &crew.project;
-    let mut server = NatsServer::new();
+    let server = NatsServer::new();
+    let gate = NatsGate::new(&server);
     let global_path = project.env.instrukt_home().join("instrukt.yaml");
     let mut global = std::fs::read_to_string(&global_path).unwrap();
-    global.push_str(&server.declaration(&project.env, None));
+    let local = server.declaration(&project.env, None);
+    global.push_str(&local.replace(&server.url, &gate.url));
     std::fs::write(global_path, global).unwrap();
     project.env.run(crew.root(), ["sync"]).success();
     project.env.run(crew.root(), ["tick"]).success();
@@ -514,9 +516,9 @@ fn finalize_ready_keeps_its_stamp_and_occurrence_through_a_publication_failure()
         &["--verdict", "approve", "--phase", "build_review"],
     );
     crew.tier_0_skip("handoff");
-    // The stamp announces its fact at once; with the server down that
-    // publication fails, and the tick's too.
-    server.stop();
+    // Refuse the stamp's publication and the tick's retry without releasing
+    // the server's port to another test.
+    gate.set(Rule::Refuse(EventScope::Local.subject().into()));
     stamp(&finalizer, &["--finalize-ready"]);
     project.env.run(crew.root(), ["tick"]).success();
     let db = instrukt_core::state_db::rusqlite::Connection::open(
@@ -531,7 +533,8 @@ fn finalize_ready_keeps_its_stamp_and_occurrence_through_a_publication_failure()
     ).unwrap();
     assert_eq!(unconfirmed_coordinates, 0);
     assert_eq!((stamp_count, crew.runtime.started_count()), (1, 3));
-    server.restart();
+    assert!(server.messages(EventScope::Local.stream()).is_empty());
+    gate.set(Rule::Pass);
     project.env.run(crew.root(), ["tick"]).success();
     let (confirmed, stamp_count): (bool, u64) = db.query_row("SELECT publication_state = 'confirmed', (SELECT count(*) FROM stamps WHERE fact = 'finalize_ready') FROM events WHERE id = ?1", [&id], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
     assert!(confirmed);
