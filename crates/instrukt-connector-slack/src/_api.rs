@@ -14,6 +14,10 @@ use instrukt_outside::{Attempted, CallKey, ChargeRule, Settings, Tried};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use slack_morphism::blocks::{
+    SlackRichTextBlock, SlackRichTextElement, SlackRichTextQuote, SlackRichTextSection,
+    SlackRichTextText,
+};
 use slack_morphism::hyper_tokio::SlackClientHyperConnector;
 use slack_morphism::prelude::{
     SlackApiAppsConnectionOpenRequest, SlackApiAssistantThreadsSetStatusRequest,
@@ -516,9 +520,9 @@ impl SlackApi {
         }
         let (channel, thread) = split_conversation(conversation);
         for clips in pieces {
-            let payload =
-                build_voice_transcript_payload(channel, thread, transcript.speaker, &clips);
-            let _: Posted = self.post_json("chat.postMessage", &payload).await?;
+            let request =
+                build_voice_transcript_request(channel, thread, transcript.speaker, &clips);
+            let _: Posted = self.post_json("chat.postMessage", &request).await?;
         }
         Ok(())
     }
@@ -638,65 +642,51 @@ pub(crate) fn pack_slack_transcript_pieces(
     pieces
 }
 
-pub(crate) fn build_voice_transcript_payload(
+/// `SlackApiChatPostMessageRequest` bridged with Slack's `mrkdwn` flag, which
+/// `slack-morphism` 2.34.0 does not model on the request struct.
+#[derive(Serialize)]
+pub(crate) struct VoiceTranscriptPostRequest {
+    #[serde(flatten)]
+    request: SlackApiChatPostMessageRequest,
+    mrkdwn: bool,
+}
+
+pub(crate) fn build_voice_transcript_request(
     channel: &str,
     thread: Option<&str>,
     speaker: Option<&str>,
     clips: &[String],
-) -> Value {
-    let mut elements = Vec::with_capacity(clips.len() + usize::from(speaker.is_some()));
+) -> VoiceTranscriptPostRequest {
+    let mut elements: Vec<SlackRichTextElement> =
+        Vec::with_capacity(clips.len() + usize::from(speaker.is_some()));
     if let Some(name) = speaker {
-        elements.push(serde_json::json!({
-            "type": "rich_text_section",
-            "elements": [
-                {
-                    "type": "text",
-                    "text": name,
-                    "style": { "bold": true }
-                },
-                {
-                    "type": "text",
-                    "text": " said:"
-                }
-            ]
-        }));
+        elements.push(
+            SlackRichTextSection::new(vec![
+                SlackRichTextText::new(name.to_owned()).bold().into(),
+                " said:".into(),
+            ])
+            .into(),
+        );
     }
     for clip in clips {
-        elements.push(serde_json::json!({
-            "type": "rich_text_quote",
-            "elements": [
-                {
-                    "type": "text",
-                    "text": clip
-                }
-            ]
-        }));
+        elements.push(SlackRichTextQuote::new(vec![clip.clone().into()]).into());
     }
-    let mut payload = serde_json::json!({
-        "channel": channel,
-        "text": format_slack_fallback(speaker, clips),
-        "mrkdwn": false,
-        "parse": "none",
-        "link_names": false,
-        "unfurl_links": false,
-        "unfurl_media": false,
-        "blocks": [
-            {
-                "type": "rich_text",
-                "elements": elements
-            }
-        ],
-        "metadata": {
-            "event_type": VOICE_TRANSCRIPT_METADATA_EVENT,
-            "event_payload": {}
-        }
-    });
-    if let Some(thread_ts) = thread
-        && let Some(obj) = payload.as_object_mut()
-    {
-        obj.insert("thread_ts".to_owned(), serde_json::json!(thread_ts));
+    let metadata = SlackMessageMetadata::new(VOICE_TRANSCRIPT_METADATA_EVENT.into())
+        .with_event_payload(Default::default());
+    let content = SlackMessageContent::new()
+        .with_text(format_slack_fallback(speaker, clips))
+        .with_blocks(vec![SlackRichTextBlock::new(elements).into()])
+        .with_metadata(metadata);
+    let request = SlackApiChatPostMessageRequest::new(channel.into(), content)
+        .opt_thread_ts(thread.map(Into::into))
+        .with_parse("none".into())
+        .with_link_names(false)
+        .with_unfurl_links(false)
+        .with_unfurl_media(false);
+    VoiceTranscriptPostRequest {
+        request,
+        mrkdwn: false,
     }
-    payload
 }
 
 fn slack_outcome_reached_wire<T>(
@@ -743,7 +733,7 @@ fn api_error(method: &str, cause: impl std::fmt::Display) -> SlackError {
 #[cfg(test)]
 mod tests {
     use super::{
-        SLACK_TRANSCRIPT_LIMIT, build_voice_transcript_payload, escape_dm_mrkdwn,
+        SLACK_TRANSCRIPT_LIMIT, build_voice_transcript_request, escape_dm_mrkdwn,
         pack_slack_transcript_pieces,
     };
 
@@ -765,7 +755,7 @@ mod tests {
 
     #[test]
     fn voice_transcript_payload_preserves_unaltered_name_bold_only_and_disables_linking() {
-        let payload = build_voice_transcript_payload(
+        let request = build_voice_transcript_request(
             "C1",
             Some("1700.000100"),
             Some("Ann*a_B <team> & co"),
@@ -774,6 +764,7 @@ mod tests {
                 "Second clip.".to_owned(),
             ],
         );
+        let payload = serde_json::to_value(&request).expect("serialize request");
         assert_eq!(payload["channel"], "C1");
         assert_eq!(payload["thread_ts"], "1700.000100");
         assert_eq!(payload["mrkdwn"], false);
@@ -785,6 +776,7 @@ mod tests {
             payload["metadata"]["event_type"],
             "instrukt_voice_transcript"
         );
+        assert_eq!(payload["metadata"]["event_payload"], serde_json::json!({}));
         assert_eq!(
             payload["text"],
             "Ann*a_B &lt;team&gt; &amp; co said:\n\u{201C}First *verbatim* _line_ &lt;!here&gt;\u{201D}\n\u{201C}Second clip.\u{201D}"
@@ -808,8 +800,9 @@ mod tests {
 
     #[test]
     fn voice_transcript_payload_without_speaker_omits_header_and_thread_for_dm() {
-        let payload =
-            build_voice_transcript_payload("D1", None, None, &["Just the quote.".to_owned()]);
+        let request =
+            build_voice_transcript_request("D1", None, None, &["Just the quote.".to_owned()]);
+        let payload = serde_json::to_value(&request).expect("serialize request");
         assert_eq!(payload["channel"], "D1");
         assert!(payload.get("thread_ts").is_none());
         let elements = payload["blocks"][0]["elements"].as_array().unwrap();
@@ -826,7 +819,8 @@ mod tests {
         let joined: String = pieces.iter().flatten().cloned().collect();
         assert_eq!(joined, line);
         for clips in &pieces {
-            let payload = build_voice_transcript_payload("D1", None, Some("Anna"), clips);
+            let request = build_voice_transcript_request("D1", None, Some("Anna"), clips);
+            let payload = serde_json::to_value(&request).expect("serialize request");
             let fallback_chars = payload["text"].as_str().unwrap().chars().count();
             assert!(
                 fallback_chars <= SLACK_TRANSCRIPT_LIMIT,
