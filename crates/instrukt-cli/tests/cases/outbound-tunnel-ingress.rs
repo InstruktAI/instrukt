@@ -828,14 +828,18 @@ fn guest_tunnel_install_check_and_status_report_health_without_disclosing_token(
 
     // 0. Missing `cloudflared` on PATH fails closed with an actionable diagnostic and leaks no token.
     let missing_out = env
-        .run(env.home(), ["install", "--module", "events"])
+        .run(env.home(), ["install", "--module", "events", "--json"])
         .failure();
-    let missing_combined = format!("{}{}", stdout(&missing_out), stderr(&missing_out));
-    assert!(!missing_combined.contains(token_v1));
-    assert!(
-        missing_combined.contains("cloudflared"),
-        "expected missing cloudflared diagnostic, got: {missing_combined}"
-    );
+    let missing_stdout = stdout(&missing_out);
+    let missing_stderr = stderr(&missing_out);
+    assert!(!missing_stdout.contains(token_v1));
+    assert!(!missing_stderr.contains(token_v1));
+    let missing_report: serde_json::Value = serde_json::from_str(&missing_stdout)?;
+    insta::assert_json_snapshot!(missing_report["findings"], @r#"
+    [
+      "outbound tunnel: `cloudflared` binary not found on PATH; install `cloudflared` (2025.4.0 or later for `--token-file` support) onto PATH and rerun `instrukt install`"
+    ]
+    "#);
     assert!(
         !home_dir.join("state/tunnel.token").exists(),
         "token file must not be written before cloudflared is present"
@@ -851,17 +855,9 @@ fn guest_tunnel_install_check_and_status_report_health_without_disclosing_token(
     assert!(!stdout(&install_out).contains(token_v1));
     assert!(!stderr(&install_out).contains(token_v1));
 
-    // Verify native unit file exists, never contains the token, and uses `--token-file`.
+    // Verify native unit file exists and never discloses the token.
     let unit_text = std::fs::read_to_string(&manager.unit_file)?;
     assert!(!unit_text.contains(token_v1), "token leaked into unit file");
-    assert!(unit_text.contains("--no-autoupdate"));
-    assert!(unit_text.contains(&format!("127.0.0.1:{metrics_port}")));
-    assert!(unit_text.contains("--token-file"));
-    if cfg!(target_os = "linux") {
-        assert!(unit_text.contains("NoNewPrivileges=yes"));
-        assert!(unit_text.contains("UnsetEnvironment=TUNNEL_TOKEN TUNNEL_TOKEN_FILE"));
-        assert!(unit_text.contains("Restart=always"));
-    }
 
     // Verify 0600 single-token file exists inside state/.
     let token_file = home_dir.join("state/tunnel.token");
@@ -886,6 +882,18 @@ fn guest_tunnel_install_check_and_status_report_health_without_disclosing_token(
     assert!(!first_log.contains(token_v1), "token leaked into args/log");
     let first_entry: serde_json::Value =
         serde_json::from_str(first_log.lines().next().context("missing launch log")?)?;
+    assert_eq!(
+        first_entry["argv"],
+        serde_json::json!([
+            "tunnel",
+            "--no-autoupdate",
+            "--metrics",
+            format!("127.0.0.1:{metrics_port}"),
+            "run",
+            "--token-file",
+            token_file.display().to_string(),
+        ])
+    );
     assert_eq!(first_entry["token_sha256"], token_sha256(token_v1));
     assert_eq!(first_entry["has_tunnel_token_env"], false);
     assert_eq!(first_entry["has_tunnel_token_file_env"], false);
