@@ -2248,6 +2248,7 @@ dependencies = [
  "instrukt-connector",
  "instrukt-connector-slack",
  "instrukt-connector-teams",
+ "instrukt-connector-whatsapp",
  "instrukt-core",
  "instrukt-outside",
  "instrukt-platform-docs",
@@ -2295,6 +2296,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "hex",
+ "hmac 0.12.1",
  "html5gum",
  "http",
  "http-body-util",
@@ -2303,6 +2305,7 @@ dependencies = [
  "insta",
  "instrukt-connector",
  "instrukt-connector-teams",
+ "instrukt-connector-whatsapp",
  "instrukt-core",
  "instrukt-outside",
  "instrukt-runner",
@@ -2396,6 +2399,32 @@ dependencies = [
  "thiserror 2.0.21",
  "tiny_http",
  "tokio",
+ "url",
+]
+
+[[package]]
+name = "instrukt-connector-whatsapp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "form_urlencoded",
+ "futures-util",
+ "hex",
+ "hmac 0.12.1",
+ "http",
+ "instrukt-connector",
+ "instrukt-outside",
+ "jiff 0.2.39",
+ "pulldown-cmark",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "tiny_http",
+ "tokio",
+ "tracing",
  "url",
 ]
 

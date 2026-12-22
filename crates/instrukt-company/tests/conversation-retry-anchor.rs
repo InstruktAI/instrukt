@@ -301,6 +301,7 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
             conversation: "D26".to_owned(),
             message: "m1".to_owned(),
             sender: "U1".to_owned(),
+            sender_display: None,
             written_at: t0,
             text: "Generate the quarterly rollup.".to_owned(),
             is_direct: true,

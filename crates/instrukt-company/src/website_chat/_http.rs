@@ -516,6 +516,7 @@ async fn handle_post_message(req: Request<HyperIncoming>, state: Arc<HttpState>)
             conversation: conv.id.clone(),
             message: format!("m:{}", msg.seq),
             sender: format!("visitor:{}", conv.id),
+            sender_display: None,
             written_at: msg.created_at,
             text: msg.body.clone(),
             is_direct: true,

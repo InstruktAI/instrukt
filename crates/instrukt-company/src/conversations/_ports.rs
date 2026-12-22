@@ -3,16 +3,18 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use instrukt_connector::{
-    CallMode, IngressOutcome, IngressRoute, IngressVerifyError, Kind, RequestContext, TargetKind,
-    TargetSpec,
+    CallMode, Declaration, IngressHttpRequest, IngressOutcome, IngressRoute, IngressSecrets,
+    IngressVerifyError, Kind, RequestContext, Rule, TargetKind, TargetSpec,
 };
-use instrukt_core::config::{Admitted, ConnectorNotify, ConversationRouteIdentity, Env};
+use instrukt_core::config::{
+    Admitted, ConnectorNotify, ConversationRouteIdentity, Env, SecretSource, resolve_secret_from,
+};
 use instrukt_core::home::Home;
 use instrukt_runner::consumers::KeyedHandler;
 use instrukt_runner::interfaces::{
     AcceptedConversationSubmission, CompanyError, CompanyPorts, CompanyStart, CompanySupervision,
-    ConversationConsumerContext, ConversationIngressRequest, ConversationIntake,
-    ConversationIntakeError, ConversationVerifyOutcome,
+    ConversationConsumerContext, ConversationHttpRequest, ConversationIngressRequest,
+    ConversationIntake, ConversationIntakeError, ConversationVerifyOutcome,
 };
 use jiff::Timestamp;
 
@@ -81,6 +83,16 @@ impl CompanyConversationIntake {
         }
     }
 
+    fn declaration_for(&self, key: &str) -> Result<&'static Declaration, ConversationIntakeError> {
+        self.builders
+            .iter()
+            .find(|entry| entry.declaration.key == key && entry.declaration.transport.is_push())
+            .map(|entry| entry.declaration)
+            .ok_or_else(|| {
+                ConversationIntakeError::Conflict(format!("unknown push connector kind `{key}`"))
+            })
+    }
+
     fn kind_for(&self, key: &str) -> Result<Arc<dyn Kind>, ConversationIntakeError> {
         {
             let guard = self.kinds.lock().unwrap_or_else(PoisonError::into_inner);
@@ -118,19 +130,143 @@ impl CompanyConversationIntake {
     }
 }
 
+/// Resolve ONLY the narrow `verification_secrets` fields declared by `decl`
+/// from the matching committed company connector and `SecretSource::Company`.
+/// Never resolves posting credentials (`access_token`, etc.).
+fn resolve_verification_secrets(
+    home: &Home,
+    route: &instrukt_core::config::ConversationRoute,
+    decl: &'static Declaration,
+) -> Result<IngressSecrets, ConversationIntakeError> {
+    let required_fields = decl.transport.verification_secrets();
+    if required_fields.is_empty() {
+        return Ok(IngressSecrets::default());
+    }
+    if route.is_remote() {
+        return Err(ConversationIntakeError::Conflict(format!(
+            "push connector kind `{}` requires local ingress for company verification secrets",
+            route.kind
+        )));
+    }
+    let loaded = Admitted::load(home)
+        .map_err(|err| ConversationIntakeError::Unavailable(err.to_string()))?;
+    let company = loaded.generation.company(&route.company).ok_or_else(|| {
+        ConversationIntakeError::Conflict(format!(
+            "company `{}` is not admitted on ingress",
+            route.company
+        ))
+    })?;
+    let declared = company
+        .connectors
+        .iter()
+        .find(|c| c.key == route.connector.as_str())
+        .ok_or_else(|| {
+            ConversationIntakeError::Conflict(format!(
+                "company `{}` has no admitted connector `{}`",
+                route.company, route.connector
+            ))
+        })?;
+    if declared.kind != route.kind {
+        return Err(ConversationIntakeError::Conflict(format!(
+            "company `{}` connector `{}` has kind `{}`, not `{}`",
+            route.company, route.connector, declared.kind, route.kind
+        )));
+    }
+    let expected_reg = route.canonical_registration();
+    let live_reg =
+        current_push_registration(&loaded.generation, &route.company, route.connector.as_str())
+            .map_err(|err| ConversationIntakeError::Conflict(err.to_string()))?;
+    if live_reg.as_deref() != Some(expected_reg.as_str()) {
+        return Err(ConversationIntakeError::Conflict(format!(
+            "route `{}` registration does not match admitted connector registration",
+            route.route
+        )));
+    }
+
+    let source = SecretSource::Company(route.company.clone());
+    let mut resolved = BTreeMap::new();
+    for &field_name in required_fields {
+        let is_required = decl
+            .fields
+            .iter()
+            .find(|f| f.name == field_name)
+            .is_some_and(|f| matches!(f.rule, Rule::SecretReference { required: true, .. }));
+        match declared.entry.get(field_name).and_then(|v| v.as_str()) {
+            Some(secret_ref) => {
+                let value = resolve_secret_from(home, &source, secret_ref).map_err(|err| {
+                    ConversationIntakeError::Unavailable(format!(
+                        "company `{}` connector `{}` verification secret `{field_name}` unavailable: {err}",
+                        route.company, route.connector
+                    ))
+                })?;
+                resolved.insert(field_name.to_owned(), value);
+            }
+            None if is_required => {
+                return Err(ConversationIntakeError::Conflict(format!(
+                    "company `{}` connector `{}` is missing required verification secret `{field_name}`",
+                    route.company, route.connector
+                )));
+            }
+            None => {}
+        }
+    }
+    Ok(IngressSecrets::new(resolved))
+}
+
 #[async_trait::async_trait]
 impl ConversationIntake for CompanyConversationIntake {
+    fn kind_supports_handshake(&self, kind: &str) -> bool {
+        self.builders.iter().any(|entry| {
+            entry.declaration.key == kind && entry.declaration.transport.supports_handshake()
+        })
+    }
+
     async fn verify_http(
         &self,
         request: ConversationIngressRequest<'_>,
     ) -> Result<ConversationVerifyOutcome, ConversationIntakeError> {
+        let decl = self.declaration_for(&request.route.kind)?;
         let kind = self.kind_for(&request.route.kind)?;
+        let remaining = request
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(ConversationIntakeError::Unavailable(
+                "ingress deadline expired before provider verification".into(),
+            ));
+        }
+        let secrets = if decl.transport.verification_secrets().is_empty() {
+            IngressSecrets::default()
+        } else {
+            let home = request.home.clone();
+            let route = request.route.clone();
+            tokio::time::timeout(
+                remaining,
+                tokio::task::spawn_blocking(move || {
+                    resolve_verification_secrets(&home, &route, decl)
+                }),
+            )
+            .await
+            .map_err(|_| {
+                ConversationIntakeError::Unavailable(
+                    "verification secret resolution timed out".into(),
+                )
+            })?
+            .map_err(|err| ConversationIntakeError::Unavailable(err.to_string()))??
+        };
+
         let canonical = request.route.canonical_registration();
         let ingress_route = IngressRoute {
             kind: &request.route.kind,
             connector: request.route.connector.as_str(),
             registration: &request.route.registration,
             canonical_registration: &canonical,
+        };
+        let http = match request.http {
+            ConversationHttpRequest::Handshake { query } => IngressHttpRequest::Handshake { query },
+            ConversationHttpRequest::Delivery { headers, body } => {
+                IngressHttpRequest::Delivery { headers, body }
+            }
         };
         let remaining = request
             .deadline
@@ -142,7 +278,7 @@ impl ConversationIntake for CompanyConversationIntake {
         }
         let verified = tokio::time::timeout(
             remaining,
-            kind.verify_ingress(ingress_route, request.authorization, request.body),
+            kind.verify_ingress(ingress_route, &secrets, http),
         )
         .await
         .map_err(|_| {
@@ -150,13 +286,22 @@ impl ConversationIntake for CompanyConversationIntake {
         })?;
 
         match verified {
+            Ok(IngressOutcome::Challenge(challenge)) => {
+                Ok(ConversationVerifyOutcome::Challenge(challenge))
+            }
             Ok(IngressOutcome::Ignored) => Ok(ConversationVerifyOutcome::Ignored),
-            Ok(IngressOutcome::Addressed(incoming)) => {
-                let (msg_id, payload) = encode_incoming(request.route.company.as_str(), *incoming)
-                    .map_err(|err| ConversationIntakeError::Malformed(err.cause))?;
-                Ok(ConversationVerifyOutcome::Addressed(
-                    AcceptedConversationSubmission { msg_id, payload },
-                ))
+            Ok(IngressOutcome::Messages(messages)) if messages.is_empty() => {
+                Ok(ConversationVerifyOutcome::Ignored)
+            }
+            Ok(IngressOutcome::Messages(messages)) => {
+                let mut submissions = Vec::with_capacity(messages.len());
+                for incoming in messages {
+                    let (msg_id, payload) =
+                        encode_incoming(request.route.company.as_str(), incoming)
+                            .map_err(|err| ConversationIntakeError::Malformed(err.cause))?;
+                    submissions.push(AcceptedConversationSubmission { msg_id, payload });
+                }
+                Ok(ConversationVerifyOutcome::Messages(submissions))
             }
             Err(IngressVerifyError::Unauthorized(reason)) => {
                 Err(ConversationIntakeError::Unauthorized(reason))

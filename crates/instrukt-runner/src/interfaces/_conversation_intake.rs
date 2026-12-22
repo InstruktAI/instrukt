@@ -8,12 +8,15 @@ pub struct AcceptedConversationSubmission {
     pub payload: Vec<u8>,
 }
 
-/// Result of verifying one inbound HTTP delivery for a declared push
+/// Result of verifying one inbound HTTP request for a declared push
 /// conversation route.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversationVerifyOutcome {
-    /// Addressed user message translated into a neutral submission.
-    Addressed(AcceptedConversationSubmission),
+    /// Verified subscription verification challenge body returned verbatim as
+    /// `200 text/plain` with `Cache-Control: no-store`.
+    Challenge(String),
+    /// One or more addressed user messages translated into neutral submissions.
+    Messages(Vec<AcceptedConversationSubmission>),
     /// Authenticated provider activity that does not start a turn; respond
     /// HTTP 200 without publishing or relaying.
     Ignored,
@@ -35,11 +38,26 @@ pub enum ConversationIntakeError {
     Unavailable(String),
 }
 
+/// Provider-neutral HTTP request inputs supplied to
+/// [`ConversationIntake::verify_http`].
+#[derive(Debug, Clone, Copy)]
+pub enum ConversationHttpRequest<'a> {
+    /// Bodyless `GET` subscription verification handshake carrying the raw URL
+    /// query string (never logged).
+    Handshake { query: &'a str },
+    /// `POST` JSON delivery carrying bounded HTTP headers (preserving exact
+    /// multiplicity and header names) and raw unparsed request body bytes.
+    Delivery {
+        headers: &'a [(String, String)],
+        body: &'a [u8],
+    },
+}
+
 /// Public HTTP ingress request inputs supplied to [`ConversationIntake::verify_http`].
 pub struct ConversationIngressRequest<'a> {
+    pub home: &'a instrukt_core::home::Home,
     pub route: &'a instrukt_core::config::ConversationRoute,
-    pub authorization: Option<&'a str>,
-    pub body: &'a [u8],
+    pub http: ConversationHttpRequest<'a>,
     pub deadline: std::time::Instant,
 }
 
@@ -48,9 +66,16 @@ pub struct ConversationIngressRequest<'a> {
 /// `instrukt run`'s cross-computer relay responder.
 #[async_trait::async_trait]
 pub trait ConversationIntake: Send + Sync {
-    /// Verify an inbound HTTP delivery strictly against the route's public
-    /// identity (no company secrets) and translate addressed messages into an
-    /// [`AcceptedConversationSubmission`], bounded by `request.deadline`.
+    /// Whether the declared push connector `kind` supports bodyless `GET`
+    /// subscription verification handshakes on `/hooks/inbound/conversations/<route>`.
+    fn kind_supports_handshake(&self, _kind: &str) -> bool {
+        false
+    }
+
+    /// Verify an inbound HTTP request against the route's public identity (and
+    /// any narrow declared verification secrets for local routes) and translate
+    /// addressed messages into [`AcceptedConversationSubmission`] values,
+    /// bounded by `request.deadline`.
     async fn verify_http(
         &self,
         request: ConversationIngressRequest<'_>,

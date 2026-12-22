@@ -12,18 +12,25 @@ pub enum Transport {
     /// guest-local loopback HTTP/SSE listener for Website Chat behind an
     /// outbound tunnel) and does not use `ingress.conversations`.
     Connection,
-    /// The connector receives provider-initiated HTTP POST requests on a
+    /// The connector receives provider-initiated HTTP deliveries on a
     /// configured global `ingress.conversations.<route>` endpoint.
     /// `registration_fields` names the exact public registration identifiers
-    /// (such as `tenant_id` and `app_id`) that must match between the global
-    /// route and the company's committed connector declaration.
+    /// (such as `tenant_id` and `app_id`, or `phone_number_id`) that must match
+    /// between the global route and the company's committed connector
+    /// declaration. `supports_handshake` enables bodyless `GET` subscription
+    /// verification handshakes on the route. `verification_secrets` names the
+    /// narrow subset of company `Rule::SecretReference` fields resolved from
+    /// the declaring company's secrets file solely to authenticate inbound
+    /// webhooks (never posting credentials).
     Push {
         registration_fields: &'static [&'static str],
+        supports_handshake: bool,
+        verification_secrets: &'static [&'static str],
     },
 }
 
 impl Transport {
-    /// Whether this kind receives provider-initiated HTTP POST requests.
+    /// Whether this kind receives provider-initiated HTTP deliveries.
     pub const fn is_push(self) -> bool {
         matches!(self, Self::Push { .. })
     }
@@ -36,7 +43,31 @@ impl Transport {
             Self::Connection => &[],
             Self::Push {
                 registration_fields,
+                ..
             } => registration_fields,
+        }
+    }
+
+    /// Whether this push kind accepts bodyless `GET` webhook subscription
+    /// verification handshakes on `/hooks/inbound/conversations/<route>`.
+    pub const fn supports_handshake(self) -> bool {
+        match self {
+            Self::Connection => false,
+            Self::Push {
+                supports_handshake, ..
+            } => supports_handshake,
+        }
+    }
+
+    /// Company `Rule::SecretReference` field names resolved from the declaring
+    /// company's secrets file solely for inbound webhook verification.
+    pub const fn verification_secrets(self) -> &'static [&'static str] {
+        match self {
+            Self::Connection => &[],
+            Self::Push {
+                verification_secrets,
+                ..
+            } => verification_secrets,
         }
     }
 }
@@ -124,6 +155,12 @@ pub enum IdentifierFormat {
     /// credentials, explicit port, path, query, fragment, whitespace, or IP
     /// literal) for exact browser `Origin` matching.
     SiteOrigin,
+    /// Strict ASCII digit string of length `min..=max` (no whitespace or sign),
+    /// for example a Meta WhatsApp Business `phone_number_id`.
+    AsciiDigits { min: usize, max: usize },
+    /// Strict `v<major>.<minor>` API version segment (`1..=3` ASCII digits per
+    /// part, for example `v22.0`) preventing path traversal or malformed paths.
+    MajorMinorVersion,
 }
 
 impl IdentifierFormat {
@@ -146,6 +183,10 @@ impl IdentifierFormat {
                 allowed_host_suffixes,
             } => is_https_origin(value, allowed_host_suffixes),
             Self::SiteOrigin => is_site_origin(value),
+            Self::AsciiDigits { min, max } => {
+                (min..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+            }
+            Self::MajorMinorVersion => is_major_minor_version(value),
         }
     }
 
@@ -172,6 +213,8 @@ impl IdentifierFormat {
             Self::SiteOrigin => Cow::Borrowed(
                 "^https://([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)+[a-z][a-z0-9-]*[a-z0-9]$",
             ),
+            Self::AsciiDigits { min, max } => Cow::Owned(format!("^[0-9]{{{min},{max}}}$")),
+            Self::MajorMinorVersion => Cow::Borrowed("^v[0-9]{1,3}\\.[0-9]{1,3}$"),
         }
     }
 
@@ -190,8 +233,27 @@ impl IdentifierFormat {
             Self::SiteOrigin => Cow::Borrowed(
                 "a canonical lowercase HTTPS website origin (`https://<host>`, no port, path, trailing slash, or IP literal)",
             ),
+            Self::AsciiDigits { min, max } => {
+                Cow::Owned(format!("between {min} and {max} ASCII digits"))
+            }
+            Self::MajorMinorVersion => {
+                Cow::Borrowed("a `v<major>.<minor>` API version segment (for example `v22.0`)")
+            }
         }
     }
+}
+
+fn is_major_minor_version(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix('v') else {
+        return false;
+    };
+    let Some((major, minor)) = rest.split_once('.') else {
+        return false;
+    };
+    (1..=3).contains(&major.len())
+        && (1..=3).contains(&minor.len())
+        && major.bytes().all(|b| b.is_ascii_digit())
+        && minor.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn is_guid(s: &str) -> bool {

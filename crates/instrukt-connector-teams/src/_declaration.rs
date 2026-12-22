@@ -66,6 +66,8 @@ pub static TEAMS_DECLARATION: Declaration = Declaration {
     key: TEAMS,
     transport: Transport::Push {
         registration_fields: TEAMS_REGISTRATION_FIELDS,
+        supports_handshake: false,
+        verification_secrets: &[],
     },
     message_chars: TEAMS_MESSAGE_LIMIT,
     setup: TEAMS_SETUP,

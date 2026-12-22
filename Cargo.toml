@@ -13,6 +13,7 @@ members = [
     "crates/instrukt-company",
     "crates/instrukt-connector-slack",
     "crates/instrukt-connector-teams",
+    "crates/instrukt-connector-whatsapp",
     "crates/instrukt-outside",
     "crates/instrukt-platform-docs",
     "crates/instrukt-screening",
@@ -42,6 +43,7 @@ instrukt-connector = { path = "crates/instrukt-connector", version = "0.1.0" }
 instrukt-company = { path = "crates/instrukt-company", version = "0.1.0" }
 instrukt-connector-slack = { path = "crates/instrukt-connector-slack", version = "0.1.0" }
 instrukt-connector-teams = { path = "crates/instrukt-connector-teams", version = "0.1.0" }
+instrukt-connector-whatsapp = { path = "crates/instrukt-connector-whatsapp", version = "0.1.0" }
 instrukt-outside = { path = "crates/instrukt-outside", version = "0.1.0" }
 instrukt-platform-docs = { path = "crates/instrukt-platform-docs", version = "0.1.0" }
 instrukt-screening = { path = "crates/instrukt-screening", version = "0.1.0" }

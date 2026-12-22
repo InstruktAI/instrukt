@@ -395,6 +395,7 @@ pub(crate) fn translate_addressed(
         thread,
         message: msg.id().to_owned(),
         sender: msg.sender().aad_object_id.clone(),
+        sender_display: None,
         text: msg.text().to_owned(),
         written_at: msg.timestamp(),
         is_direct,

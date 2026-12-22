@@ -42,10 +42,12 @@ identify the origin home; domain selects its declared source and event domain.
 Projects and company homes have endpoints. A person home is vocabulary only and
 has no endpoint. No other path segment or query parameter is accepted;
 secrets never occur in URLs. The reserved conversation path
-`/hooks/inbound/conversations/<route>` takes a POST without a query and
-uses the provider verification boundary in `project/instrukt/spec/domain/runner`.
-It never selects a source or publishes a domain event. The sign-in path
-belongs to MCP access
+`/hooks/inbound/conversations/<route>` uses the push-conversation verification
+boundary in `project/instrukt/spec/domain/runner`, accepting `POST` deliveries
+(with single- or multi-message batch admission) and, for push connector kinds
+that declare a subscription handshake, `GET` verification requests whose query
+parameters are never logged. It never selects a source or publishes a domain
+event. The sign-in path belongs to MCP access
 (`project/instrukt/spec/feature/runner/mcp-access`, The return): the MCP
 sign-in return (`/hooks/inbound/sign-in/<return id>`), which takes a `GET` or a
 same-origin form `POST` from the return page, verifies no webhook signature,

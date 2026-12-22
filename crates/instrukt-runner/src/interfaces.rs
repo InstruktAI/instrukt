@@ -32,8 +32,8 @@
 
 mod _conversation_intake;
 pub use _conversation_intake::{
-    AcceptedConversationSubmission, ConversationIngressRequest, ConversationIntake,
-    ConversationIntakeError, ConversationVerifyOutcome,
+    AcceptedConversationSubmission, ConversationHttpRequest, ConversationIngressRequest,
+    ConversationIntake, ConversationIntakeError, ConversationVerifyOutcome,
 };
 
 use std::path::PathBuf;

@@ -279,6 +279,22 @@ unavailable record from a complete empty list. File references remain
 credential-free and only the fetch operation takes file content
 (`project/instrukt/spec/feature/company/message-attachments`).
 
+Push kinds that authenticate webhook handshakes or payloads with company-held
+secrets (such as WhatsApp Business Cloud API) declare their verification-secret
+field names on `Transport::Push`; ingress verification resolves only that
+narrow verification subset from the declaring company's secrets on guest-local
+routes (never the posting `access_token`) and refuses remote cross-host routes
+for such kinds. Multi-message provider payloads validate and encode every
+message before publishing any, retaining them in order. The WhatsApp adapter
+binds each 1:1 customer chat (`wa_id`) to the route's `phone_number_id` in its
+`ReplyReferenceEnvelope`, ignores non-message statuses and group deliveries,
+returns `Admission::NotOwn` unconditionally under internal admission so
+customer chats route through `admit: public_visitors`
+(`project/instrukt/spec/feature/company/visitor-assistance`), and maps Meta's
+24-hour customer-service window expiry (`131047`) to
+`AnswerDisposition::ReplyWindowExpired`
+(`project/instrukt/spec/feature/company/whatsapp-conversations`).
+
 #### Company host
 
 - **Root entity:** One company's hosting environment under
@@ -633,6 +649,9 @@ knowledge and never published.
   `instrukt-connector-teams` (provider adapters). The Teams adapter consumes
   `teams-protocol` through the boundary in `project/instrukt/design/architecture/overview`.
 
+`instrukt-connector-whatsapp` implements the Meta WhatsApp Business Cloud API
+push connector adapter (`kind = "whatsapp"`).
+
 `instrukt company list` shares the `company` CLI namespace and is not this
 context's: it lists the computer's recognised company homes and belongs to
 configuration (`project/instrukt/spec/domain/configuration`,
@@ -692,6 +711,12 @@ The company context emits no events.
   — connect a company's Slack workspace without a public address; only a tag reaches the agent.
 - **Teams conversations** — [project/instrukt/spec/feature/company/teams-conversations](../feature/company/teams-conversations.md)
   — ask privately or bring the agent into a shared discussion with its files.
+
+- **WhatsApp conversations** — [project/instrukt/spec/feature/company/whatsapp-conversations](../feature/company/whatsapp-conversations.md)
+  — connect a company's Meta WhatsApp Business Cloud API phone number through
+  guest-local public ingress into the public visitor help desk with verified
+  email-wall admission, voice-note transcription, and 24-hour window email
+  fallback.
 
 - **Message attachments** — [project/instrukt/spec/feature/company/message-attachments](../feature/company/message-attachments.md)
   — speak to the company's agent with a voice message and be answered as if typed; send it other files and it reads them.

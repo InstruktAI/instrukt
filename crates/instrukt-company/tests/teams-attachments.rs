@@ -533,6 +533,7 @@ fn deliver_group_turn(
             conversation: "19:group@thread.v2".to_owned(),
             message: "msg-1".to_owned(),
             sender: USER_ADA.to_owned(),
+            sender_display: None,
             written_at: now,
             text: "Please review".to_owned(),
             is_direct: false,

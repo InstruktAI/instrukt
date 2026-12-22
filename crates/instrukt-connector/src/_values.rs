@@ -247,7 +247,7 @@ pub enum PermissionCheck {
 }
 
 /// Public route identity supplied to [`crate::Kind::verify_ingress`] when
-/// verifying an inbound push webhook delivery without loading company secrets.
+/// verifying an inbound push webhook request.
 #[derive(Debug, Clone, Copy)]
 pub struct IngressRoute<'a> {
     pub kind: &'a str,
@@ -256,11 +256,60 @@ pub struct IngressRoute<'a> {
     pub canonical_registration: &'a str,
 }
 
-/// Outcome of verifying one inbound push HTTP delivery for a conversation route.
+/// Narrow, redacted verification-only secrets resolved from the declaring
+/// company's secrets file for push kinds that declare
+/// `Transport::Push { verification_secrets, .. }`. Never carries posting
+/// credentials or unrestricted secret lookup.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct IngressSecrets {
+    values: BTreeMap<String, String>,
+}
+
+impl IngressSecrets {
+    pub fn new(values: BTreeMap<String, String>) -> Self {
+        Self { values }
+    }
+
+    pub fn get(&self, field: &str) -> Option<&str> {
+        self.values.get(field).map(String::as_str)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+impl std::fmt::Debug for IngressSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IngressSecrets")
+            .field("fields", &self.values.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Provider-neutral HTTP request inputs passed into [`crate::Kind::verify_ingress`].
+#[derive(Debug, Clone, Copy)]
+pub enum IngressHttpRequest<'a> {
+    /// Bodyless `GET` subscription verification handshake with raw query string
+    /// (never logged).
+    Handshake { query: &'a str },
+    /// `POST` JSON delivery carrying bounded HTTP headers (preserving exact
+    /// multiplicity and header names) and raw unparsed request body bytes.
+    Delivery {
+        headers: &'a [(String, String)],
+        body: &'a [u8],
+    },
+}
+
+/// Outcome of verifying one inbound push HTTP request for a conversation route.
 #[derive(Debug, Clone)]
 pub enum IngressOutcome {
-    /// Verified new addressed message ready for durable retention or relay.
-    Addressed(Box<Incoming>),
+    /// Verified subscription handshake challenge body returned verbatim as
+    /// `200 text/plain` with `Cache-Control: no-store`.
+    Challenge(String),
+    /// One or more verified addressed messages ready for durable retention or
+    /// relay (an empty list is treated identically to [`Self::Ignored`]).
+    Messages(Vec<Incoming>),
     /// Authenticated provider activity that does not start a turn (respond 200
     /// without publishing or relaying).
     Ignored,
@@ -387,6 +436,10 @@ pub struct Incoming {
     /// The sender's identity on the connector. It decides nothing:
     /// admission reads the provider's record for it.
     pub sender: String,
+    /// Optional provider-supplied sender display name (for example a WhatsApp
+    /// contact profile name); advisory presentation metadata only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_display: Option<String>,
     pub written_at: Timestamp,
     pub text: String,
     /// Whether the conversation is a direct message rather than a channel or group.
