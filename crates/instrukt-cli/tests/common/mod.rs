@@ -1056,6 +1056,15 @@ impl TestEnv {
     }
 }
 
+/// Formats a directory-removal `io::Error` without any wrapped filesystem path
+/// (such as `tempfile::TempDir::close`'s `at path "..."` suffix).
+fn format_removal_error(error: &std::io::Error) -> String {
+    match error.raw_os_error() {
+        Some(code) => std::io::Error::from_raw_os_error(code).to_string(),
+        None => std::io::Error::from(error.kind()).to_string(),
+    }
+}
+
 impl Drop for TestEnv {
     fn drop(&mut self) {
         // Stop servers owned by this fixture before settling children, because
@@ -1082,7 +1091,10 @@ impl Drop for TestEnv {
             if let Some(root) = self.root.take()
                 && let Err(error) = root.close()
             {
-                eprintln!("fixture directory could not be removed: {error}");
+                eprintln!(
+                    "fixture directory could not be removed: {}",
+                    format_removal_error(&error)
+                );
             }
             return;
         }
@@ -1097,7 +1109,10 @@ impl Drop for TestEnv {
             base.display()
         );
         if let Err(error) = removed {
-            panic!("fixture directory could not be removed: {error}");
+            panic!(
+                "fixture directory could not be removed: {}",
+                format_removal_error(&error)
+            );
         }
         assert!(
             !base.exists(),
