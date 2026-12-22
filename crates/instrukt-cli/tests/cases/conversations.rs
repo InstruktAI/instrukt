@@ -5712,13 +5712,25 @@ fn waiting_session_delivers_and_settles_while_prolonged_running_wait_surfaces_to
         "calm working status shown while waiting on running turn",
         || c.slack.status(channel, &root).as_deref() == Some(WORKING),
     );
+    // Slack can show WORKING before the runner has observed the busy session.
+    // Let one dispatch check finish and see the next poll before advancing
+    // time, so the wait tracker has started on the original clock.
+    let hold = format!("{}.hold-show", c.runtime.native_id(&session));
+    for check in ["initial busy session check", "next busy session poll"] {
+        c.runtime.flag(&hold, true);
+        wait(check, || c.runtime.held_show_running(&session));
+        c.runtime.flag(&hold, false);
+        wait("busy session check released", || {
+            !c.runtime.held_show_running(&session)
+        });
+    }
     assert_eq!(c.runtime.message_count(&session), 2);
     assert!(
         c.conversations().conversations.is_empty(),
         "short healthy wait before grace threshold must not report a waiting diagnostic"
     );
 
-    // Advance clock past the 15s grace threshold (and past 1m to confirm no outage notice).
+    // Advance past the 15s grace threshold. The later jump to 90s checks for an outage notice.
     set_clock(&clock, at + jiff::SignedDuration::from_secs(20));
     wait(
         "prolonged healthy wait surfaced in instrukt events status",
