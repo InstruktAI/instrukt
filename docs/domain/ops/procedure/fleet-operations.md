@@ -42,8 +42,8 @@ each company VM's own messaging command after operator preview approval.
    - Dispatch the maintenance task first to the designated `canary` VM over its
      one-way T3 environment link (`general/procedure/ai-to-ai-operations`).
    - Verify post-change health inside the canary VM: confirm `instrukt status`,
-     `instrukt install --check`, and `instrukt events status` report zero
-     findings and connected company connectors.
+     `instrukt install` in read-only check mode, and `instrukt events status`
+     report zero findings and connected company connectors.
    - Wait through a 1-hour observation soak before advancing to the first
      `customer` VM, then re-verify canary health.
    - Roll forward across `customer` VMs sequentially, one VM at a time,
@@ -58,10 +58,10 @@ each company VM's own messaging command after operator preview approval.
      personal or test machines or unconfirmed recipients.
    - For each confirmed company VM in order, dispatch a one-way turn over that
      VM's T3 environment link that invokes the guest's own
-     `instrukt company message --company <name> --connector <connector>` (read
-     `instrukt company message -h` for current destination and text flags;
-     `system/policy/context-retrieval`). Credentials stay strictly inside each
-     guest and never cross back to the host.
+     `instrukt company message` for that company and connector (read
+     `instrukt company message -h` for current company, connector, destination,
+     and text flags; `system/policy/context-retrieval`). Credentials stay
+     strictly inside each guest and never cross back to the host.
    - Record per-company delivery accounting (sent, skipped, or failed with
      reason) and halt on systematic delivery failure rather than continuing
      blindly.

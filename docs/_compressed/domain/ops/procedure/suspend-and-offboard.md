@@ -1,5 +1,5 @@
 ---
-source_sha256: daafe4c466b70c164bc4d636ca2d6989b5510c867b2319b391583336f1dfe131
+source_sha256: 14c4821a4e6073dccace364da551631dac4c1e44fc4852b0a46aa85e6f68ecbf
 model: gemini-4-neon
 ---
 - goal = handle end-of-service transitions for hosted company VM cleanly: suspend without data loss (billing pause | incident containment) OR execute complete right-to-erasure offboarding leaving no VM disk, offsite backup, decryption key, public tunnel, runtime link, or active credential behind.
@@ -12,7 +12,7 @@ model: gemini-4-neon
 1. MUST verify explicit operator authorization for `<key>` (`general/policy/human-contract`); quiesce guest `instrukt` runner, agent runtime, tunnel; deliver final export of customer git repos and required data exports (incl. `instrukt helpdesk export` where help-desk records exist) via agreed handoff channel; confirm receipt BEFORE deletion.
 2. MUST destroy company VM and all local virtual disks, snapshots, and host-side staging files (`general/policy/shared-machine-resources`); confirm no local guest instance or volume remains for `<key>`.
 3. MUST delete company's offsite S3 backup prefix (matching recorded `machine-id` / `backup.prefix`) from backup bucket and destroy company's off-guest escrowed `age` backup decryption key in operator vault.
-4. MUST when outbound Cloudflare Tunnel ingress provisioned run off-guest `instrukt ingress revoke --company <key> --zone <zone>` (check `instrukt ingress revoke -h`, `system/policy/context-retrieval`) removing only that company's tunnel and DNS record.
+4. MUST when outbound Cloudflare Tunnel ingress provisioned run off-guest `instrukt ingress revoke` for `<key>` and its zone (check `instrukt ingress revoke -h`, `system/policy/context-retrieval`) removing only that company's tunnel and DNS record.
 5. MUST remove guest T3 environment link from operator runtime and revoke remaining external connector tokens, MCP OAuth clients/company-scoped creds, and operator-held per-company SMTP creds.
 6. MUST remove `<key>` from host fleet manifest and verify every surface clean: VM absent on host, S3 prefix empty, escrowed key removed, DNS/tunnel revoked, T3 link removed, manifest updated (`general/principle/grounding`).
 ## Outputs

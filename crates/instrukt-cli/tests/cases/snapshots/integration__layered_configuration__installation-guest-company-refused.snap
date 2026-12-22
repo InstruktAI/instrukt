@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: env.normalized_stdout(&company_bad)
+---
+[TMP]/home/.instrukt/companies/acme/company.yaml: installation.guest: not permitted in a company home (global layer only)

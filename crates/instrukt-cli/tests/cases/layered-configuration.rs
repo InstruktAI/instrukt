@@ -2308,9 +2308,9 @@ fn installation_guest_is_global_only_boolean_defaulting_to_false() {
         .write_stdin("installation:\n  guest: \"yes\"\n")
         .assert()
         .failure();
-    assert!(
+    insta::assert_snapshot!(
+        "installation-guest-invalid-value",
         env.normalized_stderr(&bad_value)
-            .contains("installation.guest: expected true or false")
     );
     assert_eq!(std::fs::read(&global_path).unwrap(), before_global);
 
@@ -2335,9 +2335,9 @@ fn installation_guest_is_global_only_boolean_defaulting_to_false() {
         .write_stdin("installation:\n  guest: true\n")
         .assert()
         .failure();
-    assert!(
+    insta::assert_snapshot!(
+        "installation-guest-project-refused",
         env.normalized_stderr(&proj_bad)
-            .contains("installation.guest: not permitted in the project layer")
     );
 
     // Company home refuses installation.guest.
@@ -2353,8 +2353,8 @@ fn installation_guest_is_global_only_boolean_defaulting_to_false() {
     let company_bad = env
         .run(env.home(), ["config", "validate", "--company", "acme"])
         .failure();
-    assert!(
+    insta::assert_snapshot!(
+        "installation-guest-company-refused",
         env.normalized_stdout(&company_bad)
-            .contains("installation.guest: not permitted in a company home")
     );
 }

@@ -1,0 +1,22 @@
+---
+source: crates/instrukt-cli/tests/cases/docs-repositories.rs
+expression: env.normalized_stdout(&init_guest)
+---
+project layer (instrukt.yaml): already present
+project docs (docs/project/): already present
+project index (docs/project/index.yaml): already present
+project schema (docs/project/schema.yaml): not written: sdlc is not published on this computer, so the project follows the root rules only
+editor schemas (.instrukt/schemas/): already present
+ignores of .instrukt/ (.gitignore): already present
+hook sections: already present
+  hooks directory: [TMP]/platform-docs/.git/hooks
+  pre-commit: already current
+  post-commit: already current
+  post-merge: already current
+  post-rewrite: already current
+  post-checkout: already current
+claims of the first sync (nothing is published until it runs):
+  docs/system/: already owned by this project
+  docs/domain/general/: already owned by this project
+  instance `claudeAgent` (claude): home source: native_variable; instruction_relocation_unverified
+  global agent file of claude (claudeAgent): the sync writes [TMP]/home/.claude/CLAUDE.md

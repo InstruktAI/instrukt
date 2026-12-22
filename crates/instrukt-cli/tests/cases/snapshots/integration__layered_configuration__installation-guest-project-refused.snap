@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: env.normalized_stderr(&proj_bad)
+---
+instrukt: refused; nothing was written: [TMP]/guest-flag-proj/instrukt.yaml: installation.guest: not permitted in the project layer (global layer only)

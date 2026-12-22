@@ -1,5 +1,5 @@
 ---
-source_sha256: f52b9d162136ffc72f140c946c466f3572c00c305b6ffc19cecbe0249ad9acc6
+source_sha256: 431fa9dd7cea1ca03ee0c63d84cd78747766315cb613fa4248803a9c652ff9ef
 model: gemini-4-neon
 ---
 - goal = turn handed company material (file, zip archive, or folder; operator session, onboarding, or company chat) into reviewed company knowledge snippets and `sources/<64-hex>.yaml` entries after validity-and-currency walk-through with session human, committing no raw material, with informational closing report of what became `public`.
@@ -13,7 +13,7 @@ model: gemini-4-neon
 - MUST name every unreadable file and any chat file marked not delivered in member envelope (with stated cause) to human; NEVER silently skip or record as accepted.
 - already recorded (same hash) -> NEVER extract again; MUST tell human per file what was decided and when, ask only confirm or reverse; keep previously ignored parts ignored on unchanged source; identical bytes under further filename -> plan to append name to existing entry's `names` list.
 - changed version of earlier source (new hash) -> MUST locate earlier entry, compare new file ONLY against snippets predecessor produced and its recorded `left_out` notes, prepare proposed additions/revisions; preserve every human edit/update since (NEVER revert to older source text); keep previously left-out parts out unless human asks to revisit; plan new `sources/<64-hex>.yaml` naming `supersedes: sha256:<previous-64-hex>`.
-- credentials in material (alone or inside archive) -> MUST reject, produce no snippets, record `rejected` for holding credentials with NO credential text anywhere in entry, tell human which file without repeating credential, direct needed credentials to company secret storage (`instrukt secrets set --company <key>`).
+- credentials in material (alone or inside archive) -> MUST reject, produce no snippets, record `rejected` for holding credentials with NO credential text anywhere in entry, tell human which file without repeating credential, direct needed credentials to company secret storage (`instrukt secrets set`, company-scoped; check `instrukt secrets set -h`).
 2. MUST walk through extraction with human before writing anything: present one light run summary over new/changed material (per source: proposed snippet IDs and what was left out) for validity and currency only; NEVER ask snippet-by-snippet approval, NEVER show or ask about snippet visibility; ask once per source where original lives in company's own storage (`none` valid); apply corrections:
 - discarded file -> no snippets, `rejected` entry with human's reason.
 - ignored part -> appears in no snippet, `part-ignored` entry with `left_out` notes.

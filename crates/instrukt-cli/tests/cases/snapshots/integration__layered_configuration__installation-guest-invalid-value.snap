@@ -1,0 +1,5 @@
+---
+source: crates/instrukt-cli/tests/cases/layered-configuration.rs
+expression: env.normalized_stderr(&bad_value)
+---
+instrukt: refused; nothing was written: [TMP]/home/.instrukt/instrukt.yaml: installation.guest: expected true or false

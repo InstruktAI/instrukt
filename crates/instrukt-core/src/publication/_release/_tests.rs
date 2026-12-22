@@ -265,11 +265,8 @@ fn guest_mode_excludes_retracts_and_restores_host_positions() {
         ReleaseDocsOutcome::Published { .. }
     ));
     assert!(home.domain_dir(&ops).is_dir());
-    assert!(
-        std::fs::read_to_string(&claude_md)
-            .unwrap()
-            .contains("# Ops")
-    );
+    let host_claude = std::fs::read_to_string(&claude_md).unwrap();
+    insta::assert_snapshot!("release-guest-claude-host", host_claude);
     assert!(inspect_release_docs(&home, &manifest).unwrap().is_current());
 
     // Switch to guest mode: inspection flags `ops` as retired, converge retracts it.
@@ -296,11 +293,8 @@ fn guest_mode_excludes_retracts_and_restores_host_positions() {
         ReleaseDocsOutcome::Published { ref retired, .. } if retired == std::slice::from_ref(&ops)
     ));
     assert!(!home.domain_dir(&ops).exists());
-    assert!(
-        !std::fs::read_to_string(&claude_md)
-            .unwrap()
-            .contains("# Ops")
-    );
+    let guest_claude = std::fs::read_to_string(&claude_md).unwrap();
+    insta::assert_snapshot!("release-guest-claude-guest", guest_claude);
     assert!(inspect_release_docs(&home, &manifest).unwrap().is_current());
 
     // Repeat guest install hits unchanged fast path.
@@ -344,10 +338,6 @@ fn guest_mode_excludes_retracts_and_restores_host_positions() {
         ReleaseDocsOutcome::Published { .. }
     ));
     assert!(home.domain_dir(&ops).is_dir());
-    assert!(
-        std::fs::read_to_string(&claude_md)
-            .unwrap()
-            .contains("# Ops")
-    );
+    assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), host_claude);
     assert!(inspect_release_docs(&home, &manifest).unwrap().is_current());
 }

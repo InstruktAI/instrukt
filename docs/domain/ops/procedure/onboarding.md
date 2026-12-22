@@ -30,8 +30,8 @@ goes through the same onboarding.
   stands (on the operator's host against the linked company guest, or directly
   on a single-host setup). It gives one company its home, its knowledge, its
   messaging and its services, and proves business assistance through the
-  company domain's published procedures (discovered via `instrukt docs index
-  --domain company --areas procedure`). Software building for a company is
+  company domain's published procedures (discovered via `instrukt docs index`
+  for the `company` domain's procedures). Software building for a company is
   a later addition the operator asks for (step 12); baseline onboarding never
   raises it.
 
@@ -165,8 +165,8 @@ onboarded company runs step 12, then step 7, then step 11.
    (`internal` default; `local` for computer-only operational notes; `public`
    only for snippets written to be read by outsiders). When the company has
    existing material from step 1, discover and run the company domain's
-   material-ingestion procedure (`instrukt docs index --domain company --areas
-   procedure`). Author company-owned
+   material-ingestion procedure (via `instrukt docs index` for the `company`
+   domain's procedures). Author company-owned
    facts and instructions for the local project selection; do not copy shared
    manuals into it. Apply `general/policy/snippet-value-contract`, validate the
    documents, render/check the root entrypoint and commit the reviewed source.
@@ -281,8 +281,8 @@ onboarded company runs step 12, then step 7, then step 11.
 6. **Connect the services.** For each service the company uses that needs
    setting up for the company first, run that service's own procedure. Then
    discover and run the company domain's service-connection procedure (and any
-   matching service-specific guide under `instrukt docs index --domain company
-   --areas procedure`)
+   matching service-specific guide discovered via `instrukt docs index` for the
+   `company` domain's procedures)
    for every company-enabled core service — including services
    provisioned by their own procedures during onboarding as well as external
    services named in the intake — so each enabled service is declared in the
@@ -291,12 +291,12 @@ onboarded company runs step 12, then step 7, then step 11.
    (`speaker_login: sign-in`) whose canonical email address matches what their
    messaging workspace shows for them.
 7. **Install what the company needs.** Make sure the company computer publishes
-   the `company` domain and its `company-agent` procedure (`instrukt docs index
-   --domain company --areas procedure`). When absent, run `instrukt install`
-   (or adopt and sync the docs repository that publishes it). Then run
-   `instrukt install`, `instrukt install --check`, and `instrukt events status`.
-   Each names what is unmet or not connected; correct what it names and run
-   them again.
+   the `company` domain and its `company-agent` procedure (confirm via
+   `instrukt docs index` for the `company` domain's procedures). When absent,
+   run `instrukt install` (or adopt and sync the docs repository that publishes
+   it). Then run `instrukt install`, verify with its read-only check mode, and
+   run `instrukt events status`. Each names what is unmet or not connected;
+   correct what it names and run them again.
 8. **Hand the company's knowledge to integration.** In the worktree holding
    the company's committed documents, run `instrukt docs render --check`; it
    names a stale `AGENTS.md` or a reference the rendering refuses, which you

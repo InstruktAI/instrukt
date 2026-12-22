@@ -1,5 +1,5 @@
 ---
-source_sha256: 07c306b8e3533c4a033acc0a0806433de183d4ca67f79b55efa116e593f51d37
+source_sha256: 5db5f0b93a2ab99bbffb84e1121d810f376a99bf7f1b3fd050c033b398a3e833
 model: gemini-4-neon
 ---
 - goal = operate fleet of isolated company VMs from host box with minimal blast radius and zero shared company credentials: filter customer VMs apart from canary and personal/test machines via host fleet manifest and `instrukt company list`, run rollouts sequentially (canary -> 1h soak -> one customer VM at a time, halt on first failure), and deliver cross-company operator notices one way through each VM's messaging command after operator preview confirmation.
@@ -7,12 +7,12 @@ model: gemini-4-neon
 ## Steps
 1. MUST resolve exact target set: read host fleet manifest, filter strictly by requested `ring` (`canary` | `customer`), exclude `suspended` entries and every personal/dev/test machine absent from manifest; confirm exact company slug and connector names inside each target guest (or local single-host) via `instrukt company list`, never guess from titles (`general/principle/grounding`).
 2. MUST run upgrades/maintenance as staggered rollout:
-   - dispatch first to `canary` VM over one-way T3 link (`general/procedure/ai-to-ai-operations`); verify inside canary `instrukt status`, `instrukt install --check`, `instrukt events status` report zero findings and connected connectors.
+   - dispatch first to `canary` VM over one-way T3 link (`general/procedure/ai-to-ai-operations`); verify inside canary `instrukt status`, `instrukt install` (read-only check mode), and `instrukt events status` report zero findings and connected connectors.
    - wait 1-hour observation soak before advancing to first `customer` VM, then re-verify canary health.
    - advance sequentially across `customer` VMs one at a time, verifying health after each; MUST halt immediately on first failure, leave remaining customer VMs untouched, diagnose failed VM, report stopping point and failure evidence to operator.
 3. MUST send cross-company operator notices one way with preview-before-send:
    - present operator exact resolved target list (company slug, `ring`, connector, channel/admin destination) and exact notice text; wait for explicit confirmation (`general/policy/leadership`); NEVER send to personal/test machines or unconfirmed recipients.
-   - for each confirmed VM in order, dispatch one-way turn over T3 link invoking guest's own `instrukt company message --company <name> --connector <connector>` (check `instrukt company message -h`, `system/policy/context-retrieval`); credentials stay strictly inside each guest.
+   - for each confirmed VM in order, dispatch one-way turn over T3 link invoking guest's own `instrukt company message` for that company and connector (check `instrukt company message -h`, `system/policy/context-retrieval`); credentials stay strictly inside each guest.
    - record per-company delivery accounting (sent, skipped, failed with reason) and halt on systematic delivery failure.
 ## Outputs
 - rollouts = per-VM completion and health-check accounting (canary soak result, completed customer VMs, exact halt point on failure).

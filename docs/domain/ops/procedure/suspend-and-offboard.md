@@ -74,8 +74,8 @@ credential remains behind.
      the operator vault so no copy can ever be decrypted.
 4. **Revoke public ingress off-guest.**
    - When outbound Cloudflare Tunnel ingress was provisioned, run
-     `instrukt ingress revoke --company <key> --zone <zone>` on the operator
-     machine (read `instrukt ingress revoke -h` for current flags;
+     `instrukt ingress revoke` on the operator machine for `<key>` and its zone
+     (read `instrukt ingress revoke -h` for current flags;
      `system/policy/context-retrieval`) to remove the company's Cloudflare
      Tunnel and DNS record without affecting any other company.
 5. **Revoke runtime links and external credentials.**
