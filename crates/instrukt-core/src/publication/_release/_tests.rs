@@ -209,3 +209,145 @@ fn unchanged_fast_path_skips_file_load_and_detects_runtime_and_drift_changes() {
     assert_eq!(loads.load(Ordering::SeqCst), 3);
     assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), original);
 }
+
+const HOST_AND_GENERAL_FILES: &[(&str, &[u8])] = &[
+    (
+        "docs/system/index.yaml",
+        b"compression: off\nexpanded:\n  - system/policy/rule\n",
+    ),
+    (
+        "docs/system/policy/rule.md",
+        b"---\ndescription: System rule.\n---\n\n# Rule\n\nFollow rule.\n",
+    ),
+    (
+        "docs/domain/general/index.yaml",
+        b"description: General rules.\ncompression: off\nexpanded:\n  - general/policy/sample\n",
+    ),
+    (
+        "docs/domain/general/policy/sample.md",
+        b"---\ndescription: Sample.\n---\n\n# Sample\n\nFollow sample.\n",
+    ),
+    (
+        "docs/domain/ops/index.yaml",
+        b"description: Host operations.\ncompression: off\nskill: false\npublish: host\n",
+    ),
+    (
+        "docs/domain/ops/procedure/hosting.md",
+        b"---\ndescription: Host a guest.\n---\n\n# Hosting\n\nHost.\n",
+    ),
+];
+
+#[test]
+fn guest_mode_excludes_retracts_and_restores_host_positions() {
+    let now = jiff::Timestamp::from_second(1_770_000_000).unwrap();
+    let dir = crate::fsx::temp_dir(tempfile::Builder::new().prefix("release-guest-")).unwrap();
+    let home = Home::at_user_home(dir.path().to_path_buf());
+    let claude_home = dir.path().join(".claude");
+    let claude_md = claude_home.join("CLAUDE.md");
+    let runtimes = Arc::new(StubRuntimes::new(Answer::Reported(vec![claude_instance(
+        claude_home,
+    )])));
+    let wiring = CoreWiring {
+        configured_runtimes: Some(runtimes),
+        ..CoreWiring::default()
+    };
+    let source =
+        ReleaseDocsSource::from_entries(HOST_AND_GENERAL_FILES.iter().copied(), "0.1.0", None)
+            .unwrap();
+    let manifest = ReleaseDocsManifest::from_source(&source);
+    let ops = DomainName::parse("ops").unwrap();
+    assert!(manifest.host_positions.contains(&ops));
+
+    // Standard host (no global config): publishes `ops` and advertises `# Ops`.
+    let host_run = converge_release_docs(&home, &source, &wiring, now).unwrap();
+    assert!(matches!(
+        host_run.outcome,
+        ReleaseDocsOutcome::Published { .. }
+    ));
+    assert!(home.domain_dir(&ops).is_dir());
+    assert!(
+        std::fs::read_to_string(&claude_md)
+            .unwrap()
+            .contains("# Ops")
+    );
+    assert!(inspect_release_docs(&home, &manifest).unwrap().is_current());
+
+    // Switch to guest mode: inspection flags `ops` as retired, converge retracts it.
+    std::fs::create_dir_all(home.root()).unwrap();
+    std::fs::write(
+        home.global_config(),
+        format!(
+            "schema_version: {}\ninstallation: {{guest: true}}\n",
+            crate::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let pre_retract = inspect_release_docs(&home, &manifest).unwrap();
+    assert!(!pre_retract.is_current());
+    assert!(
+        pre_retract
+            .positions
+            .contains(&(ops.clone(), ReleasePositionStatus::Retired))
+    );
+
+    let guest_run = converge_release_docs(&home, &source, &wiring, now).unwrap();
+    assert!(matches!(
+        guest_run.outcome,
+        ReleaseDocsOutcome::Published { ref retired, .. } if retired == std::slice::from_ref(&ops)
+    ));
+    assert!(!home.domain_dir(&ops).exists());
+    assert!(
+        !std::fs::read_to_string(&claude_md)
+            .unwrap()
+            .contains("# Ops")
+    );
+    assert!(inspect_release_docs(&home, &manifest).unwrap().is_current());
+
+    // Repeat guest install hits unchanged fast path.
+    let loads = AtomicUsize::new(0);
+    let guest_repeat = converge_release_docs_lazy(
+        &home,
+        &manifest,
+        || {
+            loads.fetch_add(1, Ordering::SeqCst);
+            Ok(source.clone())
+        },
+        &wiring,
+        now,
+    )
+    .unwrap();
+    assert!(matches!(
+        guest_repeat.outcome,
+        ReleaseDocsOutcome::Unchanged { .. }
+    ));
+    assert_eq!(loads.load(Ordering::SeqCst), 0);
+
+    // Switch back to host mode: inspection flags `ops` missing, converge restores it.
+    std::fs::write(
+        home.global_config(),
+        format!(
+            "schema_version: {}\ninstallation: {{guest: false}}\n",
+            crate::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let pre_restore = inspect_release_docs(&home, &manifest).unwrap();
+    assert!(!pre_restore.is_current());
+    assert!(
+        pre_restore
+            .positions
+            .contains(&(ops.clone(), ReleasePositionStatus::Missing))
+    );
+    let restored = converge_release_docs(&home, &source, &wiring, now).unwrap();
+    assert!(matches!(
+        restored.outcome,
+        ReleaseDocsOutcome::Published { .. }
+    ));
+    assert!(home.domain_dir(&ops).is_dir());
+    assert!(
+        std::fs::read_to_string(&claude_md)
+            .unwrap()
+            .contains("# Ops")
+    );
+    assert!(inspect_release_docs(&home, &manifest).unwrap().is_current());
+}

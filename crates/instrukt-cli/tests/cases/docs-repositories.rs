@@ -398,3 +398,176 @@ fn validation_and_publication_report_the_snippet_that_requires_an_unpublished_do
     let refused = env.run(app.path(), ["sync"]).failure();
     insta::assert_snapshot!(env.normalized_stdout(&refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
 }
+
+// spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR4
+#[test]
+fn host_scoped_domains_publish_on_hosts_and_stay_excluded_on_company_guests() {
+    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+    use instrukt_core::home::Home;
+    use instrukt_core::ids::DomainName;
+    use instrukt_core::publication::position_owners;
+
+    let env = machine();
+    let home = Home::at_user_home(env.home().to_path_buf());
+    let claude_home = env.home().join(".claude");
+    crate::fixtures::t3::FakeT3::create(&env);
+    common::t3_readiness::configure(
+        &env,
+        vec![common::t3_readiness::provider(
+            "claudeAgent",
+            "claudeAgent",
+            true,
+        )],
+        serde_json::json!({}),
+    );
+
+    // 1. Checkout publication path (`instrukt sync` + `instrukt init` + `instrukt docs validate`).
+    let docs = env.git_repo("platform-docs");
+    docs.write(
+        "instrukt.yaml",
+        &layer("platform-docs", "modules: {todos: false}\n"),
+    )
+    .write(
+        "docs/system/index.yaml",
+        "compression: off\nexpanded:\n  - system/policy/core\n",
+    )
+    .write("docs/system/policy/core.md", &policy("Core", "Stay safe."))
+    .write(
+        "docs/domain/general/index.yaml",
+        "description: General doctrine.\ncompression: off\nexpanded:\n  - general/policy/shared\n",
+    )
+    .write(
+        "docs/domain/general/policy/shared.md",
+        &policy("Shared", "Shared rule."),
+    )
+    .write(
+        "docs/domain/ops/index.yaml",
+        "description: Host-only operations.\ncompression: off\nskill: false\npublish: host\nexpanded:\n  - ops/policy/host\n",
+    )
+    .write("docs/domain/ops/policy/host.md", &policy("Host", "Host rule."));
+    docs.commit("platform doctrine");
+
+    // Standard host (no installation.guest set): publishes `ops` and advertises `# Ops`.
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n"),
+    )
+    .unwrap();
+    env.run(docs.path(), ["init"]).success();
+    env.run(docs.path(), ["sync"]).success();
+
+    let ops = DomainName::parse("ops").unwrap();
+    let general = DomainName::parse("general").unwrap();
+    assert!(position_owners(&home).unwrap().contains_key(&ops));
+    assert!(home.domain_dir(&ops).is_dir());
+    let claude_md = claude_home.join("CLAUDE.md");
+    assert!(
+        std::fs::read_to_string(&claude_md)
+            .unwrap()
+            .contains("# Ops")
+    );
+
+    // Enable installation.guest: sync retracts `ops` and drops `# Ops`, while `general` remains.
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\ninstallation: {{guest: true}}\n"
+        ),
+    )
+    .unwrap();
+    env.run(docs.path(), ["sync"]).success();
+    assert!(!position_owners(&home).unwrap().contains_key(&ops));
+    assert!(position_owners(&home).unwrap().contains_key(&general));
+    assert!(!home.domain_dir(&ops).exists());
+    assert!(
+        !std::fs::read_to_string(&claude_md)
+            .unwrap()
+            .contains("# Ops")
+    );
+    assert!(
+        std::fs::read_to_string(&claude_md)
+            .unwrap()
+            .contains("# General")
+    );
+
+    // Adoption claims preview (`instrukt init`) omits `ops` on a guest.
+    let init_guest = env.run(docs.path(), ["init"]).success();
+    assert!(
+        !env.normalized_stdout(&init_guest)
+            .contains("docs/domain/ops/")
+    );
+
+    // `instrukt docs validate` still validates `publish: host` domains on a guest.
+    docs.write(
+        "docs/domain/ops/index.yaml",
+        "description: Host-only operations.\ncompression: off\nskill: false\npublish: invalid\n",
+    );
+    let invalid = env.run(docs.path(), ["docs", "validate"]).failure();
+    let invalid_out = env.normalized_stdout(&invalid);
+    assert!(
+        invalid_out.contains("publish:")
+            && invalid_out.contains("is not a publish scope (expected `all` or `host`)"),
+        "unexpected validation output:\n{invalid_out}"
+    );
+    docs.write(
+        "docs/domain/ops/index.yaml",
+        "description: Host-only operations.\ncompression: off\nskill: false\npublish: host\nexpanded:\n  - ops/policy/host\n",
+    );
+    env.run(docs.path(), ["docs", "validate"]).success();
+
+    // Turning installation.guest back off restores `ops` and `# Ops`.
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\ninstallation: {{guest: false}}\n"
+        ),
+    )
+    .unwrap();
+    env.run(docs.path(), ["sync"]).success();
+    assert!(position_owners(&home).unwrap().contains_key(&ops));
+    assert!(home.domain_dir(&ops).is_dir());
+    assert!(
+        std::fs::read_to_string(&claude_md)
+            .unwrap()
+            .contains("# Ops")
+    );
+
+    // 2. Release-carried platform docs path (`instrukt install` + `instrukt install --check`).
+    let guest_env = machine();
+    let guest_home = Home::at_user_home(guest_env.home().to_path_buf());
+    std::fs::create_dir_all(guest_env.instrukt_home()).unwrap();
+    std::fs::write(
+        guest_env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\ninstallation: {{guest: true}}\n"
+        ),
+    )
+    .unwrap();
+    guest_env.run(guest_env.home(), ["install"]).success();
+    assert!(!position_owners(&guest_home).unwrap().contains_key(&ops));
+    assert!(position_owners(&guest_home).unwrap().contains_key(&general));
+    assert!(!guest_home.domain_dir(&ops).exists());
+    guest_env
+        .run(guest_env.home(), ["install", "--check"])
+        .success();
+
+    // Flipping guest back off on the release-installed machine makes `--check`
+    // report `ops` missing and `install` publish it cleanly.
+    std::fs::write(
+        guest_env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\ninstallation: {{guest: false}}\n"
+        ),
+    )
+    .unwrap();
+    guest_env
+        .run(guest_env.home(), ["install", "--check"])
+        .failure();
+    guest_env.run(guest_env.home(), ["install"]).success();
+    assert!(position_owners(&guest_home).unwrap().contains_key(&ops));
+    assert!(guest_home.domain_dir(&ops).is_dir());
+    guest_env
+        .run(guest_env.home(), ["install", "--check"])
+        .success();
+}

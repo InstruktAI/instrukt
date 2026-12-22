@@ -19,7 +19,7 @@ use serde_yaml_ng::Value;
 
 use super::_corpus::{Corpus, relative};
 use super::_finding::{Finding, FindingCode, Notice, NoticeCode};
-use super::_position::{AgentCli, INDEX_FILE, Position, PositionIndex, SYSTEM};
+use super::_position::{AgentCli, DomainPublish, INDEX_FILE, Position, PositionIndex, SYSTEM};
 use super::DocsError;
 use crate::ids::{DomainName, SnippetId};
 use crate::index::GlobalIndex;
@@ -29,7 +29,14 @@ use crate::publication::CompressionScope;
 fn allowed_keys(position: &Position) -> &'static [&'static str] {
     match position {
         Position::System => &["expanded", "listed", "agents", "compression"],
-        Position::Domain(_) => &["description", "expanded", "listed", "compression", "skill"],
+        Position::Domain(_) => &[
+            "description",
+            "expanded",
+            "listed",
+            "compression",
+            "skill",
+            "publish",
+        ],
         Position::Project => &["expanded", "listed", "compression"],
     }
 }
@@ -416,6 +423,17 @@ impl Index<'_, '_> {
                         self.finding(
                             FindingCode::IndexShapeInvalid,
                             "skill: not a boolean".to_owned(),
+                        );
+                    }
+                }
+                "publish" => {
+                    if value.as_str().and_then(DomainPublish::parse).is_none() {
+                        self.finding(
+                            FindingCode::IndexShapeInvalid,
+                            format!(
+                                "publish: {} is not a publish scope (expected `all` or `host`)",
+                                shown_value(value)
+                            ),
                         );
                     }
                 }

@@ -24,8 +24,8 @@ use super::_patch::{Contribution, patch};
 use super::_render::{Renderer, UnitRendering};
 use super::_source::Committed;
 use super::_sync::{
-    _gates, DOCS_LOCK, DOCS_LOCK_TIMEOUT, GlobalPlan, global_files, lock_outputs, position_indexes,
-    relative_to,
+    _gates, DOCS_LOCK, DOCS_LOCK_TIMEOUT, GlobalPlan, global_files, is_host_domain, lock_outputs,
+    position_indexes, relative_to,
 };
 use super::_tree::{self, ClaimRecord};
 use super::_tx::{LinkOutcome, STAGING_PREFIX, Transaction, own_destination, sweep};
@@ -87,16 +87,19 @@ impl ReleaseRecord {
 #[derive(Debug, Clone)]
 pub struct ReleaseDocsManifest {
     pub positions: Vec<DomainName>,
+    pub host_positions: BTreeSet<DomainName>,
     pub version: String,
     pub commit: Option<CommitSha>,
     pub digest: String,
 }
 
 impl ReleaseDocsManifest {
-    /// Builds a manifest from compile-time position names, version, optional
-    /// 40-hex source commit, and precomputed length-framed SHA-256 digest.
+    /// Builds a manifest from compile-time position names, host-only domain
+    /// names (`publish: host`), version, optional 40-hex source commit, and
+    /// precomputed length-framed SHA-256 digest.
     pub fn from_metadata(
         positions: &[&str],
+        host_positions: &[&str],
         version: &str,
         commit: Option<&str>,
         digest: &str,
@@ -111,9 +114,18 @@ impl ReleaseDocsManifest {
         }
         parsed.sort();
         parsed.dedup();
+        let mut parsed_host = BTreeSet::new();
+        for raw in host_positions {
+            let domain = DomainName::parse(raw).map_err(|err| PublicationError::Rendering {
+                file: "INSTRUKT_PLATFORM_DOCS_HOST_POSITIONS".to_owned(),
+                reason: err.to_string(),
+            })?;
+            parsed_host.insert(domain);
+        }
         let commit = parse_optional_commit(commit)?;
         Ok(Self {
             positions: parsed,
+            host_positions: parsed_host,
             version: version.to_owned(),
             commit,
             digest: digest.to_owned(),
@@ -124,6 +136,7 @@ impl ReleaseDocsManifest {
     pub fn from_source(source: &ReleaseDocsSource) -> Self {
         Self {
             positions: source.positions.clone(),
+            host_positions: source.host_positions.clone(),
             version: source.version.clone(),
             commit: source.commit.clone(),
             digest: source.digest.clone(),
@@ -150,6 +163,7 @@ fn parse_optional_commit(commit: Option<&str>) -> Result<Option<CommitSha>, Publ
 pub struct ReleaseDocsSource {
     committed: Committed,
     positions: Vec<DomainName>,
+    host_positions: BTreeSet<DomainName>,
     version: String,
     commit: Option<CommitSha>,
     digest: String,
@@ -207,9 +221,16 @@ impl ReleaseDocsSource {
                 ),
             });
         }
+        let mut host_positions = BTreeSet::new();
+        for domain in &positions {
+            if is_host_domain(&committed, domain)? {
+                host_positions.insert(domain.clone());
+            }
+        }
         Ok(Self {
             committed,
             positions,
+            host_positions,
             version: version.to_owned(),
             commit,
             digest,
@@ -230,6 +251,10 @@ impl ReleaseDocsSource {
 
     pub fn positions(&self) -> &[DomainName] {
         &self.positions
+    }
+
+    pub fn host_positions(&self) -> &BTreeSet<DomainName> {
+        &self.host_positions
     }
 }
 
@@ -333,6 +358,21 @@ pub struct ReleaseDocsReport {
     pub superseded: Vec<(DomainName, ProjectSlug)>,
 }
 
+/// Effective release-carried positions for `home`, excluding `publish: host`
+/// domains when global `installation.guest` is enabled.
+fn effective_carried(
+    home: &Home,
+    manifest: &ReleaseDocsManifest,
+) -> Result<Vec<DomainName>, PublicationError> {
+    let guest = Configuration::load_global(home)?.installation_guest()?;
+    Ok(manifest
+        .positions
+        .iter()
+        .filter(|domain| !(guest && manifest.host_positions.contains(*domain)))
+        .cloned()
+        .collect())
+}
+
 /// Read-only, lock-free inspection of release-carried platform docs in `home`.
 pub fn inspect_release_docs(
     home: &Home,
@@ -344,9 +384,10 @@ pub fn inspect_release_docs(
     let record_current = record.as_ref().is_some_and(|r| {
         r.digest == manifest.digest && r.version == manifest.version && r.commit == manifest.commit
     });
-    let carried: BTreeSet<&DomainName> = manifest.positions.iter().collect();
+    let carried_list = effective_carried(home, manifest)?;
+    let carried: BTreeSet<&DomainName> = carried_list.iter().collect();
     let mut positions = Vec::new();
-    for domain in &manifest.positions {
+    for domain in &carried_list {
         let status = match owners.get(domain) {
             Some(owner) if !owner.is_release_owner() => ReleasePositionStatus::Superseded {
                 owner: owner.clone(),
@@ -430,11 +471,12 @@ where
     let release_owner = ProjectSlug::release_owner();
     let owners = _tree::claims(home)?;
     let previous_record = ReleaseRecord::load(home)?;
-    let carried: BTreeSet<&DomainName> = manifest.positions.iter().collect();
+    let carried_list = effective_carried(home, manifest)?;
+    let carried: BTreeSet<&DomainName> = carried_list.iter().collect();
 
     let mut held = Vec::new();
     let mut superseded = Vec::new();
-    for domain in &manifest.positions {
+    for domain in &carried_list {
         match owners.get(domain) {
             Some(owner) if !owner.is_release_owner() => {
                 superseded.push((domain.clone(), owner.clone()));

@@ -32,6 +32,8 @@ runner:
 workflow:
   irreversible_sign_off: false
   domain: sdlc
+installation:
+  guest: false
 runtimes:
   t3:
     prepare_workspace: 'Call t3_worktree_status for this conversation. Inspect repository identity, current Git branch, head and cleanliness at its reported worktreePath (or projectWorkspaceRoot when unattached). Reuse a suitable attached isolated checkout; preserve unfinished work and any in-flight candidate before changing its branch. For an unattached conversation, call t3_worktree_handoff with branch, baseRef, startFromOrigin, runSetupScript and continuationPrompt. Independent work uses the freshly fetched canonical remote/branch with startFromOrigin true; required local commits use their local base with startFromOrigin false. Without a remote, use the local canonical base. Set runSetupScript according to the task''s preparation needs. Include the task, exact base/candidate, preserved work and next steps in continuationPrompt. Call handoff last in the turn: it ends the live session and resumes this same conversation in the new checkout. On continuation and later resume, confirm t3_worktree_status and Git repository/branch/head before workspace-bound operations. Handoff requires an unattached thread and creates a new branch/worktree; existing worktree attachment is a separate native launch capability, not a handoff option. Preserve an unsuitable existing attachment and report the precise unresolved placement prerequisite. Shell cwd or a shell-created worktree alone does not change native attachment. This operation authorizes no new top-level thread.'

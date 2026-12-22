@@ -432,6 +432,17 @@ fn publish(
     if let Some(refusal) = _gates::check_units(&committed)? {
         return Ok(refused(refusal));
     }
+    let held = if config.installation_guest()? {
+        let mut filtered = Vec::with_capacity(held.len());
+        for domain in held {
+            if !is_host_domain(&committed, &domain)? {
+                filtered.push(domain);
+            }
+        }
+        filtered
+    } else {
+        held
+    };
     if let Some(claim) = ProjectClaimRecord::load(home, &project.slug)?
         && claim.owner != project.slug
     {
@@ -656,6 +667,21 @@ pub(super) fn position_indexes(
         }
     }
     Ok(indexes)
+}
+
+/// Whether `domain`'s committed `index.yaml` marks it host-only (`publish: host`).
+pub(super) fn is_host_domain(
+    committed: &Committed,
+    domain: &DomainName,
+) -> Result<bool, PublicationError> {
+    let position = Position::of_domain(domain);
+    if !matches!(position, Position::Domain(_)) {
+        return Ok(false);
+    }
+    Ok(matches!(
+        committed_index(committed, &position)?,
+        Some(PositionIndex::Domain(index)) if index.publish.is_host()
+    ))
 }
 
 /// The committed `index.yaml` of `position`; `None` without one.

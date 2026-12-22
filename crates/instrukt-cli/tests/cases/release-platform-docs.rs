@@ -89,7 +89,7 @@ fn checkoutless_install_publishes_platform_docs_and_serves_docs_and_status() {
     // Ownership, provenance, workflow files, and company-base exclusion.
     let h = home(&env);
     let owners = position_owners(&h).unwrap();
-    for expected in ["system", "general", "sdlc", "company", "marketing"] {
+    for expected in ["system", "general", "sdlc", "company", "marketing", "ops"] {
         let domain = DomainName::parse(expected).unwrap();
         assert_eq!(
             owners.get(&domain).map(ProjectSlug::as_str),
@@ -138,16 +138,11 @@ fn checkoutless_install_publishes_platform_docs_and_serves_docs_and_status() {
     let onboarding = env
         .run(
             env.home(),
-            [
-                "docs",
-                "get",
-                "company/procedure/onboarding/overview",
-                "--closure",
-            ],
+            ["docs", "get", "ops/procedure/onboarding", "--closure"],
         )
         .success();
     let onboarding_out = String::from_utf8_lossy(&onboarding.get_output().stdout);
-    assert!(onboarding_out.contains("company/procedure/onboarding/overview"));
+    assert!(onboarding_out.contains("ops/procedure/onboarding"));
     assert!(onboarding_out.contains(&format!(
         "instrukt release {}",
         instrukt_core::BUILD_VERSION
@@ -446,6 +441,15 @@ fn embedded_platform_docs_match_workspace_platform_trees() {
         .map(|d| d.as_str())
         .collect();
     assert_eq!(instrukt_platform_docs::positions(), runtime_positions);
+    let runtime_host_positions: Vec<&str> = runtime_source
+        .host_positions()
+        .iter()
+        .map(|d| d.as_str())
+        .collect();
+    assert_eq!(
+        instrukt_platform_docs::host_positions(),
+        runtime_host_positions
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/layered-configuration.rs
-assertion_line: 1106
+assertion_line: 956
 expression: "format!(\"project validate:\\n{proj_out}\\nglobal validate:\\n{glob_out}\\ntodo list stderr:\\n{todo_err}\\ninstall --check:\\n{install_out}\")"
 ---
 project validate:
@@ -14,13 +14,13 @@ todo list stderr:
 instrukt: modules.todos: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
 
 install --check:
-unmet: platform docs | [TMP]/home/.instrukt/docs | projects: instrukt-release | platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`
+unmet: platform docs | [TMP]/home/.instrukt/docs | projects: instrukt-release | platform documentation for instrukt 0.1.0 is missing (company, general, marketing, ops, sdlc, system); run `instrukt install`
 unmet: runtime project | [TMP]/home/.instrukt/platform | projects: platform | platform execution root is absent; run `instrukt install`
 unmet: wake-up | [TMP]/home/.instrukt-crontab | projects: platform | file_only: not registered
 unmet: project app: `app` [TMP]/home/.instrukt/state/configuration/app.yaml has no retained desired configuration; run instrukt install to record it
 unmet: project bare: `bare` [TMP]/home/.instrukt/state/configuration/bare.yaml has no retained desired configuration; run instrukt install to record it
 unmet: nats: the local NATS server needs launchd or systemd user services; cron cannot keep a process running
-unmet: platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`
+unmet: platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, ops, sdlc, system); run `instrukt install`
 unmet: [TMP]/home/.instrukt/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
 unmet: [TMP]/app/instrukt.yaml `modules.todos`: todos require global `llm.screening` configuration; configure it with `instrukt config patch --global` (and store any referenced API key with `instrukt secrets set <NAME>`)
 unmet: runtime project [TMP]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`

@@ -1,10 +1,11 @@
 ---
 source: crates/instrukt-cli/tests/cases/module-installation.rs
+assertion_line: 3309
 expression: "masked(&bare.env, &String::from_utf8_lossy(&unmet.get_output().stdout))"
 ---
 externally_supplied: nats |  | projects:  | operator-owned local NATS server: configuration and service unchanged
 unmet: speech-to-text |  | projects: company:acme | no service manager keeps a process running
-installed: platform docs | [TMP]/home/.instrukt/docs | projects: instrukt-release | published instrukt release 0.1.0 (company, general, marketing, sdlc, system)
+installed: platform docs | [TMP]/home/.instrukt/docs | projects: instrukt-release | published instrukt release 0.1.0 (company, general, marketing, ops, sdlc, system)
 unmet: runner service |  | projects: company:acme | no service manager keeps a process running
 reused: runtime project | [TMP]/assistance-docs | projects: project assistance-docs | runtime project [PROJECT]
 reused: runtime project | [TMP]/home/.instrukt/companies/acme | projects: company acme | runtime project [PROJECT]
