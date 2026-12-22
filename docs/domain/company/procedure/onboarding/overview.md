@@ -348,11 +348,14 @@ onboarded company runs step 12, then step 7, then step 11.
    the company's people start (`general/policy/grounding`, confirmation is
    reserved for inspected claims).
 10. **Have the company's people welcomed.** Once the proof stands and people are in the
-    messaging workspace, lead the company's administrator to send the company's agent one
-    direct message: "Welcome everyone". The agent then runs
-    `company/procedure/onboarding/person` for each member, who gets the same few messages:
-    their accounts, what the company expects of them, and the links to start. It reports back
-    to the administrator who was welcomed. Someone who joins later is welcomed the same way.
+    messaging workspace, lead the company's administrator to send the company's agent
+    one direct message: "Welcome everyone". Advise a moment when people are together,
+    such as the start of a workday: everyone does the same few things at once and helps
+    each other, and nobody has to sign in or install anything later, in the middle of
+    work. The agent runs `company/procedure/onboarding/person` for each member, who gets
+    the same few messages: their accounts, what the company expects of them, signing in,
+    and what to set up. It reports back to the administrator who was welcomed. Someone
+    who joins later is welcomed the same way.
 11. **Report to the operator.** In their words: the company's home and its
     repository, and whether the repository was created or already existed;
     the messaging and its state; each service's outcome from

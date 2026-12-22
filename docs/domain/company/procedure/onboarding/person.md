@@ -1,6 +1,6 @@
 ---
-description: Welcome a person to working with the company's agent — get their accounts ready, then send a few short messages with only what they need to do soon, ending in an invitation to ask anything.
-activation_trigger: A workspace administrator says someone joins the company, or asks to welcome one person or everyone; or a person writes to the company's agent directly for the first time.
+description: Welcome a person to working with the company's agent — get their accounts ready, send a few short messages with only what they need to do soon, sign them in everywhere at once, and invite them to ask anything.
+activation_trigger: A workspace administrator says someone joins the company, or asks to welcome one person or everyone; a person writes to the company's agent directly for the first time, or a person answers their welcome.
 visibility: local
 ---
 
@@ -14,7 +14,7 @@ visibility: local
 
 Someone who is new to working with the company's agent knows after a minute of reading who
 the agent is, the few things they need to do soon, and that they can simply ask for everything
-else. Their accounts are ready when they do.
+else. They are signed in to every service they use, so no later question is held up by it.
 
 ## Preconditions
 
@@ -55,18 +55,21 @@ else. Their accounts are ready when they do.
    1. **Welcome.** Who you are and what you do for them, in two or three sentences.
    2. **What we count on you for.** The few things from step 3 that they need to know or do
       in their first days, each as something to do, with the person to go to for questions.
-   3. **One message for each thing that is theirs to set up now**, written by the procedure
+   3. **Sign in.** Which services they use, by name, and that they answer "ready" to receive
+      a sign-in link for each. A link can only be made while they are in conversation with
+      you, and works for ten minutes.
+   4. **One message for each thing that is theirs to set up now**, written by the procedure
       that owns it. It says what they gain, the steps, and whether it is their choice.
-   4. **Just ask.** The kinds of things they can always ask you, as three or four example
-      questions that fit their work and that you can answer today, that the first one brings a
-      link to sign in, and an invitation to ask their first question now.
+   5. **Just ask.** The kinds of things they can always ask you, as three or four example
+      questions that fit their work and that you can answer today, and an invitation to ask
+      their first question now.
 
-   Everything else waits until they ask: a rule, a service or a possibility they do not need
-   this week is an answer for later, not a message now. Each message is about one thing,
-   stands on its own, and fits on a phone screen without scrolling: a short bold title, then
-   a few plain sentences or steps. Write in the language the company uses with them, as one
-   colleague to another. Name nothing they cannot use yet. For example, for someone who
-   installs heat pumps:
+   This is the moment people are willing to set things up, so everything that needs doing
+   once is done now. Everything that needs only knowing waits until they ask. Each message
+   is about one thing, stands on its own, and fits on a phone screen without scrolling: a
+   short bold title, then a few plain sentences or steps. Write in the language the company
+   uses with them, as one colleague to another. Name nothing they cannot use yet. For
+   example, for someone who installs heat pumps:
 
    ```
    **Welcome to Example Heating, Kim**
@@ -82,12 +85,16 @@ else. Their accounts are ready when they do.
    ```
 
    ```
+   **Sign in once, and you're set**
+   You use ERPNext, where your jobs and hours are. Answer "ready" when you have two minutes, and I send you your sign-in link. It works for ten minutes.
+   ```
+
+   ```
    **The rest you can just ask me**
    For example:
    • "Which jobs do I have this week?"
    • "What's the address of the Harbour Street job?"
    • "How do we report damaged material?"
-   The first time, I send you a link to sign in. After that I remember you.
    Maybe you already have a first question?
    ```
 
@@ -96,16 +103,25 @@ else. Their accounts are ready when they do.
    company's own services are at `https://<company>.<service>.instrukt.ai`, with the
    company's key and the service's name. Where a service's description in `instrukt mcp list`
    names another address, that one holds.
-5. **Tell whoever asked.** Name who was welcomed, and for anyone who was not, what is missing
+5. **Sign them in when they are ready.** When they answer the welcome, ask every service they
+   use for its tools at the same time (`instrukt mcp list-tools <server>`). Each one they are
+   not signed in to sends them its link in a direct message, so all links arrive together.
+   Someone who wrote to you by themselves is there already: do this right after the welcome,
+   without waiting for "ready", and leave that line out. Tell them in one sentence when every
+   service is done. For a link that ran out, offer a new one.
+6. **Tell whoever asked.** Name who was welcomed, and for anyone who was not, what is missing
    and who can solve it.
 
 ## Outputs
 
 - Accounts for the person in the company's services, where an administrator asked.
 - A few short direct messages to each person, and one report to the administrator who asked.
+- The person signed in to each service they use.
 
 ## Recovery
 
+- **A sign-in is refused.** They used another account than the one with their messaging
+  address. Name the address to use and send a new link.
 - **A message cannot be delivered to someone.** They are no full member of the workspace, or
   the address differs. Name them in the report with that reason and continue with the others.
 - **An account cannot be made yet.** Send the welcome without what depends on it, and say in

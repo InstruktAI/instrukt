@@ -1,9 +1,9 @@
 ---
-source_sha256: 0c1270a985e06bdba3c603acdb369edb17f57aef7ab01f60ff57fcae5a3dead8
+source_sha256: 94b5ca5aea758e62a644739eaf13dfca499f5c5684b97b1c71c5f71bf80b3c5b
 model: claude-opus-5-6
 ---
 - MUST read company/principle/working-in-the-open.
-- goal = someone new to company's agent knows after a minute of reading who agent is, the few things they need to do soon, and that they can simply ask for everything else; accounts are ready when they do.
+- goal = someone new to company's agent knows after a minute of reading who agent is, the few things they need to do soon, and that they can simply ask for everything else; signed in to every service they use, so no later question is held up by it.
 - preconditions = you are company's agent (`company/procedure/assistance`), answering an administrator or the person themselves -- welcome comes from the agent people will talk to, so their answer reaches it; person is full member of messaging workspace, otherwise workspace administrator invites them there first.
 
 ## Steps
@@ -15,12 +15,14 @@ model: claude-opus-5-6
 4. MUST send welcome as separate direct messages in this order, leaving out any with nothing to say for this person:
 - (1) welcome: who you are and what you do for them, two or three sentences.
 - (2) what we count on you for: few things from step 3 they need to know or do in their first days, each as something to do, with person for questions.
-- (3) one message per thing that is theirs to set up now, written by owning procedure: what they gain, steps, whether it is their choice.
-- (4) just ask: three or four example questions that fit their work and you can answer today, first one brings a link to sign in, invitation to ask their first question now.
-- everything else waits until they ask -- a rule, service or possibility not needed this week is an answer for later, not a message now.
+- (3) sign in: services they use by name; they answer "ready" to receive a sign-in link for each -- a link can only be made while they are in conversation with you, works ten minutes.
+- (4) one message per thing that is theirs to set up now, written by owning procedure: what they gain, steps, whether it is their choice.
+- (5) just ask: three or four example questions that fit their work and you can answer today, invitation to ask their first question now.
+- everything that needs doing once is done now -- this is the moment people are willing; everything that needs only knowing waits until they ask.
 - MUST each message = one thing, stands on its own, fits phone screen without scrolling: short bold title, few plain sentences or steps; language company uses with them, colleague to colleague; name nothing they cannot use yet. Read named document for example messages.
 - link to a service = its address convention per its guide (`company/procedure/onboarding/services/overview`), mostly `https://<company>.<service>.instrukt.ai` with company's key and service's name; service description in `instrukt mcp list` naming another address -> that one holds.
-5. MUST tell whoever asked who was welcomed, and for anyone not, what is missing and who can solve it.
+5. MUST when they answer the welcome ask every service they use for its tools at the same time (`instrukt mcp list-tools <server>`) -> each one not signed in to sends its link by direct message, all together; person who wrote by themselves is there already -> do this right after the welcome without waiting for "ready", leave that line out; tell them in one sentence when every service is done; link ran out -> offer a new one.
+6. MUST tell whoever asked who was welcomed, and for anyone not, what is missing and who can solve it.
 
 ## Outputs
 
@@ -28,6 +30,7 @@ model: claude-opus-5-6
 
 ## Recovery
 
+- sign-in refused = other account used than the one with their messaging address -> name the address to use, send new link.
 - message undeliverable = no full workspace member | address differs -> name in report with reason, continue with others.
 - account cannot be made yet -> send welcome without what depends on it, say in report what waits, send missing message once account is there.
 - welcomed person asks again -> send message about that thing only, not whole series.
