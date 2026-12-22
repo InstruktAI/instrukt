@@ -814,7 +814,6 @@ pub(super) fn completes_attempt(request: &super::StampRequest) -> bool {
             | StampRequest::PreparationVerdict { .. }
             | StampRequest::DeferralsProcessed
             | StampRequest::VerificationDisposition { .. }
-            | StampRequest::DiagnosisSettled
             | StampRequest::DriftReviewed { .. }
     )
 }

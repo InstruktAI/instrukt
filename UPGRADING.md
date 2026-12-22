@@ -142,6 +142,21 @@ Claude candidate is Opus 5.6 at high effort.
    The separate `intaker` role is no longer shipped. You can remove a local
    `roles.intaker` entry. It remains valid, but no procedure uses it.
 
+### Bug diagnosis by the todo owner
+
+The `todo-owner` writes the diagnosis and records an independent peer's
+challenge and the answers in the `diagnosis` artifact. Existing stamps remain
+readable without a database migration.
+
+1. Remove calls to `instrukt todo stamp --diagnosis-settled` from local
+   automation. The `diagnosis_settled` field is gone from the JSON ledger.
+   Consult the diagnosis for the outcome. Use `--diagnosis-unresolved` only
+   when the cause remains unresolved and the todo needs a hold.
+2. Check any `roles.diagnoser` entry in `agents.yaml`. The shipped workflow
+   no longer dispatches that role. A local entry still loads, but omitted
+   class, grants and candidates now come from `default`. Remove the entry
+   if unused, or check its effective grants with `instrukt config show agents`.
+
 ### Disk headroom for unattended work
 
 1. After completing the pre-upgrade checks for this release, install the

@@ -1095,13 +1095,7 @@ impl Work {
             };
             let replay = replay
                 .or_else(|| record_only_replay(&record, &stamp.fact, &stamp.actor))
-                .or_else(|| current_drift_replay(&record, &stamp.fact, &stamp.actor))
-                .or_else(|| {
-                    matches!(stamp.fact, StampFact::DiagnosisSettled { .. })
-                        .then(|| record.stamps.last())
-                        .flatten()
-                        .filter(|prior| prior.fact == stamp.fact && prior.actor == stamp.actor)
-                });
+                .or_else(|| current_drift_replay(&record, &stamp.fact, &stamp.actor));
             if let Some(prior) = replay {
                 return Ok(Outcome {
                     value: prior.clone(),

@@ -390,9 +390,6 @@ struct StampArgs {
     /// Architecture is skipped for this reason.
     #[arg(long, value_name = "REASON")]
     architecture_skipped: Option<String>,
-    /// The current diagnosis is settled.
-    #[arg(long)]
-    diagnosis_settled: bool,
     /// The diagnosis cannot be settled, with `--reason`; holds dispatch.
     #[arg(long, requires = "reason")]
     diagnosis_unresolved: bool,
@@ -1125,9 +1122,6 @@ fn parse_stamp(args: &StampArgs) -> anyhow::Result<ParsedStamp> {
         forms.push(ParsedStamp::Local(StampRequest::ArchitectureSkipped {
             reason: skip.clone(),
         }));
-    }
-    if args.diagnosis_settled {
-        forms.push(ParsedStamp::Local(StampRequest::DiagnosisSettled));
     }
     if args.diagnosis_unresolved {
         forms.push(ParsedStamp::Local(StampRequest::DiagnosisUnresolved {

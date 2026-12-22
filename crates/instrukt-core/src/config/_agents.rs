@@ -1038,6 +1038,7 @@ mod tests {
         let shipped = Agents::parse("schema_version: 5\n").unwrap();
         for retired in [
             "todo-orchestrator",
+            "diagnoser",
             "diagnosis-driver",
             "drift-analyzer",
             "deferrer",
@@ -1127,6 +1128,32 @@ mod tests {
         assert!(
             narrowed
                 .select(Some("builder"), Some(std::slice::from_ref(&claude)))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn existing_agents_config_naming_retired_diagnoser_still_loads() {
+        let partial = "schema_version: 5\nroles:\n  diagnoser:\n    candidates:\n      - {profile: codex, model: gpt-6.3-astra, effort: high}\n";
+        let loaded = Agents::parse(partial).unwrap();
+        let entry = loaded.roles.get("diagnoser").unwrap();
+        assert_eq!(entry.class, loaded.default.class);
+        assert_eq!(entry.candidates.len(), 1);
+        assert_eq!(
+            loaded.select(Some("diagnoser"), None).unwrap()[0].model,
+            "gpt-6.3-astra"
+        );
+
+        let with_app = "schema_version: 5\nroles:\n  diagnoser:\n    github_app: author\n";
+        let loaded_app = Agents::parse(with_app).unwrap();
+        assert_eq!(
+            loaded_app.roles["diagnoser"].github_app.as_deref(),
+            Some("author")
+        );
+        assert!(
+            !loaded_app
+                .select(Some("diagnoser"), None)
                 .unwrap()
                 .is_empty()
         );

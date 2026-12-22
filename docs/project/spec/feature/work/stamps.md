@@ -46,6 +46,12 @@ Legacy `preparation_head_reviewed` stamps remain readable on historical records
 for backward compatibility; new work uses `build_review` and `--finalize-ready`
 in the todo's single `<slug>/work` worktree.
 
+### Historical diagnosis-settled stamps
+
+Legacy `diagnosis_settled` stamps remain readable on historical records for
+backward compatibility; active bug diagnosis settlement is governed by
+`sdlc/procedure/lifecycle/prepare/diagnose`.
+
 ### Mutation boundary
 
 `instrukt todo stamp <slug>` records an allowed fact. The whole resulting
@@ -94,7 +100,6 @@ reopen a closed run or change a subsequent claim.
 | `--verdict approve\|needs_work --phase prd_review\|architecture_review\|plan_review` | Current phase target and findings digest. For `prd_review`, both `approve` and `needs_work` require an independent reviewer session (distinct from the claimant, drivers, retained `prd` writers, and sessions that moved the workspace head) with an unchanged head on any completing attempt. |
 | `--verdict approve\|changes_requested --phase build_review [--commit <sha>]` | Exact commit and current `review-findings` digest. Both `approve` and `changes_requested` require an independent session; `--commit <sha>` admits post-attempt co-review revisions while the canonical branch does not contain `<sha>` under revision-order and non-no-op rules below. |
 | `--architecture-skipped <reason>` | Applicable item and recorded reason. |
-| `--diagnosis-settled` | Current diagnosis digest. |
 | `--diagnosis-unresolved --reason <text>` | Current diagnosis and the unresolved reason. Establishes the dispatch hold. |
 | `--drift-reviewed <artifact> cosmetic\|substantive <reason>` | Artifact, classification, reason, digest and current grounding. |
 | `--intent-checked [--conversation <runtime:id>]` | Current `input` digest, checking actor and supplied conversation when present. |
