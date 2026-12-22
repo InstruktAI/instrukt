@@ -1,6 +1,6 @@
 ---
-source_sha256: 15c2c4f16cafa3f3be47ef14db52445a1bbd17dce83d4f5a3ef895ca19ea9bb0
-model: gemini-4-neon
+source_sha256: f7a855df5c14ec1050cbbd89ea2a65de0c7649e741aa679131defcde2fab20a2
+model: claude-opus-5-6
 ---
 - primary review question = is this change a good, economical evolution of this system in service of the authorized outcome?
 - catalog = five organizing lenses + surface-triggered specialist checks, defined once here; loaded on demand by `sdlc/procedure/lifecycle/review` (owns severity tiers, citation rules, consequence thresholds, verdict arithmetic), `sdlc/procedure/lifecycle/work/review-build`, `sdlc/procedure/lifecycle/work/review-commits`, `sdlc/procedure/lifecycle/prepare/review-prd` (required before recording `prd_approved` on `kind: feature`), and optional specialist preparation reviews `sdlc/procedure/lifecycle/prepare/review-architecture` and `sdlc/procedure/lifecycle/prepare/review-plan`.
@@ -152,9 +152,11 @@ model: gemini-4-neon
 - MUST routing/doc finding satisfy validity/closure `sdlc/procedure/lifecycle/review`; acknowledge/defer unresolved valid finding does not close.
 
 ## Bug-fix review
-- authority = `sdlc/policy/definition-of-done`, `sdlc/procedure/lifecycle/prepare/diagnose-peer`; triggers `kind == "bug"`.
-- MUST `input` bug report intent (no `prd`) sharpened by `diagnosis`; independently apply operation-outcome vs failure-handling distinction from diagnose-peer, verify delivery satisfies evidenced concern under diagnosed conditions; disposition/follow-up not proof.
-- MUST root cause sound, fix smallest removing diagnosed mechanism at reproduction site and all implementation census entries for shared-contract root + scenario-bound regression test unless project opts out, nothing else; delta removing no cause (unestablished guards/extra validation/defensive defaults/fallbacks/adjacent refactor/new capability) Critical scope even if approved plan: `input` + `diagnosis` outrank plan; family-census site outside boundary owes nothing (`sdlc/concept/defect-evidence`).
+- authority = `sdlc/policy/definition-of-done`, `sdlc/procedure/lifecycle/prepare/diagnose`, `sdlc/policy/peer-invocation`; triggers `kind == "bug"`.
+- MUST `input` bug report intent (no `prd`) sharpened by `diagnosis`; independently separate failure from its handling (`sdlc/procedure/lifecycle/prepare/diagnose`, step 2) in established cause, verify delivery satisfies evidenced concern under diagnosed conditions; disposition/follow-up not proof.
+- MUST root cause sound and challenged where required: `diagnosis` records independent peer's challenge, recorded evidence answers each objection, recorded peer session = source to check against; bug without `diagnosis` has directly visible cause (`sdlc/procedure/lifecycle/prepare/diagnose`, Preconditions).
+- Important = fix resting on unchallenged diagnosis | unanswered objection | undiagnosed cause not directly visible; closed by completing diagnosis and challenge.
+- MUST fix smallest removing diagnosed mechanism at reproduction site and every recorded affected site for shared-contract root + scenario-bound regression test unless project opts out, nothing else; delta removing no cause (unestablished guards/extra validation/defensive defaults/fallbacks/adjacent refactor/new capability) Critical scope even if approved plan: `input` + `diagnosis` outrank plan; family site outside boundary owes nothing (`sdlc/concept/defect-evidence`).
 - MUST investigation/documentation complete; unless opt-out reproduction test exists before fix binding pre-existing scenario | single regression scenario authored for this symptom before binding its test (by continuing owner or optional plan phase; `sdlc/policy/testing` bug-lane exception); contract-defining artifact without bindable scenario needs no test; required test passes after fix.
 - MUST no scenario beyond single regression, no other new contract text unless diagnosed wrong documented contract; restoring documented behavior carries `doc_impact_none`.
 - Critical = missing reproduction test when test authorship applies and bindable scenario exists; demanding under no-tests ruling or declaration itself = error; other lanes apply.

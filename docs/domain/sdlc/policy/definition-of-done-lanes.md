@@ -740,25 +740,33 @@ A routing or documentation finding must satisfy the validity and closure rules i
 
 #### Bug-fix review
 
-**Authority:** `sdlc/policy/definition-of-done` on testing, `sdlc/procedure/lifecycle/prepare/diagnose-peer`. Conditional check — fires when `kind == "bug"`.
+**Authority:** `sdlc/policy/definition-of-done` on testing, `sdlc/procedure/lifecycle/prepare/diagnose`, `sdlc/policy/peer-invocation`. Conditional check — fires when `kind == "bug"`.
 
 When `kind == "bug"`, the `input` artifact is the bug report and the intent source (no `prd`),
 sharpened by the `diagnosis` root cause. Verify:
 
-1. Fix addresses the evidenced concern in `input`. Independently apply the
-   operation-outcome and failure-handling distinction (`sdlc/procedure/lifecycle/prepare/diagnose-peer`)
-   to the diagnosis, then verify that the delivered behavior satisfies that concern under the diagnosed conditions.
+1. Fix addresses the evidenced concern in `input`. Independently separate the
+   failure from its handling (`sdlc/procedure/lifecycle/prepare/diagnose`, step 2)
+   in the established cause, then verify that the delivered behavior satisfies that concern under the diagnosed conditions.
    A recorded disposition or named follow-up does not establish delivery.
-2. Root cause analysis is sound.
+2. Root cause analysis is sound, and the cause was challenged where it had to be.
+   A `diagnosis` records its independent peer's challenge, and the evidence
+   recorded there answers each objection; the recorded peer session is the
+   source to check it against. A bug without a `diagnosis` has a directly
+   visible cause (`sdlc/procedure/lifecycle/prepare/diagnose`, Preconditions).
+   A fix resting on an unchallenged
+   diagnosis, an unanswered objection, or an undiagnosed cause that is not
+   directly visible is an **Important** finding, closed by completing the
+   diagnosis and its challenge.
 3. Fix is minimal and targeted: the smallest change that removes the diagnosed
    mechanism where the diagnosis places it — the reproducing site and, for a
-   shared-contract root, every entry in its implementation census — plus a scenario-bound
+   shared-contract root, every affected site it records — plus a scenario-bound
    regression test unless the project opts out of test authorship — and **nothing
    else**. A delta that removes no part of the cause — guards against causes no
    diagnosis has established, extra validation layers, defensive defaults,
    fallbacks, adjacent refactors, new capability — is a **Critical** scope
    finding, even when the approved plan contains it: for a bug, `input` +
-   `diagnosis` outrank the plan as scope authority. A family-census site outside
+   `diagnosis` outrank the plan as scope authority. A family site outside
    that boundary owes nothing in this delivery (`sdlc/concept/defect-evidence`,
    family site).
 4. Investigation and documentation sections are complete.

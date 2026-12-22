@@ -1,6 +1,6 @@
 ---
-source_sha256: d1c0d605f62f43a27b541252173e466de100aea25f66e3f6f42de6ae44202957
-model: gemini-4-neon
+source_sha256: 3f3f678d3f5b2c6c5e3babd67b818c2fb07c3316030e70e386a4fdf75757fe73
+model: claude-opus-5-6
 ---
 - scope = independent plan review (invoked when a separate planning pass is dispatched or as an independent challenge reference); MUST validate `implementation-plan` against approved intent, optional architecture, project homes and triggered quality obligations under `sdlc/procedure/lifecycle/review` (loading `sdlc/policy/testing` and specialist sections of `sdlc/policy/definition-of-done-lanes` on demand for touched surfaces).
 - no-PRD change/bug Intent & scope = inspectable authorized horizon and shaping.
@@ -55,12 +55,12 @@ model: gemini-4-neon
 - MUST apply ownership to operational prerequisites and establishing acts incl one-time readiness/migration; upstream clause/prior approval no ownership evidence; check act against owner contract and role authority; MAY cross-context invoke contract; takeover/replication Critical under domain ownership; unmet prerequisite routed via dependency/blocker provisions.
 - MUST when changing waited-on operation verify caller wait statements vs cited code: shared resources held, other holders, outcome within deadline (`sdlc/policy/preparation-artifact-quality`); missing/contradicted statement finding.
 ### 5a. Diagnosis validation (only when a `diagnosis` artifact is present)
-- MUST skip entirely otherwise (feature/change); substitutes separate diagnosis review in same pass against code.
-- MUST read `instrukt todo artifacts read {slug} diagnosis` with reproduction, avenues walked, observations as re-verifiable facts, conclusion.
+- MUST skip entirely otherwise (feature/change); diagnosis arrives challenged by independent peer (`sdlc/procedure/lifecycle/prepare/diagnose`), absent challenge | unanswered objection = Important; this pass checks cause again against code and the fix plan derives from it.
+- MUST read `instrukt todo artifacts read {slug} diagnosis` with reproduction, observations as re-verifiable facts, conclusion.
 - MUST verify causal mechanism explains why wrong behavior occurs, traced to origin of bad value/state and evidence chain; ungrounded root cause OR code-grounded symptom location rather than origin Critical.
-- MUST each root-cause claim trace to diagnosis's own observation record; investigation/conclusion one act one author; unsupported mechanism Critical regardless plausibility.
+- MUST each root-cause claim trace to an observation diagnosis records; unsupported mechanism Critical regardless plausibility.
 - MUST fix tasks trace to and eliminate cause; fallback/default/workaround masking symptom while cause remains Critical (7 fallback policy also applies).
-- MUST for shared contract/invariant multiple implementations independently verify census every producer/entry/consumer within stated system boundary; plan accounts for each by reuse single owner, change or leave untouched only on evidence-backed independence finding; missing sibling Critical diagnosis defect, unexplained entry Critical derivation defect; selected `referenced-paths` alone not completeness.
+- MUST for shared contract/invariant multiple implementations independently verify affected sites account for every producer/entry path/consumer of that contract; plan accounts for each by reuse single owner, change or leave untouched only on evidence-backed independence finding; missing sibling Critical diagnosis defect, unexplained affected site Critical derivation defect; selected `referenced-paths` alone not completeness.
 - MUST remove cause and cover reported input symptom; testing-opted-in project binds regression scenario per contract.
 - MUST every task within bug-scope clamp/structural-ratchet (`sdlc/procedure/lifecycle/prepare/plan-draft`); outside Critical.
 - MUST at most one pending feature-spec regression scenario encoding reported symptom; second or beyond symptom Critical; existing bindable scenario -> bind and author none.

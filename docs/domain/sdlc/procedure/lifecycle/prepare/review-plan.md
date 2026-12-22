@@ -286,13 +286,15 @@ missing statement, or one the code contradicts, is a finding.
 ### 5a. Diagnosis validation (only when a `diagnosis` artifact is present)
 
 Applies only when the todo carries a `diagnosis` artifact (a `bug`). **Skip this
-section entirely otherwise** — it does not apply to a `feature` or `change`. This
-is the gate that substitutes for a separate diagnosis review: the diagnosis is
-scrutinized here, in the same pass, against the code.
+section entirely otherwise** — it does not apply to a `feature` or `change`. The
+diagnosis arrives challenged by an independent peer
+(`sdlc/procedure/lifecycle/prepare/diagnose`); an absent challenge or an
+unanswered objection is an Important finding. This pass checks the cause again
+against the code, and the fix that the plan derives from it.
 
 Read `instrukt todo artifacts read {slug} diagnosis` — the diagnosis carries its
-own evidence substrate (the reproduction, the avenues walked, the observations
-recorded as re-verifiable facts) alongside its conclusion — and validate:
+own evidence (the reproduction and the observations, recorded as re-verifiable
+facts) alongside its conclusion — and validate:
 
 - **The root cause is a causal mechanism, not a located symptom.** The root-cause
   section must explain _why_ the code produces the wrong behavior, traced to where
@@ -302,11 +304,8 @@ recorded as re-verifiable facts) alongside its conclusion — and validate:
   names where the error surfaces or is thrown, not where it originates. A relocated
   symptom is not a root cause; approving it builds the fix on an unverified premise
   (the exact "delivered yet ineffective" failure this lane exists to stop).
-- **The root cause is grounded in the recorded observations.** Investigation and
-  conclusion are one act by one author: the `diagnosis` records the observations
-  as re-verifiable facts and the causal mechanism those observations ground. Each
-  root-cause claim must trace to a recorded observation in the artifact's own
-  observation record. A root cause that asserts a mechanism the recorded
+- **The root cause is grounded in the recorded observations.** Each
+  root-cause claim must trace to an observation the `diagnosis` records. A root cause that asserts a mechanism the recorded
   observations do not evidence is Critical: an unsubstantiated conclusion,
   regardless of how plausible it reads.
 - **The plan's fix removes the cause, not the symptom.** The plan's fix tasks must
@@ -316,12 +315,12 @@ recorded as re-verifiable facts) alongside its conclusion — and validate:
   (the fallback-policy check in §7 still applies on top).
 - **A shared-contract cause has a complete implementation denominator.** When the
   diagnosis identifies shared contract knowledge or an invariant with multiple
-  implementations, independently verify that its implementation census accounts for
-  every producer, entry path, and consumer within the stated system boundary. Then
-  verify the plan explains every census entry: reuse the single owner, change it, or
+  implementations, independently verify that its affected sites account for
+  every producer, entry path, and consumer of that contract. Then
+  verify the plan explains every affected site: reuse the single owner, change it, or
   leave it untouched only on the diagnosis's evidence-backed independence finding.
   A missing sibling implementation is a Critical diagnosis defect; an unexplained
-  census entry in the plan is a Critical derivation defect. Reviewing only the plan's
+  affected site in the plan is a Critical derivation defect. Reviewing only the plan's
   selected `referenced-paths` is self-consistency, not completeness.
 - **The plan removes the cause.** The plan's tasks remove the diagnosed root
   cause and cover the reported `input` symptom. In a project that opts into

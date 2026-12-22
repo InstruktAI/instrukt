@@ -123,7 +123,7 @@ workflow policy; the record supplies facts rather than a stored phase machine.
   Every other admitted new round starts fresh — delegate through the configured
   delegation instruction and immediately record `instrukt todo bind` with the
   new native child id and any recorded placement. This is the default for
-  attempt 1, roles outside the continuation lists above (such as `diagnoser`),
+  attempt 1, roles outside the continuation lists above,
   a confirmed unusable or former-orchestrator `prior_session`
   (chosen before binding), a changed selection, any reviewer target change that
   includes unrelated edits or a substantive scope or design rewrite, and a

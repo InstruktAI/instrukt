@@ -104,10 +104,9 @@ clears a stale finalize-ready state on a same-head revision).
      authoritative; and (e) **the mandate** — own the smallest complete
      solution justified by the outcome and reconsider it whenever evidence
      changes (`sdlc/procedure/lifecycle/work/build`). For a non-obvious bug,
-     establish the verified root cause first
-     (`sdlc/procedure/lifecycle/prepare/diagnose` or an optional independent
-     `diagnoser`). If the factual ledger reports pending drift on a retained
-     preparation artifact (`prd`, `architecture`, or `implementation-plan`),
+     first establish the root cause yourself and have one independent peer
+     challenge it (`sdlc/procedure/lifecycle/prepare/diagnose`). If the factual
+     ledger reports pending drift on a retained preparation artifact (`prd`, `architecture`, or `implementation-plan`),
      adjudicate and record `--drift-reviewed` yourself
      (`sdlc/procedure/lifecycle/prepare/drift-analyze`) before building so
      substantive PRD drift re-engages human approval.
@@ -359,8 +358,8 @@ label), the runner wakes this thread to start build.
 
 <!-- @config: runtime.finish_thread -->
 
-When invoking a peer role or exchanging messages across sessions (for example
-`diagnoser` or a standing coordinator), read `sdlc/policy/peer-invocation`.
+When consulting a peer or exchanging messages across sessions (for example
+a diagnosis challenger or a standing coordinator), read `sdlc/policy/peer-invocation`.
 
 1. **Read current facts and claim the todo.** Run
    `instrukt todo work {slug}` (or `instrukt todo show {slug} --json` to
@@ -483,9 +482,8 @@ When invoking a peer role or exchanging messages across sessions (for example
    implementation, testing, documentation updates, and remediation directly in
    `<slug>/work` (ensuring no workspace attempt is open). Whenever dispatching
    an independent session (`prd-reviewer` for `kind: feature`,
-   `build-reviewer`, `verifier`, or an optional specialist such as `diagnoser`,
-   `architect`, `architecture-reviewer`, `planner`, `plan-reviewer`, or
-   `builder`) into
+   `build-reviewer`, `verifier`, or an optional specialist such as `architect`,
+   `architecture-reviewer`, `planner`, `plan-reviewer`, or `builder`) into
    `<slug>/work`, reserve each round with
    `instrukt todo attempt {slug} --role <role> --procedure <id> --args {slug} --brief -`
    and either continue a retained worker (`runtime.message_child`) or start a

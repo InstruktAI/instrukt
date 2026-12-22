@@ -291,8 +291,7 @@ the default, intent is the override:
 - **Undeclared dependency** — this premise needs another todo's deliverable that
   the creator never declared as an `after`.
 
-**Act on a dependency or a hand-off by the living-vs-dormant split** — the same
-pattern as the duplicate triage in `diagnose`:
+**Act on a dependency or a hand-off by the living-vs-dormant split:**
 
 - The related todo has a **living orchestrator** (an active prepare or work
   session) AND you hold context it lacks → send one **best-effort** informational
