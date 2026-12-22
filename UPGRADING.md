@@ -79,13 +79,27 @@ v1/v2 to v3 during `instrukt install` (adding `helpdesk_channels`,
 `helpdesk_verification_tokens`, `helpdesk_email_throttles`,
 `helpdesk_daily_usage`, and `helpdesk_processed_messages`).
 
-### Shipped roles take Claude Opus 5.5 in place of Claude Fable 5.2
+### Shipped Claude choices move to Opus 5.6 and Sonnet 5.6
 
-Every shipped role that listed Claude Fable 5.2 now lists Claude Opus 5.5 at the
-same effort, in the same place in its order, except `architect`, which keeps
-Claude Fable 5.2 as its third candidate. An `agents.yaml` of your own keeps
-the candidates it sets. To keep Fable 5.2 in a role, name it in your own
-`roles.<role>.candidates` with `instrukt config patch --agents`.
+Every shipped `claude` profile candidate now names Claude Opus 5.6 where it
+named Opus 5.5, and Claude Sonnet 5.6 where it named Sonnet 5.5, at the same
+effort and in the same place in its order. The company-only `kiro` and
+`opencode` candidates stay on their 5.5 models. An `agents.yaml` of your own
+keeps the candidates it sets.
+
+1. **Check that your runtime offers both models.** Update T3 Code and Claude
+   Code if `claude-opus-5-6` or `claude-sonnet-5-6` is missing from its models.
+2. **Check data retention.** Claude Opus 5.6 requires 30-day data retention
+   unless your organization is eligible to use it with zero data retention.
+   If it is not, keep Claude Opus 5.5 by naming it in your own
+   `roles.<role>.candidates` with `instrukt config patch --agents`.
+
+### Shipped roles no longer list Claude Fable 5.2
+
+Shipped roles that listed Claude Fable 5.2 now list Claude Opus in its place.
+An `agents.yaml` of your own keeps the candidates it sets. To keep Fable 5.2 in
+a role, name it in your own `roles.<role>.candidates` with
+`instrukt config patch --agents`.
 
 ### Review the thread retention window before upgrading
 
@@ -110,7 +124,7 @@ Captured dialogue preserves text only.
 The `todo-orchestrator` now performs a feature's intake itself, and the
 shipped `intaker` role is gone. The shipped `roles.todo-orchestrator.candidates`
 take the models the `intaker` entry named, except that the Claude candidate is
-Claude Opus 5.5. Where its runtime can switch a
+Claude Opus 5.6. Where its runtime can switch a
 conversation's model, the orchestrator steps down to its profile's candidate
 under `default` once intake is over.
 

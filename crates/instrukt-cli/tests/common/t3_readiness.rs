@@ -81,9 +81,12 @@ impl Server {
                 instrukt_core::config::HarnessKind::Codex => {
                     models.extend(["gpt-6-luna", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6-astra"])
                 }
-                instrukt_core::config::HarnessKind::Claude => {
-                    models.extend(["claude-fable-5-2", "claude-haiku-5-5"])
-                }
+                instrukt_core::config::HarnessKind::Claude => models.extend([
+                    "claude-fable-5-2",
+                    "claude-haiku-5-5",
+                    "claude-opus-5-5",
+                    "claude-sonnet-5-5",
+                ]),
                 _ => {}
             }
             let kind = serde_json::to_value(profile.kind).unwrap();
