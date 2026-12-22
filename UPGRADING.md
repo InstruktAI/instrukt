@@ -122,14 +122,16 @@ Captured dialogue preserves text only.
 ### Feature intake by the todo owner
 
 The `todo-owner` role handles feature intake and continues through design
-and build. Its shipped Claude candidate is Opus 5.6 at high effort.
+and build. It keeps its starting model throughout the todo. Its shipped
+Claude candidate is Opus 5.6 at high effort.
 
 1. Check `roles.todo-owner.candidates` with `instrukt config show agents`.
    Existing overrides under the retired `roles.todo-orchestrator` key apply
-   to `roles.todo-owner`. If your file names both keys, combine your settings
-   under `roles.todo-owner` before upgrading.
+   to `roles.todo-owner`. If your file names both keys, instrukt refuses it.
+   Combine your settings under `roles.todo-owner` before upgrading.
 2. Use `instrukt config patch --agents` to change the owner's candidates.
-   You can remove a local `roles.intaker` entry. No procedure uses it.
+   The separate `intaker` role is no longer shipped. You can remove a local
+   `roles.intaker` entry. It remains valid, but no procedure uses it.
 
 ### Disk headroom for unattended work
 
@@ -561,8 +563,8 @@ Collaborators with repository write access now talk directly with a todo's
 `todo-owner` on GitHub by mentioning the configured author App handle
 (for example `@instruktai-author`) on the reflected issue, linked pull request,
 pull request review, or inline review thread. The runner hands admitted mentions
-to the orchestrator with bounded thread context (screening outside/external-bot
-context comments through `llm.screening`), and the orchestrator replies as the
+to the todo-owner with bounded thread context (screening outside/external-bot
+context comments through `llm.screening`), and the todo-owner replies as the
 author App via `instrukt todo reply` and records plain-language owner decisions
 via `instrukt todo stamp ... --github-comment <comment-key>`. The legacy
 `/instrukt approve` and `/instrukt request-changes` comment commands are
@@ -1631,7 +1633,7 @@ upgraded. Upgrade instrukt on each computer that serves this repository.
 ### One thread-finishing action: `retire_thread` is removed
 
 The runtime action `retire_thread` is gone; `finish_thread` is now the only
-action that ends a thread, for a resting conversation and for the orchestrator
+action that ends a thread, for a resting conversation and for the todo-owner
 of a delivered or withdrawn todo alike.
 
 The machine layer, `~/.instrukt/instrukt.yaml`, moves to global schema 7.
