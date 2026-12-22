@@ -1,5 +1,5 @@
 ---
-source_sha256: 90c4ae1e02ade25dde17ded5194b43d9ccfc5c772e6583f7dba6773daf75ccd2
+source_sha256: ddfcbfa9578d20a367aa2da84ba4cbe122fc56dc4779a84e8e6f66bfa2cf346b
 model: claude-opus-5-6
 ---
 - MUST read company/procedure/onboarding/services/overview.
@@ -11,11 +11,11 @@ model: claude-opus-5-6
 1. MUST give company its phone address `https://<company>.traccar.instrukt.ai/` (company's key, as every service of a company has its address); add name to deployment's public route for phones -- name per company lets it move to another server without touching a phone.
 2. MUST as administrator create ordinary Traccar user: unlimited devices, no administrator, manager or server rights -- such a user sees its own phones only ([user management](https://www.traccar.org/user-management/)); as that user request token with expiry years ahead (without one it ends after a week); store `Bearer <token>` in company home's secrets; administrator's own login stays with the deployment.
 3. MUST declare through `company/procedure/onboarding/service-connection`: `mcp.traccar` with `url: https://<traccar-host>/api/mcp`, `description: Places recorded by people's phones, read by the unattended hours round only.`, `login: ${TRACCAR_LOGIN}`.
-- declaration carries no `speaker_login` -> no conversation with a person reads anyone's places, administrators included; only unattended work can (`general/principle/agent-boundaries`).
-4. MUST give company's ERPNext declaration a `login` of its own (company's unattended ERPNext user) next to `speaker_login: sign-in` -- round reads staff records, hours, customers, projects and tasks with it, phone sync writes codes, so this user may change staff records (`HR User`).
-5. MUST add company to phone sync: its ERPNext address and the two logins of steps 2 and 4 into sync's secret in the deployment -> every active staff record with a login gets a random code in `attendance_device_id` within minutes and a Traccar phone with that code, named by staff record ID; unknown phone refused; Traccar holds no person's name.
+- declaration carries no `speaker_login` -> a conversation with company's agent cannot read anyone's places, for administrators either; company's own routines can (`general/principle/agent-boundaries`): the hours round and any other one company turns on; adding a routine there = change to company configuration, its review decides whether that routine may work with people's places.
+4. MUST create two unattended users in company's ERPNext: (a) reader for hours round (staff records without phone codes, hours, absences, customers, projects, tasks) = `login` of company's ERPNext declaration next to `speaker_login: sign-in`, no `HR User` role; (b) phone sync's own user, writes the codes, holds `HR User`, key exists only in the sync's secret -- company's agent and its routines never hold a login that can read or change a phone code.
+5. MUST add company to phone sync: its ERPNext address, phone sync's ERPNext login and Traccar login of step 2 into sync's secret in the deployment -> every active staff record with a login gets a random code in `attendance_device_id` within minutes and a Traccar phone with that code, named by staff record ID; unknown phone refused; Traccar holds no person's name.
 - code lets its holder report places as that person -> appears only in that person's own invitation.
-6. MUST set company `timezone` and add the round to `procedures` with its advised schedule; `instrukt docs index --areas procedure --domain erpnext` lists it and the invitation procedure.
+6. MUST set company `timezone` and add the round to `procedures` with its advised schedule; it is one of ERPNext's published procedures, which `instrukt docs index` lists together with the invitation procedure.
 7. MUST prove: administrator asks company's agent to invite one person, or to welcome everyone, which includes the invitation (`company/procedure/onboarding/person`); proven when that phone shows online in Traccar and next round sends a proposal for a real visit.
 
 ## Removing a person or a company

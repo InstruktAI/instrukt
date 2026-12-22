@@ -93,8 +93,8 @@ onboarded company runs step 12, then step 7, then step 11.
    - Where do its people talk to each other: which messaging app, and which
      workspace there?
    - Which services do you use?
-   - What does the company expect of everyone who works there, from their first day: when
-     hours are due, how to report being ill, who to ask for what?
+   - Is there one channel or group where the day's work is talked about, and is anything
+     expected of everyone that a new colleague should hear on their first day?
    - Where is the company's public line — what information can be shared with
      outsiders (such as on a website or help desk), and what stays internal?
    - Does the company already have existing material (handbooks, policies,
@@ -211,6 +211,12 @@ onboarded company runs step 12, then step 7, then step 11.
      channel in company knowledge) and inviting the agent's channel handle so
      non-admin knowledge proposals land in one shared review channel from day
      one (and cloud agents without repository access discover the same route).
+   - Recommend the work channel in the same way
+     (`company/principle/working-in-the-open`): a `#work` channel with everyone in it, or
+     the channel the company already uses for the day's work, designated in company
+     knowledge. Invite the agent's channel handle there too. Where the company's people talk
+     in a group outside this messaging app, agree with its owner when they move over: news
+     that is said in two places is missed in one.
    - On Linux and in company guests (not on macOS, where `instrukt install`
      places a local speech-to-text server without asking), ask the operator
      whether they want to bring a public OpenAI-compatible speech-to-text
@@ -341,11 +347,12 @@ onboarded company runs step 12, then step 7, then step 11.
    Any other outcome is corrected and that part of the proof repeated before
    the company's people start (`general/policy/grounding`, confirmation is
    reserved for inspected claims).
-10. **Welcome the company's people.** Once the proof stands, ask the operator or the
-    company's administrator whether everyone can be welcomed now. On their yes, run
-    `company/procedure/onboarding/person` for every member of the workspace, so each of them
-    has their accounts, knows what the company expects of them and has the links to start.
-    Someone who joins later is welcomed the same way by the company's agent.
+10. **Have the company's people welcomed.** Once the proof stands and people are in the
+    messaging workspace, lead the company's administrator to send the company's agent one
+    direct message: "Welcome everyone". The agent then runs
+    `company/procedure/onboarding/person` for each member, who gets the same few messages:
+    their accounts, what the company expects of them, and the links to start. It reports back
+    to the administrator who was welcomed. Someone who joins later is welcomed the same way.
 11. **Report to the operator.** In their words: the company's home and its
     repository, and whether the repository was created or already existed;
     the messaging and its state; each service's outcome from
@@ -421,6 +428,7 @@ onboarded company runs step 12, then step 7, then step 11.
 
 ## See Also
 
+- [company/principle/working-in-the-open](../../principle/working-in-the-open.md)
 - [company/procedure/onboarding/person](person.md)
 - [company/procedure/onboarding/service-connection](service-connection.md)
 - [company/procedure/onboarding/services/overview](services/overview.md)
