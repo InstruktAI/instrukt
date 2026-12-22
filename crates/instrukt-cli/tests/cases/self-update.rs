@@ -538,23 +538,23 @@ fn service_runner_update_handoff_wiring_replaces_converges_and_exits_cleanly() -
     let candidate = publish_real_install_candidate(&env, &fake, Some(&call_log), false)?;
 
     env.set_env("INSTRUKT_NOW", "2030-01-01T12:00:00Z");
-    let mut child = env
-        .instrukt_process(env.home())
-        .args(["run", "--service"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
+    let mut child = crate::fixtures::conversing::Running::spawn(
+        env.instrukt_process(env.home())
+            .args(["run", "--service"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
 
     let mut exit_status = None;
     common::wait_until(
         "run --service completes in-service self-update handoff and exits cleanly",
         Duration::from_secs(30),
-        || match child.try_wait() {
-            Ok(Some(status)) => {
+        || match child.exited() {
+            Some(status) => {
                 exit_status = Some(status);
                 true
             }
-            _ => false,
+            None => false,
         },
     );
     let status = exit_status.context("run --service did not exit after self-update handoff")?;
@@ -664,12 +664,12 @@ fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_runnin
     )?;
 
     env.set_env("INSTRUKT_NOW", &assess_now.to_string());
-    let mut child = env
-        .instrukt_process(env.home())
-        .args(["run", "--service"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
+    let mut child = crate::fixtures::conversing::Running::spawn(
+        env.instrukt_process(env.home())
+            .args(["run", "--service"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
 
     common::wait_until(
         "run --service completes pending post-restart assessment and retires older snapshot",
@@ -688,11 +688,10 @@ fn service_runner_post_restart_assessment_wiring_clears_pending_and_stays_runnin
     );
 
     assert!(
-        child.try_wait()?.is_none(),
+        child.exited().is_none(),
         "run --service exited unexpectedly after post-restart assessment"
     );
-    let _ = child.kill();
-    let _ = child.wait();
+    drop(child);
 
     assert_eq!(
         std::fs::read_to_string(current.join("instrukt.yaml"))?,

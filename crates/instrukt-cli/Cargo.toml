@@ -83,5 +83,8 @@ tiny_http.workspace = true
 tokio-rustls.workspace = true
 walkdir.workspace = true
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+darwin-libproc.workspace = true
+
 [lints]
 workspace = true

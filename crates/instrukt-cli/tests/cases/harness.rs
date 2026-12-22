@@ -593,3 +593,176 @@ fn published_files(roots: &[std::path::PathBuf]) -> BTreeMap<std::path::PathBuf,
         })
         .collect()
 }
+
+#[test]
+fn teardown_waits_for_detached_process_with_fixture_only_in_env() {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let env = TestEnv::new();
+    let root = env.path("");
+    let mut child = Command::new(common::tool_executable("python3"))
+        .env_clear()
+        .env("INSTRUKT_HOME", env.instrukt_home())
+        .current_dir("/")
+        .args([
+            "-c",
+            "import os, pathlib, time; time.sleep(0.35); \
+             p = pathlib.Path(os.environ['INSTRUKT_HOME']) / 'state' / 'late-env-write'; \
+             p.parent.mkdir(parents=True, exist_ok=True); \
+             p.write_text('done')",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let reaper = std::thread::spawn(move || child.wait().unwrap());
+
+    let started = Instant::now();
+    drop(env);
+    let elapsed = started.elapsed();
+
+    let status = reaper.join().unwrap();
+    assert!(status.success(), "detached env helper failed: {status}");
+    assert!(
+        elapsed >= Duration::from_millis(250),
+        "teardown returned before env-only detached child exited ({elapsed:?})"
+    );
+    assert!(
+        !root.exists(),
+        "fixture directory {} remained after teardown",
+        root.display()
+    );
+}
+
+#[test]
+fn teardown_waits_for_detached_process_with_fixture_only_in_cwd() {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let env = TestEnv::new();
+    let root = env.path("");
+    let mut child = Command::new(common::tool_executable("sh"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(env.home())
+        .args([
+            "-c",
+            "sleep 0.35 && mkdir -p .instrukt/state && : > .instrukt/state/late-cwd-write",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let reaper = std::thread::spawn(move || child.wait().unwrap());
+
+    let started = Instant::now();
+    drop(env);
+    let elapsed = started.elapsed();
+
+    let status = reaper.join().unwrap();
+    assert!(status.success(), "detached cwd helper failed: {status}");
+    assert!(
+        elapsed >= Duration::from_millis(250),
+        "teardown returned before cwd-only detached child exited ({elapsed:?})"
+    );
+    assert!(
+        !root.exists(),
+        "fixture directory {} remained after teardown",
+        root.display()
+    );
+}
+
+#[test]
+fn teardown_fails_visibly_when_process_outlives_bound() {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    let mut env = TestEnv::new();
+    env.set_settle_timeout(Duration::from_secs(1));
+    let root = env.path("");
+    let mut command = Command::new(common::tool_executable("python3"));
+    command
+        .env_clear()
+        .env("INSTRUKT_HOME", env.instrukt_home())
+        .current_dir("/")
+        .args(["-c", "import time; time.sleep(60)"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let child = crate::fixtures::conversing::Running::spawn(&mut command);
+
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        drop(env);
+    }));
+    drop(child);
+    if root.exists() {
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    let payload = outcome.expect_err("teardown must fail visibly when a fixture process lingers");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("<non-string panic>");
+    assert!(
+        message.contains("fixture still busy"),
+        "expected busy-fixture panic message, got: {message}"
+    );
+    assert!(
+        message.contains("pid "),
+        "expected lingering pid in panic message, got: {message}"
+    );
+}
+
+#[test]
+fn teardown_after_tick_leaves_no_fixture_directory_behind() {
+    use std::time::Duration;
+
+    let env = TestEnv::new();
+    let root = env.path("");
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {}\nrunner: {{runtime: t3}}\nmodules: {{history: true}}\n",
+            instrukt_core::config::GLOBAL_SCHEMA_VERSION
+        ),
+    )
+    .unwrap();
+    let repo = documented::project(
+        &env,
+        "demo",
+        &[(
+            "docs/project/concept/note.md",
+            documented::snippet("concept", "Note", "A note.", "", &[], "Body.\n"),
+        )],
+    );
+    documented::sync(&env, &repo);
+
+    // `tick` spawns detached `history maintain` and `tick --activity-capture`
+    // workers without the fixture path in their argv; teardown must settle them
+    // before removing the temporary home so none recreates `home/`.
+    env.run(env.home(), ["tick"]).success();
+    drop(env);
+    assert!(
+        !root.exists(),
+        "fixture directory {} remained immediately after teardown",
+        root.display()
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        !root.exists(),
+        "fixture directory {} was recreated after teardown",
+        root.display()
+    );
+}

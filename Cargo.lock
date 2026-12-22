@@ -2237,6 +2237,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
  "clap",
+ "darwin-libproc",
  "form_urlencoded",
  "futures-util",
  "hex",

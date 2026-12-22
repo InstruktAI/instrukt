@@ -680,11 +680,13 @@ fn lost_response_is_not_replayed() -> anyhow::Result<()> {
 // =========================================================================
 
 struct FeedbackIngressFixture {
+    /// Dropped before `env` so `instrukt webhooks serve` exits before fixture
+    /// teardown settles processes and removes the temporary directory.
+    receiver: crate::fixtures::webhooks::Receiver,
     env: TestEnv,
     cluster: crate::common::nats::NatsServer,
     _pki: TlsTestPki,
     cluster_proxy: crate::common::nats::LoopbackProxy,
-    receiver: crate::fixtures::webhooks::Receiver,
     seed: String,
     ingress_id: &'static str,
     reactions_id: &'static str,

@@ -81,12 +81,12 @@ fn maintenance_worker_yields_when_live_run_takes_over_before_swap() -> Result<()
 
     // Start a real live `instrukt run` process holding `state/runner.lock` while
     // the maintenance worker is still running, then release the barrier.
-    let mut live_run = env
-        .instrukt_process(env.home())
-        .args(["run"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
+    let live_run = crate::fixtures::conversing::Running::spawn(
+        env.instrukt_process(env.home())
+            .args(["run"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
     common::wait_until(
         "live instrukt run acquires runner.lock",
         Duration::from_secs(30),
@@ -103,8 +103,7 @@ fn maintenance_worker_yields_when_live_run_takes_over_before_swap() -> Result<()
     wait_for_self_update_idle(&env, Duration::from_secs(60));
 
     // Terminate the live `instrukt run` child cleanly before verifying assertions.
-    let _ = live_run.kill();
-    let _ = live_run.wait();
+    drop(live_run);
 
     // The maintenance worker yielded before atomic swap: target bytes and version
     // remain completely untouched.
