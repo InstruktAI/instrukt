@@ -66,8 +66,10 @@ The lifecycle is designed for autonomy without losing rigor.
 For `kind: feature`, Prepare turns a product impulse into an independently
 reviewed, human-approved `prd` and pending feature-spec scenarios authored by
 the continuing owner (`todo-owner`) directly with the human. For
-`change` and `bug` work, Prepare settles root cause (`diagnosis` for non-obvious
-bugs) and moves straight into continuing-owner discovery, design, and build.
+`change` and `bug` work, Prepare settles root cause and moves straight into
+continuing-owner discovery, design, and build. For a non-obvious bug the
+continuing owner writes a `diagnosis`, and an independent peer challenges it
+before any fix is written (`sdlc/procedure/lifecycle/prepare/diagnose`).
 
 Produces:
 
@@ -86,9 +88,10 @@ Rigor is preserved by:
 - keeping acceptance scenarios close to intent while context is hot
 - independent `prd-reviewer` verification of fidelity, ownership boundaries,
   and authorization coverage before `prd_approved` is recorded on features
-- adversarial peer challenge (`sdlc/policy/peer-invocation`) on consequential
-  architectural choices for substantial, cross-cutting, or external-boundary
-  work before committing broad code (omitted on routine localized changes)
+- adversarial peer challenge (`sdlc/policy/peer-invocation`) of every written
+  `diagnosis`, and of consequential architectural choices for substantial,
+  cross-cutting, or external-boundary work before committing broad code (a
+  routine localized change without a `diagnosis` needs none)
 
 ### Work (Continuing Engineering Ownership)
 
@@ -140,6 +143,7 @@ The lifecycle separates **continuing engineering ownership** from
 | Lifecycle boundary          | Owner                                                | Independent check                                        |
 | --------------------------- | ---------------------------------------------------- | -------------------------------------------------------- |
 | Feature `prd` & scenarios   | `todo-owner` (grounds first, settles once with human) | `prd-reviewer` verifies fidelity & authorization before `prd_approved` |
+| Bug `diagnosis`             | `todo-owner`                                         | adversarial peer challenges every written diagnosis before a fix (`sdlc/policy/peer-invocation`) |
 | Discovery, design & build   | `todo-owner` (or optional specialists)        | adversarial peer (`sdlc/policy/peer-invocation`, on consequential architectural work) |
 | Candidate static review     | —                                                    | independent `build-reviewer` (whole-change, exact HEAD)  |
 | Live behavioral proof       | —                                                    | independent `verifier` (black-box, exact HEAD)           |
@@ -155,6 +159,7 @@ The lifecycle preserves rigor by combining:
 
 - continuing ownership inside `<slug>/work` with repository-first orientation
 - explicit upstream intent authority and human product/irreversibility gates
+- adversarial peer challenge of every written `diagnosis` before a fix
 - early executable proof of the riskiest seam and adversarial peer challenge on
   consequential architectural choices before broad expansion
 - independent whole-change review and live verification bound to exact SHAs

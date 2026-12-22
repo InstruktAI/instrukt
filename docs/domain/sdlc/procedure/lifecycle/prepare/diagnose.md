@@ -16,9 +16,10 @@ visibility: local
 
 Know why a bug happens before writing anything to stop it. The todo's
 continuing owner (`todo-owner`) investigates and writes the `diagnosis`, and
-one independent peer challenges it. A diagnosis is **settled** once its
-challenge is recorded in it and no objection stands open. The fix is designed
-from the settled diagnosis (`sdlc/procedure/lifecycle/work/build`).
+one independent peer challenges it. A diagnosis is **settled** once it accounts
+for every reported occurrence, its challenge is recorded in it, and no objection
+stands open. The fix is designed from the settled diagnosis
+(`sdlc/procedure/lifecycle/work/build`).
 
 ## Preconditions
 
@@ -57,8 +58,9 @@ can produce the symptom; state what still separates it from the occurrence.
   the causal chain. A cause in presentation alone holds only when evidence shows
   that the underlying outcome met its contract.
 - **Account for every reported occurrence.** The same error signature can have
-  different causes, so tie each occurrence to the cause or name it as
-  unexplained.
+  different causes, so tie each occurrence to the cause, or show by evidence that
+  it is a different problem. Falling outside your explanation is no such
+  evidence. An occurrence that stays unexplained keeps the diagnosis unsettled.
 - **Follow a shared contract to its other users.** When the origin is a contract
   that several places implement or rely on, check its producers, entry paths and
   consumers.
@@ -79,7 +81,8 @@ reader can open.
 - **Cause** — the chain from trigger to symptom, each step with the observation
   that carries it. Name the governing design or decision record when one
   prescribes the behavior, and whether its `Failure modes` already record this
-  failure.
+  failure. State which reported occurrences the cause explains, and the evidence
+  that excludes any other.
 - **Strongest rival** — the other explanation and the observation that ruled it
   out, or why no other explanation fits.
 - **Affected sites** — the failing site and, for a shared contract, each
@@ -109,12 +112,13 @@ the slug, the evidence addresses and this order of work:
 
 Answer each objection with evidence and revise the diagnosis yourself. Where a
 disagreement remains, name the observation that would settle it and obtain that
-observation first. When the cause changes, the same peer challenges the revised
-diagnosis.
+observation first. When the cause changes, the revised diagnosis is challenged
+again: by the same peer, or by a fresh one when the new cause is the explanation
+that peer proposed.
 
 Record under **Challenge** in the diagnosis: the peer's session and model, each
-objection, the evidence that answered it, and what changed. With no objection
-open, continue with design and build.
+objection, the evidence that answered it, and what changed. Once the diagnosis
+is settled, continue with design and build.
 
 ## Outputs
 
@@ -124,9 +128,10 @@ open, continue with design and build.
 
 ## Recovery
 
-- **No cause holds, or a disagreement cannot be settled.** Record in the
-  diagnosis what is verified, each position that still stands, and the
-  observation that would separate them. Hold or retire the todo under
+- **No cause holds, a reported occurrence stays unexplained, or a disagreement
+  cannot be settled.** Record in the diagnosis what is verified, what is
+  unexplained, each position that still stands, and the observation that would
+  decide it. Hold or retire the todo under
   `sdlc/policy/todo-creation-discipline`. For a hold, run
   `instrukt todo stamp {slug} --diagnosis-unresolved --reason "<condition and next contribution>"`,
   which records the outcome and places the hold.

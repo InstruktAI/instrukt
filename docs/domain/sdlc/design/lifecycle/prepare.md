@@ -38,6 +38,7 @@ coordination, or architectural contention warrants separate artifacts.
 **Outputs**
 
 - `prd` (intake, `kind: feature`) — plus the feature spec snippet with Gherkin for Category A work
+- `diagnosis` carrying its peer challenge (non-obvious `kind: bug`)
 - optional `log` design notes (or optional `architecture` + pending design snippets and formal `implementation-plan` when specialist passes run)
 
 ## Invariants
@@ -82,6 +83,7 @@ than a fixed state machine:
 | Primitive | Procedure | Role | Default / Gate |
 | --- | --- | --- | --- |
 | Intake (`feature`) | `sdlc/procedure/lifecycle/prepare/intake` | `todo-owner` + `prd-reviewer` | Required for `feature`; `prd_approved` (human gate) |
+| Diagnosis (non-obvious `bug`) | `sdlc/procedure/lifecycle/prepare/diagnose` | `todo-owner` + independent peer | Required before a fix when the cause is not directly visible; every written `diagnosis` is challenged (`sdlc/policy/peer-invocation`) |
 | Discovery & design | `sdlc/procedure/lifecycle/overview`, `sdlc/procedure/lifecycle/work/build` | `todo-owner` (continuing owner) | Default for all repo work; adversarial peer challenge on consequential turns; `--build-started` activates native irreversibility sign-off wait when enabled |
 | Architecture (optional) | `sdlc/procedure/lifecycle/prepare/architecture` | `architect` (+ optional `architecture-reviewer`) | Optional specialist for substantial cross-cutting structural work |
 | Plan (optional) | `sdlc/procedure/lifecycle/prepare/plan-draft` | `planner` (+ optional `plan-reviewer`) | Optional specialist when coordination or multi-session resumption warrants a formal plan |
