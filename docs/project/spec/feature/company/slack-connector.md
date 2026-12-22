@@ -273,8 +273,10 @@ core with the waiting person's Slack mention and a space, and makes one
 bounded plain-text post (`project/instrukt/spec/feature/company/conversations`).
 For explicit replies and outreach, the connector carries the core's opaque
 marker in Slack message metadata on each piece. The marker contains no
-session name, runtime identifier, member information or message text.
-It serves only to recognize the writing session during context selection.
+member information or message text, and it recognizes the writing session
+during context selection. It contains the session's identifier only when that
+session asked for the answer (`--reply-to-me`), so that the answer can be
+brought back to it.
 Answer posts return Slack's raw `ts`, when present, as the
 opaque provider message id and its parsed posting time when available. A
 successful response without a timestamp still confirms acceptance. No outbound

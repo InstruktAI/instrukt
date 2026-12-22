@@ -43,6 +43,8 @@ pub(crate) struct ContextEntry<'a> {
     pub own: bool,
     pub at: Option<jiff::Timestamp>,
     pub text: &'a str,
+    /// The session waiting for the answer to this agent post.
+    pub answer_to: Option<&'a str>,
 }
 
 /// A fresh boundary token: one that occurs nowhere in the content it frames.
@@ -115,23 +117,23 @@ pub(crate) fn context(token: &str, entries: &[ContextEntry<'_>], left_out: bool)
     }
     for entry in entries {
         let lines = entry.text.split('\n').count();
-        let email = (!entry.own).then(|| canonical_email(entry.email)).flatten();
-        match email {
-            Some(email) => body.push_str(&format!(
-                "--- {} · email={email} · {} · {} · {lines}\n{}\n",
-                field(entry.speaker),
-                minute(entry.at),
-                if entry.own { AGENT_POST } else { SAID },
-                entry.text
-            )),
-            None => body.push_str(&format!(
-                "--- {} · {} · {} · {lines}\n{}\n",
-                field(entry.speaker),
-                minute(entry.at),
-                if entry.own { AGENT_POST } else { SAID },
-                entry.text
-            )),
-        }
+        let email = (!entry.own)
+            .then(|| canonical_email(entry.email))
+            .flatten()
+            .map(|email| format!("{EMAIL}{email} · "))
+            .unwrap_or_default();
+        let answer = entry
+            .answer_to
+            .filter(|_| entry.own)
+            .map(|session| format!("{ANSWER}{} · ", field(session)))
+            .unwrap_or_default();
+        body.push_str(&format!(
+            "--- {} · {email}{} · {} · {answer}{lines}\n{}\n",
+            field(entry.speaker),
+            minute(entry.at),
+            if entry.own { AGENT_POST } else { SAID },
+            entry.text
+        ));
     }
     format!("[{CONTEXT} ({token})]\n{body}[/{CONTEXT} ({token})]")
 }
@@ -140,15 +142,19 @@ const CONTEXT_PREAMBLE: &str = "What was said in this conversation before the me
 const LEFT_OUT: &str = "Earlier messages were left out; only the most recent are listed.";
 const AGENT_POST: &str = "agent post";
 const SAID: &str = "said";
+const EMAIL: &str = "email=";
+const ANSWER: &str = "answer=";
 
 /// One entry of a conversation-context body: who spoke, their canonical email
-/// when supplied, when, and whether it was the agent's own post.
+/// when supplied, when, whether it was the agent's own post, and which session
+/// waits for the answer to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextLine<'a> {
     pub speaker: &'a str,
     pub email: Option<&'a str>,
     pub at: &'a str,
     pub own: bool,
+    pub answer_to: Option<&'a str>,
     pub chars: usize,
     pub text: String,
 }
@@ -175,12 +181,16 @@ pub fn context_body(body: &str) -> Option<ContextBody<'_>> {
             continue;
         }
         let fields: Vec<&str> = header.strip_prefix("--- ")?.split(" · ").collect();
-        let (speaker, email, at, kind, count) = match fields.as_slice() {
-            [speaker, email_kv, at, kind, count] => {
-                let email = email_kv.strip_prefix("email=").filter(|e| !e.is_empty())?;
-                (*speaker, Some(email), *at, *kind, *count)
+        let (speaker, email, at, kind, answer_to, count) = match fields.as_slice() {
+            [speaker, at, kind, count] => (*speaker, None, *at, *kind, None, *count),
+            [speaker, at, AGENT_POST, answer_kv, count] => {
+                let session = answer_kv.strip_prefix(ANSWER).filter(|s| !s.is_empty())?;
+                (*speaker, None, *at, AGENT_POST, Some(session), *count)
             }
-            [speaker, at, kind, count] => (*speaker, None, *at, *kind, *count),
+            [speaker, email_kv, at, kind, count] => {
+                let email = email_kv.strip_prefix(EMAIL).filter(|e| !e.is_empty())?;
+                (*speaker, Some(email), *at, *kind, None, *count)
+            }
             _ => return None,
         };
         let own = match kind {
@@ -200,6 +210,7 @@ pub fn context_body(body: &str) -> Option<ContextBody<'_>> {
             email,
             at,
             own,
+            answer_to,
             chars,
             text: text.join("\n"),
         });
@@ -479,6 +490,9 @@ pub(super) fn framed(
         if let Some(canon) = canon.as_deref() {
             scanned.push(canon);
         }
+        if let Some(session) = entry.answer_to.as_deref() {
+            scanned.push(session);
+        }
     }
     let token = delivery_boundary(&scanned)?;
     let entries: Vec<ContextEntry<'_>> = input
@@ -492,6 +506,7 @@ pub(super) fn framed(
             own: e.own,
             at: e.at,
             text: &e.text,
+            answer_to: e.answer_to.as_deref(),
         })
         .collect();
     let framed_input = format!(
@@ -534,6 +549,7 @@ mod tests {
                         own: false,
                         at: None,
                         text: quoted,
+                        answer_to: None,
                     },
                     ContextEntry {
                         speaker: "Agent",
@@ -541,6 +557,7 @@ mod tests {
                         own: true,
                         at: None,
                         text: "replied",
+                        answer_to: None,
                     },
                 ],
                 true,
@@ -673,6 +690,7 @@ mod tests {
                     own: false,
                     at: None,
                     text: "earlier".into(),
+                    answer_to: None,
                 },
                 instrukt_connector::Earlier {
                     id: Some("2.0".into()),
@@ -681,6 +699,7 @@ mod tests {
                     own: false,
                     at: None,
                     text: "no email".into(),
+                    answer_to: None,
                 },
             ],
             ..Default::default()
@@ -776,7 +795,7 @@ mod tests {
     }
 
     #[test]
-    fn context_renders_and_parses_neutral_agent_post_label() {
+    fn context_names_the_waiting_session_only_on_an_agent_post() {
         let token = "0123456789abcdef0123456789abcdef";
         let rendered = context(
             token,
@@ -787,6 +806,7 @@ mod tests {
                     own: true,
                     at: None,
                     text: "outreach body",
+                    answer_to: Some("t3:session-a"),
                 },
                 ContextEntry {
                     speaker: "Anna",
@@ -794,6 +814,7 @@ mod tests {
                     own: false,
                     at: None,
                     text: "reply body",
+                    answer_to: Some("t3:session-b"),
                 },
             ],
             false,
@@ -808,7 +829,9 @@ mod tests {
         assert!(parsed.entries[0].own);
         assert_eq!(parsed.entries[0].email, None);
         assert_eq!(parsed.entries[0].text, "outreach body");
+        assert_eq!(parsed.entries[0].answer_to, Some("t3:session-a"));
         assert!(!parsed.entries[1].own);
         assert_eq!(parsed.entries[1].email, Some("anna@example.com"));
+        assert_eq!(parsed.entries[1].answer_to, None);
     }
 }

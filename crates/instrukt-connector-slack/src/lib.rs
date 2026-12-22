@@ -287,6 +287,7 @@ pub(crate) const SESSION_POST_METADATA_EVENT: &str = "instrukt_session_post";
 pub(crate) const SESSION_POST_VERSION_KEY: &str = "v";
 pub(crate) const SESSION_POST_NONCE_KEY: &str = "n";
 pub(crate) const SESSION_POST_DIGEST_KEY: &str = "d";
+pub(crate) const SESSION_POST_ANSWER_KEY: &str = "a";
 
 /// Slack metadata event type carried on platform voice transcript echo posts so
 /// `read_context` excludes own-app echo posts from later conversation context.
@@ -356,6 +357,10 @@ fn decode_post_origin(message: &Value) -> OriginEvidence {
         version,
         nonce: nonce.to_owned(),
         digest: digest.to_owned(),
+        answer_to: payload
+            .get(SESSION_POST_ANSWER_KEY)
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }
 
@@ -1310,6 +1315,7 @@ fn render_context(
                     m.get("text").and_then(Value::as_str).unwrap_or_default(),
                     |u| lookup(u).name,
                 ),
+                answer_to: None,
             }
         })
         .collect();
@@ -1739,6 +1745,7 @@ mod tests {
                 version: 1,
                 nonce: "0123456789abcdef0123456789abcdef".into(),
                 digest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+                answer_to: None,
             })
         );
     }

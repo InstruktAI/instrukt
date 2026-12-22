@@ -87,6 +87,7 @@ fn sample_origin() -> PostOrigin {
         version: 1,
         nonce: "0123456789abcdef0123456789abcdef".to_owned(),
         digest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+        answer_to: None,
     }
 }
 
@@ -355,7 +356,10 @@ async fn group_chat_adaptive_card_round_trips_origin_into_capture() -> TestResul
     let reg = teams_reg();
     let harness = OutboundHarness::start()?;
     let conn = harness.connector(now)?;
-    let origin = sample_origin();
+    let origin = PostOrigin {
+        answer_to: Some("t3:asking".to_owned()),
+        ..sample_origin()
+    };
 
     let group_ref = make_reply_ref(&reg, "19:group@thread.v2", now, &group_destination())?;
     let group_ctx = RequestContext::new(Some(&reg), Some(&group_ref));

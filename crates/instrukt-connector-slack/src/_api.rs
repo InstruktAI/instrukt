@@ -32,9 +32,9 @@ use crate::_outside::{
     ScopeCheckError, admission_answer, admission_transport, sdk_answer, token_key,
 };
 use crate::{
-    Me, SESSION_POST_DIGEST_KEY, SESSION_POST_METADATA_EVENT, SESSION_POST_NONCE_KEY,
-    SESSION_POST_VERSION_KEY, STATUS_TIMEOUT, SlackApi, SlackEndpoint, SlackError,
-    VOICE_TRANSCRIPT_METADATA_EVENT, WEB_API_TIMEOUT, split_conversation, ts_time,
+    Me, SESSION_POST_ANSWER_KEY, SESSION_POST_DIGEST_KEY, SESSION_POST_METADATA_EVENT,
+    SESSION_POST_NONCE_KEY, SESSION_POST_VERSION_KEY, STATUS_TIMEOUT, SlackApi, SlackEndpoint,
+    SlackError, VOICE_TRANSCRIPT_METADATA_EVENT, WEB_API_TIMEOUT, split_conversation, ts_time,
 };
 
 /// Conservative per-message character budget for Slack `rich_text` voice
@@ -452,13 +452,16 @@ impl SlackApi {
         let (channel, thread) = split_conversation(conversation);
         let mut content = SlackMessageContent::new().with_markdown_text(markdown.into());
         if let Some(origin) = origin {
-            let mut payload = std::collections::HashMap::with_capacity(3);
+            let mut payload = std::collections::HashMap::with_capacity(4);
             payload.insert(
                 SESSION_POST_VERSION_KEY.to_owned(),
                 origin.version.to_string(),
             );
             payload.insert(SESSION_POST_NONCE_KEY.to_owned(), origin.nonce.clone());
             payload.insert(SESSION_POST_DIGEST_KEY.to_owned(), origin.digest.clone());
+            if let Some(session) = &origin.answer_to {
+                payload.insert(SESSION_POST_ANSWER_KEY.to_owned(), session.clone());
+            }
             let metadata = SlackMessageMetadata::new(SESSION_POST_METADATA_EVENT.into())
                 .with_event_payload(payload);
             content = content.with_metadata(metadata);

@@ -1014,6 +1014,7 @@ impl CaptureFixture {
             version: 1,
             nonce: "0123456789abcdef0123456789abcdef".to_owned(),
             digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            answer_to: None,
         };
         let origin_marker_id = format!(
             "instrukt:origin:v{}:{}:{}",

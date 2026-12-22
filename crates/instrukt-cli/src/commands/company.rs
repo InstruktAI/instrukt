@@ -124,6 +124,10 @@ enum Command {
         /// `2026-12-20T09:00:00+01:00`).
         #[arg(long, value_name = "ISO-8601")]
         at: Option<String>,
+        /// Ask for the answer: when the person answers, their own assistant
+        /// passes the answer on to the conversation that sends this message.
+        #[arg(long, conflicts_with = "at")]
+        reply_to_me: bool,
         /// Emit the posted or scheduled outreach summary as JSON.
         #[arg(long)]
         json: bool,
@@ -360,6 +364,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
             to,
             text,
             at,
+            reply_to_me,
             json,
         } => {
             let (env, session) = optional_session(ctx)?;
@@ -405,6 +410,7 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                     OutreachRequest {
                         to: &to,
                         text: &body,
+                        reply_to_me,
                     },
                 )?;
                 if json {

@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use instrukt_company::RegisteredKind;
-use instrukt_company::conversations::Ports;
+use instrukt_company::conversations::{
+    OutreachContext, OutreachRequest, OutreachTarget, Ports, send_outreach,
+};
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
     ContextSelector, Declaration, Declared, DirectMessageError, DirectMessageReceipt, Inbox, Kind,
@@ -70,6 +72,7 @@ static UNUSED_BUILDS: AtomicUsize = AtomicUsize::new(0);
 static LAST_CALLERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static RECORDED_DMS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static RECORDED_ANSWERS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+static RECORDED_WAITING: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -125,9 +128,10 @@ impl Connector for RecordingTeamsConnector {
         &self,
         conversation: &str,
         part: &str,
-        _origin: Option<&instrukt_connector::PostOrigin>,
+        origin: Option<&instrukt_connector::PostOrigin>,
         _context: instrukt_connector::RequestContext<'_>,
     ) -> Result<AnswerReceipt, AnswerError> {
+        lock(&RECORDED_WAITING).push(origin.and_then(|origin| origin.answer_to.clone()));
         lock(&RECORDED_ANSWERS).push((conversation.to_owned(), part.to_owned()));
         Ok(AnswerReceipt::default())
     }
@@ -279,6 +283,48 @@ fn ports_start_meters_each_kind_under_its_own_declaration_key() -> TestResult {
     })?;
 
     assert_eq!(*lock(&LAST_CALLERS), vec!["connector.teams".to_owned()]);
+    Ok(())
+}
+
+#[test]
+fn a_question_names_the_asking_session_on_any_connector_that_can_message_a_person() -> TestResult {
+    let _guard = lock(&SERIAL);
+    let (_root, home, acme) = setup_company_home()?;
+    lock(&RECORDED_WAITING).clear();
+    let builders = [RegisteredKind {
+        declaration: &TEAMS_DECLARATION,
+        build: build_teams_kind,
+    }];
+    let meter = instrukt_outside::CallMeter::new();
+    let asking = "t3:asking".parse()?;
+    let send = |caller, reply_to_me| {
+        send_outreach(
+            &OutreachContext {
+                home: &home,
+                caller,
+                target: OutreachTarget {
+                    company: Some(&acme),
+                    connector: Some("teams"),
+                },
+                builders: &builders,
+                env_lookup: &|_| None,
+                meter: &meter,
+                now: Timestamp::UNIX_EPOCH,
+            },
+            OutreachRequest {
+                to: "alice@acme.test",
+                text: "Who's off?",
+                reply_to_me,
+            },
+        )
+    };
+    send(Some(&asking), true)?;
+    send(Some(&asking), false)?;
+    assert!(send(None, true).is_err());
+    assert_eq!(
+        *lock(&RECORDED_WAITING),
+        [Some("t3:asking".to_owned()), None]
+    );
     Ok(())
 }
 
