@@ -1,5 +1,5 @@
 ---
-source_sha256: 43dda939cb493cb3df675b352f755e3e6c2b0936abae3b887c9a64a078ad6a2a
+source_sha256: 04a91d94e6d6f0fc2a64123cc5feb747150517415a579d70be8686393ad87eb0
 model: gemini-4-neon
 ---
 - Feature specs MAY carry `binding_reservations: {UC-id: todo-slug}`; each entry owns one scenario binding independent of pending visibility; fold clears only delivered test bindings, retains others until attached tests deliver.
@@ -14,8 +14,8 @@ model: gemini-4-neon
 - domain = single publisher's knowledge, one owner/computer, own `schema.yaml`, `index.yaml`, optional `docs/domain/<x>/workflow/`; name by topic not category; no tags, discover via index `description`.
 ## Index
 - MUST at most one root `index.yaml` per position; selects rendering, required reads supply depth.
-- allowed keys = `docs/system/index.yaml`: `expanded`, `listed`, `agents`, `compression`; `docs/domain/<x>/index.yaml`: `description`, `expanded`, `listed`, `compression`, `skill`; `docs/project/index.yaml`: `expanded`, `listed`, `compression`.
-- `expanded` = ids rendered in full with transitive closure once each; `listed` = one line id/description with get command on line or heading; `description` = domain line in every global file naming `instrukt docs get --domain <x>`.
+- allowed keys = `docs/system/index.yaml`: `expanded`, `listed`, `agents`, `compression`; `docs/domain/<x>/index.yaml`: `description`, `expanded`, `listed`, `compression`, `skill`, `publish`; `docs/project/index.yaml`: `expanded`, `listed`, `compression`.
+- `expanded` = ids rendered in full with transitive closure once each; `listed` = one line id/description with get command on line or heading; `description` = domain line in every global file naming `instrukt docs get --domain <x>`; `publish` = optional domain-only publication audience (`all` default | `host`: published on standard hosts, excluded when global `installation.guest` is `true`).
 - `agents` = deployed runtime name -> ordinary `policy` ids appended only to that runtime global file.
 - MUST index only own position snippets, including system (`general/policy/referencing-doc-snippets`); `compression` optional ordered scope selects own position independent of workspace configuration.
 - `instrukt docs validate` and sync findings = disallowed key (incl `agents` outside `docs/system/index.yaml`), id not delivered | other position, undeployed runtime `agents` key, `listed` id already in `expanded` closure, `listed` id naming procedure with `activation_trigger` | `subscriptions`, non-root `index.yaml`; sync refuses; domain missing index = notice, absent global file, found only by `instrukt docs index`.

@@ -122,6 +122,5 @@ An example, for someone who starts at a company that has automatic hours:
 
 ## See Also
 
-- [company/procedure/onboarding/overview](overview.md)
 - [company/procedure/assistance](../assistance.md)
 - [company/procedure/onboarding/services/overview](services/overview.md)

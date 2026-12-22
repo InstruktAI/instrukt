@@ -8,7 +8,7 @@ visibility: local
 
 ## Required reads
 
-- [general/policy/onboarding](../../../general/policy/onboarding.md)
+- [general/policy/onboarding](../../general/policy/onboarding.md)
 
 ## Goal
 
@@ -27,9 +27,11 @@ goes through the same onboarding.
   profiles, the GitHub Apps and the computer's modules. Host-level changes go
   through it.
 - **Company onboarding** (this procedure) runs where platform onboarding
-  stands. It gives one company its home, its knowledge, its messaging and its
-  services, and proves business assistance
-  (`company/procedure/assistance`). Software building for a company is
+  stands (on the operator's host against the linked company guest, or directly
+  on a single-host setup). It gives one company its home, its knowledge, its
+  messaging and its services, and proves business assistance through the
+  company domain's published procedures (discovered via `instrukt docs index
+  --domain company --areas procedure`). Software building for a company is
   a later addition the operator asks for (step 12); baseline onboarding never
   raises it.
 
@@ -162,9 +164,9 @@ onboarded company runs step 12, then step 7, then step 11.
    each authored snippet's `visibility` under `general/policy/artifact-scope`
    (`internal` default; `local` for computer-only operational notes; `public`
    only for snippets written to be read by outsiders). When the company has
-   existing material from step 1, take it in through
-   `company/procedure/ingestion` (`instrukt docs get
-   company/procedure/ingestion --closure`). Author company-owned
+   existing material from step 1, discover and run the company domain's
+   material-ingestion procedure (`instrukt docs index --domain company --areas
+   procedure`). Author company-owned
    facts and instructions for the local project selection; do not copy shared
    manuals into it. Apply `general/policy/snippet-value-contract`, validate the
    documents, render/check the root entrypoint and commit the reviewed source.
@@ -212,8 +214,7 @@ onboarded company runs step 12, then step 7, then step 11.
      that ideas, complaints and proposals for the company's knowledge land in
      one place from day one (and cloud agents without repository access
      discover the same route).
-   - Recommend the work channel in the same way
-     (`company/principle/working-in-the-open`): a `#work` channel with everyone in it, or
+   - Recommend the work channel in the same way (working in the open): a `#work` channel with everyone in it, or
      the channel the company already uses for the day's work, designated in company
      knowledge. Invite the agent's channel handle there too. Where the company's people talk
      in a group outside this messaging app, agree with its owner when they move over: news
@@ -273,28 +274,29 @@ onboarded company runs step 12, then step 7, then step 11.
    `ingress.computer`, `ingress.port` (matching `--receiver-port`, default
    `8787`), `ingress.url`, and `ingress.tunnel` in global configuration, and
    keep Cloudflare account credentials off the guest
-   (`company/procedure/hosting`). When verifying in step 9, confirm `instrukt
+   (`ops/procedure/hosting`). When verifying in step 9, confirm `instrukt
    events status` reports both the loopback receiver and the outbound tunnel
    ready (`ready: true`) without disclosing credentials alongside the live
    external HTTPS endpoint proof.
 6. **Connect the services.** For each service the company uses that needs
    setting up for the company first, run that service's own procedure. Then
-   read `company/procedure/onboarding/service-connection` (and any
-   matching guide in `company/procedure/onboarding/services/overview`)
-   and run it for every company-enabled core service — including services
+   discover and run the company domain's service-connection procedure (and any
+   matching service-specific guide under `instrukt docs index --domain company
+   --areas procedure`)
+   for every company-enabled core service — including services
    provisioned by their own procedures during onboarding as well as external
    services named in the intake — so each enabled service is declared in the
    company's `mcp` configuration and appears in `instrukt mcp list`. Every
    person signs in to each service under their own account
    (`speaker_login: sign-in`) whose canonical email address matches what their
    messaging workspace shows for them.
-7. **Install what the company needs.** Make sure this computer publishes the
-   procedure for the role `company-agent` by reading
-   `company/procedure/assistance`. When it is not found, clone the docs
-   repository that publishes it, adopt it with `instrukt init` and run
-   `instrukt sync` in it. Then run `instrukt install`, then `instrukt install
-   --check` and `instrukt events status`. Each names what is unmet or not
-   connected; correct what it names and run them again.
+7. **Install what the company needs.** Make sure the company computer publishes
+   the `company` domain and its `company-agent` procedure (`instrukt docs index
+   --domain company --areas procedure`). When absent, run `instrukt install`
+   (or adopt and sync the docs repository that publishes it). Then run
+   `instrukt install`, `instrukt install --check`, and `instrukt events status`.
+   Each names what is unmet or not connected; correct what it names and run
+   them again.
 8. **Hand the company's knowledge to integration.** In the worktree holding
    the company's committed documents, run `instrukt docs render --check`; it
    names a stale `AGENTS.md` or a reference the rendering refuses, which you
@@ -350,14 +352,13 @@ onboarded company runs step 12, then step 7, then step 11.
    reserved for inspected claims).
 10. **Have the company's people welcomed.** Once the proof stands and people are in the
     messaging workspace, lead the company's administrator to send the company's agent
-    one direct message: "Welcome everyone". The agent runs
-    `company/procedure/onboarding/person` with each member: a short conversation that
+    one direct message: "Welcome everyone". The agent runs its person-welcoming
+    procedure with each member: a short conversation that
     signs them in and sets up what is theirs to set up. It reports back to the administrator who was welcomed. Someone who joins
     later is welcomed the same way.
 11. **Report to the operator.** In their words: the company's home and its
     repository, and whether the repository was created or already existed;
-    the messaging and its state; each service's outcome from
-    `company/procedure/onboarding/service-connection`; each outcome of
+    the messaging and its state; each service's outcome from step 6; each outcome of
     step 9; who was welcomed; and every step still open with what it waits on.
 12. **Turn on software building.** Run this when the operator asks for
     software or apps to be built for an onboarded company. Skip each part
@@ -418,10 +419,9 @@ onboarded company runs step 12, then step 7, then step 11.
   served outside any session only, so lead the operator to run `instrukt mcp
   list-tools <server> --company <key>` in a terminal of their own: one action,
   the command you prepared, done when they give you its output. Act on what
-  those name with the recovery of
-  `company/procedure/onboarding/service-connection`, and report what
-  neither names as open. A sign-in not kept for the person is repeated with
-  the account whose address their messaging workspace shows.
+  those name with the recovery of the service-connection procedure from step 6,
+  and report what neither names as open. A sign-in not kept for the person is
+  repeated with the account whose address their messaging workspace shows.
 - **Instrukt's own diagnostic reached the person.** That part of the proof
   fails; report it to the operator with the words the person was given.
 - **The rendering check fails.** It names the file and the reference; correct
@@ -429,11 +429,7 @@ onboarded company runs step 12, then step 7, then step 11.
 
 ## See Also
 
-- [company/principle/working-in-the-open](../../principle/working-in-the-open.md)
-- [company/procedure/onboarding/person](person.md)
-- [company/procedure/onboarding/service-connection](service-connection.md)
-- [company/procedure/onboarding/services/overview](services/overview.md)
-- [company/procedure/hosting](../hosting.md)
-- [company/procedure/migration](../migration.md)
-- [company/procedure/assistance](../assistance.md)
-- [general/procedure/technical-coordinator](../../../general/procedure/technical-coordinator.md)
+- [ops/procedure/hosting](hosting.md)
+- [ops/procedure/migration](migration.md)
+- [ops/procedure/suspend-and-offboard](suspend-and-offboard.md)
+- [general/procedure/technical-coordinator](../../general/procedure/technical-coordinator.md)

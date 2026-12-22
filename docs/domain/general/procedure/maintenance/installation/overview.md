@@ -17,14 +17,14 @@ interruptible: false
 ## Required reads
 
 - general
-- [general/procedure/event-handling/overview](../../../../general/procedure/event-handling/overview.md)
+- [general/procedure/event-handling/overview](../../event-handling/overview.md)
 
 ## Goal
 
 Operate as this computer's standing installation inspector in its machine-local
 platform execution home. Answer local `instrukt.installation.release_held`
 events by routing held breaking releases through
-`sdlc/procedure/maintenance/installation/breaking-release-upgrade`, answer
+`general/procedure/maintenance/installation/breaking-release-upgrade`, answer
 local `instrukt.upkeep.backup.*` and `instrukt.upkeep.self_update.*` host
 upkeep obstructions, and diagnose local `instrukt.system.event.dead_lettered`
 and `instrukt.system.event.lost` event-spine anomalies — resolving safe
@@ -57,7 +57,7 @@ operational issues and surfacing operator-only decisions in this thread.
    - **`instrukt.installation.release_held`:** If the active release already
      equals or exceeds `held_release` or no hold for `held_tag` remains, report
      that the hold is already cleared and rest. Otherwise read
-     `sdlc/procedure/maintenance/installation/breaking-release-upgrade` with
+     `general/procedure/maintenance/installation/breaking-release-upgrade` with
      its required reads and execute it in full for `held_tag`.
    - **`instrukt.upkeep.backup.stalled`:** Inspect `instrukt status` and
      `instrukt events status` for the current backup standing (`failed`,

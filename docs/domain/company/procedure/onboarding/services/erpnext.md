@@ -163,7 +163,6 @@ sign-in`) matching their canonical email address.
 
 ## See Also
 
-- [company/procedure/onboarding/overview](../overview.md)
 - [company/procedure/onboarding/service-connection](../service-connection.md)
 - https://docs.frappe.io/framework/guides-integration/mcp
 - https://docs.frappe.io/framework/oauth2

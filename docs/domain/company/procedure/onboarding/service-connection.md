@@ -279,5 +279,4 @@ gitignored, owner-only `secrets.env` on this computer.
 
 ## See Also
 
-- [company/procedure/onboarding/overview](overview.md)
 - [company/procedure/onboarding/services/overview](services/overview.md)

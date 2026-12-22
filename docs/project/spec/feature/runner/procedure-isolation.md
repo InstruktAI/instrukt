@@ -244,7 +244,7 @@ selector is refused.
   refresh-token invalidation or subscription enforcement against a company's
   internal agents. For OpenRouter candidates, the guest Provider Gateway
   unconditionally enforces `provider.data_collection: "deny"` on every request;
-  for Google Gemini API keys, `company/procedure/hosting` requires a Paid
+  for Google Gemini API keys, `ops/procedure/hosting` requires a Paid
   billing-enabled Google Cloud project.
 - **Auth-failure and exhaustion alerting:** When a configured API key fails
   authentication or every configured candidate in a company's jailed list is

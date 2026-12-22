@@ -69,7 +69,7 @@ the position's rendering carries; depth below that comes from required reads.
 | Position | Allowed keys |
 | --- | --- |
 | `docs/system/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
-| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill`, `publish` |
 | `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
 
 - `expanded` — snippet ids rendered in full, each with its closure: its
@@ -79,6 +79,9 @@ the position's rendering carries; depth below that comes from required reads.
   over its run of lines.
 - `description` — the domain's one line in every global agent file, which
   names `instrukt docs get --domain <x>`.
+- `publish` — optional domain-only publication audience (`all` by default, or
+  `host`). Domains declaring `publish: host` are published on standard host
+  installations and excluded when global `installation.guest` is `true`.
 - `agents` — a map from the name of an agent runtime instrukt deploys to, to
   snippet ids. Those snippets are ordinary `policy` snippets, appended to that
   one runtime's global file only.

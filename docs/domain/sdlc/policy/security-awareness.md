@@ -177,7 +177,3 @@ call for is a scope finding. Build, review, and fix never escalate them
 ## Exceptions
 
 - Emergency mitigations may bypass steps with an incident record and follow-up review.
-
-## See Also
-
-- [sdlc/procedure/security-officer](../procedure/security-officer.md)

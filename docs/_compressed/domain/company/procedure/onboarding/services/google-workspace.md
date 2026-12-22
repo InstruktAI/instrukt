@@ -1,6 +1,6 @@
 ---
-source_sha256: c936f14b2c9871137f49bd098867a3bc6b96cbb0f87c408b90738e8b6e2d8e24
-model: claude-opus-5-5
+source_sha256: 809b0f46f55a3df91a2888c97e2a99f1adbf0292d4e0af469e939605e60e925a
+model: gemini-4-neon
 ---
 - Required reads = [company/procedure/onboarding/services/overview](overview.md).
 - goal = Google Workspace services the platform operator and company owner agreed, over Google's hosted MCP servers via `company/procedure/onboarding/service-connection`, each person own Google Workspace account matching canonical messaging email, `speaker_login: sign-in`.

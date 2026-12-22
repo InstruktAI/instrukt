@@ -159,6 +159,5 @@ opt-in.
 
 ## See Also
 
-- [company/procedure/onboarding/overview](../overview.md)
 - [company/procedure/onboarding/service-connection](../service-connection.md)
 - https://github.com/WordPress/mcp-adapter

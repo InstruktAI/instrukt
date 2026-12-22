@@ -444,6 +444,7 @@ global `backup` configuration schema or entry validation (configuration), worksp
 or metadata envelopes (workspace, `project/instrukt/spec/domain/workspace`), or
 `instrukt status` rendering (publication).
 
+<!-- planned-change:ops-domain-and-host-publication -->
 The runner also owns channel-gated self-update, post-install convergence and
 health assessment, breaking-release hold and local platform-event handoff
 (`instrukt.installation.release_held`), checkout-free platform-home standing
@@ -457,6 +458,21 @@ own global `channel` configuration schema, layer rules, or validation
 `instrukt status` rendering (publication), or the standing
 `installation-inspector` procedure's breaking-upgrade choreography (`sdlc`
 maintenance procedures, `general/principle/intelligence-boundaries`).
+<!-- change:ops-domain-and-host-publication -->
+The runner also owns channel-gated self-update, post-install convergence and
+health assessment, breaking-release hold and local platform-event handoff
+(`instrukt.installation.release_held`), checkout-free platform-home standing
+execution (`~/.instrukt/platform/`), local update bookkeeping
+(`state/self-update.json` and `state/self-update.lock`), and the local-only,
+lock-free `SelfUpdateStanding` query consumed by publication's `instrukt status`
+(`project/instrukt/spec/feature/runner/self-update`,
+`project/instrukt/spec/feature/runner/procedure-standing-agent`). It does not
+own global `channel` configuration schema, layer rules, or validation
+(configuration), release pipeline publication or asset format (distribution),
+`instrukt status` rendering (publication), or the standing
+`installation-inspector` procedure's breaking-upgrade choreography (`general`
+maintenance procedures, `general/principle/intelligence-boundaries`).
+<!-- /planned-change:ops-domain-and-host-publication -->
 
 The runner also owns the local speech-to-text server on macOS: while a company
 home on the computer declares a connector, installation places its program and

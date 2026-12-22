@@ -390,6 +390,27 @@ layer or company home never decides or overrides a machine's release channel
   advertisement
   (`project/instrukt/spec/feature/runner/computer-fleet-compatibility`).
 
+<!-- planned:ops-domain-and-host-publication -->
+### Guest-mode installation setting
+
+`installation.guest` is an optional global-only boolean defaulting to `false`
+(additive on the current global schema with no schema version bump). Standard
+host installations omit it (zero flags required) and publish all domains,
+including domains declaring `publish: host`. A bootstrapped company VM sets
+`installation.guest: true` once in `~/.instrukt/instrukt.yaml` so publication
+and release-carried installation (`instrukt sync`, `instrukt install`,
+`instrukt install --check`, and `instrukt init` claims preview) persistently
+exclude `publish: host` domains
+(`project/instrukt/spec/feature/publication/docs-repositories`). The setting
+governs documentation publication alone and introduces no CLI or runner role
+refusal (`project/instrukt/policy/standing-agent-freedom`).
+
+A non-boolean value for `installation.guest`, or an `installation` declaration
+in a project layer or company home, is a validation finding: `config patch`
+refuses writes introducing it and `config validate` reports it without changing
+anything.
+<!-- /planned:ops-domain-and-host-publication -->
+
 ### Irreversible work sign-off
 
 `workflow.irreversible_sign_off` is a boolean permitted in both the global and
@@ -1158,6 +1179,18 @@ Then configuration accepts and admits the endpoints in their declared order
 But when the declaration is not a list, is an empty list, contains an invalid endpoint entry or unresolved secret reference, or is placed in a project layer or company home
 Then validation reports the offending declaration without disclosing credentials, configuration writes refuse it, and admission for that purpose is withheld
 ```
+
+<!-- planned:ops-domain-and-host-publication -->
+### UC-CL19: Mark a bootstrapped company guest installation globally
+
+```gherkin
+Given an operator or VM bootstrapper configures a computer's global machine configuration
+When they omit installation.guest or set it to a boolean value
+Then configuration accepts the declaration and resolves omitted values to false
+But when they supply a non-boolean value or declare installation.guest in a project layer or company home
+Then validation reports the offending declaration and configuration writes refuse it
+```
+<!-- /planned:ops-domain-and-host-publication -->
 
 ## Known caveats
 

@@ -1,5 +1,5 @@
 ---
-source_sha256: 2909a440768f56a234ff0154d8faaed2dfb2043b4740e57e34928abd508e9cb2
+source_sha256: 79c797cb6ba71a359cb309bc1a3ba7bde6bb46ad50414a198acb024bd1e8dd5d
 model: gemini-4-neon
 ---
 - MUST read company/procedure/onboarding/services/overview.

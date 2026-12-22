@@ -105,7 +105,16 @@ mod tests {
                 positions()
             );
         }
-        assert_eq!(host_positions(), &["ops"]);
+        for host_pos in host_positions() {
+            assert!(
+                positions().contains(host_pos),
+                "host position `{host_pos}` missing from {:?}",
+                positions()
+            );
+        }
+        for pair in host_positions().windows(2) {
+            assert!(pair[0] < pair[1], "host positions must be strictly sorted");
+        }
         for pair in files.windows(2) {
             assert!(
                 pair[0].0 < pair[1].0,

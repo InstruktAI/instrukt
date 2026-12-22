@@ -43,6 +43,20 @@ depending on its wording. The release-supplied company base follows
 - The repository that owns `docs/system/` renders the global agent files
   (`project/instrukt/spec/feature/publication/agent-entrypoints`).
 
+<!-- planned:ops-domain-and-host-publication -->
+- A domain whose `index.yaml` sets `publish: host` (default `all`) is validated
+  and checked for units and runtime budgets like any other domain, and is
+  published by default on standard host installations (zero flags required).
+  When the machine's global configuration sets `installation.guest: true`
+  (`project/instrukt/spec/feature/configuration/layered-configuration`), both
+  checkout publication (`instrukt sync`), release-carried platform
+  documentation (`instrukt install` and `instrukt install --check`), and
+  adoption claims preview (`instrukt init`) exclude `publish: host` domains,
+  retracting any previously published copy and omitting it from global agent
+  files; toggling `installation.guest` back to `false` restores publication
+  cleanly.
+<!-- /planned:ops-domain-and-host-publication -->
+
 ### What a project takes from a docs repository
 
 | Need | Comes from |
@@ -127,6 +141,22 @@ When they validate or publish the project
 Then they are told which domain is missing
 And that a docs repository publishing it must be adopted
 ```
+
+<!-- planned:ops-domain-and-host-publication -->
+### UC-DOR4: Host-scoped domains publish on hosts and stay excluded on company guests
+
+```gherkin
+Given a docs repository or release bundle carries a domain whose index sets publish to host alongside default domains
+When installation or publication runs on a standard host without guest mode enabled
+Then the host-scoped domain is published, claimed, indexed, and advertised in global agent files
+When the machine enables installation.guest in global configuration and installation or publication runs again
+Then the host-scoped domain is excluded and retracted from published docs, claims, index, global agent files, and adoption previews while default domains remain published
+And read-only installation checks pass without expecting the excluded host-scoped domain
+And document validation still validates the host-scoped domain and fails on findings inside it
+When installation.guest is turned back off and installation or publication runs again
+Then the host-scoped domain is published and advertised again
+```
+<!-- /planned:ops-domain-and-host-publication -->
 
 ## Known caveats
 

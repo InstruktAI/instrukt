@@ -283,6 +283,14 @@ frontmatter of Cursor's rule file does, the generated line follows it.
      closure, appended to that runtime's file only. Claude appends `claude`
      then `claudeAgent`, sharing the shown-id set so closures appear once.
      An ACP registry agent id is diagnostic identity, never a selection alias.
+
+<!-- planned:ops-domain-and-host-publication -->
+- **Host-scoped domains on guests.** Domains declaring `publish: host` are
+  excluded from publication on machines with global `installation.guest: true`
+  (`project/instrukt/spec/feature/publication/docs-repositories`), so their
+  group is absent from global agent files on company guests and present by
+  default on host installations.
+<!-- /planned:ops-domain-and-host-publication -->
 - **Rendering.** Required reads resolve from the documentation published on
   the computer and are inlined; nothing is left for an agent program to
   resolve. `@config` directives resolve against the publishing project's

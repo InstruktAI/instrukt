@@ -22,11 +22,19 @@ states what an index may say and what validation reports about it.
 
 ### Keys per position
 
+<!-- planned-change:ops-domain-and-host-publication -->
 | Position | Allowed keys |
 | --- | --- |
 | `docs/system/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
 | `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill` |
 | `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
+<!-- change:ops-domain-and-host-publication -->
+| Position | Allowed keys |
+| --- | --- |
+| `docs/system/index.yaml` | `expanded`, `listed`, `agents`, `compression` |
+| `docs/domain/<x>/index.yaml` | `description`, `expanded`, `listed`, `compression`, `skill`, `publish` |
+| `docs/project/index.yaml` | `expanded`, `listed`, `compression` |
+<!-- /planned-change:ops-domain-and-host-publication -->
 
 The domain-only `skill` field is an optional boolean with typed default
 `true`. A non-boolean value is an index finding. The one docs-owned domain
@@ -52,6 +60,16 @@ mandatory company/base composition belong to
   position carry compressed units, taking a value from publication's
   compression-scope vocabulary
   (`project/instrukt/spec/feature/publication/compressed-units`).
+
+<!-- planned:ops-domain-and-host-publication -->
+- **`publish`** — optional domain-only publication audience (`all` or `host`,
+  default `all`). Domains declaring `publish: host` are validated normally and
+  published on host installations, and excluded from home publication and global
+  agent entrypoints when global `installation.guest` is `true`
+  (`project/instrukt/spec/feature/publication/docs-repositories`,
+  `project/instrukt/spec/feature/configuration/layered-configuration`). System
+  and project indexes admit no `publish` key.
+<!-- /planned:ops-domain-and-host-publication -->
 
 Every index names only snippets of its own position, `system`'s `expanded`,
 `listed` and `agents` included: references between positions run upward only
@@ -95,6 +113,7 @@ publishes the position, which refuses on them
 (`project/instrukt/spec/feature/publication/project-publication`). Each
 names the `index.yaml`, the key and the offending value.
 
+<!-- planned-change:ops-domain-and-host-publication -->
 | A finding when |
 | --- |
 | a key the position does not allow appears, `agents` outside `docs/system/index.yaml` among them |
@@ -107,6 +126,20 @@ names the `index.yaml`, the key and the offending value.
 | a `listed` id names a procedure declaring `activation_trigger`; `index-listed-triggered` directs removing it from `listed` because it renders automatically under Triggered procedures |
 | a `listed` id names a procedure declaring `subscriptions`; `index-listed-subscribed` directs removing it from `listed` because subscribed procedures are runner-activated and surfaced under Configured Responsibilities |
 | an `index.yaml` sits anywhere but a position's root |
+<!-- change:ops-domain-and-host-publication -->
+| A finding when |
+| --- |
+| a key the position does not allow appears, `agents` outside `docs/system/index.yaml` and `skill` or `publish` outside `docs/domain/<x>/index.yaml` among them |
+| a value has the wrong shape: `expanded`, `listed` or an `agents` entry that is not a list of ids, a `description` that is not one non-empty line, a `publish` value other than `all` or `host`, or a compression scope outside publication's compression-scope vocabulary (`project/instrukt/spec/feature/publication/compressed-units`) |
+| a domain's `index.yaml` has no `description` (the line the global agent files show for the domain) |
+| an id names no snippet, or names a pending snippet |
+| an index names an id of another position, `system`'s among them |
+| an `agents` key has invalid provider-name syntax; `index-agent-invalid` explains the syntax |
+| a `listed` id is already in the closure of `expanded`; the finding names the `expanded` id whose closure carries it |
+| a `listed` id names a procedure declaring `activation_trigger`; `index-listed-triggered` directs removing it from `listed` because it renders automatically under Triggered procedures |
+| a `listed` id names a procedure declaring `subscriptions`; `index-listed-subscribed` directs removing it from `listed` because subscribed procedures are runner-activated and surfaced under Configured Responsibilities |
+| an `index.yaml` sits anywhere but a position's root |
+<!-- /planned-change:ops-domain-and-host-publication -->
 
 ### Notices
 

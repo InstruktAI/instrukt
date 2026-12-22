@@ -7,8 +7,7 @@ visibility: local
 
 ## Required reads
 
-- [sdlc/policy/backward-compatibility-hygiene](../../../policy/backward-compatibility-hygiene.md)
-- [general/policy/human-contract](../../../../general/policy/human-contract.md)
+- [general/policy/human-contract](../../../policy/human-contract.md)
 
 ## Goal
 
@@ -19,7 +18,7 @@ person only for inputs only a person can supply.
 
 ## Preconditions
 
-- Entered from `sdlc/procedure/maintenance/installation/overview` with the
+- Entered from `general/procedure/maintenance/installation/overview` with the
   `instrukt.installation.release_held` fields (`channel`, `active_release`,
   `held_release`, `held_tag`, `repository`, and optional `release_url`).
 - `instrukt status` confirms this computer is on the `stable` channel and still
@@ -37,8 +36,7 @@ person only for inputs only a person can supply.
    Releases API for `repository`) and retrieve `UPGRADING.md` at tag
    `held_tag` over HTTPS (or read it from an already-present local checkout).
    Collect every version-scoped upgrade section strictly newer than
-   `active_release` up through `held_tag` in ascending version order
-   (`sdlc/policy/backward-compatibility-hygiene`).
+   `active_release` up through `held_tag` in ascending version order.
 3. **Separate executable work from human-only inputs:** Check every required
    upgrade step for credentials, secrets, external account actions, or operator
    choices that only a person can supply (`general/policy/human-contract`).
@@ -78,7 +76,6 @@ person only for inputs only a person can supply.
 - **Binary installation fails before replacement:** Confirm the installed
   binary still runs `active_release` and report the failure output.
 - **`instrukt install` or post-install check fails after replacement:** Keep
-  the installed binary and any `backups/pre-migrate-*` directory intact
-  (`sdlc/policy/backward-compatibility-hygiene`), report the exact failure
-  output and backup path, and direct the operator to repair through
-  `instrukt install` or guarded restore.
+  the installed binary and any `backups/pre-migrate-*` directory intact, report
+  the exact failure output and backup path, and direct the operator to repair
+  through `instrukt install` or guarded restore.

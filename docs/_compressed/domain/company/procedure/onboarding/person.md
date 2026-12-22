@@ -1,6 +1,6 @@
 ---
-source_sha256: 3f06214a3e02456b70fdaf92a45b0023bb8786222660bcbd6a73bf4f1fb24918
-model: claude-opus-5-6
+source_sha256: 96a112a161b83b3dc5b54f3a84e29a08fa211f518a41fe2c3835d8502cbff67c
+model: gemini-4-neon
 ---
 - MUST read company/principle/working-in-the-open.
 - goal = first time someone talks with you: they come away glad you are there, with everything done that needs doing once -- people set things up gladly when just starting, rarely later. At the end: signed in to every service they use; decided on what is theirs to choose (e.g. app for their hours), and it works when they want it; know where to say they are ill or late; know they can ask or suggest anything, to you.

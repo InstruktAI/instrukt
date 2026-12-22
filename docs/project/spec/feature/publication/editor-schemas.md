@@ -18,6 +18,7 @@ names a home path.
 
 ### Schemas
 
+<!-- planned-change:ops-domain-and-host-publication -->
 | File | Schema in `.instrukt/schemas/` | Generated from |
 | --- | --- | --- |
 | `docs/system/index.yaml` | `system-index.schema.json` | the `system` position's index type: `expanded`, `listed`, `agents`, where `agents` admits open provider keys constrained to 1–64 ASCII characters, a leading letter and then letters, digits, underscores or hyphens |
@@ -25,6 +26,15 @@ names a home path.
 | `docs/project/index.yaml` | `project-index.schema.json` | the project position's index type: `expanded`, `listed` |
 | `schema.yaml` at the root of any position | `snippet-schema.schema.json` | the snippet-schema type |
 | `instrukt.yaml` (the project layer) | `instrukt.schema.json` | the configuration schema at the current schema version |
+<!-- change:ops-domain-and-host-publication -->
+| File | Schema in `.instrukt/schemas/` | Generated from |
+| --- | --- | --- |
+| `docs/system/index.yaml` | `system-index.schema.json` | the `system` position's index type: `expanded`, `listed`, `agents`, where `agents` admits open provider keys constrained to 1–64 ASCII characters, a leading letter and then letters, digits, underscores or hyphens |
+| `docs/domain/<x>/index.yaml` | `domain-index.schema.json` | the docs-owned domain-index model, including the domain-only `skill` and `publish` fields of `project/instrukt/spec/feature/docs/position-index` |
+| `docs/project/index.yaml` | `project-index.schema.json` | the project position's index type: `expanded`, `listed` |
+| `schema.yaml` at the root of any position | `snippet-schema.schema.json` | the snippet-schema type |
+| `instrukt.yaml` (the project layer) | `instrukt.schema.json` | the configuration schema at the current schema version |
+<!-- /planned-change:ops-domain-and-host-publication -->
 
 The table lists the files carrying modelines. Company repositories use the
 ordinary project index and snippet schemas; no company-only index schema is

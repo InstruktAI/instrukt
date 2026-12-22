@@ -62,7 +62,7 @@ human a short informational closing report of what became `public`.
      for holding credentials with no credential text anywhere in its entry,
      tell the human which file it was without repeating the credential, and
      direct any needed credential to the company's secret storage
-     (`company/procedure/onboarding/overview`) rather than knowledge or
+     (`instrukt secrets set --company <key>`) rather than knowledge or
      material.
 
 2. **Walk through the extraction with the human before writing.** Present one

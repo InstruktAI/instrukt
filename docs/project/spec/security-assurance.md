@@ -7,7 +7,7 @@ visibility: local
 
 ## What it is
 
-The project evidence map for `sdlc/procedure/security-officer`. Each row
+The project evidence map for `ops/procedure/security-officer`. Each row
 identifies a claim to examine on the installation or revision in scope.
 
 ## Canonical fields
