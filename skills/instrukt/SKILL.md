@@ -59,6 +59,18 @@ Guide the human's request from the observed state:
   supply. Write the owning layer with revision-checked `instrukt config patch`,
   validate, then run `instrukt install`, `instrukt install --check` and
   relevant `ticks status` or `events status` for runner modules.
+- **Let agents receive whole documents:** do this when setting up a computer
+  and when an agent CLI is added. An agent CLI hands its agent only part of a
+  command's output once that passes a limit, and documentation is often
+  longer. These settings files belong to the human: with their agreement,
+  back up each file in the home that agent CLI runs with and set its key,
+  keeping a higher value already there. Claude Code 2.1.261 or later:
+  `"bashOutputMaxChars": 128000` in `settings.json`. Codex:
+  `tool_output_token_limit = 50000` at the top level of `config.toml`; its
+  agents also ask for that room on each read, as their rendered instructions
+  say. Confirm it in a new session of each agent CLI: with `sdlc` published,
+  `instrukt docs get --domain sdlc` reaches the agent whole, matching the size
+  its first line states.
 - **Reconfigure:** read current settings and revision, patch the owning layer,
   and validate. For account profiles, role candidates, classes, capabilities and GitHub
   Apps, read the configuration skill of this release at
