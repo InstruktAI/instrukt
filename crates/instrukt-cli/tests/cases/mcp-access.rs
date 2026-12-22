@@ -2960,12 +2960,22 @@ fn expired_company_exchange_releases_the_next_sign_in() {
             200
         );
         oauth.wait_for_exchange_held();
+        let soon = db.query_row(
+            "SELECT julianday(expires_at) - julianday('now') < 11.0 / 1440 FROM mcp_sign_ins
+             WHERE state = 'exchanging' AND company = ?1",
+            [COMPANY],
+            |r| r.get::<_, bool>(0),
+        );
         // Advance the fixture's deadline relative to the response without racing the clock.
         let dated = db.execute(
             "UPDATE mcp_sign_ins SET expires_at = '2020-01-02T00:00:00Z' WHERE state = 'exchanging' AND company = ?1",
             [COMPANY],
         );
         oauth.release_exchange();
+        assert!(
+            soon.unwrap(),
+            "a claimed return holds the sign-in for minutes, not the link's day"
+        );
         assert_eq!(dated.unwrap(), 1);
         call.join().unwrap()
     });
@@ -3052,7 +3062,7 @@ fn a_member_receives_their_own_sign_in_link_and_uses_it_hours_later() {
         &["sign-in", "archive", "--to", "nobody@example.com"],
     )
     .failure();
-    insta::assert_snapshot!(common::stderr(&unknown), @"instrukt: conversation: no member of company `acme` on connector `slack` has the address `nobody@example.com`");
+    insta::assert_snapshot!(common::stderr(&unknown), @"instrukt: conversation: no workspace member found for email `nobody@example.com`");
 
     company.run();
     company.slack.direct("D2", "UANNA", "done");

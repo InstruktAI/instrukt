@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use instrukt_connector::{
     AnswerDisposition, AnswerReceipt, Connector, ConnectorError, ReachableChannel, ReachableMember,
-    RequestContext, SecretResolver, TargetSpec,
+    RequestContext, SecretResolver, TargetKind, TargetSpec,
 };
 use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
 use instrukt_core::home::Home;
@@ -652,29 +652,27 @@ pub fn sign_in_recipient(
     ctx: &OutreachContext<'_>,
     email: &str,
 ) -> Result<instrukt_runner::mcp::Speaker, ConversationError> {
+    let spec = TargetSpec::parse(email)
+        .ok()
+        .filter(|spec| matches!(spec, TargetSpec::Email(_)))
+        .ok_or_else(|| ConversationError::Refused(format!("`{email}` is not an email address")))?;
     let resolved = open_outreach_connector(ctx, "mcp.sign-in")?;
-    let members = instrukt_outside::runtime::block_on(resolved.client.list_members())
-        .map_err(|err| ConversationError::Refused(err.to_string()))??;
-    let member = members
-        .into_iter()
-        .find(|member| {
-            member
-                .email
-                .as_deref()
-                .is_some_and(|own| own.trim().eq_ignore_ascii_case(email.trim()))
-        })
-        .ok_or_else(|| {
-            ConversationError::Refused(format!(
-                "no member of company `{}` on connector `{}` has the address `{email}`",
-                resolved.company, resolved.connector
-            ))
-        })?;
+    let member = instrukt_outside::runtime::block_on(resolved.client.resolve_target(&spec))
+        .map_err(|err| ConversationError::Refused(err.to_string()))?
+        .map_err(|err| ConversationError::Refused(err.to_string()))?;
+    let TargetKind::Direct { recipient } = member.kind else {
+        return Err(ConversationError::Refused(format!(
+            "`{email}` does not resolve to a member of company `{}`",
+            resolved.company
+        )));
+    };
     Ok(instrukt_runner::mcp::Speaker {
         company: resolved.company,
-        identity: Some(member.id),
-        name: member.name,
-        email: member.email,
-        is_admin: member.is_admin,
+        identity: Some(recipient),
+        name: member.display.clone(),
+        email: Some(member.display),
+        // The lookup does not say, and a sign-in does not depend on it.
+        is_admin: false,
         is_direct: true,
         connector: Some(resolved.connector),
         conversation: None,

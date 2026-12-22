@@ -421,8 +421,8 @@ whenever the sign-in takes a signed return or has no `sign_in.identity`. The
 state, the nonce and the code verifier are each the base64url form of 256
 random bits, made for this one sign-in; the code challenge is the base64url
 form of the SHA-256 digest of the verifier. The state is bound to the company,
-the speaker's address, the server, the registration and the message whose
-call started the sign-in. The database keeps the SHA-256 digest of the state,
+the address of the person signing in, the server, the registration and, unless
+the sign-in was sent with `--to`, the message whose call started it. The database keeps the SHA-256 digest of the state,
 never the state or authorization link itself. A state is
 usable once, before the sign-in expires.
 
@@ -742,7 +742,7 @@ the local operator's.
 | `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
 | `instrukt mcp list-tools <name>` | Returns that server's tool catalog with each tool's name, description and input shape. |
 | `instrukt mcp call <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. |
-| `instrukt mcp sign-in <name> [--to <email>]` in a company session | Sends the speaker, or the member with that address, a direct message with their own link to sign in to that server, and does not wait (see When a sign-in starts). Outside a company conversation, `--company <company> --connector <connector> --to <email>` names whom to reach and how. |
+| `instrukt mcp sign-in <name> [--to <email>]` in a company session | Sends the speaker, or the member with that address, a direct message with their own link to sign in to that server, and does not wait (see When a sign-in starts). The local operator, outside any session, names whom to reach and how with `--company <company> --connector <connector> --to <email>`. |
 | `instrukt mcp sign-out [<name>]` in a company session | Removes the speaker's signed-in login for that server, or for every server of the company. Refused when the company session has no speaker. |
 | `instrukt mcp sign-out <name>` in machine scope, without company or email selectors | Clears the operator's login and pending sign-in for that machine-wide server, whether invoked directly or through a session. A server name is required. |
 | `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |

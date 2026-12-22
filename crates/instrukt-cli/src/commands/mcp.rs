@@ -66,7 +66,7 @@ enum Command {
         /// The member to send it to. Omit to send it to whoever is asking.
         #[arg(long, value_name = "EMAIL")]
         to: Option<String>,
-        /// With --company, outside a company conversation: the connector to reach them through.
+        /// Local operator only (outside any session), with --company: the connector to reach them through.
         #[arg(long, requires = "to", value_name = "NAME")]
         connector: Option<String>,
     },
