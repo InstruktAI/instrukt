@@ -53,7 +53,7 @@ pub use _intake::{
 pub use _outbound::{
     ExplicitReply, OutreachContext, OutreachRequest, OutreachTarget, PostedOutreach, PostedReply,
     SignInDirectMessageRequest, list_channels, list_members, send_explicit_reply, send_outreach,
-    send_sign_in_direct_message, split,
+    send_sign_in_direct_message, sign_in_recipient, split,
 };
 pub use _ports::{CompanyConversationIntake, Ports, conversation_intake};
 pub use _scheduled::{

@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use instrukt_connector::{
     AnswerDisposition, AnswerReceipt, Connector, ConnectorError, ReachableChannel, ReachableMember,
-    RequestContext, SecretResolver, TargetSpec,
+    RequestContext, SecretResolver, TargetKind, TargetSpec,
 };
 use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
 use instrukt_core::home::Home;
@@ -644,6 +644,40 @@ pub fn list_members(ctx: &OutreachContext<'_>) -> Result<Vec<ReachableMember>, C
     let result = instrukt_outside::runtime::block_on(resolved.client.list_members())
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
     Ok(result?)
+}
+
+/// The workspace member with `email`, as the person a sign-in link is for:
+/// found and written to through the resolved `(company, connector)`.
+pub fn sign_in_recipient(
+    ctx: &OutreachContext<'_>,
+    email: &str,
+) -> Result<instrukt_runner::mcp::Speaker, ConversationError> {
+    let spec = TargetSpec::parse(email)
+        .ok()
+        .filter(|spec| matches!(spec, TargetSpec::Email(_)))
+        .ok_or_else(|| ConversationError::Refused(format!("`{email}` is not an email address")))?;
+    let resolved = open_outreach_connector(ctx, "mcp.sign-in")?;
+    let member = instrukt_outside::runtime::block_on(resolved.client.resolve_target(&spec))
+        .map_err(|err| ConversationError::Refused(err.to_string()))?
+        .map_err(|err| ConversationError::Refused(err.to_string()))?;
+    let TargetKind::Direct { recipient } = member.kind else {
+        return Err(ConversationError::Refused(format!(
+            "`{email}` does not resolve to a member of company `{}`",
+            resolved.company
+        )));
+    };
+    Ok(instrukt_runner::mcp::Speaker {
+        company: resolved.company,
+        identity: Some(recipient),
+        name: member.display.clone(),
+        email: Some(member.display),
+        // The lookup does not say, and a sign-in does not depend on it.
+        is_admin: false,
+        is_direct: true,
+        connector: Some(resolved.connector),
+        conversation: None,
+        message: None,
+    })
 }
 
 /// List reachable joined channels for the resolved `(company, connector)`

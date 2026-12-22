@@ -325,9 +325,11 @@ registration (see Discovery and Registrations), makes the link, and in one
 transaction records a pending sign-in in the state database (keeping only the
 state digest, encrypted PKCE verifier, nonce, and issuer-proof metadata — never
 the authorization link itself) and itself as waiting on it. A company, person
-and server have at most one pending sign-in, open or being exchanged; a call
-that finds one records itself as waiting on that one, and no second link is
-made.
+and server have at most one pending sign-in, open or being exchanged. A call
+that finds one waits on it, and no second link is made. Only an open sign-in
+older than ten minutes is replaced, because the person may have lost its link:
+unless its return has already arrived, the call closes it as `expired` and
+starts a new one.
 
 The call delivers the link directly to the speaker as a private direct message
 through the connector the turn came from
@@ -339,6 +341,15 @@ fails (including when a push connector such as Teams has no verified personal
 conversation under the current registration), the call immediately closes the
 sign-in as `undelivered` (clearing verifier and nonce) and fails naming the
 cause.
+
+`instrukt mcp sign-in <server>` sends a link before any call needs it: to the
+speaker, or with `--to <email>` to the member with that address, found through
+the conversation's own connector. The link goes to that member's direct
+messages and signs in only the account with their address (Exchange and who
+signed in), whoever asked for it to be sent. The command says that the link was
+sent, never what it is, and does not wait for the sign-in. Each request sends a
+fresh link in place of one still open. No link is sent to a member who is
+signed in already, or whose return has arrived and is being completed.
 
 Every waiting call waits until the sign-in closes or its own 90 seconds have
 passed, whichever comes first:
@@ -362,10 +373,12 @@ who learns of it: every call still waiting on it proceeds, and when no call is
 waiting at that moment (including when a late browser return is completed by
 the runner's periodic maintenance pass after the calling turn stopped waiting)
 instrukt sends a best-effort direct message through `Connector::direct_message`
-telling the speaker that they are signed in and can ask again (or why a refused
+telling the person that they are signed in and can go on (or why a refused
 or failed sign-in was not kept). No turn is started for it and no persistent
-delivery-outbox queue is kept. A pending sign-in that is not completed within
-ten minutes of its making expires, and the next call starts a new one.
+delivery-outbox queue is kept. A company sign-in that is not used within a day
+of its making expires, and the next call starts a new one. A machine-wide
+sign-in expires after ten minutes. A return being exchanged has ten minutes to
+finish.
 
 #### Machine-wide sign-in
 
@@ -408,10 +421,10 @@ whenever the sign-in takes a signed return or has no `sign_in.identity`. The
 state, the nonce and the code verifier are each the base64url form of 256
 random bits, made for this one sign-in; the code challenge is the base64url
 form of the SHA-256 digest of the verifier. The state is bound to the company,
-the speaker's address, the server, the registration and the message whose
-call started the sign-in. The database keeps the SHA-256 digest of the state,
+the address of the person signing in, the server, the registration and, unless
+the sign-in was sent with `--to`, the message whose call started it. The database keeps the SHA-256 digest of the state,
 never the state or authorization link itself. A state is
-usable once, within the sign-in's ten minutes.
+usable once, before the sign-in expires.
 
 #### The return
 
@@ -690,14 +703,14 @@ sign-in.
 
 #### Direct messages
 
-The runner sends these to the speaker, `<name>` being the server's name. Each
+These go to the person whose sign-in it is, `<name>` being the server's name. Each
 is posted for that person alone and accompanies no later message
 (`project/instrukt/spec/feature/company/slack-connector`).
 
 | When | Text |
 | --- | --- |
-| A sign-in starts | `To let the agent use <name> as you, sign in here. The link works once, for ten minutes: <link>` |
-| A sign-in completes while no call waits | `You are signed in to <name>. Ask the agent again to continue.` |
+| A sign-in starts | `Sign in to <name> here. The link works for one day: <link>` |
+| A sign-in completes while no call waits | `You're signed in to <name>. Say "done" and I'll carry on.` |
 | The login was not for the speaker's address | `That sign-in to <name> was not for your address and was not kept.` |
 | The sign-in closed as `declined` or `failed` | `The sign-in to <name> did not complete: <error code>.` |
 
@@ -729,6 +742,7 @@ the local operator's.
 | `instrukt mcp check-ingress [--json]` | Verifies local `ingress.url` and cluster NATS endpoint reachability via an end-to-end probe through the real sign-in return path without inspecting any other computer's configuration, with no standing-session or admin-DM refusal (`project/instrukt/policy/standing-agent-freedom`). |
 | `instrukt mcp list-tools <name>` | Returns that server's tool catalog with each tool's name, description and input shape. |
 | `instrukt mcp call <name> <tool> --json '<arguments>'` | Calls the tool with the given JSON object and prints the tool's result as JSON. |
+| `instrukt mcp sign-in <name> [--to <email>]` in a company session | Sends the speaker, or the member with that address, a direct message with their own link to sign in to that server, and does not wait (see When a sign-in starts). The local operator, outside any session, names whom to reach and how with `--company <company> --connector <connector> --to <email>`. |
 | `instrukt mcp sign-out [<name>]` in a company session | Removes the speaker's signed-in login for that server, or for every server of the company. Refused when the company session has no speaker. |
 | `instrukt mcp sign-out <name>` in machine scope, without company or email selectors | Clears the operator's login and pending sign-in for that machine-wide server, whether invoked directly or through a session. A server name is required. |
 | `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |
@@ -832,7 +846,7 @@ Given a member has received a sign-in link and has not used it
 When the agent's call stops waiting
 Then the agent learns that a sign-in is pending and that a link was sent, and nothing secret
 When the member then signs in
-Then the member is told in a direct message to ask again
+Then the member is told in a direct message that they are signed in and how to go on
 And no turn starts until they do
 ```
 
@@ -982,6 +996,19 @@ When a company member signs in for the first time
 Then dynamic client registration sends `"scope"` with the space-joined configured scopes
 When `sign_in.scopes` is later changed on that server declaration and a member calls a tool
 Then instrukt retires the previous dynamic registration and its logins, registers a new dynamic client with the updated `"scope"`, and starts a fresh sign-in
+```
+
+### UC-MA23: Send a member their sign-in link before they need it
+
+```gherkin
+Given a company declares a server with sign-in and a member has never signed in to it
+When a colleague asks the agent to welcome that member and the agent sends them their link
+Then the member receives the link in a direct message, and neither the colleague nor the agent sees it
+When the member signs in with their own address later that day
+Then the member is told that they are signed in and how to go on
+And the agent's next call for them reaches the server under their own login
+But when the member lost the link and it is sent again
+Then a fresh link arrives and the earlier one no longer signs them in
 ```
 
 ## Known caveats

@@ -414,6 +414,9 @@ Neither command makes idle calls. Under `sdlc/policy/outside-call-cost`,
   call per page requested, up to 26 charged calls and no `users.conversations`.
 - `company.channels` makes one `users.conversations` call per page requested,
   up to 25 charged calls and no `auth.test` or `users.list`.
+- `mcp.sign-in` with `--to <email>` makes one `auth.test` and one
+  `users.lookupByEmail` call (`resolve_target`, Email), and one
+  `chat.postMessage` when it sends a link, whatever the size of the workspace.
 
 Each listing requests a first page even for an empty result. As the workspace
 grows, each additional cursor followed costs one call until the page cap.

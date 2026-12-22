@@ -8,8 +8,8 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::{
-    self as mcp, CALL_TOOL, Caller, LIST_TOOLS, McpError, Scrub, ServerRegistrationHint, Speaker,
-    Target, Tool, View, Visible,
+    self as mcp, CALL_TOOL, Caller, LIST_TOOLS, McpError, Scrub, ServerRegistrationHint,
+    SignInLink, Speaker, Target, Tool, View, Visible,
 };
 
 // Preserve the command audit target for existing log filters across both attempts.
@@ -48,6 +48,24 @@ impl Access<'_> {
             view.speaker = (self.speaker)(session)?;
         }
         Ok(view)
+    }
+
+    /// Send `person`, or the speaker when none is given, their own sign-in link.
+    pub fn sign_in(&self, name: &str, person: Option<Speaker>) -> Result<SignInLink, McpError> {
+        let mut view = match person {
+            None => self.active_view()?,
+            Some(_) => mcp::view(self.home, self.caller, self.company)?,
+        };
+        if person.is_some() {
+            view.speaker = person;
+        }
+        let view = view.with_meter(self.meter.clone(), "mcp.sign-in");
+        view.send_sign_in_link(
+            self.home,
+            view.server(name)?,
+            self.sign_in_dm,
+            Timestamp::now(),
+        )
     }
 
     pub fn sign_out(
