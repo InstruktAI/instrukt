@@ -19,7 +19,7 @@
 
 use std::collections::HashSet;
 
-use instrukt_connector::{Admission, ConnectorError, PermissionCheck, Sender};
+use instrukt_connector::{Admission, ConnectorError, DeliveryAdmission, PermissionCheck, Sender};
 use teams_protocol::{
     BotCredentials, GraphClient, MAX_CHECK_MEMBER_GROUPS_BATCH, MAX_CONTINUATION_PAGES,
     ProtocolError, SiteReaderCredentials, TokenAudience, TokenProvider, is_guid,
@@ -116,10 +116,26 @@ pub(crate) async fn admit_sender(
     graph: &GraphClient,
     sender_oid: &str,
 ) -> Admission {
+    admit_sender_for_delivery(cfg, graph, sender_oid)
+        .await
+        .admission
+}
+
+/// Evaluate current tenant membership and administrator standing fresh for
+/// `sender_oid`, also preserving the unaltered Entra `displayName` (without
+/// trimming, email fallback, or GUID fallback) for voice transcript echoes.
+pub(crate) async fn admit_sender_for_delivery(
+    cfg: &StandingConfig,
+    graph: &GraphClient,
+    sender_oid: &str,
+) -> DeliveryAdmission {
     with_wait_scope(async move {
         let sender_oid = sender_oid.trim();
         if !is_guid(sender_oid) {
-            return Admission::NotOwn;
+            return DeliveryAdmission {
+                admission: Admission::NotOwn,
+                speaker_display_name: None,
+            };
         }
 
         let user = match graph
@@ -127,19 +143,35 @@ pub(crate) async fn admit_sender(
             .await
         {
             Ok(Some(user)) => user,
-            Ok(None) => return Admission::NotOwn,
-            Err(err) => return undecided(err),
+            Ok(None) => {
+                return DeliveryAdmission {
+                    admission: Admission::NotOwn,
+                    speaker_display_name: None,
+                };
+            }
+            Err(err) => {
+                return DeliveryAdmission {
+                    admission: undecided(err),
+                    speaker_display_name: None,
+                };
+            }
         };
 
         if !user.id.eq_ignore_ascii_case(sender_oid) || user.account_enabled != Some(true) {
-            return Admission::NotOwn;
+            return DeliveryAdmission {
+                admission: Admission::NotOwn,
+                speaker_display_name: None,
+            };
         }
         let is_member = user
             .user_type
             .as_deref()
             .is_some_and(|kind| kind.eq_ignore_ascii_case("Member"));
         if !is_member {
-            return Admission::NotOwn;
+            return DeliveryAdmission {
+                admission: Admission::NotOwn,
+                speaker_display_name: None,
+            };
         }
 
         let email = user
@@ -148,21 +180,27 @@ pub(crate) async fn admit_sender(
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .map(str::to_owned);
-        let name = user
+        let raw_display_name = user
             .display_name
             .as_deref()
+            .filter(|n| !n.trim().is_empty())
+            .map(str::to_owned);
+        let name = raw_display_name
+            .as_deref()
             .map(str::trim)
-            .filter(|n| !n.is_empty())
             .map(str::to_owned)
             .or_else(|| email.clone())
             .unwrap_or_else(|| user.id.clone());
 
         if cfg.admin_group_ids.is_empty() && cfg.admin_role_ids.is_empty() {
-            return Admission::Admitted(Sender {
-                name,
-                email,
-                is_admin: false,
-            });
+            return DeliveryAdmission {
+                admission: Admission::Admitted(Sender {
+                    name,
+                    email,
+                    is_admin: false,
+                }),
+                speaker_display_name: raw_display_name,
+            };
         }
 
         let mut first_unavailable: Option<(String, Option<instrukt_outside::Wait>)> = None;
@@ -170,11 +208,14 @@ pub(crate) async fn admit_sender(
         if !cfg.admin_group_ids.is_empty() {
             match check_admin_groups(cfg, graph, sender_oid).await {
                 MappingOutcome::Admin => {
-                    return Admission::Admitted(Sender {
-                        name,
-                        email,
-                        is_admin: true,
-                    });
+                    return DeliveryAdmission {
+                        admission: Admission::Admitted(Sender {
+                            name,
+                            email,
+                            is_admin: true,
+                        }),
+                        speaker_display_name: raw_display_name,
+                    };
                 }
                 MappingOutcome::NotAdmin => {}
                 MappingOutcome::Unavailable { cause, wait } => {
@@ -186,11 +227,14 @@ pub(crate) async fn admit_sender(
         if !cfg.admin_role_ids.is_empty() {
             match check_admin_roles(cfg, graph, sender_oid).await {
                 MappingOutcome::Admin => {
-                    return Admission::Admitted(Sender {
-                        name,
-                        email,
-                        is_admin: true,
-                    });
+                    return DeliveryAdmission {
+                        admission: Admission::Admitted(Sender {
+                            name,
+                            email,
+                            is_admin: true,
+                        }),
+                        speaker_display_name: raw_display_name,
+                    };
                 }
                 MappingOutcome::NotAdmin => {}
                 MappingOutcome::Unavailable { cause, wait } => {
@@ -200,14 +244,20 @@ pub(crate) async fn admit_sender(
         }
 
         if let Some((cause, wait)) = first_unavailable {
-            return Admission::Undecided { cause, wait };
+            return DeliveryAdmission {
+                admission: Admission::Undecided { cause, wait },
+                speaker_display_name: None,
+            };
         }
 
-        Admission::Admitted(Sender {
-            name,
-            email,
-            is_admin: false,
-        })
+        DeliveryAdmission {
+            admission: Admission::Admitted(Sender {
+                name,
+                email,
+                is_admin: false,
+            }),
+            speaker_display_name: raw_display_name,
+        }
     })
     .await
 }

@@ -27,6 +27,23 @@ pub enum OutboundPayload {
     /// Adaptive Card with a single wrapped `TextBlock` whose non-visible `id`
     /// carries the caller's opaque authorship marker for shared spaces.
     SharedCard { text: String, text_block_id: String },
+    /// Adaptive Card rendering a platform voice transcript echo using
+    /// `RichTextBlock` `TextRun` elements (which never parse Markdown) so
+    /// unaltered speaker names render bold before normal-weight `" said:"` and
+    /// verbatim transcripts render inside emphasized quote containers, tagged
+    /// with non-visible `marker_id` for context exclusion.
+    VoiceTranscriptCard {
+        marker_id: String,
+        speaker: Option<String>,
+        transcripts: Vec<String>,
+    },
+}
+
+/// Serialized JSON byte size of the Bot Connector activity body for `payload`.
+pub fn outbound_body_json_len(payload: &OutboundPayload) -> usize {
+    serde_json::to_vec(&build_outbound_body(payload))
+        .map(|bytes| bytes.len())
+        .unwrap_or(usize::MAX)
 }
 
 /// Receipt returned by Bot Connector after posting a message.
@@ -356,6 +373,65 @@ fn build_outbound_body(payload: &OutboundPayload) -> Value {
                 },
             }],
         }),
+        OutboundPayload::VoiceTranscriptCard {
+            marker_id,
+            speaker,
+            transcripts,
+        } => {
+            let mut body_items =
+                Vec::with_capacity(transcripts.len() + usize::from(speaker.is_some()));
+            if let Some(name) = speaker {
+                body_items.push(json!({
+                    "type": "RichTextBlock",
+                    "id": marker_id,
+                    "inlines": [
+                        {
+                            "type": "TextRun",
+                            "text": name,
+                            "weight": "bolder",
+                        },
+                        {
+                            "type": "TextRun",
+                            "text": " said:",
+                            "weight": "default",
+                        },
+                    ],
+                }));
+            }
+            for (idx, clip) in transcripts.iter().enumerate() {
+                let mut container = json!({
+                    "type": "Container",
+                    "style": "emphasis",
+                    "items": [{
+                        "type": "RichTextBlock",
+                        "inlines": [
+                            { "type": "TextRun", "text": "\u{201C}" },
+                            { "type": "TextRun", "text": clip },
+                            { "type": "TextRun", "text": "\u{201D}" },
+                        ],
+                    }],
+                });
+                if speaker.is_none()
+                    && idx == 0
+                    && let Some(obj) = container.as_object_mut()
+                {
+                    obj.insert("id".to_owned(), json!(marker_id));
+                }
+                body_items.push(container);
+            }
+            json!({
+                "type": "message",
+                "attachments": [{
+                    "contentType": "application/vnd.microsoft.card.adaptive",
+                    "content": {
+                        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                        "type": "AdaptiveCard",
+                        "version": "1.4",
+                        "body": body_items,
+                    },
+                }],
+            })
+        }
     }
 }
 

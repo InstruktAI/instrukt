@@ -1146,6 +1146,7 @@ owned by `project/instrukt/spec/domain/company`. The forward migration
 leaves existing turns without a reference. It contains no credentials
 or content and shares the turn's retention (`sdlc/policy/state-storage`).
 
+<!-- planned-change:voice-transcript-echo -->
 | Column | Meaning |
 | --- | --- |
 | `dispatch_command_id` | Deterministic runtime input command identity persisted immediately before runtime dispatch (reused on `attempt_status = 'dispatched'` crash/restart redelivery; rotated to a fresh identity on `attempt_status = 'retry_pending'` confirmed failed-turn retry). Matched lock-free by `instrukt mcp`, `post-commit` proposals, `instrukt company reply`, and `instrukt company status` against `RuntimeAdapter::read_state`'s `active_turn.input_id`. |
@@ -1159,6 +1160,22 @@ or content and shares the turn's retention (`sdlc/policy/state-storage`).
 | `settled_at` | Timestamp when the keyed conversation consumer settled the message (`attempt_status = 'settled'`: explicit reply confirmed, idle-without-reply settled, or bounded retries exhausted); `NULL` while in flight. |
 | `failure` | Real cause of an unresolved active or terminal failure surfaced on `instrukt events status` (shown while unsettled or within seven days of `settled_at`); `NULL` when settled cleanly. |
 | `updated_at` | Last modification timestamp on the operator clock. |
+<!-- change:voice-transcript-echo -->
+| Column | Meaning |
+| --- | --- |
+| `dispatch_command_id` | Deterministic runtime input command identity persisted immediately before runtime dispatch (reused on `attempt_status = 'dispatched'` crash/restart redelivery; rotated to a fresh identity on `attempt_status = 'retry_pending'` confirmed failed-turn retry). Matched lock-free by `instrukt mcp`, `post-commit` proposals, `instrukt company reply`, and `instrukt company status` against `RuntimeAdapter::read_state`'s `active_turn.input_id`. |
+| `attempt_status` | Lifecycle state of the current attempt: `'dispatched'` (written before `send_input`; redelivery after restart reuses `dispatch_command_id` and re-attaches via `read_state`), `'retry_pending'` (written only once `read_state` confirms the prior turn failed without an explicit reply while retries remain, right before returning delayed `AckKind::Nak`; next JetStream delivery mints a fresh `dispatch_command_id` and `boundary`), or `'settled'` (terminal settlement completed; any duplicate delivery acknowledges immediately). |
+| `retry_count` | Non-negative integer (`DEFAULT 0`) incremented each time a confirmed failed turn transitions to `'retry_pending'` (backfilled from `conversation_messages.failed_turns` by migration 51). Preserves `ColdMembership`'s `complete: input.is_some() && retry_count == 0` check so retried turns whose earlier attempt input was overwritten never misclassify attempt 1 as `NotMember`. |
+| `boundary` | Framing boundary token for the current dispatched attempt, used for stale-acknowledgement rejection and `ColdMembership` verification. |
+| `packet_ref` | Optional compact structural envelope digest (masking out member message text) recorded at dispatch so `ColdMembership` (`history`) verifies addressed human requests without persisting raw message or prompt text in `conversation_turns`. |
+| `sender`, `sender_name`, `sender_email`, `sender_is_admin`, `is_direct` | Admitted speaker identity and channel-type flag (`0` or `1`) read lock-free by separate CLI processes during the active turn. |
+| `observed_run_id` | Live runtime run identity observed via `read_state` once the turn enters execution; `NULL` before execution starts. |
+| `voice_echo_attempted_at` | Nullable post-effect timestamp (added by schema migration 69) recorded immediately after a voice transcript echo post attempt for this message so redeliveries, retry loops, and restarts do not repost the transcript; carries no transcript or speaker text. |
+| `replied_at`, `provider_post_id` | Post-effect explicit reply settlement timestamp and optional provider post id committed by `instrukt company reply` strictly after all pieces succeed directly through the connector. Never cleared by subsequent status reads; keeps active-turn speaker correlation intact until the turn exits. |
+| `settled_at` | Timestamp when the keyed conversation consumer settled the message (`attempt_status = 'settled'`: explicit reply confirmed, idle-without-reply settled, or bounded retries exhausted); `NULL` while in flight. |
+| `failure` | Real cause of an unresolved active or terminal failure surfaced on `instrukt events status` (shown while unsettled or within seven days of `settled_at`); `NULL` when settled cleanly. |
+| `updated_at` | Last modification timestamp on the operator clock. |
+<!-- /planned-change:voice-transcript-echo -->
 
 **`connector_watermarks`** — minimal per-connector reconnect watermark (added
 by schema migration 51; nature: operational watermark; loss cost: medium —

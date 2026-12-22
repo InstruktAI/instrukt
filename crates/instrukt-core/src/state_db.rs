@@ -1872,4 +1872,58 @@ mod tests {
             schema_version()
         );
     }
+
+    #[test]
+    fn migration_v69_adds_nullable_voice_echo_attempted_at_to_conversation_turns() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        let target = 68usize - _schema::SCHEMA.baseline.get() as usize;
+        conn.execute_batch(_schema::SCHEMA.create).unwrap();
+        for (i, step) in _schema::SCHEMA.migrations[..target].iter().enumerate() {
+            let version = _schema::SCHEMA.baseline.get() + i as u32 + 1;
+            let tx = conn.transaction().unwrap();
+            match step {
+                _schema::Migration::Sql(sql) => tx.execute_batch(sql).unwrap(),
+                _schema::Migration::Step(f) => f(&tx).unwrap(),
+            }
+            tx.pragma_update(None, "user_version", version).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 68);
+
+        conn.execute(
+            "INSERT INTO conversation_turns(company,connector,conversation,message,sender,is_direct,attempt_status,retry_count,updated_at)
+             VALUES ('acme','slack','D1','1.0','U1',1,'dispatched',0,'2026-12-21T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        let existing_echo: Option<String> = conn
+            .query_row(
+                "SELECT voice_echo_attempted_at FROM conversation_turns WHERE company='acme' AND connector='slack' AND conversation='D1' AND message='1.0'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(existing_echo, None);
+
+        conn.execute(
+            "UPDATE conversation_turns SET voice_echo_attempted_at='2026-12-21T00:01:00Z' WHERE company='acme' AND connector='slack' AND conversation='D1' AND message='1.0'",
+            [],
+        )
+        .unwrap();
+        let recorded: Option<String> = conn
+            .query_row(
+                "SELECT voice_echo_attempted_at FROM conversation_turns WHERE company='acme' AND connector='slack' AND conversation='D1' AND message='1.0'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded.as_deref(), Some("2026-12-21T00:01:00Z"));
+    }
 }

@@ -9,11 +9,11 @@ use tokio::sync::watch;
 use crate::_declaration::{Declaration, Declared};
 use crate::_values::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CapturedSource,
-    ConnectorError, ContextDecision, DirectMessageError, DirectMessageReceipt, Earlier,
-    EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, IngressOutcome, IngressRoute,
-    IngressVerifyError, Limits, PermissionCheck, Place, PostOrigin, ReachableChannel,
+    ConnectorError, ContextDecision, DeliveryAdmission, DirectMessageError, DirectMessageReceipt,
+    Earlier, EarlierCandidate, EarlierFact, FetchedAttachment, Incoming, IngressOutcome,
+    IngressRoute, IngressVerifyError, Limits, PermissionCheck, Place, PostOrigin, ReachableChannel,
     ReachableMember, ReadBackError, ReadBackPage, RequestContext, ResolvedTarget, ScheduledMessage,
-    ScheduledReceipt, TargetError, TargetSpec,
+    ScheduledReceipt, TargetError, TargetSpec, VoiceTranscript,
 };
 
 /// Core-owned context selection sink driven newest-first by
@@ -97,6 +97,35 @@ pub trait Connector: Send + Sync {
     }
     /// Whether `sender`, a provider identity, is one of the company's own.
     async fn admit(&self, sender: &str) -> Admission;
+    /// Evaluate `sender` for inbound conversation delivery, also returning the
+    /// unaltered profile display name (without ID or email fallbacks) when
+    /// available for voice transcript echoes. Defaults to delegating to
+    /// [`Self::admit`] with `speaker_display_name: None`.
+    async fn admit_for_delivery(&self, sender: &str) -> DeliveryAdmission {
+        DeliveryAdmission {
+            admission: self.admit(sender).await,
+            speaker_display_name: None,
+        }
+    }
+    /// Whether this connector posts platform voice transcript echoes before
+    /// the agent's turn starts.
+    fn supports_voice_transcript(&self) -> bool {
+        false
+    }
+    /// Post verbatim voice transcript(s) into `conversation` before the
+    /// agent's turn starts, formatted with the connector's native rich-text
+    /// bold name + quote structure and marked so later conversation context
+    /// excludes it.
+    async fn post_voice_transcript(
+        &self,
+        _conversation: &str,
+        _transcript: VoiceTranscript<'_>,
+        _context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
+        Err(ConnectorError::new(
+            "this connector does not support voice transcript echoes",
+        ))
+    }
     /// Read `message` of `conversation` as the agent reads it and feed earlier
     /// non-notice, non-private messages strictly before `message` newest-first
     /// into `selector`, enriching and returning only the accepted records.

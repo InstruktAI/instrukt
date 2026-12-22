@@ -12,11 +12,11 @@ use std::time::Duration;
 
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, CapturedSource, Connector, ConnectorError,
-    ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DirectMessageError,
-    DirectMessageReceipt, Earlier, EarlierFact, Field, Inbox, Incoming, Kind, OriginEvidence,
-    OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember, RequestContext,
-    ResolvedTarget, Rule, ScheduledMessage, ScheduledReceipt, SecretResolver, Sender, TargetError,
-    TargetSpec, Transport,
+    ContextDecision, ContextScope, ContextSelector, Declaration, Declared, DeliveryAdmission,
+    DirectMessageError, DirectMessageReceipt, Earlier, EarlierFact, Field, Inbox, Incoming, Kind,
+    OriginEvidence, OriginMalformed, Place, PostOrigin, ReachableChannel, ReachableMember,
+    RequestContext, ResolvedTarget, Rule, ScheduledMessage, ScheduledReceipt, SecretResolver,
+    Sender, TargetError, TargetSpec, Transport, VoiceTranscript,
 };
 use instrukt_outside::{CallMeter, Gate, Wait};
 use jiff::Timestamp;
@@ -288,6 +288,10 @@ pub(crate) const SESSION_POST_VERSION_KEY: &str = "v";
 pub(crate) const SESSION_POST_NONCE_KEY: &str = "n";
 pub(crate) const SESSION_POST_DIGEST_KEY: &str = "d";
 
+/// Slack metadata event type carried on platform voice transcript echo posts so
+/// `read_context` excludes own-app echo posts from later conversation context.
+pub(crate) const VOICE_TRANSCRIPT_METADATA_EVENT: &str = "instrukt_voice_transcript";
+
 /// Whether `message` carries Slack metadata `event_type: "instrukt_private"`,
 /// marking a private platform DM that must never accompany any turn to the agent.
 fn is_instrukt_private(message: &Value) -> bool {
@@ -295,6 +299,15 @@ fn is_instrukt_private(message: &Value) -> bool {
         .pointer("/metadata/event_type")
         .and_then(Value::as_str)
         == Some("instrukt_private")
+}
+
+/// Whether `message` carries Slack metadata `event_type: "instrukt_voice_transcript"`,
+/// marking a platform voice transcript echo post.
+fn is_voice_transcript(message: &Value) -> bool {
+    message
+        .pointer("/metadata/event_type")
+        .and_then(Value::as_str)
+        == Some(VOICE_TRANSCRIPT_METADATA_EVENT)
 }
 
 fn is_bounded_lower_hex(text: &str, max_len: usize) -> bool {
@@ -476,6 +489,13 @@ fn email(record: &Value) -> Option<String> {
 /// A person's name in Slack's record: their display name, or their real
 /// name when that is empty.
 fn name(record: &Value) -> Option<String> {
+    raw_profile_name(record).map(|raw| raw.trim().to_owned())
+}
+
+/// A person's unaltered profile name in Slack's record (display name, falling
+/// back to real name when blank), preserving every character exactly as stored
+/// without trimming or mangling; `None` when no profile name is present.
+fn raw_profile_name(record: &Value) -> Option<String> {
     let profile = record.get("profile");
     [
         profile.and_then(|p| p.get("display_name")),
@@ -485,8 +505,7 @@ fn name(record: &Value) -> Option<String> {
     .into_iter()
     .flatten()
     .filter_map(Value::as_str)
-    .map(str::trim)
-    .find(|name| !name.is_empty())
+    .find(|candidate| !candidate.trim().is_empty())
     .map(str::to_owned)
 }
 
@@ -849,26 +868,64 @@ impl Connector for Slack {
     /// own, or not. Slack answering that it shows the app no such user is
     /// not one of the company's own; every other failure decides nothing.
     async fn admit(&self, sender: &str) -> Admission {
+        self.admit_for_delivery(sender).await.admission
+    }
+
+    async fn admit_for_delivery(&self, sender: &str) -> DeliveryAdmission {
         let me = match self.me().await {
             Ok(me) => me,
-            Err(error) => return undecided(error, ""),
+            Err(error) => {
+                return DeliveryAdmission {
+                    admission: undecided(error, ""),
+                    speaker_display_name: None,
+                };
+            }
         };
         match self.api.user(sender).await {
             Ok(record) => match admission(&record, &me) {
                 Some(admitted) => {
                     self.names()
                         .remember(sender, &admitted.name, admitted.email.as_deref());
-                    Admission::Admitted(admitted)
+                    let speaker_display_name = raw_profile_name(&record);
+                    DeliveryAdmission {
+                        admission: Admission::Admitted(admitted),
+                        speaker_display_name,
+                    }
                 }
-                None => Admission::NotOwn,
+                None => DeliveryAdmission {
+                    admission: Admission::NotOwn,
+                    speaker_display_name: None,
+                },
             },
             Err(SlackError::Api { cause, .. })
                 if cause == "user_not_found" || cause == "user_not_visible" =>
             {
-                Admission::NotOwn
+                DeliveryAdmission {
+                    admission: Admission::NotOwn,
+                    speaker_display_name: None,
+                }
             }
-            Err(error) => undecided(error, "who sent it cannot be looked up yet: "),
+            Err(error) => DeliveryAdmission {
+                admission: undecided(error, "who sent it cannot be looked up yet: "),
+                speaker_display_name: None,
+            },
         }
+    }
+
+    fn supports_voice_transcript(&self) -> bool {
+        true
+    }
+
+    async fn post_voice_transcript(
+        &self,
+        conversation: &str,
+        transcript: VoiceTranscript<'_>,
+        _context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
+        self.api
+            .post_voice_transcript(conversation, transcript)
+            .await
+            .map_err(slack_failed)
     }
 
     async fn capture(
@@ -1137,7 +1194,11 @@ async fn read_context(
             else {
                 continue;
             };
-            if notice(item) || is_instrukt_private(item) || messages.contains_key(&at) {
+            if notice(item)
+                || is_instrukt_private(item)
+                || (own_message(item, me) && is_voice_transcript(item))
+                || messages.contains_key(&at)
+            {
                 continue;
             }
             messages.insert(at, item.clone());
@@ -1444,6 +1505,49 @@ mod tests {
             "text": "reply"
         });
         assert!(!super::is_instrukt_private(&reply));
+    }
+
+    #[test]
+    fn is_voice_transcript_matches_only_voice_transcript_metadata_event() {
+        let echo = json!({
+            "ts": "1.1",
+            "user": "UAGENT",
+            "metadata": {"event_type": super::VOICE_TRANSCRIPT_METADATA_EVENT, "event_payload": {}},
+            "text": "Anna said: hello"
+        });
+        assert!(super::is_voice_transcript(&echo));
+        let ordinary = json!({
+            "ts": "1.2",
+            "user": "UAGENT",
+            "metadata": {"event_type": super::SESSION_POST_METADATA_EVENT},
+            "text": "reply"
+        });
+        assert!(!super::is_voice_transcript(&ordinary));
+    }
+
+    #[test]
+    fn raw_profile_name_preserves_characters_unaltered_and_omits_blank_profiles() {
+        let special = json!({
+            "id": "U1",
+            "profile": {"display_name": " Ann*a_B ", "real_name": "Anna"}
+        });
+        assert_eq!(
+            super::raw_profile_name(&special).as_deref(),
+            Some(" Ann*a_B ")
+        );
+        let fallback_real = json!({
+            "id": "U2",
+            "profile": {"display_name": "   ", "real_name": "Real_Name*"}
+        });
+        assert_eq!(
+            super::raw_profile_name(&fallback_real).as_deref(),
+            Some("Real_Name*")
+        );
+        let unnamed = json!({
+            "id": "U3",
+            "profile": {"display_name": "", "real_name": "   "}
+        });
+        assert_eq!(super::raw_profile_name(&unnamed), None);
     }
 
     #[test]

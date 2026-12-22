@@ -96,6 +96,7 @@ pub(super) struct TurnRecord {
     pub(super) dispatch_command_id: Option<String>,
     pub(super) observed_run_id: Option<String>,
     pub(super) boundary: Option<String>,
+    pub(super) voice_echo_attempted_at: Option<Timestamp>,
     pub(super) replied_at: Option<Timestamp>,
     pub(super) updated_at: Timestamp,
 }
@@ -400,7 +401,7 @@ pub(super) fn load_turn(
     let raw = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT sender_name,sender_email,sender_is_admin,attempt_status,dispatch_command_id,observed_run_id,boundary,replied_at,updated_at FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
+                "SELECT sender_name,sender_email,sender_is_admin,attempt_status,dispatch_command_id,observed_run_id,boundary,voice_echo_attempted_at,replied_at,updated_at FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4",
                 params![k.company.as_str(), k.connector, k.conversation, k.message],
                 |r| {
                     Ok((
@@ -412,7 +413,8 @@ pub(super) fn load_turn(
                         r.get::<_, Option<String>>(5)?,
                         r.get::<_, Option<String>>(6)?,
                         r.get::<_, Option<String>>(7)?,
-                        r.get::<_, String>(8)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, String>(9)?,
                     ))
                 },
             )
@@ -428,6 +430,7 @@ pub(super) fn load_turn(
         dispatch_command_id,
         observed_run_id,
         boundary,
+        voice_echo_attempted_at,
         replied_at,
         updated_at,
     )) = raw
@@ -437,6 +440,13 @@ pub(super) fn load_turn(
     let attempt_status = AttemptStatus::parse(&attempt_status).ok_or_else(|| {
         ConversationError::Refused(format!("unknown attempt_status `{attempt_status}`"))
     })?;
+    let voice_echo_attempted_at = voice_echo_attempted_at
+        .map(|text| {
+            text.parse().map_err(|e| {
+                ConversationError::Refused(format!("invalid voice_echo_attempted_at: {e}"))
+            })
+        })
+        .transpose()?;
     let replied_at = replied_at
         .map(|text| {
             text.parse()
@@ -454,6 +464,7 @@ pub(super) fn load_turn(
         dispatch_command_id,
         observed_run_id,
         boundary,
+        voice_echo_attempted_at,
         replied_at,
         updated_at,
     }))
@@ -481,8 +492,27 @@ pub(super) fn delete_undispatched_turn(
 ) -> Result<(), StateError> {
     exec(
         state,
-        "DELETE FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4 AND dispatch_command_id IS NULL AND settled_at IS NULL",
+        "DELETE FROM conversation_turns WHERE company=?1 AND connector=?2 AND conversation=?3 AND message=?4 AND dispatch_command_id IS NULL AND voice_echo_attempted_at IS NULL AND settled_at IS NULL",
         params![k.company.as_str(), k.connector, k.conversation, k.message],
+    )
+    .map(|_| ())
+}
+
+/// Post-effect marker recording that a platform voice transcript echo was
+/// attempted for this message so redeliveries, retry loops, and restarts do
+/// not repost the transcript. Preserves existing attempt status and fields.
+pub(super) fn record_voice_echo_attempted(
+    state: &RunnerState,
+    k: &TurnKey<'_>,
+    sender: &str,
+    is_direct: bool,
+    now: Timestamp,
+) -> Result<(), StateError> {
+    let at = stamp(now);
+    exec(
+        state,
+        "INSERT INTO conversation_turns(company,connector,conversation,message,sender,is_direct,attempt_status,retry_count,voice_echo_attempted_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,'retry_pending',0,?7,?7) ON CONFLICT(company,connector,conversation,message) DO UPDATE SET voice_echo_attempted_at=coalesce(conversation_turns.voice_echo_attempted_at,excluded.voice_echo_attempted_at),updated_at=excluded.updated_at",
+        params![k.company.as_str(), k.connector, k.conversation, k.message, sender, i32::from(is_direct), at],
     )
     .map(|_| ())
 }

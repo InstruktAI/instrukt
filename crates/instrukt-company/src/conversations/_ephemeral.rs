@@ -41,6 +41,7 @@ struct State {
     unfinished: BTreeMap<MessageKey, ActiveMessage>,
     outage_notices: HashSet<SenderKey>,
     anomalies: HashSet<MessageKey>,
+    voice_echoes: HashSet<MessageKey>,
 }
 
 impl State {
@@ -116,6 +117,25 @@ impl EphemeralTracker {
     ) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.anomalies.insert((
+            company.clone(),
+            connector.to_owned(),
+            conversation.to_owned(),
+            message.to_owned(),
+        ))
+    }
+
+    /// Record a voice transcript echo attempt if not already attempted for
+    /// this message in this runner lifetime (process-local complement to
+    /// `conversation_turns.voice_echo_attempted_at`).
+    pub fn claim_voice_echo(
+        &self,
+        company: &ProjectSlug,
+        connector: &str,
+        conversation: &str,
+        message: &str,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.voice_echoes.insert((
             company.clone(),
             connector.to_owned(),
             conversation.to_owned(),

@@ -223,6 +223,7 @@ reply it reads the thread, including the root. When a tag starts a thread
 it reads preceding channel history as surrounding discussion. Tags in other
 threads do not address this new conversation.
 
+<!-- planned-change:voice-transcript-echo -->
 The connector supplies the range before the addressed message, newest first,
 to the conversation core and stops when the core has enough
 (`project/instrukt/spec/feature/company/conversations`). It identifies the
@@ -230,6 +231,15 @@ posting app by its bot or user identity and supplies `context_messages` as
 the limit. It excludes Slack notices and private platform messages. On
 ordinary posts by this app it passes any session authorship marker back to
 the core using the same metadata read.
+<!-- change:voice-transcript-echo -->
+The connector supplies the range before the addressed message, newest first,
+to the conversation core and stops when the core has enough
+(`project/instrukt/spec/feature/company/conversations`). It identifies the
+posting app by its bot or user identity and supplies `context_messages` as
+the limit. It excludes Slack notices, private platform messages, and its own
+platform voice transcript echo posts. On ordinary posts by this app it passes
+any session authorship marker back to the core using the same metadata read.
+<!-- /planned-change:voice-transcript-echo -->
 
 The connector caches each user's `(name, email)` from
 the existing `users.info` reads (`users:read` and `users:read.email`), requiring
@@ -281,6 +291,21 @@ successful response without a timestamp still confirms acceptance. No outbound
 receipt metadata or provider-history receipt search is used. An uncertain post
 is retried from the retained answer and can duplicate an already delivered piece.
 The post uses the existing `chat:write` bot scope.
+
+<!-- planned:voice-transcript-echo -->
+Voice transcript echoes (`project/instrukt/spec/feature/company/message-attachments`)
+post via `chat.postMessage` using a Block Kit `rich_text` block: when the
+speaker's Slack profile carries a non-blank display name (or real name when
+display name is empty), a `rich_text_section` with the unaltered name as a
+bold literal `text` element followed by `" said:"` in normal weight, then one
+`rich_text_quote` literal `text` element per transcript in message order.
+`mrkdwn`, `link_names`, `unfurl_links`, and `unfurl_media` are `false` and
+`parse` is `"none"`, with an accessible fallback `text` escaping only `&`,
+`<`, and `>`. Each post carries Slack metadata `event_type:
+"instrukt_voice_transcript"` with an empty payload so `read_context` excludes
+own-app transcript posts. Long transcripts split across ordered pieces under a
+conservative 4,000-character piece budget.
+<!-- /planned:voice-transcript-echo -->
 
 ### Reading back after a connection
 

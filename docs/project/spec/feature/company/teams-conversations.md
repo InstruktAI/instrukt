@@ -67,6 +67,19 @@ are posted as native Teams Markdown; shared group-chat and channel answers are
 rendered in Adaptive Cards that carry authorship evidence so the connector can
 reconcile its own posts when reading discussion context.
 
+<!-- planned:voice-transcript-echo -->
+Voice transcript echoes (`project/instrukt/spec/feature/company/message-attachments`)
+render as an Adaptive Card across personal chats, group chats, and channel
+threads using `RichTextBlock` `TextRun` elements (which do not parse Markdown)
+so unaltered Entra `displayName` text renders bold (`weight: "bolder"`) before
+normal-weight `" said:"`, and each verbatim transcript renders inside an
+emphasized `Container` with typographic quote runs. Each card carries the
+non-visible element ID `"instrukt:voice-transcript:v1"` so shared-space
+discussion capture excludes own-bot transcript posts. Long transcripts split
+across ordered cards within `TEAMS_MESSAGE_LIMIT` and the Bot Connector
+Adaptive Card payload ceiling.
+<!-- /planned:voice-transcript-echo -->
+
 ### Files
 
 The connector identifies files attached to the addressed Teams message in
@@ -101,8 +114,13 @@ or installed conversations. Schema inspection and validation are local.
   association and access recheck again. A personal lookup by relative path
   adds one item read. Content costs up to two requests per fetch, including
   any separate download after a redirect.
+<!-- planned-change:voice-transcript-echo -->
 - **Posting.** Each answer part, notice, refusal, private message or
   supported status operation costs one send.
+<!-- change:voice-transcript-echo -->
+- **Posting.** Each answer part, voice transcript echo part, notice, refusal,
+  private message or supported status operation costs one send.
+<!-- /planned-change:voice-transcript-echo -->
 - **Scheduled messages.** Native scheduled chat messages
   (`instrukt company message --at`, `instrukt company scheduled list`, and
   `instrukt company scheduled cancel`) are unsupported on Teams and are refused

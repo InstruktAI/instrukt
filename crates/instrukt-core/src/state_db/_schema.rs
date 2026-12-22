@@ -170,6 +170,10 @@ pub(super) const SCHEMA: Schema = Schema {
              DROP TABLE IF EXISTS jailed_turns;
              DROP TABLE IF EXISTS jailed_conversations;",
         ),
+        // Version 69: post-effect timestamp recording that a voice transcript
+        // echo was attempted for this addressed message so redeliveries, retry
+        // loops, and restarts do not repost it.
+        Migration::Sql("ALTER TABLE conversation_turns ADD COLUMN voice_echo_attempted_at TEXT;"),
     ],
 };
 

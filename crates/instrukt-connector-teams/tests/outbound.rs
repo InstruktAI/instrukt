@@ -16,7 +16,7 @@ mod secrets;
 use instrukt_connector::{
     CallMode, Connector, ContextDecision, ContextSelector, Declared, DirectMessageError,
     EarlierFact, Kind, OriginEvidence, PostOrigin, REPLY_REFERENCE_VERSION, ReplyReferenceEnvelope,
-    RequestContext, TargetSpec, canonical_registration,
+    RequestContext, TargetSpec, VoiceTranscript, canonical_registration,
 };
 use instrukt_connector_teams::{
     API_URL_SETTING, TEAMS, TeamsDestination, TeamsEndpoint, TeamsKind, TeamsTarget,
@@ -641,5 +641,157 @@ async fn resolve_target_is_unsupported_on_teams() -> TestResult {
     let conn = harness.connector(now)?;
     let spec = TargetSpec::parse("ada@acme.example")?;
     assert!(conn.resolve_target(&spec).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn voice_transcript_echo_posts_rich_text_card_across_scopes_and_excludes_from_capture()
+-> TestResult {
+    let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
+    let reg = teams_reg();
+    let harness = OutboundHarness::start()?;
+    let conn = harness.connector(now)?;
+    assert!(conn.supports_voice_transcript());
+
+    // 1. Personal chat with special characters in display name and multi-line + multi-clip transcripts.
+    let personal_ref = make_reply_ref(&reg, "a:personal-ada", now, &personal_destination())?;
+    let personal_ctx = RequestContext::new(Some(&reg), Some(&personal_ref));
+    conn.post_voice_transcript(
+        "a:personal-ada",
+        VoiceTranscript {
+            speaker: Some("Ann*a_B"),
+            transcripts: &["First *line*\nSecond _line_", "Second clip."],
+        },
+        personal_ctx,
+    )
+    .await?;
+    {
+        let recorded = harness
+            .posts
+            .lock()
+            .map_err(|_| std::io::Error::other("lock"))?;
+        let last = recorded.last().ok_or("missing personal echo")?;
+        assert_eq!(
+            last.url,
+            "/emea/v3/conversations/a%3Apersonal-ada/activities"
+        );
+        let card = &last.body["attachments"][0]["content"];
+        assert_eq!(card["type"], "AdaptiveCard");
+        let body = card["body"].as_array().ok_or("missing card body")?;
+        assert_eq!(body.len(), 3);
+        assert_eq!(body[0]["type"], "RichTextBlock");
+        assert_eq!(body[0]["id"], "instrukt:voice-transcript:v1");
+        assert_eq!(body[0]["inlines"][0]["text"], "Ann*a_B");
+        assert_eq!(body[0]["inlines"][0]["weight"], "bolder");
+        assert_eq!(body[0]["inlines"][1]["text"], " said:");
+        assert_eq!(body[0]["inlines"][1]["weight"], "default");
+        assert_eq!(body[1]["type"], "Container");
+        assert_eq!(body[1]["style"], "emphasis");
+        assert_eq!(
+            body[1]["items"][0]["inlines"][1]["text"],
+            "First *line*\nSecond _line_"
+        );
+        assert_eq!(body[2]["items"][0]["inlines"][1]["text"], "Second clip.");
+    }
+
+    // 2. Unnamed speaker in channel thread targets the verified thread root and omits the name line.
+    let chan_conv = "19:chan@thread.tacv2;messageid=17000001";
+    let chan_ref = make_reply_ref(&reg, chan_conv, now, &channel_destination())?;
+    let chan_ctx = RequestContext::new(Some(&reg), Some(&chan_ref));
+    conn.post_voice_transcript(
+        chan_conv,
+        VoiceTranscript {
+            speaker: None,
+            transcripts: &["Unnamed clip."],
+        },
+        chan_ctx,
+    )
+    .await?;
+    {
+        let recorded = harness
+            .posts
+            .lock()
+            .map_err(|_| std::io::Error::other("lock"))?;
+        let last = recorded.last().ok_or("missing channel echo")?;
+        assert_eq!(
+            last.url,
+            "/emea/v3/conversations/19%3Achan%40thread.tacv2%3Bmessageid%3D17000001/activities/17000001"
+        );
+        let body = last.body["attachments"][0]["content"]["body"]
+            .as_array()
+            .ok_or("missing channel card body")?;
+        assert_eq!(body.len(), 1);
+        assert_eq!(body[0]["type"], "Container");
+        assert_eq!(body[0]["id"], "instrukt:voice-transcript:v1");
+        assert_eq!(body[0]["items"][0]["inlines"][1]["text"], "Unnamed clip.");
+    }
+
+    // 3. Group chat echo round-trips through Microsoft Graph and is excluded from context capture.
+    let group_ref = make_reply_ref(&reg, "19:group@thread.v2", now, &group_destination())?;
+    let group_ctx = RequestContext::new(Some(&reg), Some(&group_ref));
+    conn.post_voice_transcript(
+        "19:group@thread.v2",
+        VoiceTranscript {
+            speaker: Some("Ada Lovelace"),
+            transcripts: &["Spoken in group chat."],
+        },
+        group_ctx,
+    )
+    .await?;
+
+    let mut selector = CaptureSelector { seen: Vec::new() };
+    let captured = conn
+        .capture(
+            "19:group@thread.v2",
+            "g-followup",
+            "thanks",
+            group_ctx,
+            &mut selector,
+        )
+        .await?;
+    assert!(
+        selector.seen.is_empty(),
+        "own-bot voice transcript card must be excluded before ContextSelector: {:?}",
+        selector.seen
+    );
+    assert!(captured.selected_newest_first.is_empty());
+
+    // 4. Long transcript splits across multiple cards within TEAMS_MESSAGE_LIMIT and 24 KiB JSON ceiling.
+    let posts_before = harness
+        .posts
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?
+        .len();
+    let long_clip = "word ".repeat(1_000); // 5,000 chars > TEAMS_MESSAGE_LIMIT (3,500)
+    conn.post_voice_transcript(
+        "a:personal-ada",
+        VoiceTranscript {
+            speaker: Some("Ada"),
+            transcripts: &[&long_clip],
+        },
+        personal_ctx,
+    )
+    .await?;
+    let recorded = harness
+        .posts
+        .lock()
+        .map_err(|_| std::io::Error::other("lock"))?;
+    let split_posts = &recorded[posts_before..];
+    assert!(split_posts.len() >= 2);
+    let mut reassembled = String::new();
+    for post in split_posts {
+        let encoded = serde_json::to_vec(&post.body)?;
+        assert!(
+            encoded.len() <= 24 * 1024,
+            "voice echo card exceeded 24 KiB ceiling: {} bytes",
+            encoded.len()
+        );
+        let clip_text = post.body["attachments"][0]["content"]["body"][1]["items"][0]["inlines"][1]
+            ["text"]
+            .as_str()
+            .ok_or("missing split clip text")?;
+        reassembled.push_str(clip_text);
+    }
+    assert_eq!(reassembled, long_clip);
     Ok(())
 }

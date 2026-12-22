@@ -272,8 +272,14 @@ impl ConversationHandler {
                     continue;
                 }
             };
-            match classify_admission(connector.admit(&incoming.sender).await, admit_policy) {
-                AdmitDecision::Admitted(sender) => return AdmitOutcome::Admitted(sender),
+            let delivery_admission = connector.admit_for_delivery(&incoming.sender).await;
+            match classify_admission(delivery_admission.admission, admit_policy) {
+                AdmitDecision::Admitted(sender) => {
+                    return AdmitOutcome::Admitted(AdmittedSender {
+                        sender,
+                        voice_display_name: delivery_admission.speaker_display_name,
+                    });
+                }
                 AdmitDecision::Refused(reason) => {
                     let _ = delete_undispatched_turn(&state, k);
                     self.clear_ephemeral(k);
@@ -426,9 +432,10 @@ impl ConversationHandler {
         delivery: &KeyedDelivery,
         k: &TurnKey<'_>,
         incoming: &Incoming,
-        sender: &Sender,
+        admitted_sender: &AdmittedSender,
         shutdown: &mut watch::Receiver<bool>,
     ) -> DispatchLoopOutcome {
+        let sender = &admitted_sender.sender;
         let state = RunnerState::new(&self.home);
         let mut cached_capture: Option<CachedCapture> = None;
         let mut cached_attachments: Option<CachedAttachments> = None;
@@ -589,6 +596,17 @@ impl ConversationHandler {
                         continue;
                     }
                 };
+
+            self.echo_prepared_voice(_observe::VoiceEchoRequest {
+                admitted_gen: &admitted_gen,
+                validated: &validated,
+                k,
+                incoming,
+                voice_display_name: admitted_sender.voice_display_name.as_deref(),
+                attachments: &attachments,
+                existing: existing.as_ref(),
+            })
+            .await;
 
             let files = turn_files(&attachments);
             let (home, admitted_clone, incoming_clone, sender_clone, now) = (
@@ -1116,7 +1134,7 @@ impl KeyedHandler for ConversationHandler {
                 return KeyedOutcome::Ack;
             }
 
-            let sender = if let Some(ref turn) = existing
+            let admitted_sender = if let Some(ref turn) = existing
                 && turn.attempt_status == AttemptStatus::Dispatched
                 && let Some(name) = turn.sender_name.clone()
             {
@@ -1130,21 +1148,24 @@ impl KeyedHandler for ConversationHandler {
                         turn.updated_at,
                     );
                 }
-                Sender {
-                    name,
-                    email: turn.sender_email.clone(),
-                    is_admin: turn.sender_is_admin,
+                AdmittedSender {
+                    sender: Sender {
+                        name,
+                        email: turn.sender_email.clone(),
+                        is_admin: turn.sender_is_admin,
+                    },
+                    voice_display_name: None,
                 }
             } else {
                 match self.admit_sender(&k, &incoming, &mut shutdown).await {
-                    AdmitOutcome::Admitted(sender) => {
+                    AdmitOutcome::Admitted(admitted) => {
                         self.ephemeral.register_admitted_with_context(
                             &k,
                             &incoming.sender,
                             validated.request_context(),
                             self.now(),
                         );
-                        sender
+                        admitted
                     }
                     AdmitOutcome::Refused => return KeyedOutcome::Ack,
                     AdmitOutcome::Invalid(failure) => return KeyedOutcome::DeadLetter { failure },
@@ -1154,7 +1175,7 @@ impl KeyedHandler for ConversationHandler {
 
             loop {
                 let binding = match self
-                    .dispatch_or_reattach(&delivery, &k, &incoming, &sender, &mut shutdown)
+                    .dispatch_or_reattach(&delivery, &k, &incoming, &admitted_sender, &mut shutdown)
                     .await
                 {
                     DispatchLoopOutcome::Attached(binding) => binding,
@@ -1254,8 +1275,13 @@ pub(super) struct CachedAttachments {
     prepared: Arc<[PreparedAttachment]>,
 }
 
+struct AdmittedSender {
+    sender: Sender,
+    voice_display_name: Option<String>,
+}
+
 enum AdmitOutcome {
-    Admitted(Sender),
+    Admitted(AdmittedSender),
     Refused,
     Invalid(String),
     Interrupted,

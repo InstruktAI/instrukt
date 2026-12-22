@@ -140,6 +140,7 @@ struct Workspace {
     /// `user`, optional `bot_id`, `text`.
     messages: Vec<Value>,
     posts: Vec<Post>,
+    raw_posts: Vec<Value>,
     outgoing: VecDeque<String>,
     acknowledged: Vec<String>,
     connections: usize,
@@ -452,6 +453,7 @@ impl FakeSlack {
                             &method,
                             &token,
                             &args,
+                            &body,
                         );
                         let mut response = tiny_http::Response::from_string(answer.to_string())
                             .with_header(
@@ -557,6 +559,7 @@ impl FakeSlack {
         method: &str,
         token: &str,
         args: &std::collections::BTreeMap<String, String>,
+        raw_body: &str,
     ) -> Value {
         let mut w = workspace.lock().unwrap();
         let app = method == "apps.connections.open";
@@ -933,10 +936,19 @@ impl FakeSlack {
                         || post.thread.as_ref().is_some_and(|posted| posted != thread)
                 });
                 let reply_channel = post.channel.clone();
+                let raw_post = serde_json::from_str::<Value>(raw_body).unwrap_or_else(|_| {
+                    json!({
+                        "channel": post.channel,
+                        "thread_ts": post.thread,
+                        "text": post.text,
+                        "markdown_text": post.markdown,
+                    })
+                });
                 if let Some(ref slot) = extra {
                     slot.lock().unwrap().posts.push(post);
                 } else {
                     w.posts.push(post);
+                    w.raw_posts.push(raw_post);
                 }
                 if fate == Some(Fate::Lost) {
                     return json!({"ok": false, "error": "request_timeout"});
@@ -1605,6 +1617,10 @@ impl FakeSlack {
 
     pub fn posts(&self) -> Vec<Post> {
         self.workspace.lock().unwrap().posts.clone()
+    }
+
+    pub fn raw_posts(&self) -> Vec<Value> {
+        self.workspace.lock().unwrap().raw_posts.clone()
     }
 
     pub fn stored_messages(&self) -> Vec<Value> {

@@ -15,17 +15,24 @@
 
 use instrukt_connector::{
     AnswerError, AnswerReceipt, ConnectorError, DirectMessageError, DirectMessageReceipt, Place,
-    PostOrigin, RequestContext,
+    PostOrigin, RequestContext, VoiceTranscript,
 };
 use serde_json::json;
-use teams_protocol::{BotCredentials, Clock, ConnectorClient, OutboundPayload, ProtocolError};
+use teams_protocol::{
+    BotCredentials, Clock, ConnectorClient, OutboundPayload, ProtocolError, outbound_body_json_len,
+};
 use url::Url;
 
-use crate::_context::encode_post_origin_id;
+use crate::_context::{VOICE_TRANSCRIPT_ELEMENT_ID, encode_post_origin_id};
+use crate::_declaration::TEAMS_MESSAGE_LIMIT;
 use crate::_intake::{
     TeamsDestination, TeamsTarget, parse_verified_destination, parse_verified_envelope,
 };
 use crate::_outside::{connector_error, with_wait_scope};
+
+/// Conservative serialized JSON byte ceiling for one Teams voice transcript
+/// Adaptive Card activity (well below Bot Connector's 28 KB Adaptive Card limit).
+const TEAMS_VOICE_CARD_MAX_BYTES: usize = 24 * 1024;
 
 /// Non-origin `TextBlock.id` used on shared-space system refusals so
 /// discussion capture never mistakes a refusal for a session-authored origin.
@@ -248,6 +255,141 @@ pub(crate) async fn post_status(
             .map_err(connector_error)
     })
     .await
+}
+
+/// Post verbatim voice transcript(s) through the verified audience destination
+/// as Adaptive Card(s) using `RichTextBlock` `TextRun` elements (which never
+/// parse Markdown), split across ordered cards within both `TEAMS_MESSAGE_LIMIT`
+/// and Bot Connector's serialized payload ceiling.
+pub(crate) async fn post_voice_transcript(
+    inputs: &OutboundInputs<'_>,
+    conversation: &str,
+    transcript: VoiceTranscript<'_>,
+    context: RequestContext<'_>,
+) -> Result<(), ConnectorError> {
+    with_wait_scope(async move {
+        let (_env, dest, service_url) = parse_verified_destination(
+            inputs.registration,
+            inputs.tenant_id,
+            inputs.bot_app_id,
+            conversation,
+            context,
+        )?;
+        let pieces = pack_teams_transcript_pieces(
+            transcript.speaker,
+            transcript.transcripts,
+            TEAMS_MESSAGE_LIMIT,
+            TEAMS_VOICE_CARD_MAX_BYTES,
+        );
+        for clips in pieces {
+            let payload = OutboundPayload::VoiceTranscriptCard {
+                marker_id: VOICE_TRANSCRIPT_ELEMENT_ID.to_owned(),
+                speaker: transcript.speaker.map(str::to_owned),
+                transcripts: clips,
+            };
+            send_to_destination(inputs, &dest, &service_url, &payload)
+                .await
+                .map_err(connector_error)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn teams_piece_fits(
+    speaker: Option<&str>,
+    clips: &[String],
+    char_limit: usize,
+    byte_limit: usize,
+) -> bool {
+    let rendered_chars: usize = speaker.map_or(0, |s| s.chars().count() + " said:".len())
+        + clips.iter().map(|c| c.chars().count() + 2).sum::<usize>();
+    if rendered_chars > char_limit {
+        return false;
+    }
+    let payload = OutboundPayload::VoiceTranscriptCard {
+        marker_id: VOICE_TRANSCRIPT_ELEMENT_ID.to_owned(),
+        speaker: speaker.map(str::to_owned),
+        transcripts: clips.to_vec(),
+    };
+    outbound_body_json_len(&payload) <= byte_limit
+}
+
+fn split_teams_clip(
+    speaker: Option<&str>,
+    clip: &str,
+    char_limit: usize,
+    byte_limit: usize,
+) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut rest = clip;
+    while !rest.is_empty() {
+        if teams_piece_fits(speaker, &[rest.to_owned()], char_limit, byte_limit) {
+            parts.push(rest.to_owned());
+            break;
+        }
+        // Binary search over char offsets for the largest prefix that fits
+        // both the rendered character limit and serialized JSON byte ceiling.
+        let char_ends: Vec<usize> = rest
+            .char_indices()
+            .map(|(idx, ch)| idx + ch.len_utf8())
+            .collect();
+        let mut lo = 1usize;
+        let mut hi = char_ends.len();
+        let mut best = 1usize;
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let candidate = rest[..char_ends[mid - 1]].to_owned();
+            if teams_piece_fits(speaker, &[candidate], char_limit, byte_limit) {
+                best = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        let max_end = char_ends[best - 1];
+        let mut split_at = max_end;
+        if let Some(pos) = rest[..max_end].rfind('\n') {
+            let after_nl = pos + 1;
+            let nl_chars = rest[..after_nl].chars().count();
+            if nl_chars >= best / 2 {
+                split_at = after_nl;
+            }
+        }
+        parts.push(rest[..split_at].to_owned());
+        rest = &rest[split_at..];
+    }
+    parts
+}
+
+pub(crate) fn pack_teams_transcript_pieces(
+    speaker: Option<&str>,
+    transcripts: &[&str],
+    char_limit: usize,
+    byte_limit: usize,
+) -> Vec<Vec<String>> {
+    let mut pieces: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+
+    for raw in transcripts {
+        if raw.is_empty() {
+            continue;
+        }
+        for chunk in split_teams_clip(speaker, raw, char_limit, byte_limit) {
+            if !current.is_empty() {
+                let mut candidate = current.clone();
+                candidate.push(chunk.clone());
+                if !teams_piece_fits(speaker, &candidate, char_limit, byte_limit) {
+                    pieces.push(std::mem::take(&mut current));
+                }
+            }
+            current.push(chunk);
+        }
+    }
+    if !current.is_empty() {
+        pieces.push(current);
+    }
+    pieces
 }
 
 async fn send_to_destination(
