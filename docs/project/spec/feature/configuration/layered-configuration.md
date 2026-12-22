@@ -739,7 +739,7 @@ agent-facing consumers retrieve the value through its alias.
 
 | Value | T3 entry instruction |
 | --- | --- |
-| `dispatch` | Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. A repository todo shares one `<slug>/work` worktree; all repository children inherit `todo-owner`'s workspace (`kind: task` creates no git worktree). Use the supplied brief, semantic key, title and role-attempt facts. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id and matching workspace/branch/head evidence for instrukt binding. Follow native completion delivery. |
+| `dispatch` | Use native delegated-task dispatch with shared isolation from this conversation, preserving its recorded workspace. A repository todo shares one `<slug>/work` worktree; all repository children inherit `todo-owner`'s workspace (`kind: task` creates no git worktree). Use the supplied brief, semantic key, title and role-attempt facts. Include the role/attempt identity in the child brief and require it to await confirmed instrukt binding before workspace changes, record writes or stamps. Retain the native child/task id and matching workspace/branch/head evidence for instrukt binding. Follow native completion delivery. Work that belongs to another project on this computer starts as a thread in that project, through `t3_thread_launch` with its `projectId`, and `notifyOnCompletion` when its result is needed; a request to delegate to another project is a request for that thread (Known caveats). |
 | `message_child` | Message or continue the identified child natively, as the `message_child` contract above requires: a follow-up within an outstanding attempt stays under that role/attempt, and a newly reserved attempt is bound to the child through instrukt before its brief is sent. The native wording is owned by the shipped T3 runtime declaration, `crates/instrukt-runtime-t3/shipped/t3.yaml`. |
 | `message_peer` | Use native thread messaging for the supplied peer/coordinator thread id and text. Preserve its identity and the message's attribution. |
 | `read_thread` | Read the identified thread with native thread-read operations, including the relevant message range and attribution. Report pagination or unavailable evidence; read no archive/history service. |
@@ -1181,6 +1181,12 @@ Then validation reports the offending declaration without disclosing credentials
 - Runtime capability metadata belongs to the shipped integration; adapter
   behavior requires code. Agent instruction prose remains configuration.
   Arbitrary executable runtime command templates are not supported.
+- T3 Code's `delegate_task` starts a child only in the current project on the
+  same computer, and T3's own instructions keep "delegate" apart from starting
+  a thread. The cross-project rule in the T3 `dispatch` value answers both and
+  is temporary: remove it, here and in the shipped value, once a released T3
+  Code lets `delegate_task` target another local project
+  (pingdotgg/t3code#30329).
 - `switch_model` changes a conversation's model in the runtime only. instrukt
   records no such change: a selection it captured when the conversation or its
   attempt started still names the model it started on.
