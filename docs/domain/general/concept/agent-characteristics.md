@@ -37,8 +37,8 @@ last in that order (`general/principle/verification-independence`). Composing an
 profiles inform that judgment, rather than supplying a scoring algorithm.
 <!-- /planned-change:review-by-another-provider -->
 
-The shipped role map preserves a cross-model pattern: authors prefer Claude,
-reviewers prefer Codex. Defaults cover every harness T3 builds in, including
+Each role in the shipped map has one order, weighed for its own work; no
+provider is set aside for making work or for reviewing it. Defaults cover every harness T3 builds in, including
 capable inexpensive and open-model routes. Orders are heuristics the user owns;
 DeepSeek has no special fallback position in instrukt's defaults.
 
