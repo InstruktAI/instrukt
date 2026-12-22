@@ -996,17 +996,11 @@ fn renamed_target_retrieval_reads_the_retained_preparation_assignment() {
             ],
         )
         .success();
+    let index = p.env.normalized_stdout(&index);
+    let read = p.env.normalized_stdout(&read);
     insta::assert_snapshot!(
         "renamed-target-retained-source",
-        support::redact(
-            &p.env.normalized_bytes(
-                &[
-                    index.get_output().stdout.clone(),
-                    read.get_output().stdout.clone()
-                ]
-                .concat()
-            )
-        )
+        support::redact(&format!("{index}{}", crate::common::delivered(&read)))
     );
 }
 

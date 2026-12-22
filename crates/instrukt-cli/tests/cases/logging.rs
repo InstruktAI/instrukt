@@ -54,11 +54,10 @@ fn a_hook_publication_is_retrievable_and_recorded_in_the_sync_log() {
     let read = env
         .run(repo.path(), ["docs", "get", "acme/policy/rules"])
         .success();
-    let output = String::from_utf8_lossy(&read.get_output().stdout).replace(
-        env.path("").display().to_string().trim_end_matches('/'),
-        "[TMP]",
+    insta::assert_snapshot!(
+        "published-rules",
+        crate::common::delivered_text(&env.normalized_stdout(&read))
     );
-    insta::assert_snapshot!("published-rules", output);
     let records = log
         .lines()
         .map(|line| format!("[TIME] {}", line.split_once(' ').unwrap().1))

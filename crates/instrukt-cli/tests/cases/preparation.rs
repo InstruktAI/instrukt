@@ -52,7 +52,10 @@ fn pending_docs_reads_use_the_todo_worktree_before_publication() {
         .success();
     let worktree = tree.canonicalize().unwrap();
     let output = support::stdout(&read).replace(worktree.to_str().unwrap(), "[TODO_WORKTREE]");
-    insta::assert_snapshot!("unpublished-worktree-snippet", output);
+    insta::assert_snapshot!(
+        "unpublished-worktree-snippet",
+        crate::common::delivered(&output)
+    );
 }
 
 // spec: project/instrukt/spec/feature/workflow/preparation UC-PR3

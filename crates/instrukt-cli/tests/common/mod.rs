@@ -64,6 +64,18 @@ pub mod nats_proxy;
 pub mod stt_timings;
 pub mod t3_readiness;
 
+/// What a `docs get` reading delivers, without the lines the command opens
+/// it with: for a test of another feature that reads its result this way.
+pub fn delivered(reading: &str) -> &str {
+    reading.split_once("\n\n").unwrap().1
+}
+
+/// The text of the one document a reading delivers, without its metadata.
+pub fn delivered_text(reading: &str) -> &str {
+    let document = delivered(reading).strip_prefix("---\n").unwrap();
+    document.split_once("\n---\n").unwrap().1
+}
+
 /// `text` with every published commit a source line names
 /// (`published commit <sha>`) shown as `[SHA]`: commits made in a test
 /// differ from run to run.

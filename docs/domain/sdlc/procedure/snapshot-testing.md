@@ -23,7 +23,7 @@ Choose the correct semantic assertion for emitted string content, route its impl
 ## Steps
 
 1. **Choose the semantic move.** Snapshot emitted content when its full value is the contract. Use a narrow non-empty guard only when accidental erasure is the failure mode. Compare an imported production member only when behavior turns on protocol identity.
-2. **Capture the outward-facing surface.** Snapshot the complete rendered message, command output, error envelope, or other public value rather than internal fragments.
+2. **Capture what the feature under test decides.** Snapshot its complete rendered message, command output, error envelope, or other public value rather than internal fragments. When the test reads its result through another feature's output, capture only the part its own feature decides, so that a change to the other feature leaves this snapshot alone (`sdlc/policy/testing`, rule 12).
 3. **Normalize nondeterminism before capture.** Replace timestamps, generated identifiers, and other unstable values through the applicable language's snapshot matcher or serializer mechanism. Never weaken the assertion to accommodate unstable output.
 4. **Migrate content-grading assertions.** Replace literal, substring, prefix, suffix, search, and regular-expression checks of emitted content with the selected semantic move. Assert exceptions by type; structure protocol identifiers as production-owned members.
 5. **Apply the language owner.** Follow the applicable language-specific snapshot procedure for imports, matcher syntax, inline-versus-file placement, runner commands, and update mechanics.

@@ -724,7 +724,7 @@ fn domain_reads_list_subscriptions_as_configured_responsibilities_while_events_a
         .success();
     insta::assert_snapshot!(
         "configured-domain-responsibility",
-        String::from_utf8_lossy(&result.get_output().stdout)
+        crate::common::delivered(&computer.env.normalized_stdout(&result))
     );
 }
 

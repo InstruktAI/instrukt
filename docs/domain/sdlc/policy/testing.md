@@ -126,7 +126,10 @@ the authoring session.
 
 12. **Choose the assertion by what can fail.** Apply the string-content
     rule in `sdlc/policy/quality-predicate-registry` (`TQ-07`). For emitted
-    text use a snapshot. A non-empty guard is sufficient only where accidental
+    text use a snapshot. A test captures what its own feature decides: the
+    whole output when that output is its feature's, and only the part it
+    checks when it reads its result through another feature's output. A
+    non-empty guard is sufficient only where accidental
     erasure is the failure. For identity-dependent behavior import the same
     named constant as production. Keep protocol identifiers in named constants
     with their values snapshot-covered at the schema boundary.

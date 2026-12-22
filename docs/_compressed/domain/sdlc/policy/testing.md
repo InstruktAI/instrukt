@@ -1,6 +1,6 @@
 ---
-source_sha256: 8e3fc5255d03c786df8b2e4e29e72f15de8f1886477c9e3c23f6a5777ca547b1
-model: gemini-4-neon
+source_sha256: e466500ecb471e6f0b87dcd32c1d1b650c497aa4c12a414c4541948861dd8e1d
+model: claude-opus-5-6
 ---
 - MUST default test authorship for every SDLC delivery adding/changing scenario-bound behavior; all mandates apply unless explicit project-scope opt-out (`general/policy/conflict-resolution`): frozen corpus (no new tests) | no corpus.
 - one-off scripts and outside-lifecycle work without feature-spec scenarios = no scenario-bound tests owed.
@@ -45,6 +45,7 @@ model: gemini-4-neon
 
 ## Assertion craft
 - MUST apply `sdlc/policy/quality-predicate-registry` `TQ-07`: snapshot emitted text; non-empty guard only for accidental erasure; identity-dependent behavior -> import same named constant as production; protocol identifiers named constants with values snapshot-covered at schema boundary.
+- MUST capture what the test's own feature decides: whole output when it is that feature's, only the part checked when the result is read through another feature's output.
 - MUST assert exception types and typed/enum state fields; snapshot scenario prose at renderer boundary. MAY snapshot agent guidance, changes carry no coverage obligation; NEVER assert guidance by content.
 - MUST leave input/fixture literals inline, never require extraction to test-local expected constant -- repetition proves nothing.
 - MUST apply `sdlc/policy/quality-predicate-registry` `TQ-04` and `TQ-06`; distinguish external wire contract vs native shape, real boundary behavior vs mock echo, contractual forwarding vs incidental passthrough. NEVER primary assertions of log text, reconstructed source literals or primitive effects without application behavior; reject parametrized/table-driven bodies and redundant coverage across files.
