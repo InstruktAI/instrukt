@@ -53,10 +53,11 @@ company; a company reaches its own phones only.
    (`general/principle/agent-boundaries`), the hours round and any other one the company turns
    on. A routine someone wants to add there is a change to the company's configuration, and
    its review is where it is decided whether that routine may work with people's places.
-4. **Create two unattended users in the company's ERPNext.** One reads, for the hours round:
-   staff records without their phone codes, hours, absences, customers, projects and tasks. It
-   becomes the `login` of the company's ERPNext declaration, next to `speaker_login: sign-in`,
-   and has no `HR User` role. The other belongs to the phone sync, which writes the codes: it
+4. **Create two unattended users in the company's ERPNext.** One is the user the company's
+   routines work under. For the hours round it reads staff records, hours, absences,
+   customers, projects and tasks. It becomes the `login` of the company's ERPNext
+   declaration, next to `speaker_login: sign-in`, and holds no role that reads or changes
+   phone codes, so no `HR User`. The other belongs to the phone sync, which writes the codes: it
    holds `HR User`, and its key exists only in the sync's secret. The company's agent and its
    routines therefore never hold a login that can read or change a phone code.
 5. **Add the company to the phone sync.** Add the company's ERPNext address, the phone sync's
