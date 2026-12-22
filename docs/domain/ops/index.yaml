@@ -1,5 +1,6 @@
 # yaml-language-server: $schema=../../../.instrukt/schemas/domain-index.schema.json
 description: Host-side platform operations — hosting, migrating, onboarding, suspending, and offboarding company VMs, fleet rollouts and broadcasts, and security officer assessments
+publish: host
 skill: false
 compression: everything
 expanded: []
