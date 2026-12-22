@@ -71,6 +71,34 @@ where
     stdout_text(dir, args_text, output)
 }
 
+/// Each commit `revisions` select, with the sessions its `Session:` trailers
+/// name.
+pub fn commit_sessions(
+    dir: &Path,
+    revisions: &[&str],
+) -> Result<Vec<(String, Vec<String>)>, GitError> {
+    let mut args = vec![
+        "log",
+        "--format=%H%x1f%(trailers:key=Session,valueonly,separator=%x1e)%x1d",
+    ];
+    args.extend(revisions);
+    Ok(run(dir, args)?
+        .split('\u{1d}')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (sha, sessions) = entry.split_once('\u{1f}').unwrap_or((entry, ""));
+            let sessions = sessions
+                .split('\u{1e}')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            (sha.trim().to_owned(), sessions)
+        })
+        .collect())
+}
+
 /// Runs `git <args>` in `dir` for a command that runs the repository's
 /// hooks, such as `commit`: as plain git, it waits for the hooks however
 /// long they take, so no limit meant for git's own reads applies. Returns

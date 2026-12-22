@@ -8,6 +8,7 @@ visibility: local
 
 ## Rules
 
+<!-- planned-change:review-by-another-provider -->
 - **The continuing owner invokes an independent peer when design judgment
   matters.** The todo's continuing engineering owner (`todo-owner`)
   consults one independent adversarial peer whenever a consequential
@@ -36,6 +37,37 @@ visibility: local
 - **Artifact review receives the artifact, never a verdict.** A reviewer
   necessarily receives the target under review, never a preferred verdict, and
   grounds independently before reconciling.
+<!-- change:review-by-another-provider -->
+- **The continuing owner invokes an independent peer when design judgment
+  matters.** The todo's continuing engineering owner (`todo-owner`)
+  consults one independent adversarial peer whenever a consequential
+  architectural choice is uncertain after grounding, before committing large
+  implementation effort to an unproved design, or when implementation evidence
+  or repeated review failures suggest the design itself is disproportionate or
+  wrong.
+- **Every written `diagnosis` is challenged before a fix is written.** One
+  independent peer, a fresh session that took no part in the investigation,
+  forms its own explanation from the reported symptom and the raw evidence
+  first, and only then reads the diagnosis and tries to break it. The owner
+  keeps the pen and answers each objection with evidence. Neither side's
+  standing settles a disagreement; the observation that separates the two
+  positions does. `sdlc/procedure/lifecycle/prepare/diagnose` carries the
+  steps.
+- **The peer checks your work**, so it comes from another provider than yours
+  as `general/principle/verification-independence` has it, preferably another
+  frontier model.
+- **Dispatched sessions invoke none.** A reviewer, verifier, or other
+  dispatched child puts unresolved questions into its own output and
+  artifacts so the dispatching owner decides the next move.
+- **Send the problem, never the answer.** For independent judgment formation
+  and design challenge, send the problem, real constraints, and primary-source
+  pointers — never a preferred architecture or pre-framed verdict. Let the peer
+  reconstruct the smallest working extension independently before comparing
+  designs; only after independent coverage do proposals meet directly.
+- **Artifact review receives the artifact, never a verdict.** A reviewer
+  necessarily receives the target under review, never a preferred verdict, and
+  grounds independently before reconciling.
+<!-- /planned-change:review-by-another-provider -->
 
 ## Rationale
 

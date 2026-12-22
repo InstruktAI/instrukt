@@ -1133,3 +1133,38 @@ fn unmet_proposal_readiness_records_head_and_stays_quiet_on_idle_rounds() {
         "unmet proposal readiness must stay quiet on idle rounds between sweeps: {idle_reqs:?}"
     );
 }
+
+#[test]
+fn a_started_review_and_its_replacement_run_on_another_provider_than_the_commits_author() {
+    let mut project = Reviewed::opted_in();
+    std::fs::write(
+        project.env.instrukt_home().join("agents.yaml"),
+        "schema_version: 5\nroles: {commit-reviewer: {candidates: [{profile: kiro, model: claude-opus-5.5}, {profile: codex, model: gpt-6-astra, effort: high}]}}\n",
+    )
+    .unwrap();
+    // The one thread the runner has open, and the model it was started on.
+    let reviewer = |project: &Reviewed| {
+        let runtime = project.rt.fake();
+        let mut threads = runtime.threads();
+        threads.retain(|id| id != "author");
+        assert_eq!(threads.len(), 1);
+        (threads[0].clone(), runtime.model(&threads[0]))
+    };
+    project.rt.open_session("author");
+    project
+        .rt
+        .fake()
+        .change("author", "model", "claude-opus-5-5".into());
+    project.push_as("feature", "one.txt", "Session: t3:author");
+    project.open("feature", false);
+    project.tick();
+    let (first, started) = reviewer(&project);
+
+    // The reviewing session is gone: its successor takes over the review.
+    project.rt.fake().delete(&first);
+    project.push("feature", "two.txt");
+    project.tick_at(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(5));
+    let (second, replaced) = reviewer(&project);
+    assert_ne!(first, second);
+    assert_eq!([started, replaced], ["gpt-6-astra", "gpt-6-astra"]);
+}

@@ -245,3 +245,105 @@ fn a_file_overriding_one_roles_candidates_leaves_every_other_role_on_its_shipped
         serde_json::json!([{"id":"thought_level","value":"high"}])
     );
 }
+
+/// The reviewer order of the tests below: one vendor through two apps, with
+/// another vendor between them.
+const REVIEWERS: &str = "[{profile: kiro, model: claude-opus-5.5}, {profile: codex, model: gpt-6-astra, effort: high}, {profile: claude, model: claude-opus-5-5, effort: high}]";
+
+// spec: project/instrukt/spec/feature/configuration/agent-selection UC-AS6
+#[test]
+fn work_is_checked_by_another_provider_than_made_it_while_one_is_available() {
+    let crew = crate::fixtures::workflow::Crew::new();
+    common::agent_profiles(
+        &crew.project.env,
+        &format!(
+            "roles: {{plan-reviewer: {{candidates: {REVIEWERS}}}, planner: {{candidates: {REVIEWERS}}}}}\n"
+        ),
+    );
+    // The owner runs a Claude model through an app of another company.
+    crew.runtime.open_session_in("lead-1", crew.root());
+    let runtime = crew.runtime.fake();
+    runtime.change("lead-1", "providerInstanceId", "antigravity".into());
+    runtime.change("lead-1", "model", "claude-opus-5-5".into());
+    let slug = "independent-check";
+    crew.project
+        .create(slug, "change", "Have the plan checked independently.");
+    crew.next("prepare", slug);
+    let tree = crew.phase_workspace(slug, true);
+    let check = || -> serde_json::Value {
+        let out = crew
+            .project
+            .env
+            .instrukt(&tree)
+            .args(["todo", "attempt", slug, "--role", "plan-reviewer"])
+            .args(["--procedure", "crew/procedure/review-plan"])
+            .args(["--args", slug, "--brief", "-", "--json"])
+            .write_stdin("Take the resolved selection.")
+            .assert()
+            .success();
+        serde_json::from_slice::<serde_json::Value>(&out.get_output().stdout).unwrap()["selection"]
+            .clone()
+    };
+    let checked = check();
+    crew.todo([
+        "attempt",
+        slug,
+        "--role",
+        "plan-reviewer",
+        "--attempt",
+        "1",
+        "--not-started",
+        "--reason",
+        "Rejected before creation.",
+    ]);
+    crew.project
+        .env
+        .run(
+            crew.root(),
+            [
+                "agents",
+                "status",
+                "codex",
+                "unavailable",
+                "--reason",
+                "quota",
+            ],
+        )
+        .success();
+    let alone = check();
+    let made = crew
+        .project
+        .env
+        .run(crew.root(), ["agents", "select", "planner"])
+        .success();
+    let made: serde_json::Value = serde_json::from_slice(&made.get_output().stdout).unwrap();
+    assert_eq!(
+        [&checked, &alone, &made].map(|choice| &choice["profile"]),
+        ["codex", "kiro", "kiro"]
+    );
+}
+
+#[test]
+fn an_agent_asking_for_a_reviewer_gets_another_provider_than_its_own() {
+    use crate::fixtures::runtime::{FakeRuntime, global_layer};
+    let env = TestEnv::new();
+    let runtime = FakeRuntime::new(&env, "rt", false);
+    global_layer(&env, "", &[&runtime]);
+    common::agent_profiles(
+        &env,
+        &format!("roles: {{commit-reviewer: {{candidates: {REVIEWERS}}}}}\n"),
+    );
+    runtime.open_session("author");
+    let select = |model: &str| -> serde_json::Value {
+        runtime.fake().change("author", "model", model.into());
+        let out = env
+            .instrukt(env.home())
+            .env("T3CODE_THREAD_ID", "author")
+            .args(["agents", "select", "commit-reviewer"])
+            .assert()
+            .success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    };
+    insta::assert_json_snapshot!("reviewer-for-a-claude-author", select("claude-opus-5-5"));
+    assert_eq!(select("gpt-6-astra")["profile"], "kiro");
+}

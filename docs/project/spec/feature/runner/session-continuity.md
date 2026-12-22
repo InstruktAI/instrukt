@@ -264,6 +264,7 @@ selection in configuration, and the selected runtime adapter supplies
 background-refreshed provider readiness and usage-window facts
 (`project/instrukt/spec/feature/runtime/adapter`).
 
+<!-- planned-change:review-by-another-provider -->
 An instrukt-owned start selects from the last known readiness facts and never
 acquires them on the start path. The runner keeps those facts current in the
 background on a wake of its own. A refresh that fails or runs past its limit
@@ -272,13 +273,33 @@ it never refuses a start. With no facts known yet, a start proceeds in the
 configured order; a runtime refusal at launch is handled as any refused start.
 Existing keyed sessions retain their captured selection without a new-start
 probe.
+<!-- change:review-by-another-provider -->
+An instrukt-owned start selects from the last known readiness facts and never
+acquires them on the start path. The runner keeps those facts current in the
+background on a wake of its own. A refresh that fails or runs past its limit
+retains the last known facts and reports the cause in `instrukt events status`;
+it never refuses a start. With no facts known yet, a start proceeds in the
+order of its candidates; a runtime refusal at launch is handled as any refused
+start. Existing keyed sessions retain their captured selection without a
+new-start probe.
+<!-- /planned-change:review-by-another-provider -->
 
+<!-- planned-change:review-by-another-provider -->
 The runner walks the effective candidates from configuration in order.
 A profile restriction covers every occurrence of the account. A model
 restriction covers every occurrence of that model on the profile regardless
 of effort or settings. The inventory for usage windows is the union of
 models referenced by the effective default and all role lists, including
 company-only entries, grouped by profile.
+<!-- change:review-by-another-provider -->
+The runner walks the effective candidates in the order
+`project/instrukt/spec/feature/configuration/agent-selection` gives the start.
+A profile restriction covers every occurrence of the account. A model
+restriction covers every occurrence of that model on the profile regardless
+of effort or settings. The inventory for usage windows is the union of
+models referenced by the effective default and all role lists, including
+company-only entries, grouped by profile.
+<!-- /planned-change:review-by-another-provider -->
 
 A new start or generation selects for the
 applicable role. Continuing a session or reconciling an uncertain native

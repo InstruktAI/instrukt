@@ -38,6 +38,7 @@ worker sessions and recovery, and keep ownership clear until a grounded handoff.
   briefs (such as `builder` or `planner`) remain free to carry orchestration
   direction.
 
+<!-- planned-change:review-by-another-provider -->
 The person configuring a role weighs performance and cost. The parent or
 orchestrator takes the first available candidate in the role's configured
 order in `~/.instrukt/agents.yaml`. The assignment carries the selected
@@ -46,6 +47,17 @@ native session creation (`instrukt todo attempt --not-started`) permits fallback
 to the next available entry in the configured order; an ambiguous native start
 retains its attempt identity for reconciliation rather than starting a
 duplicate session.
+<!-- change:review-by-another-provider -->
+The person configuring a role weighs performance and cost. The assignment
+carries the first available candidate in the role's configured order in
+`~/.instrukt/agents.yaml`, with its profile, model, effort and native options.
+For a role that checks work your own provider comes last in that order
+(`general/principle/verification-independence`). Procedures supply the role. A
+proven rejection before native session creation
+(`instrukt todo attempt --not-started`) permits fallback to the next available
+entry in that order; an ambiguous native start retains its attempt identity for
+reconciliation rather than starting a duplicate session.
+<!-- /planned-change:review-by-another-provider -->
 
 ### Review Quality Gate (Orchestrator-Owned)
 
@@ -100,6 +112,7 @@ workflow policy; the record supplies facts rather than a stored phase machine.
 
 #### Continuing vs. Starting Fresh
 
+<!-- planned-change:review-by-another-provider -->
 - **Reserve every new round first:** Start every new round with
   `instrukt todo attempt`, which reports any retained `prior_session` and the
   resolved model selection for that role.
@@ -132,6 +145,41 @@ workflow policy; the record supplies facts rather than a stored phase machine.
   stamp or bounded recovery on a stopped turn), continue directly on that active
   attempt through the configured child-messaging instruction without reserving a
   new attempt.
+<!-- change:review-by-another-provider -->
+- **Reserve every new round first:** Start every new round with
+  `instrukt todo attempt`, which reports any retained `prior_session` and the
+  resolved model selection for that role.
+- **Continue (`attempt` → `bind` → configured child-messaging instruction):**
+  Record `instrukt todo bind` for the new attempt against `prior_session` and
+  the recorded shared placement **before** sending the new brief through the
+  configured child-messaging instruction. A round is continued, never started
+  fresh, whenever `prior_session` is present, reachable on the same runtime,
+  matches the resolved selection (for a finding-closure re-check: runs on any
+  available candidate of the reviewer's role, whichever one the order now puts
+  first), and can be continued by the current orchestrator with native result
+  delivery back to this orchestrator (not bound to a former claim holder), and
+  the round is one of (`general/principle/session-lifecycle`):
+  - A follow-up round of a producer (`architect`, `planner`, `builder`).
+  - A finding-closure re-check of a reviewer (`prd-reviewer`,
+    `architecture-reviewer`, `plan-reviewer`, `build-reviewer`) where **all**
+    target changes address only that reviewer's findings (no unrelated changes,
+    substantive scope rewrite, or design rewrite) and the review loop is not
+    deadlocked. Its brief carries the re-review coordinates named under
+    Dispatch Rules.
+- **Start fresh (`attempt` → configured delegation instruction → `bind`):**
+  Every other admitted new round starts fresh — delegate through the configured
+  delegation instruction and immediately record `instrukt todo bind` with the
+  new native child id and any recorded placement. This is the default for
+  attempt 1, roles outside the continuation lists above,
+  a confirmed unusable or former-orchestrator `prior_session`
+  (chosen before binding), a selection the continue rule no longer admits, any
+  reviewer target change that includes unrelated edits or a substantive scope or
+  design rewrite, and a deadlocked review loop.
+- **Mid-attempt recovery:** While an attempt is still active (such as a missing
+  stamp or bounded recovery on a stopped turn), continue directly on that active
+  attempt through the configured child-messaging instruction without reserving a
+  new attempt.
+<!-- /planned-change:review-by-another-provider -->
 
 ### Terminal Child Cleanup
 

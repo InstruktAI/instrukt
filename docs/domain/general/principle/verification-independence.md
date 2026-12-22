@@ -26,6 +26,25 @@ result carries no information about correctness — only about consistency.
 The question is therefore never _are there checks?_ but _where did the standard
 come from?_
 
+<!-- planned:review-by-another-provider -->
+### Who checks
+
+Work is checked by another agent than the one that made it, from another
+provider whenever one is available. The provider is the company that makes the
+model, whichever app or account runs it. In a todo the todo's owner is the
+maker of all its work, whoever it had write a part.
+
+An independent agent matters most; another provider is a welcome addition,
+because models of one provider tend to miss the same things. When the maker's
+provider is the only one listed or available, it does the check. No check is
+held up or left out over the provider.
+
+The person keeps one preferred order for each role. For a check, the maker's
+provider moves to the end of that order and the rest stays as it is. An unknown
+maker changes nothing. A re-check of the same work stays with the checker that
+gave the earlier verdict.
+<!-- /planned:review-by-another-provider -->
+
 ## Rationale
 
 Three forces make self-authored verification fail, and none of them is a defect

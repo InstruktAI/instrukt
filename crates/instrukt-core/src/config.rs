@@ -56,6 +56,7 @@ mod _thread_retention;
 mod _tunnel;
 mod _url;
 mod _validate;
+mod _vendor;
 mod _webhooks;
 
 use std::path::{Path, PathBuf};
@@ -65,6 +66,7 @@ pub use _agents::{
     Profile, RoleCandidate, RoleSelection, SHIPPED_AGENTS, TODO_OWNER_ROLE,
 };
 pub use _agents_file::{agents_revision, agents_value, patch_agents};
+pub use _vendor::ModelVendor;
 
 pub use _admitted::{
     AdmissionError, Admitted, AdmittedCompany, AdmittedProject, AdmittedSecrets, Candidate,

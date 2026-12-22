@@ -24,10 +24,18 @@ is the default parent and orchestrator; the next is its fallback. Claude is
 preferred as that parent and orchestrator. Codex is the other frontier model
 and its fallback.
 
+<!-- planned-change:review-by-another-provider -->
 Automation follows the declared order mechanically, taking the first agent
 that is available; how availability is established is the configuration's and
 the runner's concern. Composing and maintaining the order is judgment: the
 profiles inform that judgment, rather than supplying a scoring algorithm.
+<!-- change:review-by-another-provider -->
+Automation follows the declared order mechanically, taking the first agent
+that is available; how availability is established is the configuration's and
+the runner's concern. For a role that checks work, the maker's provider goes
+last in that order (`general/principle/verification-independence`). Composing and maintaining the order is judgment: the
+profiles inform that judgment, rather than supplying a scoring algorithm.
+<!-- /planned-change:review-by-another-provider -->
 
 The shipped role map preserves a cross-model pattern: authors prefer Claude,
 reviewers prefer Codex. Defaults cover every harness T3 builds in, including

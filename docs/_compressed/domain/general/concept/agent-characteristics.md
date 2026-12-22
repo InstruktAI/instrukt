@@ -1,11 +1,11 @@
 ---
-source_sha256: a8d16db343ec2056391306858e531a382768bb245725904b893240147ddf1dd4
-model: gpt-6.3-astra
+source_sha256: fe6aa995997e4aa1c204d21bb0cf8609c2eb00065c852b01abdaab1baa53a9f5
+model: claude-opus-5-6
 ---
 - role mapping = model choice by role with default for unlisted roles, independent of procedures; profiles identify existing runtime provider instances; each role orders candidates with profile, model, effort and applicable native options; startable profiles distinct from CLIs receiving deployed instructions.
 - MUST select by availability -> performance for work -> cost; API-billed CLIs after suitable subscription-backed ones; strongest available parent/orchestrator, next fallback -- weak results cost work, API costs marginal.
 - PREFER Claude parent/orchestrator, Codex other frontier and fallback; shipped authors prefer Claude, reviewers Codex; defaults cover every T3 built-in harness including capable inexpensive/open-model routes; orders = user-owned heuristics, no special DeepSeek fallback.
-- MUST automate first available in declared order mechanically; availability = configuration and runner concern; composing/maintaining order = judgment from profiles, not scoring algorithm.
+- MUST automate first available in declared order mechanically, maker's provider last for a role that checks work (`general/principle/verification-independence`); availability = configuration and runner concern; composing/maintaining order = judgment from profiles, not scoring algorithm.
 - NEVER infer model capability or cost from CLI name; billing = configured access route, not immutable CLI property; keep unknown strengths, weaknesses and billing explicit.
 - Claude / Claude Code (Anthropic) = strong architecture, oversight, review, preparation, general reasoning, system design, policy interpretation, codebase navigation, multi-step orchestration; weak frontend/UI and creative visual work; analytical, structured, coherence-seeking; subscription via subscription | API-billed via API key; typical first, default parent/orchestrator.
 - Codex (OpenAI) = strong backend, thorough coverage, meticulous implementation, exhaustive analysis, contract integrity, alternative views, edge cases; preferred root-cause diagnosis -- exhaustive path-walking and skepticism beyond first plausible explanation; may over-engineer, rigid structure; methodical, skeptical, finds missed issues; subscription through ChatGPT plan, check billing for other login routes; typical second/fallback.

@@ -117,6 +117,11 @@ impl Reviewed {
     /// head when it exists), pushes it and moves the branch on the fake;
     /// returns the new head.
     pub fn push(&self, branch: &str, file: &str) -> String {
+        self.push_as(branch, file, "")
+    }
+
+    /// As [`Reviewed::push`], its commit message ending in `trailers`.
+    pub fn push_as(&self, branch: &str, file: &str, trailers: &str) -> String {
         let exists = !self
             .repo
             .git(["branch", "--list", branch])
@@ -128,7 +133,7 @@ impl Reviewed {
             self.repo.git(["checkout", "--quiet", "-b", branch, "main"]);
         }
         self.repo.write(file, &format!("{branch} {file}\n"));
-        let head = self.repo.commit(&format!("feat: {file}"));
+        let head = self.repo.commit(&format!("feat: {file}\n\n{trailers}"));
         self.repo.git(["push", "--quiet", "origin", branch]);
         self.repo.git(["checkout", "--quiet", "main"]);
         self.github.set_branch(REPOSITORY, branch, &head).unwrap();

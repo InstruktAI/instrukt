@@ -49,6 +49,38 @@ neither the role nor `default.candidates` lists a choice for any of the home's
 profiles, the candidate list for that home and role is empty. A home without an
 account order uses ordinary selection.
 
+<!-- planned:review-by-another-provider -->
+### Order for a role that checks work
+
+Work is checked by another provider than the one that made it whenever one is
+available (`general/principle/verification-independence`). A new selection for
+a role that checks work takes that role's candidates, moves those whose vendor
+made the work to the end, and walks the result like any other order. The moved
+candidates keep their order among themselves, as do the others. No candidate is
+left out, so the maker's vendor does the check when no other is listed or
+available. The vendor is the company that makes a model, apart from the
+profile, provider instance and harness that reach it.
+
+| Question | Answer |
+| --- | --- |
+| Which roles check work | Those whose `can` names the `review` bundle (`project/instrukt/spec/feature/configuration/roles-and-capabilities`). Every other start keeps the plain order. |
+| Whose model a candidate is | The company its model name shows by family, such as `opus`, `gpt` or `gemini`; else the name's `vendor/` prefix; else the company whose own models the harness serves. |
+| Who made a todo's work | The session that reserves the attempt, which holds the todo's claim. |
+| Who made commits the runner has reviewed | The sessions named in the `Session:` trailers of the commits from the requested base to the requested head. |
+| Who made commits an agent has reviewed | The session that runs `instrukt agents select`. |
+| Several makers | Each of their vendors moves to the end. |
+| An unknown maker | It moves nothing. A maker's session that cannot be read, or whose model and provider say nothing, is logged as `work_maker_unknown` and the start goes on. |
+
+A maker's vendor is the one of the model its session runs on when the checker is
+selected. instrukt derives it at that moment: no setting, stored fact or
+argument carries it. A continued session keeps the selection it has
+(`project/instrukt/spec/feature/runner/session-continuity`).
+
+`instrukt agents select <role>` prints the choice a native start of the role
+takes now, as a native assignment carries it: profile, kind, provider instance,
+model, effort and native options. It reserves and records nothing.
+<!-- /planned:review-by-another-provider -->
+
 ### Shipped defaults and upgrades
 
 Preparing a task can select a session. Executing it preserves that
@@ -127,6 +159,25 @@ And the second starts with its shipped choice
 ```
 
 ### UC-AS5: Check a harness before creating a thread and contain quota marking (retired)
+
+<!-- planned:review-by-another-provider -->
+### UC-AS6: Have work checked by another provider than made it
+
+```gherkin
+Given a person lists reviewers in one order that starts with the provider the todo's owner runs on
+When the owner has its work checked
+Then the check starts with the first listed reviewer of another provider
+And with no other provider available, the owner's own provider does the check
+And a role that makes work still starts with the first choice listed
+```
+<!-- /planned:review-by-another-provider -->
+
+<!-- planned:review-by-another-provider -->
+## Known caveats
+
+- A session reports the model it runs on now. After its model changes, that can
+  be of another vendor than the model that made the work.
+<!-- /planned:review-by-another-provider -->
 
 ## See Also
 
