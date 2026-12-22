@@ -504,8 +504,8 @@ knowledge and never published.
   no session identity. A marker grants no authority. When the writing session
   wants the answer brought back, the marker also names that session, and the
   core believes the name only when the marker was made for that session. A
-  connector declares whether it can show both the post and that name to the
-  conversation in which the answer arrives.
+  connector that can start a conversation with a member also offers its post,
+  marker included, as an earlier message when the member writes back.
 - **Sources of earlier records.** The same transient selection accepts a
   finite range supplied by a connector or records read in pages. The scope
   is the actual provider conversation even when sessions are shared. The

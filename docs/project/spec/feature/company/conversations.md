@@ -205,6 +205,12 @@ independent of admission. With neither boundary the most recent preceding
 discussion is eligible. Surrounding discussion from outside this conversation
 cannot close the window.
 
+A question whose answer another session waits for (`--reply-to-me`, below)
+stays eligible behind the receiving session's own later posts, up to the
+previous addressed message. A reminder or a reply posted in between therefore
+does not hide it. The core looks past those posts for such questions only, at
+no more records than the connector's limit.
+
 The core excludes posts identified as the receiving session's own, even in
 surrounding discussion. Two sessions can post through the same account. A post
 from another session remains eligible, including when a new session receives
@@ -483,17 +489,14 @@ no separate messaging queue or local outbox
 - **Asking a person something (`instrukt company message --to <target> --text <text> --reply-to-me`):**
   The message also carries the address of the calling session. The person sees
   an ordinary message and answers it like any other, in their own conversation.
-  That conversation's agent sees which session waits for the answer
-  (`answer=<session>` on the agent post in the context envelope), decides
-  whether the person's message answers the question, and if so passes the
-  answer to that session through the runtime
-  (`company/procedure/assistance`). instrukt itself forwards nothing. The core
-  shows a session as waiting only when the post's authorship marker was made
-  for that same session. The mark accompanies the post while the post is part
-  of the context, so normally with the person's first message after it.
-  Refused before anything is posted when there is no calling session, together
-  with `--at`, and on a connector that does not show the person's agent the
-  earlier message and its mark. Slack supports it.
+  The question accompanies their first addressed message after it, marked with
+  the session that waits (`answer=<session>` on the agent post in the context
+  envelope). The core shows a session as waiting only when the post's
+  authorship marker was made for that same session. instrukt forwards nothing;
+  what the agent there does with the mark is `company/procedure/assistance`.
+  All of this lives in the conversation core and is the same on every
+  connector: whoever can be messaged can be asked. Refused before anything is
+  posted when there is no calling session or together with `--at`.
 - **Native scheduled chat messages (`instrukt company message [--company <company> --connector <connector>] --to <target> --text <text> --at <ISO-8601>`, `instrukt company scheduled list [--company <company> --connector <connector>] [--to <target>]`, and `instrukt company scheduled cancel [--company <company> --connector <connector>] --id <id> [--conversation <conversation>]`):**
   When `--at <ISO-8601>` is supplied on `instrukt company message`, the command
   schedules a single verbatim message directly with the resolved connector's
@@ -911,15 +914,16 @@ When a later message waits past the grace threshold behind an actually running t
 Then the waiting state and native status surface on the operator status surface without opening an unavailable outage for the member
 ```
 
-### UC-CV33: Ask a person something and get the answer back
+### UC-CV33: Ask a colleague something and get the answer back
 
 ```gherkin
-Given a session sends a company member a question with `--reply-to-me`
-When the member answers in their own conversation
-Then that conversation's agent sees the question, the answer, and which session waits for it
-And a message sent without `--reply-to-me` names no waiting session
-But when the call comes from outside a session, is combined with `--at`, or uses a connector that cannot bring an answer back
-Then the command is refused and nothing is posted
+Given a member has their company's agent ask a colleague a question
+And the agent asks for the answer to come back to the member's conversation
+When the colleague answers in their own conversation
+Then the agent there receives the answer together with the question and learns which conversation waits for it
+And that also holds when it posted something else there after the question
+But an ordinary message to the colleague names no waiting conversation
+And a question that no conversation waits for, or that is scheduled for later, is refused and nothing is sent
 ```
 
 ## Known caveats
@@ -937,6 +941,11 @@ Then the command is refused and nothing is posted
   uses `instrukt company message` strictly within the session's own company and
   connector. The direct messages instrukt sends about a person's sign-ins remain
   instrukt's own, not the agent's.
+- An answer can be passed on only to a session that the runtime of the
+  person's own conversation can reach. A question asked from another runtime
+  environment is marked the same way, but its answer cannot be brought back.
+- In a channel, the answer to a question (`--reply-to-me`) reaches the agent
+  only when the message addresses it, like any other message there.
 - A conversation session loads its procedure, and its agent program reads
   the company's knowledge from the home's committed `AGENTS.md`, when the
   session starts. A later change to either

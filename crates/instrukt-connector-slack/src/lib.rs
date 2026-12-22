@@ -1071,10 +1071,6 @@ impl Connector for Slack {
         _targets::resolve_target(self, spec).await
     }
 
-    fn brings_answers_back(&self) -> bool {
-        true
-    }
-
     fn supports_scheduled_messages(&self) -> bool {
         true
     }

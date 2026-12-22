@@ -1,0 +1,13 @@
+---
+source: crates/instrukt-cli/tests/cases/conversations.rs
+assertion_line: 5242
+expression: "format!(\"[outside-session]\\n{}\\n[with-at]\\n{}\",\nString::from_utf8_lossy(&outside.get_output().stderr).trim(),\nString::from_utf8_lossy(&scheduled.get_output().stderr).trim(),)"
+---
+[outside-session]
+instrukt: conversation: --reply-to-me needs a conversation to bring the answer to; run it from an agent session
+[with-at]
+error: the argument '--reply-to-me' cannot be used with '--at <ISO-8601>'
+
+Usage: instrukt company message --to <TARGET> --text <TEXT> --reply-to-me
+
+For more information, try '--help'.

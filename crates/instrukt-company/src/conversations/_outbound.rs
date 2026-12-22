@@ -731,12 +731,6 @@ pub fn send_outreach(
         ));
     }
     let resolved_conn = open_outreach_connector(ctx, "company.message")?;
-    if request.reply_to_me && !resolved_conn.client.brings_answers_back() {
-        return Err(ConversationError::Refused(format!(
-            "connector `{}` cannot bring an answer back; send the message without --reply-to-me",
-            resolved_conn.connector
-        )));
-    }
     let resolved = instrukt_outside::runtime::block_on(resolved_conn.client.resolve_target(&spec))
         .map_err(|err| ConversationError::Refused(err.to_string()))?
         .map_err(|err| ConversationError::Refused(err.to_string()))?;

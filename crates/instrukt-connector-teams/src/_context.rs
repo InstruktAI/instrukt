@@ -37,8 +37,13 @@ const CHAT_PAGE_SIZE: usize = 50;
 /// Encode a [`PostOrigin`] into an opaque, non-visible Adaptive Card
 /// `TextBlock.id` value shared between discussion capture and outbound replies.
 pub fn encode_post_origin_id(origin: &PostOrigin) -> String {
+    let answer = origin
+        .answer_to
+        .as_ref()
+        .map(|session| format!(":{session}"))
+        .unwrap_or_default();
     format!(
-        "{ORIGIN_ID_PREFIX}v{}:{}:{}",
+        "{ORIGIN_ID_PREFIX}v{}:{}:{}{answer}",
         origin.version, origin.nonce, origin.digest
     )
 }
@@ -51,7 +56,8 @@ pub fn decode_post_origin_id(id: &str) -> Option<OriginEvidence> {
         Some(r) => r,
         None => return Some(OriginEvidence::Malformed(OriginMalformed::InvalidVersion)),
     };
-    let mut parts = rest.split(':');
+    // The waiting session comes last and contains colons itself.
+    let mut parts = rest.splitn(4, ':');
     let Some(ver_str) = parts.next() else {
         return Some(OriginEvidence::Malformed(OriginMalformed::MissingPayload));
     };
@@ -64,9 +70,7 @@ pub fn decode_post_origin_id(id: &str) -> Option<OriginEvidence> {
     let Some(digest) = parts.next() else {
         return Some(OriginEvidence::Malformed(OriginMalformed::MissingPayload));
     };
-    if parts.next().is_some() {
-        return Some(OriginEvidence::Malformed(OriginMalformed::InvalidDigest));
-    }
+    let answer_to = parts.next().map(str::to_owned);
     if nonce.is_empty() {
         return Some(OriginEvidence::Malformed(OriginMalformed::InvalidNonce));
     }
@@ -77,7 +81,7 @@ pub fn decode_post_origin_id(id: &str) -> Option<OriginEvidence> {
         version,
         nonce: nonce.to_owned(),
         digest: digest.to_owned(),
-        answer_to: None,
+        answer_to,
     }))
 }
 

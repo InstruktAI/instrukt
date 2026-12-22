@@ -208,16 +208,13 @@ pub trait Connector: Send + Sync {
     }
     /// Resolve a target address (`email`, `#channel`, or raw conversation id)
     /// to an opaque provider conversation destination within this connector.
+    /// A connector that resolves a member can start a conversation with them:
+    /// what it posts there with [`Connector::answer`], marker included, it also
+    /// offers as an earlier message when the member writes back.
     async fn resolve_target(&self, _spec: &TargetSpec) -> Result<ResolvedTarget, TargetError> {
         Err(TargetError::Provider(ConnectorError::new(
             "this connector does not support direct outreach",
         )))
-    }
-    /// Whether a direct message and the wish to have its answer brought back
-    /// (`PostOrigin::answer_to`) both show up as context when the member
-    /// answers it.
-    fn brings_answers_back(&self) -> bool {
-        false
     }
     /// Whether this connector supports native scheduled chat messages.
     fn supports_scheduled_messages(&self) -> bool {

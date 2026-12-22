@@ -63,6 +63,8 @@ pub(super) struct CoreContextSelector<'a> {
     seen_ids: HashSet<String>,
     /// The session waiting for the answer to a taken post, by message id.
     answers: HashMap<String, String>,
+    /// Records passed over since the receiving session's own latest post.
+    passed_over: Option<usize>,
 }
 
 impl<'a> CoreContextSelector<'a> {
@@ -75,6 +77,7 @@ impl<'a> CoreContextSelector<'a> {
             stopped: false,
             seen_ids: HashSet::new(),
             answers: HashMap::new(),
+            passed_over: None,
         }
     }
 
@@ -86,12 +89,28 @@ impl<'a> CoreContextSelector<'a> {
         self.left_out
     }
 
-    fn note_answer_address(&mut self, fact: &EarlierFact<'_>) {
-        if let (true, Some(id), OriginEvidence::Present(origin)) = (fact.own, fact.id, fact.origin)
-            && let Some(session) =
+    /// The session waiting for the answer to this post of the connector's own
+    /// account.
+    fn waiting_session(&self, fact: &EarlierFact<'_>) -> Option<SessionRef> {
+        match fact.origin {
+            OriginEvidence::Present(origin) if fact.own => {
                 answer_address(origin, self.scope.company.as_str(), self.scope.connector)
-        {
-            self.answers.insert(id.to_owned(), session.to_string());
+            }
+            _ => None,
+        }
+    }
+
+    /// Pass over one record behind the receiving session's own latest post,
+    /// looking for a question whose answer another session waits for, and no
+    /// further than the delivery limit.
+    fn pass_over(&mut self) -> ContextDecision {
+        let passed = self.passed_over.map_or(0, |n| n.saturating_add(1));
+        self.passed_over = Some(passed);
+        if self.limit.is_none_or(|limit| passed < limit) {
+            ContextDecision::Skip
+        } else {
+            self.stopped = true;
+            ContextDecision::Stop
         }
     }
 
@@ -161,9 +180,12 @@ impl ContextSelector for CoreContextSelector<'_> {
         let from_receiving_session = self.is_from_receiving_session(fact);
         match fact.scope {
             ContextScope::Conversation => {
-                if from_receiving_session || fact.addressed {
+                if fact.addressed {
                     self.stopped = true;
                     return ContextDecision::Stop;
+                }
+                if from_receiving_session {
+                    return self.pass_over();
                 }
             }
             ContextScope::Surrounding => {
@@ -172,9 +194,15 @@ impl ContextSelector for CoreContextSelector<'_> {
                 }
             }
         }
+        let waiting = self.waiting_session(fact);
+        if self.passed_over.is_some() && waiting.is_none() {
+            return self.pass_over();
+        }
         if self.limit.is_none_or(|limit| self.taken < limit) {
             self.taken = self.taken.saturating_add(1);
-            self.note_answer_address(fact);
+            if let (Some(id), Some(session)) = (fact.id, waiting) {
+                self.answers.insert(id.to_owned(), session.to_string());
+            }
             ContextDecision::Take
         } else {
             self.left_out = true;
@@ -380,7 +408,7 @@ mod tests {
         let receiver: SessionRef = "t3:sess-recv".parse().unwrap();
         let own_origin = create_post_origin("acme", "teams", &receiver).unwrap();
         // Newest-first stream: m5, m4 after receiver's post m3 (after prior addressed m2, m1).
-        // Limit is 5 (room to spare): cuts at m3, stops scanning before m2/m1.
+        // Limit is 5 (room to spare): cuts at m3, stops scanning at m2.
         let conn = MemoryConnector::new(
             5,
             vec![
@@ -448,7 +476,83 @@ mod tests {
         assert_eq!(ids(&captured), vec![Some("m4"), Some("m5")]);
         assert!(!captured.accompanying.left_out);
         assert_eq!(captured.accompanying.limit, Some(5));
-        assert_eq!(conn.inspected.load(Ordering::SeqCst), 3);
+        assert_eq!(conn.inspected.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn a_question_stays_visible_behind_the_receivers_own_later_posts() {
+        let company = ProjectSlug::parse("acme").unwrap();
+        let receiver: SessionRef = "t3:sess-recv".parse().unwrap();
+        let asker: SessionRef = "t3:sess-asks".parse().unwrap();
+        let post = |id: &'static str, session: &SessionRef, asks: bool, sec| {
+            let mut origin = create_post_origin("acme", "slack", session).unwrap();
+            origin.answer_to = asks.then(|| session.to_string());
+            candidate(
+                Some(id),
+                "office",
+                true,
+                OriginEvidence::Present(origin),
+                false,
+                ContextScope::Conversation,
+                sec,
+            )
+        };
+        let said = |id: &'static str, addressed, sec| {
+            candidate(
+                Some(id),
+                "Ada",
+                false,
+                OriginEvidence::Absent,
+                addressed,
+                ContextScope::Conversation,
+                sec,
+            )
+        };
+        let seen = async |limit, stream| {
+            let conn = MemoryConnector::new(limit, stream);
+            let captured = capture(
+                &conn,
+                CaptureScope {
+                    company: &company,
+                    connector: "slack",
+                    conversation: "conv-question",
+                    message: "m9",
+                    receiving_session: Some(&receiver),
+                },
+                "trigger",
+                RequestContext::default(),
+            )
+            .await
+            .unwrap();
+            let messages: Vec<_> = captured
+                .accompanying
+                .messages
+                .iter()
+                .map(|m| (m.id.clone().unwrap(), m.answer_to.clone()))
+                .collect();
+            (messages, conn.inspected.load(Ordering::SeqCst))
+        };
+        let question = ("m4".to_owned(), Some("t3:sess-asks".to_owned()));
+        // m8 discussion; m7 and m5 the receiver's own posts; m6 another
+        // session's plain post; m4 the question; m3 the previous addressed
+        // message; m2 an older question the receiver has already seen.
+        let stream = || {
+            vec![
+                said("m8", false, 8),
+                post("m7", &receiver, false, 7),
+                post("m6", &asker, false, 6),
+                post("m5", &receiver, false, 5),
+                post("m4", &asker, true, 4),
+                said("m3", true, 3),
+                post("m2", &asker, true, 2),
+            ]
+        };
+        assert_eq!(
+            seen(9, stream()).await,
+            (vec![question, ("m8".to_owned(), None)], 6)
+        );
+        // The search ends after as many records as the limit allows.
+        assert_eq!(seen(2, stream()).await, (vec![("m8".to_owned(), None)], 4));
     }
 
     #[tokio::test]
