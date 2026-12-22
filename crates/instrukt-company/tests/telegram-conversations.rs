@@ -11,7 +11,6 @@
 use std::collections::VecDeque;
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -453,31 +452,10 @@ fn write_file_mkdir(path: &Path, data: &[u8]) -> TestResult {
 
 fn git_init_commit(dir: &Path) -> TestResult {
     if !dir.join(".git").exists() {
-        let status = Command::new("git")
-            .args(["init", "-q", "-b", "main"])
-            .current_dir(dir)
-            .status()?;
-        assert!(status.success());
+        instrukt_test_support::repo::git(dir, ["init", "--quiet", "--initial-branch=main"])?;
     }
-    let status = Command::new("git")
-        .args(["add", "-A"])
-        .current_dir(dir)
-        .status()?;
-    assert!(status.success());
-    let status = Command::new("git")
-        .args([
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.test",
-            "commit",
-            "-q",
-            "-m",
-            "init",
-        ])
-        .current_dir(dir)
-        .status()?;
-    assert!(status.success());
+    instrukt_test_support::repo::git(dir, ["add", "--all"])?;
+    instrukt_test_support::repo::git(dir, ["commit", "--quiet", "-m", "commit fixture"])?;
     Ok(())
 }
 
