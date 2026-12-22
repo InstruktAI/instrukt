@@ -618,6 +618,7 @@ the destination and provider registration in
 that request only. Event reaction placement is independent. A connector
 that opens its own connection requires no route.
 
+<!-- planned-change:native-cloudflared-tunnel-service -->
 Global-only `ingress.tunnel` configures an isolated Linux ingress guest's
 outbound-only Cloudflare Tunnel
 (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`):
@@ -629,6 +630,17 @@ outbound-only Cloudflare Tunnel
   container image reference with an explicit non-`:latest` tag or digest.
 - `ingress.tunnel.metrics_port` (optional): non-zero loopback (`127.0.0.1`)
   port for `cloudflared` readiness checks (`GET /ready`).
+<!-- change:native-cloudflared-tunnel-service -->
+Global-only `ingress.tunnel` configures a designated computer's native
+outbound-only Cloudflare Tunnel service
+(`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`):
+
+- `ingress.tunnel.token` (required): exact `${NAME}` reference resolved from
+  the machine's owner-only `~/.instrukt/secrets.env` (never a literal value;
+  literal values are rejected by validation and redacted in effective display).
+- `ingress.tunnel.metrics_port` (optional): non-zero loopback (`127.0.0.1`)
+  port for `cloudflared` readiness checks (`GET /ready`).
+<!-- /planned-change:native-cloudflared-tunnel-service -->
 
 `ingress.tunnel` requires `ingress.computer`, `ingress.port` (TCP port
 `1..=65535`, matching `--receiver-port` on `instrukt ingress provision`,
@@ -933,6 +945,17 @@ in memory on diagnostic reads (`instrukt config validate`). On the current
 global schema, a bare single-endpoint mapping for a capability-free
 `llm.<purpose>` fails validation and atomic configuration writes as an invalid
 value.
+
+<!-- planned:native-cloudflared-tunnel-service -->
+The global schema's forward conversion to v19 (`GLOBAL_SCHEMA_VERSION` in
+`crates/instrukt-core/src/config/_schema.rs`, with the conversion step in
+`crates/instrukt-core/src/config/_migrate.rs`; project and company schema
+versions are unchanged) strips the retired `ingress.tunnel.image` key when
+present while preserving `ingress.tunnel.token`, `ingress.tunnel.metrics_port`,
+and every unrelated setting (`sdlc/policy/backward-compatibility-hygiene`). On
+v19, `ingress.tunnel.image` fails validation and atomic configuration writes as
+an unknown key.
+<!-- /planned:native-cloudflared-tunnel-service -->
 
 ### Environment
 

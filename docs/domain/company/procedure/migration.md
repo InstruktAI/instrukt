@@ -26,6 +26,7 @@ Move one hosted company cleanly from a source host box to a destination host box
    - **State-bundle migration (default; works across `arm64` <-> `x86_64` and across Lima/Incus backends):** Provision a fresh Linux guest for `<key>` on the destination host box following `company/procedure/hosting` (Steps 1–3, including isolation proof, plus installing Docker, `instrukt`, the runtime, and agent CLIs from Step 4). Do **not** run `instrukt install` with company connectors or start the runner/runtime yet.
    - **Same-architecture, same-backend image clone (optional shortcut):** Permitted only when both host boxes share the same CPU architecture and guest backend (such as Apple Silicon Lima -> Apple Silicon Lima, or matching-arch Incus -> Incus). Do **not** export or import the image until Step 2 quiesces and disables the source guest, and keep imported guest services stopped until Step 5 verifies the source remains durably inactive.
 
+<!-- planned-change:native-cloudflared-tunnel-service -->
 2. **Quiesce and disable the source guest (mandatory single cut point for both modes).**
    - While still live, do a quick warm check that destination prerequisites and any required backup credentials / age private identity are on hand to keep downtime brief.
    - Stop **and disable** both the source guest's `instrukt` runner service (including its OS boot/wake-up service registrations so reboots or ticks cannot restart it) and its agent runtime service cleanly. Wait for in-flight turns to drain or stop, and verify no `instrukt` runner, connector, or agent runtime process is running inside the source guest (`general/principle/grounding`).
@@ -39,6 +40,21 @@ Move one hosted company cleanly from a source host box to a destination host box
      concurrently to the same Cloudflare Tunnel. Because the tunnel runs under
      Docker `--restart unless-stopped`, a stopped container stays stopped across
      daemon or guest restarts until explicitly started again on rollback.
+<!-- change:native-cloudflared-tunnel-service -->
+2. **Quiesce and disable the source guest (mandatory single cut point for both modes).**
+   - While still live, do a quick warm check that destination prerequisites and any required backup credentials / age private identity are on hand to keep downtime brief.
+   - Stop **and disable** both the source guest's `instrukt` runner service (including its OS boot/wake-up service registrations so reboots or ticks cannot restart it) and its agent runtime service cleanly. Wait for in-flight turns to drain or stop, and verify no `instrukt` runner, connector, or agent runtime process is running inside the source guest (`general/principle/grounding`).
+   - Do **not** delete the source guest; keep it stopped and disabled as the pre-cutover rollback point.
+
+   - **Outbound public ingress quiesce (when `ingress.tunnel` is configured):**
+     Before final state capture or image export in either transfer mode, stop
+     and disable the source guest's owned `cloudflared` service
+     (`systemctl --user disable --now instrukt-tunnel.service` on Linux, or
+     `launchctl unload` on macOS) and verify it is inactive (`systemctl --user
+     is-active instrukt-tunnel.service` reports inactive and no `cloudflared`
+     process runs) so source and destination guests never attach concurrently
+     to the same Cloudflare Tunnel and reboots cannot restart the source tunnel.
+<!-- /planned-change:native-cloudflared-tunnel-service -->
 
 3. **Finalize git work and capture the quiesced source state (from the single cut point).**
    - **Final git check (both modes):** With the source guest stopped from making new writes, inspect `~/.instrukt/companies/<key>/` and every repository under `projects/`. Commit and push any wanted work (or confirm with the company owner what uncommitted work may be discarded), and record all repository remote URLs and HEAD commits.
@@ -54,6 +70,7 @@ Move one hosted company cleanly from a source host box to a destination host box
    - **Runtime data and provider logins:** Place the transferred runtime data directory and provider CLI login directories into the destination guest with preserved owner-only permissions.
    - **Reconstruct git checkouts without overwriting local files:** Clone the company repository (carrying committed `company.yaml`) and project repositories to their target HEADs into clean staging paths or initialize remotes cleanly so restored gitignored local files (`secrets.env`, `.instrukt/`) inside `~/.instrukt/companies/<key>/` remain intact; confirm `git status` shows clean tracked trees matching the recorded HEAD commits.
 
+<!-- planned-change:native-cloudflared-tunnel-service -->
 5. **Converge the destination guest and cut over.**
    - Re-verify on the source host box that both the source guest's `instrukt` runner (and its OS boot/wake-up registrations) and its agent runtime service remain stopped and disabled (zero chance of dual-active connectors).
    - Inside the destination guest, enable and start the agent runtime service first and confirm it is reachable locally (while the `instrukt` runner and connectors remain stopped so no company messages are handled yet).
@@ -69,6 +86,25 @@ Move one hosted company cleanly from a source host box to a destination host box
      `ingress.tunnel.ready: true` and confirm public HTTPS reachability before
      retiring the source guest. On pre-traffic rollback, stop the destination's
      tunnel container first before restarting the source guest's tunnel.
+<!-- change:native-cloudflared-tunnel-service -->
+5. **Converge the destination guest and cut over.**
+   - Re-verify on the source host box that both the source guest's `instrukt` runner (and its OS boot/wake-up registrations) and its agent runtime service remain stopped and disabled (zero chance of dual-active connectors).
+   - Inside the destination guest, enable and start the agent runtime service first and confirm it is reachable locally (while the `instrukt` runner and connectors remain stopped so no company messages are handled yet).
+   - Inside the destination guest, adopt and publish doctrine repositories (`instrukt sync`), validate configuration (`instrukt config validate`), and run `instrukt install` (which converges the runtime project against the running runtime and starts/restarts the managed runner service and connectors) followed by an installation check. Confirm zero findings.
+   - Verify `instrukt events status` reports every company connector connected and healthy. Confirm the operator's runtime environment reaches the destination guest, linking it again with a pairing code the destination guest issues where it does not, and confirm the company's own account still reaches the guest where the company holds one (`company/procedure/hosting`, Step 5).
+
+   - **Outbound public ingress cutover (when `ingress.tunnel` is configured):**
+     Before running `instrukt install` on the destination guest, confirm the
+     source guest's owned tunnel service remains stopped and disabled and native
+     `cloudflared` is on `PATH` on the destination. Running `instrukt install`
+     on the destination converges the native `cloudflared` service from the
+     backed-up `CLOUDFLARE_TUNNEL_TOKEN` and `ingress.url` with zero Cloudflare
+     DNS or host-level ingress changes; verify `instrukt events status` reports
+     `ingress.tunnel.ready: true` and confirm public HTTPS reachability before
+     retiring the source guest. On pre-traffic rollback, stop and disable the
+     destination's tunnel service first before re-enabling the source guest's
+     tunnel service.
+<!-- /planned-change:native-cloudflared-tunnel-service -->
 
 6. **Verify transferred state and live operation, then retire the source guest.**
    - Inspect transferred state on the destination guest before retiring the source: confirm prior runtime threads/projects are visible in the runtime UI, `instrukt status` is clean, and repository HEADs match Step 3.

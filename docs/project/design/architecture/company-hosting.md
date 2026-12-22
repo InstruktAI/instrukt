@@ -24,6 +24,7 @@ Defines `instrukt`'s architectural boundary with host-box company isolation: how
 | Host-side cross-company history catalog (`UC-HI5`) | `company` host catalog + `runner` read-only history search (`project/instrukt/spec/domain/company`, `project/instrukt/spec/feature/runner/history`) | Enumerates only locally accessible confined company homes on the current host; independently hosted guests hold their own `state/history.db` inside each guest with no shared multi-tenant company search bus, and remote guests reached only over runtime peer links are searched inside each guest rather than via the host catalog. |
 | Host-to-host company migration | Operator playbook (`company/procedure/migration`) composing `project/instrukt/spec/feature/runner/home-backup` | Single quiesced cutover transferring `~/.instrukt/`, runtime data, and provider CLI logins onto a freshly bootstrapped guest (or same-arch/same-backend quiesced clone) with zero dual-active connector overlap. |
 
+<!-- planned-change:native-cloudflared-tunnel-service -->
 For companies that require public HTTPS ingress (push webhooks, MCP sign-in
 returns, or embeddable public connectors), public reachability is owned jointly
 by the operator's Cloudflare account (`instrukt ingress provision` / `revoke`
@@ -34,6 +35,20 @@ sockets or host-agent tunnels are used, Cloudflare account API credentials
 remain strictly off the guest, and each company guest holds only its own scoped
 tunnel token routing exclusively to allowlisted guest loopback listeners with
 all other paths closed as 404.
+<!-- change:native-cloudflared-tunnel-service -->
+For companies that require public HTTPS ingress (push webhooks, MCP sign-in
+returns, or embeddable public connectors), public reachability is owned jointly
+by the operator's Cloudflare account (`instrukt ingress provision` / `revoke`
+run off-guest) and the guest's own native outbound-only `cloudflared` service
+managed by `instrukt install` through `systemd --user` (Linux) or `launchd`
+(macOS) (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`), so
+lean non-Docker company guests and Docker-free hosts require no Docker daemon
+for public ingress. Zero inbound ports are opened on the host box or inside the
+guest, zero host sockets or host-agent tunnels are used, Cloudflare account API
+credentials remain strictly off the guest, and each company guest holds only
+its own scoped tunnel token routing exclusively to allowlisted guest loopback
+listeners with all other paths closed as 404.
+<!-- /planned-change:native-cloudflared-tunnel-service -->
 
 ## Invariants
 

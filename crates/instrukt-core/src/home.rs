@@ -550,8 +550,8 @@ impl Home {
     }
 
     /// `~/.instrukt/state/tunnel.token` — `0600` regenerable single-token file
-    /// bind-mounted read-only into the guest's `cloudflared` container via
-    /// `--token-file` (never mounted from the full `secrets.env`).
+    /// passed to the native `cloudflared` service via `--token-file` (never
+    /// via environment variables or CLI arguments).
     pub fn tunnel_token_file(&self) -> PathBuf {
         self.state_dir().join("tunnel.token")
     }

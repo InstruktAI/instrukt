@@ -198,6 +198,10 @@ pub struct Report {
     /// The runner service, when this convergence considered it.
     #[serde(skip)]
     pub runner_service: Option<ServiceStatus>,
+    /// Secret-free outbound tunnel diagnostic status populated during
+    /// read-only convergence (`instrukt events status`).
+    #[serde(skip)]
+    pub(super) tunnel_status: Option<serde_json::Value>,
 }
 impl Report {
     pub fn healthy(&self) -> bool {
@@ -702,12 +706,14 @@ fn boot_prerequisite(request: &Request<'_>, demand: &_demand::Demand, report: &m
         (ResourceKind::Runner, "the runner service"),
         (ResourceKind::Receiver, "the receiver's socket and service"),
         (ResourceKind::Nats, "the local NATS server"),
+        (ResourceKind::Tunnel, "the outbound tunnel service"),
         (ResourceKind::WakeUp, "the minute timer"),
         (ResourceKind::BackupTimer, "the daily home backup timer"),
     ]
     .into_iter()
     .filter(|(kind, _)| {
         (*kind == ResourceKind::Runner && !demand.conversations.is_empty())
+            || (*kind == ResourceKind::Tunnel && _tunnel::designated_here(request.home))
             || _services::registered(request, *kind)
     })
     .map(|(_, unit)| unit)

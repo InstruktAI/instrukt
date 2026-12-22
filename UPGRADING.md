@@ -2,6 +2,31 @@
 
 ## 0.1.0
 
+### Native `cloudflared` tunnel service and global schema v19
+
+Outbound Cloudflare Tunnel supervision (`ingress.tunnel`) now runs the native
+`cloudflared` binary under `systemd --user` (Linux) or `launchd` (macOS)
+through `instrukt install`, retiring the Docker container supervisor and the
+`ingress.tunnel.image` key. Global `~/.instrukt/instrukt.yaml` advances from
+schema `18` to `19`, stripping `ingress.tunnel.image` automatically during
+`instrukt install` and `instrukt backup restore` while preserving
+`ingress.tunnel.token` and `ingress.tunnel.metrics_port`. In `instrukt events
+status --json`, `ingress.tunnel` replaces Docker-specific `container`,
+`container_running`, and `image` fields with `service`, `scheduler`, and
+`service_running`.
+
+On any machine that previously ran the Docker `cloudflared` tunnel container:
+
+1. **Install native `cloudflared` (`2025.4.0` or later)** onto an absolute
+   directory on `PATH` so `--token-file` is supported.
+2. **Stop and remove the previous owned Docker tunnel container** before
+   converging the native service so the old container does not hold a duplicate
+   tunnel attachment or bind-mounted metrics port:
+   `docker rm -f $(docker ps -aq --filter label=instrukt.managed=true --filter label=instrukt.resource=tunnel)`.
+3. **Converge and verify:** run `instrukt install`, then confirm
+   `instrukt install --check` and `instrukt events status` report the native
+   tunnel service running and ready (`ready: true`).
+
 ### Agent CLIs receive long documentation reads whole
 
 Agent CLIs cut long command output, so agents could miss part of a
@@ -20,7 +45,7 @@ rebased floor fails closed rather than migrating in place:
 | Owned surface | Minimum supported floor | Current schema |
 | --- | --- | --- |
 | `state/instrukt.db` | `62` (retains migrations `63`–`70`) | `70` |
-| Global `~/.instrukt/instrukt.yaml` | `17` | `18` |
+| Global `~/.instrukt/instrukt.yaml` | `17` | `19` |
 | Project `instrukt.yaml` | `8` | `9` |
 | Company `company.yaml` | `7` | `12` |
 | Dedicated help-desk store `state/helpdesk.db` | `1` (retains migrations `2`–`4`) | `4` |

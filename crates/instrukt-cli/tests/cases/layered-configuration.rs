@@ -39,7 +39,7 @@ fn public_app_configuration_does_not_resolve_private_keys() {
     assert!(github.requests().unwrap().is_empty());
 }
 
-const MACHINE: &str = "schema_version: 18\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n";
+const MACHINE: &str = "schema_version: 19\nrunner: {runtime: t3}\nagents: {}\nllm:\n  screening:\n    - url: http://127.0.0.1:1/v1\n      model: test-screener\n";
 
 // spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL1
 #[test]
@@ -47,7 +47,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
     let env = TestEnv::new();
     write_global(
         &env,
-        "schema_version: 18\nblueprint:\n  engine: machine-engine\n",
+        "schema_version: 19\nblueprint:\n  engine: machine-engine\n",
     );
     let own = project(
         &env,
@@ -69,7 +69,7 @@ fn a_project_value_overrides_the_machine_default_only_inside_that_project() {
 #[test]
 fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
     let env = TestEnv::new();
-    write_global(&env, "schema_version: 18\n");
+    write_global(&env, "schema_version: 19\n");
     let own = project(
         &env,
         "own",
@@ -93,7 +93,7 @@ fn module_switch_reads_respect_adoption_and_the_global_only_flag() {
     );
     insta::assert_snapshot!(read(&unadopted, &["config", "get", "modules.todos"]), @"false");
 
-    write_global(&env, "schema_version: 18\nmodules:\n  history: false\n");
+    write_global(&env, "schema_version: 19\nmodules:\n  history: false\n");
     insta::assert_snapshot!(read(&other, &["config", "get", "modules.history"]), @"false");
     insta::assert_snapshot!(read(&opt_in, &["config", "get", "modules.todos"]), @"true");
 }
@@ -327,7 +327,7 @@ fn a_declared_regenerable_location_outside_the_checkout_is_reported_and_withhold
 fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
     // The machine's layer an earlier instrukt wrote at its baseline schema (v17):
     // validation reads it converted and names the upgrade boundary, which
-    // brings it to the current schema (v18) with every setting kept.
+    // brings it to the current schema (v19) with every setting kept.
     let env = TestEnv::new();
     let global = "schema_version: 17\nticks: off\nrunner:\n  runtime: t3\nruntimes:\n  t3:\n    finish_thread: Settle it the machine's way.\n";
     write_global(&env, global);
@@ -339,13 +339,13 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
 
     let validated = env.run(repo.path(), ["config", "validate"]).success();
     insta::assert_snapshot!(env.normalized_stdout(&validated), @"");
-    insta::assert_snapshot!(env.normalized_stderr(&validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 17 inspected as 18; `instrukt install` converts it");
+    insta::assert_snapshot!(env.normalized_stderr(&validated), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 17 inspected as 19; `instrukt install` converts it");
 
     // Ordinary reads and ticks refuse the older global layer until `instrukt install` runs.
     let refused_get = env.run(repo.path(), ["config", "get", "ticks"]).failure();
-    insta::assert_snapshot!(env.normalized_stderr(&refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, older than the current 18; migrate it with `instrukt install`");
+    insta::assert_snapshot!(env.normalized_stderr(&refused_get), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, older than the current 19; migrate it with `instrukt install`");
     let refused_tick = env.run(repo.path(), ["tick"]).failure();
-    insta::assert_snapshot!(env.normalized_stderr(&refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, older than the current 18; migrate it with `instrukt install`");
+    insta::assert_snapshot!(env.normalized_stderr(&refused_tick), @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, older than the current 19; migrate it with `instrukt install`");
     assert_eq!(
         std::fs::read_to_string(env.instrukt_home().join("instrukt.yaml")).unwrap(),
         global
@@ -367,7 +367,7 @@ fn configuration_written_by_an_earlier_instrukt_validates_and_keeps_working() {
         .collect();
     insta::assert_json_snapshot!(notices, @r#"
     [
-      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 17 to 18"
+      "migrated [TMP]/home/.instrukt/instrukt.yaml from schema_version 17 to 19"
     ]
     "#);
     let read = |args: &[&str]| env.normalized_stdout(&env.run(repo.path(), args).success());
@@ -490,11 +490,11 @@ fn validating_configuration_written_by_a_newer_instrukt_is_refused() {
     docs render:
     stdout:
     stderr:
-    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 19 is newer than this instrukt supports (18); run `instrukt config validate --global` to see what to fix
+    instrukt: the machine configuration [TMP]/home/.instrukt/instrukt.yaml cannot be read: its schema_version 20 is newer than this instrukt supports (19); run `instrukt config validate --global` to see what to fix
     config validate --global:
     stdout:
     stderr:
-    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 19, newer than this instrukt supports (18); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
+    instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 20, newer than this instrukt supports (19); upgrade with `curl -fsSL https://github.com/InstruktAI/instrukt/releases/latest/download/install.sh | sh`
     "
     );
     assert_eq!(std::fs::read(&path).unwrap(), machine_bytes);
@@ -1140,7 +1140,7 @@ fn retiring_events_and_blueprint_rejects_current_schema_misuse() {
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
     write_global(
         &env,
-        "schema_version: 18\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n",
+        "schema_version: 19\nmodules:\n  events: true\n  blueprint: true\n  todos: true\n",
     );
     let global_findings =
         instrukt_core::config::validate(&home, &instrukt_core::config::Layer::Global).unwrap();
@@ -1161,7 +1161,7 @@ fn retiring_events_and_blueprint_rejects_current_schema_misuse() {
         env.normalized_stdout(&global_validated)
     );
 
-    write_global(&env, "schema_version: 18\n");
+    write_global(&env, "schema_version: 19\n");
     let invalid_proj = project(
         &env,
         "invalid-proj",
@@ -1194,7 +1194,7 @@ fn retiring_events_and_blueprint_rejects_current_schema_misuse() {
     // 4. Atomic configuration writes (`instrukt config patch`) refuse retired and
     // wrong-layer module keys on current-schema layers, leaving each file byte-identical.
     let global_path = env.instrukt_home().join("instrukt.yaml");
-    write_global(&env, "schema_version: 18\n");
+    write_global(&env, "schema_version: 19\n");
     let global_before = std::fs::read(&global_path).unwrap();
     let global_rev = Revision::of(&global_before).to_string();
     let global_refused = env
@@ -2116,7 +2116,7 @@ fn global_disk_headroom_floor_migrates_from_v17_and_enforces_revisioned_editing(
         .failure();
     insta::assert_snapshot!(
         env.normalized_stderr(&refused),
-        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, older than the current 18; migrate it with `instrukt install`"
+        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml has schema_version 17, older than the current 19; migrate it with `instrukt install`"
     );
     assert_eq!(std::fs::read_to_string(&global_path)?, v17);
 
@@ -2126,7 +2126,7 @@ fn global_disk_headroom_floor_migrates_from_v17_and_enforces_revisioned_editing(
         .success();
     insta::assert_snapshot!(
         env.normalized_stderr(&validated),
-        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 17 inspected as 18; `instrukt install` converts it"
+        @"instrukt: [TMP]/home/.instrukt/instrukt.yaml: schema_version 17 inspected as 19; `instrukt install` converts it"
     );
     assert_eq!(std::fs::read_to_string(&global_path)?, v17);
 

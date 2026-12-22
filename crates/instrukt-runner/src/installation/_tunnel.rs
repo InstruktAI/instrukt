@@ -1,172 +1,87 @@
-//! Guest-local outbound Cloudflare Tunnel container lifecycle
+//! Native outbound Cloudflare Tunnel service lifecycle
 //! (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`,
 //! `project/instrukt/spec/feature/runner/module-installation`).
 //!
-//! Docker with `--restart unless-stopped` is the sole tunnel supervisor on the
-//! designated Linux ingress guest. The resolved tunnel token is written only to
-//! a regenerable `0600` file (`<INSTRUKT_HOME>/state/tunnel.token`), bind-mounted
-//! read-only at `/run/cloudflared/token` with matching container UID:GID, and
-//! passed via `--token-file` — never via environment variables or CLI arguments.
+//! Supervises the native `cloudflared` binary through `installation/_services`
+//! (`systemd --user` on Linux, `launchd` on macOS). The resolved tunnel token
+//! is written only to a regenerable `0600` file
+//! (`<INSTRUKT_HOME>/state/tunnel.token`) and passed via `--token-file` — never
+//! via environment variables or CLI arguments.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use instrukt_core::config::{Env, TunnelAdmission, TunnelConfig, inspect_global_tunnel};
+use instrukt_core::config::{TunnelAdmission, TunnelConfig, inspect_global_tunnel};
 use instrukt_core::fsx;
 use instrukt_core::home::Home;
 use instrukt_core::machine::existing_machine_id;
 use instrukt_outside::http::{ClientConfig, build_direct_single_send_client, read_bounded_body};
-use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
+use super::_services::{self, ReconcileAdjustment, UnitState};
 use super::{Disposition, Report, Request, ResourceKind};
-use crate::process::Invocation;
+use crate::install::Scheduler;
 
-/// Optional environment variable overriding the `docker` executable path for
-/// deterministic testing.
-pub const DOCKER_BIN_ENV: &str = "INSTRUKT_DOCKER_BIN";
-
-const CONTAINER_TOKEN_MOUNT_PATH: &str = "/run/cloudflared/token";
-const DOCKER_CMD_TIMEOUT: Duration = Duration::from_secs(30);
 const READY_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 const READY_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_READY_BODY_BYTES: usize = 4 * 1024;
 
-const LABEL_MANAGED: &str = "instrukt.managed";
-const LABEL_RESOURCE: &str = "instrukt.resource";
-const LABEL_HOME: &str = "instrukt.home";
-const LABEL_IMAGE: &str = "instrukt.tunnel.image";
-const LABEL_METRICS_PORT: &str = "instrukt.tunnel.metrics_port";
-const LABEL_TOKEN_SHA256: &str = "instrukt.tunnel.token_sha256";
-
-/// Deterministic, home-qualified Docker container name for this home's
-/// outbound tunnel.
-pub fn container_name(home: &Home) -> String {
-    let digest = Sha256::digest(home.root().to_string_lossy().as_bytes());
-    let short = hex::encode(&digest[..4]);
-    format!("instrukt-tunnel-{short}")
-}
-
-fn docker_bin(env: &Env) -> String {
-    env.get(DOCKER_BIN_ENV)
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| "docker".to_owned())
-}
-
-fn platform_supported(env: &Env) -> bool {
-    cfg!(target_os = "linux")
-        || env
-            .get(DOCKER_BIN_ENV)
-            .is_some_and(|v| !v.trim().is_empty())
-}
+/// Minimum `cloudflared` version supporting `--token-file` for native service
+/// execution.
+const MIN_CLOUDFLARED_VERSION: &str = "2025.4.0";
 
 fn token_sha256_hex(token: &str) -> String {
     hex::encode(Sha256::digest(token.trim().as_bytes()))
 }
 
-#[derive(Debug, Deserialize)]
-struct DockerInspectEntry {
-    #[serde(rename = "State")]
-    state: DockerState,
-    #[serde(rename = "Config")]
-    config: DockerConfig,
+/// Discovers an executable `cloudflared` binary from an absolute directory on
+/// `path_env`, refusing relative PATH segments and non-executable files.
+fn find_cloudflared(path_env: &str) -> Option<PathBuf> {
+    std::env::split_paths(path_env)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("cloudflared"))
+        .find(|candidate| is_executable_file(candidate))
 }
 
-#[derive(Debug, Deserialize)]
-struct DockerState {
-    #[serde(rename = "Running", default)]
-    running: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct DockerConfig {
-    #[serde(rename = "Labels", default)]
-    labels: Option<std::collections::BTreeMap<String, String>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ContainerInspection {
-    Missing,
-    Owned {
-        running: bool,
-        image: Option<String>,
-        metrics_port: Option<String>,
-        token_sha256: Option<String>,
-    },
-    Foreign,
-    Unavailable(String),
-}
-
-fn inspect_container(home: &Home, env: &Env) -> ContainerInspection {
-    let name = container_name(home);
-    let bin = docker_bin(env);
-    let result = match Invocation::program(&bin, &["inspect", &name]).run(DOCKER_CMD_TIMEOUT) {
-        Ok(res) => res,
-        Err(error) => {
-            return ContainerInspection::Unavailable(format!(
-                "cannot invoke `{bin}` to inspect tunnel container `{name}`: {error}"
-            ));
-        }
-    };
-    if !result.success {
-        let stderr_lower = result.stderr.to_ascii_lowercase();
-        if stderr_lower.contains("no such object")
-            || stderr_lower.contains("no such container")
-            || stderr_lower.contains("not found")
-        {
-            return ContainerInspection::Missing;
-        }
-        return ContainerInspection::Unavailable(format!(
-            "`{bin} inspect {name}` failed: ensure the Docker daemon is running and accessible to this user"
-        ));
-    }
-    let parsed: Result<Vec<DockerInspectEntry>, _> = serde_json::from_str(&result.stdout);
-    let Ok(mut entries) = parsed else {
-        return ContainerInspection::Unavailable(format!(
-            "`{bin} inspect {name}` returned malformed JSON"
-        ));
-    };
-    let Some(entry) = entries.pop() else {
-        return ContainerInspection::Missing;
-    };
-    let labels = entry.config.labels.unwrap_or_default();
-    let expected_home = home.root().to_string_lossy();
-    let owned = labels.get(LABEL_MANAGED).map(String::as_str) == Some("true")
-        && labels.get(LABEL_RESOURCE).map(String::as_str) == Some("tunnel")
-        && labels.get(LABEL_HOME).map(String::as_str) == Some(expected_home.as_ref());
-    if !owned {
-        return ContainerInspection::Foreign;
-    }
-    ContainerInspection::Owned {
-        running: entry.state.running,
-        image: labels.get(LABEL_IMAGE).cloned(),
-        metrics_port: labels.get(LABEL_METRICS_PORT).cloned(),
-        token_sha256: labels.get(LABEL_TOKEN_SHA256).cloned(),
-    }
-}
-
-fn token_file_matches(path: &Path, expected_sha256: &str) -> bool {
-    let Ok(bytes) = std::fs::read(path) else {
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    let trimmed = String::from_utf8_lossy(&bytes);
-    if token_sha256_hex(trimmed.trim()) != expected_sha256 {
+    if !meta.is_file() {
         return false;
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            if meta.file_type().is_symlink() || (meta.permissions().mode() & 0o777) != 0o600 {
-                return false;
-            }
-        } else {
+        use std::os::unix::fs::PermissionsExt as _;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Checks regular-file metadata and `0600` permissions BEFORE reading bytes so
+/// symlinks or overly permissive files are never trusted as valid token state.
+fn token_file_matches(path: &Path, expected_sha256: &str) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if (meta.permissions().mode() & 0o777) != 0o600 {
             return false;
         }
     }
-    true
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let trimmed = String::from_utf8_lossy(&bytes);
+    token_sha256_hex(trimmed.trim()) == expected_sha256
 }
 
 fn write_token_file(home: &Home, token: &str) -> anyhow::Result<()> {
@@ -177,7 +92,7 @@ fn write_token_file(home: &Home, token: &str) -> anyhow::Result<()> {
     let contents = token.trim().as_bytes();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt as _;
         fsx::atomic_write_with_permissions(
             &path,
             contents,
@@ -200,110 +115,12 @@ fn remove_token_file(home: &Home) -> anyhow::Result<()> {
     }
 }
 
-fn remove_container(home: &Home, env: &Env) -> anyhow::Result<()> {
-    let name = container_name(home);
-    let bin = docker_bin(env);
-    let result = Invocation::program(&bin, &["rm", "-f", &name]).run(DOCKER_CMD_TIMEOUT)?;
-    if !result.success {
-        let stderr_lower = result.stderr.to_ascii_lowercase();
-        if !(stderr_lower.contains("no such container") || stderr_lower.contains("no such object"))
-        {
-            anyhow::bail!("`{bin} rm -f {name}` failed");
-        }
+fn service_log_hint(scheduler: Scheduler, unit: &str) -> String {
+    match scheduler {
+        Scheduler::SystemdUser => format!("`journalctl --user -u {unit}`"),
+        Scheduler::Launchd => format!("launchd logs for `{unit}`"),
+        Scheduler::Crontab => "service manager logs".to_owned(),
     }
-    Ok(())
-}
-
-fn start_existing_container(home: &Home, env: &Env) -> anyhow::Result<()> {
-    let name = container_name(home);
-    let bin = docker_bin(env);
-    let result = Invocation::program(&bin, &["start", &name]).run(DOCKER_CMD_TIMEOUT)?;
-    if !result.success {
-        anyhow::bail!("`{bin} start {name}` failed");
-    }
-    Ok(())
-}
-
-fn run_container(
-    home: &Home,
-    env: &Env,
-    cfg: &TunnelConfig,
-    token_hash: &str,
-) -> anyhow::Result<()> {
-    let name = container_name(home);
-    let bin = docker_bin(env);
-    let token_path = home.tunnel_token_file();
-    let user_arg = {
-        #[cfg(unix)]
-        {
-            format!(
-                "{}:{}",
-                rustix::process::getuid().as_raw(),
-                rustix::process::getgid().as_raw()
-            )
-        }
-        #[cfg(not(unix))]
-        {
-            "65532:65532".to_owned()
-        }
-    };
-    let mount_arg = format!(
-        "type=bind,source={},target={CONTAINER_TOKEN_MOUNT_PATH},readonly",
-        token_path.display()
-    );
-    let home_label = format!("{LABEL_HOME}={}", home.root().display());
-    let image_label = format!("{LABEL_IMAGE}={}", cfg.image);
-    let metrics_label = format!("{LABEL_METRICS_PORT}={}", cfg.metrics_port);
-    let hash_label = format!("{LABEL_TOKEN_SHA256}={token_hash}");
-    let metrics_bind = format!("127.0.0.1:{}", cfg.metrics_port);
-
-    let args = [
-        "run",
-        "-d",
-        "--name",
-        name.as_str(),
-        "--restart",
-        "unless-stopped",
-        "--network",
-        "host",
-        "--user",
-        user_arg.as_str(),
-        "--read-only",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges:true",
-        "--label",
-        "instrukt.managed=true",
-        "--label",
-        "instrukt.resource=tunnel",
-        "--label",
-        home_label.as_str(),
-        "--label",
-        image_label.as_str(),
-        "--label",
-        metrics_label.as_str(),
-        "--label",
-        hash_label.as_str(),
-        "--mount",
-        mount_arg.as_str(),
-        cfg.image.as_str(),
-        "tunnel",
-        "--no-autoupdate",
-        "--metrics",
-        metrics_bind.as_str(),
-        "run",
-        "--token-file",
-        CONTAINER_TOKEN_MOUNT_PATH,
-    ];
-
-    let result = Invocation::program(&bin, &args).run(DOCKER_CMD_TIMEOUT)?;
-    if !result.success {
-        anyhow::bail!(
-            "`{bin} run` for tunnel container `{name}` failed; check Docker daemon access and image availability"
-        );
-    }
-    Ok(())
 }
 
 /// Probes `GET http://127.0.0.1:<metrics_port>/ready` directly without proxies
@@ -329,112 +146,107 @@ pub(crate) fn probe_readiness(metrics_port: u16) -> Result<bool, String> {
     .map_err(|error| format!("async runtime unavailable: {error}"))?
 }
 
+/// Whether this home carries an admitted `ingress.tunnel` targeting this
+/// computer's recorded machine ID (used by Linux linger prerequisite checks).
+pub(super) fn designated_here(home: &Home) -> bool {
+    let Ok(TunnelAdmission::Admitted(cfg)) = inspect_global_tunnel(home) else {
+        return false;
+    };
+    existing_machine_id(home)
+        .ok()
+        .flatten()
+        .is_some_and(|machine| machine == cfg.computer)
+}
+
+fn status_payload(
+    state: &str,
+    cfg: &TunnelConfig,
+    service: &str,
+    scheduler: Scheduler,
+    service_running: bool,
+    ready: bool,
+    detail: impl Into<String>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "state": state,
+        "url": cfg.url,
+        "service": service,
+        "scheduler": scheduler.name(),
+        "metrics_port": cfg.metrics_port,
+        "service_running": service_running,
+        "ready": ready,
+        "detail": detail.into(),
+    })
+}
+
 fn withdraw(request: &Request<'_>, complete: bool, report: &mut Report) {
     let token_path = request.home.tunnel_token_file();
     let has_token_file = token_path.symlink_metadata().is_ok();
-    let has_override = request
-        .env
-        .get(DOCKER_BIN_ENV)
-        .is_some_and(|v| !v.trim().is_empty());
-    if !has_token_file && !has_override {
+    let has_unit = _services::registered(request, ResourceKind::Tunnel);
+    if !has_unit && !has_token_file {
         return;
     }
-    let name = container_name(request.home);
-    match inspect_container(request.home, request.env) {
-        ContainerInspection::Missing => {
-            if has_token_file {
-                if request.check {
-                    report.finding(
-                        ResourceKind::Tunnel,
-                        format!(
-                            "obsolete tunnel token file {} remains while `ingress.tunnel` is not active; run `instrukt install`",
-                            token_path.display()
-                        ),
-                    );
-                    report.resource(
-                        ResourceKind::Tunnel,
-                        Disposition::Unmet,
-                        vec![token_path],
-                        &[],
-                        "obsolete tunnel token file awaits withdrawal",
-                    );
-                } else if complete {
-                    if let Err(error) = remove_token_file(request.home) {
-                        report.finding(ResourceKind::Tunnel, error);
-                    } else {
-                        report.resource(
-                            ResourceKind::Tunnel,
-                            Disposition::Withdrawn,
-                            vec![token_path],
-                            &[],
-                            "removed obsolete tunnel token file",
-                        );
-                    }
-                }
-            }
+    if has_unit {
+        if let Err(error) =
+            _services::withdraw_named(request, ResourceKind::Tunnel, complete, report)
+        {
+            report.finding(ResourceKind::Tunnel, error);
+            return;
         }
-        ContainerInspection::Owned { .. } => {
-            if request.check {
-                report.finding(
-                    ResourceKind::Tunnel,
-                    format!(
-                        "tunnel container `{name}` is present while `ingress.tunnel` is not active on this computer; run `instrukt install` to withdraw it"
-                    ),
-                );
-                report.resource(
-                    ResourceKind::Tunnel,
-                    Disposition::Unmet,
-                    vec![token_path],
-                    &[],
-                    format!("obsolete tunnel container `{name}` awaits withdrawal"),
-                );
-            } else if complete {
-                if let Err(error) = remove_container(request.home, request.env) {
-                    report.finding(ResourceKind::Tunnel, error);
-                    report.resource(
-                        ResourceKind::Tunnel,
-                        Disposition::Unmet,
-                        vec![token_path],
-                        &[],
-                        format!("failed to withdraw tunnel container `{name}`"),
-                    );
-                } else if let Err(error) = remove_token_file(request.home) {
-                    report.finding(ResourceKind::Tunnel, error);
-                } else {
-                    report.resource(
-                        ResourceKind::Tunnel,
-                        Disposition::Withdrawn,
-                        vec![token_path],
-                        &[],
-                        format!("withdrew tunnel container `{name}` and token file"),
-                    );
-                }
+        if !request.check && complete && has_token_file {
+            if let Err(error) = remove_token_file(request.home) {
+                report.finding(ResourceKind::Tunnel, error);
             }
+        } else if request.check && has_token_file {
+            report.finding(
+                ResourceKind::Tunnel,
+                format!(
+                    "obsolete tunnel token file {} remains while `ingress.tunnel` is not active; run `instrukt install`",
+                    token_path.display()
+                ),
+            );
         }
-        ContainerInspection::Foreign => {
-            if has_token_file {
-                report.finding(
-                    ResourceKind::Tunnel,
-                    format!(
-                        "container `{name}` is not labeled as owned by this instrukt home; refusing to withdraw it"
-                    ),
-                );
-            }
-        }
-        ContainerInspection::Unavailable(detail) => {
-            if has_token_file {
-                report.finding(ResourceKind::Tunnel, detail);
-            }
+        return;
+    }
+    // Orphan token file without any registered service unit.
+    if request.check {
+        report.finding(
+            ResourceKind::Tunnel,
+            format!(
+                "obsolete tunnel token file {} remains while `ingress.tunnel` is not active; run `instrukt install`",
+                token_path.display()
+            ),
+        );
+        report.resource(
+            ResourceKind::Tunnel,
+            Disposition::Unmet,
+            vec![token_path],
+            &[],
+            "obsolete tunnel token file awaits withdrawal",
+        );
+    } else if complete {
+        if let Err(error) = remove_token_file(request.home) {
+            report.finding(ResourceKind::Tunnel, error);
+        } else {
+            report.resource(
+                ResourceKind::Tunnel,
+                Disposition::Withdrawn,
+                vec![token_path],
+                &[],
+                "removed obsolete tunnel token file",
+            );
         }
     }
 }
 
-/// Converges or checks the guest's outbound Cloudflare Tunnel container during
-/// `instrukt install` (events / all scopes).
+/// Converges or checks the native `cloudflared` service during
+/// `instrukt install` (events / all scopes) and populates `report.tunnel_status`
+/// for `instrukt events status`.
 pub(super) fn converge(request: &Request<'_>, complete: bool, report: &mut Report) {
     let token_path = request.home.tunnel_token_file();
     match inspect_global_tunnel(request.home) {
         Ok(TunnelAdmission::Unconfigured) => {
+            report.tunnel_status = None;
             withdraw(request, complete, report);
         }
         Ok(TunnelAdmission::Withheld(findings)) => {
@@ -442,7 +254,7 @@ pub(super) fn converge(request: &Request<'_>, complete: bool, report: &mut Repor
                 report.finding(
                     ResourceKind::Tunnel,
                     format!(
-                        "`{}`: {}; outbound tunnel is withheld without withdrawing any existing container",
+                        "`{}`: {}; outbound tunnel is withheld without withdrawing any existing service",
                         finding.key, finding.message
                     ),
                 );
@@ -454,6 +266,13 @@ pub(super) fn converge(request: &Request<'_>, complete: bool, report: &mut Repor
                 &[],
                 "outbound tunnel configuration is withheld; fix findings in ~/.instrukt/instrukt.yaml and rerun `instrukt install`",
             );
+            report.tunnel_status = Some(serde_json::json!({
+                "state": "withheld",
+                "findings": findings.iter().map(|f| serde_json::json!({
+                    "key": f.key,
+                    "message": f.message,
+                })).collect::<Vec<_>>(),
+            }));
         }
         Ok(TunnelAdmission::Admitted(cfg)) => {
             let machine = match existing_machine_id(request.home) {
@@ -468,6 +287,10 @@ pub(super) fn converge(request: &Request<'_>, complete: bool, report: &mut Repor
                         &[],
                         cause,
                     );
+                    report.tunnel_status = Some(serde_json::json!({
+                        "state": "error",
+                        "detail": cause,
+                    }));
                     return;
                 }
                 Err(error) => {
@@ -478,28 +301,47 @@ pub(super) fn converge(request: &Request<'_>, complete: bool, report: &mut Repor
                         Disposition::Unmet,
                         vec![token_path],
                         &[],
-                        cause,
+                        cause.clone(),
                     );
+                    report.tunnel_status = Some(serde_json::json!({
+                        "state": "error",
+                        "detail": cause,
+                    }));
                     return;
                 }
             };
             if machine != cfg.computer {
+                report.tunnel_status = Some(serde_json::json!({
+                    "state": "not_designated",
+                    "url": cfg.url,
+                    "designated_computer": cfg.computer.as_str(),
+                    "computer": machine.as_str(),
+                }));
                 withdraw(request, complete, report);
                 return;
             }
-            if !platform_supported(request.env) {
-                let cause = "outbound tunnel containers are supported on Linux ingress guests (no macOS launchd equivalent)";
+            if request.scheduler == Scheduler::Crontab {
+                let cause = "outbound tunnel needs launchd on macOS or systemd user services on Linux; cron cannot keep `cloudflared` running";
                 report.finding(ResourceKind::Tunnel, cause);
                 report.resource(
                     ResourceKind::Tunnel,
                     Disposition::Unmet,
                     vec![token_path],
-                    &[],
+                    &[format!("ingress:{}", cfg.url)],
                     cause,
                 );
+                report.tunnel_status = Some(serde_json::json!({
+                    "state": "unsupported_scheduler",
+                    "url": cfg.url,
+                    "scheduler": request.scheduler.name(),
+                    "metrics_port": cfg.metrics_port,
+                    "service_running": false,
+                    "ready": false,
+                    "detail": cause,
+                }));
                 return;
             }
-            converge_admitted(request, &cfg, report);
+            converge_admitted(request, &cfg, complete, report);
         }
         Err(error) => {
             let cause = error.to_string();
@@ -509,33 +351,84 @@ pub(super) fn converge(request: &Request<'_>, complete: bool, report: &mut Repor
                 Disposition::Unmet,
                 vec![token_path],
                 &[],
-                cause,
+                cause.clone(),
             );
+            report.tunnel_status = Some(serde_json::json!({
+                "state": "error",
+                "detail": cause,
+            }));
         }
     }
 }
 
-fn converge_admitted(request: &Request<'_>, cfg: &TunnelConfig, report: &mut Report) {
-    let name = container_name(request.home);
+fn converge_admitted(
+    request: &Request<'_>,
+    cfg: &TunnelConfig,
+    complete: bool,
+    report: &mut Report,
+) {
     let token_path = request.home.tunnel_token_file();
-    let expected_hash = token_sha256_hex(cfg.token.expose());
-    let expected_port = cfg.metrics_port.to_string();
     let projects = vec![format!("ingress:{}", cfg.url)];
+    let identity = _services::tunnel_identity(request);
+    let Some(cloudflared) = find_cloudflared(request.wake.path_env) else {
+        let cause = format!(
+            "`cloudflared` binary not found on PATH; install `cloudflared` ({MIN_CLOUDFLARED_VERSION} or later for `--token-file` support) onto PATH and rerun `instrukt install`"
+        );
+        report.finding(ResourceKind::Tunnel, &cause);
+        report.resource(
+            ResourceKind::Tunnel,
+            Disposition::Unmet,
+            vec![token_path],
+            &projects,
+            cause.clone(),
+        );
+        report.tunnel_status = Some(status_payload(
+            "unavailable",
+            cfg,
+            &identity.unit,
+            request.scheduler,
+            false,
+            false,
+            cause,
+        ));
+        return;
+    };
 
-    match inspect_container(request.home, request.env) {
-        ContainerInspection::Unavailable(detail) => {
+    let desired = _services::tunnel(request, &cloudflared, cfg.metrics_port);
+    let unit = desired.unit.clone();
+    let expected_hash = token_sha256_hex(cfg.token.expose());
+    let file_ok = token_file_matches(&token_path, &expected_hash);
+
+    let unit_state = match _services::inspect_unit(request, &desired) {
+        Ok(state) => state,
+        Err(error) => {
+            let detail = error.to_string();
             report.finding(ResourceKind::Tunnel, &detail);
             report.resource(
                 ResourceKind::Tunnel,
                 Disposition::Unmet,
                 vec![token_path],
                 &projects,
-                detail,
+                detail.clone(),
             );
+            report.tunnel_status = Some(status_payload(
+                "unavailable",
+                cfg,
+                &unit,
+                request.scheduler,
+                false,
+                false,
+                detail,
+            ));
+            return;
         }
-        ContainerInspection::Foreign => {
+    };
+
+    match unit_state {
+        UnitState::Foreign(other) => {
             let cause = format!(
-                "container `{name}` already exists without instrukt home ownership labels; refusing to overwrite it"
+                "{} runs the instrukt home {other}; refusing to overwrite it",
+                unit
             );
             report.finding(ResourceKind::Tunnel, &cause);
             report.resource(
@@ -543,303 +436,264 @@ fn converge_admitted(request: &Request<'_>, cfg: &TunnelConfig, report: &mut Rep
                 Disposition::Unmet,
                 vec![token_path],
                 &projects,
-                cause,
+                cause.clone(),
             );
+            report.tunnel_status = Some(status_payload(
+                "conflict",
+                cfg,
+                &unit,
+                request.scheduler,
+                false,
+                false,
+                cause,
+            ));
+            return;
         }
-        ContainerInspection::Missing => {
-            if request.check {
-                let cause = format!(
-                    "outbound tunnel container `{name}` is missing for {}; run `instrukt install`",
-                    cfg.url
-                );
-                report.finding(ResourceKind::Tunnel, &cause);
-                report.resource(
-                    ResourceKind::Tunnel,
-                    Disposition::Unmet,
-                    vec![token_path],
-                    &projects,
-                    cause,
-                );
-                return;
-            }
-            if let Err(error) = write_token_file(request.home, cfg.token.expose())
-                .and_then(|()| run_container(request.home, request.env, cfg, &expected_hash))
-            {
-                let cause = error.to_string();
-                report.finding(ResourceKind::Tunnel, &cause);
-                report.resource(
-                    ResourceKind::Tunnel,
-                    Disposition::Unmet,
-                    vec![token_path],
-                    &projects,
-                    cause,
-                );
-                return;
-            }
+        UnitState::UnknownOwner(why) => {
+            let cause = format!(
+                "{} is left in place: {why}, so whose it is cannot be established",
+                unit
+            );
+            report.finding(ResourceKind::Tunnel, &cause);
             report.resource(
                 ResourceKind::Tunnel,
-                Disposition::Installed,
+                Disposition::Unmet,
                 vec![token_path],
                 &projects,
-                format!("started `{name}` ({}) for {}", cfg.image, cfg.url),
+                cause.clone(),
             );
+            report.tunnel_status = Some(status_payload(
+                "conflict",
+                cfg,
+                &unit,
+                request.scheduler,
+                false,
+                false,
+                cause,
+            ));
+            return;
         }
-        ContainerInspection::Owned {
-            running,
-            image,
-            metrics_port,
-            token_sha256,
-        } => {
-            let labels_match = image.as_deref() == Some(cfg.image.as_str())
-                && metrics_port.as_deref() == Some(expected_port.as_str())
-                && token_sha256.as_deref() == Some(expected_hash.as_str());
-            let file_ok = token_file_matches(&token_path, &expected_hash);
+        UnitState::Missing | UnitState::Stopped { .. } | UnitState::Running => {}
+    }
 
-            if !labels_match || !file_ok {
-                if request.check {
-                    let cause = format!(
-                        "outbound tunnel container `{name}` or token file drifted from configured image/metrics/token; run `instrukt install` to recreate it"
-                    );
-                    report.finding(ResourceKind::Tunnel, &cause);
-                    report.resource(
-                        ResourceKind::Tunnel,
-                        Disposition::Unmet,
-                        vec![token_path],
-                        &projects,
-                        cause,
-                    );
-                    return;
-                }
-                if let Err(error) = write_token_file(request.home, cfg.token.expose())
-                    .and_then(|()| remove_container(request.home, request.env))
-                    .and_then(|()| run_container(request.home, request.env, cfg, &expected_hash))
-                {
-                    let cause = error.to_string();
-                    report.finding(ResourceKind::Tunnel, &cause);
-                    report.resource(
-                        ResourceKind::Tunnel,
-                        Disposition::Unmet,
-                        vec![token_path],
-                        &projects,
-                        cause,
-                    );
-                    return;
-                }
-                report.resource(
-                    ResourceKind::Tunnel,
-                    Disposition::Repaired,
-                    vec![token_path],
-                    &projects,
-                    format!("recreated `{name}` ({}) for {}", cfg.image, cfg.url),
+    if request.check {
+        let log_hint = service_log_hint(request.scheduler, &unit);
+        let (adjustment, status) = match unit_state {
+            UnitState::Missing => (
+                ReconcileAdjustment::Normal,
+                status_payload(
+                    "missing",
+                    cfg,
+                    &unit,
+                    request.scheduler,
+                    false,
+                    false,
+                    format!(
+                        "outbound tunnel service `{unit}` is not installed; run `instrukt install`"
+                    ),
+                ),
+            ),
+            UnitState::Stopped { manager_active } => {
+                let detail = format!(
+                    "outbound tunnel service `{unit}` is stopped; run `instrukt install` to start it"
                 );
-                return;
+                let adjustment = if manager_active {
+                    ReconcileAdjustment::Unmet(detail.clone())
+                } else {
+                    ReconcileAdjustment::Normal
+                };
+                (
+                    adjustment,
+                    status_payload(
+                        "stopped",
+                        cfg,
+                        &unit,
+                        request.scheduler,
+                        false,
+                        false,
+                        detail,
+                    ),
+                )
             }
-
-            if !running {
-                if request.check {
-                    let cause = format!(
-                        "outbound tunnel container `{name}` is stopped for {}; run `instrukt install` to start it",
-                        cfg.url
-                    );
-                    report.finding(ResourceKind::Tunnel, &cause);
-                    report.resource(
-                        ResourceKind::Tunnel,
-                        Disposition::Unmet,
-                        vec![token_path],
-                        &projects,
-                        cause,
-                    );
-                    return;
-                }
-                if let Err(error) = start_existing_container(request.home, request.env) {
-                    let cause = error.to_string();
-                    report.finding(ResourceKind::Tunnel, &cause);
-                    report.resource(
-                        ResourceKind::Tunnel,
-                        Disposition::Unmet,
-                        vec![token_path],
-                        &projects,
-                        cause,
-                    );
-                    return;
-                }
-                report.resource(
-                    ResourceKind::Tunnel,
-                    Disposition::Repaired,
-                    vec![token_path],
-                    &projects,
-                    format!("restarted `{name}` for {}", cfg.url),
+            UnitState::Running if !file_ok => {
+                let detail = format!(
+                    "outbound tunnel token file {} is missing or drifted from configured secret; run `instrukt install` to refresh `{unit}`",
+                    token_path.display()
                 );
-                return;
+                (
+                    ReconcileAdjustment::Unmet(detail.clone()),
+                    status_payload(
+                        "unhealthy",
+                        cfg,
+                        &unit,
+                        request.scheduler,
+                        true,
+                        false,
+                        detail,
+                    ),
+                )
             }
-
-            if request.check {
-                match probe_readiness(cfg.metrics_port) {
-                    Ok(true) => {
-                        report.resource(
-                            ResourceKind::Tunnel,
-                            Disposition::Reused,
-                            vec![token_path],
-                            &projects,
-                            format!(
-                                "`{name}` running and connected to Cloudflare edge for {}",
-                                cfg.url
-                            ),
-                        );
-                    }
-                    Ok(false) => {
-                        let cause = format!(
-                            "outbound tunnel container `{name}` is running but not ready on 127.0.0.1:{}/ready (no active Cloudflare edge connection); check guest outbound HTTPS access, tunnel token validity, and `docker logs {name}`",
-                            cfg.metrics_port
-                        );
-                        report.finding(ResourceKind::Tunnel, &cause);
-                        report.resource(
-                            ResourceKind::Tunnel,
-                            Disposition::Unmet,
-                            vec![token_path],
-                            &projects,
-                            cause,
-                        );
-                    }
-                    Err(detail) => {
-                        let cause = format!(
-                            "outbound tunnel container `{name}` is running but readiness probe failed ({detail}); inspect `docker logs {name}` and rerun `instrukt install`"
-                        );
-                        report.finding(ResourceKind::Tunnel, &cause);
-                        report.resource(
-                            ResourceKind::Tunnel,
-                            Disposition::Unmet,
-                            vec![token_path],
-                            &projects,
-                            cause,
-                        );
-                    }
+            UnitState::Running => match probe_readiness(cfg.metrics_port) {
+                Ok(true) => (
+                    ReconcileAdjustment::Normal,
+                    status_payload(
+                        "ready",
+                        cfg,
+                        &unit,
+                        request.scheduler,
+                        true,
+                        true,
+                        "tunnel connected to Cloudflare edge",
+                    ),
+                ),
+                Ok(false) => {
+                    let detail = format!(
+                        "outbound tunnel service `{unit}` is running but not ready on 127.0.0.1:{}/ready (no active Cloudflare edge connection); check guest outbound HTTPS access, tunnel token validity, and {log_hint}",
+                        cfg.metrics_port
+                    );
+                    (
+                        ReconcileAdjustment::Unmet(detail.clone()),
+                        status_payload(
+                            "unhealthy",
+                            cfg,
+                            &unit,
+                            request.scheduler,
+                            true,
+                            false,
+                            detail,
+                        ),
+                    )
                 }
-            } else {
-                report.resource(
-                    ResourceKind::Tunnel,
-                    Disposition::Reused,
-                    vec![token_path],
-                    &projects,
-                    format!("`{name}` running ({}) for {}", cfg.image, cfg.url),
-                );
-            }
+                Err(detail) => {
+                    let full = format!(
+                        "outbound tunnel service `{unit}` is running but readiness probe failed ({detail}); inspect {log_hint} and rerun `instrukt install`"
+                    );
+                    (
+                        ReconcileAdjustment::Unmet(full.clone()),
+                        status_payload(
+                            "unhealthy",
+                            cfg,
+                            &unit,
+                            request.scheduler,
+                            true,
+                            false,
+                            full,
+                        ),
+                    )
+                }
+            },
+            UnitState::Foreign(_) | UnitState::UnknownOwner(_) => unreachable!(),
+        };
+        if let Err(error) =
+            _services::reconcile_with(request, &desired, complete, &projects, adjustment, report)
+        {
+            let detail = error.to_string();
+            report.finding(ResourceKind::Tunnel, &detail);
+            report.resource(
+                ResourceKind::Tunnel,
+                Disposition::Unmet,
+                vec![token_path],
+                &projects,
+                detail.clone(),
+            );
+            report.tunnel_status = Some(status_payload(
+                "unavailable",
+                cfg,
+                &unit,
+                request.scheduler,
+                false,
+                false,
+                detail,
+            ));
+            return;
         }
+        report.tunnel_status = Some(status);
+        return;
+    }
+
+    // Writing install: stop owned service BEFORE replacing a drifted token file
+    // so a failed restart can never leave an old process running beside an
+    // already-updated token file.
+    if !file_ok
+        && let Err(error) = _services::stop_owned(request, &desired)
+            .and_then(|()| write_token_file(request.home, cfg.token.expose()))
+    {
+        let detail = error.to_string();
+        report.finding(ResourceKind::Tunnel, &detail);
+        report.resource(
+            ResourceKind::Tunnel,
+            Disposition::Unmet,
+            vec![token_path],
+            &projects,
+            detail,
+        );
+        return;
+    }
+    let adjustment = if !file_ok || matches!(unit_state, UnitState::Stopped { .. }) {
+        ReconcileAdjustment::RestartRequired
+    } else {
+        ReconcileAdjustment::Normal
+    };
+    if let Err(error) =
+        _services::reconcile_with(request, &desired, complete, &projects, adjustment, report)
+    {
+        let detail = error.to_string();
+        report.finding(ResourceKind::Tunnel, &detail);
+        report.resource(
+            ResourceKind::Tunnel,
+            Disposition::Unmet,
+            vec![token_path],
+            &projects,
+            detail,
+        );
     }
 }
 
-/// Secret-free diagnostic status of `ingress.tunnel` for `instrukt events status`.
-/// Returns `null` when `ingress.tunnel` is not configured.
-pub(super) fn events_status_json(home: &Home, env: &Env) -> serde_json::Value {
-    match inspect_global_tunnel(home) {
-        Ok(TunnelAdmission::Unconfigured) => serde_json::Value::Null,
-        Ok(TunnelAdmission::Withheld(findings)) => serde_json::json!({
-            "state": "withheld",
-            "findings": findings.iter().map(|f| serde_json::json!({
-                "key": f.key,
-                "message": f.message,
-            })).collect::<Vec<_>>(),
-        }),
-        Ok(TunnelAdmission::Admitted(cfg)) => {
-            let computer = existing_machine_id(home).ok().flatten();
-            let designated = computer.as_ref() == Some(&cfg.computer);
-            let name = container_name(home);
-            if !designated {
-                return serde_json::json!({
-                    "state": "not_designated",
-                    "url": cfg.url,
-                    "designated_computer": cfg.computer.as_str(),
-                    "computer": computer.as_ref().map(|c| c.as_str()),
-                });
-            }
-            if !platform_supported(env) {
-                return serde_json::json!({
-                    "state": "unsupported_platform",
-                    "url": cfg.url,
-                    "container": name,
-                    "image": cfg.image,
-                    "metrics_port": cfg.metrics_port,
-                    "container_running": false,
-                    "ready": false,
-                    "detail": "outbound tunnel containers run on Linux ingress guests",
-                });
-            }
-            match inspect_container(home, env) {
-                ContainerInspection::Owned { running: true, .. } => {
-                    match probe_readiness(cfg.metrics_port) {
-                        Ok(true) => serde_json::json!({
-                            "state": "ready",
-                            "url": cfg.url,
-                            "container": name,
-                            "image": cfg.image,
-                            "metrics_port": cfg.metrics_port,
-                            "container_running": true,
-                            "ready": true,
-                            "detail": "tunnel connected to Cloudflare edge",
-                        }),
-                        Ok(false) => serde_json::json!({
-                            "state": "unhealthy",
-                            "url": cfg.url,
-                            "container": name,
-                            "image": cfg.image,
-                            "metrics_port": cfg.metrics_port,
-                            "container_running": true,
-                            "ready": false,
-                            "detail": format!("no active Cloudflare edge connection on 127.0.0.1:{}/ready; check outbound HTTPS access and `docker logs {name}`", cfg.metrics_port),
-                        }),
-                        Err(detail) => serde_json::json!({
-                            "state": "unhealthy",
-                            "url": cfg.url,
-                            "container": name,
-                            "image": cfg.image,
-                            "metrics_port": cfg.metrics_port,
-                            "container_running": true,
-                            "ready": false,
-                            "detail": format!("{detail}; inspect `docker logs {name}`"),
-                        }),
-                    }
-                }
-                ContainerInspection::Owned { running: false, .. } => serde_json::json!({
-                    "state": "stopped",
-                    "url": cfg.url,
-                    "container": name,
-                    "image": cfg.image,
-                    "metrics_port": cfg.metrics_port,
-                    "container_running": false,
-                    "ready": false,
-                    "detail": format!("tunnel container `{name}` is stopped; run `instrukt install` to start it"),
-                }),
-                ContainerInspection::Missing => serde_json::json!({
-                    "state": "missing",
-                    "url": cfg.url,
-                    "container": name,
-                    "image": cfg.image,
-                    "metrics_port": cfg.metrics_port,
-                    "container_running": false,
-                    "ready": false,
-                    "detail": format!("tunnel container `{name}` is not installed; run `instrukt install`"),
-                }),
-                ContainerInspection::Foreign => serde_json::json!({
-                    "state": "conflict",
-                    "url": cfg.url,
-                    "container": name,
-                    "container_running": false,
-                    "ready": false,
-                    "detail": format!("container `{name}` is not owned by this instrukt home"),
-                }),
-                ContainerInspection::Unavailable(detail) => serde_json::json!({
-                    "state": "unavailable",
-                    "url": cfg.url,
-                    "container": name,
-                    "container_running": false,
-                    "ready": false,
-                    "detail": detail,
-                }),
-            }
-        }
-        Err(error) => serde_json::json!({
-            "state": "error",
-            "detail": error.to_string(),
-        }),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn find_cloudflared_requires_absolute_path_and_executable_bit() {
+        let dir = tempfile::tempdir().unwrap();
+        let non_exec = dir.path().join("nonexec");
+        let exec = dir.path().join("exec");
+        std::fs::create_dir_all(&non_exec).unwrap();
+        std::fs::create_dir_all(&exec).unwrap();
+
+        let non_exec_bin = non_exec.join("cloudflared");
+        std::fs::write(&non_exec_bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&non_exec_bin, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let exec_bin = exec.join("cloudflared");
+        std::fs::write(&exec_bin, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exec_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            find_cloudflared(&format!("relative:{}", non_exec.display())),
+            None
+        );
+        assert_eq!(
+            find_cloudflared(&format!("{}:{}", non_exec.display(), exec.display())),
+            Some(exec_bin)
+        );
+    }
+
+    #[test]
+    fn token_file_matches_refuses_symlinks_and_loose_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.token");
+        let link = dir.path().join("link.token");
+        std::fs::write(&real, "secret-token").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let expected = token_sha256_hex("secret-token");
+        assert!(token_file_matches(&real, &expected));
+        assert!(!token_file_matches(&link, &expected));
+
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!token_file_matches(&real, &expected));
     }
 }

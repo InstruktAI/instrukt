@@ -345,6 +345,7 @@ agent session.
   unfiltered `instrukt install` withdraws the owned timer without deleting
   local state, credentials, or remote backups.
 
+<!-- planned-change:native-cloudflared-tunnel-service -->
 ### Outbound Cloudflare Tunnel container
 
 While the global layer carries an admitted `ingress.tunnel` declaration
@@ -372,6 +373,50 @@ as the sole supervisor (`project/instrukt/spec/feature/runner/outbound-tunnel-in
   without implicitly revoking remote Cloudflare resources. Withheld or invalid
   `ingress.tunnel` declarations preserve any last valid container. Machines
   without `ingress.tunnel` incur zero Docker dependency.
+<!-- change:native-cloudflared-tunnel-service -->
+### Outbound Cloudflare Tunnel service
+
+While the global layer carries an admitted `ingress.tunnel` declaration
+(`project/instrukt/spec/feature/configuration/layered-configuration`) and this
+computer's machine ID matches `ingress.computer`, installation (under default
+or `events` scope) converges one owned native service (`instrukt-tunnel.service`
+under `systemd --user` on Linux, `ai.instrukt.tunnel` under `launchd` on macOS,
+carrying the home's path-derived suffix for homes other than `~/.instrukt`)
+running the native `cloudflared` binary
+(`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`):
+
+- `cloudflared` is discovered as an executable file from an absolute directory
+  on `PATH` (`2025.4.0` or later for `--token-file` support). When `cloudflared`
+  is absent from `PATH` or no supported service manager is available (cron
+  cannot keep a process running), installation fails closed with an actionable
+  diagnostic without touching credentials or withdrawing an existing unit. On
+  Linux the unit is subject to the same `loginctl enable-linger` boot-without-login
+  prerequisite as every other owned systemd user unit.
+- The owned unit runs `cloudflared tunnel --no-autoupdate --metrics
+  127.0.0.1:<metrics_port> run --token-file <home>/state/tunnel.token` with
+  `UMask=0077`, `NoNewPrivileges=yes`, `UnsetEnvironment=TUNNEL_TOKEN
+  TUNNEL_TOKEN_FILE`, `Restart=always`, `RestartSec=5`, and
+  `StartLimitIntervalSec=0` on Linux systemd, and `RunAtLoad`, `KeepAlive`,
+  `ThrottleInterval=5`, and `Umask=63` on macOS launchd.
+- The resolved scoped tunnel token is written atomically with mode `0600` to
+  `~/.instrukt/state/tunnel.token` (refusing symlinks and loose permissions
+  before reading) and passed strictly via `--token-file` (never via environment
+  variables or CLI arguments). On token drift or rotation, installation stops
+  the verified-owned unit before writing the replacement token file and starts
+  the service fresh so a failed restart never leaves an old process running
+  beside a refreshed token file.
+- Metrics bind explicitly to `127.0.0.1:<metrics_port>`. `instrukt install
+  --check` and `instrukt events status` combine owned-service inspection with a
+  bounded direct loopback `GET /ready` probe in one pass, reporting active
+  readiness (`service`, `scheduler`, `service_running`, `ready`) or actionable
+  recovery guidance without disclosing the token.
+- Removing `ingress.tunnel` or moving `ingress.computer` withdraws the owned
+  service unit and removes `~/.instrukt/state/tunnel.token` on the next
+  complete install without implicitly revoking remote Cloudflare resources.
+  Withheld or invalid `ingress.tunnel` declarations preserve any last valid
+  service. Machines without `ingress.tunnel` require neither `cloudflared` nor
+  Docker.
+<!-- /planned-change:native-cloudflared-tunnel-service -->
 
 ### Runner service
 

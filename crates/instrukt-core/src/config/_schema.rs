@@ -20,7 +20,7 @@ pub use _json::{describe_schema, editor_schema, layer_json_schema};
 
 /// The schema version of the global layer (`~/.instrukt/instrukt.yaml`)
 /// this instrukt writes. The first is 1.
-pub const GLOBAL_SCHEMA_VERSION: u64 = 18;
+pub const GLOBAL_SCHEMA_VERSION: u64 = 19;
 
 /// The schema version of a project layer (`instrukt.yaml` at a repository
 /// root) this instrukt writes. The first is 1.
@@ -990,7 +990,7 @@ mod tests {
         board: acme/7\ngithub: {approvers: [me]}\n\
         workflow: {domain: sdlc}\nevents: {watch: [{remote: origin, ref: main}]}\n\
         runner: {autostart: {enabled: true, work: {bug: false}}}\n";
-    const BOTH: &str = "schema_version: 18\nblueprint: {engine: graphify}\n";
+    const BOTH: &str = "schema_version: 19\nblueprint: {engine: graphify}\n";
 
     #[test]
     fn the_editor_schema_admits_every_project_layer_key_validation_admits() {
