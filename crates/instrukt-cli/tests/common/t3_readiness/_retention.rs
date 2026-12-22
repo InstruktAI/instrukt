@@ -15,6 +15,7 @@ pub(super) fn family(dir: &Path, id: &str) -> Value {
         return serde_json::from_str(&malformed)
             .unwrap_or_else(|_| json!({"_tag":"Success","value":{}}));
     }
+    continue_in_missing_worktree(&state, id);
     let hide_project_id = state.join("hide-project-id").exists();
     let raw = std::fs::read(state.join(format!("{id}.json")))
         .or_else(|_| std::fs::read(state.join(format!("{id}.deleted"))));
@@ -107,6 +108,31 @@ pub(super) fn family(dir: &Path, id: &str) -> Value {
         let _ = std::fs::write(state.join(format!("{id}.read-while-preparing")), "");
     }
     json!({"_tag":"Success","value":{"snapshotSequence":1,"threads":threads}})
+}
+
+/// While `<id>.continue` exists, the person continues thread `id` as soon as
+/// its worktree is gone: T3 recreates that worktree at its recorded path on the
+/// thread's branch and runs the turn, or fails the turn when git refuses.
+fn continue_in_missing_worktree(state: &Path, id: &str) {
+    let continued = state.join(format!("{id}.continue"));
+    if !continued.exists() {
+        return;
+    }
+    let file = state.join(format!("{id}.json"));
+    let mut thread: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    let worktree = thread["worktreePath"].as_str().unwrap().to_owned();
+    if Path::new(&worktree).exists() {
+        return;
+    }
+    let checkout = Path::new(thread["checkout"].as_str().unwrap()).to_owned();
+    let branch = thread["branch"].as_str().unwrap().to_owned();
+    let added = instrukt_test_support::repo::git(
+        &checkout,
+        ["worktree", "add", "--quiet", &worktree, &branch],
+    );
+    thread["status"] = json!(if added.is_ok() { "running" } else { "failed" });
+    save_thread_json(state, id, &thread);
+    std::fs::remove_file(continued).unwrap();
 }
 
 /// Provider-free deletion fixture. Native asynchronous scheduling is exercised

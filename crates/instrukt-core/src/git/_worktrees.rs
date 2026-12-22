@@ -144,7 +144,9 @@ pub enum MoveAsideKeep<K> {
     StagingOccupied(PathBuf),
     WorktreeListFailed(String),
     StagingMissing,
+    BranchNotFreed(String),
     Recheck(K),
+    CommitChanged,
     RemoveFailed(String),
 }
 
@@ -162,7 +164,11 @@ impl<K: std::fmt::Display> std::fmt::Display for MoveAsideKeep<K> {
                 write!(f, "git's worktree list could not be read: {error}")
             }
             Self::StagingMissing => f.write_str("git no longer lists it where it was moved to"),
+            Self::BranchNotFreed(error) => {
+                write!(f, "it could not be detached from its branch: {error}")
+            }
             Self::Recheck(cause) => write!(f, "{cause}"),
+            Self::CommitChanged => f.write_str("its commit changed while it was moved aside"),
             Self::RemoveFailed(error) => f.write_str(error),
         }
     }
@@ -183,10 +189,19 @@ pub enum MoveRemoveOutcome<K> {
 /// runs `git worktree remove`. Any failure after move-aside restores the
 /// worktree to `original` when free and reports the typed cause plus any
 /// restore note in [`MoveRemoveOutcome::Kept`].
+///
+/// With `branch`, a staged worktree on that branch is detached from it before
+/// `recheck`, so the branch can be checked out at `original` again while the
+/// staged worktree is checked and removed. `recheck` sees the worktree as Git
+/// listed it before that. Only a staged worktree is ever detached here: one
+/// detached at `original` was detached by its user. It is removed only at the
+/// commit it was listed at, since no branch holds a later one, and is back on
+/// `branch` before it returns to `original`.
 pub fn move_aside_and_remove<K>(
     root: &Path,
     original: &Path,
     staging: &Path,
+    branch: Option<&str>,
     already_staged: bool,
     mut recheck: impl FnMut(&Worktree) -> Result<(), K>,
 ) -> Result<MoveRemoveOutcome<K>, WorktreeMoveError> {
@@ -203,47 +218,133 @@ pub fn move_aside_and_remove<K>(
         run(root, worktree_command("move", original, Some(staging)))?;
     }
 
-    let expected_staging = canonical_path(staging);
     let removal = (|| -> Result<(), MoveAsideKeep<K>> {
-        let staged = worktrees(root)
-            .map_err(|error| MoveAsideKeep::WorktreeListFailed(error.to_string()))?
-            .into_iter()
-            .skip(1)
-            .filter(|listed| !listed.prunable)
-            .find(|listed| canonical_path(&listed.path) == expected_staging)
-            .ok_or(MoveAsideKeep::StagingMissing)?;
+        let staged = listed_at(
+            &worktrees(root)
+                .map_err(|error| MoveAsideKeep::WorktreeListFailed(error.to_string()))?,
+            staging,
+        )
+        .cloned()
+        .ok_or(MoveAsideKeep::StagingMissing)?;
+        if branch.is_some() && staged.branch.as_deref() == branch {
+            detach(&staged).map_err(MoveAsideKeep::BranchNotFreed)?;
+        }
         recheck(&staged).map_err(MoveAsideKeep::Recheck)?;
+        if branch.is_some() {
+            let head = run(&staged.path, ["rev-parse", "HEAD"])
+                .map_err(|error| MoveAsideKeep::RemoveFailed(error.to_string()))?;
+            if staged.head.as_ref().map(CommitSha::as_str) != Some(head.trim()) {
+                return Err(MoveAsideKeep::CommitChanged);
+            }
+        }
         run(root, worktree_command("remove", &staged.path, None))
             .map(|_| ())
             .map_err(|error| MoveAsideKeep::RemoveFailed(error.to_string()))
     })();
 
-    match removal {
-        Ok(()) => Ok(MoveRemoveOutcome::Removed),
-        Err(cause) => {
-            let restore_note = match path_exists(original) {
-                Ok(true) => Some(format!(
-                    "; it stays at {} since something is at its path",
-                    staging.display()
-                )),
-                Ok(false) => match run(root, worktree_command("move", staging, Some(original))) {
-                    Ok(_) => None,
-                    Err(error) => Some(format!(
-                        "; moving it back from {} failed, so it stays there: {error}",
-                        staging.display()
-                    )),
-                },
-                Err(error) => Some(format!(
-                    "; whether its path is free could not be read ({error}), so it stays at {}",
-                    staging.display()
-                )),
-            };
-            Ok(MoveRemoveOutcome::Kept {
-                cause,
-                restore_note,
-            })
-        }
+    Ok(match removal {
+        Ok(()) => MoveRemoveOutcome::Removed,
+        Err(cause) => MoveRemoveOutcome::Kept {
+            cause,
+            restore_note: put_back(root, original, staging, branch).err(),
+        },
+    })
+}
+
+/// The linked worktree Git lists at `path`, unless it is prunable.
+fn listed_at<'a>(listed: &'a [Worktree], path: &Path) -> Option<&'a Worktree> {
+    let expected = canonical_path(path);
+    listed
+        .iter()
+        .skip(1)
+        .filter(|worktree| !worktree.prunable)
+        .find(|worktree| canonical_path(&worktree.path) == expected)
+}
+
+/// Moves the staged worktree back to `original`, on `branch` when it was
+/// detached from it. Otherwise it stays staged, with `branch` free, and the
+/// error is the restore note saying why.
+fn put_back(
+    root: &Path,
+    original: &Path,
+    staging: &Path,
+    branch: Option<&str>,
+) -> Result<(), String> {
+    let attached = match branch {
+        Some(branch) => attach(root, staging, branch)
+            .map_err(|why| format!("; it stays at {} since {why}", staging.display()))?,
+        None => None,
+    };
+    // `git worktree move` moves into a directory that exists.
+    let mut note = match path_exists(original) {
+        Ok(true) => format!(
+            "; it stays at {} since something is at its path",
+            staging.display()
+        ),
+        Ok(false) => match run(root, worktree_command("move", staging, Some(original))) {
+            Ok(_) => return Ok(()),
+            Err(error) => format!(
+                "; moving it back from {} failed, so it stays there: {error}",
+                staging.display()
+            ),
+        },
+        Err(error) => format!(
+            "; whether its path is free could not be read ({error}), so it stays at {}",
+            staging.display()
+        ),
+    };
+    if let Some(staged) = attached
+        && let Err(error) = detach(&staged)
+    {
+        note.push_str(&format!("; its branch is still in use there: {error}"));
     }
+    Err(note)
+}
+
+/// Detaches `worktree` from its branch at the commit it is listed at. Its
+/// index and files stay as they are.
+fn detach(worktree: &Worktree) -> Result<(), String> {
+    let head = worktree
+        .head
+        .as_ref()
+        .ok_or("git reports no commit for it")?
+        .as_str();
+    run(
+        &worktree.path,
+        ["update-ref", "--no-deref", "HEAD", head, head],
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
+/// Puts the detached worktree at `staging` back on `branch`, and returns it.
+/// `None` for one on another branch, which stays on it. Git does not refuse a
+/// branch another worktree has checked out here, nor one at another commit, so
+/// both are checked.
+fn attach(root: &Path, staging: &Path, branch: &str) -> Result<Option<Worktree>, String> {
+    let listed = worktrees(root).map_err(|error| error.to_string())?;
+    let staged = listed_at(&listed, staging).ok_or("git does not list it there")?;
+    match staged.branch.as_deref() {
+        Some(on) if on == branch => return Ok(Some(staged.clone())),
+        Some(_) => return Ok(None),
+        None => {}
+    }
+    if let Some(holder) = listed
+        .iter()
+        .find(|worktree| !worktree.prunable && worktree.branch.as_deref() == Some(branch))
+    {
+        return Err(format!(
+            "its branch {branch} is checked out at {}",
+            holder.path.display()
+        ));
+    }
+    let reference = format!("refs/heads/{branch}");
+    let tip = ref_tip(root, &reference).map_err(|error| error.to_string())?;
+    if tip.is_none() || tip != staged.head {
+        return Err(format!("its branch {branch} is not at its commit"));
+    }
+    run(&staged.path, ["symbolic-ref", "HEAD", &reference]).map_err(|error| error.to_string())?;
+    Ok(Some(staged.clone()))
 }
 
 /// The commit ref `reference` points to, or `None` when Git reports no such

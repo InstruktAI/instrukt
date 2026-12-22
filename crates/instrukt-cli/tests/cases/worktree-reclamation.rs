@@ -647,3 +647,32 @@ fn transient_origin_outage_keeps_merged_submission_owed_until_remote_cleanup_suc
     assert_eq!(submission_count(&env, "demo", &wt), 0);
     assert_eq!(session_launches(&t3), launches_before);
 }
+
+// spec: project/instrukt/spec/feature/runner/worktree-reclamation UC-WR13
+#[test]
+fn a_conversation_continues_while_its_merged_worktree_is_being_removed() {
+    let (env, repo, origin, t3, _nats) = ad_hoc_project(false);
+    let wt = add_ad_hoc_worktree(&env, &repo, "continued", "adhoc/continued", true);
+    let submitted = git_state_at(&env, &wt);
+    seed_worktree_session(&t3, repo.path(), "adhoc-continued", "idle", &wt);
+    t3.change(
+        "adhoc-continued",
+        "branch",
+        serde_json::json!("adhoc/continued"),
+    );
+    submit_worktree(&env, &wt, Some("adhoc-continued"));
+    merge_to_origin_main(&repo, "adhoc/continued");
+    // Left behind by the submitted worktree only: git ignores it.
+    output(&wt);
+    t3.flag("adhoc-continued.continue", true);
+
+    env.run(repo.path(), ["tick"]).success();
+
+    assert!(wt.is_dir(), "the conversation has its worktree back");
+    assert_eq!(git_state_at(&env, &wt), submitted);
+    assert!(!wt.join("target").exists(), "it is the recreated worktree");
+    assert!(ad_hoc_staged_beside(&wt).is_empty());
+    assert!(has_branch(repo.path(), "adhoc/continued"));
+    assert!(has_branch(&origin, "adhoc/continued"));
+    assert_eq!(submission_count(&env, "demo", &wt), 0);
+}

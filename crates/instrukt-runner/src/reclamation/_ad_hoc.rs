@@ -551,6 +551,25 @@ fn matches_submitted_head(wt: &Worktree, sub_branch: &str, sub_head: &CommitSha)
     wt.branch.as_deref() == Some(sub_branch) && wt.head.as_ref() == Some(sub_head)
 }
 
+/// Whether the worktree in staging is the submitted one: on the submitted
+/// branch, or detached from it when an earlier run left it there, at a commit
+/// the submitted head holds.
+fn staged_is_submitted(
+    staged: &Worktree,
+    left_by_earlier_run: bool,
+    sub_branch: &str,
+    in_submitted_head: impl FnOnce(&CommitSha) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let on_branch = match staged.branch.as_deref() {
+        Some(branch) => branch == sub_branch,
+        None => left_by_earlier_run,
+    };
+    match &staged.head {
+        Some(head) if on_branch => in_submitted_head(head),
+        _ => Ok(false),
+    }
+}
+
 fn waiting_worktree_eligible(
     wt: &Worktree,
     sub_branch: &str,
@@ -659,49 +678,61 @@ fn release_merged_worktree(
             sub.worktree.display()
         ))
     })?;
-    let expected_staging = git::canonical_path(&staging);
-    let Some((wt, already_staged)) =
+    let listed_at = |path: &Path| {
+        let expected = git::canonical_path(path);
         listed
-            .into_iter()
+            .iter()
             .skip(1)
-            .filter(|w| !w.prunable)
-            .find_map(|w| {
-                let p = git::canonical_path(&w.path);
-                if p == expected {
-                    Some((w, false))
-                } else if p == expected_staging {
-                    Some((w, true))
-                } else {
-                    None
-                }
-            })
-    else {
+            .find(|w| !w.prunable && git::canonical_path(&w.path) == expected)
+    };
+    // The folder an earlier run left in staging goes first. At the submitted
+    // head it is the submitted worktree, and one at the recorded path is the
+    // conversation's; at an older commit it belonged to an earlier submission.
+    if let Some(staged) = listed_at(&staging) {
+        remove_merged_worktree(project, sub, &staging, true, adapter)?;
+        if staged.head.as_ref() == Some(&sub.head) {
+            return Ok(());
+        }
+    }
+    let Some(wt) = listed_at(&sub.worktree) else {
         return Ok(());
     };
     match classify_merged_worktree(
-        &wt,
+        wt,
         &sub.branch,
         &sub.head,
-        || git::worktree_kept(&wt).map_err(|e| e.to_string()),
-        || {
-            check_activity(adapter, &project.root, &wt.path, sub.session.as_ref())?;
-            if already_staged {
-                check_activity(adapter, &project.root, &sub.worktree, sub.session.as_ref())?;
-            }
-            Ok(())
-        },
+        || git::worktree_kept(wt).map_err(|e| e.to_string()),
+        || check_activity(adapter, &project.root, &wt.path, sub.session.as_ref()),
     )? {
-        MergedWorktreeDecision::LeaveSettled => return Ok(()),
-        MergedWorktreeDecision::Hold(hold) => return Err(hold.into()),
-        MergedWorktreeDecision::Remove => {}
+        MergedWorktreeDecision::LeaveSettled => Ok(()),
+        MergedWorktreeDecision::Hold(hold) => Err(hold.into()),
+        MergedWorktreeDecision::Remove => {
+            remove_merged_worktree(project, sub, &staging, false, adapter)
+        }
     }
+}
+
+/// Moves the submitted worktree aside (unless `already_staged`), checks it
+/// again there and removes it, or puts it back.
+fn remove_merged_worktree(
+    project: &ProjectRef,
+    sub: &WorktreeSubmission,
+    staging: &Path,
+    already_staged: bool,
+    adapter: Result<&dyn RuntimeAdapter, &str>,
+) -> Result<(), AdHocError> {
     match git::move_aside_and_remove(
         &project.root,
         &sub.worktree,
-        &staging,
+        staging,
+        Some(&sub.branch),
         already_staged,
         |staged| {
-            if !matches_submitted_head(staged, &sub.branch, &sub.head) {
+            if !staged_is_submitted(staged, already_staged, &sub.branch, |head| {
+                in_submitted_head(project, sub, head)
+            })
+            .map_err(AdHocHold::Transient)?
+            {
                 return Err(AdHocHold::MovedOffSubmittedHead);
             }
             if let Some(kept) =
@@ -709,7 +740,11 @@ fn release_merged_worktree(
             {
                 return Err(hold_from_kept(kept));
             }
-            check_activity(adapter, &project.root, &sub.worktree, sub.session.as_ref())?;
+            match check_activity(adapter, &project.root, &sub.worktree, sub.session.as_ref()) {
+                // It runs in the worktree recreated there, not in this one.
+                Err(AdHocHold::ActiveSession { .. }) if recreated(project, sub)? => {}
+                checked => checked?,
+            }
             check_activity(adapter, &project.root, &staged.path, sub.session.as_ref())
         },
     )
@@ -732,11 +767,40 @@ fn release_merged_worktree(
                 MoveAsideKeep::StagingOccupied(_)
                 | MoveAsideKeep::WorktreeListFailed(_)
                 | MoveAsideKeep::StagingMissing
+                | MoveAsideKeep::BranchNotFreed(_)
+                | MoveAsideKeep::CommitChanged
                 | MoveAsideKeep::RemoveFailed(_) => AdHocHold::Transient(detail.clone()),
             };
             Err(AdHocError { hold, detail })
         }
     }
+}
+
+/// Whether git lists a worktree at the submitted worktree's recorded path, asked
+/// while the submitted one is in staging.
+fn recreated(project: &ProjectRef, sub: &WorktreeSubmission) -> Result<bool, AdHocHold> {
+    let expected = git::canonical_path(&sub.worktree);
+    Ok(git::worktrees(&project.root)
+        .map_err(|e| AdHocHold::Transient(e.to_string()))?
+        .iter()
+        .any(|w| !w.prunable && git::canonical_path(&w.path) == expected))
+}
+
+fn in_submitted_head(
+    project: &ProjectRef,
+    sub: &WorktreeSubmission,
+    commit: &CommitSha,
+) -> Result<bool, String> {
+    git::answers(
+        &project.root,
+        [
+            "merge-base",
+            "--is-ancestor",
+            commit.as_str(),
+            sub.head.as_str(),
+        ],
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Returns `Ok(true)` if the local branch was deleted or already absent (so step 4
@@ -761,18 +825,7 @@ fn release_local_branch(
                 .map_err(|e| e.to_string())
         },
         || git::worktrees(&project.root).map_err(|e| e.to_string()),
-        || {
-            git::answers(
-                &project.root,
-                [
-                    "merge-base",
-                    "--is-ancestor",
-                    tip.as_str(),
-                    sub.head.as_str(),
-                ],
-            )
-            .map_err(|e| e.to_string())
-        },
+        || in_submitted_head(project, sub, &tip),
     )? {
         return Ok(false);
     }
@@ -1061,6 +1114,54 @@ mod tests {
             classify_merged_worktree(&matching, "adhoc/a", &head1, || Ok(None), || Ok(()))?,
             MergedWorktreeDecision::Remove
         );
+        Ok(())
+    }
+
+    #[test]
+    fn staged_worktree_on_the_submitted_branch_is_the_submitted_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let staged = wt("/staged", Some("adhoc/a"), Some(sha('1')?), false);
+        assert!(staged_is_submitted(&staged, false, "adhoc/a", |_| Ok(
+            true
+        ))?);
+        Ok(())
+    }
+
+    #[test]
+    fn staged_worktree_an_earlier_run_detached_is_the_submitted_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let staged = wt("/staged", None, Some(sha('1')?), false);
+        assert!(staged_is_submitted(&staged, true, "adhoc/a", |_| Ok(true))?);
+        Ok(())
+    }
+
+    #[test]
+    fn staged_worktree_its_user_detached_just_before_is_not_the_submitted_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let staged = wt("/staged", None, Some(sha('1')?), false);
+        assert!(!staged_is_submitted(&staged, false, "adhoc/a", |_| Ok(
+            true
+        ))?);
+        Ok(())
+    }
+
+    #[test]
+    fn staged_worktree_on_another_branch_is_not_the_submitted_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let staged = wt("/staged", Some("adhoc/other"), Some(sha('1')?), false);
+        assert!(!staged_is_submitted(&staged, true, "adhoc/a", |_| Ok(
+            true
+        ))?);
+        Ok(())
+    }
+
+    #[test]
+    fn staged_worktree_with_a_commit_beyond_the_submitted_head_is_not_the_submitted_one()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let staged = wt("/staged", None, Some(sha('2')?), false);
+        assert!(!staged_is_submitted(&staged, true, "adhoc/a", |_| Ok(
+            false
+        ))?);
         Ok(())
     }
 

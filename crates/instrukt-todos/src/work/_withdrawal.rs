@@ -224,6 +224,7 @@ pub(super) fn release_worktrees_and_prepare_branch(
             root,
             &item.original,
             &item.staging,
+            None,
             item.already_staged,
             |staged| {
                 if _worktrees::checkout(staged) != item.checkout {

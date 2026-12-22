@@ -273,27 +273,26 @@ fn interrupted_native_binding_reuses_its_reservation_until_no_start_is_recorded(
     assert_eq!(crew.runtime.calls().len(), calls);
 }
 
-// spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC8
-#[test]
-fn the_runner_removes_a_delivered_worktree_and_branch_once_no_uncommitted_change_holds_them() {
-    let crew = prepared();
-    setup(&crew);
-    let builder = worker(&crew, "builder", Some("crew/procedure/build"));
-    commit(&crew, &builder, "built.txt");
-    publish(&crew, &builder);
-    stamp(&crew, &builder, &["--build-complete"]).success();
-    let reviewer = worker(&crew, "build-reviewer", Some("crew/procedure/review-build"));
+/// Delivers the todo through its whole cycle: its worktree and branches still
+/// stand. Returns the finalizer's worktree and the todo's identity.
+fn delivered(crew: &Crew) -> (Worker, String) {
+    setup(crew);
+    let builder = worker(crew, "builder", Some("crew/procedure/build"));
+    commit(crew, &builder, "built.txt");
+    publish(crew, &builder);
+    stamp(crew, &builder, &["--build-complete"]).success();
+    let reviewer = worker(crew, "build-reviewer", Some("crew/procedure/review-build"));
     crew.write(SLUG, "review-findings", "Approve the exact candidate.");
     stamp(
-        &crew,
+        crew,
         &reviewer,
         &["--verdict", "approve", "--phase", "build_review"],
     )
     .success();
-    let finalizer = worker(&crew, "finalizer", Some("crew/procedure/finalize"));
-    stamp(&crew, &finalizer, &["--role-complete"]).success();
+    let finalizer = worker(crew, "finalizer", Some("crew/procedure/finalize"));
+    stamp(crew, &finalizer, &["--role-complete"]).success();
     crew.verified(SLUG, "pass");
-    stamp(&crew, &finalizer, &["--finalize-ready"]).success();
+    stamp(crew, &finalizer, &["--finalize-ready"]).success();
     let candidate = crew.project.env.git(&finalizer.path, ["rev-parse", "HEAD"]);
     crew.project
         .repo
@@ -306,6 +305,14 @@ fn the_runner_removes_a_delivered_worktree_and_branch_once_no_uncommitted_change
         .unwrap();
     crew.todo(["deliver", SLUG, "--commit", &candidate]);
     crew.project.env.run(crew.root(), ["sync"]).success();
+    (finalizer, identity)
+}
+
+// spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC8
+#[test]
+fn the_runner_removes_a_delivered_worktree_and_branch_once_no_uncommitted_change_holds_them() {
+    let crew = prepared();
+    let (finalizer, identity) = delivered(&crew);
     // The retained session bindings and attempts, as the record shows them.
     let retained = || {
         let shown = crew.todo(["show", &format!("{SLUG}@{identity}")]);
@@ -355,6 +362,30 @@ fn the_runner_removes_a_delivered_worktree_and_branch_once_no_uncommitted_change
     );
     assert_eq!(crew.runtime.thread_calls(), threads);
     assert_eq!(retained(), bound);
+}
+
+#[test]
+fn a_delivered_release_that_stopped_part_way_is_finished_from_its_staging_folder() {
+    let crew = prepared();
+    let (finalizer, identity) = delivered(&crew);
+    let git = |args: &[&str]| crew.project.repo.git(args);
+    let staging =
+        instrukt_core::git::staging_path(&finalizer.path, ".instrukt-dr-", &identity).unwrap();
+    git(&[
+        "worktree",
+        "move",
+        finalizer.path.to_str().unwrap(),
+        staging.to_str().unwrap(),
+    ]);
+    crew.project
+        .env
+        .git(&staging, ["checkout", "--quiet", "--detach"]);
+
+    crew.project.env.run(crew.root(), ["tick"]).success();
+
+    assert!(!staging.exists());
+    assert!(!finalizer.path.exists());
+    assert_eq!(git(&["branch", "--list", "--all", "*add-depth/work"]), "");
 }
 
 // spec: project/instrukt/spec/feature/workflow/delivery-cycle UC-DC9
