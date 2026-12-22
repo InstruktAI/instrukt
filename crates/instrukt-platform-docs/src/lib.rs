@@ -22,11 +22,23 @@ const EXCLUDED_DOMAIN: &str = "company-base";
 pub const INVENTORY_DIGEST: &str = env!("INSTRUKT_PLATFORM_DOCS_DIGEST");
 
 /// Sorted platform position names carried by this binary (e.g. `company`,
-/// `general`, `marketing`, `sdlc`, `system`), precomputed at compile time.
+/// `general`, `marketing`, `ops`, `sdlc`, `system`), precomputed at compile time.
 pub fn positions() -> &'static [&'static str] {
     static POSITIONS: OnceLock<Vec<&'static str>> = OnceLock::new();
     POSITIONS.get_or_init(|| {
         env!("INSTRUKT_PLATFORM_DOCS_POSITIONS")
+            .split(',')
+            .filter(|name| !name.is_empty())
+            .collect()
+    })
+}
+
+/// Sorted domain names carried by this binary whose `index.yaml` sets
+/// `publish: host` (excluded on installations with `installation.guest: true`).
+pub fn host_positions() -> &'static [&'static str] {
+    static HOST_POSITIONS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    HOST_POSITIONS.get_or_init(|| {
+        env!("INSTRUKT_PLATFORM_DOCS_HOST_POSITIONS")
             .split(',')
             .filter(|name| !name.is_empty())
             .collect()
@@ -74,7 +86,7 @@ fn collect_all(prefix: &str, dir: &Dir<'static>, out: &mut Vec<(String, &'static
 
 #[cfg(test)]
 mod tests {
-    use super::{INVENTORY_DIGEST, files, positions};
+    use super::{INVENTORY_DIGEST, files, host_positions, positions};
 
     #[test]
     fn embedded_inventory_is_sorted_unique_and_holds_core_platform_positions() {
@@ -86,12 +98,22 @@ mod tests {
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         );
-        for expected in ["company", "general", "marketing", "sdlc", "system"] {
+        for expected in ["company", "general", "marketing", "ops", "sdlc", "system"] {
             assert!(
                 positions().contains(&expected),
                 "expected position `{expected}` in {:?}",
                 positions()
             );
+        }
+        for host_pos in host_positions() {
+            assert!(
+                positions().contains(host_pos),
+                "host position `{host_pos}` missing from {:?}",
+                positions()
+            );
+        }
+        for pair in host_positions().windows(2) {
+            assert!(pair[0] < pair[1], "host positions must be strictly sorted");
         }
         for pair in files.windows(2) {
             assert!(
@@ -108,6 +130,7 @@ mod tests {
         assert!(has("docs/domain/sdlc/workflow/workflow.yaml"));
         assert!(has("docs/domain/company/index.yaml"));
         assert!(has("docs/domain/marketing/index.yaml"));
+        assert!(has("docs/domain/ops/index.yaml"));
     }
 
     #[test]

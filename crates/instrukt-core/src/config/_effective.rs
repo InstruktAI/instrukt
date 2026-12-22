@@ -677,6 +677,17 @@ impl Configuration {
             .is_some_and(|d| !d.is_null())
     }
 
+    /// Whether this installation is a bootstrapped company guest VM
+    /// (`installation.guest`, global-only default `false`), which excludes
+    /// `publish: host` domains during publication and release installation.
+    pub fn installation_guest(&self) -> Result<bool, ConfigError> {
+        match self.at(&["installation", "guest"]) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(on)) => Ok(*on),
+            Some(_) => Err(invalid("installation.guest", "is not a boolean")),
+        }
+    }
+
     /// Whether todos classified as irreversible require a human sign-off
     /// (`workflow.irreversible_sign_off`, global default `false`, optional
     /// project override).
@@ -1253,6 +1264,29 @@ mod tests {
         );
         assert!(independent.review_owner_approval().unwrap());
         assert!(!independent.review_automatic().unwrap());
+    }
+
+    #[test]
+    fn installation_guest_defaults_false_and_reads_global_setting() {
+        let g = super::super::GLOBAL_SCHEMA_VERSION;
+        let p = super::super::PROJECT_SCHEMA_VERSION;
+        let default_cfg = config(
+            &format!("schema_version: {g}\n"),
+            Some(&format!("schema_version: {p}\nproject: demo\n")),
+        );
+        assert!(!default_cfg.installation_guest().unwrap());
+
+        let guest_on = config(
+            &format!("schema_version: {g}\ninstallation: {{guest: true}}\n"),
+            Some(&format!("schema_version: {p}\nproject: demo\n")),
+        );
+        assert!(guest_on.installation_guest().unwrap());
+
+        let guest_off = config(
+            &format!("schema_version: {g}\ninstallation: {{guest: false}}\n"),
+            None,
+        );
+        assert!(!guest_off.installation_guest().unwrap());
     }
 
     #[test]

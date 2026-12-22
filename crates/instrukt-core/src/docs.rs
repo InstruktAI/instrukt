@@ -112,8 +112,8 @@ pub use _identity::{
     DocDomain, Scope, Taxonomy, published_destination, published_origin, published_source,
 };
 pub use _position::{
-    AgentCli, DomainIndex, FolderSections, INDEX_FILE, Position, PositionIndex, PositionSchema,
-    ProjectIndex, RESERVED_DOMAIN_FOLDERS, SCHEMA_FILE, SYSTEM, SystemIndex,
+    AgentCli, DomainIndex, DomainPublish, FolderSections, INDEX_FILE, Position, PositionIndex,
+    PositionSchema, ProjectIndex, RESERVED_DOMAIN_FOLDERS, SCHEMA_FILE, SYSTEM, SystemIndex,
     is_reserved_domain_folder,
 };
 pub use _refs::{RefTarget, Reference};

@@ -8,7 +8,7 @@ activation_trigger: 'When asked to act as security officer, report on security s
 
 ## Required reads
 
-- [sdlc/concept/security-assurance](../concept/security-assurance.md)
+- [ops/concept/security-assurance](../concept/security-assurance.md)
 - [general/principle/verification-independence](../../general/principle/verification-independence.md)
 - [general/principle/trust-and-guardrails](../../general/principle/trust-and-guardrails.md)
 
@@ -46,11 +46,11 @@ session and its authorized records. Reading the procedure starts no monitoring.
    - Where can an outside source influence a trusted decision? Who receives
      information during processing, screening, storage, support or publication?
      What limits propagation after a protection fails
-     (`sdlc/policy/security-awareness`)?
+     (`system/principle/security-under-compromise`)?
    - Which advisories and provider changes affect deployed versions?
      Check primary sources. Recheck relevant host settings outside version
      control, including bypasses. Identify the reader, date and coverage of
-     actual checks (`sdlc/policy/ci-pipeline-conventions`). Sample public
+     actual CI and delivery checks. Sample public
      outputs that can appear before review, including exempt work and
      reflected records (`system/policy/public-surface-privacy`). Check the
      public reporting route before relying on it for confidential intake.
@@ -63,7 +63,7 @@ session and its authorized records. Reading the procedure starts no monitoring.
    alert or mistaken assessment. Walk through who notices, what crosses the
    boundary, who acts, what work continues and what can be recovered.
    Separate predictions from demonstrated behavior. Return any needed live
-   verification to its existing owner (`sdlc/policy/live-verification`).
+   verification to its existing owner.
 5. **Follow through.** Recommend the smallest effective improvement. Weigh
    existing protections, additional coverage, cost and disruption. Route
    work through the governing session to the responsible owner. Confirm
@@ -77,7 +77,8 @@ Return a private assessment to the governing session. For changed conclusions
 give the claim, scope, dated evidence references and limits, consequence,
 owner, next action and what should prompt reassessment. Keep raw material at
 source. Where nothing changed, account for coverage and outstanding work briefly.
-Keep delivery findings in their owning review under `sdlc/procedure/lifecycle/review`.
+Keep delivery findings in their owning delivery review rather than duplicating
+them here.
 
 ## Recovery
 

@@ -19,8 +19,8 @@ what a dependency check can establish. An unobserved interval leaves a gap.
 
 A gap leaves a question open. A credible sign of current harm calls for a
 response even while the cause is uncertain. An exercise establishes only
-what was observed under its conditions. A defect claim has its own evidence
-standard (`sdlc/concept/defect-evidence`).
+what was observed under its conditions. Defect claims follow their governing
+defect-evidence standard rather than speculation.
 
 ## Why
 

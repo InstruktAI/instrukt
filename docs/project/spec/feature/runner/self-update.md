@@ -254,8 +254,8 @@ Then the checkout regains local-build eligibility and the obstruction clears
 - The standing `installation-inspector` procedure's step-by-step upgrade
   choreography (reading release notes and `UPGRADING.md`, executing breaking
   steps in order, and asking a person only for human-only inputs) belongs to
-  its published `sdlc` maintenance procedure rather than this software contract
-  (`general/principle/intelligence-boundaries`).
+  its published `general` maintenance procedure rather than this software
+  contract (`general/principle/intelligence-boundaries`).
 - Deliberate downgrades across channels or older releases are never performed
   automatically; forward-migrated homes do not roll back automatically
   (`sdlc/policy/backward-compatibility-hygiene`).

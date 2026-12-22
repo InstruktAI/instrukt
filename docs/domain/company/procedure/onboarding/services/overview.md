@@ -81,7 +81,6 @@ conversation.
 
 ## See Also
 
-- [company/procedure/onboarding/overview](../overview.md)
 - [company/procedure/onboarding/services/erpnext](erpnext.md)
 - [company/procedure/onboarding/services/google-workspace](google-workspace.md)
 - [company/procedure/onboarding/services/traccar](traccar.md)

@@ -2,6 +2,20 @@
 
 ## 0.1.0
 
+### Host-scoped `ops` domain and `installation.guest`
+
+Host-operator playbooks (`hosting`, `migration`, `onboarding`, `security-officer`,
+`fleet-operations`, and `suspend-and-offboard`) now live in the in-repo `ops`
+domain (`publish: host`), and installation maintenance procedures
+(`installation-inspector` and `breaking-release-upgrade`) moved from `sdlc` to
+`general/procedure/maintenance/installation/`. Standard host installations
+require zero flags and publish `ops` automatically. On **already-provisioned
+company guest VMs**, set `installation.guest: true` once in
+`~/.instrukt/instrukt.yaml` (`instrukt config patch --global` with
+`installation: {guest: true}`) and run `instrukt install` (or `instrukt sync` if
+a local checkout owns platform domains) so `ops` is retracted and stays excluded
+across future installs and self-updates.
+
 ### Agent CLIs receive long documentation reads whole
 
 Agent CLIs cut long command output, so agents could miss part of a

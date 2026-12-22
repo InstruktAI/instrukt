@@ -1,0 +1,6 @@
+---
+source: crates/instrukt-cli/tests/cases/docs-repositories.rs
+expression: env.normalized_stdout(&invalid)
+---
+docs/domain/ops/index.yaml: index-shape-invalid: publish: invalid is not a publish scope (expected `all` or `host`)
+notice: docs/domain/ops/policy/host.md: unreferenced-snippet: ops/policy/host

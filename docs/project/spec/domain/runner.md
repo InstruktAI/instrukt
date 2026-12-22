@@ -455,7 +455,7 @@ lock-free `SelfUpdateStanding` query consumed by publication's `instrukt status`
 own global `channel` configuration schema, layer rules, or validation
 (configuration), release pipeline publication or asset format (distribution),
 `instrukt status` rendering (publication), or the standing
-`installation-inspector` procedure's breaking-upgrade choreography (`sdlc`
+`installation-inspector` procedure's breaking-upgrade choreography (`general`
 maintenance procedures, `general/principle/intelligence-boundaries`).
 
 The runner also owns the local speech-to-text server on macOS: while a company

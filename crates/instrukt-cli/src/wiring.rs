@@ -399,6 +399,7 @@ impl instrukt_core::interfaces::ReleaseDocs for CompiledReleaseDocs {
     {
         let manifest = instrukt_core::publication::ReleaseDocsManifest::from_metadata(
             instrukt_platform_docs::positions(),
+            instrukt_platform_docs::host_positions(),
             instrukt_core::BUILD_VERSION,
             instrukt_core::BUILD_SOURCE_COMMIT,
             instrukt_platform_docs::INVENTORY_DIGEST,
@@ -435,6 +436,7 @@ impl instrukt_core::interfaces::ReleaseDocs for CompiledReleaseDocs {
     > {
         let manifest = instrukt_core::publication::ReleaseDocsManifest::from_metadata(
             instrukt_platform_docs::positions(),
+            instrukt_platform_docs::host_positions(),
             instrukt_core::BUILD_VERSION,
             instrukt_core::BUILD_SOURCE_COMMIT,
             instrukt_platform_docs::INVENTORY_DIGEST,

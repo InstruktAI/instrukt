@@ -1,6 +1,7 @@
 ---
 source: crates/instrukt-cli/tests/cases/editor-schemas.rs
-expression: "String::from_utf8(bytes).unwrap()"
+assertion_line: 176
+expression: "portable(String::from_utf8(bytes).unwrap())"
 ---
 {
   "type": "object",
@@ -30,6 +31,11 @@ expression: "String::from_utf8(bytes).unwrap()"
       "type": "boolean",
       "description": "The domain's independent skill selection input.",
       "default": true
+    },
+    "publish": {
+      "$ref": "#/$defs/DomainPublish",
+      "description": "Which installations publish this domain (`all` by default, or `host`).",
+      "default": "all"
     }
   },
   "required": [
@@ -52,6 +58,21 @@ expression: "String::from_utf8(bytes).unwrap()"
     "SnippetId": {
       "type": "string",
       "description": "A snippet id: `<domain>/<taxonomy>/<rest>` or `project/<slug>/<taxonomy>/<rest>`."
+    },
+    "DomainPublish": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "all",
+          "description": "Publish on every installation (the default when omitted)."
+        },
+        {
+          "type": "string",
+          "const": "host",
+          "description": "Publish on host installations; exclude when global `installation.guest` is `true`."
+        }
+      ],
+      "description": "Which installations publish a domain position (`docs/domain/<x>/index.yaml`)."
     }
   }
 }

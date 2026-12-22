@@ -398,3 +398,216 @@ fn validation_and_publication_report_the_snippet_that_requires_an_unpublished_do
     let refused = env.run(app.path(), ["sync"]).failure();
     insta::assert_snapshot!(env.normalized_stdout(&refused), @"docs/project/concept/flow.md: reference-domain-unpublished: flows/policy/rules: domain `flows` is not published on this computer; adopt a docs repository that publishes it");
 }
+
+// spec: project/instrukt/spec/feature/publication/docs-repositories UC-DOR4
+#[test]
+fn host_scoped_domains_publish_on_hosts_and_stay_excluded_on_company_guests() {
+    use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+    use instrukt_core::home::Home;
+    use instrukt_core::ids::DomainName;
+    use instrukt_core::publication::position_owners;
+
+    let env = machine();
+    let home = Home::at_user_home(env.home().to_path_buf());
+    let claude_home = env.home().join(".claude");
+    crate::fixtures::t3::FakeT3::create(&env);
+    common::t3_readiness::configure(
+        &env,
+        vec![common::t3_readiness::provider(
+            "claudeAgent",
+            "claudeAgent",
+            true,
+        )],
+        serde_json::json!({}),
+    );
+
+    // 1. Checkout publication path (`instrukt sync` + `instrukt init` + `instrukt docs validate`).
+    let docs = env.git_repo("platform-docs");
+    docs.write(
+        "instrukt.yaml",
+        &layer("platform-docs", "modules: {todos: false}\n"),
+    )
+    .write(
+        "docs/system/index.yaml",
+        "compression: off\nexpanded:\n  - system/policy/core\n",
+    )
+    .write("docs/system/policy/core.md", &policy("Core", "Stay safe."))
+    .write(
+        "docs/domain/general/index.yaml",
+        "description: General doctrine.\ncompression: off\nexpanded:\n  - general/policy/shared\n",
+    )
+    .write(
+        "docs/domain/general/policy/shared.md",
+        &policy("Shared", "Shared rule."),
+    )
+    .write(
+        "docs/domain/ops/index.yaml",
+        "description: Host-only operations.\ncompression: off\nskill: false\npublish: host\nexpanded:\n  - ops/policy/host\n",
+    )
+    .write("docs/domain/ops/policy/host.md", &policy("Host", "Host rule."));
+    docs.commit("platform doctrine");
+
+    // Standard host (no installation.guest set): publishes `ops` and advertises `# Ops`.
+    std::fs::create_dir_all(env.instrukt_home()).unwrap();
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!("schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\n"),
+    )
+    .unwrap();
+    env.run(docs.path(), ["init"]).success();
+    env.run(docs.path(), ["sync"]).success();
+
+    let ops = DomainName::parse("ops").unwrap();
+    let general = DomainName::parse("general").unwrap();
+    assert!(position_owners(&home).unwrap().contains_key(&ops));
+    assert!(home.domain_dir(&ops).is_dir());
+    let claude_md = claude_home.join("CLAUDE.md");
+    let host_claude = std::fs::read_to_string(&claude_md).unwrap();
+    insta::assert_snapshot!("host-scoped-claude-host", host_claude);
+
+    // Enable installation.guest: sync retracts `ops` and drops `# Ops`, while `general` remains.
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\ninstallation: {{guest: true}}\n"
+        ),
+    )
+    .unwrap();
+    env.run(docs.path(), ["sync"]).success();
+    assert!(!position_owners(&home).unwrap().contains_key(&ops));
+    assert!(position_owners(&home).unwrap().contains_key(&general));
+    assert!(!home.domain_dir(&ops).exists());
+    let guest_claude = std::fs::read_to_string(&claude_md).unwrap();
+    insta::assert_snapshot!("host-scoped-claude-guest", guest_claude);
+
+    // Adoption claims preview (`instrukt init`) omits `ops` on a guest.
+    let init_guest = env.run(docs.path(), ["init"]).success();
+    insta::assert_snapshot!("host-scoped-init-guest", env.normalized_stdout(&init_guest));
+
+    // `instrukt docs validate` still validates `publish: host` domains on a guest.
+    docs.write(
+        "docs/domain/ops/index.yaml",
+        "description: Host-only operations.\ncompression: off\nskill: false\npublish: invalid\n",
+    );
+    let invalid = env.run(docs.path(), ["docs", "validate"]).failure();
+    insta::assert_snapshot!(
+        "host-scoped-invalid-publish",
+        env.normalized_stdout(&invalid)
+    );
+    docs.write(
+        "docs/domain/ops/index.yaml",
+        "description: Host-only operations.\ncompression: off\nskill: false\npublish: host\nexpanded:\n  - ops/policy/host\n",
+    );
+    env.run(docs.path(), ["docs", "validate"]).success();
+
+    // Turning installation.guest back off restores `ops` and `# Ops`.
+    std::fs::write(
+        env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nrunner: {{runtime: t3}}\nmodules: {{history: false}}\ninstallation: {{guest: false}}\n"
+        ),
+    )
+    .unwrap();
+    env.run(docs.path(), ["sync"]).success();
+    assert!(position_owners(&home).unwrap().contains_key(&ops));
+    assert!(home.domain_dir(&ops).is_dir());
+    assert_eq!(std::fs::read_to_string(&claude_md).unwrap(), host_claude);
+
+    // 2. Release-carried platform docs path (`converge_release_docs` + `inspect_release_docs`
+    //    against a synthetic release bundle declaring `publish: host` on `ops`).
+    let release_env = machine();
+    let release_home = Home::at_user_home(release_env.home().to_path_buf());
+    std::fs::create_dir_all(release_env.instrukt_home()).unwrap();
+    std::fs::write(
+        release_env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\ninstallation: {{guest: true}}\n"
+        ),
+    )
+    .unwrap();
+    let release_source = instrukt_core::publication::ReleaseDocsSource::from_entries(
+        [
+            (
+                "docs/system/index.yaml",
+                b"compression: off\nexpanded:\n  - system/policy/core\n".as_slice(),
+            ),
+            (
+                "docs/system/policy/core.md",
+                policy("Core", "Stay safe.").as_bytes(),
+            ),
+            (
+                "docs/domain/general/index.yaml",
+                b"description: General.\ncompression: off\n".as_slice(),
+            ),
+            (
+                "docs/domain/ops/index.yaml",
+                b"description: Host ops.\ncompression: off\nskill: false\npublish: host\n"
+                    .as_slice(),
+            ),
+        ],
+        "0.1.0",
+        Some("0123456789abcdef0123456789abcdef01234567"),
+    )
+    .unwrap();
+    let release_manifest =
+        instrukt_core::publication::ReleaseDocsManifest::from_source(&release_source);
+    let now = jiff::Timestamp::from_second(1_770_000_000).unwrap();
+    let wiring = instrukt_core::interfaces::CoreWiring::default();
+    instrukt_core::publication::converge_release_docs(&release_home, &release_source, &wiring, now)
+        .unwrap();
+    assert!(!position_owners(&release_home).unwrap().contains_key(&ops));
+    assert!(
+        position_owners(&release_home)
+            .unwrap()
+            .contains_key(&general)
+    );
+    assert!(!release_home.domain_dir(&ops).exists());
+    assert!(
+        instrukt_core::publication::inspect_release_docs(&release_home, &release_manifest)
+            .unwrap()
+            .is_current()
+    );
+    std::fs::write(
+        release_env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\ninstallation: {{guest: false}}\n"
+        ),
+    )
+    .unwrap();
+    assert!(
+        !instrukt_core::publication::inspect_release_docs(&release_home, &release_manifest)
+            .unwrap()
+            .is_current()
+    );
+    instrukt_core::publication::converge_release_docs(&release_home, &release_source, &wiring, now)
+        .unwrap();
+    assert!(position_owners(&release_home).unwrap().contains_key(&ops));
+    assert!(release_home.domain_dir(&ops).is_dir());
+    assert!(
+        instrukt_core::publication::inspect_release_docs(&release_home, &release_manifest)
+            .unwrap()
+            .is_current()
+    );
+    // Flipping back to guest retracts `ops` and converges cleanly.
+    std::fs::write(
+        release_env.instrukt_home().join("instrukt.yaml"),
+        format!(
+            "schema_version: {GLOBAL_SCHEMA_VERSION}\nmodules: {{history: false}}\ninstallation: {{guest: true}}\n"
+        ),
+    )
+    .unwrap();
+    assert!(
+        !instrukt_core::publication::inspect_release_docs(&release_home, &release_manifest)
+            .unwrap()
+            .is_current()
+    );
+    instrukt_core::publication::converge_release_docs(&release_home, &release_source, &wiring, now)
+        .unwrap();
+    assert!(!position_owners(&release_home).unwrap().contains_key(&ops));
+    assert!(!release_home.domain_dir(&ops).exists());
+    assert!(
+        instrukt_core::publication::inspect_release_docs(&release_home, &release_manifest)
+            .unwrap()
+            .is_current()
+    );
+}

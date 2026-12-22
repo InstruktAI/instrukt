@@ -12,7 +12,7 @@ visibility: local
 
 ## Goal
 
-Stand up one isolated Linux guest for a single company on a host box — carrying standard Linux, systemd, native Docker, `instrukt`, local NATS, the selected agent runtime, and private remote access — with verified filesystem and network isolation, ready for company onboarding (`company/procedure/onboarding/overview`). Every host box follows the same `Host Box -> 1 Linux guest per company` model so a company runs identically on an operator's workstation, a company owner's machine, or a cloud host.
+Stand up one isolated Linux guest for a single company on a host box — carrying standard Linux, systemd, native Docker, `instrukt`, local NATS, the selected agent runtime, and private remote access — with verified filesystem and network isolation, ready for company onboarding (`ops/procedure/onboarding`). Every host box follows the same `Host Box -> 1 Linux guest per company` model so a company runs identically on an operator's workstation, a company owner's machine, or a cloud host.
 
 ## Preconditions
 
@@ -44,7 +44,7 @@ Stand up one isolated Linux guest for a single company on a host box — carryin
 
 4. **Bootstrap the standard single-company stack inside the guest.**
    - Install `instrukt`, the selected agent runtime (such as T3), and the agent CLIs the company uses.
-   - Read each `instrukt` subcommand's `-h` help (`system/policy/context-retrieval`), initialize global configuration (`instrukt config init`), converge host services (`instrukt install`), and adopt and publish the doctrine repositories (`instrukt sync`).
+   - Read each `instrukt` subcommand's `-h` help (`system/policy/context-retrieval`), initialize global configuration (`instrukt config init`), set `installation.guest: true` in the guest's global `~/.instrukt/instrukt.yaml` via `instrukt config patch` before the first install/sync so host-only `ops` docs stay excluded across every `instrukt install`, `instrukt sync`, and self-update, then converge host services (`instrukt install`) and adopt and publish any local doctrine repositories (`instrukt sync`).
    - Configure the company's own model preferences in the guest's `~/.instrukt/agents.yaml` and sign each agent CLI in once under the company's own provider subscription (BYOS). Pass any token or credential only through private secret entry (`general/policy/onboarding`); never log or echo credentials.
    - Set each agent CLI's output limit in the guest so its agents receive documentation whole, as the instrukt skill's "Let agents receive whole documents" step gives it (`project/instrukt/spec/feature/distribution/agent-skill`).
    - When the company runs stranger-facing jailed procedures (`project/instrukt/spec/feature/runner/procedure-isolation`), pre-build the pinned jailed Pi container image on the guest with `instrukt jail build-image` (it also builds on first use of the default image from release-embedded pinned assets) and configure `jailed_runtime.candidates` in `company.yaml` strictly with **API keys** stored in the company's owner-only `secrets.env` via `instrukt secrets set --company <key>` (never subscription OAuth, never shared across companies). Enforce a no-training-by-default posture across providers:
@@ -61,7 +61,7 @@ Stand up one isolated Linux guest for a single company on a host box — carryin
 
 6. **Verify readiness and hand off to company onboarding.**
    - Confirm inside the guest that `instrukt status` reports configured global settings with no findings, `instrukt install` check passes, and the operator reaches the guest from their runtime UI.
-   - Read `company/procedure/onboarding/overview` and execute it inside the guest to attach the company repository, knowledge, messaging connectors, and services.
+   - Read `ops/procedure/onboarding` on the host and execute it against the linked company guest (over the one-way T3 link) to attach the company repository, knowledge, messaging connectors, and services.
 
 ### Optional outbound public ingress
 

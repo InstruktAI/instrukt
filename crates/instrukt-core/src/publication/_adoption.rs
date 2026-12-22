@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use super::_agents::targets;
 use super::_tree;
 use super::PublicationError;
-use crate::docs::{Position, SCHEMA_FILE, SYSTEM, is_reserved_domain_folder};
+use crate::docs::{
+    DomainIndex, INDEX_FILE, Position, SCHEMA_FILE, SYSTEM, is_reserved_domain_folder,
+};
 use crate::home::Home;
 use crate::ids::{DomainName, ProjectSlug};
 use crate::interfaces::{Answer, ConfiguredAgentRuntimes};
@@ -86,6 +88,7 @@ pub fn preview_claims(
     project: &ProjectSlug,
     runtimes: Option<&dyn ConfiguredAgentRuntimes>,
 ) -> Result<ClaimsPreview, PublicationError> {
+    let guest = crate::config::Configuration::load_global(home)?.installation_guest()?;
     let owners = _tree::claims(home)?;
     let release_version = super::ReleaseRecord::load(home)?.map(|r| r.version);
     let status = |domain: &DomainName| match owners.get(domain) {
@@ -132,6 +135,9 @@ pub fn preview_claims(
         if is_reserved_domain_folder(&name) {
             reserved.push(format!("docs/domain/{name}/"));
         } else if let Ok(domain) = DomainName::parse(&name) {
+            if guest && working_tree_domain_is_host(root, &domain)? {
+                continue;
+            }
             let claim = status(&domain);
             positions.push((Position::Domain(domain), claim));
         }
@@ -193,6 +199,19 @@ fn rendered_global_files(
             }
         },
     )
+}
+
+/// Whether the working tree's `docs/domain/<domain>/index.yaml` sets `publish: host`.
+fn working_tree_domain_is_host(root: &Path, domain: &DomainName) -> Result<bool, PublicationError> {
+    let path = root
+        .join(Position::Domain(domain.clone()).dir())
+        .join(INDEX_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => return Err(PublicationError::Io { path, source }),
+    };
+    Ok(DomainIndex::parse(&text).is_ok_and(|index| index.publish.is_host()))
 }
 
 /// Whether `dir` holds at least one file, at any depth.

@@ -292,6 +292,10 @@ fn schema() -> Node {
             ]),
         ),
         (
+            "installation",
+            map(vec![("guest", Leaf(GlobalOnly, Shape::Bool))]),
+        ),
+        (
             "workflow",
             map(vec![
                 ("domain", Leaf(ProjectOnly, Shape::Domain)),
@@ -925,6 +929,7 @@ pub(crate) fn defaults(layer: LayerKind) -> Value {
                 &["workflow", "irreversible_sign_off"],
                 Value::Bool(false),
             );
+            insert_at(&mut root, &["installation", "guest"], Value::Bool(false));
         }
         LayerKind::Project => {
             insert_at(
@@ -1530,6 +1535,55 @@ mod tests {
             layer_json_schema(LayerKind::Global)["properties"]
                 .get("review")
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn installation_guest_is_global_only_boolean_default_false() {
+        let global_schema = layer_json_schema(LayerKind::Global);
+        assert_eq!(
+            global_schema["properties"]["installation"]["properties"]["guest"]["default"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            global_schema["properties"]["installation"]["properties"]["guest"]["type"],
+            "boolean"
+        );
+        assert!(editor_schema()["properties"].get("installation").is_none());
+        assert!(
+            layer_json_schema(LayerKind::Company)["properties"]
+                .get("installation")
+                .is_none()
+        );
+        for value in ["true", "false"] {
+            let doc = format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\ninstallation: {{guest: {value}}}\n"
+            );
+            assert_eq!(check(&yaml(&doc), LayerKind::Global), [], "{value}");
+        }
+        for invalid in ["'yes'", "1", "[]"] {
+            let doc = format!(
+                "schema_version: {GLOBAL_SCHEMA_VERSION}\ninstallation: {{guest: {invalid}}}\n"
+            );
+            assert_eq!(
+                judged(&check(&yaml(&doc), LayerKind::Global)),
+                [("installation.guest", FindingKind::InvalidValue)],
+                "{invalid}"
+            );
+        }
+        let project_doc = format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: demo\ninstallation: {{guest: true}}\n"
+        );
+        assert_eq!(
+            judged(&check(&yaml(&project_doc), LayerKind::Project)),
+            [("installation.guest", FindingKind::NotPermittedInLayer)]
+        );
+        let company_doc = format!(
+            "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\ninstallation: {{guest: true}}\n"
+        );
+        assert_eq!(
+            judged(&check(&yaml(&company_doc), LayerKind::Company)),
+            [("installation.guest", FindingKind::NotPermittedInLayer)]
         );
     }
 

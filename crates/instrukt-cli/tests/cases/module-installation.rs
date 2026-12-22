@@ -2159,7 +2159,7 @@ fn todos_filter_keeps_history_prerequisites_out_of_its_scope() {
     insta::assert_json_snapshot!(result["findings"], @r#"
     [
       "nats: `nats` not written yet; run `instrukt install`",
-      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`"
+      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, ops, sdlc, system); run `instrukt install`"
     ]
     "#);
 }
@@ -2553,7 +2553,7 @@ fn installation_reports_event_responses_without_the_event_transport() {
     [
       "project events: `events` [base]/home/.instrukt/state/configuration/events.yaml has no retained desired configuration; run instrukt install to record it",
       "nats: `nats` not written yet; run `instrukt install`",
-      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, sdlc, system); run `instrukt install`",
+      "platform docs: platform documentation for instrukt 0.1.0 is missing (company, general, marketing, ops, sdlc, system); run `instrukt install`",
       "runtime project [base]/home/.instrukt/platform: platform execution root is absent; run `instrukt install`",
       "wake-up: missing/broken registration; run instrukt install after resolving prerequisites"
     ]
@@ -4794,7 +4794,7 @@ fn incomplete_install_flushes_unmet_lines_before_closing_stderr_line() {
     insta::assert_snapshot!(
         masked(&env, &combined),
         @r"
-    installed: platform docs | [TMP]/home/.instrukt/docs | projects: instrukt-release | published instrukt release 0.1.0 (company, general, marketing, sdlc, system)
+    installed: platform docs | [TMP]/home/.instrukt/docs | projects: instrukt-release | published instrukt release 0.1.0 (company, general, marketing, ops, sdlc, system)
     unmet: backup timer | [TMP]/home/.instrukt-crontab | projects:  | backup configuration is withheld; fix findings in ~/.instrukt/instrukt.yaml and rerun `instrukt install`
     unmet: backup timer: `backup.access_key_id`: `${BK_KEY}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_KEY`; daily home backup timer is withheld without withdrawing any existing timer
     unmet: backup timer: `backup.secret_access_key`: `${BK_SECRET}` machine-local secrets.env: missing or unreadable file; store it with `instrukt secrets set BK_SECRET`; daily home backup timer is withheld without withdrawing any existing timer

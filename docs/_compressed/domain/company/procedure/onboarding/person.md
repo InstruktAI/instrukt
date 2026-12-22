@@ -1,5 +1,5 @@
 ---
-source_sha256: 86b54db25507b25222247450c99c8ff7b9f56cd2cfb0d368674c44d7b79fe17b
+source_sha256: 93d9d77e50ff456da7d926033dca76577c0af3bd2ca07d1eb7ca352f214c4991
 model: claude-opus-5-6
 ---
 - MUST read company/principle/working-in-the-open.

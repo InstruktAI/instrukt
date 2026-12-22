@@ -1,6 +1,6 @@
 ---
-source_sha256: 98f088a343a09a14048b5a702ca202678b89fcac24e346d4b641d65e3918779e
-model: gpt-6.3-astra
+source_sha256: d7f3b2a58381b88de19fc34d97bc4fc9d9ae04ec03694cf7eaedc580cb36e521
+model: gemini-4-neon
 ---
 - MUST design each software boundary assuming compromised upstream component | input (`system/principle/security-under-compromise`); technical trust boundaries incl. between services -> deny by default, require explicit grant, required check cannot complete -> fail closed; scope credentials, permissions and network to contain compromise; identify independent protection for asset after primary failure; reuse existing isolation/recovery where effective.
 - MUST trace changed information and authority from originating party through processing, storage, secondary outputs, changed services to recipient/effect; establish disclosure, detection, containment, recovery and necessary legitimate operations.

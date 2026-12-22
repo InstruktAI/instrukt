@@ -1,6 +1,6 @@
 ---
-source_sha256: c5cc6a0f05c64688d296a354b7a71f526f4ecd5afde4db278436eaf97ba31370
-model: claude-opus-5-6
+source_sha256: cc0d6d311eb4bc49d2514e96e16b21793163687bb121383de73ee2a53a25e4a9
+model: gemini-4-neon
 ---
 - goal = route operator or verified company administrator from named service to vendor-specific guide, separate from generic flow and company knowledge documents.
 - MUST internal staff connect under own accounts (`speaker_login: sign-in` by canonical messaging email, or least-privilege per-member `speaker_login: stored` when service lacks OAuth sign-in) with `allow_in_jail: false` (default); stranger-facing jailed help-desk procedures -> MUST declare separate dedicated read-only `mcp.<service>-helpdesk` with `allow_in_jail: true` and own read-only service credential so jailed turns never reach internal staff MCP servers.

@@ -2253,3 +2253,108 @@ fn global_disk_headroom_floor_migrates_from_v17_and_enforces_revisioned_editing(
 
     Ok(())
 }
+
+// spec: project/instrukt/spec/feature/configuration/layered-configuration UC-CL19
+#[test]
+fn installation_guest_is_global_only_boolean_defaulting_to_false() {
+    let env = TestEnv::new();
+    write_global(&env, &format!("schema_version: {GLOBAL_SCHEMA_VERSION}\n"));
+
+    // Omitted resolves to false.
+    let omitted = env
+        .run(
+            env.home(),
+            ["config", "get", "--global", "installation.guest"],
+        )
+        .success();
+    assert_eq!(env.normalized_stdout(&omitted).trim(), "false");
+
+    // Global revisioned patch accepts true and false cleanly.
+    let rev = env
+        .normalized_stdout(
+            &env.run(env.home(), ["config", "get", "--global", "--revision"])
+                .success(),
+        )
+        .trim()
+        .to_owned();
+    env.instrukt(env.home())
+        .args(["config", "patch", "--global", "--revision", &rev])
+        .write_stdin("installation:\n  guest: true\n")
+        .assert()
+        .success();
+    let enabled = env
+        .run(
+            env.home(),
+            ["config", "get", "--global", "installation.guest"],
+        )
+        .success();
+    assert_eq!(env.normalized_stdout(&enabled).trim(), "true");
+    env.run(env.home(), ["config", "validate", "--global"])
+        .success();
+
+    // Non-boolean value is refused without modifying the global file.
+    let global_path = env.instrukt_home().join("instrukt.yaml");
+    let before_global = std::fs::read(&global_path).unwrap();
+    let rev2 = env
+        .normalized_stdout(
+            &env.run(env.home(), ["config", "get", "--global", "--revision"])
+                .success(),
+        )
+        .trim()
+        .to_owned();
+    let bad_value = env
+        .instrukt(env.home())
+        .args(["config", "patch", "--global", "--revision", &rev2])
+        .write_stdin("installation:\n  guest: \"yes\"\n")
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "installation-guest-invalid-value",
+        env.normalized_stderr(&bad_value)
+    );
+    assert_eq!(std::fs::read(&global_path).unwrap(), before_global);
+
+    // Project layer refuses installation.guest.
+    let repo = project(
+        &env,
+        "guest-flag-proj",
+        &format!(
+            "schema_version: {PROJECT_SCHEMA_VERSION}\nproject: guest-flag-proj\nmodules: {{todos: false}}\n"
+        ),
+    );
+    let proj_rev = env
+        .normalized_stdout(
+            &env.run(repo.path(), ["config", "get", "--revision"])
+                .success(),
+        )
+        .trim()
+        .to_owned();
+    let proj_bad = env
+        .instrukt(repo.path())
+        .args(["config", "patch", "--revision", &proj_rev])
+        .write_stdin("installation:\n  guest: true\n")
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "installation-guest-project-refused",
+        env.normalized_stderr(&proj_bad)
+    );
+
+    // Company home refuses installation.guest.
+    let company_dir = env.instrukt_home().join("companies/acme");
+    std::fs::create_dir_all(&company_dir).unwrap();
+    std::fs::write(
+        company_dir.join("company.yaml"),
+        format!(
+            "schema_version: {COMPANY_SCHEMA_VERSION}\ncompany: acme\ninstallation: {{guest: true}}\n"
+        ),
+    )
+    .unwrap();
+    let company_bad = env
+        .run(env.home(), ["config", "validate", "--company", "acme"])
+        .failure();
+    insta::assert_snapshot!(
+        "installation-guest-company-refused",
+        env.normalized_stdout(&company_bad)
+    );
+}

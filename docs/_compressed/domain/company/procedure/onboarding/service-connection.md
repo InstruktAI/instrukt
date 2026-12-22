@@ -1,5 +1,5 @@
 ---
-source_sha256: 897b93dcd6193f1d92085b60b0b1967141f4a9cd73ad8dad15532fcc4f2318e4
+source_sha256: e37a138a43a4054ec9ecf1b42b787d95e3279790dd2feb621ee648bbeebc332f
 model: gemini-4-neon
 ---
 ## Required reads

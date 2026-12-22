@@ -165,6 +165,33 @@ pub struct SystemIndex {
     pub agents: BTreeMap<AgentCli, Vec<SnippetId>>,
 }
 
+/// Which installations publish a domain position (`docs/domain/<x>/index.yaml`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DomainPublish {
+    /// Publish on every installation (the default when omitted).
+    #[default]
+    All,
+    /// Publish on host installations; exclude when global `installation.guest` is `true`.
+    Host,
+}
+
+impl DomainPublish {
+    /// Parses a `publish` setting value.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "all" => Some(Self::All),
+            "host" => Some(Self::Host),
+            _ => None,
+        }
+    }
+
+    /// Whether this domain is restricted to host installations.
+    pub fn is_host(self) -> bool {
+        matches!(self, Self::Host)
+    }
+}
+
 /// `docs/domain/<x>/index.yaml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -186,6 +213,9 @@ pub struct DomainIndex {
     /// The domain's independent skill selection input.
     #[serde(default = "default_skill")]
     pub skill: bool,
+    /// Which installations publish this domain (`all` by default, or `host`).
+    #[serde(default)]
+    pub publish: DomainPublish,
 }
 
 fn default_skill() -> bool {
@@ -200,6 +230,7 @@ impl Default for DomainIndex {
             expanded: Vec::new(),
             listed: Vec::new(),
             skill: default_skill(),
+            publish: DomainPublish::default(),
         }
     }
 }
@@ -480,6 +511,42 @@ mod tests {
     }
 
     #[test]
+    fn a_domain_index_parses_publish_scope_and_defaults_to_all() {
+        let default_index =
+            PositionIndex::parse(&Position::Domain(domain("sdlc")), "description: Code\n").unwrap();
+        assert_eq!(
+            default_index,
+            PositionIndex::Domain(DomainIndex {
+                description: Some("Code".to_owned()),
+                publish: DomainPublish::All,
+                ..DomainIndex::default()
+            })
+        );
+        let host_index = PositionIndex::parse(
+            &Position::Domain(domain("ops")),
+            "description: Host ops\npublish: host\n",
+        )
+        .unwrap();
+        assert_eq!(
+            host_index,
+            PositionIndex::Domain(DomainIndex {
+                description: Some("Host ops".to_owned()),
+                publish: DomainPublish::Host,
+                ..DomainIndex::default()
+            })
+        );
+        assert!(
+            PositionIndex::parse(
+                &Position::Domain(domain("ops")),
+                "description: Host ops\npublish: guest\n",
+            )
+            .is_err()
+        );
+        assert!(PositionIndex::parse(&Position::System, "publish: host\n").is_err());
+        assert!(PositionIndex::parse(&Position::Project, "publish: host\n").is_err());
+    }
+
+    #[test]
     fn each_position_index_schema_admits_exactly_its_keys() {
         for (schema, wanted) in [
             (
@@ -488,7 +555,14 @@ mod tests {
             ),
             (
                 DomainIndex::editor_schema(),
-                vec!["compression", "description", "expanded", "listed", "skill"],
+                vec![
+                    "compression",
+                    "description",
+                    "expanded",
+                    "listed",
+                    "publish",
+                    "skill",
+                ],
             ),
             (
                 ProjectIndex::editor_schema(),

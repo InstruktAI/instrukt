@@ -94,7 +94,7 @@ Inside the company guest:
 - An operator can inspect whether the guest's outbound tunnel is active and
   healthy alongside ingress diagnostics without exposing the tunnel credential.
 - During a quiesced host-to-host guest migration
-  (`company/procedure/migration`), stopping the source guest stops its tunnel
+  (`ops/procedure/migration`), stopping the source guest stops its tunnel
   so source and destination guests never attach concurrently, and starting the
   destination guest restores the same public hostname without DNS or
   host-level ingress changes.

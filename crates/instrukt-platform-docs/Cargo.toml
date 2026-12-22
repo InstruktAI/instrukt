@@ -11,6 +11,7 @@ repository.workspace = true
 include_dir.workspace = true
 
 [build-dependencies]
+serde_yaml_ng.workspace = true
 sha2.workspace = true
 
 [lints]

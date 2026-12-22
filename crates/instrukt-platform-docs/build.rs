@@ -26,6 +26,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut paths = Vec::new();
     let mut positions = BTreeSet::new();
+    let mut host_positions = BTreeSet::new();
     let before_system = paths.len();
     inventory_dir(&root, SYSTEM, &mut paths)?;
     if paths.len() > before_system {
@@ -95,6 +96,22 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         inventory_dir(&root, &format!("{DOMAINS}/{domain}"), &mut paths)?;
         if paths.len() > before {
             positions.insert(domain.clone());
+            let index_path = root.join(format!("{DOMAINS}/{domain}/index.yaml"));
+            if index_path.is_file() {
+                let text = fs::read_to_string(&index_path).map_err(|error| {
+                    source_error(&format!("{DOMAINS}/{domain}/index.yaml"), error)
+                })?;
+                let parsed: serde_yaml_ng::Value =
+                    serde_yaml_ng::from_str(&text).map_err(|err| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("{DOMAINS}/{domain}/index.yaml: {err}"),
+                        )
+                    })?;
+                if parsed.get("publish").and_then(serde_yaml_ng::Value::as_str) == Some("host") {
+                    host_positions.insert(domain.clone());
+                }
+            }
         }
         if has_compressed_domains {
             track_optional_dir(&root, &format!("{COMPRESSED_DOMAINS}/{domain}"), &mut paths)?;
@@ -122,6 +139,7 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = write!(digest, "{byte:02x}");
     }
     let joined_positions: String = positions.into_iter().collect::<Vec<_>>().join(",");
+    let joined_host_positions: String = host_positions.into_iter().collect::<Vec<_>>().join(",");
 
     writeln!(
         io::stdout(),
@@ -138,6 +156,10 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
     writeln!(
         io::stdout(),
         "cargo::rustc-env=INSTRUKT_PLATFORM_DOCS_POSITIONS={joined_positions}"
+    )?;
+    writeln!(
+        io::stdout(),
+        "cargo::rustc-env=INSTRUKT_PLATFORM_DOCS_HOST_POSITIONS={joined_host_positions}"
     )?;
     writeln!(
         io::stdout(),
