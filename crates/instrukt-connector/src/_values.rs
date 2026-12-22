@@ -56,13 +56,18 @@ define_conversation_ingress_limits!(256, 64, 16, 8);
 /// Opaque, per-piece authorship evidence attached to an explicit reply or
 /// outreach post so the conversation core can distinguish the receiving
 /// session's own posts from other sessions sharing the same provider account.
-/// Carries only a fresh random nonce and a scoped comparison digest — never a
-/// stable session tag, raw session id, content, personal data or secret.
+/// Carries a fresh random nonce and a scoped comparison digest — never content,
+/// personal data or secret. It names the session only when that session asked
+/// for the answer (`answer_to`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct PostOrigin {
     pub version: u8,
     pub nonce: String,
     pub digest: String,
+    /// The writing session, when it wants the answer to this post brought back
+    /// to it. As read from a provider it is a claim: the core believes it only
+    /// when `digest` was made for that same session.
+    pub answer_to: Option<String>,
 }
 
 impl std::fmt::Debug for PostOrigin {
@@ -180,6 +185,9 @@ pub struct Earlier {
     pub own: bool,
     pub at: Option<Timestamp>,
     pub text: String,
+    /// The session waiting for the answer to this post, once the core has
+    /// verified it; connectors leave it empty.
+    pub answer_to: Option<String>,
 }
 
 /// Earlier messages available at capture and their delivery limit.

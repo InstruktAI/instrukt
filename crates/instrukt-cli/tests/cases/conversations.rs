@@ -5217,6 +5217,74 @@ fn company_scope_shared_session_omits_its_own_outreach_from_followup_context() {
         "#);
 }
 
+// spec: project/instrukt/spec/feature/company/conversations UC-CV33
+#[test]
+fn a_question_sent_with_reply_to_me_names_the_asking_session_when_the_member_answers() {
+    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    c.slack.set_dm_channel("UANNA", "D_ANNA");
+    c.run();
+    c.slack.direct("D1", "USTEVEN", "Ask Anna who is off.");
+    let asking = c.session();
+    wait_for_binding(&c.env, &asking);
+
+    // Refused without a session to answer to, and together with `--at`.
+    let outside = c
+        .message_cmd(None, "anna@example.com", "Who is off?", false)
+        .args(["--company", COMPANY, "--connector", "slack"])
+        .arg("--reply-to-me")
+        .assert()
+        .failure();
+    let scheduled = c
+        .message_cmd(Some(&asking), "anna@example.com", "Who is off?", false)
+        .args(["--reply-to-me", "--at", "2099-01-01T09:00:00Z"])
+        .assert()
+        .failure();
+    insta::assert_snapshot!(
+        "reply-to-me-refusals",
+        format!(
+            "[outside-session]\n{}\n[with-at]\n{}",
+            String::from_utf8_lossy(&outside.get_output().stderr).trim(),
+            String::from_utf8_lossy(&scheduled.get_output().stderr).trim(),
+        )
+    );
+    assert!(c.slack.posts().is_empty(), "refused calls post nothing");
+
+    // A plain message and a question. Anna's own conversation receives the
+    // answer, and sees who waits for it.
+    let send = |c: &Company, text: &str, asks: bool| {
+        let mut cmd = c.message_cmd(Some(&asking), "anna@example.com", text, false);
+        if asks {
+            cmd.arg("--reply-to-me");
+        }
+        cmd.assert().success();
+    };
+    send(&c, "Office closes at six.", false);
+    send(&c, "Who is off?", true);
+    let before = c.sessions();
+    c.slack.direct("D_ANNA", "UANNA", "Only Kim.");
+    let hers = c.wait_for_new_session(&before);
+    wait_for_binding(&c.env, &hers);
+    insta::assert_snapshot!(
+        "reply-to-me-first-answer",
+        c.input(&hers, 0).replace(&asking, "[ASKING]")
+    );
+
+    // A second question arrives while Anna's agent still works for her, and
+    // the agent's reply follows it. Her answer still comes with the question.
+    send(&c, "And next week?", true);
+    c.finish_turn(&hers, 0, "Thanks, passed on.");
+    wait("the reply after the second question", || {
+        c.slack.posts().len() == 4
+    });
+    c.slack
+        .direct("D_ANNA", "UANNA", "Next week everyone works.");
+    wait("the second answer", || c.runtime.message_count(&hers) == 2);
+    insta::assert_snapshot!(
+        "reply-to-me-answer-after-own-reply",
+        c.input(&hers, 1).replace(&asking, "[ASKING]")
+    );
+}
+
 // spec: project/instrukt/spec/feature/company/conversations UC-CV31
 #[test]
 fn company_scheduled_messages_schedule_list_cancel_validate_and_refuse_unsupported_or_unbound() {

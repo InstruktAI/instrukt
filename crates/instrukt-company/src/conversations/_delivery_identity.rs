@@ -67,11 +67,27 @@ pub(super) fn create_post_origin(
         version: POST_ORIGIN_VERSION,
         nonce,
         digest,
+        answer_to: None,
     };
     validate_post_origin(&origin).map_err(|reason| {
         ConversationError::Refused(format!("invalid post origin: {}", reason.as_str()))
     })?;
     Ok(origin)
+}
+
+/// The session waiting for the answer to a post, when the marker was made for
+/// that very session.
+pub(super) fn answer_address(
+    origin: &PostOrigin,
+    company: &str,
+    connector: &str,
+) -> Option<SessionRef> {
+    let session: SessionRef = origin.answer_to.as_deref()?.parse().ok()?;
+    matches!(
+        matches_post_origin(origin, company, connector, &session),
+        Ok(true)
+    )
+    .then_some(session)
 }
 
 /// Validate the structural shape and version of a decoded [`PostOrigin`].
@@ -109,7 +125,7 @@ mod tests {
     use instrukt_connector::{OriginMalformed, PostOrigin};
     use instrukt_core::ids::SessionRef;
 
-    use super::{create_post_origin, matches_post_origin};
+    use super::{answer_address, create_post_origin, matches_post_origin};
 
     #[test]
     fn post_origin_matches_only_exact_company_connector_and_session() {
@@ -148,6 +164,28 @@ mod tests {
         );
 
         insta::assert_snapshot!(format!("{first:?}"), @"PostOrigin { version: 1, .. }");
+    }
+
+    #[test]
+    fn only_the_writing_session_can_be_named_as_waiting_for_the_answer() {
+        let session: SessionRef = "t3:session-a".parse().unwrap();
+        let origin = create_post_origin("acme", "slack", &session).unwrap();
+        assert_eq!(answer_address(&origin, "acme", "slack"), None);
+
+        let asked = PostOrigin {
+            answer_to: Some(session.to_string()),
+            ..origin.clone()
+        };
+        assert_eq!(answer_address(&asked, "acme", "slack"), Some(session));
+        assert_eq!(answer_address(&asked, "bravo", "slack"), None);
+
+        for claimed in ["t3:session-b", "not a session"] {
+            let forged = PostOrigin {
+                answer_to: Some(claimed.into()),
+                ..origin.clone()
+            };
+            assert_eq!(answer_address(&forged, "acme", "slack"), None);
+        }
     }
 
     #[test]
