@@ -313,7 +313,6 @@ pub struct TodoLedger {
     pub preparation_reviews: Vec<ReviewFact>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_review: Option<BuildReviewFact>,
-    pub diagnosis_settled: bool,
     pub deferrals_open: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verification: Option<VerificationFact>,
@@ -463,9 +462,6 @@ impl TodoLedger {
                     b.reviewer
                 ));
             }
-        }
-        if self.diagnosis_settled {
-            lines.push("diagnosis: settled".to_owned());
         }
         if self.deferrals_open {
             lines.push("deferrals: unprocessed".to_owned());
@@ -1421,13 +1417,6 @@ pub(crate) fn derive_ledger(
         _ => None,
     });
 
-    let diagnosis_settled =
-        ledger.current(artifact_names::DIAGNOSIS).is_some_and(|d| {
-            evidence.stamps.iter().rev().any(
-                |s| matches!(&s.fact, StampFact::DiagnosisSettled { diagnosis } if diagnosis == d),
-            )
-        });
-
     let deferrals_open = ledger.current(artifact_names::DEFERRALS).is_some_and(|d| {
         !evidence.stamps.iter().rev().any(
             |s| matches!(&s.fact, StampFact::DeferralsProcessed { deferrals } if deferrals == d),
@@ -1629,7 +1618,6 @@ pub(crate) fn derive_ledger(
         artifacts,
         preparation_reviews,
         build_review,
-        diagnosis_settled,
         deferrals_open,
         verification,
         finalize_ready_commit,
@@ -2976,5 +2964,31 @@ mod tests {
         drifted.stamps.push(human_approval(22));
         assert!(!prd_approval_satisfied(&drifted));
         assert!(current_prd_review(&drifted).is_err());
+    }
+
+    #[test]
+    fn historical_diagnosis_settled_stamp_derives_ledger_without_settled_line() {
+        let mut ev = todo(TodoKind::Bug)
+            .artifact(artifact_names::DIAGNOSIS, "root cause")
+            .build();
+        ev.stamps.push(phase_stamp(
+            StampFact::DiagnosisSettled {
+                diagnosis: digest("root cause"),
+            },
+            5,
+        ));
+        let ledger = derive_ledger(&ev, &Observations::default(), Vec::new(), false);
+        let json = serde_json::to_value(&ledger).unwrap();
+        assert!(json.get("diagnosis_settled").is_none());
+        let rendered = ledger.render_text();
+        let review_section: Vec<&str> = rendered
+            .lines()
+            .skip_while(|line| *line != "reviews:")
+            .take_while(|line| *line != "gates:")
+            .collect();
+        insta::assert_snapshot!(review_section.join("\n"), @r"
+        reviews:
+          none
+        ");
     }
 }

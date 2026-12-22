@@ -387,7 +387,7 @@ fn the_open_bugs_of_a_project_are_listed_and_nothing_else() {
         "diagnosis",
         "Root cause established.",
     ]);
-    project.ok(["stamp", "fix-sync-drops-a-domain", "--diagnosis-settled"]);
+    project.ok(["stamp", "fix-sync-drops-a-domain", "--intent-checked"]);
     project.ok(["stamp", "fix-render-loses-a-heading", "--build-started"]);
     let phased = bugs(&project, project.env.home(), &["list", "--project", "demo"]).success();
     insta::assert_snapshot!(stdout(&phased), @r"
@@ -833,4 +833,87 @@ fn updating_a_migrated_task_keeps_its_pin_as_evidence_only() {
     let db = instrukt_core::state_db::rusqlite::Connection::open(path).unwrap();
     let kept:bool=db.query_row("SELECT retired_agent='personal' AND retired_tier='strong' AND schedule='cron:0 12 * * *' FROM todos WHERE slug='daily'",[],|row|row.get(0)).unwrap();
     assert!(kept);
+}
+
+#[test]
+fn retired_diagnosis_settled_stamp_is_rejected_while_historical_records_load() {
+    let p = Project::new();
+    bugs(
+        &p,
+        p.repo.path(),
+        &["report", "--approved", "Sync drops a domain"],
+    )
+    .success();
+    p.ok([
+        "artifacts",
+        "write",
+        "fix-sync-drops-a-domain",
+        "diagnosis",
+        "Root cause established.",
+    ]);
+
+    // `--diagnosis-settled` is retired from the CLI.
+    p.env
+        .instrukt(p.repo.path())
+        .args([
+            "todo",
+            "stamp",
+            "fix-sync-drops-a-domain",
+            "--diagnosis-settled",
+        ])
+        .assert()
+        .failure();
+
+    // Historical `diagnosis_settled` stamp rows in state/instrukt.db still load cleanly.
+    let shown_before: serde_json::Value =
+        serde_json::from_str(&p.ok(["show", "fix-sync-drops-a-domain", "--json"])).unwrap();
+    let todo_id = shown_before["record"]["id"].as_str().unwrap().to_owned();
+    let diag_digest = shown_before["ledger"]["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "diagnosis")
+        .unwrap()["current_digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let path = p.env.instrukt_home().join("state/instrukt.db");
+    let db = instrukt_core::state_db::rusqlite::Connection::open(&path).unwrap();
+    let evidence = serde_json::json!({ "diagnosis": diag_digest }).to_string();
+    db.execute(
+        "INSERT INTO stamps (todo_id, sequence, fact, at, actor, role, model_provenance, evidence)
+         VALUES (?1, 99, 'diagnosis_settled', '2026-01-01T00:00:00Z', '{\"person\":\"dev\"}', 'diagnoser', 'outside_session', ?2)",
+        instrukt_core::state_db::rusqlite::params![todo_id, evidence],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE todos SET sequence = 99 WHERE id = ?1",
+        instrukt_core::state_db::rusqlite::params![todo_id],
+    )
+    .unwrap();
+    drop(db);
+
+    let shown_json: serde_json::Value =
+        serde_json::from_str(&p.ok(["show", "fix-sync-drops-a-domain", "--json"])).unwrap();
+    assert!(shown_json["ledger"].get("diagnosis_settled").is_none());
+
+    // `--diagnosis-unresolved` stays supported and places the hold.
+    p.ok([
+        "stamp",
+        "fix-sync-drops-a-domain",
+        "--diagnosis-unresolved",
+        "--reason",
+        "cannot reproduce",
+    ]);
+    let shown_after = redact(&p.ok(["show", "fix-sync-drops-a-domain"]));
+    let stamp_lines: Vec<&str> = shown_after
+        .lines()
+        .skip_while(|line| *line != "stamps:")
+        .collect();
+    insta::assert_snapshot!(stamp_lines.join("\n"), @r"
+    stamps:
+      #99 <time> diagnosis settled — diagnosis <digest 2> — by dev as diagnoser
+      #100 <time> diagnosis unresolved: cannot reproduce — diagnosis <digest 2> — by Test Developer
+    ");
 }

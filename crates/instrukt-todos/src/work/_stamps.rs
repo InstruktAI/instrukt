@@ -48,8 +48,6 @@ pub enum StampRequest {
     Kickback { reason: String },
     /// `--architecture-skipped <reason>`.
     ArchitectureSkipped { reason: String },
-    /// `--diagnosis-settled`.
-    DiagnosisSettled,
     /// `--diagnosis-unresolved --reason <text>`.
     DiagnosisUnresolved { reason: String },
     /// `--drift-reviewed <artifact> cosmetic|substantive <reason>`.
@@ -319,9 +317,6 @@ pub(crate) fn resolve(
         }),
         StampRequest::ArchitectureSkipped { reason } => plain(StampFact::ArchitectureSkipped {
             reason: required(reason, "the skip reason")?,
-        }),
-        StampRequest::DiagnosisSettled => plain(StampFact::DiagnosisSettled {
-            diagnosis: current(record, artifact_names::DIAGNOSIS)?,
         }),
         StampRequest::DiagnosisUnresolved { reason } => plain(StampFact::DiagnosisUnresolved {
             diagnosis: current(record, artifact_names::DIAGNOSIS)?,

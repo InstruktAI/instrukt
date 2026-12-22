@@ -555,7 +555,8 @@ pub enum StampFact {
     },
     /// `--architecture-skipped <reason>`.
     ArchitectureSkipped { reason: String },
-    /// `--diagnosis-settled`.
+    /// Historical retired `--diagnosis-settled` stamp, kept readable for
+    /// existing work records (`stamps`, "Historical stamps").
     DiagnosisSettled { diagnosis: ContentDigest },
     /// `--diagnosis-unresolved --reason` (also establishes the hold).
     DiagnosisUnresolved {
@@ -1021,6 +1022,17 @@ mod tests {
         ));
         let serialized = serde_json::to_value(&without_plan).unwrap();
         assert!(serialized.get("plan").is_none());
+    }
+
+    #[test]
+    fn historical_diagnosis_settled_stamp_deserializes() {
+        let digest = ContentDigest::of("root cause");
+        let parsed: StampFact = serde_json::from_value(serde_json::json!({
+            "fact": "diagnosis_settled",
+            "diagnosis": digest.as_str(),
+        }))
+        .unwrap();
+        assert_eq!(parsed, StampFact::DiagnosisSettled { diagnosis: digest });
     }
 
     #[test]
