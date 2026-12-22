@@ -409,6 +409,32 @@ fn workspace_only_telegram_connectors_refuse_senders_without_fetching_attachment
 fn multiple_named_telegram_bots_in_one_company_keep_isolated_identities_and_rate_limits() {
     let sales_token = "3001:SALES_BOT_TOKEN";
     let support_token = "3002:SUPPORT_BOT_TOKEN";
+    let now_sec = jiff::Timestamp::now().as_second();
+
+    let sales_rate_limited_once = Arc::new(AtomicBool::new(false));
+    let sales_rl_bg = Arc::clone(&sales_rate_limited_once);
+    let support_queue = Arc::new(Mutex::new(VecDeque::from([json!([{
+        "update_id": 601,
+        "message": {
+            "message_id": 1,
+            "date": now_sec,
+            "chat": {"id": 55002, "type": "private"},
+            "from": {"id": 55002, "is_bot": false, "first_name": "SupportUser"},
+            "text": "Hello support bot"
+        }
+    }])])));
+    let sales_queue = Arc::new(Mutex::new(VecDeque::from([json!([{
+        "update_id": 701,
+        "message": {
+            "message_id": 1,
+            "date": now_sec,
+            "chat": {"id": 55001, "type": "private"},
+            "from": {"id": 55001, "is_bot": false, "first_name": "SalesUser"},
+            "text": "Hello sales bot"
+        }
+    }])])));
+    let sup_q = Arc::clone(&support_queue);
+    let sal_q = Arc::clone(&sales_queue);
 
     let stand_in = FakeTelegramStandIn::start(Arc::new(move |req| {
         if req.path.ends_with("/getMe") && req.path.contains(sales_token) {
@@ -422,10 +448,51 @@ fn multiple_named_telegram_bots_in_one_company_keep_isolated_identities_and_rate
                 json!({"ok": true, "result": {"id": 3002, "is_bot": true, "first_name": "SupportBot", "username": "acme_support_bot"}}),
             )
         } else if req.path.ends_with("/getUpdates") && req.path.contains(sales_token) {
-            // Rate-limit only the sales bot with a 60s retry_after window
+            // Rate-limit ONLY the sales bot on its first poll with a short retry_after so
+            // support serves immediately while sales waits, then sales recovers and serves too.
+            if !sales_rl_bg.swap(true, Ordering::SeqCst) {
+                MockResp::json(
+                    429,
+                    json!({"ok": false, "error_code": 429, "description": "Too Many Requests", "parameters": {"retry_after": 2}}),
+                )
+            } else {
+                let batch = sal_q
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .pop_front();
+                match batch {
+                    Some(items) => MockResp::json(200, json!({"ok": true, "result": items})),
+                    None => {
+                        if req.body.contains("\"timeout\":25") {
+                            thread::sleep(Duration::from_millis(40));
+                        }
+                        MockResp::json(200, json!({"ok": true, "result": []}))
+                    }
+                }
+            }
+        } else if req.path.ends_with("/getUpdates") && req.path.contains(support_token) {
+            let batch = sup_q
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop_front();
+            match batch {
+                Some(items) => MockResp::json(200, json!({"ok": true, "result": items})),
+                None => {
+                    if req.body.contains("\"timeout\":25") {
+                        thread::sleep(Duration::from_millis(40));
+                    }
+                    MockResp::json(200, json!({"ok": true, "result": []}))
+                }
+            }
+        } else if req.path.ends_with("/sendMessage") {
+            let chat_id = if req.path.contains(sales_token) {
+                55001
+            } else {
+                55002
+            };
             MockResp::json(
-                429,
-                json!({"ok": false, "error_code": 429, "description": "Too Many Requests", "parameters": {"retry_after": 60}}),
+                200,
+                json!({"ok": true, "result": {"message_id": 10, "date": now_sec + 1, "chat": {"id": chat_id, "type": "private"}}}),
             )
         } else {
             MockResp::json(200, json!({"ok": true, "result": []}))
@@ -446,16 +513,61 @@ fn multiple_named_telegram_bots_in_one_company_keep_isolated_identities_and_rate
     c.env.set_env(API_URL_SETTING, &stand_in.base_url);
     c.run();
 
-    // Support bot connects and stays healthy even while sales bot is rate-limited
-    wait("support Telegram bot to report Connected", || {
-        connector_state(&c, "tg-multi", "support") == Some(ConnectionState::Connected)
-    });
+    // Support connects, receives its private message, and posts through its own bot while sales
+    // hits its 429 rate limit.
     wait(
-        "sales Telegram bot to surface Failed while waiting on 429",
-        || connector_state(&c, "tg-multi", "sales") == Some(ConnectionState::Failed),
+        "support Telegram bot to post reply through its own token",
+        || {
+            stand_in.requests().into_iter().any(|r| {
+                r.path.contains(support_token)
+                    && r.path.ends_with("/sendMessage")
+                    && r.body.contains("55002")
+            })
+        },
+    );
+    assert!(
+        sales_rate_limited_once.load(Ordering::SeqCst),
+        "sales bot should have encountered 429 rate limit"
+    );
+
+    // Once sales's 2-second retry_after passes, sales reconnects, receives its own private
+    // message, and posts strictly through its own bot token without colliding with support.
+    wait(
+        "sales Telegram bot to recover and post through its own token",
+        || {
+            stand_in.requests().into_iter().any(|r| {
+                r.path.contains(sales_token)
+                    && r.path.ends_with("/sendMessage")
+                    && r.body.contains("55001")
+            })
+        },
+    );
+
+    let all_sends: Vec<RecordedReq> = stand_in
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.ends_with("/sendMessage"))
+        .collect();
+    assert!(
+        all_sends
+            .iter()
+            .filter(|r| r.path.contains(support_token))
+            .all(|r| r.body.contains("55002") && !r.body.contains("55001")),
+        "support bot must post only to its own chat: {all_sends:?}"
+    );
+    assert!(
+        all_sends
+            .iter()
+            .filter(|r| r.path.contains(sales_token))
+            .all(|r| r.body.contains("55001") && !r.body.contains("55002")),
+        "sales bot must post only to its own chat: {all_sends:?}"
     );
     assert_eq!(
         connector_state(&c, "tg-multi", "support"),
+        Some(ConnectionState::Connected)
+    );
+    assert_eq!(
+        connector_state(&c, "tg-multi", "sales"),
         Some(ConnectionState::Connected)
     );
 }

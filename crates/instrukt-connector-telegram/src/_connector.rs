@@ -9,8 +9,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CallMode,
-    CapturedSource, Connector, ConnectorError, ContextSelector, ConversationDisplay, Declaration,
-    Declared, FetchedAttachment, Inbox, Incoming, Kind, Limits, PermissionCheck, Place, PostOrigin,
+    CapturedSource, Connector, ConnectorError, ContextSelector, Declaration, Declared,
+    FetchedAttachment, Inbox, Incoming, Kind, Limits, PermissionCheck, Place, PostOrigin,
     RequestContext, SecretResolver,
 };
 use instrukt_outside::{CallMeter, Gate};
@@ -32,10 +32,6 @@ const FALLBACK_CONVERSATION_LABEL: &str = "Telegram chat";
 /// typing indicator expires after ~5 seconds.
 const TYPING_REFRESH_INTERVAL: Duration = Duration::from_secs(4);
 
-/// Maximum number of per-chat display names retained in memory per process so
-/// repeated public visitor chats never cause unbounded growth.
-const MAX_CACHED_DISPLAY_NAMES: usize = 2_048;
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct BotOffsetKey {
     company: String,
@@ -43,17 +39,9 @@ struct BotOffsetKey {
     token_fingerprint: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct DisplayKey {
-    company: String,
-    connector: String,
-    conversation: String,
-}
-
 #[derive(Default)]
 struct SharedRuntimeState {
     offsets: Mutex<HashMap<BotOffsetKey, i64>>,
-    display_names: Mutex<HashMap<DisplayKey, String>>,
 }
 
 impl SharedRuntimeState {
@@ -70,25 +58,6 @@ impl SharedRuntimeState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, next_offset);
-    }
-
-    fn record_display(&self, key: DisplayKey, display: String) {
-        let mut guard = self
-            .display_names
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if guard.len() >= MAX_CACHED_DISPLAY_NAMES && !guard.contains_key(&key) {
-            guard.clear();
-        }
-        guard.insert(key, display);
-    }
-
-    fn lookup_display(&self, key: &DisplayKey) -> Option<String> {
-        self.display_names
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(key)
-            .cloned()
     }
 }
 
@@ -189,14 +158,6 @@ impl TelegramConnector {
         }
     }
 
-    fn display_key(&self, conversation: &str) -> DisplayKey {
-        DisplayKey {
-            company: self.api.company.clone(),
-            connector: self.api.connector.clone(),
-            conversation: conversation.to_owned(),
-        }
-    }
-
     fn process_batch(
         &self,
         updates: Vec<TgUpdate>,
@@ -206,18 +167,12 @@ impl TelegramConnector {
         let offset_key = self.offset_key();
         for update in updates {
             let candidate_next = update.update_id.saturating_add(1);
-            if let Some(incoming) = self.translate_update(&update) {
-                let display = incoming.sender_display.clone();
-                let conversation = incoming.conversation.clone();
-                if let Err(err) = inbox.retain_pending(incoming) {
-                    let safe_cause = scrub_secret(&err.to_string(), &self.api.bot_token);
-                    inbox.unretained(&safe_cause);
-                    return Err(err);
-                }
-                if let Some(label) = display {
-                    self.shared
-                        .record_display(self.display_key(&conversation), label);
-                }
+            if let Some(incoming) = self.translate_update(&update)
+                && let Err(err) = inbox.retain_pending(incoming)
+            {
+                let safe_cause = scrub_secret(&err.to_string(), &self.api.bot_token);
+                inbox.unretained(&safe_cause);
+                return Err(err);
             }
             *next_offset = Some(candidate_next);
             self.shared.set_offset(offset_key.clone(), candidate_next);
@@ -389,19 +344,15 @@ impl Connector for TelegramConnector {
 
     async fn capture(
         &self,
-        conversation: &str,
+        _conversation: &str,
         _message: &str,
         text: &str,
         _context: RequestContext<'_>,
         selector: &mut dyn ContextSelector,
     ) -> Result<CapturedSource, ConnectorError> {
         selector.set_limit(0);
-        let display = self
-            .shared
-            .lookup_display(&self.display_key(conversation))
-            .map(ConversationDisplay::Direct);
         Ok(CapturedSource {
-            display,
+            display: None,
             fallback_label: Some(FALLBACK_CONVERSATION_LABEL.to_owned()),
             text: text.to_owned(),
             selected_newest_first: Vec::new(),

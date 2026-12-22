@@ -781,7 +781,49 @@ async fn uc_tg6_public_visitor_round_trip_preserves_anonymous_identity_and_split
     let next_msg_id_bg = Arc::clone(&next_msg_id);
     let now: Timestamp = "2026-12-21T10:00:00Z".parse()?;
     let now_sec = now.as_second();
+    // Batch 1 includes ignored noise updates (edited message, bot-authored message,
+    // group/supergroup chat message, channel post) alongside the real private `/start`
+    // from anonymous user 777001 so filtering is proven directly in UC-TG6's binding.
     let update_queue: Arc<Mutex<VecDeque<Value>>> = Arc::new(Mutex::new(VecDeque::from([json!([
+        {
+            "update_id": 496,
+            "edited_message": {
+                "message_id": 90,
+                "date": now_sec,
+                "chat": {"id": 777001, "type": "private"},
+                "from": {"id": 777001, "is_bot": false, "first_name": "Mira"},
+                "text": "edited noise"
+            }
+        },
+        {
+            "update_id": 497,
+            "message": {
+                "message_id": 91,
+                "date": now_sec,
+                "chat": {"id": 777099, "type": "private"},
+                "from": {"id": 777099, "is_bot": true, "first_name": "NoiseBot"},
+                "text": "bot noise"
+            }
+        },
+        {
+            "update_id": 498,
+            "message": {
+                "message_id": 92,
+                "date": now_sec,
+                "chat": {"id": -100777001, "type": "supergroup"},
+                "from": {"id": 777001, "is_bot": false, "first_name": "Mira"},
+                "text": "group chat noise"
+            }
+        },
+        {
+            "update_id": 499,
+            "channel_post": {
+                "message_id": 93,
+                "date": now_sec,
+                "chat": {"id": -100777002, "type": "channel"},
+                "text": "channel broadcast noise"
+            }
+        },
         {
             "update_id": 500,
             "message": {
@@ -804,15 +846,22 @@ async fn uc_tg6_public_visitor_round_trip_preserves_anonymous_identity_and_split
         } else if req.path.ends_with("/getUpdates") {
             let batch = queue_bg
                 .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| json!([]));
-            MockResp::json(200, json!({"ok": true, "result": batch}))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop_front();
+            match batch {
+                Some(items) => MockResp::json(200, json!({"ok": true, "result": items})),
+                None => {
+                    if req.body.contains("\"timeout\":25") {
+                        thread::sleep(Duration::from_millis(40));
+                    }
+                    MockResp::json(200, json!({"ok": true, "result": []}))
+                }
+            }
         } else if req.path.ends_with("/sendMessage") {
             let id = next_msg_id_bg.fetch_add(1, Ordering::SeqCst);
             MockResp::json(
                 200,
-                json!({"ok": true, "result": {"message_id": id, "date": 1766311205, "chat": {"id": 777001, "type": "private"}}}),
+                json!({"ok": true, "result": {"message_id": id, "date": now_sec + 5, "chat": {"id": 777001, "type": "private"}}}),
             )
         } else {
             MockResp::json(200, json!({"ok": true, "result": true}))
@@ -834,21 +883,25 @@ async fn uc_tg6_public_visitor_round_trip_preserves_anonymous_identity_and_split
     })?;
     supervision.check();
 
-    // 1. Wait for live Telegram poller to retain `/start` via HostInbox::retain_pending
+    // 1. Wait for live Telegram poller to process Batch 1:
+    //    only private `/start` is retained; edit, bot, supergroup, and channel updates start zero turns.
     let deadline = Instant::now() + Duration::from_secs(5);
     while publisher.messages().is_empty() && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let retained = publisher.messages();
+    let retained_1 = publisher.messages();
     assert_eq!(
-        retained.len(),
+        retained_1.len(),
         1,
-        "expected /start to be retained; tg requests={:?}",
+        "expected ONLY /start (noise updates ignored); retained={retained_1:?}; tg requests={:?}",
         tg.requests()
     );
-    assert_eq!(retained[0].incoming.sender, "777001");
-    assert_eq!(retained[0].incoming.sender_display.as_deref(), Some("Mira"));
-    assert_eq!(retained[0].incoming.text, "/start");
+    assert_eq!(retained_1[0].incoming.sender, "777001");
+    assert_eq!(
+        retained_1[0].incoming.sender_display.as_deref(),
+        Some("Mira")
+    );
+    assert_eq!(retained_1[0].incoming.text, "/start");
 
     // 2. Drive ConversationHandler with real Telegram connectors + real SMTP + fake jailed driver
     let driver = Arc::new(LongMarkdownJailedDriver {
@@ -875,7 +928,7 @@ async fn uc_tg6_public_visitor_round_trip_preserves_anonymous_identity_and_split
 
     // Deliver `/start` -> deterministic email wall posted, zero AI calls, anonymous identity + display preserved
     assert_eq!(
-        deliver(&handler, &retained[0], fx.now()).await?,
+        deliver(&handler, &retained_1[0], fx.now()).await?,
         KeyedOutcome::Ack
     );
     assert_eq!(driver.calls.load(Ordering::SeqCst), 0);
@@ -888,27 +941,32 @@ async fn uc_tg6_public_visitor_round_trip_preserves_anonymous_identity_and_split
     assert_eq!(ch.sender_display.as_deref(), Some("Mira"));
     assert_eq!(ch.state, VisitorChannelState::Greeted);
 
-    // 3. Visitor submits email address -> verification email sent via loopback SMTP
-    let email_msg = InboundConversationMessage {
-        company: fx.company.to_string(),
-        incoming: Incoming {
-            connector: "telegram".into(),
-            conversation: "777001".into(),
-            message: "2".into(),
-            sender: "777001".into(),
-            sender_display: Some("Mira".into()),
-            written_at: fx.now(),
-            text: "mira@example.test".into(),
-            is_direct: true,
-            thread: None,
-            attachments: Vec::new(),
-            registration: None,
-            reply_reference: None,
-        },
-        visitor_trigger: None,
-    };
+    // 3. Visitor submits email address through Telegram `getUpdates` (connector translates it!)
+    update_queue.lock().unwrap().push_back(json!([
+        {
+            "update_id": 501,
+            "message": {
+                "message_id": 2,
+                "date": now_sec + 10,
+                "chat": {"id": 777001, "type": "private"},
+                "from": {"id": 777001, "is_bot": false, "first_name": "Mira"},
+                "text": "mira@example.test"
+            }
+        }
+    ]));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while publisher.messages().len() < 2 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let retained_2 = publisher.messages();
     assert_eq!(
-        deliver(&handler, &email_msg, fx.now()).await?,
+        retained_2.len(),
+        2,
+        "expected email submission via getUpdates"
+    );
+    assert_eq!(retained_2[1].incoming.sender, "777001");
+    assert_eq!(
+        deliver(&handler, &retained_2[1], fx.now()).await?,
         KeyedOutcome::Ack
     );
     let emails = smtp.messages();
@@ -932,7 +990,7 @@ async fn uc_tg6_public_visitor_round_trip_preserves_anonymous_identity_and_split
         .unwrap()
         .to_owned();
 
-    // 4. Deliver verification-completed trigger -> jailed opening turn runs and posts split HTML pieces!
+    // 4. Deliver verification-completed trigger -> jailed opening turn runs and posts split HTML pieces
     let msgs_before_turn = tg.sent_messages().len();
     let trigger_msg = InboundConversationMessage {
         company: fx.company.to_string(),
@@ -975,27 +1033,38 @@ async fn uc_tg6_public_visitor_round_trip_preserves_anonymous_identity_and_split
             .contains("<b>Welcome</b>")
     );
 
-    // 5. Verified follow-up passes straight into jailed turn without re-verifying
-    let followup = InboundConversationMessage {
-        company: fx.company.to_string(),
-        incoming: Incoming {
-            connector: "telegram".into(),
-            conversation: "777001".into(),
-            message: "3".into(),
-            sender: "777001".into(),
-            sender_display: Some("Mira".into()),
-            written_at: fx.now(),
-            text: "Where is order 99?".into(),
-            is_direct: true,
-            thread: None,
-            attachments: Vec::new(),
-            registration: None,
-            reply_reference: None,
-        },
-        visitor_trigger: None,
-    };
+    // 5. Returning message arrives through Telegram `getUpdates` (connector translates stable numeric
+    //    identity even if the user later changes or omits display metadata) -> passes straight into
+    //    verified jailed turn without re-verifying!
+    update_queue.lock().unwrap().push_back(json!([
+        {
+            "update_id": 502,
+            "message": {
+                "message_id": 3,
+                "date": now_sec + 20,
+                "chat": {"id": 777001, "type": "private"},
+                "from": {"id": 777001, "is_bot": false, "first_name": "Mira"},
+                "text": "Where is order 99?"
+            }
+        }
+    ]));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while publisher.messages().len() < 3 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let retained_3 = publisher.messages();
     assert_eq!(
-        deliver(&handler, &followup, fx.now()).await?,
+        retained_3.len(),
+        3,
+        "expected returning message via getUpdates"
+    );
+    assert_eq!(retained_3[2].incoming.sender, "777001");
+    assert_eq!(
+        retained_3[2].incoming.sender_display.as_deref(),
+        Some("Mira")
+    );
+    assert_eq!(
+        deliver(&handler, &retained_3[2], fx.now()).await?,
         KeyedOutcome::Ack
     );
     assert_eq!(driver.calls.load(Ordering::SeqCst), 2);

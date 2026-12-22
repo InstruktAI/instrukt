@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use instrukt_connector::{
     Admission, AnswerDisposition, Attachment, AttachmentFetchError, CallMode, Connector,
-    ConnectorError, ContextDecision, ContextSelector, ConversationDisplay, Declared, EarlierFact,
-    Inbox, Incoming, Kind, PermissionCheck, RequestContext, SecretResolver, TargetSpec,
+    ConnectorError, ContextDecision, ContextSelector, Declared, EarlierFact, Inbox, Incoming, Kind,
+    PermissionCheck, RequestContext, SecretResolver, TargetSpec,
 };
 use instrukt_connector_telegram::{
     API_URL_SETTING, TELEGRAM, TELEGRAM_DECLARATION, TELEGRAM_MESSAGE_LIMIT, TelegramConnector,
@@ -473,23 +473,15 @@ async fn listen_handles_409_conflict_filtering_and_mid_batch_recovery_without_da
         Some("Ada Lovelace (@ada_l)")
     );
 
-    // Capture uses cached display name for 7001 and fallback for unknown chat
+    // Capture returns empty history with static fallback label (no unused display cache)
     let mut sel = NoopSelector { limit: None };
     let cap = conn1
         .capture("7001", "10", "/start", RequestContext::default(), &mut sel)
         .await
         .unwrap();
     assert_eq!(sel.limit, Some(0));
-    assert_eq!(
-        cap.display,
-        Some(ConversationDisplay::Direct("Ada Lovelace (@ada_l)".into()))
-    );
-    let cap_unknown = conn1
-        .capture("9999", "1", "hi", RequestContext::default(), &mut sel)
-        .await
-        .unwrap();
-    assert_eq!(cap_unknown.display, None);
-    assert_eq!(cap_unknown.fallback_label.as_deref(), Some("Telegram chat"));
+    assert_eq!(cap.display, None);
+    assert_eq!(cap.fallback_label.as_deref(), Some("Telegram chat"));
 
     // 3. Reconnect with failure cleared must send offset=104 and deliver 104 & 105
     inbox.set_fail_on(None);
