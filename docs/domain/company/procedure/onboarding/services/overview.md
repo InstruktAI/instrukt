@@ -24,7 +24,9 @@ sign-in) with `allow_in_jail: false` (the default). When a service also feeds
 stranger-facing jailed help-desk procedures, declare a separate dedicated
 read-only `mcp.<service>-helpdesk` entry with `allow_in_jail: true` and its
 own read-only service credential so jailed turns never reach internal staff
-MCP servers.
+MCP servers. A server that only unattended work may read, such as Traccar,
+declares a company `login` and no `speaker_login`, so no conversation reaches
+it.
 
 ## Preconditions
 
@@ -46,6 +48,7 @@ MCP servers.
    | --- | --- | --- |
    | ERPNext | `company/procedure/onboarding/services/erpnext` | Per-site `/api/v2/mcp` endpoint convention (`https://<company>.erpnext.instrukt.ai/api/v2/mcp`), live OAuth/DCR discovery, per-person ERPNext sign-in, and optional dedicated read-only `mcp.erpnext-helpdesk` (`allow_in_jail: true`) |
    | Google Workspace | `company/procedure/onboarding/services/google-workspace` | The company's own Internal Google OAuth client and Cloud project, the agreed Workspace MCP services enabled and declared, Workspace admin settings, and per-person Google Workspace sign-in |
+   | Traccar | `company/procedure/onboarding/services/traccar` | Automatic hours from phone locations on the shared Traccar server: a login limited to the company's own phones and used by unattended work only, a phone address per company, a code per person in their staff record, the hours round, and removal |
    | WordPress / WooCommerce | `company/procedure/onboarding/services/wordpress` | WordPress 6.9+ native Abilities API and official `WordPress/mcp-adapter`, `/wp-json/mcp/*` page-cache bypass, separate internal (`mcp.wordpress`) and dedicated read-only help-desk (`mcp.wordpress-helpdesk`, `allow_in_jail: true`) accounts, and server-side `_verified_customer_email` ownership scoping |
 
 2. **Use the generic flow for unlisted services.** When no guide exists for a
@@ -79,4 +82,5 @@ MCP servers.
 - [company/procedure/onboarding/overview](../overview.md)
 - [company/procedure/onboarding/services/erpnext](erpnext.md)
 - [company/procedure/onboarding/services/google-workspace](google-workspace.md)
+- [company/procedure/onboarding/services/traccar](traccar.md)
 - [company/procedure/onboarding/services/wordpress](wordpress.md)
