@@ -48,18 +48,16 @@ company; a company reaches its own phones only.
        login: ${TRACCAR_LOGIN}
    ```
 
-   The declaration carries no `speaker_login`, so a conversation with the company's agent
-   cannot read anyone's places, for administrators either. The company's own routines can
-   (`general/principle/agent-boundaries`), the hours round and any other one the company turns
-   on. A routine someone wants to add there is a change to the company's configuration, and
-   its review is where it is decided whether that routine may work with people's places.
+   The declaration carries no `speaker_login`, so nobody can look up a place by asking the
+   company's agent, administrators included. What runs under the company's own login can: the
+   hours round, and work an administrator has put on a timer. People were told that their
+   places are used for their hours only, so places are used for nothing else.
 4. **Create two unattended users in the company's ERPNext.** One is the user the company's
-   routines work under. For the hours round it reads staff records, hours, absences,
-   customers, projects and tasks. It becomes the `login` of the company's ERPNext
-   declaration, next to `speaker_login: sign-in`, and holds no role that reads or changes
-   phone codes, so no `HR User`. The other belongs to the phone sync, which writes the codes: it
-   holds `HR User`, and its key exists only in the sync's secret. The company's agent and its
-   routines therefore never hold a login that can read or change a phone code.
+   own work runs under when nobody is asking. For the hours round it reads staff records,
+   hours, absences, customers, projects and tasks. It becomes the `login` of the company's
+   ERPNext declaration, next to `speaker_login: sign-in`. The other belongs to the phone
+   sync, which writes the codes: it holds `HR User` only, and its key exists only in the
+   sync's secret.
 5. **Add the company to the phone sync.** Add the company's ERPNext address, the phone sync's
    ERPNext login and the Traccar login of step 2 to the sync's secret in the deployment. From then on every active staff
    record with a login gets a random code in `attendance_device_id` within minutes, and a

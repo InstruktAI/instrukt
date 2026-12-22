@@ -1,5 +1,5 @@
 ---
-source_sha256: 6fda0e16efe6a294c7804a15ce8e007a7cc0997b41da690115244d9810fa5456
+source_sha256: b60b0f8a0c84dd647d4dbaf41b5b0d26be95ba6510b1f2ef1af788077bb6d6b4
 model: claude-opus-5-6
 ---
 - MUST read company/procedure/onboarding/services/overview.
@@ -11,8 +11,8 @@ model: claude-opus-5-6
 1. MUST give company its phone address `https://<company>.traccar.instrukt.ai/` (company's key, as every service of a company has its address); add name to deployment's public route for phones -- name per company lets it move to another server without touching a phone.
 2. MUST as administrator create ordinary Traccar user: unlimited devices, no administrator, manager or server rights -- such a user sees its own phones only ([user management](https://www.traccar.org/user-management/)); as that user request token with expiry years ahead (without one it ends after a week); store `Bearer <token>` in company home's secrets; administrator's own login stays with the deployment.
 3. MUST declare through `company/procedure/onboarding/service-connection`: `mcp.traccar` with `url: https://<traccar-host>/api/mcp`, `description: Places recorded by people's phones, read by the unattended hours round only.`, `login: ${TRACCAR_LOGIN}`.
-- declaration carries no `speaker_login` -> a conversation with company's agent cannot read anyone's places, for administrators either; company's own routines can (`general/principle/agent-boundaries`): the hours round and any other one company turns on; adding a routine there = change to company configuration, its review decides whether that routine may work with people's places.
-4. MUST create two unattended users in company's ERPNext: (a) the user company's routines work under, for the hours round reading staff records, hours, absences, customers, projects, tasks = `login` of company's ERPNext declaration next to `speaker_login: sign-in`, no role that reads or changes phone codes, so no `HR User`; (b) phone sync's own user, writes the codes, holds `HR User`, key exists only in the sync's secret -- company's agent and its routines never hold a login that can read or change a phone code.
+- declaration carries no `speaker_login` -> nobody can look up a place by asking company's agent, admins included; what runs under company's own login can: the hours round, work an admin has put on a timer; NEVER use places for anything but a person's hours -- people were told so.
+4. MUST create two unattended users in company's ERPNext: (a) the user company's own work runs under when nobody is asking, for the hours round reading staff records, hours, absences, customers, projects, tasks = `login` of company's ERPNext declaration next to `speaker_login: sign-in`; (b) phone sync's own user, writes the codes, holds `HR User` only, key exists only in the sync's secret.
 5. MUST add company to phone sync: its ERPNext address, phone sync's ERPNext login and Traccar login of step 2 into sync's secret in the deployment -> every active staff record with a login gets a random code in `attendance_device_id` within minutes and a Traccar phone with that code, named by staff record ID; unknown phone refused; Traccar holds no person's name.
 - code lets its holder report places as that person -> appears only in that person's own invitation.
 6. MUST set company `timezone` and add the round to `procedures` with its advised schedule; it is one of ERPNext's published procedures, which `instrukt docs index` lists together with the invitation procedure.

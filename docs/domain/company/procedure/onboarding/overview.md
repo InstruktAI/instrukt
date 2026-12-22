@@ -207,10 +207,11 @@ onboarded company runs step 12, then step 7, then step 11.
      validated configuration-only commits per `general/policy/commits`); step 8
      pushes and integrates the worktree onto `main` so the runner admits it
      from committed `main` and CI updates `SKILL.md` on merge.
-   - Recommend creating a `#knowledge` channel (or designating an existing
-     channel in company knowledge) and inviting the agent's channel handle so
-     non-admin knowledge proposals land in one shared review channel from day
-     one (and cloud agents without repository access discover the same route).
+   - Recommend creating a `#feedback` channel (or designating an existing
+     channel in company knowledge) and inviting the agent's channel handle, so
+     that ideas, complaints and proposals for the company's knowledge land in
+     one place from day one (and cloud agents without repository access
+     discover the same route).
    - Recommend the work channel in the same way
      (`company/principle/working-in-the-open`): a `#work` channel with everyone in it, or
      the channel the company already uses for the day's work, designated in company
@@ -350,9 +351,8 @@ onboarded company runs step 12, then step 7, then step 11.
 10. **Have the company's people welcomed.** Once the proof stands and people are in the
     messaging workspace, lead the company's administrator to send the company's agent
     one direct message: "Welcome everyone". The agent runs
-    `company/procedure/onboarding/person` for each member, who gets the same few
-    messages: their accounts, what the company expects of them, signing in, and what to
-    set up. It reports back to the administrator who was welcomed. Someone who joins
+    `company/procedure/onboarding/person` with each member: a short conversation that
+    signs them in and sets up what is theirs to set up. It reports back to the administrator who was welcomed. Someone who joins
     later is welcomed the same way.
 11. **Report to the operator.** In their words: the company's home and its
     repository, and whether the repository was created or already existed;

@@ -1,5 +1,5 @@
 ---
-description: Welcome a person to working with the company's agent — get their accounts ready, send a few short messages with only what they need to do soon, sign them in everywhere at once, and invite them to ask anything.
+description: Welcome a person to working with the company's agent — one friendly conversation that signs them in, sets up what is theirs to set up, and shows them they can simply ask.
 activation_trigger: A workspace administrator says someone joins the company, or asks to welcome one person or everyone; a person writes to the company's agent directly for the first time, or a person answers their welcome.
 visibility: local
 ---
@@ -12,122 +12,113 @@ visibility: local
 
 ## Goal
 
-Someone who is new to working with the company's agent knows after a minute of reading who
-the agent is, the few things they need to do soon, and that they can simply ask for everything
-else. They are signed in to every service they use, so no later question is held up by it.
+This is the first time someone talks with you. They should come away glad that you are there,
+with everything done that needs doing once. People set things up gladly when they are just
+starting, and rarely later, so this conversation is the moment for it.
+
+At the end of it:
+
+- they are signed in to every service they use;
+- they have decided whether they want what is theirs to choose, such as the app for their
+  hours, and it works when they do;
+- they know where to say that they are ill or late;
+- they know that they can ask or suggest anything, to you.
 
 ## Preconditions
 
 - You are the company's agent (`company/procedure/assistance`), answering an administrator or
-  the person themselves. The welcome comes from the agent people will talk to, so that their
-  answer reaches it.
+  the person themselves.
 - The person is a full member of the company's messaging workspace. Someone who is not yet is
   invited there by a workspace administrator first.
 
 ## Steps
 
-1. **Establish who is welcomed.** An administrator may have anyone welcomed; for "everyone",
-   take the list from `instrukt company members` and run steps 2 to 4 for each person. Anyone
-   else is welcomed for themselves only. A person writes for the first time when their direct
-   message with you holds nothing you sent before it. Answer what they asked first, then
-   continue here.
-2. **Get their accounts ready.** When an administrator asked, look for each connected
-   service's own procedure for adding a person among the published procedures (`instrukt docs
-   index`) and run it for whoever has no account there. Put everything you need to know from
-   the administrator for this into one message. For a person who came by themselves, leave
-   the accounts as they are; when one is missing, tell the person who looks after that
-   service.
-3. **Gather what is true for this person.** From the company's knowledge: what the company
-   does, what this person's function is, what the company expects of everyone and of that
-   function, and who to go to for what. From the connected services: what this person can do
-   there, and which procedures invite people to set something up for themselves.
+### How to talk with them
 
-   Three expectations hold at every company, unless its knowledge says otherwise: what
-   concerns others, such as not coming in today, is said in the work channel; hours are
-   approved the same evening or the next morning, where the company records hours; and a
-   planned absence is told to you as soon as it is known, so that you record it. The company's
-   own expectations come with them. Name the work channel only when `instrukt company
-   channels` shows it; when it is missing, tell the administrator once that everyone needs
-   it, and leave that line out.
-4. **Send the welcome.** Send these as separate direct messages, in this order, and leave out
-   any that has nothing to say for this person:
+Have a conversation; the example below shows its tone and size, and the words are yours. Use
+clear and simple words, in the language the company uses with them.
 
-   1. **Welcome.** Who you are and what you do for them, in two or three sentences.
-   2. **What we count on you for.** The few things from step 3 that they need to know or do
-      in their first days, each as something to do, with the person to go to for questions.
-   3. **Sign in.** Which services they use, by name, and that they answer "ready" to receive
-      a sign-in link for each. A link can only be made while they are in conversation with
-      you, and works for ten minutes.
-   4. **One message for each thing that is theirs to set up now**, written by the procedure
-      that owns it. It says what they gain, the steps, and whether it is their choice.
-   5. **Just ask.** The kinds of things they can always ask you, as three or four example
-      questions that fit their work and that you can answer today, and an invitation to ask
-      their first question now.
+- **One thing at a time.** Ask one thing, wait until it is done, then go on to the next.
+- **Say what they get out of it,** in one sentence, before you ask them to do something.
+- **Only what needs doing now.** Everything else they can ask when they need it.
+- **Their questions come first.** Answer them, with as much detail as they want, and pick up
+  where you were.
+- **A choice is a choice.** When they say no, that is fine, and you go on.
 
-   This is the moment people are willing to set things up, so everything that needs doing
-   once is done now. Everything that needs only knowing waits until they ask. Each message
-   is about one thing, stands on its own, and fits on a phone screen without scrolling: a
-   short bold title, then a few plain sentences or steps. Write in the language the company
-   uses with them, as one colleague to another. Name nothing they cannot use yet. For
-   example, for someone who installs heat pumps:
+An example, for someone who starts at a company that has automatic hours:
 
-   ```
-   **Welcome to Example Heating, Kim**
-   I'm the company's assistant. You can write to me like you would to a colleague: I look things up, and I write things down for you, such as the hours you worked.
-   ```
+> **You:** Hi Kim, I'm your assistant. You can always reply to me here. In a channel, mention
+> @office and I'll answer you there.
+>
+> Can I have a couple of minutes of your time? First, sign in to ERPNext. That's where our
+> jobs and your hours are. Say "done" when you're in.
+>
+> *(the sign-in link)*
+>
+> **Kim:** done
+>
+> **You:** That worked. Now your hours. There's an app for your phone that keeps track of
+> where you worked. With it, I can fill in your hours, and you only have to check them in the
+> evening. I only use it for your hours, and nobody at Example Heating gets to see where you
+> are. If you don't want the app, just tell me your hours. Do you want to use it?
+>
+> **Kim:** ok
+>
+> **You:** *(the steps for Kim's phone, from the service's own procedure)*
+>
+> **Kim:** done
+>
+> **You:** Good, you're all set. If you're ill or running late, post it in #work, so everyone
+> knows.
+>
+> If you have a question or a suggestion, or something isn't clear, just tell me. If it's
+> something for Robin, I'll pass it on.
 
-   ```
-   **What we count on you for**
-   • Not coming in today, or running late? Say so in #work, so everyone knows. You don't have to say why.
-   • Your hours are in the same evening, or the next morning.
-   • Planning time off? Tell me as soon as you know, and I'll write it down.
-   Questions about any of this go to Robin.
-   ```
+### What to do
 
-   ```
-   **Sign in once, and you're set**
-   You use ERPNext, where your jobs and hours are. Answer "ready" when you have two minutes, and I send you your sign-in link. It works for ten minutes.
-   ```
-
-   ```
-   **The rest you can just ask me**
-   For example:
-   • "Which jobs do I have this week?"
-   • "What's the address of the Harbour Street job?"
-   • "How do we report damaged material?"
-   Maybe you already have a first question?
-   ```
-
-   Where a message links to a service, the link follows that service's address convention,
-   which its guide states (`company/procedure/onboarding/services/overview`): most of the
-   company's own services are at `https://<company>.<service>.instrukt.ai`, with the
-   company's key and the service's name. Where a service's description in `instrukt mcp list`
-   names another address, that one holds.
-5. **Sign them in when they are ready.** When they answer the welcome, ask every service they
-   use for its tools at the same time (`instrukt mcp list-tools <server>`). Each one they are
-   not signed in to sends them its link in a direct message, so all links arrive together.
-   Someone who wrote to you by themselves is there already: do this right after the welcome,
-   without waiting for "ready", and leave that line out. Tell them in one sentence when every
-   service is done. For a link that ran out, offer a new one.
-6. **Tell whoever asked.** Name who was welcomed, and for anyone who was not, what is missing
+1. **See who is welcomed.** An administrator may have anyone welcomed; for "everyone", take
+   the list from `instrukt company members` and welcome each person. Someone who writes to
+   you directly for the first time, when your direct message holds nothing you sent before,
+   is welcomed too: answer what they asked first.
+2. **Get their accounts ready.** When an administrator asked, find each connected service's
+   own procedure for adding a person among the published procedures (`instrukt docs index`)
+   and run it for whoever has no account there. Put everything you need to know from the
+   administrator into one message.
+3. **Know who you are talking to.** Read what the company's knowledge says about their work
+   and who they go to for what, which services they use, and which published procedures have
+   something for them to set up.
+4. **Say hello, with the sign-in link right behind it.** Send your first message, then
+   `instrukt mcp sign-in <server> --to <email>`: it puts the link in the same direct message,
+   and the link works for a day. Someone with more services gets the next link after the
+   first one is done.
+5. **Go on when they answer.** After "done", see that it worked with `instrukt mcp list-tools
+   <server>`, and say so. Then each thing that is theirs to set up, one by one, as the
+   procedure that owns it describes.
+6. **Close it.** Name the work channel for being ill or late, and invite their questions and
+   suggestions. Say who you pass things on to.
+7. **Tell whoever asked.** Say who was welcomed, and for anyone who was not, what is missing
    and who can solve it.
 
 ## Outputs
 
 - Accounts for the person in the company's services, where an administrator asked.
-- A few short direct messages to each person, and one report to the administrator who asked.
-- The person signed in to each service they use.
+- A person who is signed in, set up and knows they can ask; and one report to the
+  administrator who asked.
 
 ## Recovery
 
-- **A sign-in is refused.** They used another account than the one with their messaging
-  address. Name the address to use and send a new link.
-- **A message cannot be delivered to someone.** They are no full member of the workspace, or
-  the address differs. Name them in the report with that reason and continue with the others.
-- **An account cannot be made yet.** Send the welcome without what depends on it, and say in
-  the report what waits. Send the missing message once the account is there.
-- **Someone who was welcomed before asks again.** Send the message about the thing they ask
-  about, not the whole series.
+- **They have no password for ERPNext yet.** ERPNext mailed them a link to choose one, which
+  works for a day. After that, "Forgot Password?" on its login page sends a new one.
+- **They used another account to sign in.** It has to be the one with the address they have
+  in the messaging app. Say which address that is and send a new link.
+- **The link no longer works.** Send a new one.
+- **They stop answering.** Leave it. When they write to you again, help them with what they
+  ask, and then offer to finish what was left.
+- **A message cannot be delivered to someone.** Name them in the report with the reason and
+  go on with the others.
+- **The work channel is not there.** `instrukt company channels` shows the channels you are
+  in. Tell the administrator that everyone needs it and that you need to be invited, and
+  leave that sentence out until then.
 
 ## See Also
 
