@@ -518,6 +518,7 @@ fn make_incoming(
         conversation: conv.to_owned(),
         message: msg.to_owned(),
         sender: sender.to_owned(),
+        sender_display: None,
         written_at: now,
         text: "Hello".to_owned(),
         is_direct,

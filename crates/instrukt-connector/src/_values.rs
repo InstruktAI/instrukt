@@ -387,6 +387,11 @@ pub struct Incoming {
     /// The sender's identity on the connector. It decides nothing:
     /// admission reads the provider's record for it.
     pub sender: String,
+    /// Optional human-readable display label supplied by the provider on the
+    /// inbound event (for example a Telegram user's name or `@username`),
+    /// preserved for public visitor records without creating a lookup cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_display: Option<String>,
     pub written_at: Timestamp,
     pub text: String,
     /// Whether the conversation is a direct message rather than a channel or group.

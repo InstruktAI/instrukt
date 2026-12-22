@@ -629,8 +629,9 @@ knowledge and never published.
   relationships are specified in the context map position below.
 - **Implementation roots:** `instrukt-company` (conversation core, outbound
   operations, status and connector host), `instrukt-connector` (connector
-  interface and declarations), `instrukt-connector-slack` and
-  `instrukt-connector-teams` (provider adapters). The Teams adapter consumes
+  interface and declarations), `instrukt-connector-slack`,
+  `instrukt-connector-teams`, and `instrukt-connector-telegram` (provider
+  adapters). The Teams adapter consumes
   `teams-protocol` through the boundary in `project/instrukt/design/architecture/overview`.
 
 `instrukt company list` shares the `company` CLI namespace and is not this

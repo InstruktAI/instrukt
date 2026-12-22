@@ -11,8 +11,10 @@ delivered_by:
 The Telegram connector joins a company's Telegram bot to that company's
 public help desk as one of the company's equal customer channels alongside
 WhatsApp and the embeddable website chat widget. instrukt polls Telegram
-outward, so the computer or company guest needs no public inbound address and
-no webhook. A person opens a private chat with the bot and every message they
+outward, so the Telegram connector itself needs no public inbound address and
+no webhook (public visitor email verification still uses the public HTTPS
+landing page owned by `project/instrukt/spec/feature/company/visitor-assistance`).
+A person opens a private chat with the bot and every message they
 write addresses the agent without needing a mention. The connector acts as a
 thin protocol adapter translating Telegram traffic to and from the company
 conversation event lane (`project/instrukt/spec/feature/company/conversations`)

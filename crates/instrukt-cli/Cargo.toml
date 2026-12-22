@@ -25,6 +25,7 @@ instrukt-company.workspace = true
 instrukt-connector.workspace = true
 instrukt-connector-slack.workspace = true
 instrukt-connector-teams.workspace = true
+instrukt-connector-telegram.workspace = true
 instrukt-core.workspace = true
 instrukt-blueprint.workspace = true
 instrukt-outside.workspace = true

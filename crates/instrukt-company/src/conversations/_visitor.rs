@@ -306,7 +306,7 @@ pub(super) async fn process_public_visitor_message(
         connector: &ctx.incoming.connector,
         conversation: &ctx.incoming.conversation,
         sender_id: &ctx.incoming.sender,
-        sender_display: None,
+        sender_display: ctx.incoming.sender_display.as_deref(),
         reply_context_json: reply_context_json.as_deref(),
     };
 

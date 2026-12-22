@@ -636,6 +636,41 @@ impl Inbox for HostInbox {
         retain_incoming(publisher.as_ref(), company, incoming)
     }
 
+    fn retain_pending(&self, incoming: Incoming) -> Result<(), ConnectorError> {
+        let now = self.connection.connectors.now();
+        let answer_from = now - conversations::read_back::ANSWERING_BOUND;
+        if incoming.written_at < answer_from {
+            let Connection {
+                home,
+                current,
+                env,
+                alert_ports,
+                company,
+                key,
+                ..
+            } = self.connection.as_ref();
+            let reference = format!("{company}:{key}:{}", incoming.conversation);
+            let config = current.get().global().clone();
+            let detail = format!(
+                "missed pending message {} written at {} (older than answering bound)",
+                incoming.message, incoming.written_at
+            );
+            conversations::read_back::blocking(|| {
+                instrukt_runner::anomaly::notify(
+                    home,
+                    &config,
+                    env,
+                    alert_ports.as_deref(),
+                    &reference,
+                    Some(detail.as_str()),
+                    now,
+                )
+            });
+            return Ok(());
+        }
+        self.retain(incoming)
+    }
+
     fn connected(&self) {
         self.read_back.notify_one();
         self.connection.state(ConnectionState::Connected, None);

@@ -56,7 +56,7 @@ fn failed(error: impl std::fmt::Display) -> ConnectorError {
 
 /// Runs synchronous SQLite/filesystem work off a multi-thread Tokio worker
 /// without panicking if called under a `current_thread` test runtime.
-pub(super) fn blocking<R>(work: impl FnOnce() -> R) -> R {
+pub(crate) fn blocking<R>(work: impl FnOnce() -> R) -> R {
     match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(work)
@@ -335,6 +335,7 @@ mod tests {
             conversation: conversation.into(),
             message: message.into(),
             sender: "U1".into(),
+            sender_display: None,
             written_at,
             text: format!("body {conversation}:{message}"),
             is_direct: false,

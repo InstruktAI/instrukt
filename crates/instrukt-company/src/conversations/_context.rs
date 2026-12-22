@@ -852,6 +852,7 @@ mod tests {
             conversation: "c1".into(),
             message: "m1".into(),
             sender: "u1".into(),
+            sender_display: None,
             written_at: t(1),
             text: String::new(),
             is_direct: false,
