@@ -87,6 +87,7 @@ fn sample_origin() -> PostOrigin {
         version: 1,
         nonce: "0123456789abcdef0123456789abcdef".to_owned(),
         digest: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+        answer_to: None,
     }
 }
 

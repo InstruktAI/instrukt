@@ -77,6 +77,7 @@ pub fn decode_post_origin_id(id: &str) -> Option<OriginEvidence> {
         version,
         nonce: nonce.to_owned(),
         digest: digest.to_owned(),
+        answer_to: None,
     }))
 }
 
@@ -644,6 +645,7 @@ async fn offer_earlier(
         own,
         at: msg.created_at,
         text,
+        answer_to: None,
     });
     Ok(ContextDecision::Take)
 }

@@ -5217,6 +5217,63 @@ fn company_scope_shared_session_omits_its_own_outreach_from_followup_context() {
         "#);
 }
 
+// spec: project/instrukt/spec/feature/company/conversations UC-CV33
+#[test]
+fn a_question_sent_with_reply_to_me_names_the_asking_session_when_the_member_answers() {
+    let mut c = Company::on(common::TestEnv::new(), ", history: false", "", "");
+    c.slack.set_dm_channel("UANNA", "D_ANNA");
+    c.run();
+    c.slack.direct("D1", "USTEVEN", "Ask Anna who is off.");
+    let asking = c.session();
+    wait_for_binding(&c.env, &asking);
+
+    // Refused without a session to answer to, and together with `--at`.
+    let outside = c
+        .message_cmd(None, "anna@example.com", "Who is off?", false)
+        .args(["--company", COMPANY, "--connector", "slack"])
+        .arg("--reply-to-me")
+        .assert()
+        .failure();
+    let refusal = String::from_utf8_lossy(&outside.get_output().stderr);
+    assert!(
+        refusal.contains("--reply-to-me needs a conversation"),
+        "{refusal}"
+    );
+    c.message_cmd(Some(&asking), "anna@example.com", "Who is off?", false)
+        .args(["--reply-to-me", "--at", "2099-01-01T09:00:00Z"])
+        .assert()
+        .failure();
+    assert!(c.slack.posts().is_empty(), "refused calls post nothing");
+
+    c.message_cmd(
+        Some(&asking),
+        "anna@example.com",
+        "Office closes at six.",
+        false,
+    )
+    .assert()
+    .success();
+    c.message_cmd(Some(&asking), "anna@example.com", "Who is off?", false)
+        .arg("--reply-to-me")
+        .assert()
+        .success();
+    assert_eq!(c.slack.posts().len(), 2);
+
+    // Her own conversation receives the answer, and sees who waits for it.
+    let before = c.sessions();
+    c.slack.direct("D_ANNA", "UANNA", "Only Kim.");
+    let hers = c.wait_for_new_session(&before);
+    assert_ne!(hers, asking);
+    let input = c.input(&hers, 0);
+    let posts: Vec<&str> = input
+        .lines()
+        .filter(|line| line.contains(" · agent post · "))
+        .map(|line| line.split_once(" · agent post · ").unwrap().1)
+        .collect();
+    assert_eq!(posts, ["1".to_owned(), format!("answer=t3:{asking} · 1")]);
+    assert!(input.contains("Only Kim."), "{input}");
+}
+
 // spec: project/instrukt/spec/feature/company/conversations UC-CV31
 #[test]
 fn company_scheduled_messages_schedule_list_cancel_validate_and_refuse_unsupported_or_unbound() {

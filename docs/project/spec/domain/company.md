@@ -501,7 +501,11 @@ knowledge and never published.
   marker with the post and returns it as evidence on earlier records from
   its account. Only the core compares it with the receiving session, within
   the same company and named connector. A shared account alone establishes
-  no session identity. A marker grants no authority.
+  no session identity. A marker grants no authority. When the writing session
+  wants the answer brought back, the marker also names that session, and the
+  core believes the name only when the marker was made for that session. A
+  connector declares whether it can show both the post and that name to the
+  conversation in which the answer arrives.
 - **Sources of earlier records.** The same transient selection accepts a
   finite range supplied by a connector or records read in pages. The scope
   is the actual provider conversation even when sessions are shared. The

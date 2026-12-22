@@ -25,8 +25,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use instrukt_connector::{
-    AnswerDisposition, AnswerReceipt, Connector, ConnectorError, ReachableChannel, ReachableMember,
-    RequestContext, SecretResolver, TargetKind, TargetSpec,
+    AnswerDisposition, AnswerReceipt, Connector, ConnectorError, PostOrigin, ReachableChannel,
+    ReachableMember, RequestContext, SecretResolver, TargetKind, TargetSpec,
 };
 use instrukt_core::config::{Configuration, SecretSource, SessionScope, resolve_secret_from};
 use instrukt_core::home::Home;
@@ -374,6 +374,16 @@ pub(super) struct PostOriginScope<'a> {
     pub company: &'a str,
     pub connector: &'a str,
     pub session: &'a SessionRef,
+    /// Whether the session wants the answer to this post brought back to it.
+    pub answer_back: bool,
+}
+
+impl PostOriginScope<'_> {
+    fn mint(self) -> Result<PostOrigin, ConversationError> {
+        let mut origin = create_post_origin(self.company, self.connector, self.session)?;
+        origin.answer_to = self.answer_back.then(|| self.session.to_string());
+        Ok(origin)
+    }
 }
 
 /// Detailed failure returned when posting ordered pieces through a connector,
@@ -399,7 +409,7 @@ pub(super) fn post_direct_pieces_detailed(
     let mut receipts = Vec::with_capacity(parts.len());
     for part in parts {
         let origin = origin_scope
-            .map(|scope| create_post_origin(scope.company, scope.connector, scope.session))
+            .map(PostOriginScope::mint)
             .transpose()
             .map_err(|err| PostPiecesError {
                 cause: err.to_string(),
@@ -462,9 +472,7 @@ fn post_direct_pieces_with_check(
     let mut receipts = Vec::with_capacity(parts.len());
     for (index, part) in parts.iter().enumerate() {
         before_piece(index)?;
-        let origin = origin_scope
-            .map(|scope| create_post_origin(scope.company, scope.connector, scope.session))
-            .transpose()?;
+        let origin = origin_scope.map(PostOriginScope::mint).transpose()?;
         let mut receipt = instrukt_outside::runtime::block_on(connector.answer(
             conversation,
             part,
@@ -594,6 +602,7 @@ pub fn send_explicit_reply(request: ExplicitReply<'_>) -> Result<PostedReply, Co
         company: binding.company.as_str(),
         connector: &binding.connector,
         session: caller,
+        answer_back: false,
     };
     let context = RequestContext::new(current_reg.as_deref(), reply_ref.as_deref());
     let receipts = post_direct_pieces_with_check(
@@ -696,6 +705,9 @@ pub fn list_channels(
 pub struct OutreachRequest<'a> {
     pub to: &'a str,
     pub text: &'a str,
+    /// Mark the message so that the recipient's own conversation brings the
+    /// answer back to the calling session.
+    pub reply_to_me: bool,
 }
 
 /// Resolve `request.to` (`<email>`, `#<channel>`, or raw conversation id) within
@@ -712,7 +724,19 @@ pub fn send_outreach(
     }
     let spec =
         TargetSpec::parse(request.to).map_err(|err| ConversationError::Refused(err.to_string()))?;
+    if request.reply_to_me && ctx.caller.is_none() {
+        return Err(ConversationError::Refused(
+            "--reply-to-me needs a conversation to bring the answer to; run it from an agent session"
+                .into(),
+        ));
+    }
     let resolved_conn = open_outreach_connector(ctx, "company.message")?;
+    if request.reply_to_me && !resolved_conn.client.brings_answers_back() {
+        return Err(ConversationError::Refused(format!(
+            "connector `{}` cannot bring an answer back; send the message without --reply-to-me",
+            resolved_conn.connector
+        )));
+    }
     let resolved = instrukt_outside::runtime::block_on(resolved_conn.client.resolve_target(&spec))
         .map_err(|err| ConversationError::Refused(err.to_string()))?
         .map_err(|err| ConversationError::Refused(err.to_string()))?;
@@ -727,6 +751,7 @@ pub fn send_outreach(
         company: resolved_conn.company.as_str(),
         connector: &resolved_conn.connector,
         session,
+        answer_back: request.reply_to_me,
     });
     let _receipts = post_direct_pieces(
         resolved_conn.client.as_ref(),

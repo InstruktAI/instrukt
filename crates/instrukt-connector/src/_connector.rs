@@ -213,6 +213,12 @@ pub trait Connector: Send + Sync {
             "this connector does not support direct outreach",
         )))
     }
+    /// Whether a direct message and the wish to have its answer brought back
+    /// (`PostOrigin::answer_to`) both show up as context when the member
+    /// answers it.
+    fn brings_answers_back(&self) -> bool {
+        false
+    }
     /// Whether this connector supports native scheduled chat messages.
     fn supports_scheduled_messages(&self) -> bool {
         false

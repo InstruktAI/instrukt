@@ -331,6 +331,7 @@ impl Connector for WebsiteConnector {
                         own,
                         at: Some(row.created_at),
                         text: row.body,
+                        answer_to: None,
                     },
                     origin: OriginEvidence::Absent,
                     addressed: !own,

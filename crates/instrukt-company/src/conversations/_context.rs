@@ -3,7 +3,7 @@
 //! Connectors stream provider-neutral earlier-message facts newest-first into
 //! [`CoreContextSelector`], which owns window boundaries, receiving-session
 //! exclusion, limit accounting, oldest-first ordering, and omission detection.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use instrukt_connector::{
     Accompanying, Attachment, Connector, ConnectorError, ContextDecision, ContextScope,
@@ -13,7 +13,7 @@ use instrukt_connector::{
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 
 use super::_binding::provider_conversation;
-use super::_delivery_identity::{matches_post_origin, validate_post_origin};
+use super::_delivery_identity::{answer_address, matches_post_origin, validate_post_origin};
 use super::LOG_TARGET;
 
 /// Finished addressed-message capture assembled by the conversation core from a
@@ -61,6 +61,8 @@ pub(super) struct CoreContextSelector<'a> {
     left_out: bool,
     stopped: bool,
     seen_ids: HashSet<String>,
+    /// The session waiting for the answer to a taken post, by message id.
+    answers: HashMap<String, String>,
 }
 
 impl<'a> CoreContextSelector<'a> {
@@ -72,6 +74,7 @@ impl<'a> CoreContextSelector<'a> {
             left_out: false,
             stopped: false,
             seen_ids: HashSet::new(),
+            answers: HashMap::new(),
         }
     }
 
@@ -81,6 +84,15 @@ impl<'a> CoreContextSelector<'a> {
 
     pub(super) fn left_out(&self) -> bool {
         self.left_out
+    }
+
+    fn note_answer_address(&mut self, fact: &EarlierFact<'_>) {
+        if let (true, Some(id), OriginEvidence::Present(origin)) = (fact.own, fact.id, fact.origin)
+            && let Some(session) =
+                answer_address(origin, self.scope.company.as_str(), self.scope.connector)
+        {
+            self.answers.insert(id.to_owned(), session.to_string());
+        }
     }
 
     fn log_degraded_origin(&self, item: Option<&str>, cause: OriginMalformed) {
@@ -162,6 +174,7 @@ impl ContextSelector for CoreContextSelector<'_> {
         }
         if self.limit.is_none_or(|limit| self.taken < limit) {
             self.taken = self.taken.saturating_add(1);
+            self.note_answer_address(fact);
             ContextDecision::Take
         } else {
             self.left_out = true;
@@ -191,6 +204,12 @@ pub(super) async fn capture(
         )
         .await?;
     source.selected_newest_first.reverse();
+    for earlier in &mut source.selected_newest_first {
+        earlier.answer_to = earlier
+            .id
+            .as_ref()
+            .and_then(|id| selector.answers.remove(id));
+    }
     Ok(Captured {
         display: source.display,
         fallback_label: source.fallback_label,
@@ -338,6 +357,7 @@ mod tests {
                 own,
                 at: Some(t(sec)),
                 text: format!("msg-{}", id.unwrap_or("receiptless")),
+                answer_to: None,
             },
             origin,
             addressed,

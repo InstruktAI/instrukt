@@ -246,7 +246,8 @@ Presence and automatic native succession rules still apply.
   context envelope (`[Instrukt Conversation Context (boundary)]`) carrying the
   selected messages as data with speaker, available canonical email and time,
   and the omission note when applicable. A retained post from the connector's
-  account is marked as an agent post without a member email. A member envelope
+  account is marked as an agent post without a member email, and with
+  `answer=<session>` when that session waits for the answer. A member envelope
   (`[Member (... · boundary)]`) follows with the addressed message's text
   as the connector supplies it and what the message carried
   (`project/instrukt/spec/feature/company/message-attachments`), with
@@ -479,6 +480,20 @@ no separate messaging queue or local outbox
   does not match a full workspace member of that connector, or when a `#channel`
   or conversation target is not reachable by that connector; a refused call
   posts nothing and names the unresolved target.
+- **Asking a person something (`instrukt company message --to <target> --text <text> --reply-to-me`):**
+  The message also carries the address of the calling session. The person sees
+  an ordinary message and answers it like any other, in their own conversation.
+  That conversation's agent sees which session waits for the answer
+  (`answer=<session>` on the agent post in the context envelope), decides
+  whether the person's message answers the question, and if so passes the
+  answer to that session through the runtime
+  (`company/procedure/assistance`). instrukt itself forwards nothing. The core
+  shows a session as waiting only when the post's authorship marker was made
+  for that same session. The mark accompanies the post while the post is part
+  of the context, so normally with the person's first message after it.
+  Refused before anything is posted when there is no calling session, together
+  with `--at`, and on a connector that does not show the person's agent the
+  earlier message and its mark. Slack supports it.
 - **Native scheduled chat messages (`instrukt company message [--company <company> --connector <connector>] --to <target> --text <text> --at <ISO-8601>`, `instrukt company scheduled list [--company <company> --connector <connector>] [--to <target>]`, and `instrukt company scheduled cancel [--company <company> --connector <connector>] --id <id> [--conversation <conversation>]`):**
   When `--at <ISO-8601>` is supplied on `instrukt company message`, the command
   schedules a single verbatim message directly with the resolved connector's
@@ -894,6 +909,17 @@ Then the message is delivered to that session without blocking behind the waitin
 And the addressed turn settles cleanly if the session returns to waiting after answering
 When a later message waits past the grace threshold behind an actually running turn
 Then the waiting state and native status surface on the operator status surface without opening an unavailable outage for the member
+```
+
+### UC-CV33: Ask a person something and get the answer back
+
+```gherkin
+Given a session sends a company member a question with `--reply-to-me`
+When the member answers in their own conversation
+Then that conversation's agent sees the question, the answer, and which session waits for it
+And a message sent without `--reply-to-me` names no waiting session
+But when the call comes from outside a session, is combined with `--at`, or uses a connector that cannot bring an answer back
+Then the command is refused and nothing is posted
 ```
 
 ## Known caveats
