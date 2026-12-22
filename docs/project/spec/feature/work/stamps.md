@@ -40,21 +40,19 @@ transfer approval to its replacement. Rebuilding after a review does not turn
 the earlier review into a verdict on a different commit. Earlier decisions
 remain available as history when current evidence changes.
 
-<!-- planned-change:retire-diagnoser-role-and-settled-stamp -->
 ### Historical preparation-head stamps
 
 Legacy `preparation_head_reviewed` stamps remain readable on historical records
 for backward compatibility; new work uses `build_review` and `--finalize-ready`
 in the todo's single `<slug>/work` worktree.
-<!-- change:retire-diagnoser-role-and-settled-stamp -->
-### Historical stamps
 
-Legacy `preparation_head_reviewed` and `diagnosis_settled` stamps remain
-readable on historical records for backward compatibility; new work uses
-`build_review` and `--finalize-ready` in the todo's single `<slug>/work`
-worktree, and a bug diagnosis settles in the `diagnosis` artifact text rather
-than via a stamp.
-<!-- /planned-change:retire-diagnoser-role-and-settled-stamp -->
+<!-- planned:retire-diagnoser-role-and-settled-stamp -->
+### Historical diagnosis-settled stamps
+
+Legacy `diagnosis_settled` stamps remain readable on historical records for
+backward compatibility; active bug diagnosis settlement is governed by
+`sdlc/procedure/lifecycle/prepare/diagnose`.
+<!-- /planned:retire-diagnoser-role-and-settled-stamp -->
 
 ### Mutation boundary
 

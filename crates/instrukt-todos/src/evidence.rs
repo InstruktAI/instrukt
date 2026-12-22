@@ -556,7 +556,7 @@ pub enum StampFact {
     /// `--architecture-skipped <reason>`.
     ArchitectureSkipped { reason: String },
     /// Historical retired `--diagnosis-settled` stamp, kept readable for
-    /// existing work records (`stamps`, "Historical stamps").
+    /// existing work records (`stamps`, "Historical diagnosis-settled stamps").
     DiagnosisSettled { diagnosis: ContentDigest },
     /// `--diagnosis-unresolved --reason` (also establishes the hold).
     DiagnosisUnresolved {
