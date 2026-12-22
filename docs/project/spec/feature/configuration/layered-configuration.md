@@ -947,14 +947,14 @@ global schema, a bare single-endpoint mapping for a capability-free
 value.
 
 <!-- planned:native-cloudflared-tunnel-service -->
-The global schema's forward conversion to v19 (`GLOBAL_SCHEMA_VERSION` in
+The global schema's forward conversion (advancing `GLOBAL_SCHEMA_VERSION` in
 `crates/instrukt-core/src/config/_schema.rs`, with the conversion step in
 `crates/instrukt-core/src/config/_migrate.rs`; project and company schema
 versions are unchanged) strips the retired `ingress.tunnel.image` key when
 present while preserving `ingress.tunnel.token`, `ingress.tunnel.metrics_port`,
 and every unrelated setting (`sdlc/policy/backward-compatibility-hygiene`). On
-v19, `ingress.tunnel.image` fails validation and atomic configuration writes as
-an unknown key.
+the current global schema, `ingress.tunnel.image` fails validation and atomic
+configuration writes as an unknown key.
 <!-- /planned:native-cloudflared-tunnel-service -->
 
 ### Environment
