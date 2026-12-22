@@ -275,7 +275,10 @@ asks, on the computer whose work record holds the todo
 goes first, through the release a withdrawal uses
 (`project/instrukt/spec/feature/work/state-database`): read and checked at
 its path, moved aside with git's own worktree move, read and checked again,
-then removed with git's own worktree remove or moved back. A worktree that
+then removed with git's own worktree remove or moved back. Once it is moved
+aside it is detached from the work branch, so that a conversation continuing
+at that moment can have its worktree recreated at the same path on that
+branch; moved back, it is on the work branch again. A worktree that
 holds uncommitted changes, is locked, has a role attempt open or is no longer
 the todo's stays where it is. The work branch is then deleted locally and on
 origin, each only where it holds no commit beyond the head the todo handed to

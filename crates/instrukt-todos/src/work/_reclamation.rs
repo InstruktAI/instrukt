@@ -13,7 +13,9 @@
 //! (`project/instrukt/spec/feature/work/todos`, "Parking, withdrawal and
 //! delivery"), through the sequence withdrawal uses for a worktree: checked
 //! at its path, moved aside with `git worktree move`, checked again, then
-//! removed with `git worktree remove` or moved back. It records no intent
+//! removed with `git worktree remove` or moved back. While it is aside it is
+//! detached from the work branch, which a conversation that continues can then
+//! check out at the worktree's path. It records no intent
 //! and writes no marker: git shows of the worktree and of each branch
 //! whether it is still there, so a release that stopped part-way is
 //! continued by the next from what git shows. One release runs at a time on
@@ -164,58 +166,64 @@ impl Release<'_> {
         ));
     }
 
-    /// The todo's worktree as git lists it: at the path workflow attributes
-    /// to it, or at the staging location of a path its bindings recorded,
-    /// where an earlier release moved it. The primary checkout and a
-    /// worktree git reports prunable are never it. With the original path
-    /// it was released from.
+    /// The todo's worktree as git lists it: at the staging location of a path
+    /// its bindings recorded, where an earlier release moved it, else at the
+    /// path workflow attributes to it, which may by then hold a recreated one.
+    /// The primary checkout and a worktree git reports prunable are never it.
+    /// With the original path it was released from.
     fn locate(&self) -> Result<Option<(Worktree, PathBuf)>, WorkError> {
         let id = &self.record.id;
-        let staged_from: Vec<(PathBuf, PathBuf)> = self
+        let listed = worktrees(self.root)?;
+        let at = |path: &Path| {
+            listed
+                .iter()
+                .skip(1)
+                .find(|worktree| !worktree.prunable && worktree.path == path)
+                .cloned()
+        };
+        let staged = self
             .record
             .bindings
             .iter()
             .filter_map(|binding| binding.worktree.as_ref())
-            .filter_map(|path| {
-                _worktrees::staging_path(path, STAGING_PREFIX, id)
-                    .map(|staging| (staging, path.clone()))
-            })
-            .collect();
-        let found = worktrees(self.root)?
-            .into_iter()
-            .skip(1)
-            .filter(|listed| !listed.prunable)
-            .find_map(|listed| {
-                let original = if self.attributed.as_ref() == Some(&listed.path) {
-                    listed.path.clone()
-                } else {
-                    staged_from
-                        .iter()
-                        .find(|(staging, _)| *staging == listed.path)
-                        .map(|(_, original)| original.clone())?
-                };
-                Some((listed, original))
+            .find_map(|path| {
+                let staging = _worktrees::staging_path(path, STAGING_PREFIX, id)?;
+                Some((at(&staging)?, path.clone()))
             });
-        Ok(found)
+        Ok(staged.or_else(|| {
+            let path = self.attributed.as_ref()?;
+            Some((at(path)?, path.clone()))
+        }))
     }
 
     /// Why `worktree` is no longer the todo's: it does not have the work
-    /// branch workflow attributes to the todo checked out.
-    fn not_ours(&self, worktree: &Worktree) -> Option<DeliveredKept> {
-        let detail = match (&self.branch, &worktree.branch) {
-            (Some(branch), Some(checked_out)) if branch == checked_out => return None,
-            (Some(branch), Some(checked_out)) => {
+    /// branch workflow attributes to the todo checked out. One a release
+    /// `staged` may be detached from it, within the head handed to integration.
+    fn not_ours(
+        &self,
+        worktree: &Worktree,
+        staged: bool,
+    ) -> Result<Option<DeliveredKept>, WorkError> {
+        let detail = match (&self.branch, &worktree.branch, &worktree.head) {
+            (Some(branch), Some(checked_out), _) if branch == checked_out => return Ok(None),
+            (Some(branch), Some(checked_out), _) => {
                 format!("it has {checked_out} checked out, not the work branch {branch}")
             }
-            (Some(branch), None) => {
+            (Some(_), None, Some(head)) if staged => {
+                match self.beyond(head, handed_head(self.record))? {
+                    Some(cause) => cause,
+                    None => return Ok(None),
+                }
+            }
+            (Some(branch), None, _) => {
                 format!("it is detached, not on the work branch {branch}")
             }
-            (None, _) => "no work branch is attributed to the todo".to_owned(),
+            (None, _, _) => "no work branch is attributed to the todo".to_owned(),
         };
-        Some(DeliveredKept {
+        Ok(Some(DeliveredKept {
             kind: DeliveredKeepKind::NotOurs,
             detail,
-        })
+        }))
     }
 
     /// Why the worktree must stay where it is now; `None` when it may go.
@@ -271,32 +279,37 @@ impl Release<'_> {
             );
             return Ok(false);
         };
-        if let Some(cause) = self.not_ours(&found) {
+        let already_staged = found.path != original;
+        if let Some(cause) = self.not_ours(&found, already_staged)? {
             self.keep(resource, cause.kind, cause.detail);
             return Ok(false);
         }
-        let already_staged = found.path != original;
         if !already_staged && let Some(cause) = self.held(&found)? {
             self.keep(resource, cause.kind, cause.detail);
             return Ok(false);
         }
-        let outcome =
-            git::move_aside_and_remove(self.root, &original, &staging, already_staged, |staged| {
-                if let Some(cause) = self.not_ours(staged) {
-                    return Err(cause);
-                }
-                if let Some(cause) = self.held(staged).map_err(|error| DeliveredKept {
-                    kind: DeliveredKeepKind::TransientFailure,
-                    detail: format!("it could not be checked again: {error}"),
-                })? {
-                    return Err(cause);
-                }
-                Ok(())
-            })
-            .map_err(|error| match error {
-                WorktreeMoveError::Io { path, source } => WorkError::Io { path, source },
-                WorktreeMoveError::Git(error) => WorkError::from(error),
-            })?;
+        let unchecked = |error: WorkError| DeliveredKept {
+            kind: DeliveredKeepKind::TransientFailure,
+            detail: format!("it could not be checked again: {error}"),
+        };
+        let outcome = git::move_aside_and_remove(
+            self.root,
+            &original,
+            &staging,
+            self.branch.as_deref(),
+            already_staged,
+            |staged| {
+                let cause = match self.not_ours(staged, already_staged).map_err(unchecked)? {
+                    Some(cause) => Some(cause),
+                    None => self.held(staged).map_err(unchecked)?,
+                };
+                cause.map_or(Ok(()), Err)
+            },
+        )
+        .map_err(|error| match error {
+            WorktreeMoveError::Io { path, source } => WorkError::Io { path, source },
+            WorktreeMoveError::Git(error) => WorkError::from(error),
+        })?;
         match outcome {
             MoveRemoveOutcome::Removed => {
                 self.released.push(resource);
@@ -315,6 +328,8 @@ impl Release<'_> {
                     MoveAsideKeep::StagingOccupied(_)
                     | MoveAsideKeep::WorktreeListFailed(_)
                     | MoveAsideKeep::StagingMissing
+                    | MoveAsideKeep::BranchNotFreed(_)
+                    | MoveAsideKeep::CommitChanged
                     | MoveAsideKeep::RemoveFailed(_) => DeliveredKeepKind::TransientFailure,
                 };
                 self.keep(resource, kind, detail);

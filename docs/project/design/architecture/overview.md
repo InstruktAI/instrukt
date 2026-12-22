@@ -202,7 +202,8 @@ with canonicalized path matching (checking both the recorded worktree path and
 the caller's deterministic move-aside staging path for crash recovery) and
 attribute checks (non-primary index-0 check, lock state, branch and `HEAD`
 inspection, cleanliness check), deterministic move-aside / recheck / remove /
-restore-on-failure worktree release, atomic compare-and-swap local branch
+restore-on-failure worktree release that can free the worktree's branch while
+the folder is aside, atomic compare-and-swap local branch
 deletion (`git update-ref -d refs/heads/<branch> <tip>`), and non-interactive
 remote operations via `git::run_remote` (`GIT_TERMINAL_PROMPT=0`) for live-tip
 ancestry verification, `--force-with-lease=refs/heads/<branch>:<tip>` `origin`
