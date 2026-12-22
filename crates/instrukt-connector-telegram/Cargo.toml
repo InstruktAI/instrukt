@@ -1,0 +1,29 @@
+[package]
+name = "instrukt-connector-telegram"
+description = "instrukt's Telegram Bot API connector: outbound long-polling private-chat intake, Markdown-to-HTML replies, bounded attachment fetches, and strict token redaction."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+http.workspace = true
+instrukt-connector.workspace = true
+instrukt-outside.workspace = true
+jiff.workspace = true
+pulldown-cmark.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tiny_http.workspace = true
+
+[lints]
+workspace = true

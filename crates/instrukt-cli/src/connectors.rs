@@ -8,6 +8,7 @@ use instrukt_company::{BuildKind, KindBuildContext, RegisteredKind};
 use instrukt_connector::{ConnectorError, Declaration, Kind};
 use instrukt_connector_slack::{SLACK_DECLARATION, SlackKind};
 use instrukt_connector_teams::{TEAMS_DECLARATION, TeamsKind};
+use instrukt_connector_telegram::{TELEGRAM_DECLARATION, TelegramKind};
 use instrukt_connector_whatsapp::{WHATSAPP_DECLARATION, WhatsAppKind};
 
 fn build_slack(ctx: KindBuildContext<'_>) -> Result<Box<dyn Kind>, ConnectorError> {
@@ -18,14 +19,19 @@ fn build_teams(ctx: KindBuildContext<'_>) -> Result<Box<dyn Kind>, ConnectorErro
     TeamsKind::build(ctx.env, ctx.gate, ctx.meter, ctx.caller, ctx.mode)
 }
 
+fn build_telegram(ctx: KindBuildContext<'_>) -> Result<Box<dyn Kind>, ConnectorError> {
+    TelegramKind::build(ctx.env, ctx.gate, ctx.meter, ctx.caller, ctx.mode)
+}
+
 fn build_whatsapp(ctx: KindBuildContext<'_>) -> Result<Box<dyn Kind>, ConnectorError> {
     WhatsAppKind::build(ctx.env, ctx.gate, ctx.meter, ctx.caller, ctx.mode)
 }
 
 /// Every connector kind of this build.
-pub static REGISTRY: [(&Declaration, BuildKind); 4] = [
+pub static REGISTRY: [(&Declaration, BuildKind); 5] = [
     (&SLACK_DECLARATION, build_slack),
     (&TEAMS_DECLARATION, build_teams),
+    (&TELEGRAM_DECLARATION, build_telegram),
     (&WHATSAPP_DECLARATION, build_whatsapp),
     (&WEBSITE_DECLARATION, WebsiteKind::build),
 ];

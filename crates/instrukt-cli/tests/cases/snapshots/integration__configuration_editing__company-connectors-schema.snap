@@ -162,6 +162,20 @@ connectors.teams.site_reader_app_id (string, optional) — Dedicated single-tena
 connectors.teams.site_reader_cert_thumbprint (string, optional) — SHA-256 certificate thumbprint (base64url x5t#S256) registered on the SharePoint site-reader application
 connectors.teams.site_reader_private_key (${NAME} secret reference, optional) — PEM-encoded RSA private key for PS256 client assertions of the SharePoint site-reader application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.teams.tenant_id (string, required) — Microsoft Entra tenant ID (GUID) that owns this Teams workspace and bot registration
+connectors.telegram (object, optional) — Each named Telegram connector uses its own dedicated bot created with `@BotFather` (`/newbot`) and its own `handle` (for example `handle: "@support"`). Never reuse the same bot token across two connectors or alongside another polling consumer or active webhook: Telegram refuses concurrent `getUpdates` consumers with `409 Conflict` and blocks polling while a webhook is set.
+    Credentials and secret custody (never paste tokens into config files, logs, or chat): store the BotFather HTTP API token in company secrets via private entry (`instrukt secrets set <NAME> --company <name>`) and reference it in `bot_token: ${NAME}`.
+    Admission and public help desk: Telegram has no company workspace membership, so connectors left at `admit: members` or `admit: admins_only` refuse every sender fail-closed. To serve external customers on Telegram, set `admit: public_visitors` on the connector and configure the company's `visitor-assistance` prerequisites (jailed runtime, outbound email, and the public HTTPS verification landing page under `ingress.url`).
+    Outbound-only transport: the Telegram connector connects outward via long polling (`getUpdates`) and requires no public webhook endpoint or inbound port for Telegram itself (public visitor email verification still uses `visitor-assistance`'s public HTTPS landing page).
+    Multiple bots per company: add additional named entries under `connectors.<name>` with `kind: telegram`, each with its own `handle`, `bot_token`, and `admit` policy.
+    Completion checks: confirm operator status reports the connector connected with no `401` or `409` error, send a 1:1 private message (or `/start`) to the bot, and verify that visitor handling or refusal matches the declared `admit` policy.
+connectors.telegram.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
+connectors.telegram.bot_token (${NAME} secret reference, required) — the BotFather HTTP API token for this Telegram bot (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.telegram.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
+connectors.telegram.kind (one of: telegram, optional, default "telegram") — registered connector kind; defaults to the map key when omitted
+connectors.telegram.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
+connectors.telegram.purpose (string, optional) — short plain-language description of what this agent handles
+connectors.telegram.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
+connectors.telegram.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
 connectors.website (object, optional) — Configure `allowed_origins` with the canonical lowercase HTTPS origins of the sites embedding this widget (for example `https://example.com` and `https://www.example.com`), and pick an unused loopback `listen_port` (1024-65535).
     Expose the connector through the company's outbound Cloudflare Tunnel (`guest-public-ingress`) using the derived route `/chat/<connector-key>=<listen_port>`.
     Embed the widget on your site with `<script src="https://<tunnel-host>/chat/<connector-key>/widget.js" defer></script>`.
@@ -231,6 +245,15 @@ connectors.<name>.site_reader_app_id (string, optional) — Dedicated single-ten
 connectors.<name>.site_reader_cert_thumbprint (string, optional) — SHA-256 certificate thumbprint (base64url x5t#S256) registered on the SharePoint site-reader application
 connectors.<name>.site_reader_private_key (${NAME} secret reference, optional) — PEM-encoded RSA private key for PS256 client assertions of the SharePoint site-reader application (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.tenant_id (string, required) — Microsoft Entra tenant ID (GUID) that owns this Teams workspace and bot registration
+connectors.<name> (object, optional) — a further `telegram` connector under its own name; set it up as `connectors.telegram` shows
+connectors.<name>.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector
+connectors.<name>.bot_token (${NAME} secret reference, required) — the BotFather HTTP API token for this Telegram bot (referenced via ${SECRET_NAME}); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
+connectors.<name>.handle (string, required) — channel handle people address for this connector (for example `@office` or `@tech`); one non-blank line
+connectors.<name>.kind (one of: telegram, required, default "telegram") — registered connector kind; defaults to the map key when omitted
+connectors.<name>.procedure (string, optional) — optional jailed procedure snippet id executed for verified visitors (valid only when `admit: public_visitors`)
+connectors.<name>.purpose (string, optional) — short plain-language description of what this agent handles
+connectors.<name>.role (string, optional, default "company-agent") — role assigned to this connector's session(s); defaults to company-agent
+connectors.<name>.session_scope (one of: conversation | company, optional, default "conversation") — whether each conversation gets its own session or all admitted conversations share one standing session per (company, connector)
 connectors.<name> (object, optional) — a further `whatsapp` connector under its own name; set it up as `connectors.whatsapp` shows
 connectors.<name>.access_token (${NAME} secret reference, required) — Meta Cloud API access token (referenced via ${SECRET_NAME} in company secrets); an exact ${NAME} reference into the company home's secrets file, its value written with `instrukt secrets set <NAME> --company <name>`
 connectors.<name>.admit (one of: members | admins_only | public_visitors, optional, default "members") — who is admitted to address this connector

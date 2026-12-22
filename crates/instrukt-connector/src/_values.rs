@@ -436,8 +436,8 @@ pub struct Incoming {
     /// The sender's identity on the connector. It decides nothing:
     /// admission reads the provider's record for it.
     pub sender: String,
-    /// Optional provider-supplied sender display name (for example a WhatsApp
-    /// contact profile name); advisory presentation metadata only.
+    /// Optional provider-supplied sender display name (for example a Telegram
+    /// or WhatsApp profile name); advisory presentation metadata only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_display: Option<String>,
     pub written_at: Timestamp,

@@ -88,6 +88,8 @@ strictly one way:
 - `instrukt-core` → `instrukt-connector` (for connector declaration data)
 - `instrukt-connector-slack` → `instrukt-connector`, `instrukt-outside`
 - `instrukt-connector-teams` → `instrukt-connector`, `instrukt-outside`, `teams-protocol`
+- `instrukt-connector-telegram` → `instrukt-connector`, `instrukt-outside`
+- `instrukt-connector-whatsapp` → `instrukt-connector`, `instrukt-outside`
 - `teams-protocol` → no other workspace crate
 - `instrukt-connector` → `instrukt-outside`
 - `instrukt-outside` → nothing of instrukt

@@ -2248,6 +2248,7 @@ dependencies = [
  "instrukt-connector",
  "instrukt-connector-slack",
  "instrukt-connector-teams",
+ "instrukt-connector-telegram",
  "instrukt-connector-whatsapp",
  "instrukt-core",
  "instrukt-outside",
@@ -2305,6 +2306,7 @@ dependencies = [
  "insta",
  "instrukt-connector",
  "instrukt-connector-teams",
+ "instrukt-connector-telegram",
  "instrukt-connector-whatsapp",
  "instrukt-core",
  "instrukt-outside",
@@ -2399,6 +2401,26 @@ dependencies = [
  "thiserror 2.0.21",
  "tiny_http",
  "tokio",
+ "url",
+]
+
+[[package]]
+name = "instrukt-connector-telegram"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "http",
+ "instrukt-connector",
+ "instrukt-outside",
+ "jiff 0.2.39",
+ "pulldown-cmark",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tiny_http",
+ "tokio",
+ "tracing",
  "url",
 ]
 

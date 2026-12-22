@@ -47,6 +47,7 @@ workspace = true
 hmac.workspace = true
 insta.workspace = true
 instrukt-connector-teams.workspace = true
+instrukt-connector-telegram.workspace = true
 instrukt-connector-whatsapp.workspace = true
 instrukt-test-support.workspace = true
 nkeys.workspace = true

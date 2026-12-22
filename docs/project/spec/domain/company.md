@@ -645,8 +645,9 @@ knowledge and never published.
   relationships are specified in the context map position below.
 - **Implementation roots:** `instrukt-company` (conversation core, outbound
   operations, status and connector host), `instrukt-connector` (connector
-  interface and declarations), `instrukt-connector-slack` and
-  `instrukt-connector-teams` (provider adapters). The Teams adapter consumes
+  interface and declarations), `instrukt-connector-slack`,
+  `instrukt-connector-teams`, `instrukt-connector-telegram`, and
+  `instrukt-connector-whatsapp` (provider adapters). The Teams adapter consumes
   `teams-protocol` through the boundary in `project/instrukt/design/architecture/overview`.
 
 `instrukt-connector-whatsapp` implements the Meta WhatsApp Business Cloud API
@@ -712,6 +713,8 @@ The company context emits no events.
 - **Teams conversations** — [project/instrukt/spec/feature/company/teams-conversations](../feature/company/teams-conversations.md)
   — ask privately or bring the agent into a shared discussion with its files.
 
+- **Telegram conversations** — [project/instrukt/spec/feature/company/telegram-conversations](../feature/company/telegram-conversations.md)
+  — connect a Telegram bot to the public help desk for private chats using outbound polling.
 - **WhatsApp conversations** — [project/instrukt/spec/feature/company/whatsapp-conversations](../feature/company/whatsapp-conversations.md)
   — connect a company's Meta WhatsApp Business Cloud API phone number through
   guest-local public ingress into the public visitor help desk with verified

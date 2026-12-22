@@ -52,6 +52,14 @@ pub trait Inbox: Send + Sync {
     /// Retain an addressed message; returns once it is durably retained, so
     /// the connector acknowledges its provider only afterwards.
     fn retain(&self, incoming: Incoming) -> Result<(), ConnectorError>;
+    /// Retain a message pulled from a provider-side pending queue (such as
+    /// Telegram `getUpdates`). The host applies its answering bound before
+    /// publishing: messages older than the bound are surfaced to the operator
+    /// without being answered and return `Ok(())` so the connector can advance
+    /// past them. Defaults to [`Self::retain`].
+    fn retain_pending(&self, incoming: Incoming) -> Result<(), ConnectorError> {
+        self.retain(incoming)
+    }
     /// The connection is up; an earlier unretained cause no longer holds.
     fn connected(&self);
     /// A message could not be retained and awaits the provider's retry.

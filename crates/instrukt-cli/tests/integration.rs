@@ -168,6 +168,8 @@ mod state_database;
 mod task_timing;
 #[path = "cases/teams-conversations.rs"]
 mod teams_conversations;
+#[path = "cases/telegram-conversations.rs"]
+mod telegram_conversations;
 #[path = "cases/thread-retention.rs"]
 mod thread_retention;
 #[path = "cases/todos.rs"]

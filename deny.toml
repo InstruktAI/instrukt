@@ -107,6 +107,10 @@ name = "instrukt-connector-teams"
 allow = ["FSL-1.1-ALv2"]
 
 [[licenses.exceptions]]
+name = "instrukt-connector-telegram"
+allow = ["FSL-1.1-ALv2"]
+
+[[licenses.exceptions]]
 name = "instrukt-connector-whatsapp"
 allow = ["FSL-1.1-ALv2"]
 
