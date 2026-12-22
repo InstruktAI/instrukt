@@ -1,5 +1,5 @@
 ---
-source_sha256: 24d9c2e96be0a78fb087c275d03edd2b436cfbbbb78c7e1d4743f2850111119c
+source_sha256: 6d14e4a0b0587682cf1b7443e1bbb1c259bbec6a56aae73218ecf58e0ffe6c6e
 model: claude-opus-5-6
 ---
 - goal = operator's agent onboards every company alike: people address agent where they already talk, answered there from company knowledge and services under each person's own service login; repository holds reviewed knowledge, home = repository checkout on this computer, operator holds proof.
@@ -62,7 +62,7 @@ model: claude-opus-5-6
 - each stored-login service: request under person's login answered.
 - person hears only own world/words: unreachable or refusing service, sign-in to complete; no instrukt commands, settings, references or diagnostics.
 - MUST correct any other outcome and repeat affected proof before company's people start (`general/policy/grounding`, confirmation only for inspected claims).
-10. MUST once proof stands and people are in the messaging workspace lead company's administrator to send the company's agent one direct message "Welcome everyone", advising a moment when people are together such as start of a workday -- everyone does the same few things at once and helps each other, nobody signs in or installs later in the middle of work -> that agent runs `company/procedure/onboarding/person` per member (same few messages: accounts, company expectations, signing in, what to set up) and reports back to that administrator; later joiners welcomed the same way.
+10. MUST once proof stands and people are in the messaging workspace lead company's administrator to send the company's agent one direct message "Welcome everyone" -> that agent runs `company/procedure/onboarding/person` per member (same few messages: accounts, company expectations, signing in, what to set up) and reports back to that administrator; later joiners welcomed the same way.
 11. MUST report to operator in their words: company home/repository and created vs existing, messaging/state, each service outcome from `company/procedure/onboarding/service-connection`, each step 9 outcome, who was welcomed, every open step and what it waits on.
 12. MUST enable software building only when operator asks for software/apps for onboarded company; skip each part already standing, rerun changes nothing more.
 - MUST ask operator which company-owned GitHub organisation software starts in; none -> lead creation of free GitHub organisation, done when page opens. Record in company knowledge per step 3 building enabled, software repository starting organisation and people reach coding assistant via own app in messaging workspace; run step 8; skip if knowledge already says so.
