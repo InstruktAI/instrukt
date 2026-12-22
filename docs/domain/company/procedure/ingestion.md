@@ -85,7 +85,7 @@ human a short informational closing report of what became `public`.
    (`admin=false`), stop before creating a worktree, branch, or commit: remove
    any temporary scratch directory, and route the post-walk-through proposed
    snippets and source-record metadata (`identity`, `names`, `size`,
-   `disposition`, `location`, `left_out`) to the company's knowledge-review
+   `disposition`, `location`, `left_out`) to the company's feedback
    channel (or workspace administrators) under `company/procedure/assistance`
    Step 3 so a verified workspace administrator approves before anything is
    committed. In an operator session or a verified administrator chat turn

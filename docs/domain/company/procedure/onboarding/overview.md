@@ -30,7 +30,7 @@ goes through the same onboarding.
   stands. It gives one company its home, its knowledge, its messaging and its
   services, and proves business assistance
   (`company/procedure/assistance`). Software building for a company is
-  a later addition the operator asks for (step 11); baseline onboarding never
+  a later addition the operator asks for (step 12); baseline onboarding never
   raises it.
 
 A service the company works with may need setting up for the company before
@@ -66,10 +66,10 @@ this procedure names none.
 ## Steps
 
 **Routes.** Onboarding a company, or bringing an onboarded one in line, runs
-steps 1 to 10 in order, skipping what already stands. Connecting or repairing
+steps 1 to 11 in order, skipping what already stands. Connecting or repairing
 an onboarded company's services runs step 6, then steps 7 and 8, then step 9
-for the services it touched, then step 10. Turning on software building for an
-onboarded company runs step 11, then step 7, then step 10.
+for the services it touched, then step 11. Turning on software building for an
+onboarded company runs step 12, then step 7, then step 11.
 
 1. **Explain usage and take the intake.** Tell the operator in one plain
    sentence that every message the company's assistant answers uses the AI
@@ -93,6 +93,8 @@ onboarded company runs step 11, then step 7, then step 10.
    - Where do its people talk to each other: which messaging app, and which
      workspace there?
    - Which services do you use?
+   - Is there one channel or group where the day's work is talked about, and is anything
+     expected of everyone that a new colleague should hear on their first day?
    - Where is the company's public line — what information can be shared with
      outsiders (such as on a website or help desk), and what stays internal?
    - Does the company already have existing material (handbooks, policies,
@@ -135,7 +137,7 @@ onboarded company runs step 11, then step 7, then step 10.
      completes the creation it recorded.
    - **Automatic review is withheld for the home.** The report names what
      this computer is missing for it. Correct it through platform onboarding,
-     or carry it to step 10 as open.
+     or carry it to step 11 as open.
 
    Where the repository was created and the company's GitHub administrator
    is not a member of the owning organisation, GitHub has sent them an
@@ -146,7 +148,7 @@ onboarded company runs step 11, then step 7, then step 10.
    worktree of the company repository, keeping the serving home on its reviewed
    default branch (`general/policy/commits`). Use the ordinary project position,
    index and optional schema under `general/spec/snippet-authoring-schema`.
-   Record the company's purpose, work, each person's business function and area
+   Record the company's purpose, work, what it expects of its people, each person's business function and area
    ownership, documented service routes and access rules there. Identify every
    area owner in company knowledge by canonical email address — recording who
    owns business operations, HR, accounts, and platform administration — so the
@@ -205,10 +207,17 @@ onboarded company runs step 11, then step 7, then step 10.
      validated configuration-only commits per `general/policy/commits`); step 8
      pushes and integrates the worktree onto `main` so the runner admits it
      from committed `main` and CI updates `SKILL.md` on merge.
-   - Recommend creating a `#knowledge` channel (or designating an existing
-     channel in company knowledge) and inviting the agent's channel handle so
-     non-admin knowledge proposals land in one shared review channel from day
-     one (and cloud agents without repository access discover the same route).
+   - Recommend creating a `#feedback` channel (or designating an existing
+     channel in company knowledge) and inviting the agent's channel handle, so
+     that ideas, complaints and proposals for the company's knowledge land in
+     one place from day one (and cloud agents without repository access
+     discover the same route).
+   - Recommend the work channel in the same way
+     (`company/principle/working-in-the-open`): a `#work` channel with everyone in it, or
+     the channel the company already uses for the day's work, designated in company
+     knowledge. Invite the agent's channel handle there too. Where the company's people talk
+     in a group outside this messaging app, agree with its owner when they move over: news
+     that is said in two places is missed in one.
    - On Linux and in company guests (not on macOS, where `instrukt install`
      places a local speech-to-text server without asking), ask the operator
      whether they want to bring a public OpenAI-compatible speech-to-text
@@ -299,14 +308,14 @@ onboarded company runs step 11, then step 7, then step 10.
    every adopted project's checkout holds its default branch, and you remove
    the unsubmitted one-off worktree (`general/policy/shared-machine-resources`).
    Where the head cannot be integrated yet, keep the reviewed worktree and
-   report it as open in step 10. The proof of step 9 runs on the home once it
+   report it as open in step 11. The proof of step 9 runs on the home once it
    holds the knowledge.
    The integrator reproduces and checks the root entrypoint only. Skill/catalog updates come from the
    compatible released shared publication workflow under the bounded writer
    contract in `general/policy/commits`. Arrange that target's source conversion
    and workflow adoption with its owner before replacing its previous outputs;
    inspect its actual Actions result and installed output after publication.
-   A missing identity or source finding stays open in step 10 with the prior
+   A missing identity or source finding stays open in step 11 with the prior
    outputs preserved. This procedure grants no writes to another company's
    repository and imposes no all-company release gate.
 9. **Prove that a person is answered.** For a public endpoint, verify that
@@ -314,7 +323,7 @@ onboarded company runs step 11, then step 7, then step 10.
    the protected route in both directions. Run each kind's setup checks in
    every installed scope with the company and its approvers. A valid
    declaration alone cannot establish provider access. Report a missing
-   grant or failed check in step 10 and keep that route out of service
+   grant or failed check in step 11 and keep that route out of service
    until the check passes. With a person of the company present, have
    them address the agent where they talk, and read:
    - the answer arrives in the same conversation and nowhere else;
@@ -339,12 +348,18 @@ onboarded company runs step 11, then step 7, then step 10.
    Any other outcome is corrected and that part of the proof repeated before
    the company's people start (`general/policy/grounding`, confirmation is
    reserved for inspected claims).
-10. **Report to the operator.** In their words: the company's home and its
+10. **Have the company's people welcomed.** Once the proof stands and people are in the
+    messaging workspace, lead the company's administrator to send the company's agent
+    one direct message: "Welcome everyone". The agent runs
+    `company/procedure/onboarding/person` with each member: a short conversation that
+    signs them in and sets up what is theirs to set up. It reports back to the administrator who was welcomed. Someone who joins
+    later is welcomed the same way.
+11. **Report to the operator.** In their words: the company's home and its
     repository, and whether the repository was created or already existed;
     the messaging and its state; each service's outcome from
     `company/procedure/onboarding/service-connection`; each outcome of
-    step 9; and every step still open with what it waits on.
-11. **Turn on software building.** Run this when the operator asks for
+    step 9; who was welcomed; and every step still open with what it waits on.
+12. **Turn on software building.** Run this when the operator asks for
     software or apps to be built for an onboarded company. Skip each part
     that already stands, so running it again changes nothing more.
     - **Where the company's software lives.** Ask the operator which GitHub
@@ -385,7 +400,8 @@ onboarded company runs step 11, then step 7, then step 10.
   handed to its repository's integrator, or reported as open.
 - The company's messaging connector declared and connected, or reported as
   unfinished, and its services declared.
-- The proof of step 9 and the report of step 10.
+- The company's people welcomed, each with their accounts and first instructions.
+- The proof of step 9 and the report of step 11.
 - When software building is turned on: the company's software organisation
   recorded in its knowledge and the coding assistant's connector declared.
 
@@ -413,6 +429,8 @@ onboarded company runs step 11, then step 7, then step 10.
 
 ## See Also
 
+- [company/principle/working-in-the-open](../../principle/working-in-the-open.md)
+- [company/procedure/onboarding/person](person.md)
 - [company/procedure/onboarding/service-connection](service-connection.md)
 - [company/procedure/onboarding/services/overview](services/overview.md)
 - [company/procedure/hosting](../hosting.md)
