@@ -20,8 +20,9 @@ company; a company reaches its own phones only.
 - The platform operator runs this procedure: it needs Traccar's administrator, the company's
   secrets and the company's ERPNext administration.
 - The shared Traccar server runs with its MCP server switched on. Its deployment looks up
-  addresses itself, deletes old locations and those of removed phones, and runs the phone
-  sync of step 5.
+  addresses itself, deletes old locations and those of removed phones, drops locations
+  outside working hours before storing them (`filter.calendar`), keeps locations out of its
+  backups, and runs the phone sync of step 6.
 - The company's ERPNext site is connected (`company/procedure/onboarding/services/erpnext`)
   and its people have staff records with their logins.
 
@@ -58,26 +59,34 @@ company; a company reaches its own phones only.
    ERPNext declaration, next to `speaker_login: sign-in`. The other belongs to the phone
    sync, which writes the codes: it holds `HR User` only, and its key exists only in the
    sync's secret.
-5. **Add the company to the phone sync.** Add the company's ERPNext address, the phone sync's
+5. **See that everyone's working days are in ERPNext.** The app sends day and night. A
+   location is stored only within its person's own working days and hours, and never on a day
+   they are away or on holiday in ERPNext; what turns out to be such a day is deleted. Those
+   days and hours are recorded when a person is added to ERPNext, by its own procedure for
+   that. Ask the company's administrator for whoever has none yet: until then the
+   deployment's usual working hours count for them.
+6. **Add the company to the phone sync.** Add the company's ERPNext address, the phone sync's
    ERPNext login and the Traccar login of step 2 to the sync's secret in the deployment. From then on every active staff
    record with a login gets a random code in `attendance_device_id` within minutes, and a
    phone in Traccar with that code and the staff record's ID as its name; an unknown phone is
    refused. Traccar holds no person's name. The code lets its holder report places as that
    person, so it appears only in that person's own invitation.
-6. **Turn on the round.** Set the company's `timezone` and add the round to `procedures`
+7. **Turn on the round.** Set the company's `timezone` and add the round to `procedures`
    with its advised schedule. It is one of ERPNext's published procedures, which `instrukt
    docs index` lists together with the one that sends the invitations.
-7. **Prove it.** An administrator asks the company's agent to invite one person, or to welcome
+8. **Prove it.** An administrator asks the company's agent to invite one person, or to welcome
    everyone, which includes the invitation (`company/procedure/onboarding/person`). The
    connection is proven when that person's phone shows as online in Traccar and the next
-   round sends a proposal for a real visit.
+   round sends a proposal for a real visit. A location sent outside that person's working
+   hours does not show up in Traccar.
 
 ### Removing a person or a company
 
 A person whose staff record is marked as left loses their phone's access within minutes. The
 phone and its places are deleted a week later. Clearing `attendance_device_id` does the same
 for one code and gives the person a new one. For a company, take it out of the phone sync
-first, then delete its phones and its user, then the declaration, the secret and the round.
+first, then delete its phones, its calendars with people's working hours and its user, then
+the declaration, the secret and the round.
 
 ## Outputs
 

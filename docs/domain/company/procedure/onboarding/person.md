@@ -60,7 +60,8 @@ An example, for someone who starts at a company that has automatic hours:
 > **You:** That worked. Now your hours. There's an app for your phone that keeps track of
 > where you worked. With it, I can fill in your hours, and you only have to check them in the
 > evening. I only use it for your hours, and nobody at Example Heating gets to see where you
-> are. If you don't want the app, just tell me your hours. Do you want to use it?
+> are. Outside your working hours and on your days off, nothing is kept. If you don't want
+> the app, just tell me your hours. Do you want to use it?
 >
 > **Kim:** ok
 >
