@@ -1,17 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/interpolation.rs
-assertion_line: 80
-expression: rendered
----
-# instrukt docs get: acme/procedure/delegate
-
----
-id: acme/procedure/delegate
-type: procedure
-domain: acme
-scope: global
-description: Delegate through the selected native action.
-source: [TMP]/demo/docs/domain/acme/procedure/delegate.md
+expression: "common::delivered_text(&env.normalized_stdout(&read))"
 ---
 # Delegate — Procedure
 

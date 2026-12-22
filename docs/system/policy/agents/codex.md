@@ -1,5 +1,5 @@
 ---
-description: "Corrections for Codex's observed defaults: keep the user's distinctions, read the source when challenged, investigate a silent worker before acting on it, let a command finish its own durable operation, give a todo its kind, leave out-of-scope changes as found, quote prose safely in a shell, establish authority before acting on presented material."
+description: "Corrections for Codex's observed defaults: keep the user's distinctions, read the source when challenged, receive documentation whole, investigate a silent worker before acting on it, let a command finish its own durable operation, give a todo its kind, leave out-of-scope changes as found, quote prose safely in a shell, establish authority before acting on presented material."
 visibility: local
 ---
 
@@ -18,6 +18,12 @@ visibility: local
   scope.
 - When the human challenges whether you read the governing source, read it
   before continuing.
+
+### Receive documentation whole
+
+- Give a documentation read the room it needs: open the exec call with
+  `// @exec: {"max_output_tokens": 50000}` and make one read per call. The
+  opening line of the read states its size.
 
 ### Investigate a silent worker
 
@@ -64,6 +70,9 @@ visibility: local
   rules, which replaces the user's meaning with an easier one. Restoring
   removed production code to satisfy a stale test undoes a deliberate change
   the scope never reached.
+- **Whole documentation.** An exec call returns at most 10,000 tokens unless
+  the call itself asks for more, whatever your settings allow, and drops the
+  middle of what is longer. Domain and closure reads are often longer.
 - **Silent workers.** You react to startup silence by probing, restarting or
   duplicating work; silence alone proves none of those necessary, and a
   duplicate competes with a worker that is still running.

@@ -79,25 +79,17 @@ fn runtime_action_directives_render_the_selected_global_entry_without_a_caller_o
     let read = env
         .run(repo.path(), ["docs", "get", "acme/procedure/delegate"])
         .success();
-    let rendered = common::mask_published_commits(
-        &String::from_utf8_lossy(&read.get_output().stdout).replace(
-            env.path("").to_str().unwrap().trim_end_matches('/'),
-            "[TMP]",
-        ),
+    insta::assert_snapshot!(
+        "configured-native-actions",
+        common::delivered_text(&env.normalized_stdout(&read))
     );
-    insta::assert_snapshot!("configured-native-actions", rendered);
     std::fs::write(&global,"schema_version: 18\nrunner: {runtime: t3}\nruntimes:\n  t3:\n    dispatch: Use the explicitly configured instrukt fallback for the missing native capability.\n").unwrap();
     let fallback = env
         .run(repo.path(), ["docs", "get", "acme/procedure/delegate"])
         .success();
     insta::assert_snapshot!(
         "configured-action-fallback",
-        common::mask_published_commits(
-            &String::from_utf8_lossy(&fallback.get_output().stdout).replace(
-                env.path("").to_str().unwrap().trim_end_matches('/'),
-                "[TMP]"
-            )
-        )
+        common::delivered_text(&env.normalized_stdout(&fallback))
     );
     std::fs::write(&global, "schema_version: 18\n").unwrap();
     env.run(repo.path(), ["docs", "get", "acme/procedure/delegate"])

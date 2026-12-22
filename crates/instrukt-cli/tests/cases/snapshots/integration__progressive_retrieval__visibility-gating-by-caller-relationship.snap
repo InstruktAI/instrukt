@@ -29,6 +29,7 @@ project/company-beta/concept/pub: Beta public.
 # Pending documentation is flagged, never hidden: `(delivered by: <slugs>)` marks a snippet not yet delivered, `(superseded by: <slugs>)` a live snippet with pending changes. `instrukt docs get` reads the current contract; `--target <slug>` on `index` and `get` shows the documentation as that todo will deliver it.
 
 === FULL_GET_ALL ===
+# This text is [SIZE] characters, which may be more than your tool shows at once. Continue once you have read all of it: the rules you have not seen apply to your work too.
 # instrukt docs get: ops/policy/loc project/company-acme/concept/loc project/company-beta/concept/loc project/company-beta/concept/int project/company-beta/concept/pub
 # Required reads (not loaded) that must have been read at least once: project/company-acme/concept/int, project/company-acme/concept/pub
 
@@ -151,6 +152,7 @@ ops/procedure/run-loc: Local ops run.
 # Pending documentation is flagged, never hidden: `(delivered by: <slugs>)` marks a snippet not yet delivered, `(superseded by: <slugs>)` a live snippet with pending changes. `instrukt docs get` reads the current contract; `--target <slug>` on `index` and `get` shows the documentation as that todo will deliver it.
 
 === ACME_OPS_DOMAIN ===
+# This text is [SIZE] characters, which may be more than your tool shows at once. Continue once you have read all of it: the rules you have not seen apply to your work too.
 # instrukt docs get --domain ops
 
 # Ops
@@ -222,6 +224,7 @@ Text.
 Text.
 
 === ACME_OWN_CLOSURE ===
+# This text is [SIZE] characters, which may be more than your tool shows at once. Continue once you have read all of it: the rules you have not seen apply to your work too.
 # instrukt docs get --closure: project/company-acme/concept/loc
 # Required reads (included): project/company-acme/concept/int, project/company-acme/concept/pub
 
@@ -280,6 +283,7 @@ Acme local body.
 Text.
 
 === ACME_OPS_CLOSURE ===
+# This text is [SIZE] characters, which may be more than your tool shows at once. Continue once you have read all of it: the rules you have not seen apply to your work too.
 # instrukt docs get --closure: ops/procedure/run-loc
 # Required reads (included): ops/policy/int
 
@@ -353,6 +357,7 @@ project/company-beta/concept/pub: Beta public.
 # Pending documentation is flagged, never hidden: `(delivered by: <slugs>)` marks a snippet not yet delivered, `(superseded by: <slugs>)` a live snippet with pending changes. `instrukt docs get` reads the current contract; `--target <slug>` on `index` and `get` shows the documentation as that todo will deliver it.
 
 === ACME_BETA_PUB ===
+# This text is [SIZE] characters, which may be more than your tool shows at once. Continue once you have read all of it: the rules you have not seen apply to your work too.
 # instrukt docs get: project/company-beta/concept/pub
 
 ---

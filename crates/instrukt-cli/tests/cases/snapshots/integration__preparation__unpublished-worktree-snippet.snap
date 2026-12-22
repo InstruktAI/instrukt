@@ -1,9 +1,7 @@
 ---
 source: crates/instrukt-cli/tests/cases/preparation.rs
-expression: output
+expression: "crate::common::delivered(&output)"
 ---
-# instrukt docs get --target docs-first: project/demo/spec/feature/early-contract
-
 ---
 id: project/demo/spec/feature/early-contract
 type: spec

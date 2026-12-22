@@ -1,9 +1,7 @@
 ---
 source: crates/instrukt-cli/tests/cases/procedure-subscription-routing.rs
-expression: "String::from_utf8_lossy(&result.get_output().stdout)"
+expression: "crate::common::delivered(&computer.env.normalized_stdout(&result))"
 ---
-# instrukt docs get --domain reactions
-
 # Reactions
 
 ## Configured Responsibilities — started when their events arrive

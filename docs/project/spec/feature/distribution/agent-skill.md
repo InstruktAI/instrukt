@@ -102,6 +102,14 @@ way, whatever was done before:
      can say, write it with `instrukt config patch`, check it with
      `instrukt config validate`, and converge infrastructure with
      `instrukt install` when the runner or module requires it.
+   - **Let agents receive whole documents.** An agent CLI cuts a command's
+     output at a limit of its own, and documentation is often longer. When
+     setting up a computer or adding an agent CLI, the agent raises that limit
+     in the user settings of each agent CLI for which the skill names a
+     setting, with the human's agreement, after a backup and changing no other
+     key, then confirms in a new session that a long documentation read
+     arrives whole. The skill holds the settings and values. instrukt's own
+     commands neither read nor write them.
    - **Reconfigure.** Change layered settings with `instrukt config patch`
      in their owning layer and validate. Model selection uses the configuration
      skill and user-owned `~/.instrukt/agents.yaml`, keyed by role; the skill

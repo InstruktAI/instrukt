@@ -2,6 +2,15 @@
 
 ## 0.1.0
 
+### Agent CLIs receive long documentation reads whole
+
+Agent CLIs cut long command output, so agents could miss part of a
+documentation read. Every `instrukt docs get` now opens with the size of its
+text. Raising the limit is a setting of each agent CLI, which an upgrade
+leaves as it is. On each existing computer, ask your agent to open the instrukt skill of
+this release and carry out "Let agents receive whole documents". A script that
+reads `instrukt docs get` output finds one more `# ` line at its start.
+
 ### Rebased `0.1.0` `edge` schema floor
 
 Pre-1.0 historical migration towers below the `0.1.0+edge.759bb97e1b24` fleet

@@ -1,17 +1,6 @@
 ---
 source: crates/instrukt-cli/tests/cases/interpolation.rs
-assertion_line: 85
-expression: "common::mask_published_commits(&String::from_utf8_lossy(&fallback.get_output().stdout).replace(env.path(\"\").to_str().unwrap().trim_end_matches('/'),\n\"[TMP]\"))"
----
-# instrukt docs get: acme/procedure/delegate
-
----
-id: acme/procedure/delegate
-type: procedure
-domain: acme
-scope: global
-description: Delegate through the selected native action.
-source: [TMP]/demo/docs/domain/acme/procedure/delegate.md
+expression: "common::delivered_text(&env.normalized_stdout(&fallback))"
 ---
 # Delegate — Procedure
 

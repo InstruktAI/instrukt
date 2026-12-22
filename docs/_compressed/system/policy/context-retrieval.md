@@ -1,6 +1,6 @@
 ---
-source_sha256: 195e81cbee3037335e90cdcc358709f56c94c64f832a1bdf8e3739f0ff261611
-model: claude-fable-5-2
+source_sha256: 0c9221722c7c0950e6f8acd64e463728044e60919b7bb9bd3dde2cb989f94c57
+model: claude-opus-5-6
 ---
 - `instrukt --help` = commands own role has; list differs per role.
 - PREFER read it when work will use instrukt commands not yet seen in this session -- plan holds only on commands the role can run.
@@ -9,6 +9,7 @@ model: claude-fable-5-2
 - moment to read either help = agent's judgment -- a read returning what is already held costs a turn, changes no plan.
 - MUST read `instrukt docs get --domain <domain>` fully on entering unless that rendering is already in your context; entering any domain other than `general` also loads `general` (`instrukt docs get --domain general` together with `instrukt docs get --domain <domain>`) -- mandatory.
 - domain rendering = mandatory contract: `expanded`+closure, `listed` one line each, triggered procedures; global agent file names each published domain with the work that enters it and `instrukt docs get --domain <domain>`; always-needed domain named bare in `## Required reads`.
+- MUST read a rule text until all of it has been in front of you, exactly as the command printed it; tools may shorten long output to a preview | leave a gap -> continue once you have read the remainder too -- rules not seen apply to your work as well; the read's opening line states its size, showing whether all arrived.
 - MUST discover via filtered `instrukt docs` (`--domain`, `--areas`, other filters) when context could alter decisions: index -> `instrukt docs get <id>` for selected ids -> ids under `# Required reads (not loaded)`; dependencies not inline by default, `--closure` on any snippet takes them in same pass -- unfiltered floods.
 - listing line = leads to command on line or heading: triggered procedure `instrukt docs get <id> --closure` (procedure with its transitive required reads in one pass); a scheduled job's startup instruction does the same for the procedure its declaration names; listed snippet plain `instrukt docs get <id>` (explicit follow-up flow).
 - MUST apply compressed sections as written in instruction files or domain reads with notation legend; open case, exact wording or reason -> `instrukt docs get <id>` first -- source rules; direct and closure reads = authoritative prose.

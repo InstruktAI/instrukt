@@ -460,11 +460,10 @@ fn a_tick_preserves_dirty_work_then_publishes_integrated_contracts_on_retry() {
             ["docs", "get", "project/demo/concept/remote-contract"],
         )
         .success();
-    let text = String::from_utf8_lossy(&out.get_output().stdout).replace(
-        env.path("").to_str().unwrap().trim_end_matches('/'),
-        "[TMP]",
+    insta::assert_snapshot!(
+        "contracts-from-other-computer",
+        crate::common::delivered_text(&env.normalized_stdout(&out))
     );
-    insta::assert_snapshot!("contracts-from-other-computer", text);
 }
 
 #[test]

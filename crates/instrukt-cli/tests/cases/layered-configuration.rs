@@ -210,12 +210,10 @@ fn thread_finishing_resolves_from_the_machine_entry() {
     );
     documented::sync(&env, &repo);
     let rendered = || {
-        common::mask_published_commits(
-            &env.normalized_stdout(
-                &env.run(repo.path(), ["docs", "get", "acme/procedure/conclude"])
-                    .success(),
-            ),
-        )
+        let read = env
+            .run(repo.path(), ["docs", "get", "acme/procedure/conclude"])
+            .success();
+        common::delivered_text(&env.normalized_stdout(&read)).to_owned()
     };
 
     let shipped = rendered();
@@ -1583,12 +1581,10 @@ fn project_listing_action_resolves_from_shipped_t3_and_respects_global_only_over
         )
     };
     let read_doc = || {
-        common::mask_published_commits(
-            &env.normalized_stdout(
-                &env.run(repo.path(), ["docs", "get", "acme/procedure/orient"])
-                    .success(),
-            ),
-        )
+        let read = env
+            .run(repo.path(), ["docs", "get", "acme/procedure/orient"])
+            .success();
+        common::delivered_text(&env.normalized_stdout(&read)).to_owned()
     };
 
     // Reading the action and interpolating it through docs writes nothing to the
