@@ -49,3 +49,37 @@ fn the_next_obligation_follows_the_configured_order_actions_and_instructions() {
 
     insta::assert_snapshot!("reconfigured-obligation", redact(&before));
 }
+
+// spec: project/instrukt/spec/feature/workflow/workflow-definition UC-WD3
+#[test]
+fn a_reserved_role_whose_worker_has_not_started_is_listed_as_what_holds_the_todo() {
+    let crew = Crew::new();
+    let slug = "tidy-config";
+    crew.project
+        .create(slug, "change", "Sort the configuration keys.");
+    crew.next("work", slug);
+    let reserve = |role: &str| {
+        crew.project
+            .env
+            .instrukt(crew.root())
+            .args(["todo", "attempt", slug, "--role", role, "--brief", "-"])
+            .write_stdin("Sort the keys.")
+            .assert()
+    };
+    reserve("builder").success();
+    reserve("build-reviewer").failure();
+
+    let shown: serde_json::Value =
+        serde_json::from_str(&crew.todo(["show", slug, "--json"])).unwrap();
+
+    let ledger = &shown["ledger"];
+    let reserved = ledger["active_attempts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|attempt| attempt["role"] == "builder")
+        .expect("the reservation is an active attempt");
+    assert_eq!(reserved["attempt"], 1);
+    assert_eq!(reserved.get("session"), None);
+    assert_eq!(ledger["gates"]["active_workspace_attempt"], "builder/1");
+}

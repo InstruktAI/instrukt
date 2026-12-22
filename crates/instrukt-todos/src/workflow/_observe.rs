@@ -115,7 +115,7 @@ fn worktree_dir(
             .bindings
             .iter()
             .filter(|b| b.attempt.lane == Some(instrukt_runner::interfaces::Lane::Work))
-            .filter_map(|b| b.worktree())
+            .filter_map(|b| b.worktree.as_ref())
             .find(|p| {
                 listing
                     .lines()
@@ -124,7 +124,7 @@ fn worktree_dir(
             .cloned()
     } else {
         super::_provider::selected_workspace(evidence)
-            .and_then(|b| b.worktree())
+            .and_then(|b| b.worktree.as_ref())
             .cloned()
     };
     let Some(path) = path else {
@@ -231,7 +231,7 @@ fn owned_snippet_root(
         evidence
             .bindings
             .iter()
-            .map(|b| (b.attempt.lane, b.worktree().map(PathBuf::as_path))),
+            .map(|b| (b.attempt.lane, b.worktree.as_deref())),
     );
     Ok(crate::work::_grounding::owned_snippet_root(
         project_root,

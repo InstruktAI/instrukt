@@ -668,8 +668,15 @@ impl SessionBindings for Work {
             .bindings
             .into_iter()
             .rev()
-            .find(|b| &b.role == role)
-            .map(|b| b.binding))
+            .filter(|b| &b.role == role)
+            .find_map(|b| {
+                Some(SessionBinding {
+                    title: b.attempt.native_placement.map(|p| p.title),
+                    key: b.attempt.semantic_key,
+                    session: b.session?,
+                    worktree: b.worktree,
+                })
+            }))
     }
 
     fn session_owner(
@@ -1405,17 +1412,11 @@ pub(crate) fn to_evidence_with_gate(
         bindings: record
             .bindings
             .into_iter()
-            .filter_map(|b| {
-                Some(RoleBinding {
-                    role: b.role,
-                    binding: SessionBinding {
-                        title: b.attempt.native_placement.as_ref().map(|p| p.title.clone()),
-                        key: b.attempt.semantic_key.clone(),
-                        session: b.session?,
-                        worktree: b.worktree,
-                    },
-                    attempt: b.attempt,
-                })
+            .map(|b| RoleBinding {
+                role: b.role,
+                session: b.session,
+                worktree: b.worktree,
+                attempt: b.attempt,
             })
             .collect(),
         hold: record.hold,

@@ -605,13 +605,16 @@ fn build_verdict_word(v: BuildVerdict) -> &'static str {
     }
 }
 
-/// Select the todo's active or recorded workspace binding.
+/// Select the todo's active or recorded workspace binding. A reservation
+/// without a session places nothing yet, so it never replaces a workspace
+/// that is there.
 pub(crate) fn selected_workspace(evidence: &TodoEvidence) -> Option<&RoleBinding> {
     if evidence.status == TodoStatus::Delivered {
         return None;
     }
     if let Some(active) = evidence.bindings.iter().rev().find(|b| {
-        b.attempt.lane == Some(Lane::Work)
+        b.session.is_some()
+            && b.attempt.lane == Some(Lane::Work)
             && b.attempt.branch.is_some()
             && b.attempt.released_at.is_none()
     }) {
@@ -620,7 +623,7 @@ pub(crate) fn selected_workspace(evidence: &TodoEvidence) -> Option<&RoleBinding
     evidence.bindings.iter().rev().find(|b| {
         b.attempt.assignment == AssignmentKind::Driver
             && b.attempt.lane == Some(Lane::Work)
-            && b.worktree().is_some()
+            && b.worktree.is_some()
     })
 }
 
@@ -646,7 +649,7 @@ pub(crate) fn is_independent_reviewer(
                 .completed_head
                 .as_ref()
                 .or(attempt.failure_head.as_ref());
-            &binding.binding.session == session
+            binding.session.as_ref() == Some(session)
                 && (attempt.assignment == AssignmentKind::Driver
                     || (moved_head.is_some() && moved_head != attempt.base_head.as_ref()))
         })
@@ -1179,7 +1182,11 @@ pub(crate) fn progress_fingerprint(evidence: &TodoEvidence, observed: &Observati
     let pushed = observed.branch_head.is_some() && observed.branch_head == observed.remote_head;
     format!(
         "s{max_seq}:b{}:h{head}:p{}:a[{active_attempts}]",
-        evidence.bindings.len(),
+        evidence
+            .bindings
+            .iter()
+            .filter(|b| b.session.is_some())
+            .count(),
         u8::from(pushed)
     )
 }
@@ -1291,7 +1298,7 @@ pub(crate) fn derive_ledger(
             role: b.role.clone(),
             attempt: b.attempt.number,
             assignment: b.attempt.assignment,
-            session: Some(b.binding.session.clone()),
+            session: b.session.clone(),
             base_head: b.attempt.base_head.clone(),
             completed_head: b.attempt.completed_head.clone(),
             failure_reason: b.attempt.failure_reason.clone(),
@@ -2964,6 +2971,27 @@ mod tests {
         drifted.stamps.push(human_approval(22));
         assert!(!prd_approval_satisfied(&drifted));
         assert!(current_prd_review(&drifted).is_err());
+    }
+
+    #[test]
+    fn a_reserved_driver_without_a_session_leaves_the_placed_workspace_selected() {
+        let driver = |number, placed: Option<&str>| RoleBinding {
+            role: RoleName::parse("todo-owner").unwrap(),
+            session: placed.map(session),
+            worktree: placed.map(PathBuf::from),
+            attempt: crate::work::Attempt {
+                number,
+                assignment: AssignmentKind::Driver,
+                lane: Some(Lane::Work),
+                branch: Some("add-login/work".to_owned()),
+                ..Default::default()
+            },
+        };
+        let mut ev = todo(TodoKind::Change).build();
+        ev.bindings = vec![driver(1, Some("first")), driver(2, None)];
+        ev.bindings[0].attempt.released_at = Some(jiff::Timestamp::UNIX_EPOCH);
+        let selected = selected_workspace(&ev).map(|b| b.attempt.number);
+        assert_eq!(selected, Some(1));
     }
 
     #[test]

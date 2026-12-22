@@ -215,7 +215,7 @@ fn recorded_paths(evidence: &TodoEvidence) -> BTreeSet<PathBuf> {
     evidence
         .bindings
         .iter()
-        .filter_map(|binding| binding.worktree())
+        .filter_map(|binding| binding.worktree.as_ref())
         .map(|path| same_path(path))
         .collect()
 }
