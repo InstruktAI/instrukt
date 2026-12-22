@@ -492,18 +492,17 @@ fn a_task_failure_committed_before_interrupted_reflection_is_notified_on_the_nex
     // commit/reflection.
     let pause = project.github.pause_once("PATCH", "/issues/1").unwrap();
     project.env.set_env("INSTRUKT_NOW", "2030-01-06T09:01:20Z");
-    let mut tick = project
-        .env
-        .instrukt_process(project.env.home())
-        .arg("tick")
-        .env("INSTRUKT_NOW", "2030-01-06T09:01:20Z")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let tick = crate::fixtures::conversing::Running::spawn(
+        project
+            .env
+            .instrukt_process(project.env.home())
+            .arg("tick")
+            .env("INSTRUKT_NOW", "2030-01-06T09:01:20Z")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
     let reached = pause.wait_until_received(Duration::from_secs(30));
-    tick.kill().unwrap();
-    tick.wait().unwrap();
+    drop(tick);
     drop(pause);
     assert!(reached, "the runner never reached hold reflection");
 

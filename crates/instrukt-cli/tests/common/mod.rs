@@ -204,9 +204,9 @@ pub struct TestEnv {
     vars: BTreeMap<String, String>,
     nats: std::sync::Mutex<Option<nats::NatsServer>>,
     readiness: std::sync::Mutex<Option<t3_readiness::Server>>,
-    /// Last, so the readiness server above is stopped before the directory it
-    /// writes into is removed: fields drop in declaration order.
-    root: TempDir,
+    /// Last, so any servers above are stopped before the directory they write
+    /// into is removed; taken explicitly in [`Drop`] so removal errors surface.
+    root: Option<TempDir>,
 }
 
 /// What a test inherits from the session that runs it: the live home its
@@ -383,7 +383,7 @@ impl TestEnv {
         snapshots.add_filter(&inherited, "[INHERITED HOME]");
         let snapshot_settings = snapshots.bind_to_scope();
         Self {
-            root,
+            root: Some(root),
             _snapshot_settings: snapshot_settings,
             home,
             vars,
@@ -782,14 +782,53 @@ fn sync_running(record: &HookRunRecord) -> bool {
     record.sync == Some(SyncOutcome::Running)
 }
 
-fn hooks_busy(root: &Path, deadline: Instant) -> ProbeResult<bool> {
+#[derive(Clone, Copy)]
+enum ProcessMatch {
+    Cwd,
+    Argv,
+    Environ,
+    ArgvOrEnviron,
+}
+
+impl std::fmt::Display for ProcessMatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cwd => f.write_str("cwd"),
+            Self::Argv => f.write_str("argv"),
+            Self::Environ => f.write_str("environ"),
+            Self::ArgvOrEnviron => f.write_str("argv/env"),
+        }
+    }
+}
+
+/// Reason a fixture is still busy during teardown; carries only structured
+/// identifiers and categories so timeout diagnostics never emit commands,
+/// environment values, process names, or absolute fixture paths.
+#[derive(Clone, Copy)]
+enum BusyReason {
+    Deadline,
+    HookSync(Hook),
+    Process { pid: u32, kind: ProcessMatch },
+}
+
+impl std::fmt::Display for BusyReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Deadline => f.write_str("deadline elapsed before two quiet polls"),
+            Self::HookSync(hook) => write!(f, "hook sync still running ({})", hook.name()),
+            Self::Process { pid, kind } => write!(f, "pid {pid} ({kind})"),
+        }
+    }
+}
+
+fn hooks_busy(root: &Path, deadline: Instant) -> ProbeResult<Option<BusyReason>> {
     for entry in walkdir::WalkDir::new(root)
         .follow_root_links(false)
         .min_depth(2)
         .max_depth(2)
     {
         if Instant::now() >= deadline {
-            return Ok(true);
+            return Ok(Some(BusyReason::Deadline));
         }
         let entry = match entry {
             Ok(entry) => entry,
@@ -807,21 +846,20 @@ fn hooks_busy(root: &Path, deadline: Instant) -> ProbeResult<bool> {
         let path = entry.path();
         if entry.file_type().is_file()
             && path.extension() == Some(OsStr::new("yaml"))
-            && path
+            && let Some(hook) = path
                 .file_stem()
                 .and_then(OsStr::to_str)
                 .and_then(Hook::parse)
-                .is_some()
             && hook_record(path)?.as_ref().is_some_and(sync_running)
         {
-            return Ok(true);
+            return Ok(Some(BusyReason::HookSync(hook)));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 #[cfg(target_os = "linux")]
-fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<bool> {
+fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<Option<BusyReason>> {
     use std::os::unix::ffi::OsStrExt as _;
     let gone_or_private = |e: &std::io::Error| {
         matches!(
@@ -829,10 +867,17 @@ fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<bool> {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
         ) || e.raw_os_error() == Some(nix::errno::Errno::ESRCH as i32)
     };
+    let name_bytes = root
+        .file_name()
+        .context("fixture root has no name")?
+        .as_bytes();
+    let contains_name = |haystack: &[u8]| {
+        !name_bytes.is_empty() && haystack.windows(name_bytes.len()).any(|w| w == name_bytes)
+    };
     let this = std::process::id();
     for entry in std::fs::read_dir("/proc").context("enumerate processes")? {
         if Instant::now() >= deadline {
-            return Ok(true);
+            return Ok(Some(BusyReason::Deadline));
         }
         let entry = entry.context("read process entry")?;
         let Some(pid) = entry
@@ -847,100 +892,248 @@ fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<bool> {
         }
         let dir = entry.path();
         match std::fs::read_link(dir.join("cwd")) {
-            Ok(path) if path.starts_with(root) => return Ok(true),
+            Ok(path) if path.starts_with(root) => {
+                return Ok(Some(BusyReason::Process {
+                    pid,
+                    kind: ProcessMatch::Cwd,
+                }));
+            }
             Ok(_) => (),
             Err(e) if gone_or_private(&e) => (),
             Err(e) => return Err(e).with_context(|| format!("read cwd of {pid}")),
         }
         if Instant::now() >= deadline {
-            return Ok(true);
+            return Ok(Some(BusyReason::Deadline));
         }
         let args = match std::fs::read(dir.join("cmdline")) {
             Ok(args) => args,
             Err(e) if gone_or_private(&e) => continue,
             Err(e) => return Err(e).with_context(|| format!("read arguments of {pid}")),
         };
-        if args.split(|&byte| byte == 0).any(|arg| {
-            Path::new(OsStr::from_bytes(arg))
-                .components()
-                .any(|part| Some(part.as_os_str()) == root.file_name())
-        }) {
-            return Ok(true);
+        if contains_name(&args) {
+            return Ok(Some(BusyReason::Process {
+                pid,
+                kind: ProcessMatch::Argv,
+            }));
+        }
+        if Instant::now() >= deadline {
+            return Ok(Some(BusyReason::Deadline));
+        }
+        let environ = match std::fs::read(dir.join("environ")) {
+            Ok(environ) => environ,
+            Err(e) if gone_or_private(&e) => continue,
+            Err(e) => return Err(e).with_context(|| format!("read environment of {pid}")),
+        };
+        if contains_name(&environ) {
+            return Ok(Some(BusyReason::Process {
+                pid,
+                kind: ProcessMatch::Environ,
+            }));
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+#[cfg(target_os = "macos")]
+fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<Option<BusyReason>> {
+    // Check working directories via darwin-libproc (covers SIP-protected system
+    // binaries whose environment `ps -E` hides, as well as cleared-env helpers)
+    // and check argv + environment via `ps -axwwE` (covers processes whose cwd
+    // lies outside the fixture or that reference the fixture only via env/argv).
+    let this = std::process::id();
+    let uid = rustix::process::getuid().as_raw();
+    let gone_or_private = |e: &std::io::Error| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+        ) || matches!(
+            e.raw_os_error(),
+            Some(code)
+                if code == nix::errno::Errno::ESRCH as i32
+                    || code == nix::errno::Errno::EPERM as i32
+                    || code == 0
+        )
+    };
+    let pids = darwin_libproc::uid_only_pids(uid).context("enumerate processes for current uid")?;
+    for raw_pid in pids {
+        if Instant::now() >= deadline {
+            return Ok(Some(BusyReason::Deadline));
+        }
+        let Ok(pid) = u32::try_from(raw_pid) else {
+            continue;
+        };
+        if pid == 0 || pid == this {
+            continue;
+        }
+        match darwin_libproc::pid_cwd(raw_pid) {
+            Ok(cwd) if cwd.starts_with(root) => {
+                return Ok(Some(BusyReason::Process {
+                    pid,
+                    kind: ProcessMatch::Cwd,
+                }));
+            }
+            Ok(_) => (),
+            Err(error) if gone_or_private(&error) => (),
+            Err(error) => return Err(error).with_context(|| format!("read cwd of pid {pid}")),
+        }
+    }
+    ps_processes_busy(root, deadline, this)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<Option<BusyReason>> {
+    ps_processes_busy(root, deadline, std::process::id())
 }
 
 #[cfg(not(target_os = "linux"))]
-fn processes_busy(root: &Path, deadline: Instant) -> ProbeResult<bool> {
-    // darwin-libproc exposes cwd and executable path, but detached helpers can
-    // refer to the fixture only in argv, which requires the process listing.
+fn ps_processes_busy(root: &Path, deadline: Instant, this: u32) -> ProbeResult<Option<BusyReason>> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return Ok(true);
+        return Ok(Some(BusyReason::Deadline));
     }
-    let table = Command::new(tool_executable("ps"))
-        .args(["-axo", "command"])
+    // Clear `ps`'s own environment so it can never match its own process line.
+    let output = Command::new(tool_executable("ps"))
+        .env_clear()
+        .args(["-axwwE", "-o", "pid=,command="])
         .timeout(remaining)
-        .output()
-        .context("list process arguments")?;
+        .output();
+    let table = match output {
+        Ok(table) => table,
+        Err(_) if Instant::now() >= deadline => return Ok(Some(BusyReason::Deadline)),
+        Err(error) => {
+            return Err(error).context("list process arguments and environment");
+        }
+    };
     if Instant::now() >= deadline {
-        return Ok(true);
+        return Ok(Some(BusyReason::Deadline));
     }
     anyhow::ensure!(table.status.success(), "ps failed with {}", table.status);
     let name = root
         .file_name()
         .context("fixture root has no name")?
         .to_string_lossy();
-    Ok(String::from_utf8_lossy(&table.stdout).contains(name.as_ref()))
+    let stdout = String::from_utf8_lossy(&table.stdout);
+    for line in stdout.lines() {
+        let trimmed = line.trim_start();
+        let Some((pid_str, command)) = trimmed.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == this {
+            continue;
+        }
+        if command.contains(name.as_ref()) {
+            return Ok(Some(BusyReason::Process {
+                pid,
+                kind: ProcessMatch::ArgvOrEnviron,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 impl TestEnv {
     /// Confirm two quiet observations before checking the fence and releasing the root.
     fn settle_children(&self) -> ProbeResult<()> {
-        let root = self.root.path();
+        let root = self.base();
         let hooks = self.instrukt_home().join("state/hook-runs");
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let timeout = Duration::from_secs(30);
+        let deadline = Instant::now() + timeout;
         let mut quiet = false;
+        let mut last_busy: Option<BusyReason> = None;
         while Instant::now() < deadline {
-            let busy = processes_busy(root, deadline)? || hooks_busy(&hooks, deadline)?;
+            let busy = match processes_busy(&root, deadline)? {
+                Some(reason) => Some(reason),
+                None => hooks_busy(&hooks, deadline)?,
+            };
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                if let Some(reason) = busy
+                    && !matches!(reason, BusyReason::Deadline)
+                {
+                    last_busy = Some(reason);
+                }
                 break;
             }
-            if !busy && quiet {
+            if busy.is_none() && quiet {
                 return Ok(());
             }
-            quiet = !busy;
-            if busy {
+            quiet = busy.is_none();
+            if let Some(reason) = busy {
+                if !matches!(reason, BusyReason::Deadline) {
+                    last_busy = Some(reason);
+                }
                 std::thread::sleep(Duration::from_millis(50).min(remaining));
             }
         }
-        eprintln!(
-            "{}: still written to after 30 s; the fixture may be left behind",
-            root.display()
-        );
-        Ok(())
+        let reason = last_busy.unwrap_or(BusyReason::Deadline);
+        anyhow::bail!("fixture still busy after {timeout:?} ({reason})");
+    }
+}
+
+/// Formats a directory-removal `io::Error` without any wrapped filesystem path
+/// (such as `tempfile::TempDir::close`'s `at path "..."` suffix).
+fn format_removal_error(error: &std::io::Error) -> String {
+    match error.raw_os_error() {
+        Some(code) => std::io::Error::from_raw_os_error(code).to_string(),
+        None => std::io::Error::from(error.kind()).to_string(),
     }
 }
 
 impl Drop for TestEnv {
     fn drop(&mut self) {
+        // Stop servers owned by this fixture before settling children, because
+        // Rust runs `Drop::drop` before dropping struct fields.
+        drop(
+            self.readiness
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
+        drop(
+            self.nats
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take(),
+        );
+
+        let base = self.base();
         let settled = self.settle_children();
         if std::thread::panicking() {
             if let Err(error) = settled {
                 eprintln!("fixture teardown failed: {error:#}");
             }
+            if let Some(root) = self.root.take()
+                && let Err(error) = root.close()
+            {
+                eprintln!(
+                    "fixture directory could not be removed: {}",
+                    format_removal_error(&error)
+                );
+            }
             return;
         }
         let refused = self.refusals();
+        let removed = self.root.take().map(TempDir::close).transpose();
         if let Err(error) = settled {
             panic!("fixture teardown failed: {error:#}, refusals: {refused:#?}");
         }
         assert!(
             refused.is_empty(),
             "the test tried to write outside its fixture directory ({}): {refused:#?}",
-            self.root.path().display()
+            base.display()
+        );
+        if let Err(error) = removed {
+            panic!(
+                "fixture directory could not be removed: {}",
+                format_removal_error(&error)
+            );
+        }
+        assert!(
+            !base.exists(),
+            "fixture directory still exists after removal"
         );
     }
 }
