@@ -738,6 +738,22 @@ fn slack_connector_stays_serving_without_files_read_and_recovers_after_reinstall
             .collect::<Vec<_>>()
             .join("\n---\n")
     );
+    // The recovered clip is the first one that can produce a transcript.
+    let posts = c.slack.raw_posts();
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[2]["channel"], dm);
+    assert_eq!(
+        posts[2]["metadata"]["event_type"],
+        "instrukt_voice_transcript"
+    );
+    assert_eq!(
+        posts[2]["blocks"][0]["elements"][1]["elements"][0]["text"],
+        "Audio works after reinstall."
+    );
     c.finish_turn(&session, 2, "Loud and clear.");
-    wait("recovered voice reply posts", || c.slack.posts().len() == 3);
+    wait("recovered voice reply posts", || c.slack.posts().len() == 4);
+    assert_eq!(
+        c.slack.posts()[3].markdown.as_deref(),
+        Some("Loud and clear.")
+    );
 }

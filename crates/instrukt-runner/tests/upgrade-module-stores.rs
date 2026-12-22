@@ -290,7 +290,7 @@ fn upgrade_boundary_migrates_v67_jailed_rows_to_helpdesk_db_and_drops_legacy_tab
         home.helpdesk_db_file().exists(),
         "state/helpdesk.db must be created when v67 rows exist"
     );
-    assert_eq!(Store::state(&home).stored_schema()?, Some(69));
+    assert_eq!(Store::state(&home).stored_schema()?, Some(70));
     let hd_store = instrukt_runner::jailed::helpdesk_store(&home);
     assert_eq!(hd_store.stored_schema()?, Some(hd_store.schema.version()));
 
@@ -371,7 +371,7 @@ fn upgrade_boundary_v67_to_v68_with_zero_jailed_rows_leaves_helpdesk_db_uncreate
     let req = fixture.request(&home)?;
     let upgraded = upgrade(&req)?;
     assert!(upgraded.migrated);
-    assert_eq!(Store::state(&home).stored_schema()?, Some(69));
+    assert_eq!(Store::state(&home).stored_schema()?, Some(70));
     assert!(
         !home.helpdesk_db_file().exists(),
         "empty v67 home must not eagerly create state/helpdesk.db"

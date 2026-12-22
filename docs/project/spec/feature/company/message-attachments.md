@@ -78,6 +78,36 @@ breaks and framing brackets before it enters the member envelope or reaches
 the runtime, and a line in a file's content or a transcript that looks like a
 platform opening or closing stays content.
 
+### Showing what a voice message said in the conversation
+
+On connectors that support voice transcript echoes (Slack and Microsoft Teams),
+once an admitted message's voice attachments are transcribed and before the
+agent's turn starts, the platform posts the verbatim transcript(s) directly into
+the conversation where the voice message was sent — in direct messages and
+shared channels alike, and inside the voice message's thread on threaded
+channels. The agent's own answer follows later as a separate post, never by
+editing the member's message and never by instructing the agent to quote the
+transcript.
+
+- **Shape:** the speaker's profile display name in bold, followed by a space
+  and `said:` in normal weight, followed by each transcribed clip as a quote in
+  message order. Only the name is bold; no `@`, mention syntax, or invisible
+  character is added, and every character in the profile display name appears
+  unaltered. When no profile display name is available, the quote is posted
+  without the name line.
+- **Scope:** only successfully transcribed voice clips are echoed. Typed text
+  in the same message and voice clips that could not be transcribed are not
+  echoed. Each echoed transcript is the exact text the speech-to-text service
+  returned and the agent receives.
+- **Reliability and context:** a failed transcript post logs a structured
+  WARNING record under the conversations logger (carrying turn identifiers and
+  failure cause, never the speaker name or transcript) and never holds or fails
+  the agent's turn. A redelivered or retried message does not post the
+  transcript twice (`project/instrukt/spec/feature/work/state-database`).
+  Platform transcript posts carry a connector-owned non-content marker so later
+  conversation context excludes them rather than attributing the speaker's
+  words to the agent (`project/instrukt/spec/feature/company/conversations`).
+
 ### When a file cannot be fetched, transcribed or handed over
 
 A file is fetched, and a voice message transcribed, only after its sender is
@@ -152,6 +182,23 @@ But when the file cannot be delivered
 Then the agent receives it named and marked as not delivered
 ```
 
+### UC-MA3: See what a voice message said before the agent answers
+
+```gherkin
+Given a company member can address the company's agent on Slack or Microsoft Teams
+And the computer has a speech-to-text service configured
+When the member addresses the agent with a voice message in a direct message or shared channel
+Then the platform posts the verbatim transcript in that conversation before the agent's turn starts
+And the post shows the speaker's unaltered profile name in bold followed by normal-weight `said:` and the quoted transcript without mentioning the speaker
+And the agent's answer arrives as a separate message afterwards
+And a redelivered message does not post the transcript twice
+And a later message's conversation context excludes the platform transcript post
+But when posting the transcript fails
+Then the agent's turn still runs and answers the voice message
+But when the voice message cannot be transcribed
+Then no transcript is posted and the agent is told as usual
+```
+
 ## Known caveats
 
 - Only the addressed message's files are handed over. The earlier messages
@@ -160,9 +207,10 @@ Then the agent receives it named and marked as not delivered
 - A video is named, not transcribed, even when it has sound.
 - An audio file that is not speech, such as music, is transcribed like a voice
   message; what comes back is what the service hears.
-- The transcript is what the speech-to-text service heard; the agent receives
-  it marked as transcribed speech and the member never sees it unless the
-  agent quotes it.
+- The transcript is what the speech-to-text service heard; on Slack and
+  Microsoft Teams the platform posts it in the conversation before the turn
+  starts, while connectors without voice transcript echo support deliver it to
+  the agent alone.
 - A voice message sent to a cloud speech-to-text endpoint leaves the
   computer; which endpoint receives it is the operator's configuration.
 

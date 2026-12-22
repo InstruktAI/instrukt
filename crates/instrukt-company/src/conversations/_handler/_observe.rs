@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use instrukt_connector::{Attachment, Incoming};
+use instrukt_connector::{Attachment, Incoming, VoiceTranscript};
 use instrukt_core::config::Admitted;
 use instrukt_runner::consumers::{CONVERSATION_MAX_DELIVER, KeyedDelivery, KeyedOutcome};
 use instrukt_runner::runtime::Presence;
@@ -13,12 +13,13 @@ use tokio::sync::watch;
 use super::super::_attachments::{
     AttachmentPrepUnavailable, PreparedAttachment, prepare_attachments,
 };
+use super::super::_binding::ValidatedIncoming;
 use super::super::_delivery::{HealthyWait, presence_finding_text, retry_delay};
 use super::super::_outbound::split;
 use super::super::_store::{
     AttemptStatus, Conversation, TurnKey, TurnRecord, clear_rejected_dispatch, load_turn,
-    mark_retry_pending, mark_settled, record_observed_run, record_waiting_failure, reread,
-    set_binding_failure, upsert_settled_terminal_error,
+    mark_retry_pending, mark_settled, record_observed_run, record_voice_echo_attempted,
+    record_waiting_failure, reread, set_binding_failure, upsert_settled_terminal_error,
 };
 use super::super::_turns::{
     EVICTED_WITHOUT_REPLY_CAUSE, FAILED_TURN_CAUSE, IDLE_WITHOUT_REPLY_CAUSE,
@@ -39,7 +40,105 @@ pub(super) struct AttachmentPrepRequest<'a> {
     pub effective: &'a [Attachment],
 }
 
+pub(super) struct VoiceEchoRequest<'a> {
+    pub admitted_gen: &'a Admitted,
+    pub validated: &'a ValidatedIncoming,
+    pub k: &'a TurnKey<'a>,
+    pub incoming: &'a Incoming,
+    pub voice_display_name: Option<&'a str>,
+    pub attachments: &'a [PreparedAttachment],
+    pub existing: Option<&'a TurnRecord>,
+}
+
 impl ConversationHandler {
+    pub(super) async fn echo_prepared_voice(&self, req: VoiceEchoRequest<'_>) {
+        let VoiceEchoRequest {
+            admitted_gen,
+            validated,
+            k,
+            incoming,
+            voice_display_name,
+            attachments,
+            existing,
+        } = req;
+        let transcripts: Vec<&str> = attachments
+            .iter()
+            .filter_map(|item| match item {
+                PreparedAttachment::Transcribed { transcript, .. } if !transcript.is_empty() => {
+                    Some(transcript.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        if transcripts.is_empty() {
+            return;
+        }
+        if existing.is_some_and(|turn| turn.voice_echo_attempted_at.is_some()) {
+            return;
+        }
+        let connector = match self.connectors.open(admitted_gen, k.company, k.connector) {
+            Ok(connector) => connector,
+            Err(error) => {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    event = "conversation_voice_transcript_echo_failed",
+                    company = %k.company,
+                    connector = k.connector,
+                    conversation = k.conversation,
+                    message = k.message,
+                    %error,
+                );
+                return;
+            }
+        };
+        if !connector.supports_voice_transcript() {
+            return;
+        }
+        if !self
+            .ephemeral
+            .claim_voice_echo(k.company, k.connector, k.conversation, k.message)
+        {
+            return;
+        }
+        let result = connector
+            .post_voice_transcript(
+                &validated.provider_conversation,
+                VoiceTranscript {
+                    speaker: voice_display_name,
+                    transcripts: &transcripts,
+                },
+                validated.request_context(),
+            )
+            .await;
+        if let Err(error) = record_voice_echo_attempted(
+            &RunnerState::new(&self.home),
+            k,
+            &incoming.sender,
+            incoming.is_direct,
+            self.now(),
+        ) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                event = "conversation_voice_transcript_echo_record_failed",
+                company = %k.company,
+                connector = k.connector,
+                conversation = k.conversation,
+                message = k.message,
+                %error,
+            );
+        }
+        if let Err(error) = result {
+            tracing::warn!(
+                target: LOG_TARGET,
+                event = "conversation_voice_transcript_echo_failed",
+                company = %k.company,
+                connector = k.connector,
+                conversation = k.conversation,
+                message = k.message,
+                %error,
+            );
+        }
+    }
     pub(super) async fn prepare_attachments_cached(
         &self,
         req: AttachmentPrepRequest<'_>,

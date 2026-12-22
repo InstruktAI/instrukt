@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::common::clock::OperatorClock;
 use crate::fixtures::conversing::{Company, TranscriptionStub, patch_global, wait};
+use crate::fixtures::slack::Person;
 use instrukt_company::conversations::ConnectionState;
 use instrukt_company::conversations::{TURN_AWAY, UNAVAILABLE};
 use instrukt_core::state_db::rusqlite::Connection;
@@ -110,7 +111,12 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     let offline_session = c.session();
     let offline_input = c.input(&offline_session, 0);
     c.finish_turn(&offline_session, 0, "Offline logs checked.");
-    wait("offline voice reply posts", || c.slack.posts().len() == 1);
+    wait("offline voice reply posts", || {
+        c.slack
+            .posts()
+            .iter()
+            .any(|post| post.markdown.as_deref() == Some("Offline logs checked."))
+    });
 
     // 2. Live voice-only channel mention (Slack emits `subtype: "slack_audio"`
     //    with `mimetype: "video/mp4"`): verify transcript arrives and the
@@ -135,7 +141,12 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     let chan_session = c.wait_for_new_session(&before);
     let chan_input = c.input(&chan_session, 0);
     c.finish_turn(&chan_session, 0, "Deploying hotfix now.");
-    wait("channel voice reply posts", || c.slack.posts().len() == 2);
+    wait("channel voice reply posts", || {
+        c.slack
+            .posts()
+            .iter()
+            .any(|post| post.markdown.as_deref() == Some("Deploying hotfix now."))
+    });
 
     let db = Connection::open(c.env.instrukt_home().join("state/instrukt.db"))?;
     let chan_title: String = db.query_row(
@@ -177,7 +188,12 @@ fn voice_messages_are_transcribed_redelivered_and_never_leaked()
     let dm_session = c.wait_for_new_session(&before);
     let dm_input_0 = c.input(&dm_session, 0);
     c.finish_turn(&dm_session, 0, "Prioritized both notes.");
-    wait("dm voice+text reply posts", || c.slack.posts().len() == 3);
+    wait("dm voice+text reply posts", || {
+        c.slack
+            .posts()
+            .iter()
+            .any(|post| post.markdown.as_deref() == Some("Prioritized both notes."))
+    });
 
     // Verify each validated multipart `file` part carried the exact audio bytes
     // in order (stub already enforces POST /v1/audio/transcriptions, Bearer
@@ -617,6 +633,368 @@ fn non_audio_attachments_are_delivered_readable_and_undeliverable_files_are_mark
             );
         }
     }
+
+    Ok(())
+}
+
+// spec: project/instrukt/spec/feature/company/message-attachments UC-MA3
+#[test]
+fn voice_transcript_echo_posts_before_turn_excludes_context_and_handles_edge_cases()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut c = Company::new("");
+    let now: jiff::Timestamp = "2026-11-20T12:00:00Z".parse()?;
+    let mut clock = OperatorClock::on(&mut c.env, &now.to_string());
+
+    let stub = TranscriptionStub::start();
+    patch_global(
+        &c.env,
+        &format!(
+            "llm: {{transcription: {{url: '{}', model: 'whisper-1', timeout: 15}}}}",
+            stub.base_url()
+        ),
+    );
+
+    // Add a workspace member whose display name contains characters that would
+    // break mrkdwn if not rendered via Slack rich_text blocks.
+    c.slack.add_person(Person::member(
+        "UEXACT",
+        "Ann*a_B",
+        "Anna Example",
+        "anna.exact@example.com",
+    ));
+
+    for (id, payload) in [
+        ("F_DM", b"AUDIO-DM".as_slice()),
+        ("F_CH1", b"AUDIO-CH1".as_slice()),
+        ("F_CH2", b"AUDIO-CH2".as_slice()),
+        ("F_UNNAMED", b"AUDIO-UNNAMED".as_slice()),
+        ("F_FAIL_POST", b"AUDIO-FAIL-POST".as_slice()),
+        ("F_REDELIVER", b"AUDIO-REDELIVER".as_slice()),
+        ("F_BAD_STT", b"AUDIO-BAD-STT".as_slice()),
+    ] {
+        c.slack.host_file(id, "audio/mp4", payload.to_vec());
+    }
+
+    c.run();
+
+    // 1. DM voice message + typed text from speaker with special characters:
+    //    platform posts ONLY the verbatim transcript BEFORE the agent's answer
+    //    arrives, then the agent's answer lands as a second post.
+    let before = c.sessions();
+    stub.push_ok_transcript("Check *the* _invoice_ <!here> & confirm.");
+    let dm_url = c.slack.file_url("F_DM");
+    c.slack.direct_with_files(
+        "D10",
+        "UEXACT",
+        "Typed note alongside voice.",
+        None,
+        json!([{
+            "id": "F_DM",
+            "name": "dm_clip.m4a",
+            "subtype": "slack_audio",
+            "mimetype": "video/mp4",
+            "size": 8,
+            "url_private_download": dm_url,
+        }]),
+    );
+    let dm_session = c.wait_for_new_session(&before);
+    // Echo is ALREADY posted before finish_turn is even called!
+    let posts_before_reply = c.slack.raw_posts();
+    assert_eq!(posts_before_reply.len(), 1);
+    let dm_echo = &posts_before_reply[0];
+    assert_eq!(dm_echo["channel"], "D10");
+    assert!(dm_echo.get("thread_ts").is_none());
+    assert_eq!(dm_echo["mrkdwn"], false);
+    assert_eq!(dm_echo["parse"], "none");
+    assert_eq!(dm_echo["link_names"], false);
+    assert_eq!(
+        dm_echo["metadata"]["event_type"],
+        "instrukt_voice_transcript"
+    );
+    let dm_elements = dm_echo["blocks"][0]["elements"]
+        .as_array()
+        .ok_or("missing dm echo rich_text elements")?;
+    assert_eq!(dm_elements[0]["elements"][0]["text"], "Ann*a_B");
+    assert_eq!(dm_elements[0]["elements"][0]["style"]["bold"], true);
+    assert_eq!(dm_elements[0]["elements"][1]["text"], " said:");
+    assert!(dm_elements[0]["elements"][1].get("style").is_none());
+    assert_eq!(
+        dm_elements[1]["elements"][0]["text"],
+        "Check *the* _invoice_ <!here> & confirm."
+    );
+    // Typed text is NOT in the echo.
+    assert!(
+        !dm_echo.to_string().contains("Typed note alongside voice."),
+        "typed text must not appear in voice transcript echo"
+    );
+
+    c.finish_turn(&dm_session, 0, "Invoice confirmed.");
+    wait("DM answer lands as second post", || {
+        c.slack
+            .posts()
+            .iter()
+            .any(|p| p.channel == "D10" && p.markdown.as_deref() == Some("Invoice confirmed."))
+    });
+    assert_eq!(c.slack.raw_posts().len(), 2);
+
+    // 2. Shared channel mention with two voice clips -> posted in voice
+    //    message's thread with both quotes in message order, then excluded from
+    //    a later follow-up's conversation context when the earlier turn did not
+    //    leave a session-origin boundary (simulated by a fresh thread follow-up
+    //    after an error or direct history check).
+    let before = c.sessions();
+    stub.push_ok_transcript("First channel clip.");
+    stub.push_ok_transcript("Second channel clip.");
+    let ch1_url = c.slack.file_url("F_CH1");
+    let ch2_url = c.slack.file_url("F_CH2");
+    let chan_ts = c.slack.mention_with_files(
+        "C1",
+        "UEXACT",
+        "",
+        None,
+        json!([
+            {
+                "id": "F_CH1",
+                "name": "ch1.m4a",
+                "subtype": "slack_audio",
+                "mimetype": "video/mp4",
+                "size": 9,
+                "url_private_download": ch1_url,
+            },
+            {
+                "id": "F_CH2",
+                "name": "ch2.m4a",
+                "subtype": "slack_audio",
+                "mimetype": "video/mp4",
+                "size": 9,
+                "url_private_download": ch2_url,
+            }
+        ]),
+    );
+    let chan_session = c.wait_for_new_session(&before);
+    let raw_after_chan = c.slack.raw_posts();
+    let chan_echo = raw_after_chan.last().ok_or("missing channel echo")?;
+    assert_eq!(chan_echo["channel"], "C1");
+    assert_eq!(chan_echo["thread_ts"], chan_ts);
+    let chan_elements = chan_echo["blocks"][0]["elements"]
+        .as_array()
+        .ok_or("missing channel echo elements")?;
+    assert_eq!(chan_elements.len(), 3);
+    assert_eq!(
+        chan_elements[1]["elements"][0]["text"],
+        "First channel clip."
+    );
+    assert_eq!(
+        chan_elements[2]["elements"][0]["text"],
+        "Second channel clip."
+    );
+
+    // Fail the first turn without replying (idle without reply settles it with
+    // standard error reply which has no PostOrigin) so a follow-up in the same
+    // thread scans past the echo post — proving read_context excludes the echo!
+    c.finish_idle_without_reply(&chan_session, None);
+    wait("standard error reply posts after idle turn", || {
+        c.slack.posts().iter().any(|p| {
+            p.channel == "C1"
+                && p.thread.as_deref() == Some(chan_ts.as_str())
+                && p.markdown.is_some()
+        })
+    });
+    c.slack
+        .mention("C1", "UEXACT", "Follow up question.", Some(&chan_ts));
+    wait("follow-up arrives in channel session", || {
+        c.runtime.message_count(&chan_session) == 2
+    });
+    let followup_input = c.input(&chan_session, 1);
+    assert!(
+        !followup_input.contains("First channel clip.")
+            && !followup_input.contains("Second channel clip."),
+        "platform transcript echo must be excluded from later conversation context:\n{followup_input}"
+    );
+    c.finish_turn(&chan_session, 1, "Follow-up answered.");
+    wait("follow-up answer posts", || {
+        c.slack
+            .posts()
+            .iter()
+            .any(|p| p.markdown.as_deref() == Some("Follow-up answered."))
+    });
+
+    // 3. Unnamed speaker (UBRAM has empty display_name and real_name) ->
+    //    quote-only post without a name header.
+    let before = c.sessions();
+    stub.push_ok_transcript("Unnamed speaker clip.");
+    let unnamed_url = c.slack.file_url("F_UNNAMED");
+    c.slack.direct_with_files(
+        "D11",
+        "UBRAM",
+        "",
+        None,
+        json!([{
+            "id": "F_UNNAMED",
+            "name": "unnamed.m4a",
+            "subtype": "slack_audio",
+            "mimetype": "video/mp4",
+            "size": 13,
+            "url_private_download": unnamed_url,
+        }]),
+    );
+    let unnamed_session = c.wait_for_new_session(&before);
+    let unnamed_echo = c
+        .slack
+        .raw_posts()
+        .into_iter()
+        .find(|p| p["channel"] == "D11")
+        .ok_or("missing unnamed echo")?;
+    let unnamed_elements = unnamed_echo["blocks"][0]["elements"]
+        .as_array()
+        .ok_or("missing unnamed echo elements")?;
+    assert_eq!(unnamed_elements.len(), 1);
+    assert_eq!(unnamed_elements[0]["type"], "rich_text_quote");
+    assert_eq!(
+        unnamed_elements[0]["elements"][0]["text"],
+        "Unnamed speaker clip."
+    );
+    c.finish_turn(&unnamed_session, 0, "Got it.");
+    wait("unnamed answer posts", || {
+        c.slack
+            .posts()
+            .iter()
+            .any(|p| p.channel == "D11" && p.markdown.as_deref() == Some("Got it."))
+    });
+
+    // 4. Failed transcript post does not hold the turn; agent still runs and replies.
+    let before = c.sessions();
+    stub.push_ok_transcript("Echo post will fail.");
+    c.slack.fail_next_post("channel_not_found");
+    let fail_url = c.slack.file_url("F_FAIL_POST");
+    c.slack.direct_with_files(
+        "D12",
+        "UEXACT",
+        "",
+        None,
+        json!([{
+            "id": "F_FAIL_POST",
+            "name": "fail_post.m4a",
+            "subtype": "slack_audio",
+            "mimetype": "video/mp4",
+            "size": 15,
+            "url_private_download": fail_url,
+        }]),
+    );
+    let fail_session = c.wait_for_new_session(&before);
+    assert!(c.input(&fail_session, 0).contains("Echo post will fail."));
+    c.finish_turn(&fail_session, 0, "Answered despite echo error.");
+    wait("answer posts even when echo failed", || {
+        c.slack.posts().iter().any(|p| {
+            p.channel == "D12" && p.markdown.as_deref() == Some("Answered despite echo error.")
+        })
+    });
+    assert!(
+        !c.slack
+            .raw_posts()
+            .iter()
+            .any(|p| p["channel"] == "D12"
+                && p["metadata"]["event_type"] == "instrukt_voice_transcript"),
+        "failed echo should not have landed in Slack"
+    );
+
+    // 5. Redelivery after a failed turn (plus runner restart) does NOT post the
+    //    transcript a second time.
+    let before = c.sessions();
+    stub.push_ok_transcript("Only echo on first attempt.");
+    stub.push_ok_transcript("Only echo on first attempt.");
+    let redeliver_url = c.slack.file_url("F_REDELIVER");
+    c.slack.direct_with_files(
+        "D13",
+        "UEXACT",
+        "",
+        None,
+        json!([{
+            "id": "F_REDELIVER",
+            "name": "redeliver.m4a",
+            "subtype": "slack_audio",
+            "mimetype": "video/mp4",
+            "size": 15,
+            "url_private_download": redeliver_url,
+        }]),
+    );
+    let redeliver_session = c.wait_for_new_session(&before);
+    c.fail_turn(&redeliver_session);
+    // Wait until retry_pending is recorded, then restart runner to prove
+    // restart-surviving deduplication on redelivery.
+    let db = Connection::open(c.env.instrukt_home().join("state/instrukt.db"))?;
+    wait("failed voice turn enters retry_pending", || {
+        db.query_row(
+            "SELECT attempt_status FROM conversation_turns WHERE conversation='D13'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .as_deref()
+            == Some("retry_pending")
+    });
+    c.stop_runner();
+    clock.advance(3);
+    c.run();
+    wait("redelivered voice turn starts second attempt", || {
+        c.runtime.message_count(&redeliver_session) == 2
+    });
+    c.finish_turn(&redeliver_session, 1, "Recovered after restart.");
+    wait("recovered answer posts", || {
+        c.slack.posts().iter().any(|p| {
+            p.channel == "D13" && p.markdown.as_deref() == Some("Recovered after restart.")
+        })
+    });
+    let d13_echo_count = c
+        .slack
+        .raw_posts()
+        .iter()
+        .filter(|p| {
+            p["channel"] == "D13" && p["metadata"]["event_type"] == "instrukt_voice_transcript"
+        })
+        .count();
+    assert_eq!(
+        d13_echo_count, 1,
+        "redelivered voice message must echo once"
+    );
+
+    // 6. Untranscribable voice message posts no transcript echo and notifies agent.
+    let before = c.sessions();
+    stub.push_json(422, r#"{"error":"bad codec"}"#);
+    let bad_url = c.slack.file_url("F_BAD_STT");
+    c.slack.direct_with_files(
+        "D14",
+        "UEXACT",
+        "",
+        None,
+        json!([{
+            "id": "F_BAD_STT",
+            "name": "bad.m4a",
+            "subtype": "slack_audio",
+            "mimetype": "video/mp4",
+            "size": 13,
+            "url_private_download": bad_url,
+        }]),
+    );
+    let bad_session = c.wait_for_new_session(&before);
+    assert!(
+        c.input(&bad_session, 0)
+            .contains("could not be transcribed")
+    );
+    c.finish_turn(&bad_session, 0, "Please type your message.");
+    wait("untranscribable answer posts", || {
+        c.slack.posts().iter().any(|p| {
+            p.channel == "D14" && p.markdown.as_deref() == Some("Please type your message.")
+        })
+    });
+    assert!(
+        !c.slack
+            .raw_posts()
+            .iter()
+            .any(|p| p["channel"] == "D14"
+                && p["metadata"]["event_type"] == "instrukt_voice_transcript"),
+        "untranscribable voice clip must not post an echo"
+    );
 
     Ok(())
 }

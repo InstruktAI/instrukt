@@ -311,6 +311,7 @@ fn sample_turn(dispatch_id: &str, replied_at: Option<Timestamp>) -> TurnRecord {
         dispatch_command_id: Some(dispatch_id.into()),
         observed_run_id: None,
         boundary: Some("0123456789abcdef0123456789abcdef".into()),
+        voice_echo_attempted_at: None,
         replied_at,
         updated_at: t0,
     }

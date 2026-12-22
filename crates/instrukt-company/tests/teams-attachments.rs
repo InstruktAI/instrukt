@@ -36,7 +36,7 @@ use instrukt_runner::interfaces::{CompanyPorts, CompanyStart, ConversationConsum
 use instrukt_runner::runtime::{RuntimeAdapter, RuntimeRegistry, SessionState, TurnFile};
 use instrukt_test_support::repo;
 use jiff::Timestamp;
-use serde_json::json;
+use serde_json::{Value, json};
 use tiny_http::{Header, Response, Server};
 use tokio::sync::{mpsc, watch};
 
@@ -105,6 +105,7 @@ struct MockMicrosoftServer {
     base_url: String,
     denied_content_hits: Arc<AtomicUsize>,
     denied_permissions_hits: Arc<AtomicUsize>,
+    connector_posts: Arc<std::sync::Mutex<Vec<Value>>>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
@@ -113,15 +114,18 @@ impl MockMicrosoftServer {
     fn start(
         mode: GraphAttachmentMode,
         transcription_reply: (u16, String),
+        fail_connector_send: bool,
     ) -> Result<Self, Box<dyn Error>> {
         let server =
             Server::http("127.0.0.1:0").map_err(|e| std::io::Error::other(e.to_string()))?;
         let base_url = format!("http://{}", server.server_addr());
         let denied_content_hits = Arc::new(AtomicUsize::new(0));
         let denied_permissions_hits = Arc::new(AtomicUsize::new(0));
+        let connector_posts = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let bg_hits = Arc::clone(&denied_content_hits);
         let bg_perm_hits = Arc::clone(&denied_permissions_hits);
+        let bg_posts = Arc::clone(&connector_posts);
         let bg_stop = Arc::clone(&stop);
 
         let handle = std::thread::spawn(move || {
@@ -141,8 +145,8 @@ impl MockMicrosoftServer {
                         host = h.value.as_str().to_owned();
                     }
                 }
-                let mut discard = Vec::new();
-                let _ = req.as_reader().read_to_end(&mut discard);
+                let mut req_body = Vec::new();
+                let _ = req.as_reader().read_to_end(&mut req_body);
 
                 let (status, ct, body): (u16, &str, Vec<u8>) = if url
                     .ends_with("/audio/transcriptions")
@@ -321,6 +325,31 @@ impl MockMicrosoftServer {
                     && path.contains("/v3/attachments/voice-1/views/original")
                 {
                     (200, "audio/ogg", b"OGG-VOICE-PAYLOAD".to_vec())
+                } else if host == "smba.trafficmanager.net"
+                    && path.starts_with("/emea/v3/conversations/")
+                    && path.ends_with("/activities")
+                {
+                    let parsed: Value = serde_json::from_slice(&req_body).unwrap_or(Value::Null);
+                    if parsed.get("type").and_then(Value::as_str) != Some("typing")
+                        && let Ok(mut posts) = bg_posts.lock()
+                    {
+                        posts.push(parsed);
+                    }
+                    if fail_connector_send {
+                        (
+                            500,
+                            "application/json",
+                            json!({"error": "bot connector unavailable"})
+                                .to_string()
+                                .into_bytes(),
+                        )
+                    } else {
+                        (
+                            201,
+                            "application/json",
+                            json!({"id": "echo-act-1"}).to_string().into_bytes(),
+                        )
+                    }
                 } else {
                     (
                         404,
@@ -341,6 +370,7 @@ impl MockMicrosoftServer {
             base_url,
             denied_content_hits,
             denied_permissions_hits,
+            connector_posts,
             stop,
             handle: Some(handle),
         })
@@ -359,6 +389,7 @@ impl Drop for MockMicrosoftServer {
 struct CapturedTurn {
     prompt: String,
     files: Vec<TurnFile>,
+    connector_posts: Vec<Value>,
 }
 
 fn build_teams_kind(
@@ -374,8 +405,24 @@ fn deliver_group_turn(
     transcription_reply: (u16, String),
     incoming_attachments: Vec<Attachment>,
 ) -> Result<(CapturedTurn, usize, usize), Box<dyn Error>> {
+    deliver_group_turn_with_options(
+        mode,
+        transcription_reply,
+        incoming_attachments,
+        false,
+        false,
+    )
+}
+
+fn deliver_group_turn_with_options(
+    mode: GraphAttachmentMode,
+    transcription_reply: (u16, String),
+    incoming_attachments: Vec<Attachment>,
+    fail_connector_send: bool,
+    redeliver_after_retry_pending: bool,
+) -> Result<(CapturedTurn, usize, usize), Box<dyn Error>> {
     install_declarations();
-    let mock = MockMicrosoftServer::start(mode, transcription_reply)?;
+    let mock = MockMicrosoftServer::start(mode, transcription_reply, fail_connector_send)?;
     let now: Timestamp = "2026-12-10T10:00:00Z".parse()?;
 
     let root = fsx::temp_dir(&tempfile::Builder::new())?;
@@ -554,21 +601,110 @@ fn deliver_group_turn(
         .enable_all()
         .build()?;
     let outcome = rt.block_on(handler.handle(delivery, shutdown_rx));
-    drop(handler);
-    drop(supervision);
     assert!(
         matches!(outcome, KeyedOutcome::Ack | KeyedOutcome::Interrupted),
         "unexpected handler outcome: {outcome:?}"
     );
+    drop(handler);
+    drop(supervision);
+
+    if redeliver_after_retry_pending {
+        // Simulate a runner restart + redelivery while the turn is retry_pending:
+        // tear down the first handler above, construct a brand-new Ports +
+        // handler (fresh EphemeralTracker) against the same persisted
+        // state/instrukt.db, and redeliver the exact same message.
+        let state = instrukt_runner::state::RunnerState::new(&home);
+        state.write::<_, instrukt_runner::state::StateError>(|tx| {
+            let path = instrukt_runner::state::db_path(tx);
+            tx.execute(
+                "UPDATE conversation_turns SET attempt_status='retry_pending', dispatch_command_id=NULL WHERE message='msg-1'",
+                [],
+            )
+            .map_err(instrukt_runner::state::sql(&path))?;
+            Ok(())
+        })?;
+        let (shutdown_tx2, shutdown_rx2) = watch::channel(false);
+        *fake_adapter
+            .on_dispatched
+            .lock()
+            .map_err(|_| std::io::Error::other("lock poisoned"))? = Some(shutdown_tx2);
+        let candidate2 = Admitted::load(&home)?;
+        assert!(
+            candidate2.complete,
+            "reloaded admitted generation must be complete: {:?}",
+            candidate2.findings
+        );
+        let current2 = Current::new(candidate2.generation);
+        let adapter2: Arc<dyn RuntimeAdapter> =
+            Arc::clone(&fake_adapter) as Arc<dyn RuntimeAdapter>;
+        let runtimes2 =
+            RuntimeRegistry::new().with(Arc::new(StubRuntimeFactory { adapter: adapter2 }));
+        let env2 = Env::from_pairs([(API_URL_SETTING, mock.base_url.as_str())]);
+        let clock2: Arc<dyn Fn() -> Timestamp + Send + Sync> = Arc::new(move || now);
+        let ports2 = Ports::new(
+            vec![RegisteredKind {
+                declaration: &TEAMS_DECLARATION,
+                build: build_teams_kind,
+            }],
+            CallMeter::new(),
+        );
+        let (supervise_tx2, _supervise_rx2) = mpsc::channel(4);
+        let mut supervision2 = ports2.start(CompanyStart {
+            home: &home,
+            current: &current2,
+            env: &env2,
+            clock: Arc::clone(&clock2),
+            publisher: Arc::new(NoopPublisher),
+            supervise: supervise_tx2,
+        })?;
+        supervision2.check();
+        let handler2 = ports2.conversation_handler(ConversationConsumerContext {
+            home: home.clone(),
+            current: current2,
+            env: env2,
+            runtimes: runtimes2,
+            clock: clock2,
+            session_attribution: None,
+        })?;
+        let redeliver = KeyedDelivery {
+            payload: serde_json::to_vec(&wire)?,
+            sequence: 2,
+            delivered: 2,
+            published: now,
+        };
+        let outcome2 = rt.block_on(handler2.handle(redeliver, shutdown_rx2));
+        assert!(
+            matches!(outcome2, KeyedOutcome::Ack | KeyedOutcome::Interrupted),
+            "unexpected redelivery outcome: {outcome2:?}"
+        );
+        drop(handler2);
+        drop(supervision2);
+    }
 
     let denied_hits = mock.denied_content_hits.load(Ordering::SeqCst);
     let denied_perm_hits = mock.denied_permissions_hits.load(Ordering::SeqCst);
+    let connector_posts = mock
+        .connector_posts
+        .lock()
+        .map_err(|_| std::io::Error::other("lock poisoned"))?
+        .clone();
     let mut turns = fake_adapter
         .captured
         .lock()
         .map_err(|_| std::io::Error::other("lock poisoned"))?;
+    if redeliver_after_retry_pending {
+        assert_eq!(
+            turns.len(),
+            2,
+            "both initial delivery and restarted redelivery must reach runtime dispatch"
+        );
+    }
     let (prompt, files) = turns.pop().ok_or("expected runtime turn creation")?;
-    let turn = CapturedTurn { prompt, files };
+    let turn = CapturedTurn {
+        prompt,
+        files,
+        connector_posts,
+    };
     Ok((turn, denied_hits, denied_perm_hits))
 }
 
@@ -636,10 +772,57 @@ fn teams_attachment_pipeline_transcribes_voice_attachment_into_member_prompt() -
         }],
     )?;
     assert!(turn.files.is_empty());
+    // Platform echoes the verbatim transcript card before runtime dispatch starts.
+    assert_eq!(turn.connector_posts.len(), 1);
+    let card_body = turn.connector_posts[0]["attachments"][0]["content"]["body"]
+        .as_array()
+        .ok_or("missing Teams echo card body")?;
+    assert_eq!(card_body[0]["id"], "instrukt:voice-transcript:v1");
+    assert_eq!(card_body[0]["inlines"][0]["text"], "Ada Lovelace");
+    assert_eq!(card_body[0]["inlines"][0]["weight"], "bolder");
+    assert_eq!(card_body[0]["inlines"][1]["text"], " said:");
+    assert_eq!(card_body[0]["inlines"][1]["weight"], "default");
+    assert_eq!(
+        card_body[1]["items"][0]["inlines"][1]["text"],
+        "Approve the Q4 budget"
+    );
     insta::assert_snapshot!(
         "teams-transcribed-voice-prompt",
         normalize_prompt(&turn.prompt)
     );
+    Ok(())
+}
+
+#[test]
+fn teams_voice_transcript_echo_continues_on_post_failure_and_suppresses_redelivery() -> TestResult {
+    let voice = vec![Attachment {
+        id: "voice-1".to_owned(),
+        name: "voice-note.ogg".to_owned(),
+        media_type: "audio/ogg".to_owned(),
+        size: None,
+        locator: Some("teams-media:voice-1".to_owned()),
+    }];
+
+    // Failed echo post does not hold the turn.
+    let (failed_turn, _, _) = deliver_group_turn_with_options(
+        GraphAttachmentMode::Voice,
+        (200, json!({"text": "Run the report"}).to_string()),
+        voice.clone(),
+        true,
+        false,
+    )?;
+    assert_eq!(failed_turn.connector_posts.len(), 1);
+    assert!(failed_turn.prompt.contains("Run the report"));
+
+    // Redelivery after retry_pending does not repost the transcript.
+    let (redelivered_turn, _, _) = deliver_group_turn_with_options(
+        GraphAttachmentMode::Voice,
+        (200, json!({"text": "Only echo once"}).to_string()),
+        voice,
+        false,
+        true,
+    )?;
+    assert_eq!(redelivered_turn.connector_posts.len(), 1);
     Ok(())
 }
 
@@ -657,6 +840,10 @@ fn teams_attachment_pipeline_degrades_untranscribable_voice_without_failing_turn
         }],
     )?;
     assert!(turn.files.is_empty());
+    assert!(
+        turn.connector_posts.is_empty(),
+        "untranscribable voice clip must not post a transcript echo"
+    );
     insta::assert_snapshot!(
         "teams-degraded-voice-prompt",
         normalize_prompt(&turn.prompt)

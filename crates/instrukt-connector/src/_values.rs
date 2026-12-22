@@ -498,6 +498,37 @@ pub struct Sender {
     pub is_admin: bool,
 }
 
+/// Admission outcome paired with the speaker's unaltered profile display name
+/// (when available and supported by the connector) for voice transcript echoes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryAdmission {
+    pub admission: Admission,
+    /// Unaltered profile display name (never a raw provider ID or email
+    /// fallback). `None` when unavailable or unsupported.
+    pub speaker_display_name: Option<String>,
+}
+
+/// Ordered verbatim voice transcript(s) prepared from one addressed message,
+/// handed to a connector to post before the agent's turn starts. `Debug`
+/// redacts both speaker name and transcript text so neither enters logs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct VoiceTranscript<'a> {
+    /// Unaltered profile display name, or `None` when unavailable (post the
+    /// quote without a name line).
+    pub speaker: Option<&'a str>,
+    /// Ordered non-empty verbatim transcripts from the addressed message.
+    pub transcripts: &'a [&'a str],
+}
+
+impl std::fmt::Debug for VoiceTranscript<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VoiceTranscript")
+            .field("has_speaker", &self.speaker.is_some())
+            .field("transcripts_len", &self.transcripts.len())
+            .finish()
+    }
+}
+
 /// The clock a kind keeps its provider's waits by.
 pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 

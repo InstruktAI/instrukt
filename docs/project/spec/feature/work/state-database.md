@@ -1156,6 +1156,7 @@ or content and shares the turn's retention (`sdlc/policy/state-storage`).
 | `packet_ref` | Optional compact structural envelope digest (masking out member message text) recorded at dispatch so `ColdMembership` (`history`) verifies addressed human requests without persisting raw message or prompt text in `conversation_turns`. |
 | `sender`, `sender_name`, `sender_email`, `sender_is_admin`, `is_direct` | Admitted speaker identity and channel-type flag (`0` or `1`) read lock-free by separate CLI processes during the active turn. |
 | `observed_run_id` | Live runtime run identity observed via `read_state` once the turn enters execution; `NULL` before execution starts. |
+| `voice_echo_attempted_at` | Nullable post-effect timestamp (added by schema migration 70) recorded immediately after a voice transcript echo post attempt for this message so redeliveries, retry loops, and restarts do not repost the transcript; carries no transcript or speaker text. |
 | `replied_at`, `provider_post_id` | Post-effect explicit reply settlement timestamp and optional provider post id committed by `instrukt company reply` strictly after all pieces succeed directly through the connector. Never cleared by subsequent status reads; keeps active-turn speaker correlation intact until the turn exits. |
 | `settled_at` | Timestamp when the keyed conversation consumer settled the message (`attempt_status = 'settled'`: explicit reply confirmed, idle-without-reply settled, or bounded retries exhausted); `NULL` while in flight. |
 | `failure` | Real cause of an unresolved active or terminal failure surfaced on `instrukt events status` (shown while unsettled or within seven days of `settled_at`); `NULL` when settled cleanly. |
@@ -1213,7 +1214,7 @@ Brings the schema from version 64 to version 65 in one atomic transaction under
 
 **Rebased schema baseline (v62) and pre-v56 backup credential repair:** The
 state database baseline starts at schema version `62` (`schema-v62.sql`),
-retaining forward migrations `63`–`69` so hosts converged at the `0.1.0` `edge`
+retaining forward migrations `63`–`70` so hosts converged at the `0.1.0` `edge`
 floor upgrade cleanly in place while databases below version `62` fail closed
 directing operators to the pre-rebase bridging release in `UPGRADING.md` or
 reinstallation. At-rest encryption of stored MCP credentials (`enc:v1:`

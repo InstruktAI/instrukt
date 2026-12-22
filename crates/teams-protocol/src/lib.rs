@@ -27,6 +27,7 @@ pub use _auth::{
 };
 pub use _connector::{
     ActivityReceipt, ConnectorClient, DownloadedMedia, OutboundPayload, TeamDetails,
+    outbound_body_json_len,
 };
 pub use _directory::{
     DirectoryGroup, DirectoryMemberRef, DirectoryObjectType, DirectoryUser,

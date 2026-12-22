@@ -22,9 +22,9 @@ use async_trait::async_trait;
 use instrukt_connector::{
     Admission, AnswerError, AnswerReceipt, Attachment, AttachmentFetchError, CallMode,
     CapturedSource, Connector, ConnectorError, ContextSelector, Declaration, Declared,
-    DirectMessageError, DirectMessageReceipt, FetchedAttachment, Inbox, IngressHttpRequest,
-    IngressOutcome, IngressRoute, IngressSecrets, IngressVerifyError, Kind, Limits,
-    PermissionCheck, Place, PostOrigin, RequestContext, SecretResolver,
+    DeliveryAdmission, DirectMessageError, DirectMessageReceipt, FetchedAttachment, Inbox,
+    IngressHttpRequest, IngressOutcome, IngressRoute, IngressSecrets, IngressVerifyError, Kind,
+    Limits, PermissionCheck, Place, PostOrigin, RequestContext, SecretResolver, VoiceTranscript,
 };
 use instrukt_outside::{CallMeter, Gate};
 use sha2::{Digest, Sha256};
@@ -512,6 +512,24 @@ impl Connector for TeamsConnector {
 
     async fn admit(&self, sender: &str) -> Admission {
         _standing::admit_sender(&self.standing, &self.cache.graph, sender).await
+    }
+
+    async fn admit_for_delivery(&self, sender: &str) -> DeliveryAdmission {
+        _standing::admit_sender_for_delivery(&self.standing, &self.cache.graph, sender).await
+    }
+
+    fn supports_voice_transcript(&self) -> bool {
+        true
+    }
+
+    async fn post_voice_transcript(
+        &self,
+        conversation: &str,
+        transcript: VoiceTranscript<'_>,
+        context: RequestContext<'_>,
+    ) -> Result<(), ConnectorError> {
+        _outbound::post_voice_transcript(&self.outbound_inputs(), conversation, transcript, context)
+            .await
     }
 
     async fn capture(

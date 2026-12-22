@@ -26,6 +26,11 @@ use crate::_outside::{
 /// inside shared-space Adaptive Cards.
 pub(crate) const ORIGIN_ID_PREFIX: &str = "instrukt:origin:";
 
+/// Non-visible Adaptive Card element ID (`RichTextBlock` or `Container`)
+/// marking platform voice transcript echo cards so shared-space discussion
+/// capture excludes own-bot echo posts before context selection.
+pub(crate) const VOICE_TRANSCRIPT_ELEMENT_ID: &str = "instrukt:voice-transcript:v1";
+
 /// Graph page size for creation-descending chat message queries.
 const CHAT_PAGE_SIZE: usize = 50;
 
@@ -114,6 +119,23 @@ pub(crate) fn decode_origin_from_message(
         }
     }
     found.unwrap_or(OriginEvidence::Absent)
+}
+
+/// Whether `msg` is an independently verified own-bot platform voice
+/// transcript echo card carrying [`VOICE_TRANSCRIPT_ELEMENT_ID`]. A copied
+/// marker on a human or third-party message never matches.
+pub(crate) fn is_voice_transcript_message(msg: &GraphChatMessage, bot_app_id: &str) -> bool {
+    if !is_own_bot_message(msg, bot_app_id) {
+        return false;
+    }
+    msg.attachments.iter().any(|attachment| {
+        let GraphAttachment::AdaptiveCard { element_ids, .. } = attachment else {
+            return false;
+        };
+        element_ids
+            .iter()
+            .any(|id| id == VOICE_TRANSCRIPT_ELEMENT_ID)
+    })
 }
 
 fn bot_mention_at_ids(msg: &GraphChatMessage, bot_app_id: &str) -> Vec<String> {
@@ -571,6 +593,9 @@ async fn offer_earlier(
     speaker_emails: &mut HashMap<String, Option<String>>,
     out: &mut Vec<Earlier>,
 ) -> Result<ContextDecision, ConnectorError> {
+    if is_voice_transcript_message(msg, inputs.bot_app_id) {
+        return Ok(ContextDecision::Skip);
+    }
     let own = is_own_bot_message(msg, inputs.bot_app_id);
     let origin = decode_origin_from_message(msg, inputs.bot_app_id);
     let addressed = !own && has_bot_mention(msg, inputs.bot_app_id);

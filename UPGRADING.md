@@ -10,7 +10,7 @@ rebased floor fails closed rather than migrating in place:
 
 | Owned surface | Minimum supported floor | Current schema |
 | --- | --- | --- |
-| `state/instrukt.db` | `62` (retains migrations `63`–`69`) | `69` |
+| `state/instrukt.db` | `62` (retains migrations `63`–`70`) | `70` |
 | Global `~/.instrukt/instrukt.yaml` | `17` | `18` |
 | Project `instrukt.yaml` | `8` | `9` |
 | Company `company.yaml` | `7` | `12` |

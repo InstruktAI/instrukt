@@ -6,12 +6,18 @@ use std::time::Duration;
 
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::connect::HttpConnector;
-use instrukt_connector::{AnswerReceipt, DirectMessageReceipt, PermissionCheck, PostOrigin};
+use instrukt_connector::{
+    AnswerReceipt, DirectMessageReceipt, PermissionCheck, PostOrigin, VoiceTranscript,
+};
 use instrukt_outside::http::{ClientConfig, build_client, send_metered};
 use instrukt_outside::{Attempted, CallKey, ChargeRule, Settings, Tried};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use slack_morphism::blocks::{
+    SlackRichTextBlock, SlackRichTextElement, SlackRichTextQuote, SlackRichTextSection,
+    SlackRichTextText,
+};
 use slack_morphism::hyper_tokio::SlackClientHyperConnector;
 use slack_morphism::prelude::{
     SlackApiAppsConnectionOpenRequest, SlackApiAssistantThreadsSetStatusRequest,
@@ -27,9 +33,14 @@ use crate::_outside::{
 };
 use crate::{
     Me, SESSION_POST_DIGEST_KEY, SESSION_POST_METADATA_EVENT, SESSION_POST_NONCE_KEY,
-    SESSION_POST_VERSION_KEY, STATUS_TIMEOUT, SlackApi, SlackEndpoint, SlackError, WEB_API_TIMEOUT,
-    split_conversation, ts_time,
+    SESSION_POST_VERSION_KEY, STATUS_TIMEOUT, SlackApi, SlackEndpoint, SlackError,
+    VOICE_TRANSCRIPT_METADATA_EVENT, WEB_API_TIMEOUT, split_conversation, ts_time,
 };
+
+/// Conservative per-message character budget for Slack `rich_text` voice
+/// transcript echo posts (Slack's recommended `text` fallback / rich-text
+/// payload bound, distinct from `markdown_text`'s 12,000-character limit).
+pub(crate) const SLACK_TRANSCRIPT_LIMIT: usize = 4_000;
 
 /// Maximum per-request HTTP timeout for downloading a private Slack file.
 const FILE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -489,6 +500,193 @@ impl SlackApi {
             message_id: post.ts,
         })
     }
+
+    /// Post verbatim voice transcript(s) as Slack Block Kit `rich_text` block(s)
+    /// with unaltered bold speaker attribution (`<name>` bold, ` said:` normal)
+    /// and native `rich_text_quote` elements, automatic parsing/linking disabled,
+    /// and `instrukt_voice_transcript` metadata for context exclusion.
+    pub async fn post_voice_transcript(
+        &self,
+        conversation: &str,
+        transcript: VoiceTranscript<'_>,
+    ) -> Result<(), SlackError> {
+        let pieces = pack_slack_transcript_pieces(
+            transcript.speaker,
+            transcript.transcripts,
+            SLACK_TRANSCRIPT_LIMIT,
+        );
+        if pieces.is_empty() {
+            return Ok(());
+        }
+        let (channel, thread) = split_conversation(conversation);
+        for clips in pieces {
+            let request =
+                build_voice_transcript_request(channel, thread, transcript.speaker, &clips);
+            let _: Posted = self.post_json("chat.postMessage", &request).await?;
+        }
+        Ok(())
+    }
+}
+
+fn escape_slack_fallback(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn escaped_char_len(text: &str) -> usize {
+    text.chars()
+        .map(|ch| match ch {
+            '&' => 5,
+            '<' | '>' => 4,
+            _ => 1,
+        })
+        .sum()
+}
+
+fn format_slack_fallback(speaker: Option<&str>, clips: &[String]) -> String {
+    let mut out = String::new();
+    if let Some(name) = speaker {
+        out.push_str(&escape_slack_fallback(name));
+        out.push_str(" said:\n");
+    }
+    for (idx, clip) in clips.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push('\u{201C}');
+        out.push_str(&escape_slack_fallback(clip));
+        out.push('\u{201D}');
+    }
+    out
+}
+
+/// Split a single clip into pieces whose Slack-escaped fallback length fits
+/// within `max_escaped_chars` (at least one Unicode scalar value per chunk),
+/// preferring a newline past the midpoint when splitting.
+fn split_slack_clip(clip: &str, max_escaped_chars: usize) -> Vec<String> {
+    let budget = max_escaped_chars.max(1);
+    let mut parts = Vec::new();
+    let mut rest = clip;
+    while !rest.is_empty() {
+        if escaped_char_len(rest) <= budget {
+            parts.push(rest.to_owned());
+            break;
+        }
+        let mut used = 0usize;
+        let mut end = 0usize;
+        let mut after_break = None;
+        for (at, ch) in rest.char_indices() {
+            let cost = match ch {
+                '&' => 5,
+                '<' | '>' => 4,
+                _ => 1,
+            };
+            if end > 0 && used + cost > budget {
+                break;
+            }
+            used += cost;
+            end = at + ch.len_utf8();
+            if ch == '\n' && used >= budget / 2 {
+                after_break = Some(end);
+            }
+        }
+        let split_at = after_break.unwrap_or(end);
+        parts.push(rest[..split_at].to_owned());
+        rest = &rest[split_at..];
+    }
+    parts
+}
+
+/// Pack ordered non-empty transcript clips into Slack message pieces whose
+/// fallback text stays within `limit` characters, splitting oversized clips
+/// across ordered continuation pieces while preserving attribution.
+pub(crate) fn pack_slack_transcript_pieces(
+    speaker: Option<&str>,
+    transcripts: &[&str],
+    limit: usize,
+) -> Vec<Vec<String>> {
+    let header_chars = speaker.map_or(0, |name| escaped_char_len(name) + " said:\n".len());
+    let single_clip_budget = limit.saturating_sub(header_chars + 2).max(1);
+
+    let mut pieces: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    let mut current_chars = header_chars;
+
+    for raw in transcripts {
+        if raw.is_empty() {
+            continue;
+        }
+        for chunk in split_slack_clip(raw, single_clip_budget) {
+            let chunk_cost = escaped_char_len(&chunk) + 2; // typographic quotes
+            let sep = usize::from(!current.is_empty());
+            if !current.is_empty() && current_chars + sep + chunk_cost > limit {
+                pieces.push(std::mem::take(&mut current));
+                current_chars = header_chars;
+            }
+            let sep = usize::from(!current.is_empty());
+            current_chars += sep + chunk_cost;
+            current.push(chunk);
+        }
+    }
+    if !current.is_empty() {
+        pieces.push(current);
+    }
+    pieces
+}
+
+/// `SlackApiChatPostMessageRequest` bridged with Slack's `mrkdwn` flag, which
+/// `slack-morphism` 2.34.0 does not model on the request struct.
+#[derive(Serialize)]
+pub(crate) struct VoiceTranscriptPostRequest {
+    #[serde(flatten)]
+    request: SlackApiChatPostMessageRequest,
+    mrkdwn: bool,
+}
+
+pub(crate) fn build_voice_transcript_request(
+    channel: &str,
+    thread: Option<&str>,
+    speaker: Option<&str>,
+    clips: &[String],
+) -> VoiceTranscriptPostRequest {
+    let mut elements: Vec<SlackRichTextElement> =
+        Vec::with_capacity(clips.len() + usize::from(speaker.is_some()));
+    if let Some(name) = speaker {
+        elements.push(
+            SlackRichTextSection::new(vec![
+                SlackRichTextText::new(name.to_owned()).bold().into(),
+                " said:".into(),
+            ])
+            .into(),
+        );
+    }
+    for clip in clips {
+        elements.push(SlackRichTextQuote::new(vec![clip.clone().into()]).into());
+    }
+    let metadata = SlackMessageMetadata::new(VOICE_TRANSCRIPT_METADATA_EVENT.into())
+        .with_event_payload(Default::default());
+    let content = SlackMessageContent::new()
+        .with_text(format_slack_fallback(speaker, clips))
+        .with_blocks(vec![SlackRichTextBlock::new(elements).into()])
+        .with_metadata(metadata);
+    let request = SlackApiChatPostMessageRequest::new(channel.into(), content)
+        .opt_thread_ts(thread.map(Into::into))
+        .with_parse("none".into())
+        .with_link_names(false)
+        .with_unfurl_links(false)
+        .with_unfurl_media(false);
+    VoiceTranscriptPostRequest {
+        request,
+        mrkdwn: false,
+    }
 }
 
 fn slack_outcome_reached_wire<T>(
@@ -534,7 +732,10 @@ fn api_error(method: &str, cause: impl std::fmt::Display) -> SlackError {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_dm_mrkdwn;
+    use super::{
+        SLACK_TRANSCRIPT_LIMIT, build_voice_transcript_request, escape_dm_mrkdwn,
+        pack_slack_transcript_pieces,
+    };
 
     #[test]
     fn escape_dm_mrkdwn_neutralizes_slack_angle_directives() {
@@ -550,5 +751,81 @@ mod tests {
             escape_dm_mrkdwn("https://auth.example.test/start?a=1&b=2"),
             @"https://auth.example.test/start?a=1&b=2"
         );
+    }
+
+    #[test]
+    fn voice_transcript_payload_preserves_unaltered_name_bold_only_and_disables_linking() {
+        let request = build_voice_transcript_request(
+            "C1",
+            Some("1700.000100"),
+            Some("Ann*a_B <team> & co"),
+            &[
+                "First *verbatim* _line_ <!here>".to_owned(),
+                "Second clip.".to_owned(),
+            ],
+        );
+        let payload = serde_json::to_value(&request).expect("serialize request");
+        assert_eq!(payload["channel"], "C1");
+        assert_eq!(payload["thread_ts"], "1700.000100");
+        assert_eq!(payload["mrkdwn"], false);
+        assert_eq!(payload["parse"], "none");
+        assert_eq!(payload["link_names"], false);
+        assert_eq!(payload["unfurl_links"], false);
+        assert_eq!(payload["unfurl_media"], false);
+        assert_eq!(
+            payload["metadata"]["event_type"],
+            "instrukt_voice_transcript"
+        );
+        assert_eq!(payload["metadata"]["event_payload"], serde_json::json!({}));
+        assert_eq!(
+            payload["text"],
+            "Ann*a_B &lt;team&gt; &amp; co said:\n\u{201C}First *verbatim* _line_ &lt;!here&gt;\u{201D}\n\u{201C}Second clip.\u{201D}"
+        );
+
+        let elements = payload["blocks"][0]["elements"].as_array().unwrap();
+        assert_eq!(elements.len(), 3);
+        assert_eq!(elements[0]["type"], "rich_text_section");
+        assert_eq!(elements[0]["elements"][0]["text"], "Ann*a_B <team> & co");
+        assert_eq!(elements[0]["elements"][0]["style"]["bold"], true);
+        assert_eq!(elements[0]["elements"][1]["text"], " said:");
+        assert!(elements[0]["elements"][1].get("style").is_none());
+        assert_eq!(elements[1]["type"], "rich_text_quote");
+        assert_eq!(
+            elements[1]["elements"][0]["text"],
+            "First *verbatim* _line_ <!here>"
+        );
+        assert_eq!(elements[2]["type"], "rich_text_quote");
+        assert_eq!(elements[2]["elements"][0]["text"], "Second clip.");
+    }
+
+    #[test]
+    fn voice_transcript_payload_without_speaker_omits_header_and_thread_for_dm() {
+        let request =
+            build_voice_transcript_request("D1", None, None, &["Just the quote.".to_owned()]);
+        let payload = serde_json::to_value(&request).expect("serialize request");
+        assert_eq!(payload["channel"], "D1");
+        assert!(payload.get("thread_ts").is_none());
+        let elements = payload["blocks"][0]["elements"].as_array().unwrap();
+        assert_eq!(elements.len(), 1);
+        assert_eq!(elements[0]["type"], "rich_text_quote");
+        assert_eq!(elements[0]["elements"][0]["text"], "Just the quote.");
+    }
+
+    #[test]
+    fn pack_slack_transcript_pieces_splits_long_clips_under_limit_losslessly() {
+        let line = "a & b < c > d\n".repeat(400);
+        let pieces = pack_slack_transcript_pieces(Some("Anna"), &[&line], SLACK_TRANSCRIPT_LIMIT);
+        assert!(pieces.len() >= 2);
+        let joined: String = pieces.iter().flatten().cloned().collect();
+        assert_eq!(joined, line);
+        for clips in &pieces {
+            let request = build_voice_transcript_request("D1", None, Some("Anna"), clips);
+            let payload = serde_json::to_value(&request).expect("serialize request");
+            let fallback_chars = payload["text"].as_str().unwrap().chars().count();
+            assert!(
+                fallback_chars <= SLACK_TRANSCRIPT_LIMIT,
+                "fallback exceeded limit: {fallback_chars}"
+            );
+        }
     }
 }

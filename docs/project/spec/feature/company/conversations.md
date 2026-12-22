@@ -212,7 +212,8 @@ its first request. A session with no prior output has no own-post boundary.
 Only positive evidence tying a post to this session establishes authorship
 (`project/instrukt/spec/domain/company`).
 
-Provider notices and private platform messages are absent before selection.
+Provider notices, private platform messages, and platform voice transcript
+echoes are absent before selection.
 The core keeps the most recent eligible messages up to the connector's limit,
 presents them oldest first and reports an omission only if another eligible
 message was trimmed. A boundary, an excluded message or an exact fit alone

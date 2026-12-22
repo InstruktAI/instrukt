@@ -94,11 +94,14 @@ pub enum GraphAttachment {
         name: String,
         content_url: Option<String>,
     },
-    /// Adaptive Card attachment with extracted `TextBlock` element IDs and text.
+    /// Adaptive Card attachment with extracted `TextBlock` element IDs/text
+    /// (for session authorship markers) and top-level non-`TextBlock` element
+    /// IDs (`RichTextBlock`, `Container`) used by platform transcript cards.
     AdaptiveCard {
         id: Option<String>,
         text_block_ids: Vec<String>,
         text_blocks: Vec<String>,
+        element_ids: Vec<String>,
     },
     /// Other non-file attachment (cards, links, unsupported types).
     Other {
@@ -685,15 +688,16 @@ fn parse_graph_attachment(raw: RawGraphAttachment) -> GraphAttachment {
             content_url: raw.content_url,
         }
     } else if ct.eq_ignore_ascii_case("application/vnd.microsoft.card.adaptive") {
-        let (text_block_ids, text_blocks) = raw
+        let (text_block_ids, text_blocks, element_ids) = raw
             .content
             .as_deref()
-            .map(extract_adaptive_card_text_blocks)
+            .map(extract_adaptive_card_elements)
             .unwrap_or_default();
         GraphAttachment::AdaptiveCard {
             id: raw.id,
             text_block_ids,
             text_blocks,
+            element_ids,
         }
     } else {
         GraphAttachment::Other {
@@ -703,33 +707,36 @@ fn parse_graph_attachment(raw: RawGraphAttachment) -> GraphAttachment {
     }
 }
 
-fn extract_adaptive_card_text_blocks(content_json: &str) -> (Vec<String>, Vec<String>) {
+fn extract_adaptive_card_elements(content_json: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let Ok(val) = serde_json::from_str::<Value>(content_json) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     };
-    let mut ids = Vec::new();
-    let mut texts = Vec::new();
+    let mut text_block_ids = Vec::new();
+    let mut text_blocks = Vec::new();
+    let mut element_ids = Vec::new();
     if let Some(body) = val.get("body").and_then(Value::as_array) {
         for elem in body {
-            if elem
-                .get("type")
+            let elem_type = elem.get("type").and_then(Value::as_str).unwrap_or("");
+            let id = elem
+                .get("id")
                 .and_then(Value::as_str)
-                .is_some_and(|t| t.eq_ignore_ascii_case("TextBlock"))
-            {
-                if let Some(id) = elem
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    ids.push(id.to_owned());
+                .filter(|s| !s.trim().is_empty());
+            if elem_type.eq_ignore_ascii_case("TextBlock") {
+                if let Some(id) = id {
+                    text_block_ids.push(id.to_owned());
                 }
                 if let Some(text) = elem.get("text").and_then(Value::as_str) {
-                    texts.push(text.to_owned());
+                    text_blocks.push(text.to_owned());
                 }
+            } else if (elem_type.eq_ignore_ascii_case("RichTextBlock")
+                || elem_type.eq_ignore_ascii_case("Container"))
+                && let Some(id) = id
+            {
+                element_ids.push(id.to_owned());
             }
         }
     }
-    (ids, texts)
+    (text_block_ids, text_blocks, element_ids)
 }
 
 fn parse_roster_member(raw: RawRosterMember) -> GraphRosterMember {
