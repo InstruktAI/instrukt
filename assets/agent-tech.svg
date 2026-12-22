@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Smiley with square glasses">
+  <path fill="#D3E8FF" d="M0 0H256V512H0Z"/>
+  <path fill="#A9CDF7" d="M256 0H512V512H256Z"/>
+  <g fill="#ffffff" fill-opacity=".55" stroke="#12357F" stroke-width="32" stroke-linejoin="round"><rect x="76" y="150" width="156" height="142" rx="16"/><rect x="280" y="150" width="156" height="142" rx="16"/></g>
+  <path fill="none" stroke="#12357F" stroke-width="32" stroke-linecap="round" d="M232 200H280M76 192H32M436 192H480"/>
+  <g fill="#12357F"><circle cx="154" cy="222" r="25"/><circle cx="358" cy="222" r="25"/></g>
+  <path fill="none" stroke="#12357F" stroke-width="32" stroke-linecap="round" stroke-linejoin="round" d="M158 364L200 410H312L354 364"/>
+</svg>
