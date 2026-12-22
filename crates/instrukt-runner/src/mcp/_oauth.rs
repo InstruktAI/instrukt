@@ -35,9 +35,10 @@ use super::_issuer_proof::{
     PreRegistrationPlan,
 };
 use super::_registrations::{
-    DynamicRegistrationRequest, Registration, ensure_company_client_registration,
-    ensure_dynamic_registration, ensure_host_client_registration, random_base64url_256,
-    random_hex_128,
+    DynamicRegistrationRequest, Registration, canonical_dcr_scopes,
+    ensure_company_client_registration, ensure_dynamic_registration,
+    ensure_host_client_registration, query_active_dynamic_registration_scopes,
+    random_base64url_256, random_hex_128,
 };
 use super::_sign_in_store::{SignInReturnEntry, SignInStore};
 use super::_tokens::{bearer_logins, cached_login_usable, is_token_fresh};
@@ -936,14 +937,26 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         };
 
     // 2. Check cached login in mcp_logins (decrypting outside StateRead).
-    let (mut generation, raw_cached) = if let Some(db) = StateRead::open(&inspection)? {
-        (
-            login_key.current_generation(db.conn(), db.path())?,
-            login_key.query_raw_login(db.conn(), db.path())?,
-        )
-    } else {
-        (0, None)
-    };
+    let is_dynamic_client = sign_in_cfg.client_ref.is_none() && sign_in_cfg.client.is_none();
+    let (mut generation, raw_cached, active_dynamic_reg) =
+        if let Some(db) = StateRead::open(&inspection)? {
+            let dynamic_reg = match (is_dynamic_client, company) {
+                (true, Some(company)) => query_active_dynamic_registration_scopes(
+                    db.conn(),
+                    db.path(),
+                    company.as_str(),
+                    server.name.as_str(),
+                )?,
+                _ => None,
+            };
+            (
+                login_key.current_generation(db.conn(), db.path())?,
+                login_key.query_raw_login(db.conn(), db.path())?,
+                dynamic_reg,
+            )
+        } else {
+            (0, None, None)
+        };
     let prior = rejected.and_then(|r| r.grant.as_ref());
     if let Some(grant) = prior
         && (grant.generation != generation
@@ -969,11 +982,16 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         None => None,
     };
 
+    let desired_dcr_scopes = canonical_dcr_scopes(&sign_in_cfg.scopes);
     if let Some(ref row) = cached
         && row.resource == server.url
         && prechecked_reg
             .as_ref()
             .is_none_or(|reg| reg.return_id == row.return_id)
+        && (!is_dynamic_client
+            || active_dynamic_reg
+                .as_ref()
+                .is_some_and(|(rid, sc)| *rid == row.return_id && *sc == desired_dcr_scopes))
         && cached_login_usable(
             &row.access_token,
             row.checked,
@@ -1102,6 +1120,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
             server: &server.name,
             auth: &auth,
             ingress_url,
+            scopes: &sign_in_cfg.scopes,
             ask_signed_return,
             has_cached_login: cached.is_some(),
             login_key,
@@ -2059,6 +2078,7 @@ pub fn complete_pending_company_sign_ins(
             client_secret: client_secret.clone(),
             return_address,
             signed_return: None,
+            scopes: None,
         };
         let login_key = LoginKey::new(&company, &person, server.name.as_str());
         if let Err(error) = complete_claimed_return(

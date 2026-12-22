@@ -1179,7 +1179,7 @@ fn runner_wake_loop_updates_proceed_while_writer_lock_is_held() {
     );
 
     // Release writer.lock so the unblocked wake finishes, stop the runner, and
-    // verify read-only inspection creates no files or locks in state/.
+    // verify inspection leaves durable state and locks unchanged.
     drop(writer_lock);
     crate::common::wait_until(
         "unblocked wake finishes recording wakeup after writer.lock release",
@@ -1188,20 +1188,13 @@ fn runner_wake_loop_updates_proceed_while_writer_lock_is_held() {
     );
     drop(runner);
 
-    let list_state_entries = || -> Vec<String> {
-        let mut entries: Vec<String> = std::fs::read_dir(home.state_dir())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        entries.sort();
-        entries
-    };
-    let before_entries = list_state_entries();
+    // SQLite can recreate its shared-memory index and empty WAL on a read.
+    let before = common::Snapshot::over(vec![], vec![home.state_dir()]);
     let inspected_status = events_status(&p.env);
-    let after_entries = list_state_entries();
-    assert_eq!(
-        after_entries, before_entries,
-        "read-only events status inspection must create no files or locks"
+    let changed = before.changed_excluding_sqlite_read_sidecars();
+    assert!(
+        changed.is_empty(),
+        "read-only events status inspection changed {changed:?}"
     );
     assert_eq!(
         inspected_status["admission"]["runner"],

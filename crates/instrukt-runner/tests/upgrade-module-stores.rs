@@ -211,63 +211,28 @@ fn check_preserves_earlier_copies_and_encrypted_earlier_copy_requires_the_existi
 }
 
 /// Seeds a schema v67 `state/instrukt.db` holding the legacy `jailed_*` tables
-/// (optionally populated with rows) so v67 → v68 upgrade-boundary behavior can
-/// be verified end-to-end.
+/// (optionally populated with rows) so v67 → current upgrade-boundary behavior
+/// can be verified end-to-end.
 fn seed_v67_state_db(home: &Home, with_rows: bool) -> Result<(), Box<dyn Error>> {
-    // Open at current schema first (creating v68), then recreate the legacy
-    // v67 tables and rewind `user_version = 67`.
-    drop(state_db::StateDb::open(home)?);
-    let conn = fsx::open_database(home.state_db_file(), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.execute_batch(
-        "CREATE TABLE jailed_conversations (
-             id              TEXT PRIMARY KEY,
-             company         TEXT NOT NULL,
-             procedure_id    TEXT NOT NULL,
-             principal_kind  TEXT NOT NULL CHECK (principal_kind IN ('visitor', 'customer')),
-             principal_id    TEXT NOT NULL,
-             verified_email  TEXT,
-             status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'closed')),
-             created_at      TEXT NOT NULL,
-             updated_at      TEXT NOT NULL
-         );
-         CREATE TABLE jailed_turns (
-             id              TEXT PRIMARY KEY,
-             conversation_id TEXT NOT NULL REFERENCES jailed_conversations(id) ON DELETE CASCADE,
-             ordinal         INTEGER NOT NULL,
-             request_id      TEXT NOT NULL,
-             verified_email  TEXT,
-             input_text      TEXT NOT NULL,
-             reply_text      TEXT,
-             provider        TEXT,
-             model           TEXT,
-             status          TEXT NOT NULL CHECK (status IN ('running', 'completed', 'failed')),
-             error_summary   TEXT,
-             created_at      TEXT NOT NULL,
-             completed_at    TEXT,
-             UNIQUE (conversation_id, ordinal),
-             UNIQUE (conversation_id, request_id)
-         );
-         CREATE TABLE jailed_steps (
-             id              INTEGER PRIMARY KEY AUTOINCREMENT,
-             conversation_id TEXT NOT NULL REFERENCES jailed_conversations(id) ON DELETE CASCADE,
-             turn_id         TEXT NOT NULL REFERENCES jailed_turns(id) ON DELETE CASCADE,
-             attempt         INTEGER NOT NULL,
-             ordinal         INTEGER NOT NULL,
-             company         TEXT NOT NULL,
-             procedure_id    TEXT NOT NULL,
-             verified_email  TEXT,
-             provider        TEXT NOT NULL,
-             model           TEXT NOT NULL,
-             tool_kind       TEXT NOT NULL,
-             tool_target     TEXT NOT NULL,
-             arguments_json  TEXT NOT NULL,
-             decision        TEXT NOT NULL CHECK (decision IN ('allowed', 'refused')),
-             outcome         TEXT NOT NULL CHECK (outcome IN ('pending', 'succeeded', 'failed', 'refused')),
-             result_text     TEXT,
-             created_at      TEXT NOT NULL,
-             completed_at    TEXT
-         );",
+    let schema = Store::state(home).schema;
+    let baseline = schema.baseline.get();
+    let target_steps = 67usize - baseline as usize;
+    let mut conn = fsx::open_database(
+        home.state_db_file(),
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
+    conn.execute_batch(schema.create)?;
+    conn.pragma_update(None, "user_version", baseline)?;
+    for (i, step) in schema.migrations[..target_steps].iter().enumerate() {
+        let version = baseline + i as u32 + 1;
+        let tx = conn.transaction()?;
+        match step {
+            state_db::Migration::Sql(sql) => tx.execute_batch(sql)?,
+            state_db::Migration::Step(run) => run(&tx)?,
+        }
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()?;
+    }
     if with_rows {
         conn.execute(
             "INSERT INTO jailed_conversations
@@ -294,7 +259,6 @@ fn seed_v67_state_db(home: &Home, with_rows: bool) -> Result<(), Box<dyn Error>>
             [],
         )?;
     }
-    conn.pragma_update(None, "user_version", 67)?;
     Ok(())
 }
 
@@ -326,7 +290,7 @@ fn upgrade_boundary_migrates_v67_jailed_rows_to_helpdesk_db_and_drops_legacy_tab
         home.helpdesk_db_file().exists(),
         "state/helpdesk.db must be created when v67 rows exist"
     );
-    assert_eq!(Store::state(&home).stored_schema()?, Some(68));
+    assert_eq!(Store::state(&home).stored_schema()?, Some(70));
     let hd_store = instrukt_runner::jailed::helpdesk_store(&home);
     assert_eq!(hd_store.stored_schema()?, Some(hd_store.schema.version()));
 
@@ -407,7 +371,7 @@ fn upgrade_boundary_v67_to_v68_with_zero_jailed_rows_leaves_helpdesk_db_uncreate
     let req = fixture.request(&home)?;
     let upgraded = upgrade(&req)?;
     assert!(upgraded.migrated);
-    assert_eq!(Store::state(&home).stored_schema()?, Some(68));
+    assert_eq!(Store::state(&home).stored_schema()?, Some(70));
     assert!(
         !home.helpdesk_db_file().exists(),
         "empty v67 home must not eagerly create state/helpdesk.db"

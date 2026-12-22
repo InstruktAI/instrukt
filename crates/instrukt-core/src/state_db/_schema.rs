@@ -170,7 +170,11 @@ pub(super) const SCHEMA: Schema = Schema {
              DROP TABLE IF EXISTS jailed_turns;
              DROP TABLE IF EXISTS jailed_conversations;",
         ),
-        // Version 69: post-effect timestamp recording that a voice transcript
+        // Version 69: record space-joined configured `sign_in.scopes` on
+        // dynamic `mcp_registrations` rows so changing `sign_in.scopes`
+        // retires and re-registers the cached dynamic OAuth client.
+        Migration::Sql("ALTER TABLE mcp_registrations ADD COLUMN scopes TEXT;"),
+        // Version 70: post-effect timestamp recording that a voice transcript
         // echo was attempted for this addressed message so redeliveries, retry
         // loops, and restarts do not repost it.
         Migration::Sql("ALTER TABLE conversation_turns ADD COLUMN voice_echo_attempted_at TEXT;"),

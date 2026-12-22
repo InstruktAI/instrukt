@@ -736,6 +736,30 @@ struct RemoteRelayHarness {
 }
 
 impl RemoteRelayHarness {
+    // The route's ready signal follows a client-side flush. Before sending from
+    // another connection, observe a later operation on the destination socket
+    // at the broker. Use an unused reply subject so no probe enters the stream.
+    async fn confirm_route_subscriptions(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let subject = relay_reply_subject(self.ingress_comp, "route-alpha", "fixture-ready");
+        let admin = self.admin_client.core_client();
+        let mut probe = admin.subscribe(subject.clone()).await?;
+        // First confirm the observer's own subscription on its connection.
+        // The destination marker then confirms all preceding route subscriptions.
+        for (client, marker) in [
+            (admin, "observer"),
+            (self.dest_cluster_client.core_client(), "destination"),
+        ] {
+            client.publish(subject.clone(), marker.into()).await?;
+            client.flush().await?;
+            let received = tokio::time::timeout(Duration::from_secs(3), probe.next())
+                .await
+                .map_err(|_| "timed out confirming relay subscription readiness")?
+                .ok_or("relay readiness subscription closed")?;
+            assert_eq!(received.payload.as_ref(), marker.as_bytes());
+        }
+        Ok(())
+    }
+
     fn start() -> Result<Self, Box<dyn std::error::Error>> {
         install_push_declaration();
         let ingress_comp = "1111111111111111";
@@ -1014,6 +1038,7 @@ fn remote_relay_isolates_competing_routes_and_never_leaks_to_event_subscribers()
         ));
         ready_a_rx.await?;
         ready_b_rx.await?;
+        h.confirm_route_subscriptions().await?;
 
         send_remote_submission(
             &h.ingress_client,
@@ -1091,6 +1116,7 @@ fn remote_relay_ignores_unauthorized_peer_and_expired_submissions()
             Some(ready_a_tx),
         ));
         ready_a_rx.await?;
+        h.confirm_route_subscriptions().await?;
 
         // 1. Unauthorized peer sealing with rogue XKey.
         let rogue_reply = relay_reply_subject(
@@ -1209,6 +1235,7 @@ fn remote_relay_deduplicates_retry_after_lost_acknowledgement()
             Some(ready_a_tx),
         ));
         ready_a_rx.await?;
+        h.confirm_route_subscriptions().await?;
 
         // The destination holds the reply after JetStream confirms publication.
         let in_seed = h.in_x_a.seed()?;

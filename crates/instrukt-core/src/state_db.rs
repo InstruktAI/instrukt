@@ -1872,11 +1872,69 @@ mod tests {
             schema_version()
         );
     }
+    #[test]
+    fn version_69_adds_nullable_scopes_column_to_mcp_registrations() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let target_v68 = 68usize - _schema::SCHEMA.baseline.get() as usize;
+        conn.execute_batch(_schema::SCHEMA.create).unwrap();
+        for (i, step) in _schema::SCHEMA.migrations[..target_v68].iter().enumerate() {
+            let version = _schema::SCHEMA.baseline.get() + i as u32 + 1;
+            let tx = conn.transaction().unwrap();
+            match step {
+                Migration::Sql(sql) => tx.execute_batch(sql).unwrap(),
+                Migration::Step(run) => run(&tx).unwrap(),
+            }
+            tx.pragma_update(None, "user_version", version).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 68);
+
+        conn.execute_batch(
+            "INSERT INTO mcp_registrations (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return)
+             VALUES
+               ('ret-dyn-v68', 'acme', 'erpnext', NULL, 'https://erp.example', 0, 'cid-1', NULL, NULL, 'https://in.example/hooks/inbound/sign-in/ret-dyn-v68', '2030-01-01T00:00:00Z', NULL, NULL),
+               ('ret-decl-v68', NULL, NULL, 'google', 'https://accounts.google.com', 1, 'cid-2', NULL, 'digest', 'https://in.example/hooks/inbound/sign-in/ret-decl-v68', '2030-01-01T00:00:00Z', NULL, NULL);",
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+        assert_eq!(
+            user_version(&conn, Path::new(":memory:")).unwrap(),
+            schema_version()
+        );
+
+        let migrated: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT return_id, scopes FROM mcp_registrations ORDER BY return_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            migrated,
+            vec![("ret-decl-v68".into(), None), ("ret-dyn-v68".into(), None),]
+        );
+
+        conn.execute(
+            "INSERT INTO mcp_registrations (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return, scopes)
+             VALUES ('ret-dyn-v69', 'acme', 'books', NULL, 'https://books.example', 0, 'cid-3', NULL, NULL, 'https://in.example/hooks/inbound/sign-in/ret-dyn-v69', '2030-01-02T00:00:00Z', NULL, NULL, 'all openid')",
+            [],
+        )
+        .unwrap();
+        let stored_scopes: Option<String> = conn
+            .query_row(
+                "SELECT scopes FROM mcp_registrations WHERE return_id = 'ret-dyn-v69'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_scopes.as_deref(), Some("all openid"));
+    }
 
     #[test]
-    fn migration_v69_adds_nullable_voice_echo_attempted_at_to_conversation_turns() {
+    fn migration_v70_adds_nullable_voice_echo_attempted_at_to_conversation_turns() {
         let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        let target = 68usize - _schema::SCHEMA.baseline.get() as usize;
+        let target = 69usize - _schema::SCHEMA.baseline.get() as usize;
         conn.execute_batch(_schema::SCHEMA.create).unwrap();
         for (i, step) in _schema::SCHEMA.migrations[..target].iter().enumerate() {
             let version = _schema::SCHEMA.baseline.get() + i as u32 + 1;
@@ -1888,7 +1946,7 @@ mod tests {
             tx.pragma_update(None, "user_version", version).unwrap();
             tx.commit().unwrap();
         }
-        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 68);
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 69);
 
         conn.execute(
             "INSERT INTO conversation_turns(company,connector,conversation,message,sender,is_direct,attempt_status,retry_count,updated_at)

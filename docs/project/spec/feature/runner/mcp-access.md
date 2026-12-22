@@ -242,11 +242,13 @@ never sent with another client's credentials.
 Without a declared client instrukt registers one where the authorization
 server offers registration: a public client (`token_endpoint_auth_method:
 none`) whose one redirect address is the return address, for the authorization
-code and refresh token grants, named `instrukt <company>`; for a server that
-may take a signed return (see The signed return), it also asks for the `code
-id_token` response type and the `implicit` grant that OpenID Connect Dynamic
-Client Registration pairs with it, and the registration permits the signed
-return only when its answer grants both. The registration is
+code and refresh token grants, named `instrukt <company>`, including `"scope"`
+set to the space-joined configured `sign_in.scopes` whenever `sign_in.scopes`
+is non-empty (and omitting `"scope"` when `sign_in.scopes` is empty); for a
+server that may take a signed return (see The signed return), it also asks for
+the `code id_token` response type and the `implicit` grant that OpenID Connect
+Dynamic Client Registration pairs with it, and the registration permits the
+signed return only when its answer grants both. The registration is
 refused when the authorization server's answer states something that
 contradicts what was asked: another redirect address, grant types without the
 authorization code grant, or a client authentication method that needs a
@@ -255,11 +257,12 @@ refused registration refuses the call naming the server and the declared
 client it needs; a server that offers no registration and has no declared
 client refuses the call the same way. A server that issues no refresh token
 gives logins that cannot be renewed (see Keeping and renewing a login). A
-dynamic registration is made again when the return address changes, when the
-authorization server no longer knows the client, or when a registration made
-without asking for the signed return is needed for a sign-in that takes one; a
-new registration has a new return id. A login and a pending sign-in keep the
-registration they began with.
+dynamic registration is retired and made again when the return address changes,
+when `sign_in.scopes` changes, when the authorization server no longer knows
+the client, or when a registration made without asking for the signed return is
+needed for a sign-in that takes one; a new registration has a new return id,
+and retiring the previous registration removes its logins and cancels its open
+sign-ins. A login and a pending sign-in keep the registration they began with.
 
 #### Discovery
 
@@ -969,6 +972,16 @@ When a company-scoped session lists visible MCP servers
 Then it sees the open machine-wide server (unless replaced by that company) and never sees the authenticated machine-wide server
 When that company-scoped session attempts to list tools or call the authenticated machine-wide server by name
 Then the call is refused without exposing the server or the machine operator's login
+```
+
+### UC-MA22: Pass configured scopes on dynamic client registration and re-register when they change
+
+```gherkin
+Given a company declares an MCP server with `speaker_login: sign-in`, dynamic client registration, and configured `sign_in.scopes`
+When a company member signs in for the first time
+Then dynamic client registration sends `"scope"` with the space-joined configured scopes
+When `sign_in.scopes` is later changed on that server declaration and a member calls a tool
+Then instrukt retires the previous dynamic registration and its logins, registers a new dynamic client with the updated `"scope"`, and starts a fresh sign-in
 ```
 
 ## Known caveats
