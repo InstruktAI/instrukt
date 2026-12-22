@@ -192,7 +192,6 @@ pub struct TestEnv {
     vars: BTreeMap<String, String>,
     nats: std::sync::Mutex<Option<nats::NatsServer>>,
     readiness: std::sync::Mutex<Option<t3_readiness::Server>>,
-    settle_timeout: Duration,
     /// Last, so any servers above are stopped before the directory they write
     /// into is removed; taken explicitly in [`Drop`] so removal errors surface.
     root: Option<TempDir>,
@@ -373,14 +372,7 @@ impl TestEnv {
             vars,
             nats: std::sync::Mutex::new(None),
             readiness: std::sync::Mutex::new(None),
-            settle_timeout: Duration::from_secs(30),
         }
-    }
-
-    /// Overrides how long teardown waits for fixture processes and hook workers
-    /// to finish before failing the test. Intended for harness self-tests.
-    pub fn set_settle_timeout(&mut self, timeout: Duration) {
-        self.settle_timeout = timeout;
     }
 
     pub fn readiness_server(&self) {
@@ -1003,7 +995,8 @@ impl TestEnv {
     fn settle_children(&self) -> ProbeResult<()> {
         let root = self.base();
         let hooks = self.instrukt_home().join("state/hook-runs");
-        let deadline = Instant::now() + self.settle_timeout;
+        let timeout = Duration::from_secs(30);
+        let deadline = Instant::now() + timeout;
         let mut quiet = false;
         let mut last_busy: Option<String> = None;
         while Instant::now() < deadline {
@@ -1032,7 +1025,7 @@ impl TestEnv {
         anyhow::bail!(
             "{}: fixture still busy after {:?} ({})",
             root.display(),
-            self.settle_timeout,
+            timeout,
             last_busy
                 .as_deref()
                 .unwrap_or("deadline elapsed before two quiet polls")
