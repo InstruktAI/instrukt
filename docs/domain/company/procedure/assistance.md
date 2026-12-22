@@ -243,7 +243,7 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
         committed `company.yaml` under `procedures.<key>` (never by writing
         active schedules or subscriptions into company Markdown prose or
         frontmatter). Point `procedures.<key>.procedure` directly at a shared
-        domain procedure (such as `erpnext/procedure/...`) when it fits out of
+        domain procedure (such as `<domain>/procedure/<name>`) when it fits out of
         the box; when the company wants tailored rules on top of (or replacing)
         a shared routine, author a `visibility: local` override under
         `docs/project/procedure/<slug>.md` (extending the shared domain
