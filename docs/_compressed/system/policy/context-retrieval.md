@@ -1,5 +1,5 @@
 ---
-source_sha256: 0c9221722c7c0950e6f8acd64e463728044e60919b7bb9bd3dde2cb989f94c57
+source_sha256: ba63cbcdc8bfbdf69d818a499edcfb6678b74aa10bf424b454db020de873244e
 model: claude-opus-5-6
 ---
 - `instrukt --help` = commands own role has; list differs per role.
@@ -9,6 +9,7 @@ model: claude-opus-5-6
 - moment to read either help = agent's judgment -- a read returning what is already held costs a turn, changes no plan.
 - MUST read `instrukt docs get --domain <domain>` fully on entering unless that rendering is already in your context; entering any domain other than `general` also loads `general` (`instrukt docs get --domain general` together with `instrukt docs get --domain <domain>`) -- mandatory.
 - domain rendering = mandatory contract: `expanded`+closure, `listed` one line each, triggered procedures; global agent file names each published domain with the work that enters it and `instrukt docs get --domain <domain>`; always-needed domain named bare in `## Required reads`.
+- MUST when conversation starts with a summary load `general`, domains being worked in and procedure being carried out with its required reads again before answering or acting; keep assignment word for word in every summary -- summary keeps what happened, not the rules loaded.
 - MUST read a rule text until all of it has been in front of you, exactly as the command printed it; tools may shorten long output to a preview | leave a gap -> continue once you have read the remainder too -- rules not seen apply to your work as well; the read's opening line states its size, showing whether all arrived.
 - MUST discover via filtered `instrukt docs` (`--domain`, `--areas`, other filters) when context could alter decisions: index -> `instrukt docs get <id>` for selected ids -> ids under `# Required reads (not loaded)`; dependencies not inline by default, `--closure` on any snippet takes them in same pass -- unfiltered floods.
 - listing line = leads to command on line or heading: triggered procedure `instrukt docs get <id> --closure` (procedure with its transitive required reads in one pass); a scheduled job's startup instruction does the same for the procedure its declaration names; listed snippet plain `instrukt docs get <id>` (explicit follow-up flow).
