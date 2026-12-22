@@ -4591,8 +4591,15 @@ fn macos_installed_local_speech_to_text_transcribes_company_voice_messages() {
     );
     let session = c.wait_for_new_session(&before);
     let en_input = c.input(&session, 0);
-    c.finish_turn(&session, 0, "Got the English note.");
-    wait("English voice reply posts", || c.slack.posts().len() == 1);
+    // Each voice note also produces a transcript post before the agent replies.
+    let en_reply = "Got the English note.";
+    c.finish_turn(&session, 0, en_reply);
+    wait("English voice reply posts", || {
+        c.slack
+            .posts()
+            .iter()
+            .any(|post| post.channel == "D1" && post.markdown.as_deref() == Some(en_reply))
+    });
 
     let pt_url = c.slack.file_url("F_PT");
     c.slack.direct_with_files(
@@ -4613,9 +4620,13 @@ fn macos_installed_local_speech_to_text_transcribes_company_voice_messages() {
         c.runtime.message_count(&session) >= 2
     });
     let pt_input = c.input(&session, 1);
-    c.finish_turn(&session, 1, "Recebi a nota em portugues.");
+    let pt_reply = "Recebi a nota em portugues.";
+    c.finish_turn(&session, 1, pt_reply);
     wait("Portuguese voice reply posts", || {
-        c.slack.posts().len() == 2
+        c.slack
+            .posts()
+            .iter()
+            .any(|post| post.channel == "D1" && post.markdown.as_deref() == Some(pt_reply))
     });
 
     insta::assert_snapshot!(
