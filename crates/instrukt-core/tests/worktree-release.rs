@@ -115,6 +115,24 @@ fn a_worktree_that_must_stay_returns_to_its_path_on_its_branch() -> Checked {
 }
 
 #[test]
+fn a_worktree_its_user_detached_returns_to_its_path_detached() -> Checked {
+    let fixture = Fixture::new()?;
+    git(&fixture.original, ["checkout", "--quiet", "--detach"])?;
+
+    let outcome = fixture.release(false, || Err("not on its branch".into()))?;
+
+    assert!(matches!(
+        outcome,
+        MoveRemoveOutcome::Kept {
+            restore_note: None,
+            ..
+        }
+    ));
+    assert_eq!(branch(&fixture.original)?, "");
+    Ok(())
+}
+
+#[test]
 fn a_worktree_an_interrupted_release_left_in_staging_returns_on_its_branch() -> Checked {
     let fixture = Fixture::interrupted()?;
     let before = head(&fixture.staging)?;

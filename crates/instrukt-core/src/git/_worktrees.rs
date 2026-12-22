@@ -195,8 +195,8 @@ pub enum MoveRemoveOutcome<K> {
 /// staged worktree is checked and removed. `recheck` sees the worktree as Git
 /// listed it before that. Only a staged worktree is ever detached here: one
 /// detached at `original` was detached by its user. It is removed only at the
-/// commit it was listed at, since no branch holds a later one, and is back on
-/// `branch` before it returns to `original`.
+/// commit it was listed at, since no branch holds a later one. One a release
+/// detached is back on `branch` before it returns to `original`.
 pub fn move_aside_and_remove<K>(
     root: &Path,
     original: &Path,
@@ -218,6 +218,8 @@ pub fn move_aside_and_remove<K>(
         run(root, worktree_command("move", original, Some(staging)))?;
     }
 
+    // The branch a release detached the folder from, and must put it back on.
+    let mut detached_from = branch.filter(|_| already_staged);
     let removal = (|| -> Result<(), MoveAsideKeep<K>> {
         let staged = listed_at(
             &worktrees(root)
@@ -228,6 +230,7 @@ pub fn move_aside_and_remove<K>(
         .ok_or(MoveAsideKeep::StagingMissing)?;
         if branch.is_some() && staged.branch.as_deref() == branch {
             detach(&staged).map_err(MoveAsideKeep::BranchNotFreed)?;
+            detached_from = branch;
         }
         recheck(&staged).map_err(MoveAsideKeep::Recheck)?;
         if branch.is_some() {
@@ -246,7 +249,7 @@ pub fn move_aside_and_remove<K>(
         Ok(()) => MoveRemoveOutcome::Removed,
         Err(cause) => MoveRemoveOutcome::Kept {
             cause,
-            restore_note: put_back(root, original, staging, branch).err(),
+            restore_note: put_back(root, original, staging, detached_from).err(),
         },
     })
 }
@@ -261,9 +264,9 @@ fn listed_at<'a>(listed: &'a [Worktree], path: &Path) -> Option<&'a Worktree> {
         .find(|worktree| canonical_path(&worktree.path) == expected)
 }
 
-/// Moves the staged worktree back to `original`, on `branch` when it was
-/// detached from it. Otherwise it stays staged, with `branch` free, and the
-/// error is the restore note saying why.
+/// Moves the staged worktree back to `original`, first onto `branch`, the one a
+/// release detached it from. Otherwise it stays staged, with `branch` free, and
+/// the error is the restore note saying why.
 fn put_back(
     root: &Path,
     original: &Path,
