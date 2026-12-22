@@ -196,6 +196,7 @@ and a malformed or mismatched source commit or an invalid release-profile
 request fails the build. An identity string by itself grants no live-home access.
 The CLI, status, self-update and fleet advertisement all read the same compiled version.
 
+<!-- planned-change:reply-during-worktree-cleanup -->
 Core's `git` infrastructure layer (`instrukt-core::git`) also exposes shared
 mechanical worktree-and-branch release primitives — porcelain worktree listing
 with canonicalized path matching (checking both the recorded worktree path and
@@ -210,6 +211,23 @@ branch deletion (`--delete refs/heads/<branch>`), and stale tracking-ref
 pruning — consumed by both `instrukt-todos` (delivered todo release) and
 `instrukt-runner` (merged ad-hoc submission release) without reversing
 `instrukt-todos` → `instrukt-runner` → `instrukt-runtime` → `instrukt-core`.
+<!-- change:reply-during-worktree-cleanup -->
+Core's `git` infrastructure layer (`instrukt-core::git`) also exposes shared
+mechanical worktree-and-branch release primitives — porcelain worktree listing
+with canonicalized path matching (checking both the recorded worktree path and
+the caller's deterministic move-aside staging path for crash recovery) and
+attribute checks (non-primary index-0 check, lock state, branch and `HEAD`
+inspection, cleanliness check), deterministic move-aside / recheck / remove /
+restore-on-failure worktree release that can free the worktree's branch while
+the folder is aside, atomic compare-and-swap local branch
+deletion (`git update-ref -d refs/heads/<branch> <tip>`), and non-interactive
+remote operations via `git::run_remote` (`GIT_TERMINAL_PROMPT=0`) for live-tip
+ancestry verification, `--force-with-lease=refs/heads/<branch>:<tip>` `origin`
+branch deletion (`--delete refs/heads/<branch>`), and stale tracking-ref
+pruning — consumed by both `instrukt-todos` (delivered todo release) and
+`instrukt-runner` (merged ad-hoc submission release) without reversing
+`instrukt-todos` → `instrukt-runner` → `instrukt-runtime` → `instrukt-core`.
+<!-- /planned-change:reply-during-worktree-cleanup -->
 Runner declares a read-only `TodoWorkspaceOwnership` interface
 (`owns_worktree`, `owns_branch`) implemented by `instrukt-todos` and wired
 unconditionally by `instrukt-cli` so `instrukt repo submit` and ad-hoc

@@ -269,6 +269,7 @@ attempt evidence readable by identity (`instrukt todo show <slug>@<id-prefix>`)
 for audit and for identifying the todo's recorded orchestrator sessions
 (`project/instrukt/spec/feature/configuration/layered-configuration`).
 
+<!-- planned-change:reply-during-worktree-cleanup -->
 Work releases a delivered todo's worktree and work branch when the runner
 asks, on the computer whose work record holds the todo
 (`project/instrukt/spec/feature/runner/worktree-reclamation`). The worktree
@@ -286,6 +287,28 @@ removed. This release records no intent and writes no marker:
 git shows of the worktree and of each branch whether it is still there, and a
 release that stopped part-way is continued by the next from what git shows
 (`sdlc/policy/state-storage`).
+<!-- change:reply-during-worktree-cleanup -->
+Work releases a delivered todo's worktree and work branch when the runner
+asks, on the computer whose work record holds the todo
+(`project/instrukt/spec/feature/runner/worktree-reclamation`). The worktree
+goes first, through the release a withdrawal uses
+(`project/instrukt/spec/feature/work/state-database`): read and checked at
+its path, moved aside with git's own worktree move, read and checked again,
+then removed with git's own worktree remove or moved back. Once it is moved
+aside it is detached from the work branch, so that a conversation continuing
+at that moment can have its worktree recreated at the same path on that
+branch; moved back, it is on the work branch again. A worktree that
+holds uncommitted changes, is locked, has a role attempt open or is no longer
+the todo's stays where it is. The work branch is then deleted locally and on
+origin, each only where it holds no commit beyond the head the todo handed to
+integration; a branch that holds more stays. The cleanup is owed while the
+worktree, the local work branch or the origin work branch remains, whichever
+of them the computer holds, and an origin branch already gone counts as
+removed. This release records no intent and writes no marker:
+git shows of the worktree and of each branch whether it is still there, and a
+release that stopped part-way is continued by the next from what git shows
+(`sdlc/policy/state-storage`).
+<!-- /planned-change:reply-during-worktree-cleanup -->
 
 One worktree release runs at a time on a computer. Todo withdrawal,
 delivered-todo cleanup, and background merged ad-hoc worktree reclamation share

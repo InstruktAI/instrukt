@@ -1191,6 +1191,7 @@ cannot clear is a maintenance obstruction of the reclamation area
        whether the worktree itself is present, absent, moved, switched, or
        detached — so staged output is never orphaned (matching delivered-todo
        release's hold-back guard).
+<!-- planned-change:reply-during-worktree-cleanup -->
     2. **Worktree release (runs only once step 1 holds nothing back; gates all
        branch cleanup):** Query `owns_worktree` (`project/instrukt/spec/domain/work`).
        An ownership read error fails closed without touching the worktree or
@@ -1214,6 +1215,46 @@ cannot clear is a maintenance obstruction of the reclamation area
        and keeping cleanup owed for retry on locked, dirty, `Active`, missing
        capability — reported distinctly from transient failure — observation
        error, or transient removal failure).
+<!-- change:reply-during-worktree-cleanup -->
+    2. **Worktree release (runs only once step 1 holds nothing back; gates all
+       branch cleanup):** Query `owns_worktree` (`project/instrukt/spec/domain/work`).
+       An ownership read error fails closed without touching the worktree or
+       any local or `origin` branch and keeps post-merge cleanup owed for
+       retry. If the worktree is confirmed todo-owned (`owns_worktree == true`)
+       or is the primary checkout, leave it untouched (never entering ad-hoc
+       removal; todo-owned worktrees stay exclusively under `workflow` and
+       `work`) and settle step 2. Otherwise look up the worktree in
+       `git worktree list --porcelain` using canonicalized path comparison,
+       first at its deterministic move-aside staging location beside the
+       worktree (keyed by the stable worktree identity and distinct from
+       delivered-todo and regenerable-output staging locations), then at the
+       recorded worktree path. A folder listed at the staging location is one an
+       earlier invocation moved aside and did not finish: while it is detached
+       or on the submitted branch at a commit the submitted `head` contains,
+       its removal or restoration resumes. When its commit is the submitted
+       `head`, a worktree at the recorded path is one the runtime recreated for
+       the conversation: leave it untouched and settle step 2. When its commit
+       is older, the recorded path holds the submitted worktree, which is
+       released next. If neither path is listed, or if the worktree listed at
+       the recorded path moved to newer commits, switched to another branch, or
+       became detached, leave it untouched and settle step 2. Otherwise (still
+       on the submitted branch at the merged `head`), remove it via
+       deterministic move-aside / detach / recheck / remove /
+       restore-on-failure only if unlocked, clean, and observed `Idle` via
+       `runtime`'s optional `worktree_activity` capability (failing closed and
+       keeping cleanup owed for retry on locked, dirty, `Active`, missing
+       capability — reported distinctly from transient failure — observation
+       error, or transient removal failure). Only a folder in staging is
+       detached, so a detached worktree at the recorded path is always one its
+       user detached. Detaching frees the submitted branch for the runtime
+       during the recheck and the removal; a worktree git lists at the recorded
+       path by then makes activity there no reason to hold the folder. The
+       folder is removed only while it is still at the commit it was detached
+       from. Restoring puts it back on its branch, then at its path, only while
+       the branch points at the folder's commit and is checked out nowhere else
+       and the path is free; otherwise it stays in staging and cleanup stays
+       owed.
+<!-- /planned-change:reply-during-worktree-cleanup -->
     3. **Local branch deletion (runs only once step 2 is settled; gates
        `origin` cleanup):** When the local submitted branch still exists, check
        that it is non-canonical, checked out in no worktree, not owned by a

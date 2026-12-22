@@ -130,6 +130,21 @@ worktree reclamation or removal.
     retry. A worktree that is already absent counts as removed; a worktree that
     has moved to newer commits, switched to another branch, or become detached
     is left untouched and settles the worktree step.
+<!-- planned:reply-during-worktree-cleanup -->
+  - **Continuing the conversation meanwhile:** the runner moves the worktree
+    aside before it checks it again and removes it, and from then on the
+    submitted branch is free. A conversation that continues at that moment can
+    have its worktree recreated at the recorded path on the submitted branch,
+    while the old folder still exists. The recreated worktree and the
+    submitted branch, locally and on `origin`, belong to that conversation:
+    the runner leaves them alone, a turn running there does not keep the old
+    folder, and the submission is retired once the old folder is gone. A
+    worktree that must stay after all returns to the recorded path on the
+    submitted branch. When that path or branch is in use, or a commit was made
+    in the folder meanwhile, the folder stays beside the recorded path and its
+    cleanup stays owed. A later invocation finds the folder there, also after
+    a removal that stopped part-way, and removes it or puts it back.
+<!-- /planned:reply-during-worktree-cleanup -->
   - **Local branch deletion (runs only once the worktree step is settled; gates
     `origin` cleanup):** when the local submitted branch still exists, the
     runner deletes it only if it holds no commits beyond the submitted `head`
@@ -372,6 +387,19 @@ Then the ad-hoc worktree is removed and the local submitted branch is deleted
 And the submission stays active and owed for retry rather than retiring early
 And once the origin remote returns, a later reclamation deletes the remote branch on origin and retires the submission
 ```
+
+<!-- planned:reply-during-worktree-cleanup -->
+### UC-WR13: A conversation continues while its merged worktree is being removed
+
+```gherkin
+Given a developer's submitted ad-hoc worktree head is now contained in remote canonical main
+And the runner is removing that worktree
+When the developer continues the conversation that submitted it and the runtime recreates its worktree
+Then the conversation has a worktree at the same path, on the submitted branch at the merged commit
+And the old folder is gone, while that worktree and its local and origin branches remain
+And the submission record is retired
+```
+<!-- /planned:reply-during-worktree-cleanup -->
 
 ## Known caveats
 
