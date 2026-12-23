@@ -548,7 +548,8 @@ impl RuntimeAdapter for T3 {
             | Capability::InputConsumption
             | Capability::ConfiguredRuntimes
             | Capability::WorktreeActivity
-            | Capability::BehavioralActivity => true,
+            | Capability::BehavioralActivity
+            | Capability::ChangeSelection => true,
         }
     }
 
@@ -664,6 +665,37 @@ impl RuntimeAdapter for T3 {
             Some(text),
         )?;
         Ok(())
+    }
+
+    fn set_selection(
+        &self,
+        session: &SessionRef,
+        selection: &AgentSelection,
+    ) -> Result<(), RuntimeError> {
+        if session.runtime.as_str() != "t3" {
+            return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
+        }
+        let home = self.operation_home()?;
+        crate::_t3_readiness::admit_selection(&home, &self.env, selection)?;
+        // T3 answers a repeated command ID with its first outcome, a refusal
+        // included, so every attempt is a command of its own.
+        let command_id = instrukt_core::machine::random_hex(16)
+            .map_err(|e| failure("selection change", e.to_string()))?;
+        crate::_t3_readiness::dispatch(
+            &home,
+            &self.env,
+            "instrukt-selection-change",
+            "selection change",
+            serde_json::json!({
+                "type": "thread.model-selection.set",
+                "commandId": command_id,
+                "threadId": session.id,
+                "modelSelection": crate::_t3_options::model_selection(selection),
+            }),
+            &[],
+            &mut || Ok(()),
+        )
+        .map_err(DispatchError::into_inner)
     }
 
     fn read_state(&self, session: &SessionRef) -> Result<Thread, RuntimeError> {

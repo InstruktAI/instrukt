@@ -65,6 +65,9 @@ pub enum InputKind {
     /// An authorized task occurrence continuation delivered in a standalone
     /// entry-only turn to the task's preparing session over `dispatch_send`.
     Task,
+    /// A change of what the session runs on. It is set on the session and
+    /// never sent to it: [`crate::reselection`] alone handles these entries.
+    Selection,
 }
 impl InputKind {
     pub(crate) const fn name(self) -> &'static str {
@@ -74,6 +77,7 @@ impl InputKind {
             Self::Recovery => "recovery",
             Self::GitHubMention => "github_mention",
             Self::Task => "task",
+            Self::Selection => "selection",
         }
     }
 }
@@ -326,7 +330,7 @@ pub(crate) fn pump(
     let state = RunnerState::new(invocation.home());
     let result = pump_inner(&state, adapter, work, gates, target, now, true);
     if let Err(error) = &result {
-        state.write::<_,StateError>(|tx| {tx.execute("UPDATE runtime_inputs SET failure=?3 WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted')",params![target.runtime.as_str(),target.id.as_str(),error.to_string()]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
+        state.write::<_,StateError>(|tx| {tx.execute("UPDATE runtime_inputs SET failure=?3 WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted') AND kind!='selection'",params![target.runtime.as_str(),target.id.as_str(),error.to_string()]).map_err(state::sql(&state::db_path(tx)))?;Ok(())})?;
     }
     result
 }
@@ -549,7 +553,7 @@ fn pump_inner(
         if let Some(task_gate) = task_gate {
             handle_gone_pending_tasks(state, task_gate, target, now)?;
         }
-        let pending=state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted'))",params![target.runtime.as_str(),target.id.as_str()],|r|r.get::<_,bool>(0)).map_err(state::sql(path)))?.unwrap_or(false);
+        let pending=state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted') AND kind!='selection')",params![target.runtime.as_str(),target.id.as_str()],|r|r.get::<_,bool>(0)).map_err(state::sql(path)))?.unwrap_or(false);
         return if pending {
             Err(SessionsError::Gone(target.clone()))
         } else {
@@ -562,7 +566,7 @@ fn pump_inner(
     let allow_mentions = gate.is_some();
     let allow_tasks = task_gate.is_some();
     let deliverable = (thread.interrupted && thread.run_id.is_some())
-        || state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND (?3 OR kind!='github_mention') AND (?4 OR kind!='task'))",params![target.runtime.as_str(),target.id.as_str(),allow_mentions,allow_tasks],|r|r.get::<_,bool>(0)).map_err(state::sql(path)))?.unwrap_or(false);
+        || state.read(|conn,path|conn.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND kind!='selection' AND (?3 OR kind!='github_mention') AND (?4 OR kind!='task'))",params![target.runtime.as_str(),target.id.as_str(),allow_mentions,allow_tasks],|r|r.get::<_,bool>(0)).map_err(state::sql(path)))?.unwrap_or(false);
     if deliverable {
         crate::keyed::verify_delivery_project(state, adapter, work, &thread, now)?;
     }
@@ -721,7 +725,7 @@ fn pump_inner(
     let pending_entries = state
         .read(|conn, path| {
             let mut query = conn
-                .prepare("SELECT input_id,content,kind,source_at,arrived_at,assignment FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND ((intent='asap' AND ?4) OR ?3) ORDER BY rowid")
+                .prepare("SELECT input_id,content,kind,source_at,arrived_at,assignment FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND kind!='selection' AND ((intent='asap' AND ?4) OR ?3) ORDER BY rowid")
                 .map_err(state::sql(path))?;
             let items = query
                 .query_map(
@@ -863,7 +867,7 @@ fn pump_inner(
 
     let selected=state.write::<_,StateError>(|tx| {
         let path=state::db_path(tx);
-        let sql = format!("SELECT input_id,content,kind,source_at,arrived_at,assignment,({UNOWNED_EVENT_SQL}) FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND ((intent='asap' AND ?4) OR ?3) AND kind NOT IN ('github_mention','task') ORDER BY rowid");
+        let sql = format!("SELECT input_id,content,kind,source_at,arrived_at,assignment,({UNOWNED_EVENT_SQL}) FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state='pending' AND ((intent='asap' AND ?4) OR ?3) AND kind NOT IN ('github_mention','task','selection') ORDER BY rowid");
         let mut query=tx.prepare(&sql).map_err(state::sql(&path))?;
         let items=query.query_map(params![target.runtime.as_str(),target.id.as_str(),idle,adapter.delivery_realization()!=crate::runtime::DeliveryRealization::EntryOnly],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,bool>(6)?))).map_err(state::sql(&path))?.collect::<Result<Vec<_>,_>>().map_err(state::sql(&path))?;
         let items=oldest_first(items,|item|item.4.as_str()).map_err(|e|state::invalid(&path,e))?;
@@ -953,7 +957,7 @@ pub(crate) fn pump_all(
     let state = RunnerState::new(invocation.home());
     let allow_mentions = gates.mention.is_some();
     let allow_tasks = gates.task.is_some();
-    let sessions=state.read(|conn,path| {let mut q=conn.prepare("SELECT DISTINCT runtime || ':' || session FROM runtime_inputs WHERE (state IN ('pending','selected','accepted') OR (state='entered' AND watch_run=1)) AND (?1 OR kind != 'github_mention') AND (?2 OR kind != 'task')").map_err(state::sql(path))?;q.query_map(params![allow_mentions, allow_tasks],|r|r.get::<_,String>(0)).map_err(state::sql(path))?.collect::<Result<Vec<_>,_>>().map_err(state::sql(path))})?.unwrap_or_default();
+    let sessions=state.read(|conn,path| {let mut q=conn.prepare("SELECT DISTINCT runtime || ':' || session FROM runtime_inputs WHERE (state IN ('pending','selected','accepted') OR (state='entered' AND watch_run=1)) AND kind != 'selection' AND (?1 OR kind != 'github_mention') AND (?2 OR kind != 'task')").map_err(state::sql(path))?;q.query_map(params![allow_mentions, allow_tasks],|r|r.get::<_,String>(0)).map_err(state::sql(path))?.collect::<Result<Vec<_>,_>>().map_err(state::sql(path))})?.unwrap_or_default();
     for session in sessions {
         let session =
             SessionRef::parse(&session).map_err(|e| SessionsError::Refused(e.to_string()))?;
@@ -1079,7 +1083,7 @@ fn close_unowned_event_waiting_batch_gone(
     let remaining_active = state
         .read(|conn, path| {
             conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted'))",
+                "SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted') AND kind!='selection')",
                 params![target.runtime.as_str(), target.id.as_str()],
                 |r| r.get::<_, bool>(0),
             )

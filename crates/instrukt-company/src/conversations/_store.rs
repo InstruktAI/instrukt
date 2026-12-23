@@ -4,7 +4,9 @@ use instrukt_core::config::{ConfigError, SessionScope, company_homes};
 use instrukt_core::home::Home;
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef};
 use instrukt_core::state_db::rusqlite::{OptionalExtension, Params, params};
+use instrukt_runner::interfaces::RoleSession;
 use instrukt_runner::keyed;
+use instrukt_runner::standing::BindingHome;
 use instrukt_runner::state::{self, RunnerState, StateError};
 use jiff::{SignedDuration, Timestamp};
 
@@ -198,6 +200,21 @@ pub(super) fn conversations(
             })
         })
         .collect()
+}
+
+/// Each session a conversation is bound to, once, with its connector's role.
+pub(super) fn role_sessions(state: &RunnerState) -> Result<Vec<RoleSession>, ConversationError> {
+    let mut seen = std::collections::BTreeSet::new();
+    Ok(conversations(state, "WHERE session IS NOT NULL", [])?
+        .into_iter()
+        .filter_map(|c| {
+            Some(RoleSession {
+                session: c.session.filter(|session| seen.insert(session.clone()))?,
+                role: c.role,
+                home: BindingHome::Company(c.company),
+            })
+        })
+        .collect())
 }
 
 pub(super) fn reread(

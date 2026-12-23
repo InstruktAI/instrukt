@@ -9,6 +9,10 @@ use flavor::{Tracked, change};
 use instrukt_core::config::TODO_OWNER_ROLE;
 use instrukt_runner::keyed::todo_key;
 use runtime::FakeT3;
+
+#[path = "session-continuity/reselection.rs"]
+mod reselection;
+
 /// The state database of `project`'s instrukt home, opened directly.
 fn state_db(project: &Tracked) -> instrukt_core::state_db::rusqlite::Connection {
     instrukt_core::state_db::rusqlite::Connection::open(

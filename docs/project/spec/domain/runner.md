@@ -2418,6 +2418,25 @@ activate the local standing `installation-inspector` where published; operator
 notification of the same conditions stays as
 `project/instrukt/spec/feature/runner/anomaly-notification` states.
 
+
+For `instrukt.agents.reconfigured`, what a role starts on in a home changed
+(`project/instrukt/spec/feature/configuration/agent-selection`).
+`delivery_kind` is `state` and `version` is `1`. The subject is the
+configuration entry, `configuration:agents/<role>`, or
+`configuration:company/<name>/agents/<role>` for a company home, which is then
+the origin; otherwise the origin is none. `data` declares the string field
+`role`, with `default` for every role without a list of its own. The event
+carries neither the choices nor what changed in them: a consumer reads what
+applies now. It is published to the emitting computer alone and appended in
+the transaction that records the new choices, with an occurrence identity
+derived from the type, the computer, the subject and that moment, so a return
+to earlier choices is a new occurrence. The retained `agents-reconfigured`
+consumer moves the role's sessions
+(`project/instrukt/spec/feature/runner/session-continuity`). A further event
+about roles takes its own type under `instrukt.agents`, which a consumer can
+select as a whole.
+
+
 ### Domain events consumed
 
 | Event | Producer | Payload | Idempotency key | Reaction |

@@ -7,6 +7,8 @@ company.website_chat.reply_posted v1 — A website chat reply or notice was pers
   instrukt events schema company.website_chat.reply_posted
 company.website_chat.visitor_verified v1 — A website chat visitor completed email verification and the conversation is ready to resume answering. (subject: conversation, delivery: occurrence)
   instrukt events schema company.website_chat.visitor_verified
+instrukt.agents.reconfigured v1 — What a role's sessions start on changed. (subject: configuration, delivery: state)
+  instrukt events schema instrukt.agents.reconfigured
 instrukt.installation.release_held v1 — A breaking stable release was held on this computer pending upgrade. (subject: install, delivery: state)
   instrukt events schema instrukt.installation.release_held
 instrukt.operator.attention_requested v1 — A caller requested operator attention for a session or computer. (subject: any reference, delivery: occurrence)

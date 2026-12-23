@@ -70,14 +70,45 @@ profile, provider instance and harness that reach it.
 | Several makers | Each of their vendors moves to the end. |
 | An unknown maker | It moves nothing. A maker's session that cannot be read, or whose model and provider say nothing, is logged as `work_maker_unknown` and the start goes on. |
 
+
 A maker's vendor is the one of the model its session runs on when the checker is
 selected. instrukt derives it at that moment: no setting, stored fact or
-argument carries it. A continued session keeps the selection it has
+argument carries it. A continued session keeps the selection it has until its
+role's choices change
 (`project/instrukt/spec/feature/runner/session-continuity`).
+
 
 `instrukt agents select <role>` prints the choice a native start of the role
 takes now, as a native assignment carries it: profile, kind, provider instance,
 model, effort and native options. It reserves and records nothing.
+
+
+### A change of a role's choices
+
+What a role starts on in a home is its ordered candidates as that home reads
+them, resolved to provider instance, model, effort and settings, and whether
+the role checks work. The runner compares this at every wake-up with what it
+recorded at the one before, for each role and for the default, on ordinary
+starts and in each company home. A difference is a change of the role's
+choices, whatever made it: an edit of `agents.yaml`, another account order in
+a company home, or an upgrade that ships other defaults. An edit that leaves
+the choices as they were is none, and neither is a mark on an account.
+
+Each change is announced as `instrukt.agents.reconfigured`
+(`project/instrukt/spec/domain/runner`), one event for each role and home.
+The default stands for all roles without a list of their own. The running
+sessions of the role follow
+(`project/instrukt/spec/feature/runner/session-continuity`).
+
+| Situation | What happens |
+| --- | --- |
+| The first wake-up on a new home | The choices are recorded; no session ran on earlier ones. |
+| A home with wake-ups but no recorded choices | Every role is announced once, since what its sessions started on is unknown. |
+| A role gains or loses its own list | Its choices compare with the default it had or now has. |
+| A company home that is new to the computer | Its choices compare with those of ordinary starts. |
+| A company home that is not admitted, or whose accounts cannot be read | What was recorded for it stays, and its choices are compared when they can be read again. The other homes are compared as usual. |
+| No runtime is configured | Nothing is compared or recorded. |
+
 
 ### Shipped defaults and upgrades
 

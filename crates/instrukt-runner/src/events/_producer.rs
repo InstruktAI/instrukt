@@ -382,6 +382,65 @@ impl ReleaseHeld {
     }
 }
 
+/// What a role starts on in one home is no longer what it was: another
+/// candidate, order, model, effort or option, whether the configuration was
+/// edited or an upgrade shipped other defaults. The event names the role only;
+/// a consumer reads what applies now from the configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentsReconfigured {
+    /// The affected role; [`Self::DEFAULT_ROLE`] for every role without an
+    /// entry of its own.
+    pub role: RoleName,
+    /// The company home whose sessions are affected; `None` for the sessions
+    /// that run in no company home.
+    #[serde(skip)]
+    pub company: Option<ProjectSlug>,
+}
+
+impl AgentsReconfigured {
+    pub const EVENT_TYPE: &'static str = "instrukt.agents.reconfigured";
+    /// The configuration entry every role without one of its own takes.
+    pub const DEFAULT_ROLE: &'static str = "default";
+
+    pub fn declaration() -> EventDeclaration {
+        EventDeclaration {
+            name: Self::EVENT_TYPE.into(),
+            delivery_kind: instrukt_core::event_type::DeliveryKind::State,
+            version: 1,
+            description: "What a role's sessions start on changed.".into(),
+            subject_kind: Some(ReferenceKind::Configuration),
+            home_kinds: vec![super::HomeKind::Company],
+            data_fields: vec![DataField::of::<RoleName>("role")],
+            related_kinds: Vec::new(),
+            state: None,
+        }
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "agents reconfigured facts must be an object".into(),
+            ));
+        };
+        let (entry, home) = match &self.company {
+            Some(company) => (
+                format!("company/{company}/agents/{}", self.role),
+                EventHome::Company(company.clone()),
+            ),
+            None => (format!("agents/{}", self.role), EventHome::None),
+        };
+        let subject = EventRef::new(ReferenceKind::Configuration, &entry)?;
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, home, data);
+        producer.id = Some(occurrence_id(&[
+            Self::EVENT_TYPE,
+            &context.source,
+            &entry,
+            &context.time.to_string(),
+        ]));
+        producer.emit(context, String::new)
+    }
+}
+
 /// A standing agent explicitly requested operator attention, or the runner
 /// observed a bound standing session waiting for operator input (`NeedsInput`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

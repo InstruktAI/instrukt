@@ -105,6 +105,13 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
     (both failing closed, with confirmed archived or deleted/purged sessions
     non-active and zero live reads against any runtime internal database).
 
+
+- **Changing a live session's selection** (`change_selection`) is a further
+  declared optional capability: provider instance, model and options set
+  together on a session that keeps its identity and conversation
+  (`project/instrukt/spec/feature/runtime/adapter`).
+
+
 ### Runtime declarations and composition-root wiring
 
 #### Cold-source observations and guarded purge

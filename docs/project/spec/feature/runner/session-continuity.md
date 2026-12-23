@@ -38,6 +38,12 @@ runtime (`project/instrukt/spec/feature/runtime/adapter`; how global
 | Thread retention | Optional thread archiving (`finished_threads` and `archive`, `project/instrukt/spec/feature/runner/thread-retention`). |
 | Default anomaly notification | Optional `notify`; an explicit `runner.notify` command is independent (`project/instrukt/spec/feature/runner/anomaly-notification`). |
 
+
+| Runner feature | Required runtime capabilities |
+| --- | --- |
+| Following a change of a role's choices | Optional `change_selection`; without it every session keeps the selection it has, as A change of a role's choices states. |
+
+
 Submitted ad-hoc worktree reclamation consumes `runtime`'s declared optional
 `worktree_activity` capability (`Capability::WorktreeActivity`,
 `project/instrukt/spec/feature/runtime/adapter`) to check whether any active
@@ -264,14 +270,16 @@ selection in configuration, and the selected runtime adapter supplies
 background-refreshed provider readiness and usage-window facts
 (`project/instrukt/spec/feature/runtime/adapter`).
 
+
 An instrukt-owned start selects from the last known readiness facts and never
 acquires them on the start path. The runner keeps those facts current in the
 background on a wake of its own. A refresh that fails or runs past its limit
 retains the last known facts and reports the cause in `instrukt events status`;
 it never refuses a start. With no facts known yet, a start proceeds in the
 order of its candidates; a runtime refusal at launch is handled as any refused
-start. Existing keyed sessions retain their captured selection without a
-new-start probe.
+start. Input reaches an existing keyed session on the selection it has,
+without a new-start probe.
+
 
 The runner walks the effective candidates in the order
 `project/instrukt/spec/feature/configuration/agent-selection` gives the start.
@@ -281,13 +289,16 @@ of effort or settings. The inventory for usage windows is the union of
 models referenced by the effective default and all role lists, including
 company-only entries, grouped by profile.
 
-A new start or generation selects for the
-applicable role. Continuing a session or reconciling an uncertain native
-start preserves its captured identity and selection, even after an edit or
-upgrade. Recovery never interprets a former task preference as a candidate.
+
+A new start or generation selects for the applicable role. Reconciling an
+uncertain native start preserves its captured identity and selection, even
+after an edit or upgrade. A continued session preserves its identity, and its
+selection follows the role (A change of a role's choices).
+Recovery never interprets a former task preference as a candidate.
 If the role or home cannot be established, or configuration returns no
 matching choice for the home, report the cause and keep the work pending.
 An empty company selection never falls back to another account.
+
 
 - Automatic starts skip unavailable and degraded marks until expiry at the
   command clock; an available mark clears the addressed restriction.
@@ -336,6 +347,51 @@ restrictions or independently applicable snapshot restrictions.
 Subsequent selections use these restrictions through the existing configured
 order. Existing sessions retain their identities and native recovery; a quota
 outcome alone neither replaces a worker nor establishes rejection before creation.
+
+
+### A change of a role's choices
+
+When the effective choices of a role change in a home
+(`project/instrukt/spec/feature/configuration/agent-selection`), every session
+instrukt runs for that role in that home takes the choice a new start of the
+role would get there. The session, its conversation and its pending work stay
+as they are. The runtime hands the conversation over, to another provider too.
+
+These sessions follow their role:
+
+| Session | Its role |
+| --- | --- |
+| The current session of a standing responsibility | The role its assignment records. |
+| The orchestrator the runner drives a todo with, until the todo is delivered or withdrawn | The role of its attempt. |
+| The session that prepared a task and runs it | The role of its preparing attempt. |
+| The session of a company conversation | The role its connector starts conversations with. |
+
+A conversation a person started holds no role and is left alone. So is a
+worker delegated through the runtime, whose selection its parent gave it, and
+a session that wrote a task plan outside a role's attempt.
+
+The change waits for each session in the runner's input log
+(`project/instrukt/spec/feature/work/state-database`). It is no message: it
+takes no waiting slot, joins no delivery and never reaches the conversation.
+Its acceptance starts a delivery at once, which sets the provider instance,
+model and options together, whether the session is idle or working, before it
+hands any input over. The choice is made at that moment, with the home's
+account order, the marks in force and, for a role that checks work, the order
+its makers give. A newer change takes the place of one still waiting.
+
+| The runtime's answer | What follows |
+| --- | --- |
+| The selection is set | The session's binding records it. The runtime decides from which turn it applies. |
+| It refuses while the session works, as T3 refuses another provider instance during a run | The session works on with the selection it has. The change is asked again once that run has ended. |
+| It fails for another reason, or cannot be observed | The change stays waiting and is asked again at a later delivery. |
+| This session can never take the selection, or the runtime lacks `change_selection` | The session keeps its selection. The change is set aside with its cause, and a later change of the role asks anew. |
+| The session is archived or gone | The change is dropped. A successor starts on the choices of that moment. |
+
+A waiting change with its last failure, and one set aside, appear in
+`instrukt events status`. Setting a selection starts no turn and leaves a
+settled session settled. An agent's own `switch_model` stands until the next
+change of its role's choices.
+
 
 ### Operational sessions surface
 
@@ -701,6 +757,28 @@ And the developer sees no stalled-execution alert
 And once the delegated or background work finishes with no recorded completion, the runner sends a recovery prompt and reports the work stalled if the recovery turn also ends without completion
 ```
 
+
+### UC-SS32: Move the running sessions of a role to its new choice
+
+```gherkin
+Given a developer has a standing agent, a todo orchestrator and a company conversation that run on the choices of their roles
+And a conversation the developer started themselves
+When the developer changes what one of those roles runs on
+Then every session of that role continues its own conversation on the new choice
+And the sessions of the other roles and the developer's own conversation keep what they run on
+And no session is started or replaced
+```
+
+### UC-SS33: Let a working session finish before it moves to another provider
+
+```gherkin
+Given a developer's session is working on a runtime that refuses another provider during a run
+When the developer moves the session's role to another provider
+Then the session finishes its run on the provider it has
+And once that run has ended the session continues the same conversation on the new provider
+```
+
+
 ## Known caveats
 
 - A legacy native admission whose original startup request is unknown remains
@@ -716,6 +794,15 @@ And once the delegated or background work finishes with no recorded completion, 
   execution reaches the recovery decision with workflow state unmoved and
   outside a hold and a person wait (`project/instrukt/spec/feature/runner/anomaly-notification`);
   confirmed archive or deletion runs the successor transaction first.
+
+- A session whose runs follow each other without a pause can work on for long
+  before it moves to another provider, since each run it starts in between
+  refuses the change again.
+- A session that made work can move to another vendor while that work is open.
+  A checker selected afterwards is ordered by the vendor the session runs on
+  then (`project/instrukt/spec/feature/configuration/agent-selection`).
+
+
 - Searchable history belongs to `project/instrukt/spec/feature/runner/history`,
   and session ending belongs to the runtime.
 

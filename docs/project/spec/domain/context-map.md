@@ -429,6 +429,19 @@ crossings; their contracts are
 | runner → work, company, screening | Customer / Supplier | The runner's published outside-call count contract, through which every process hands the counts of its call meter to the runner's record at the end of each pass and when a one-shot command ends (`project/instrukt/design/architecture/outside-gate`, Counting calls) |
 | runner → publication | Customer / Supplier | Local-only, lock-free outside-call count standing query (per service and scope, the calls of the last hour and day charged and uncharged apart, every caller that spent a service's allowance, most spent first, and any allowance nearing its end, or unreadable-state `path` and `reason`), declared by core and wired by the CLI (`project/instrukt/spec/feature/publication/instrukt-status`) |
 
+
+Moving a role's sessions to its current choices adds these crossings; their
+contracts are `project/instrukt/spec/feature/configuration/agent-selection` and
+`project/instrukt/spec/feature/runner/session-continuity`:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → runner | Customer / Supplier | Each role's effective choices for ordinary starts and for each admitted company home's account order, compared at every wake-up |
+| work → runner | Customer / Supplier | The sessions the runner drives this computer's open todos and tasks with, each with its role and project (`SessionBindings::role_sessions`) |
+| company → runner | Customer / Supplier | The sessions of company conversations, each with its connector's role and company (`CompanyPorts::role_sessions`) |
+| runtime → runner | Customer / Supplier | Optional `change_selection` on a live session (`project/instrukt/spec/feature/runtime/adapter`) |
+
+
 External models are translated through **Anti-corruption layer (ACL)**
 relationships: work's GitHub boundary translates the record one way into
 issues, artifacts, the work branch, its pull request and reviews, and people's

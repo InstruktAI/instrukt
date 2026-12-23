@@ -834,7 +834,7 @@ pub(super) fn active_session_binding(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{resolve_task_preparer, timing};
     use crate::evidence::{Actor, ArtifactName, TodoStatus, artifact_names};
     use crate::work::_model::{Artifact, Attempt, Binding, TodoId, TodoRecord, Version, digest_of};
@@ -845,7 +845,7 @@ mod tests {
         "2030-01-06T08:00:00Z".parse().unwrap()
     }
 
-    fn task_record(writer: Actor, bindings: Vec<Binding>) -> TodoRecord {
+    pub(in crate::work) fn task_record(writer: Actor, bindings: Vec<Binding>) -> TodoRecord {
         let at = ts();
         TodoRecord {
             schema: 1,
@@ -890,7 +890,7 @@ mod tests {
         }
     }
 
-    fn released_child_binding(session: SessionRef) -> Binding {
+    pub(in crate::work) fn released_child_binding(session: SessionRef) -> Binding {
         Binding {
             role: RoleName::parse("task-preparer").unwrap(),
             session: Some(session),

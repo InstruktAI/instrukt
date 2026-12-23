@@ -1223,9 +1223,13 @@ Then validation reports the offending declaration and configuration writes refus
   is temporary: remove it, here and in the shipped value, once a released T3
   Code lets `delegate_task` target another local project
   (pingdotgg/t3code#30329).
+
 - `switch_model` changes a conversation's model in the runtime only. instrukt
-  records no such change: a selection it captured when the conversation or its
-  attempt started still names the model it started on.
+  records no such change: the selection it recorded for the conversation or its
+  attempt stays as it was. A session instrukt runs for a role takes the role's
+  choice again at the next change of that role's choices
+  (`project/instrukt/spec/feature/runner/session-continuity`).
+
 
 ## See Also
 

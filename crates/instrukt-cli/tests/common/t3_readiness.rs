@@ -1,5 +1,6 @@
 //! T3's local WebSocket endpoint, owned by the temporary test machine.
 mod _retention;
+mod _selection;
 use super::TestEnv;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -540,6 +541,9 @@ fn dispatch(dir: &Path, _home: &Path, payload: &Value) -> Value {
     }
     if payload["type"] == "thread.delete" {
         return _retention::delete(dir, payload);
+    }
+    if payload["type"] == "thread.model-selection.set" {
+        return _selection::set(dir, payload);
     }
     // The required message.dispatch shape exercised by the pinned release
     // contract. Reject malformed requests before the fake accepts input.

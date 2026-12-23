@@ -39,7 +39,7 @@ fn retained_event_status(request: &Request<'_>) -> Result<serde_json::Value, Ins
         .read(|conn, path| {
             let sql = crate::state::sql(path);
             let mut stmt = conn
-                .prepare("SELECT runtime,session,input_id,state,failure,evidence_source,evidence_at FROM runtime_inputs WHERE state='unconfirmed' OR (state='accepted' AND waiting=1 AND failure IS NOT NULL) ORDER BY rowid")
+                .prepare("SELECT runtime,session,input_id,state,failure,evidence_source,evidence_at FROM runtime_inputs WHERE state='unconfirmed' OR (state='accepted' AND waiting=1 AND failure IS NOT NULL) OR (kind='selection' AND state='pending' AND failure IS NOT NULL) ORDER BY rowid")
                 .map_err(&sql)?;
             stmt.query_map([], |row| {
                 Ok(serde_json::json!({

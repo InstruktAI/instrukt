@@ -178,6 +178,11 @@ pub(super) const SCHEMA: Schema = Schema {
         // echo was attempted for this addressed message so redeliveries, retry
         // loops, and restarts do not repost it.
         Migration::Sql("ALTER TABLE conversation_turns ADD COLUMN voice_echo_attempted_at TEXT;"),
+        // Version 71: the choices each role started on at the last wake-up, per
+        // home, as digests. NULL on a home upgraded to this version: every
+        // role counts as changed once, because nothing records what the
+        // earlier version started its sessions on.
+        Migration::Sql("ALTER TABLE wakeups ADD COLUMN role_choices TEXT;"),
     ],
 };
 

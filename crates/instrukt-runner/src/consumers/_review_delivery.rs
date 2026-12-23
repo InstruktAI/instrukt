@@ -8,7 +8,7 @@ use instrukt_core::ids::SessionRef;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
-use super::{Consumer, Interest, ReactionError};
+use super::{Consumer, Interest, ReactionError, signal_wakeup};
 use crate::events::{EventEnvelope, HomeKind, ReferenceKind, TypePattern};
 use crate::inputs::{self, Entry, InputKind, Intent};
 use crate::state::{RunnerState, StateError};
@@ -111,7 +111,7 @@ fn deliver_review_input_received(
             )
         })
         .map_err(|error| failure("review-input-received", &error))?;
-    signal_wakeup(wakeup);
+    signal_wakeup(wakeup, REVIEW_DELIVERY_CONSUMER);
     tracing::info!(
         event = "review_input_retained",
         project,
@@ -160,7 +160,7 @@ fn deliver_review_decision_needed(
             )
         })
         .map_err(|error| failure("review-decision-needed", &error))?;
-    signal_wakeup(wakeup);
+    signal_wakeup(wakeup, REVIEW_DELIVERY_CONSUMER);
     tracing::info!(
         event = "review_decision_input_retained",
         project,
@@ -189,16 +189,6 @@ fn required_str<'a>(
                 ),
             )
         })
-}
-
-fn signal_wakeup(wakeup: &tokio::sync::mpsc::Sender<()>) {
-    match wakeup.try_send(()) {
-        Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Full(())) => {}
-        Err(tokio::sync::mpsc::error::TrySendError::Closed(())) => tracing::debug!(
-            event = "review_delivery_coordinator_stopped",
-            "retained review delivery inputs remain durable for the next invocation"
-        ),
-    }
 }
 
 #[cfg(test)]

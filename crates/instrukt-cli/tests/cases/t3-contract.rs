@@ -74,6 +74,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                 let admission_refusals = release::admission_refusals(root)?;
                 let retention = release::retention(&root.join("project"))?;
                 let projects = release::project_boundary(&adapter, root, &root.join("project"))?;
+                let selection_change = release::selection_change_contract(&adapter)?;
                 let worktree_activity =
                     release::worktree_activity_contract(&adapter, root, &root.join("project"))?;
                 let worktree_activity_controls = release::fake_worktree_activity_controls(
@@ -91,7 +92,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                 adapter.shutdown();
                 fs::write(
                     root.join("fake.json"),
-                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":steering,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
+                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":steering,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"selection_change":selection_change,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -289,6 +290,11 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         fake.set_status(release::WORKTREE_ACTIVE_THREAD, "preparing");
         fake.change(
             release::WORKTREE_ACTIVE_THREAD,
+            "providerInstanceId",
+            json!("codex"),
+        );
+        fake.change(
+            release::WORKTREE_ACTIVE_THREAD,
             "worktreePath",
             json!(fake_active_wt),
         );
@@ -371,6 +377,16 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["projects"] = real["projects"].clone();
         manifest["fake_operations"]["project add/snapshot"] = json!(
             "compared check, ensure with the title T3 gives a root and a company home's repository-name title, duplicate refusal, reuse and ancestor-only pending launch"
+        );
+        manifest["operation"] = json!("selection change of a live thread");
+        assert_eq!(
+            real["selection_change"]["idle_other_instance"]["instanceId"],
+            "claudeAgent"
+        );
+        assert_eq!(real["selection_change"], emulated["selection_change"]);
+        manifest["selection_change"] = real["selection_change"].clone();
+        manifest["fake_operations"]["thread.model-selection.set"] = json!(
+            "compared an idle thread taking another instance, model and options, a change within the instance while a run is active, the refusal of another instance while a run is active and its replay for the same command ID, and the refusals of an unknown instance and a missing thread; the handover of the conversation at the next turn needs a provider and is not live verified"
         );
         manifest["operation"] = json!("live worktree_activity observation");
         assert_eq!(

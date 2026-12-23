@@ -20,7 +20,7 @@ pub use _catalog::{
 };
 pub use _envelope::{EmissionContext, EnvelopeError, EventEnvelope, EventTime, occurrence_id};
 pub use _producer::{
-    CompanyProcedureDue, DeadLettered, EventLost, OperatorAttentionNeeded,
+    AgentsReconfigured, CompanyProcedureDue, DeadLettered, EventLost, OperatorAttentionNeeded,
     OperatorAttentionRequested, ProducerEvent, ReleaseHeld, WebsiteChatReplyPosted,
     WebsiteChatVisitorVerified,
 };

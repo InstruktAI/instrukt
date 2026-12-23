@@ -1,7 +1,7 @@
 //! Live T3 project snapshot HTTP lookup and native thread launch resolution.
 use std::path::{Path, PathBuf};
 
-use instrukt_core::config::Env;
+use instrukt_core::config::{AgentSelection, Env};
 use instrukt_core::home::Home;
 use instrukt_core::ids::SessionRef;
 use instrukt_runtime::{
@@ -308,14 +308,7 @@ pub(crate) fn resolve_launch(
                     .selection
                     .as_ref()
                     .ok_or_else(|| launch_error("missing model selection"))?;
-                let providers = config["providers"]
-                    .as_array()
-                    .ok_or_else(|| launch_error("missing providers"))?;
-                let provider = providers
-                    .iter()
-                    .find(|p| p["instanceId"].as_str() == Some(selection.instance.as_str()))
-                    .ok_or_else(|| launch_error("selected native provider instance missing"))?;
-                crate::_t3_options::admit(provider, selection)?;
+                let provider = admitted_provider(&config, selection)?;
                 if let Some(value) = provider.get("supportedRuntimeModes") {
                     let supported: Vec<LaunchRuntimeMode> =
                         serde_json::from_value(value.clone())
@@ -343,6 +336,46 @@ pub(crate) fn resolve_launch(
         tracing::warn!(event = "t3_launch_metadata_token_cleanup_failed", %cleanup);
     }
     result
+}
+
+/// The native provider instance `selection` names, once its model takes the
+/// selection's options.
+fn admitted_provider<'a>(
+    config: &'a serde_json::Value,
+    selection: &AgentSelection,
+) -> Result<&'a serde_json::Value, RuntimeError> {
+    let provider = config["providers"]
+        .as_array()
+        .ok_or_else(|| launch_error("missing providers"))?
+        .iter()
+        .find(|p| p["instanceId"].as_str() == Some(selection.instance.as_str()))
+        .ok_or_else(|| launch_error("selected native provider instance missing"))?;
+    crate::_t3_options::admit(provider, selection)?;
+    Ok(provider)
+}
+
+/// Checks a selection for a live thread as a launch with it is checked.
+pub(crate) fn admit_selection(
+    home: &Home,
+    env: &Env,
+    selection: &AgentSelection,
+) -> Result<(), RuntimeError> {
+    let endpoint = server_endpoint(home, env)?;
+    let mut token = Token::issue_scoped("orchestration:read", "instrukt-launch-metadata")?;
+    let config = rpc_within(
+        &endpoint,
+        &token.secret,
+        "server.getConfig",
+        "readiness",
+        json!({}),
+        TIMEOUT,
+        &mut || Ok(()),
+    )
+    .map_err(|err| err.into_dispatch().into_inner());
+    if let Err(cleanup) = token.revoke_quick() {
+        tracing::warn!(event = "t3_launch_metadata_token_cleanup_failed", %cleanup);
+    }
+    admitted_provider(&config?, selection).map(|_| ())
 }
 
 fn launch_error(cause: &str) -> RuntimeError {

@@ -91,6 +91,10 @@ impl CompanyPorts for FakeCompanyPorts {
         Ok(serde_json::json!({}))
     }
 
+    fn role_sessions(&self, _: &Home) -> Result<Vec<crate::interfaces::RoleSession>, CompanyError> {
+        Ok(Vec::new())
+    }
+
     fn admitted_proposal(
         &self,
         _: &Home,

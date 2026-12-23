@@ -13,7 +13,7 @@ use instrukt_runtime::{ObservedSnapshot, RuntimeError};
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
-pub(crate) use _projects::{exact_project_id, launch, resolve_launch};
+pub(crate) use _projects::{admit_selection, exact_project_id, launch, resolve_launch};
 pub(crate) use _rpc::{
     ReadSession, RpcFailure, dispatch, get_thread_family, get_thread_projection, rpc_within,
 };
