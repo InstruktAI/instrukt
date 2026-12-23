@@ -142,7 +142,7 @@ without opening any inbound port on the host box or guest:
 <!-- planned:idempotent-guest-bootstrap -->
 ### What a guest's backup holds, and rebuilding a lost guest
 
-The offsite backup carries what cannot be made again. The rest is rebuilt.
+The offsite backup carries what cannot be made again. The rest is disposable and rebuilt in minutes.
 
 | Part of the guest | Where it comes back from |
 | --- | --- |

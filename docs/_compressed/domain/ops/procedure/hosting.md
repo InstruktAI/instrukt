@@ -1,5 +1,5 @@
 ---
-source_sha256: c327022f4aac7627122a181c44924f8461f0caf86ffd88c3adeb79d371c8dd3b
+source_sha256: 129a9e23959a36ba8df3e58b3df883864ef1fd64729429d1463c6fd17d1448b3
 model: claude-opus-5-6
 ---
 - Required reads = [general/policy/onboarding](../../general/policy/onboarding.md).
@@ -39,7 +39,7 @@ model: claude-opus-5-6
 3. inside guest ensure native `cloudflared` (`2025.4.0` or later for `--token-file` support) is on `PATH` (no Docker daemon required for public ingress), set global `ingress.computer` (guest `machine-id`), `ingress.port` (matching `--receiver-port` passed to `instrukt ingress provision`, default `8787`, so loopback webhook receiver listens on exact port tunnel routes `/hooks/inbound/*` to), `ingress.url` (`https://<hostname>`), and `ingress.tunnel.token: ${CLOUDFLARE_TUNNEL_TOKEN}` via `instrukt config patch --global`, run `instrukt config validate --global` and `instrukt install`, and confirm `instrukt install --check` and `instrukt events status` report both loopback receiver and native tunnel service running and ready (`ready: true`) without disclosing credentials.
 4. revocation = off-guest `instrukt ingress revoke --company <key> --zone <zone>` (removes only that company's DNS record and tunnel); graduation to company domain/Cloudflare account = replace only `ingress.url` and `CLOUDFLARE_TUNNEL_TOKEN` and rerun `instrukt install`.
 ## What a guest's backup holds, and rebuilding a lost guest
-- offsite backup carries what cannot be made again; rest is rebuilt:
+- offsite backup carries what cannot be made again; rest is disposable and rebuilt in minutes:
   - work, conversations and help-desk records (`state/instrukt.db`, `state/helpdesk.db`), configuration, `secrets.env`, living workspaces, company-home local state <- encrypted offsite backup of `~/.instrukt/`.
   - private `age` key opening backup <- operator's vault, off guest.
   - operating system, `instrukt`, T3, agent CLIs, Docker <- `hosting/provision-guest.sh`.
