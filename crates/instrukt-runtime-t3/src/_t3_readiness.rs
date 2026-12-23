@@ -16,6 +16,7 @@ use serde::Deserialize;
 pub(crate) use _projects::{admit_selection, exact_project_id, launch, resolve_launch};
 pub(crate) use _rpc::{
     ReadSession, RpcFailure, dispatch, get_thread_family, get_thread_projection, rpc_within,
+    stream_while,
 };
 pub(crate) use _snapshot::{configured, snapshot};
 
@@ -140,6 +141,20 @@ impl ReadTokenLease {
         };
         drop(earlier);
         Ok(secret)
+    }
+
+    /// Whether `secret` is still the token to use: not replaced, not due for
+    /// renewal, and the lease not shut down.
+    pub(crate) fn holds(&self, secret: &str) -> bool {
+        let slot = self.lock_slot();
+        !slot.closed
+            && slot.kept.as_ref().is_some_and(|(token, renew_at)| {
+                token.secret == secret && Timestamp::now() < *renew_at
+            })
+    }
+
+    pub(crate) fn is_shut_down(&self) -> bool {
+        self.lock_slot().closed
     }
 
     pub(crate) fn invalidate_if_matching(&self, stale: &str) {

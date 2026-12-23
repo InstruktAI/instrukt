@@ -10,6 +10,8 @@ use instrukt_core::config::TODO_OWNER_ROLE;
 use instrukt_runner::keyed::todo_key;
 use runtime::FakeT3;
 
+#[path = "session-continuity/quota.rs"]
+mod quota;
 #[path = "session-continuity/reselection.rs"]
 mod reselection;
 

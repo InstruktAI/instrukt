@@ -3,15 +3,15 @@
 use std::path::PathBuf;
 
 use instrukt_connector::{ConversationDisplay, Incoming, Sender};
-use instrukt_core::config::{Admitted, Agents, COMPANY_AGENT_ROLE, SessionScope};
+use instrukt_core::config::{Admitted, AgentSelection, Agents, COMPANY_AGENT_ROLE, SessionScope};
 use instrukt_core::home::Home;
-use instrukt_core::ids::{RoleName, SessionRef, SnippetId};
+use instrukt_core::ids::{RoleName, RunId, SessionRef, SnippetId};
 use instrukt_core::index::{GlobalIndex, IndexEntry, RoleProcedure};
 use instrukt_core::state_db::rusqlite::params;
 use instrukt_runner::keyed::{self, RuntimeInvocation};
 use instrukt_runner::runtime::{
     DispatchError, FollowupAssignment, Presence, RuntimeAdapter, RuntimeAssignment, RuntimeError,
-    RuntimeStart, SelectionOperation, TurnFile,
+    RuntimeStart, SelectionOperation, Thread, TurnFile,
 };
 use instrukt_runner::sessions::SessionsError;
 use instrukt_runner::state::{self, RunnerState};
@@ -335,7 +335,7 @@ pub(super) struct DeliveryContext<'a> {
 fn role_choices(
     admitted: &Admitted,
     c: &Conversation,
-) -> Result<Vec<instrukt_core::config::AgentSelection>, ConversationError> {
+) -> Result<Vec<AgentSelection>, ConversationError> {
     let company = &admitted
         .company(&c.company)
         .ok_or_else(|| {
@@ -345,6 +345,35 @@ fn role_choices(
     Ok(admitted
         .agents()
         .select(Some(c.role.as_str()), company.profiles()?.as_deref())?)
+}
+
+/// Continues `run`, the last one of conversation `c`, on what its role starts
+/// on now, when it ended on its quota; `None` for a run that ended otherwise.
+/// What the binding records of the selection follows with the event of that
+/// account (`instrukt_runner::reselection`).
+pub(super) fn continue_on_next_choice(
+    home: &Home,
+    admitted: &Admitted,
+    adapter: &dyn RuntimeAdapter,
+    c: &Conversation,
+    thread: &Thread,
+    run: &RunId,
+    now: Timestamp,
+) -> Result<Option<AgentSelection>, ConversationError> {
+    let session = &thread.session;
+    let ended = instrukt_runner::agents::observe_capacity(home, adapter, session, now)?;
+    let Some(ended) = ended.filter(|ended| ended.run == run.as_str()) else {
+        return Ok(None);
+    };
+    adapter.verify_thread_project(&home.company_dir(&c.company), thread, Some(&c.semantic_key))?;
+    let selection = instrukt_runner::agents::select(
+        home,
+        &role_choices(admitted, c)?,
+        adapter.last_snapshot().as_ref().map(|s| &s.snapshot),
+        now,
+    )?;
+    adapter.continue_run(session, &ended.run, &selection)?;
+    Ok(Some(selection))
 }
 
 /// Start a brand-new keyed conversation session for `incoming` (the opening

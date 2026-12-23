@@ -9,7 +9,7 @@ pub mod behavioral;
 pub mod cold_text;
 pub mod purge;
 
-pub use _adapter::{Readiness, RuntimeAdapter};
+pub use _adapter::{CapacityReport, CapacityWatch, Readiness, RuntimeAdapter};
 pub use _diagnostics::{NativeCause, NativeDiagnostic, diagnose, reference};
 pub use _error::{DispatchError, ExecutionRootCause, RuntimeError};
 pub use _lifecycle::ThreadLifecycle;

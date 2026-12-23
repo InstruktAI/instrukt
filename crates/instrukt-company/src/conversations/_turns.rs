@@ -71,6 +71,21 @@ fn input_matches_boundary(opening: &OpeningInput, boundary: Option<&str>) -> boo
         .any(|span| matches!(span, Span::Member { boundary: found, .. } if found == boundary))
 }
 
+/// The input whose work `turn` is: what began the run it was last seen as,
+/// or what was dispatched for it.
+fn origin<'a>(turn: &'a TurnRecord, recent: &'a [ObservedTurn]) -> Option<&'a str> {
+    turn.observed_run_id
+        .as_deref()
+        .and_then(|run| {
+            recent
+                .iter()
+                .find(|observed| observed.run_id.as_str() == run)
+        })
+        .and_then(ObservedTurn::origin)
+        .map(|input| input.as_str())
+        .or(turn.dispatch_command_id.as_deref())
+}
+
 pub(super) fn matches_active(turn: &TurnRecord, thread: &Thread) -> bool {
     let Some(active) = thread.active_turn() else {
         return false;
@@ -81,8 +96,8 @@ pub(super) fn matches_active(turn: &TurnRecord, thread: &Thread) -> bool {
         return true;
     }
     if let (Some(expected), Some(actual)) = (
-        turn.dispatch_command_id.as_deref(),
-        active.input_id.as_ref().map(|id| id.as_str()),
+        origin(turn, &thread.recent_turns),
+        active.origin().map(|id| id.as_str()),
     ) && expected == actual
     {
         return true;
@@ -90,29 +105,25 @@ pub(super) fn matches_active(turn: &TurnRecord, thread: &Thread) -> bool {
     input_matches_boundary(&active.opening_input, turn.boundary.as_deref())
 }
 
+/// The latest run that did the work of `turn`: a continuation stands for the
+/// runs it goes on from.
 pub(super) fn find_recent_turn<'a>(
     turn: &TurnRecord,
     recent: &'a [ObservedTurn],
 ) -> Option<&'a ObservedTurn> {
-    if let Some(run_id) = turn.observed_run_id.as_deref()
-        && let Some(found) = recent
-            .iter()
-            .rev()
-            .find(|observed| observed.run_id.as_str() == run_id)
-    {
-        return Some(found);
-    }
-    if let Some(dispatch_id) = turn.dispatch_command_id.as_deref()
-        && let Some(found) = recent.iter().rev().find(|observed| {
-            observed
-                .input_id
-                .as_ref()
-                .is_some_and(|input| input.as_str() == dispatch_id)
+    let origin = origin(turn, recent);
+    recent
+        .iter()
+        .rev()
+        .find(|observed| {
+            origin.is_some() && observed.origin().map(|input| input.as_str()) == origin
         })
-    {
-        return Some(found);
-    }
-    None
+        .or_else(|| {
+            recent
+                .iter()
+                .rev()
+                .find(|observed| turn.observed_run_id.as_deref() == Some(observed.run_id.as_str()))
+        })
 }
 
 fn oldest_recent_turn_time(recent: &[ObservedTurn]) -> Option<Timestamp> {

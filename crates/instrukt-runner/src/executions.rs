@@ -93,6 +93,9 @@ pub struct Look {
     pub waits_on_person: bool,
     /// A role attempt of the todo is live, as workflow's assignment states.
     pub role_attempt_live: bool,
+    /// The session's last run ended on a quota that is still out: its work
+    /// goes on as soon as the session has a choice left, or with the reset.
+    pub waits_on_quota: bool,
     /// The recovery input sent for the current state ended without being
     /// confirmed.
     pub unconfirmed: bool,
@@ -101,15 +104,15 @@ pub struct Look {
 }
 
 /// The step for `execution` after the tick read `look`: progress first;
-/// then a held todo, a todo waiting on a person, or a todo with a live role
-/// attempt is left alone, whatever its thread shows or an earlier recovery
+/// then a held todo, a todo waiting on a person, a todo with a live role
+/// attempt, or a session waiting on a quota is left alone, whatever its thread shows or an earlier recovery
 /// input became; then an unconfirmed recovery input is reported; then the
 /// session's state decides.
 pub fn step(execution: &Execution, look: &Look) -> Step {
     if look.progressed {
         return Step::Progressed;
     }
-    if look.held || look.waits_on_person || look.role_attempt_live {
+    if look.held || look.waits_on_person || look.role_attempt_live || look.waits_on_quota {
         return Step::Wait;
     }
     if look.unconfirmed && !execution.anomaly_raised {
@@ -519,12 +522,12 @@ impl<'a> Executions<'a> {
             }
             let current = assignment.state;
             let progressed = current != execution.state;
-            let observed = if progressed {
-                Observation::Unobservable(String::new())
+            let (observed, waits_on_quota) = if progressed {
+                (Observation::Unobservable(String::new()), false)
             } else {
                 sessions
-                    .alive(&execution.session)
-                    .unwrap_or_else(|err| Observation::Unobservable(err.to_string()))
+                    .observe(&execution.session, cx.now)
+                    .unwrap_or_else(|err| (Observation::Unobservable(err.to_string()), false))
             };
             let active_binding =
                 match bindings.active_session_binding(project, &execution.todo, &execution.session)
@@ -673,6 +676,7 @@ impl<'a> Executions<'a> {
                 held: assignment.held,
                 waits_on_person: assignment.waits_on_person,
                 role_attempt_live: assignment.role_attempt_live,
+                waits_on_quota,
                 unconfirmed,
                 observed,
             };
@@ -878,6 +882,7 @@ mod tests {
             held: false,
             waits_on_person: false,
             role_attempt_live: false,
+            waits_on_quota: false,
             unconfirmed: false,
             observed,
         }
@@ -928,6 +933,7 @@ mod tests {
     fn an_ended_session_whose_role_attempt_is_live_is_left_alone() {
         let helped = Look {
             role_attempt_live: true,
+            waits_on_quota: false,
             ..seen(Observation::State(SessionState::InputReady))
         };
         assert_eq!(step(&execution(false, false), &helped), Step::Wait);

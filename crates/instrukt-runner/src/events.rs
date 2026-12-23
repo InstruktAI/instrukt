@@ -20,9 +20,9 @@ pub use _catalog::{
 };
 pub use _envelope::{EmissionContext, EnvelopeError, EventEnvelope, EventTime, occurrence_id};
 pub use _producer::{
-    AgentsReconfigured, CompanyProcedureDue, DeadLettered, EventLost, OperatorAttentionNeeded,
-    OperatorAttentionRequested, ProducerEvent, ReleaseHeld, WebsiteChatReplyPosted,
-    WebsiteChatVisitorVerified,
+    AgentsExhausted, AgentsReconfigured, AgentsRestored, CompanyProcedureDue, DeadLettered,
+    EventLost, ExhaustedAccount, OperatorAttentionNeeded, OperatorAttentionRequested,
+    ProducerEvent, ReleaseHeld, WebsiteChatReplyPosted, WebsiteChatVisitorVerified,
 };
 pub use _reference::{EventHome, EventHomeOwner, EventRef, HomeKind, ReferenceKind};
 pub use instrukt_core::event_type::{TypePattern, TypePatternError};

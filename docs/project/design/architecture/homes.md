@@ -77,12 +77,34 @@ consumer for delivery
 `project/instrukt/spec/domain/runner`).
 
 
+<!-- planned-change:quota-failover-events -->
+
 **What a running session runs on.** A change of a role's choices is a fact,
 announced as an event in the transaction that records the new choices. The
 runner's input log holds it for each session until the runtime took it, and
 the runner's delivery applies it. No other schedule, queue or table takes part
 (`project/instrukt/spec/feature/configuration/agent-selection`,
 `project/instrukt/spec/feature/runner/session-continuity`).
+
+<!-- change:quota-failover-events -->
+
+**What a running session runs on.** A change of a role's choices is a fact,
+and so is an account running out of quota or having quota again. Each is
+announced as an event in the transaction that records it. The runner's input
+log holds it for each session until the runtime took it, and the runner's
+delivery applies it. No other schedule, queue or table takes part
+(`project/instrukt/spec/feature/configuration/agent-selection`,
+`project/instrukt/spec/feature/runner/session-continuity`).
+
+**What a runtime reports as it happens.** A runtime can report a fact about
+its sessions over a standing connection. Its adapter keeps the connection's
+shapes and hands the runner the same neutral fact a read gives. The runner's
+service keeps one such report on a thread of its own, records what it says
+where a read's result is recorded, and stores no position. What the report
+missed is found by the reads that exist without it
+(`project/instrukt/spec/feature/runtime/adapter`).
+
+<!-- /planned-change:quota-failover-events -->
 
 
 ### No home yet

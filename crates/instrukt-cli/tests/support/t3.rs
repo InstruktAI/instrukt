@@ -52,7 +52,8 @@ if args[:3]==['auth','session','issue']:
     # the launch is still running or was ended by its caller. A test that
     # failed before releasing it leaves no launch behind: it gives up after a
     # minute.
-    readiness_issue='--label' in args and args[args.index('--label')+1]=='instrukt-readiness'
+    label=args[args.index('--label')+1] if '--label' in args else ''
+    readiness_issue=label=='instrukt-readiness'
     if (root/'hold-issue').exists() and readiness_issue:
         held=root/'held-issues'; held.mkdir(exist_ok=True)
         (held/str(len(list(held.iterdir()))+1)).write_text(str(os.getpid()))
@@ -63,12 +64,14 @@ if args[:3]==['auth','session','issue']:
     if (root/'issue-failure').exists() and readiness_issue: print('cannot issue a session',file=sys.stderr); sys.exit(1)
     # The next session number is reserved under the counter's lock, which
     # FakeT3::issued takes too: a late issue takes the next unused number and
-    # never writes a lower one.
+    # never writes a lower one. The runner's watch is numbered apart: it takes
+    # its session whenever its thread gets there.
     import fcntl
+    series,name=('9000','watch-sessions') if label=='instrukt-run-watch' else ('8000','sessions')
     with open(root/'sessions.lock','a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        counter=root/'sessions'; n=int(counter.read_text())+1 if counter.exists() else 1; counter.write_text(str(n))
-    sid='00000000-0000-4000-8000-%012d'%n
+        counter=root/name; n=int(counter.read_text())+1 if counter.exists() else 1; counter.write_text(str(n))
+    sid='00000000-0000-4000-%s-%012d'%(series,n)
     ttl=args[args.index('--ttl')+1]
     seconds=int(ttl[:-1])*{'s':1,'m':60,'h':3600}[ttl[-1]]
     scope=args[args.index('--scope')+1]
@@ -76,17 +79,18 @@ if args[:3]==['auth','session','issue']:
     token=base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')+'.test-signature'
     expires=(clock_now()+datetime.timedelta(seconds=seconds)).strftime('%Y-%m-%dT%H:%M:%SZ')
     (readiness/'tokens').mkdir(parents=True,exist_ok=True)
-    (readiness/'tokens'/(sid+'.json')).write_text(json.dumps({'digest':hashlib.sha256(token.encode()).hexdigest(),'expires':expires,'revoked':False,'scope':scope,'owner':os.getppid(),'label':args[args.index('--label')+1] if '--label' in args else ''}))
+    (readiness/'tokens'/(sid+'.json')).write_text(json.dumps({'digest':hashlib.sha256(token.encode()).hexdigest(),'expires':expires,'revoked':False,'scope':scope,'owner':os.getppid(),'label':label}))
     clock_tmp=readiness/('clock-source.'+str(os.getpid())+'.'+sid+'.tmp')
     clock_tmp.write_text(os.environ.get('INSTRUKT_NOW','')); clock_tmp.replace(readiness/'clock-source')
     print(token); sys.exit(0)
 if args[:3]==['auth','session','revoke']:
     import time
     # A held revoke waits until the test releases it: every one while
-    # `hold-revoke` is set, the next one once for `hold-next-revoke`. Its pid
+    # `hold-revoke` is set, the next one once for `hold-next-revoke`, which
+    # leaves the runner's watch (series 9000) alone. Its pid
     # tells whether it is still running; it gives up after a minute.
     hold=(root/'hold-revoke').exists()
-    if (root/'hold-next-revoke').exists():
+    if (root/'hold-next-revoke').exists() and '-9000-' not in args[-1]:
         (root/'hold-next-revoke').unlink(missing_ok=True); hold=True
     if hold:
         held=root/'held-revokes'; held.mkdir(exist_ok=True)
@@ -923,6 +927,53 @@ impl FakeT3 {
         )
         .unwrap();
     }
+    /// The running turn of thread `id` ends on the quota of what it runs on,
+    /// which T3 tells its subscribers. `resets_at`: when it says that quota
+    /// is available again.
+    pub fn run_out(&self, id: &str, resets_at: Option<&str>) {
+        let id = self.native_id(id);
+        self.set_status(&id, "failed");
+        let mut t = self.read(&id);
+        let run = t["latestRunId"].clone();
+        let selection =
+            serde_json::json!({"instanceId":t["providerInstanceId"],"model":t["model"]});
+        let input = t["messages"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|message| message["role"] == "user" && message["runId"] == run)
+            .unwrap();
+        input["selection"] = selection;
+        input["quota"] =
+            serde_json::json!({"at":input["completedAt"].clone(),"resetsAt":resets_at});
+        let fixture = self.state.join(format!("{id}.fixture"));
+        std::fs::write(&fixture, serde_json::to_vec(&t).unwrap()).unwrap();
+        std::fs::rename(fixture, self.state.join(format!("{id}.json"))).unwrap();
+        crate::common::t3_readiness::_quota::announce(&self.state, &id);
+    }
+    /// Whether a subscriber was brought up to date with every thread change.
+    pub fn watched(&self) -> bool {
+        self.state
+            .join(crate::common::t3_readiness::_quota::MARKED)
+            .exists()
+    }
+    /// How many runs thread `id` was given, continuations among them.
+    pub fn runs(&self, id: &str) -> usize {
+        self.read(&self.native_id(id))["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .count()
+    }
+    /// The continuations the runtime was asked for, in order.
+    pub fn continuations(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.state.join("continuations"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
     pub fn set_pending(&self, id: &str, count: u32) {
         let resolved = self.native_id(id);
         let id = resolved.as_str();
@@ -1303,8 +1354,9 @@ impl FakeT3 {
         self.change(id, "archived", true.into());
         self.change(id, "archivedAt", "2026-11-06T10:05:00Z".into());
     }
-    /// The sessions issued so far, in order: read under the lock the fake's
-    /// issue takes to reserve each number, so the count never goes back.
+    /// The sessions issued so far, in order and without those of the runner's
+    /// watch: read under the lock the fake's issue takes to reserve each
+    /// number, so the count never goes back.
     pub fn issued(&self) -> usize {
         let lock = std::fs::OpenOptions::new()
             .create(true)

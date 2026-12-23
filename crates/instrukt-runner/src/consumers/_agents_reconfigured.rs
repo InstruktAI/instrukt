@@ -1,5 +1,5 @@
-//! Retained consumer recording, for every session that runs an affected role,
-//! that the session is to move to the role's current choice
+//! Retained consumer recording, for every session whose role starts on
+//! something else now, that the session is to move to the role's current choice
 //! (`project/instrukt/spec/feature/runner/session-continuity`). It calls no
 //! runtime: the next delivery sets the selection.
 
@@ -9,7 +9,9 @@ use instrukt_core::home::Home;
 use serde_json::json;
 
 use super::{Consumer, Interest, ReactionError, signal_wakeup};
-use crate::events::{AgentsReconfigured, ReferenceKind, TypePattern};
+use crate::events::{
+    AgentsExhausted, AgentsReconfigured, AgentsRestored, ReferenceKind, TypePattern,
+};
 use crate::interfaces::{CompanyPorts, SessionBindings};
 use crate::state::RunnerState;
 use crate::transport::EventScope;
@@ -28,10 +30,14 @@ pub(crate) fn consumer(
     Ok(Consumer {
         name: AGENTS_RECONFIGURED_CONSUMER.into(),
         interest: Interest {
-            patterns: vec![TypePattern::parse(AgentsReconfigured::EVENT_TYPE)?],
+            patterns: vec![
+                TypePattern::parse(AgentsReconfigured::EVENT_TYPE)?,
+                TypePattern::parse(AgentsExhausted::EVENT_TYPE)?,
+                TypePattern::parse(AgentsRestored::EVENT_TYPE)?,
+            ],
             own_computer_only: true,
             external_on_reacting: false,
-            subject_kinds: vec![ReferenceKind::Configuration],
+            subject_kinds: vec![ReferenceKind::Configuration, ReferenceKind::Account],
             home_kinds: Vec::new(),
         },
         scopes: vec![EventScope::Local],

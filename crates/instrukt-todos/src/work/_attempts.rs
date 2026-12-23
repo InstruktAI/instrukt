@@ -747,7 +747,7 @@ impl Work {
                     self.env(),
                     self.runtimes(),
                 )
-                .record_capacity(&e.session);
+                .record_capacity(&e.session, s.now);
                 if binding.attempt.released_at.is_some() {
                     if binding.attempt.failure_workspace.as_deref() != Some(&encoded)
                         || binding.attempt.failure_reason.as_deref() != Some(reason)

@@ -344,7 +344,7 @@ pub(super) fn resolve_active_turn_within(
     let Some(active_turn) = thread.active_turn() else {
         return Err(SpeakerError::NoActiveTurn);
     };
-    let Some(input_id) = active_turn.input_id.as_ref() else {
+    let Some(input_id) = active_turn.origin() else {
         return Err(SpeakerError::NoActiveTurn);
     };
     let is_company_scope = session_scope == SessionScope::Company.as_str();

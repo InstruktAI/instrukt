@@ -645,15 +645,12 @@ fn decode_rpc_exit_error(
     refused("unrecognized or refused snapshot response")
 }
 
-pub(crate) fn rpc_within(
+/// Opens the server's WebSocket with `token`, bounded by `timeout`.
+fn open_socket(
     endpoint: &url::Url,
     token: &str,
-    tag: &str,
-    operation: &str,
-    payload: serde_json::Value,
     timeout: Duration,
-    before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
-) -> Result<serde_json::Value, RpcFailure> {
+) -> Result<tungstenite::WebSocket<FrameStream>, RpcFailure> {
     let addresses = endpoint.socket_addrs(|| None).map_err(|_| {
         RpcFailure::Dispatch(BeforeFrame(refused("cannot resolve local server address")))
     })?;
@@ -705,6 +702,20 @@ pub(crate) fn rpc_within(
         config.max_message_size = Some(8 * 1024 * 1024);
         config.max_frame_size = Some(8 * 1024 * 1024);
     });
+    Ok(socket)
+}
+
+pub(crate) fn rpc_within(
+    endpoint: &url::Url,
+    token: &str,
+    tag: &str,
+    operation: &str,
+    payload: serde_json::Value,
+    timeout: Duration,
+    before_write: &mut (dyn FnMut() -> Result<(), RuntimeError> + Send),
+) -> Result<serde_json::Value, RpcFailure> {
+    let deadline = Instant::now() + timeout;
+    let mut socket = open_socket(endpoint, token, timeout)?;
     let frame = json!({
         "_tag": "Request",
         "id": RPC_REQUEST_ID,
@@ -780,6 +791,81 @@ pub(crate) fn rpc_within(
     Err(RpcFailure::Dispatch(AfterFrame(refused(
         "RPC response did not complete",
     ))))
+}
+
+/// How long one read of a stream waits before it looks whether to go on.
+const STREAM_POLL: Duration = Duration::from_millis(500);
+
+/// Calls a streaming RPC and hands `item` every value it sends, for as long as
+/// `open` holds. A stream the server ends is an error.
+pub(crate) fn stream_while(
+    endpoint: &url::Url,
+    token: &str,
+    tag: &str,
+    payload: &serde_json::Value,
+    open: &dyn Fn() -> bool,
+    item: &mut dyn FnMut(&serde_json::Value) -> Result<(), RuntimeError>,
+) -> Result<(), RpcFailure> {
+    let broken = |cause: &'static str| RpcFailure::Dispatch(AfterFrame(refused(cause)));
+    let mut socket = open_socket(endpoint, token, TIMEOUT)?;
+    let send = |socket: &mut tungstenite::WebSocket<FrameStream>, frame: serde_json::Value| {
+        socket
+            .send(Message::Text(frame.to_string().into()))
+            .map_err(|_| broken("RPC stream write failed"))
+    };
+    send(
+        &mut socket,
+        json!({"_tag":"Request","id":RPC_REQUEST_ID,"tag":tag,"payload":payload,"headers":[]}),
+    )?;
+    socket
+        .get_mut()
+        .stream
+        .set_read_timeout(Some(STREAM_POLL))
+        .map_err(|_| broken("cannot bound stream reads"))?;
+    while open() {
+        let message = match socket.read() {
+            Ok(message) => message,
+            Err(tungstenite::Error::Io(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => return Err(broken("RPC stream broke off")),
+        };
+        let text = match message {
+            Message::Text(text) => text,
+            Message::Ping(_) | Message::Pong(_) => continue,
+            _ => return Err(broken("unexpected stream frame")),
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|_| broken("unrecognized RPC stream frame"))?;
+        let frames = match value {
+            serde_json::Value::Array(frames) => frames,
+            frame => vec![frame],
+        };
+        for frame in frames {
+            match frame["_tag"].as_str() {
+                Some("Ping") => send(&mut socket, json!({"_tag":"Pong"}))?,
+                Some("Chunk") if frame["requestId"] == RPC_REQUEST_ID => {
+                    // The server sends the next chunk once this one is taken.
+                    send(
+                        &mut socket,
+                        json!({"_tag":"Ack","requestId":RPC_REQUEST_ID}),
+                    )?;
+                    for value in frame["values"].as_array().into_iter().flatten() {
+                        item(value).map_err(|error| RpcFailure::Dispatch(AfterFrame(error)))?;
+                    }
+                }
+                Some("Exit") => return Err(broken("the server ended the stream")),
+                _ => return Err(broken("unrecognized RPC stream frame")),
+            }
+        }
+    }
+    let _ = socket.close(None);
+    Ok(())
 }
 
 #[cfg(test)]

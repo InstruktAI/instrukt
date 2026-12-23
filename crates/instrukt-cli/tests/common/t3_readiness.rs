@@ -1,4 +1,5 @@
 //! T3's local WebSocket endpoint, owned by the temporary test machine.
+pub mod _quota;
 mod _retention;
 mod _selection;
 use super::TestEnv;
@@ -178,7 +179,8 @@ fn record(dir: &Path, file: &str, line: &str) {
         .append(true)
         .open(dir.join(file))
         .unwrap();
-    writeln!(file, "{line}").unwrap();
+    // In one write: connections are served side by side.
+    file.write_all(format!("{line}\n").as_bytes()).unwrap();
 }
 
 #[allow(
@@ -301,6 +303,15 @@ fn serve(dir: &Path, home: &Path, stream: TcpStream, held: &std::sync::atomic::A
                 .to_string()
                 .into(),
         ));
+        let _ = socket.close(None);
+        return;
+    }
+    if request["tag"] == "orchestration.subscribeShell" {
+        let sid = authenticated.unwrap();
+        let token = dir.join(format!("tokens/{sid}.json"));
+        // T3 closes a stream whose session is revoked.
+        let authorized = || token.exists() && !IssuedSession::read(&token).revoked;
+        _quota::stream(dir, &mut socket, &request, &authorized);
         let _ = socket.close(None);
         return;
     }
@@ -570,7 +581,8 @@ fn dispatch(dir: &Path, _home: &Path, payload: &Value) -> Value {
             Some("web" | "mobile" | "mcp" | "provider" | "server")
         )
         || !payload["attachments"].is_array()
-        || payload["dispatchMode"]["type"] != "queue_after_active"
+        || (payload["dispatchMode"]["type"] != "queue_after_active"
+            && payload["manualContinuationOfRunId"].is_null())
     {
         return json!({"_tag":"Failure","cause":[{"_tag":"Fail","error":{"detail":"invalid message.dispatch request"}}]});
     }
@@ -580,6 +592,9 @@ fn dispatch(dir: &Path, _home: &Path, payload: &Value) -> Value {
     assert_eq!(payload["messageId"], id);
     assert_eq!(payload["createdBy"], "agent");
     assert_eq!(payload["creationSource"], "mcp");
+    if payload["manualContinuationOfRunId"].is_string() {
+        return _quota::go_on(dir, payload);
+    }
     let raw_attachments = payload["attachments"].as_array().unwrap();
     let root = dir.parent().unwrap();
     let claimed_attachments = if !raw_attachments.is_empty() && !has_dispatch_receipt(root, id) {
@@ -845,6 +860,9 @@ fn get_thread_projection(dir: &Path, id: &str) -> Value {
                     "requestedAt": requested_at,
                     "startedAt": started_at,
                     "completedAt": completed_at,
+                    "providerInstanceId": _quota::selection(&raw, msg)["instanceId"],
+                    "modelSelection": _quota::selection(&raw, msg),
+                    "manualContinuationOfRunId": msg.get("continues"),
                 }));
             }
         }
@@ -862,6 +880,7 @@ fn get_thread_projection(dir: &Path, id: &str) -> Value {
             "runs": runs,
             "messages": messages,
             "runtimeRequests": runtime_requests,
+            "turnItems": _quota::failures(&raw),
         }
     })
 }
@@ -898,11 +917,13 @@ pub fn failing(env: &TestEnv) -> bool {
 }
 
 /// The session each snapshot read used, in order; `refused` for a read
-/// whose token was not live.
+/// whose token was not live. The runner's watch connects whenever its thread
+/// gets there: its sessions (series 9000) are left out.
 pub fn reads(env: &TestEnv) -> Vec<String> {
     std::fs::read_to_string(env.path("t3-readiness/reads"))
         .unwrap_or_default()
         .lines()
+        .filter(|session| !session.contains("-9000-"))
         .map(str::to_owned)
         .collect()
 }

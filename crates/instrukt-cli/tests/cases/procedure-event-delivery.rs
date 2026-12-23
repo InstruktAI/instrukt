@@ -39,8 +39,22 @@ impl Responsibility {
         Self::delivery_with_settings("")
     }
 
+    /// As [`Self::delivery_only`], with a second procedure `watch`, of role
+    /// `watcher`, that answers the same events in a session of its own.
+    pub(super) fn beside_a_watcher() -> Self {
+        let watch = Self::procedure("").replace("role: responder", "role: watcher");
+        Self::delivery_of(&[
+            (Self::PROCEDURE, Self::procedure("")),
+            ("docs/domain/reactions/procedure/watch.md", watch),
+        ])
+    }
+
     fn delivery_with_settings(settings: &str) -> Self {
-        let computer = Computer::without_upstream(&[(Self::PROCEDURE, Self::procedure(settings))]);
+        Self::delivery_of(&[(Self::PROCEDURE, Self::procedure(settings))])
+    }
+
+    fn delivery_of(procedures: &[(&str, String)]) -> Self {
+        let computer = Computer::without_upstream(procedures);
         let runtime = FakeT3::create(&computer.env);
         let nats = NatsServer::new();
         computer.config(&nats, None);

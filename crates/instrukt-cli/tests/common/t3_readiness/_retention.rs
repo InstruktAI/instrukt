@@ -107,7 +107,7 @@ pub(super) fn family(dir: &Path, id: &str) -> Value {
     if state.join(format!("{id}.preparing")).exists() {
         let _ = std::fs::write(state.join(format!("{id}.read-while-preparing")), "");
     }
-    json!({"_tag":"Success","value":{"snapshotSequence":1,"threads":threads}})
+    json!({"_tag":"Success","value":{"snapshotSequence":super::_quota::head(&state),"threads":threads}})
 }
 
 /// While `<id>.continue` exists, the person continues thread `id` as soon as

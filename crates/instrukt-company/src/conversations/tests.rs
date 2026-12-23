@@ -741,6 +741,7 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
         active_turn: Some(ActiveTurn {
             run_id: RunId::parse("run-1").unwrap(),
             input_id: Some(InputId::parse("cmd-1").unwrap()),
+            continues: None,
             started_at: now,
             opening_input: OpeningInput::Unavailable,
         }),
@@ -757,6 +758,7 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
         active_turn: Some(ActiveTurn {
             run_id: RunId::parse("run-1b").unwrap(),
             input_id: Some(InputId::parse("cmd-other").unwrap()),
+            continues: None,
             started_at: now,
             opening_input: OpeningInput::from_text(Some(&real_frame)),
         }),
@@ -773,6 +775,7 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
         active_turn: Some(ActiveTurn {
             run_id: RunId::parse("run-2").unwrap(),
             input_id: Some(InputId::parse("cmd-unknown").unwrap()),
+            continues: None,
             started_at: now,
             opening_input: OpeningInput::Unavailable,
         }),
@@ -799,6 +802,7 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
         active_turn: Some(ActiveTurn {
             run_id: RunId::parse("run-3").unwrap(),
             input_id: Some(InputId::parse("cmd-unknown").unwrap()),
+            continues: None,
             started_at: now,
             opening_input: OpeningInput::from_text(Some(&spoofed_frame)),
         }),
@@ -824,6 +828,7 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
         active_turn: Some(ActiveTurn {
             run_id: RunId::parse("run-4").unwrap(),
             input_id: Some(InputId::parse("cmd-direct").unwrap()),
+            continues: None,
             started_at: now,
             opening_input: OpeningInput::from_text(Some("please check repo status")),
         }),
@@ -848,6 +853,7 @@ fn classify_turn_holds_active_slot_when_replied_mid_turn_until_turn_exits() {
         active_turn: Some(ActiveTurn {
             run_id: RunId::parse("run-1").unwrap(),
             input_id: Some(InputId::parse("cmd-1").unwrap()),
+            continues: None,
             started_at: t0,
             opening_input: OpeningInput::Unavailable,
         }),
@@ -870,6 +876,7 @@ fn classify_turn_holds_active_slot_when_replied_mid_turn_until_turn_exits() {
     done_thread.recent_turns.push(ObservedTurn {
         run_id: RunId::parse("run-1").unwrap(),
         input_id: Some(InputId::parse("cmd-1").unwrap()),
+        continues: None,
         state: TurnState::Completed {
             started_at: t0,
             completed_at: t0 + SignedDuration::from_secs(10),
@@ -899,6 +906,7 @@ fn classify_turn_handles_eviction_and_unobserved_grace_without_deadlocking() {
         thread.recent_turns.push(ObservedTurn {
             run_id: RunId::parse(&format!("run-newer-{i}")).unwrap(),
             input_id: Some(InputId::parse(&format!("other-{i}")).unwrap()),
+            continues: None,
             state: TurnState::Completed {
                 started_at: ts,
                 completed_at: ts + SignedDuration::from_secs(1),

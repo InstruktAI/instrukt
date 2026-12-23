@@ -86,6 +86,7 @@ pub fn run(args: AgentsArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 reason,
             };
             agents::mark_availability(&ctx.home, &mark, ctx.clock.now())?;
+            instrukt_runner::transport::announce(&ctx.home, ctx.clock.now());
             serde_json::to_string_pretty(&agents::availability(&ctx.home, ctx.clock.now())?)?
         }
     };

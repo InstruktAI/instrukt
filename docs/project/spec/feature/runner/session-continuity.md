@@ -43,6 +43,14 @@ runtime (`project/instrukt/spec/feature/runtime/adapter`; how global
 | --- | --- |
 | Following a change of a role's choices | Optional `change_selection`; without it every session keeps the selection it has, as A change of a role's choices states. |
 
+<!-- planned:quota-failover-events -->
+
+| Runner feature | Required runtime capabilities |
+| --- | --- |
+| Going on when an account runs out | Optional `continue_run`; without it the session moves to its next choice and goes on with its next input. Optional `capacity_watch`; without it a run that ended on its quota is found where the runner reads the session, as An account that runs out states. |
+
+<!-- /planned:quota-failover-events -->
+
 
 Submitted ad-hoc worktree reclamation consumes `runtime`'s declared optional
 `worktree_activity` capability (`Capability::WorktreeActivity`,
@@ -344,9 +352,21 @@ reinstated after success. Snapshot refreshes and absent quota telemetry never
 clear execution-derived restrictions, and neither outcome changes manual
 restrictions or independently applicable snapshot restrictions.
 
+<!-- planned-change:quota-failover-events -->
+
 Subsequent selections use these restrictions through the existing configured
 order. Existing sessions retain their identities and native recovery; a quota
 outcome alone neither replaces a worker nor establishes rejection before creation.
+
+<!-- change:quota-failover-events -->
+
+Subsequent selections use these restrictions through the existing configured
+order. Existing sessions retain their identities and go on as An account that
+runs out states; a quota outcome alone neither replaces a worker nor
+establishes rejection before creation. A reported reset that does not lie
+after the failure is no reset: the retry interval applies.
+
+<!-- /planned-change:quota-failover-events -->
 
 
 ### A change of a role's choices
@@ -392,6 +412,46 @@ A waiting change with its last failure, and one set aside, appear in
 settled session settled. An agent's own `switch_model` stands until the next
 change of its role's choices.
 
+
+<!-- planned:quota-failover-events -->
+
+### An account that runs out
+
+When an account or one of its models runs out of quota, or has quota again
+(`project/instrukt/spec/feature/configuration/agent-selection`), every session
+whose role can start on it takes the choice a new start of the role would get
+now. The sessions, the wait, the choice and the runtime's answers are those of
+A change of a role's choices. A session that already runs on that choice is
+left alone. The order of the choices decides alone: a second account of the
+same provider is a choice like any other.
+
+A session whose last run ended on its quota also goes on with that run's work.
+Instead of setting its selection, the delivery asks the runtime to continue
+the run on the new choice (`continue_run`,
+`project/instrukt/spec/feature/runtime/adapter`). The conversation gets no
+message, and the input the run was started with stays the one it works on: its
+delivery, its watch, and what it lets a turn decide hold for the continuation.
+
+| Situation | What follows |
+| --- | --- |
+| The runtime does not continue the run, since another one has begun or the session was archived | The session's selection is set, as for any other session. |
+| The session is settled | Its work is done: its selection is set and nothing is continued. |
+| None of the role's choices has quota | The session waits. What is addressed to it stays pending, and it goes on once a choice has quota again. |
+| The continued run ends on the next account's quota | The same again, on the choice after it. |
+| The session answers a company conversation | Its own delivery continues the turn, within that attempt (`project/instrukt/spec/feature/company/conversations`). |
+| The session drives a todo | Its execution owes no evidence for that run while the quota is out, and receives no recovery send for it. |
+
+The runner learns of a run that ended on its quota at once where the runtime
+reports them (`capacity_watch`) and the runner runs as a service. It keeps
+that report on a thread of its own; when the report breaks off, the next
+wake-up starts it again and `instrukt events status` shows why. The report
+starts at the present, so each session that drives a todo is read once when it
+starts. Independently of it, the runner reads its standing sessions at each
+wake-up, a todo's session where it inspects the execution, and a
+conversation's where it follows the turn. A runner that only wakes by the
+minute reacts within a wake-up.
+
+<!-- /planned:quota-failover-events -->
 
 ### Operational sessions surface
 
@@ -777,6 +837,21 @@ When the developer moves the session's role to another provider
 Then the session finishes its run on the provider it has
 And once that run has ended the session continues the same conversation on the new provider
 ```
+<!-- planned:quota-failover-events -->
+
+### UC-SS34: Keep the work going when an account runs out of quota
+
+```gherkin
+Given a developer has a session at work on the first of its role's choices
+And another of their sessions runs on the same account
+When that account runs out of quota during the work
+Then the session goes on with that work at once, in the same conversation, on the next choice
+And the other session continues its own conversation on the next choice
+And both return to the first choice once the account has quota again
+```
+
+<!-- /planned:quota-failover-events -->
+
 
 
 ## Known caveats

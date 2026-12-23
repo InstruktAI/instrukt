@@ -2437,6 +2437,27 @@ about roles takes its own type under `instrukt.agents`, which a consumer can
 select as a whole.
 
 
+<!-- planned:quota-failover-events -->
+
+For `instrukt.agents.exhausted` and `instrukt.agents.restored`, an account
+sessions run on is out of quota, or has quota again
+(`project/instrukt/spec/feature/configuration/agent-selection`). Both have
+`delivery_kind: state`, version `1`, origin none and one subject: `account:<profile>`,
+or `account:<profile>/<model>` for one model of it. `data` declares the string
+`profile` and the nullable string `model`. The exhausted event adds
+`resets_at`, when the first of it is expected to have quota again, and the
+string `cause`. They are published to the emitting computer alone and appended
+in the transaction that changes the mark, or records the wake-up at which one
+has lapsed. That transaction compares the marks with the last event of each
+subject, so the event log is the only record of what was announced. The
+occurrence identity derives from the type, the computer, the subject and that
+moment. An exhausted event for one run names the run's session as related, and
+its identity derives from the account, the session and the run, so the same
+run is announced once. The retained `agents-reconfigured` consumer takes both
+(`project/instrukt/spec/feature/runner/session-continuity`).
+
+<!-- /planned:quota-failover-events -->
+
 ### Domain events consumed
 
 | Event | Producer | Payload | Idempotency key | Reaction |

@@ -110,6 +110,34 @@ sessions of the role follow
 | No runtime is configured | Nothing is compared or recorded. |
 
 
+<!-- planned:quota-failover-events -->
+
+### An account that runs out
+
+An account is a profile. It is out of quota while the marks instrukt sets by
+itself (`project/instrukt/spec/feature/runner/session-continuity`) cover every
+model configured on it; until then only the models they cover are out. A mark
+a person sets is a choice and does not count.
+
+Each time an account or one model of it runs out, that is announced as
+`instrukt.agents.exhausted`, and when it has quota again as
+`instrukt.agents.restored` (`project/instrukt/spec/domain/runner`). The
+announcement says what ran out or came back, not what to start on instead:
+whoever reacts reads the role's choices then. The running sessions follow
+(`project/instrukt/spec/feature/runner/session-continuity`).
+
+| Situation | What is announced |
+| --- | --- |
+| A usage window is full, or a run ended on its quota | What is out now and was not announced as out. |
+| The last model left on an account runs out | The account. |
+| A model announced on its own, while its whole account is out | Nothing: it counts as out until the account is not. |
+| A mark is cleared by a later usage window, by a run that succeeded, or by a person | What has quota again. |
+| A mark lapses at its reset | What has quota again, at the next wake-up. |
+| A run ends on a quota announced before | The account or model, again, naming the session whose run it was. It concerns that session alone. |
+| No runtime is configured | Nothing. |
+
+<!-- /planned:quota-failover-events -->
+
 ### Shipped defaults and upgrades
 
 Preparing a task can select a session. Executing it preserves that

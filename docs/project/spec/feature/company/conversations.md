@@ -446,6 +446,19 @@ handling preserve that same audience (`sdlc/policy/security-awareness`).
   throttled structured warning without opening a member unavailable outage) —
   appear there, never disclosed to the member.
 
+<!-- planned:quota-failover-events -->
+
+**A turn that ends on its quota.** When an addressed turn fails because the
+session's account ran out of quota and its role has another choice left, the
+handler continues that turn on it within the same delivery attempt
+(`project/instrukt/spec/feature/runner/session-continuity`). It is still the
+turn of the addressed message: the message is not delivered again, no retry is
+spent, and the speaker stays the one the message is bound to. With no choice
+left, or when the runtime does not continue the turn, it is a failed turn and
+follows the bounded retry above.
+
+<!-- /planned:quota-failover-events -->
+
 ### Direct outreach and target discovery
 
 Alongside `instrukt company reply` and `instrukt company status` (which remain

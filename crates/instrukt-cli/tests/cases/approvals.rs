@@ -765,12 +765,14 @@ fn owner_removing_needs_sign_off_records_sign_off_while_non_owner_is_ignored_and
     ");
 }
 
-#[test]
-fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
-    use crate::fixtures::flavor::{REPOSITORY as FLAVOR_REPO, Tracked};
-    use instrukt_core::state_db::rusqlite::Connection;
+/// The orchestrator of `gh-irr-mention`, woken at the todo's sign-off gate by
+/// an owner's comment that asks for a change; returns that comment's key and
+/// the session, whose turn runs.
+fn mentioned_at_a_sign_off(
+    tracked: crate::fixtures::flavor::Tracked,
+) -> (crate::fixtures::flavor::Tracked, String, String) {
+    use crate::fixtures::flavor::REPOSITORY as FLAVOR_REPO;
 
-    let tracked = Tracked::without_nats(true);
     let cfg = tracked.repo.read("instrukt.yaml");
     tracked.repo.write(
         "instrukt.yaml",
@@ -858,6 +860,19 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
     assert_eq!(tracked.rt.started_count(), 1);
     let native_s1 = tracked.rt.native_id("s1");
     tracked.rt.consume("s1");
+    (tracked, changes_key, native_s1)
+}
+
+#[test]
+fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
+    use crate::fixtures::flavor::REPOSITORY as FLAVOR_REPO;
+    use instrukt_core::state_db::rusqlite::Connection;
+
+    let (tracked, changes_key, native_s1) =
+        mentioned_at_a_sign_off(crate::fixtures::flavor::Tracked::without_nats(true));
+    let issue_num = tracked.github.issues(FLAVOR_REPO).unwrap()[0]["number"]
+        .as_u64()
+        .unwrap();
 
     // Direct `--irreversible-sign-off --by human` is REFUSED during active GitHub-mention turn.
     tracked
@@ -969,6 +984,41 @@ fn github_mention_irreversibility_sign_off_request_changes_and_turn_guard() {
     irreversible: true (in-place token re-keying cannot be reverted; by Test Developer #5)
     irreversibility sign-off: approved by human (<digest 5>)
     ");
+}
+
+#[test]
+fn a_mention_turn_that_goes_on_after_its_quota_ran_out_twice_stays_a_mention_turn() {
+    let (tracked, changes_key, session) =
+        mentioned_at_a_sign_off(crate::fixtures::flavor::Tracked::new(true));
+    crate::common::agent_profiles(
+        &tracked.env,
+        "roles: {todo-owner: {github_app: author, candidates: [{profile: codex, model: gpt-6.1-sol, effort: high}, {profile: claude, model: claude-opus-5-5, effort: high}, {profile: claude, model: claude-sonnet-5-6, effort: low}]}}",
+    );
+    for continued in 1..=2 {
+        tracked
+            .rt
+            .fake()
+            .run_out("s1", Some("2099-01-01T00:00:00Z"));
+        tracked.tick();
+        assert_eq!(tracked.rt.fake().continuations().len(), continued);
+    }
+    let stamp = |decision: &[&str]| {
+        tracked
+            .env
+            .instrukt(tracked.repo.path())
+            .env("T3CODE_THREAD_ID", &session)
+            .args(["todo", "stamp", "gh-irr-mention"])
+            .args(decision)
+            .assert()
+    };
+    stamp(&["--irreversible-sign-off", "--by", "human"]).failure();
+    stamp(&[
+        "--request-changes",
+        "irreversibility",
+        "--github-comment",
+        &changes_key,
+    ])
+    .success();
 }
 
 #[test]

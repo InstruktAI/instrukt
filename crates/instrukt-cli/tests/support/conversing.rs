@@ -624,12 +624,15 @@ impl Company {
         common::t3_readiness::failing(&self.env)
     }
 
-    /// How many times `t3 auth session issue` was launched.
+    /// How many times `t3 auth session issue` was launched, without the
+    /// runner's watch, whose thread takes its session in its own time.
     pub fn issue_launches(&self) -> usize {
         self.runtime
             .calls()
             .iter()
-            .filter(|call| call.starts_with("auth session issue "))
+            .filter(|call| {
+                call.starts_with("auth session issue ") && !call.contains("instrukt-run-watch")
+            })
             .count()
     }
 

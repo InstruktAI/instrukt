@@ -105,6 +105,15 @@ the owners of the required behavior.
 | The `thread.model-selection.set` command in `packages/contracts/src/orchestrationV2.ts` and its handling in `apps/server/src/orchestration-v2/Orchestrator.ts` | Changing a live session's selection in `project/instrukt/spec/feature/runtime/t3`, its refusal of another provider instance during an active run included. |
 
 
+<!-- planned:quota-failover-events -->
+
+| Upstream surface | Instrukt contracts to check |
+| --- | --- |
+| `orchestration.subscribeShell` and its stream items in `packages/contracts/src/orchestrationV2.ts` and `packages/contracts/src/rpc.ts`, with its replay in the server's WebSocket handler | Thread changes in `project/instrukt/spec/feature/runtime/t3`. |
+| `message.dispatch` with `manualContinuationOfRunId` in `packages/contracts/src/orchestrationV2.ts` and its handling in `apps/server/src/orchestration-v2/Orchestrator.ts` | Continuing a run that ended on its quota in `project/instrukt/spec/feature/runtime/t3`. |
+
+<!-- /planned:quota-failover-events -->
+
 ### Isolation and real evidence
 
 Each check uses a temporary fixture directory, T3 base directory, instrukt home,
@@ -145,6 +154,15 @@ interfaces and real CLI boundaries, without widening implementation visibility:
 | --- | --- |
 | Selection of a live thread | On the real server the production adapter sets another model with options, and another provider instance, on an idle thread, and the projection shows each. On a thread with an active run it sets another selection of the same instance, and another instance is refused with the thread's selection unchanged. An unknown instance and a missing thread are refused, and a repeated command ID returns its first refusal. The fake answers the same. That a provider takes over the conversation in its next turn needs provider execution and is an explicit exclusion. |
 
+
+<!-- planned:quota-failover-events -->
+
+| Evidence | Required check |
+| --- | --- |
+| Thread changes | On the real server a subscription after the newest sequence, taken from the family of a thread that does not exist, reports that it caught up without sending the threads there are, then sends the change of a thread made afterwards with its sequence and its nullable `lastErrorClass`. A second subscription after that sequence does not send the change again. The fake answers the same. A thread that failed on a usage limit needs provider execution and is an explicit exclusion. |
+| Continuation of a run | On the real server the production adapter's continuation of a run the thread did not execute is refused with the thread's selection unchanged. The fake refuses the same. An accepted continuation needs a run that a provider ended on its usage limit and is an explicit exclusion. |
+
+<!-- /planned:quota-failover-events -->
 
 Each disposable server start waits for the runtime descriptor to report that
 server's assigned port before connecting, including after a restart.

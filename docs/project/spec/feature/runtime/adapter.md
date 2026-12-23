@@ -126,6 +126,15 @@ its features require.
 | Capability | Neutral contract |
 | --- | --- |
 | Changing a live session's selection (`change_selection`) | Optional live capability (`Capability::ChangeSelection`; default `RuntimeAdapter::set_selection` returns `Err(RuntimeError::MissingCapability)`). Takes a session reference and a complete selection: provider instance, model and options. Sets them together on the session, keeping its identity and conversation; the runtime decides from which turn they apply and hands the conversation over, between providers too. A selection that this session can never take is `RuntimeError::Refused`. Any other failure, such as a runtime that refuses another provider while a run is active, leaves the session as it was, and the same selection can be set again later. The adapter starts no turn and retries nothing (`project/instrukt/spec/feature/runner/session-continuity`). |
+<!-- planned:quota-failover-events -->
+
+| Capability | Neutral contract |
+| --- | --- |
+| Continuing a run that ended on its quota (`continue_run`) | Optional live capability (`Capability::ContinueRun`; default `RuntimeAdapter::continue_run` returns `Err(RuntimeError::MissingCapability)`). Takes a session reference, the run and a complete selection. The session runs on the selection from then on and the run's work goes on as a new run, without a message to the conversation. The runtime accepts it only while that run is still the last the session executed, so a run is continued once. An observed turn names the input it was handed and, for a continuation, the input whose work it continues, however many continuations lie between; its opening input is that input's text. Failures read as for `change_selection`. |
+| Reporting runs that end on their quota (`capacity_watch`) | Optional live report, for every session of the runtime, of each run that ended on its quota, as the session reference and the same outcome `capacity_outcome` gives. It says when it is reporting and whether runs that ended before may have gone unreported. It reports until it is stopped; one that breaks off returns its cause and can be started again. The default is none. The consumer decides what follows (`project/instrukt/spec/feature/runner/session-continuity`). |
+
+<!-- /planned:quota-failover-events -->
+
 
 
 ## Use cases

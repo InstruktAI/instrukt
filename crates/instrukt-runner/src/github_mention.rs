@@ -372,7 +372,7 @@ pub fn active_turn_provenance(
 
     let Some(active_input_id) = thread
         .active_turn()
-        .and_then(|turn| turn.input_id.as_ref().map(|id| id.as_str()))
+        .and_then(|turn| turn.origin().map(|id| id.as_str()))
     else {
         if has_live_mention {
             return Ok(TurnProvenance::UnobservableGitHubMention {

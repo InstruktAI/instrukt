@@ -7,6 +7,7 @@ use instrukt_core::capabilities::{Action, Capabilities};
 use instrukt_core::config::{Configuration, Env, RuntimeDeclaration};
 use instrukt_core::home::Home;
 use instrukt_core::ids::SessionRef;
+use jiff::Timestamp;
 use serde::Serialize;
 
 pub use instrukt_runtime::{ExecutionRootCause, RUNTIME_COMMAND_TIMEOUT, SessionState};
@@ -564,29 +565,57 @@ impl<'c> Sessions<'c> {
         Ok(listed)
     }
 
-    pub fn alive(&self, session: &SessionRef) -> Result<Observation, SessionsError> {
+    pub fn alive(
+        &self,
+        session: &SessionRef,
+        now: Timestamp,
+    ) -> Result<Observation, SessionsError> {
+        Ok(self.observe(session, now)?.0)
+    }
+
+    /// The session's state, and whether it waits for a quota: its last run
+    /// ended on one that is still out, and it runs on nothing else yet.
+    pub(crate) fn observe(
+        &self,
+        session: &SessionRef,
+        now: Timestamp,
+    ) -> Result<(Observation, bool), SessionsError> {
         Ok(match self.adapter()?.read_state(session) {
             Ok(thread) => {
-                if matches!(
+                let ended = matches!(
                     thread.state(),
                     SessionState::InputReady | SessionState::EndedFailed
-                ) {
-                    self.record_capacity(session);
-                }
-                Observation::State(thread.state())
+                )
+                .then(|| self.record_capacity(session, now))
+                .flatten();
+                let out = ended.is_some_and(|ended| {
+                    ended.until > now
+                        && thread.provider.as_deref() == Some(ended.instance.as_str())
+                        && thread.model.as_deref() == Some(ended.model.as_str())
+                });
+                (Observation::State(thread.state()), out)
             }
-            Err(RuntimeError::ThreadNotFound { .. }) => Observation::State(SessionState::Gone),
-            Err(e) => Observation::Unobservable(e.to_string()),
+            Err(RuntimeError::ThreadNotFound { .. }) => {
+                (Observation::State(SessionState::Gone), false)
+            }
+            Err(e) => (Observation::Unobservable(e.to_string()), false),
         })
     }
 
     /// Best-effort capacity observation never prevents recording the execution's state.
-    pub fn record_capacity(&self, session: &SessionRef) {
-        if let Err(error) = self.adapter().and_then(|adapter| {
-            crate::agents::observe_capacity(self.home, adapter.as_ref(), session)
-        }) {
-            tracing::warn!(event="execution_capacity_unobserved", %session, %error);
-        }
+    pub fn record_capacity(
+        &self,
+        session: &SessionRef,
+        now: Timestamp,
+    ) -> Option<crate::agents::Exhausted> {
+        self.adapter()
+            .and_then(|adapter| {
+                crate::agents::observe_capacity(self.home, adapter.as_ref(), session, now)
+            })
+            .unwrap_or_else(|error| {
+                tracing::warn!(event="execution_capacity_unobserved", %session, %error);
+                None
+            })
     }
     pub fn model(&self, session: &SessionRef) -> Option<(String, String)> {
         let adapter = match self.adapter() {

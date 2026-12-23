@@ -9,7 +9,7 @@ use crate::keyed::{KeyGuard, RuntimeInvocation};
 use crate::runtime::RuntimeAdapter;
 use crate::sessions::{SessionState, SessionsError};
 use crate::state::{self, RunnerState, StateError};
-use instrukt_core::ids::SessionRef;
+use instrukt_core::ids::{InputId, SessionRef};
 use instrukt_core::state_db::rusqlite::{OptionalExtension, Transaction, params};
 use jiff::Timestamp;
 
@@ -363,6 +363,7 @@ fn pump_inner(
 ) -> Result<(), SessionsError> {
     let gate = gates.mention;
     let task_gate = gates.task;
+    let dispatch = dispatch && !crate::reselection::holds(state, target)?;
     // A claim may have moved after approval selection but before handover.
     state.write::<_,StateError>(|tx| {
         tx.execute("UPDATE runtime_inputs SET state='failed',waiting=0,failure='claim released or replaced before delivery' WHERE runtime=?1 AND session=?2 AND kind='approval' AND state='pending' AND group_id IS NULL AND NOT EXISTS (SELECT 1 FROM approval_attention a JOIN todos t ON t.id=a.todo_id WHERE a.input_id=runtime_inputs.input_id AND t.claim_session=(runtime_inputs.runtime || ':' || runtime_inputs.session))",params![target.runtime.as_str(),target.id.as_str()]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
@@ -541,7 +542,14 @@ fn pump_inner(
         return Ok(());
     }
     let thread = adapter.read_state(target)?;
+    let continuation = thread
+        .recent_turns
+        .last()
+        .and_then(|turn| Some((turn.run_id.as_str(), turn.continues.as_ref()?.as_str())));
     state.write::<_,StateError>(|tx|{
+        if let Some((run, origin)) = continuation {
+            tx.execute("UPDATE runtime_inputs SET entered_run=?3,watch_run=1 WHERE runtime=?1 AND session=?2 AND state='entered' AND dispatch_command_id=?4",params![target.runtime.as_str(),target.id.as_str(),run,origin]).map_err(state::sql(&state::db_path(tx)))?;
+        }
         tx.execute("UPDATE runtime_inputs SET watch_run=0 WHERE runtime=?1 AND session=?2 AND state='entered' AND (entered_run!=?3 OR ?4 OR ?5)",params![target.runtime.as_str(),target.id.as_str(),thread.run_id, matches!(thread.state(),SessionState::Waiting|SessionState::InputReady|SessionState::EndedFailed)&&!thread.interrupted,thread.state()==SessionState::Gone]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
     })?;
     if thread.state() == SessionState::Gone {
@@ -936,6 +944,24 @@ fn revalidate_claims(state: &RunnerState, target: &SessionRef) -> Result<bool, S
         let path=state::db_path(tx);
         tx.execute("UPDATE runtime_inputs AS leader SET retry_blocked=EXISTS (SELECT 1 FROM runtime_inputs member WHERE member.runtime=leader.runtime AND member.session=leader.session AND member.group_id=leader.input_id AND member.kind='approval' AND member.entered_run IS NULL AND NOT EXISTS (SELECT 1 FROM approval_attention a JOIN todos t ON t.id=a.todo_id WHERE a.input_id=member.input_id AND t.claim_session=(member.runtime || ':' || member.session))) WHERE leader.runtime=?1 AND leader.session=?2 AND leader.waiting=1 AND leader.state IN ('selected','accepted')",params![target.runtime.as_str(),target.id.as_str()]).map_err(state::sql(&path))?;
         tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_inputs WHERE runtime=?1 AND session=?2 AND waiting=1 AND retry_blocked=1)",params![target.runtime.as_str(),target.id.as_str()],|r|r.get(0)).map_err(state::sql(&path))
+    })
+}
+
+/// Watches again the input `origin` that a run about to start continues, so
+/// that it counts as live from before that run is seen.
+pub(crate) fn watch_origin(
+    state: &RunnerState,
+    target: &SessionRef,
+    origin: &InputId,
+) -> Result<(), StateError> {
+    state.write(|tx| {
+        tx.execute(
+            "UPDATE runtime_inputs SET watch_run=1
+             WHERE runtime=?1 AND session=?2 AND state='entered' AND dispatch_command_id=?3",
+            params![target.runtime.as_str(), target.id.as_str(), origin.as_str()],
+        )
+        .map_err(state::sql(&state::db_path(tx)))?;
+        Ok(())
     })
 }
 
