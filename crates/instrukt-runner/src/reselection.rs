@@ -376,14 +376,7 @@ fn go_on(
     selection: &AgentSelection,
 ) -> Result<Result<(), RuntimeError>, StateError> {
     let session = &thread.session;
-    let origin = thread
-        .recent_turns
-        .iter()
-        .find(|turn| turn.run_id.as_str() == run)
-        .and_then(|turn| turn.origin());
-    if let Some(origin) = origin {
-        inputs::watch_origin(state, session, origin)?;
-    }
+    inputs::watch_continued(state, thread, run)?;
     Ok(match adapter.continue_run(session, run, selection) {
         // The session moves all the same: what comes next starts on it. When
         // another run has begun since, that one ends first.

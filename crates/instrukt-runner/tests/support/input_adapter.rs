@@ -8,8 +8,8 @@ use instrukt_core::ids::SessionRef;
 use instrukt_core::interfaces::CallerIdentityLookup;
 use instrukt_runtime::{
     Capability, DeliveryRealization, DispatchError, ExecutionRootMode, ExecutionRootStatus,
-    InputObservation, InputState, Presence, ProviderSnapshot, RuntimeAdapter, RuntimeStart,
-    SelectionOperation, SendEvidence, SessionState, Thread,
+    InputObservation, InputState, ObservedTurn, Presence, ProviderSnapshot, RuntimeAdapter,
+    RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread, TurnState,
 };
 use jiff::Timestamp;
 
@@ -18,6 +18,7 @@ pub(crate) struct StubAdapter {
     pub(crate) state: Mutex<SessionState>,
     observe: Mutex<Result<InputState, ()>>,
     pub(crate) sent: Mutex<Vec<String>>,
+    pub(crate) turns: Mutex<Vec<ObservedTurn>>,
 }
 
 impl StubAdapter {
@@ -27,6 +28,7 @@ impl StubAdapter {
             state: Mutex::new(state),
             observe: Mutex::new(observe),
             sent: Mutex::new(Vec::new()),
+            turns: Mutex::new(Vec::new()),
         }
     }
 }
@@ -178,6 +180,14 @@ impl RuntimeAdapter for StubAdapter {
         } else {
             Presence::Present
         };
+        let turns = self
+            .turns
+            .lock()
+            .map_err(|error| instrukt_runtime::RuntimeError::Observation(error.to_string()))?
+            .clone();
+        let active = turns
+            .iter()
+            .find(|turn| matches!(turn.state, TurnState::Active { .. }));
         Ok(Thread {
             session: session.clone(),
             project_id: None,
@@ -191,9 +201,9 @@ impl RuntimeAdapter for StubAdapter {
             settled: false,
             settled_at: None,
             native_status: String::new(),
-            run_id: None,
+            run_id: active.map(|turn| turn.run_id.to_string()),
             activity: None,
-            recent_turns: Vec::new(),
+            recent_turns: turns,
         })
     }
 }

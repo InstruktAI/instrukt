@@ -149,6 +149,20 @@ fn a_runner_that_only_wakes_by_the_minute_has_the_work_go_on_in_its_next_wake() 
 }
 
 #[test]
+fn an_event_whose_continued_run_is_interrupted_is_handed_over_again() {
+    let (r, mut clock) = at_work(&[FIRST, OTHER]);
+    r.runtime.run_out("s1", Some(IN_AN_HOUR));
+    clock.advance(1);
+    r.tick();
+    r.runtime.set_status("s1", "interrupted");
+    clock.advance(1);
+    r.tick();
+    insta::assert_snapshot!(continued(&r.runtime), @"run 1 on claude-opus-5-5 taken");
+    assert_eq!(r.runtime.runs("s1"), 3);
+    assert_eq!(r.runtime.message("s1", 2), r.runtime.message("s1", 0));
+}
+
+#[test]
 fn with_no_choice_left_the_session_waits_and_goes_on_before_what_was_sent_meanwhile() {
     let (r, mut clock) = at_work(&[FIRST]);
     r.runtime.run_out("s1", Some(IN_AN_HOUR));
