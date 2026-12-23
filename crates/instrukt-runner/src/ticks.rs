@@ -8,6 +8,7 @@ use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
+use crate::role_choices::RoleChoices;
 use crate::state::{self, RunnerState, StateError};
 
 /// No wake-up for this long is worth a warning.
@@ -38,35 +39,47 @@ pub fn last_wakeup(state: &RunnerState) -> Result<Option<Timestamp>, StateError>
     Ok(last.flatten())
 }
 
-/// Records a wake-up at `now`, preserving `last_sweep_at`.
+/// Records a wake-up at `now`, leaving the rest of the row as it is.
 pub fn record_wakeup(state: &RunnerState, now: Timestamp) -> Result<(), StateError> {
-    record_wakeup_with_events(state, now, &[]).map(|_| ())
+    record_wakeup_with_events(state, now, &[], None).map(|_| ())
 }
 
-/// Records a wake-up at `now` (preserving `last_sweep_at`) and appends every
-/// event in `envelopes` to the local event log inside the same write
-/// transaction. Returns the number of newly appended events.
+/// Records a wake-up at `now` and appends every event in `envelopes` to the
+/// local event log inside the same write transaction, with one more for each
+/// role whose choices differ from those `choices` finds recorded. Returns the
+/// number of newly appended events.
 pub(crate) fn record_wakeup_with_events(
     state: &RunnerState,
     now: Timestamp,
     envelopes: &[crate::events::EventEnvelope],
+    choices: Option<&RoleChoices>,
 ) -> Result<usize, StateError> {
     state.write(|tx| {
         let path = state::db_path(tx);
-        let existing_sweep: Option<String> = tx
-            .query_row("SELECT last_sweep_at FROM wakeups", [], |row| row.get(0))
+        let earlier: Option<Option<String>> = tx
+            .query_row("SELECT role_choices FROM wakeups", [], |row| row.get(0))
             .optional()
-            .map_err(state::sql(&path))?
-            .flatten();
-        tx.execute("DELETE FROM wakeups", [])
             .map_err(state::sql(&path))?;
-        tx.execute(
-            "INSERT INTO wakeups (last_at, last_sweep_at) VALUES (?1, ?2)",
-            params![now.to_string(), existing_sweep],
-        )
+        let changes = choices
+            .map(|choices| choices.changes(earlier.as_ref().map(Option::as_deref), now))
+            .transpose()
+            .map_err(|error| state::invalid(&path, error))?
+            .unwrap_or_default();
+        let at = now.to_string();
+        if earlier.is_some() {
+            tx.execute(
+                "UPDATE wakeups SET last_at=?1, role_choices=coalesce(?2, role_choices)",
+                params![at, changes.record],
+            )
+        } else {
+            tx.execute(
+                "INSERT INTO wakeups (last_at, role_choices) VALUES (?1, ?2)",
+                params![at, changes.record],
+            )
+        }
         .map_err(state::sql(&path))?;
         let mut appended = 0usize;
-        for envelope in envelopes {
+        for envelope in envelopes.iter().chain(&changes.envelopes) {
             if crate::event_log::record_on(tx, envelope, crate::transport::EventScope::Local, now)?
                 == crate::events::AppendOutcome::Appended
             {
@@ -94,24 +107,22 @@ pub fn last_sweep(state: &RunnerState) -> Result<Option<Timestamp>, StateError> 
     Ok(last.flatten())
 }
 
-/// Records a completed safety sweep at `at`, preserving `last_at`.
+/// Records a completed safety sweep at `at`, leaving the rest of the row as
+/// it is.
 pub fn record_sweep(state: &RunnerState, at: Timestamp) -> Result<(), StateError> {
     state.write(|tx| {
         let path = state::db_path(tx);
-        let existing_last: Option<String> = tx
-            .query_row("SELECT last_at FROM wakeups", [], |row| row.get(0))
-            .optional()
+        let at = at.to_string();
+        let updated = tx
+            .execute("UPDATE wakeups SET last_sweep_at=?1", [&at])
             .map_err(state::sql(&path))?;
-        tx.execute("DELETE FROM wakeups", [])
+        if updated == 0 {
+            tx.execute(
+                "INSERT INTO wakeups (last_at, last_sweep_at) VALUES (?1, ?1)",
+                [&at],
+            )
             .map_err(state::sql(&path))?;
-        tx.execute(
-            "INSERT INTO wakeups (last_at, last_sweep_at) VALUES (?1, ?2)",
-            params![
-                existing_last.unwrap_or_else(|| at.to_string()),
-                at.to_string(),
-            ],
-        )
-        .map_err(state::sql(&path))?;
+        }
         Ok(())
     })
 }

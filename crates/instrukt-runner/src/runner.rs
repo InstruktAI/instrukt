@@ -1282,6 +1282,10 @@ fn event_platform(
             cx.home,
             state,
             wakeup,
+            cx.wiring
+                .work
+                .as_ref()
+                .map(|work| Arc::clone(&work.bindings)),
             Some(consumers::OperatorAlertDelivery {
                 env: cx.env.clone(),
                 company: cx.wiring.company.clone(),
@@ -1476,7 +1480,8 @@ fn wake(
     let sweep = ticks::sweep_due(ticks::last_sweep(state)?, now, cadence, service_start);
     let scheduled_envelopes =
         scheduled_company_procedure_envelopes(cx.home, admitted, previous, now, cx.tz)?;
-    ticks::record_wakeup_with_events(state, now, &scheduled_envelopes)?;
+    let choices = crate::role_choices::RoleChoices::observe(cx.home, admitted)?;
+    ticks::record_wakeup_with_events(state, now, &scheduled_envelopes, choices.as_ref())?;
     let dispatch_cx = DispatchContext {
         invocation,
         home: cx.home,
@@ -1787,11 +1792,16 @@ fn deliver(
     now: Timestamp,
     invocation: &crate::keyed::RuntimeInvocation,
 ) -> Result<(), RunnerError> {
+    let runtime = Configuration::load_global(cx.home)?.runner_runtime()?;
+    let adapter = cx.wiring.runtimes.adapter(runtime.name(), cx.env)?;
+    // Before anything is handed over: a message would start a run on what the
+    // session is to leave, and a runtime can refuse a change during a run.
+    if let Err(error) = crate::reselection::apply(invocation, adapter.as_ref(), now) {
+        tracing::warn!(event = "session_selection_failed", %error);
+    }
     if let Err(error) = standing::deliver_pending(invocation, cx.env, &cx.wiring.runtimes, now) {
         tracing::warn!(event="standing_delivery_failed",error=%error);
     }
-    let runtime = Configuration::load_global(cx.home)?.runner_runtime()?;
-    let adapter = cx.wiring.runtimes.adapter(runtime.name(), cx.env)?;
     if let Err(error) = crate::_attention::approvals(invocation, adapter.as_ref(), now) {
         tracing::warn!(event="approval_attention_failed",error=%error);
     }

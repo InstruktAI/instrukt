@@ -2,6 +2,8 @@
 //! runner's work interfaces, workflow's evidence read and core's todo
 //! existence.
 
+use std::collections::BTreeMap;
+
 use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, TodoSlug};
 use instrukt_core::interfaces::{
     InterfaceError, TodoExistence, TodoTargetRecord, TodoTargetWorkspace,
@@ -10,10 +12,11 @@ use instrukt_runner::interfaces::{
     ActiveSessionBinding, ActiveTaskBinding, ActiveTodoSummary, AssignmentKind, AutomaticHolds,
     ClaimOutcome, Claimant, Claims, ConfirmedMentionHandover, FleetRecord, HoldCause,
     MentionStandingMap, OpenWorkSessions, Pickup, PickupCandidate, ProjectRef, Reflection,
-    ReflectionPass, ReflectionReport, RefreshedMention, RetentionPurge, SessionBinding,
-    SessionBindings, SessionOwner, TaskFirings, TaskOccurrenceStanding, TodoKind,
-    WorkInterfaceError,
+    ReflectionPass, ReflectionReport, RefreshedMention, RetentionPurge, RoleSession,
+    SessionBinding, SessionBindings, SessionOwner, TaskFirings, TaskOccurrenceStanding,
+    TaskPreparerStatus, TodoKind, WorkInterfaceError,
 };
+use instrukt_runner::standing::BindingHome;
 use jiff::Timestamp;
 
 use super::_envelope::ShownStatus;
@@ -348,6 +351,41 @@ fn replacement_todo(s: &Session<'_>, key: &str) -> Result<TodoSlug, WorkError> {
         ));
     }
     Ok(todo)
+}
+
+/// The sessions the runner drives `record` with, none once it is delivered or
+/// withdrawn.
+fn record_role_sessions(record: &TodoRecord, project: &ProjectSlug) -> Vec<RoleSession> {
+    if matches!(record.status, TodoStatus::Delivered | TodoStatus::Removed) {
+        return Vec::new();
+    }
+    let drivers: BTreeMap<&RoleName, &SessionRef> = record
+        .bindings
+        .iter()
+        .filter(|b| b.attempt.assignment == AssignmentKind::Driver && b.attempt.failed_at.is_none())
+        // A later attempt of the role takes the place of an earlier one.
+        .filter_map(|b| Some((&b.role, b.session.as_ref()?)))
+        .collect();
+    let mut found: Vec<(RoleName, SessionRef)> = drivers
+        .into_iter()
+        .map(|(role, session)| (role.clone(), session.clone()))
+        .collect();
+    if record.kind == TodoKind::Task
+        && let TaskPreparerStatus::Resolved {
+            session,
+            role: Some(role),
+        } = super::_tasks::resolve_task_preparer(record, None)
+    {
+        found.push((role, session));
+    }
+    found
+        .into_iter()
+        .map(|(role, session)| RoleSession {
+            session,
+            role,
+            home: BindingHome::Project(project.clone()),
+        })
+        .collect()
 }
 
 impl SessionBindings for Work {
@@ -738,6 +776,16 @@ impl SessionBindings for Work {
             })
         })
         .transpose()
+    }
+
+    fn role_sessions(&self) -> Result<Vec<RoleSession>, WorkInterfaceError> {
+        let mut sessions = Vec::new();
+        for project in _store::open_projects(&self.home)? {
+            for item in _store::read_items(&self.home, &project)? {
+                sessions.extend(record_role_sessions(&item.record, &project));
+            }
+        }
+        Ok(sessions)
     }
 
     fn check_dispatch_replacement(
@@ -1430,11 +1478,15 @@ pub(crate) fn to_evidence_with_gate(
 mod tests {
     use std::convert::Infallible;
 
-    use instrukt_runner::interfaces::TodoKind;
+    use instrukt_core::ids::{RoleName, SessionRef};
+    use instrukt_runner::interfaces::{AssignmentKind, TodoKind};
 
-    use super::{ShownStatus, waits_on_person};
+    use super::super::_model::Binding;
+    use super::super::_tasks::tests::{released_child_binding, task_record};
+    use super::{ShownStatus, record_role_sessions, waits_on_person};
     use crate::evidence::{
-        PreparationReview, ReviewVerdict, StampFact, TodoEvidence, TodoStatus, artifact_names,
+        Actor, PreparationReview, ReviewVerdict, StampFact, TodoEvidence, TodoStatus,
+        artifact_names,
     };
     use crate::workflow::_testing::{digest, todo};
     use crate::workflow::waiting_for_human_approval;
@@ -1518,5 +1570,52 @@ mod tests {
             .build();
         assert!(waits(&reviewed));
         assert!(!waits(&todo(TodoKind::Feature).build()));
+    }
+
+    fn bound(role: &str, session: &str, assignment: AssignmentKind) -> Binding {
+        let mut binding = released_child_binding(SessionRef::parse(session).unwrap());
+        binding.role = RoleName::parse(role).unwrap();
+        binding.attempt.assignment = assignment;
+        binding
+    }
+
+    #[test]
+    fn a_todos_own_sessions_follow_their_roles_and_the_workers_it_delegated_to_do_not() {
+        let mut change = task_record(
+            Actor::Session(SessionRef::parse("t3:lead").unwrap()),
+            vec![
+                bound("todo-owner", "t3:first-lead", AssignmentKind::Driver),
+                bound("builder", "t3:builder", AssignmentKind::Child),
+                bound("todo-owner", "t3:lead", AssignmentKind::Driver),
+            ],
+        );
+        change.kind = TodoKind::Change;
+        let preparer = SessionRef::parse("t3:preparer").unwrap();
+        let task = task_record(
+            Actor::Session(preparer.clone()),
+            vec![
+                bound("todo-owner", "t3:lead", AssignmentKind::Driver),
+                released_child_binding(preparer),
+            ],
+        );
+        let mut delivered = change.clone();
+        delivered.status = TodoStatus::Delivered;
+        let followed = [change, task, delivered].map(|record| {
+            record_role_sessions(&record, &record.project)
+                .iter()
+                .map(|held| format!("{} {}", held.role, held.session))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            followed,
+            [
+                vec!["todo-owner t3:lead".to_owned()],
+                vec![
+                    "todo-owner t3:lead".to_owned(),
+                    "task-preparer t3:preparer".to_owned()
+                ],
+                vec![],
+            ]
+        );
     }
 }

@@ -335,6 +335,7 @@ impl EventCatalog {
         declarations.push(super::DeadLettered::declaration());
         declarations.push(super::EventLost::declaration());
         declarations.push(super::ReleaseHeld::declaration());
+        declarations.push(super::AgentsReconfigured::declaration());
         declarations.extend(crate::maintenance::declarations());
         declarations.push(super::OperatorAttentionNeeded::declaration());
         declarations.push(super::OperatorAttentionRequested::declaration());

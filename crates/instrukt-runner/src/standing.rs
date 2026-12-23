@@ -1,4 +1,5 @@
 //! Resolve durably accepted procedure responsibilities and hand over retained events.
+mod _choice;
 mod _platform;
 mod _wait;
 use crate::inputs::{self, Entry, InputKind, InputOutcome, Intent};
@@ -6,6 +7,7 @@ use crate::keyed::{self, RuntimeInvocation};
 use crate::runtime::{Presence, RuntimeAdapter, RuntimeAssignment, RuntimeStart};
 use crate::sessions::{SessionState, SessionsError};
 use crate::state::{self, RunnerState, StateError};
+pub(crate) use _choice::{current_candidates, role_sessions};
 pub(crate) use _platform::{ensure_platform_dir, prepare_platform_dir};
 pub(crate) use _wait::observe_waiting;
 pub use _wait::{
@@ -1591,16 +1593,13 @@ fn prepare_successor(
     cx: Successor<'_>,
 ) -> Result<(RuntimeStart, Vec<Pending>), SessionsError> {
     let prefix = loader(state.home(), cx.current, cx.home, cx.subject)?;
-    let config = execution_config(state.home(), cx.home, cx.root)?;
-    let home_order = crate::agents::home_order(state.home(), cx.home)?;
-    let asked = asked_envelopes(state, cx.responsibility)?;
-    let makers = review_makers(cx.root, asked.iter().map(String::as_str));
-    let candidates = standing_candidates(
-        &config,
+    let candidates = _choice::candidates_in(
+        state,
         adapter,
+        cx.responsibility,
         cx.current.role.as_deref(),
-        home_order.as_deref(),
-        &makers,
+        cx.home,
+        cx.root,
     )?;
     let selection = Some(crate::agents::select(
         state.home(),
@@ -1633,6 +1632,7 @@ fn prepare_successor(
         tx.execute("INSERT INTO procedure_generations(responsibility,generation,semantic_key,session,declaration,request,terminal) SELECT responsibility,generation,semantic_key,coalesce(session,?3),declaration,request,?2 FROM procedure_responsibilities WHERE responsibility=?1",params![cx.responsibility,cx.now.to_string(),cx.old_session.to_string()]).map_err(state::sql(&path))?;
         settle_terminal(tx)?;
         tx.execute("UPDATE procedure_activations SET state='pending',failure=NULL WHERE EXISTS (SELECT 1 FROM standing_deliveries d JOIN runtime_inputs i ON i.input_id=d.input_id AND (i.runtime || ':' || i.session)=d.target WHERE d.event_id=procedure_activations.event_id AND d.procedure=procedure_activations.procedure AND d.exact_home=procedure_activations.exact_home AND d.responsibility=?1 AND d.target=?2 AND i.state IN ('pending','selected','accepted'))",params![cx.responsibility,cx.old_session.to_string()]).map_err(state::sql(&path))?;
+        crate::reselection::discard_in(tx, cx.old_session)?;
         inputs::close_unowned_events_on_succession(tx, cx.old_session, cx.responsibility)?;
         tx.execute("UPDATE runtime_inputs SET state='failed',waiting=0,failure='target closed before observed consumption; standing events retained for successor, other input retains terminal failure' WHERE runtime=?1 AND session=?2 AND state IN ('pending','selected','accepted')",params![cx.old_session.runtime.as_str(),cx.old_session.id.as_str()]).map_err(state::sql(&path))?;
         tx.execute("UPDATE standing_deliveries SET state='pending',target=NULL,input_id=NULL WHERE responsibility=?1 AND EXISTS (SELECT 1 FROM procedure_activations a WHERE a.event_id=standing_deliveries.event_id AND a.procedure=standing_deliveries.procedure AND a.exact_home=standing_deliveries.exact_home AND a.state='pending')",[cx.responsibility]).map_err(state::sql(&path))?;

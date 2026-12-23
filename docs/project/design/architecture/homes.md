@@ -76,6 +76,17 @@ consumer for delivery
 (`project/instrukt/spec/feature/runner/host-resource-admission`,
 `project/instrukt/spec/domain/runner`).
 
+<!-- planned:reselect-sessions-on-agents-change -->
+
+**What a running session runs on.** A change of a role's choices is a fact,
+announced as an event in the transaction that records the new choices. The
+runner's input log holds it for each session until the runtime took it, and
+the runner's delivery applies it. No other schedule, queue or table takes part
+(`project/instrukt/spec/feature/configuration/agent-selection`,
+`project/instrukt/spec/feature/runner/session-continuity`).
+
+<!-- /planned:reselect-sessions-on-agents-change -->
+
 ### No home yet
 
 A change that needs one of these returns it to its dispatcher as an architecture gap.

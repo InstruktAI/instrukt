@@ -287,6 +287,14 @@ pub struct SessionOwner {
     pub worktree: Option<std::path::PathBuf>,
 }
 
+/// A session instrukt runs for a role, and the home it runs that role in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleSession {
+    pub session: SessionRef,
+    pub role: RoleName,
+    pub home: crate::standing::BindingHome,
+}
+
 /// Reading and writing per-todo, per-role session bindings
 /// (`session-continuity`, "Identity and reuse"). Reuse is a lookup of the
 /// binding followed by `alive`; brief similarity is not identity.
@@ -321,6 +329,12 @@ pub trait SessionBindings: Send + Sync {
         &self,
         session: &SessionRef,
     ) -> Result<Option<SessionOwner>, WorkInterfaceError>;
+
+    /// The sessions the runner drives open todos with: each todo's current
+    /// session per role, a released one included because it is resumed, and
+    /// the session that prepared a task and runs its occurrences. A worker a
+    /// session delegated to is not among them.
+    fn role_sessions(&self) -> Result<Vec<RoleSession>, WorkInterfaceError>;
 
     /// Check that work still owns the stopped assignment before starting a replacement.
     fn check_dispatch_replacement(
@@ -1476,6 +1490,11 @@ pub trait CompanyPorts: Send + Sync {
     ) -> Result<(), CompanyError> {
         Ok(())
     }
+    /// The sessions that hold a company conversation, with the role each runs.
+    fn role_sessions(
+        &self,
+        home: &instrukt_core::home::Home,
+    ) -> Result<Vec<RoleSession>, CompanyError>;
     /// Sweeps enabled company inbound email responders through their declared
     /// mailbox MCP servers on the runner's sweep cadence.
     fn sweep_email_responders(

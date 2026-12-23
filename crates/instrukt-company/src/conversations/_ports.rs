@@ -523,6 +523,14 @@ impl CompanyPorts for AlertPorts {
     fn status(&self, _: &Home, _: Timestamp) -> Result<serde_json::Value, CompanyError> {
         Err(CompanyError("status is not served by alert ports".into()))
     }
+    fn role_sessions(
+        &self,
+        _: &Home,
+    ) -> Result<Vec<instrukt_runner::interfaces::RoleSession>, CompanyError> {
+        Err(CompanyError(
+            "conversation sessions are not served by alert ports".into(),
+        ))
+    }
     fn admitted_proposal(
         &self,
         _: &Home,
@@ -648,6 +656,14 @@ impl instrukt_runner::interfaces::CompanyPorts for Ports {
             },
         )
         .map_err(CompanyError)
+    }
+
+    fn role_sessions(
+        &self,
+        home: &Home,
+    ) -> Result<Vec<instrukt_runner::interfaces::RoleSession>, CompanyError> {
+        super::_store::role_sessions(&instrukt_runner::state::RunnerState::new(home))
+            .map_err(company_error)
     }
 
     fn maintain_conversations(

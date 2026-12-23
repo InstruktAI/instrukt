@@ -774,6 +774,21 @@ outside transactions; the fixed target and selected input commit before send.
 A lost acknowledgement can repeat input and remains distinguishable from
 confirmed acceptance. Domain completion is not an input state.
 
+<!-- planned:reselect-sessions-on-agents-change -->
+
+A `runtime_inputs` row of kind `selection` is no message: it holds the change
+of a role's choices waiting for the target session
+(`project/instrukt/spec/feature/runner/session-continuity`). Its content names
+the session's role, its home, the standing responsibility if it holds one, and
+the run during which the runtime last refused the change. It holds no
+selection, since that is chosen when the change is made. It stays outside the
+waiting slot, batches, delivery bounds and succession transfer above. A made
+change is `entered`, a change the session can never take is `set_aside`, and
+the row of a session that is gone or succeeded is removed. At most one waits
+for a session once its changes were read.
+
+<!-- /planned:reselect-sessions-on-agents-change -->
+
 Native children have no observation/parent-wake table. `session_bindings`
 retains reservation, native child identity, role/workspace facts and release
 history. Their native parent link, status delivery and ending belong to the
@@ -1005,11 +1020,28 @@ the developer was notified. Key: `(project, todo_id)`. Columns: `project`,
 `todo_id`, `session`, `notified`, `occurrence` (the failed run the hold was
 set for).
 
+<!-- planned-change:reselect-sessions-on-agents-change -->
+
 **`wakeups`** — one row: `last_at`, the last wake-up, and `last_sweep_at`
 (added in schema migration 55; nullable RFC 3339 UTC timestamp of this
 computer's last completed GitHub source sweep, `NULL` before any sweep
 completes; `project/instrukt/spec/domain/runner`, Change notices and the
 sweep).
+
+<!-- change:reselect-sessions-on-agents-change -->
+
+**`wakeups`** — one row: `last_at`, the last wake-up, and `last_sweep_at`
+(added in schema migration 55; nullable RFC 3339 UTC timestamp of this
+computer's last completed GitHub source sweep, `NULL` before any sweep
+completes; `project/instrukt/spec/domain/runner`, Change notices and the
+sweep), and `role_choices` (added in schema migration 71;
+nullable JSON object holding, for ordinary starts and each company home, one
+SHA-256 digest of each role's effective choices as the last wake-up read them,
+`NULL` before any were recorded;
+`project/instrukt/spec/feature/configuration/agent-selection`, A change of a
+role's choices).
+
+<!-- /planned-change:reselect-sessions-on-agents-change -->
 
 **`outside_call_counts`** — runner-owned authoritative per-home outside-call
 counts (`project/instrukt/spec/domain/runner`, Outside call count;

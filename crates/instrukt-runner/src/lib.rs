@@ -82,6 +82,8 @@ mod _mention_dispatch;
 mod _task_dispatch;
 mod _task_interfaces;
 pub mod inputs;
+mod reselection;
+mod role_choices;
 
 pub use _attention::deliver_approval_attention;
 

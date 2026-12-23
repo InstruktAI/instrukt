@@ -4,6 +4,7 @@
 //! repeat dropping. A reaction is acknowledged after it succeeds.
 
 mod _activation;
+mod _agents_reconfigured;
 mod _change_notices;
 mod _conversation_host;
 mod _keyed;
@@ -28,6 +29,7 @@ use crate::transport::{EventScope, EventTransport, TransportError};
 
 pub(crate) use _activation::consumer as activation_consumer;
 pub(crate) use _activation::{ACTIVATION_CONSUMER, REPLACEABLE, end_replaceable, subscriptions};
+pub(crate) use _agents_reconfigured::consumer as agents_reconfigured_consumer;
 pub(crate) use _change_notices::{
     ChangeNoticeBox, ProjectNotices, consumer as change_notices_consumer,
 };
@@ -52,6 +54,7 @@ pub(crate) fn runner_consumers(
     home: &instrukt_core::home::Home,
     state: &RunnerState,
     wakeup: tokio::sync::mpsc::Sender<()>,
+    work: Option<Arc<dyn crate::interfaces::SessionBindings>>,
     alert_delivery: Option<OperatorAlertDelivery>,
     notices: ChangeNoticeBox,
     include_hosted_connectors: bool,
@@ -59,7 +62,8 @@ pub(crate) fn runner_consumers(
     let company = alert_delivery.as_ref().and_then(|d| d.company.clone());
     let mut list = vec![
         activation_consumer(home, state, wakeup.clone())?,
-        review_delivery_consumer(state, wakeup)?,
+        review_delivery_consumer(state, wakeup.clone())?,
+        agents_reconfigured_consumer(home, state, wakeup, work, company.clone())?,
         operator_alert_consumer(home, alert_delivery)?,
         change_notices_consumer(home, notices)?,
     ];
@@ -68,6 +72,19 @@ pub(crate) fn runner_consumers(
     }
     Ok(list)
 }
+
+/// Has the run loop deliver what a reaction retained. A retained entry waits
+/// for the next invocation when no run loop is left to hear it.
+fn signal_wakeup(wakeup: &tokio::sync::mpsc::Sender<()>, consumer: &str) {
+    if let Err(tokio::sync::mpsc::error::TrySendError::Closed(())) = wakeup.try_send(()) {
+        tracing::debug!(
+            event = "consumer_wakeup_unheard",
+            consumer,
+            "retained inputs remain durable for the next invocation"
+        );
+    }
+}
+
 pub const MAX_HANDLING_ATTEMPTS: u32 = 3;
 /// How long an attempt may run without an outcome before its message is
 /// offered again.
@@ -393,7 +410,15 @@ fn activation_runtime(
         state.clone(),
         Arc::new(EventTransport::from_config(config)?),
         computer.as_str(),
-        runner_consumers(home, &state, wakeup, None, ChangeNoticeBox::default(), true)?,
+        runner_consumers(
+            home,
+            &state,
+            wakeup,
+            None,
+            None,
+            ChangeNoticeBox::default(),
+            true,
+        )?,
     )?)
 }
 
@@ -534,7 +559,15 @@ pub(crate) fn inspect(
             state.clone(),
             Arc::clone(&transport),
             computer.as_str(),
-            runner_consumers(home, &state, wakeup, None, ChangeNoticeBox::default(), true)?,
+            runner_consumers(
+                home,
+                &state,
+                wakeup,
+                None,
+                None,
+                ChangeNoticeBox::default(),
+                true,
+            )?,
         )?;
         for (consumer, gate, scope) in runtime.readers() {
             let slot = scope_slot(scope);
@@ -714,6 +747,7 @@ mod tests {
             &state,
             tx.clone(),
             None,
+            None,
             ChangeNoticeBox::default(),
             false,
         )
@@ -725,8 +759,16 @@ mod tests {
             "one-shot tick must not attach website-chat-reply consumer"
         );
 
-        let run_list = runner_consumers(&home, &state, tx, None, ChangeNoticeBox::default(), true)
-            .expect("run consumers");
+        let run_list = runner_consumers(
+            &home,
+            &state,
+            tx,
+            None,
+            None,
+            ChangeNoticeBox::default(),
+            true,
+        )
+        .expect("run consumers");
         assert!(
             run_list
                 .iter()

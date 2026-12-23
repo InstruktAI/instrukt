@@ -1325,6 +1325,36 @@ pub(crate) fn read_items(home: &Home, project: &ProjectSlug) -> Result<Vec<Local
     Store::new(home, project).items()
 }
 
+/// The projects with a todo that is neither delivered nor withdrawn.
+pub(crate) fn open_projects(home: &Home) -> Result<Vec<ProjectSlug>, WorkError> {
+    let Some(db) = StateRead::open(home)? else {
+        return Ok(Vec::new());
+    };
+    let sql = StateDbError::sqlite(db.path());
+    let names = db
+        .conn()
+        .prepare("SELECT DISTINCT project FROM todos WHERE status NOT IN (?1, ?2) ORDER BY project")
+        .and_then(|mut query| {
+            query
+                .query_map(
+                    params![
+                        text_of(&TodoStatus::Delivered),
+                        text_of(&TodoStatus::Removed)
+                    ],
+                    |row| row.get::<_, String>(0),
+                )?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(sql)?;
+    names
+        .iter()
+        .map(|name| {
+            ProjectSlug::parse(name)
+                .map_err(|e| StateDbError::invalid(db.path(), e.to_string()).into())
+        })
+        .collect()
+}
+
 /// Local items of `project`, read through an inspection snapshot: without the
 /// writer lock, and with older state brought forward in memory only, so the
 /// file stays as found; no database yet is empty state.

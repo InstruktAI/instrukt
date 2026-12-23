@@ -1143,6 +1143,7 @@ fn v63_upgrade_retires_unbound_drivers_migrates_bound_driver_and_preserves_resum
              DROP TABLE IF EXISTS github_surface_cursors;
              CREATE TABLE github_mention_cursors (todo_id TEXT NOT NULL REFERENCES todos (id) ON DELETE CASCADE, scope_key TEXT NOT NULL, target_number INTEGER NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (todo_id, scope_key));
              CREATE TABLE review_input_cursors (project TEXT NOT NULL, pull_request INTEGER NOT NULL, scope_key TEXT NOT NULL, last_comment_key TEXT NOT NULL, last_comment_at TEXT NOT NULL, PRIMARY KEY (project, pull_request, scope_key));
+             ALTER TABLE wakeups DROP COLUMN role_choices;
              PRAGMA user_version = 62;",
         )
         .unwrap();
