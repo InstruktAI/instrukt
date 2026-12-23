@@ -21,12 +21,20 @@ concurrency cap, and declared blind spots (`sdlc/policy/live-verification`).
 
 ### System archetypes and cheapest honest oracles
 
+<!-- planned-change:retire-pre-merge-macos-verification -->
 | Surface Class | Real Surface | Oracle & Tier |
 | --- | --- | --- |
 | Deterministic CLI commands, doc validation, rendering, specs, state migrations | Compiled candidate `instrukt` binary against isolated `TestEnv` | Tier 0 — compiler + real-binary `TestEnv` integration tests and `insta` snapshots (`project/instrukt/policy/testing`); skip separate live `verifier` |
 | Daemon concurrency, SQLite locking, git hooks, release install, relocatable runtime publication | Built candidate binary (`./target/debug/instrukt`), real temp git repo hooks, live `instrukt tick` / `instrukt run`, and isolated relocatable runtime roots | Tier 1/2 — isolated-root live smoke executing the exact built candidate binary and inspecting filesystem, hook, lock, and rendered output effects |
 | Inbound webhooks and company Slack connector | Local loopback webhook receiver and an ephemeral local NATS server as event transport | Tier 1/2 — isolated-root smoke with candidate binary + an ephemeral local NATS server and signed webhook payloads (or org sandbox Slack credential pool when exercising live Slack delivery) |
 | CI macOS-runner-only behavior (defects or checks that reproduce only on the GitHub-hosted `macos-latest` runner, not locally or on Linux pull-request CI) | GitHub-hosted `macos-latest` runner executing `.github/workflows/macos.yml` at the pushed candidate commit | Tier 1 (localized surface with optional `test_filter` and `stt_timings`) or Tier 2 (full macOS suite sweep) — trusted default-branch `workflow_dispatch` of `.github/workflows/macos.yml` with `candidate_ref` and `candidate_sha` (`execution_host: ci`), audited from GitHub Actions run metadata and run logs |
+<!-- change:retire-pre-merge-macos-verification -->
+| Surface Class | Real Surface | Oracle & Tier |
+| --- | --- | --- |
+| Deterministic CLI commands, doc validation, rendering, specs, state migrations | Compiled candidate `instrukt` binary against isolated `TestEnv` | Tier 0 — compiler + real-binary `TestEnv` integration tests and `insta` snapshots (`project/instrukt/policy/testing`); skip separate live `verifier` |
+| Daemon concurrency, SQLite locking, git hooks, release install, relocatable runtime publication | Built candidate binary (`./target/debug/instrukt`), real temp git repo hooks, live `instrukt tick` / `instrukt run`, and isolated relocatable runtime roots | Tier 1/2 — isolated-root live smoke executing the exact built candidate binary and inspecting filesystem, hook, lock, and rendered output effects |
+| Inbound webhooks and company Slack connector | Local loopback webhook receiver and an ephemeral local NATS server as event transport | Tier 1/2 — isolated-root smoke with candidate binary + an ephemeral local NATS server and signed webhook payloads (or org sandbox Slack credential pool when exercising live Slack delivery) |
+<!-- /planned-change:retire-pre-merge-macos-verification -->
 
 ### Local self-update
 
@@ -136,6 +144,7 @@ browser against the loopback slot.
 
 ### Execution host, isolation primitive, and concurrency
 
+<!-- planned-change:retire-pre-merge-macos-verification -->
 - **Execution host:** `local` by default for local CLI, daemon, hook,
   relocatable-runtime, and loopback webhook/NATS surfaces (Docker-free
   isolated-root execution on the verification host; runs cleanly on
@@ -144,6 +153,13 @@ browser against the loopback slot.
   execution host is `ci`, executing through trusted default-branch
   `workflow_dispatch` of `.github/workflows/macos.yml` (`candidate_ref`,
   `candidate_sha`, optional `test_filter`, and optional `stt_timings`).
+<!-- change:retire-pre-merge-macos-verification -->
+- **Execution host:** `local` by default for local CLI, daemon, hook,
+  relocatable-runtime, and loopback webhook/NATS surfaces (Docker-free
+  isolated-root execution on the verification host; runs cleanly on
+  workstations and inside containerized company workspaces without container
+  privileges).
+<!-- /planned-change:retire-pre-merge-macos-verification -->
 - **Candidate binary:** Build `cargo build -p instrukt-cli` once per candidate
   HEAD and invoke the built candidate executable explicitly
   (`./target/debug/instrukt`), never a `PATH`-resolved installed binary.
@@ -174,6 +190,7 @@ browser against the loopback slot.
     No command deletes the slot directory.
 - **Max parallel concurrency:** 4 isolated slots per host.
 - **Container stack:** None (`verification/Dockerfile.verify` omitted).
+<!-- planned-change:retire-pre-merge-macos-verification -->
 - **CI macOS verification workflow (`.github/workflows/macos.yml`):**
   - **Trusted dispatch and checkout:** `verifier` dispatches
     `.github/workflows/macos.yml` against `--repo <owner>/<repo>` on the
@@ -196,6 +213,8 @@ browser against the loopback slot.
     the run log (`gh run view <run_id> --log`). Candidates that modify the
     workflow follow `sdlc/policy/live-verification` and
     `sdlc/procedure/lifecycle/work/verify` without exception.
+<!-- change:retire-pre-merge-macos-verification -->
+<!-- /planned-change:retire-pre-merge-macos-verification -->
 
 ### External sandbox credential-pool references
 
@@ -217,6 +236,20 @@ browser against the loopback slot.
   Slack API round-trips require org-level sandbox credentials; absent those
   credentials on the execution host, live verification covers up to the signed
   loopback webhook boundary and reports the remote-delivery blind spot.
+<!-- planned:retire-pre-merge-macos-verification -->
+- **Hosted macOS timing and environment:** A failure that appears only on
+  GitHub-hosted `macos-latest` runners, such as a serial test exceeding its
+  nextest deadline on a slower shared runner, is a declared blind spot of
+  live verification before merge, because pull requests stay independent of
+  hosted macOS capacity (`project/instrukt/policy/testing`). After merge,
+  nightly `edge-release` and tagged `release` run the full hosted macOS suite.
+  A failure there is reported as a bug and fixed forward. The escape
+  assessment of such a bug (`sdlc/policy/live-verification`) records
+  `escape-unmodelable` naming this caveat, or `regression-graduated` with a
+  test that fails without a hosted macOS runner.
+  `project/instrukt/policy/reliability-checklist` carries no check that needs
+  a hosted macOS runner.
+<!-- /planned:retire-pre-merge-macos-verification -->
 
 ## See Also
 
