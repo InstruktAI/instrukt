@@ -36,9 +36,9 @@ the `skills` command installs.
   or published asset.
 
 **Green `main` commit**
-: A commit whose latest Linux verification and all applicable macOS checks
-  have succeeded under `project/instrukt/policy/testing`. A required check
-  without evidence leaves the commit unverified.
+: A commit whose latest Linux verification has succeeded under
+  `project/instrukt/policy/testing`. A required check without evidence leaves
+  the commit unverified.
 
 **Release**
 : The published GitHub release of one channel: an immutable `stable` release
@@ -46,9 +46,10 @@ the `skills` command installs.
   carries per-target archives, `SHA256SUMS` and `install.sh`.
 
 **Build**
-: One revision's archives for every supported target. A `stable` release holds
-  one build; the rolling `edge` release holds its current build and the build
-  before it.
+: One revision's archive for a target. A `stable` release holds one
+  revision's build of every supported target. The rolling `edge` release holds,
+  for each target, its current build and the build before it, and its targets
+  can stand at different revisions.
 
 **Edge build identity**
 : `<version>+edge.<sha12>`: the workspace version and the first 12 lowercase
@@ -166,19 +167,23 @@ the `skills` command installs.
 
 - **Root entity:** the release tag: `v<version>` for a `stable` release, `edge`
   for the `edge` release.
-- **Contains:** for each build it holds, an archive per supported target, each
-  holding `instrukt` and `README.md` in one folder named for the archive;
-  `SHA256SUMS`; `install.sh`.
+- **Contains:** the archive of each build it holds, with `instrukt` and
+  `README.md` in one folder named for the archive; `SHA256SUMS`; `install.sh`.
 - **Invariants:**
   - Every build comes from a revision on which every check
-    `project/instrukt/policy/testing` runs for every supported target passed,
-    through the shared build workflow: for a `stable` release the checks
-    `project/instrukt/policy/testing` runs on a tagged revision, and for `edge`
-    a green `main` commit. No archive of any target comes from a revision whose checks for
-    that target did not pass. While any supported target's archive is missing,
-    nothing is published. `SHA256SUMS` has exactly one line for each archive of
-    the release's current build. Only the publication step after the build
-    writes to the repository.
+    `project/instrukt/policy/testing` runs for its target passed, through the
+    shared build workflow. For a `stable` release those are the checks run on a
+    tagged revision. For `edge` a Linux target needs a green `main` commit, and
+    the macOS target needs the full hosted macOS suite on that commit as well.
+    Only the publication step after a build writes to the repository.
+  - A `stable` release is all or nothing: while a check of any supported target
+    has not passed or its archive is missing, nothing is published.
+  - An `edge` target moves on its own evidence. While its checks or build have
+    not passed, it stays at its last published build, and the other targets
+    move without it.
+  - `SHA256SUMS` has exactly one line for each supported target, naming the
+    archive of its current build. Until every supported target has a verified
+    build, no `edge` release is published.
   - A `stable` release's `<version>` equals the workspace version and the
     cockpit skill's `metadata.version` at the tagged commit. It becomes visible,
     and GitHub's latest release, only with all its assets, and is never changed
@@ -191,21 +196,27 @@ the `skills` command installs.
     failed, unfinished or unchecked tip cannot hide an eligible predecessor.
     Missing evidence never counts as success. An unreadable selection fails
     closed. There is no work behind the tag or for an already current build.
-  - Refreshes run serially. Every selected revision requires the full hosted
-    macOS suite under `project/instrukt/policy/testing` and a complete build,
-    including revisions that change only tests or documentation. The current
-    build is the one named by `SHA256SUMS`. An unfinished refresh at the tag
-    still requires verification.
-  - After the suite passes, the refresh confirms the latest Linux result,
-    `main` ancestry and tag order before starting the shared build. Checks,
-    workspace version, archives and publication refer to the selected commit
-    even if `main` advances. A failed check ends the refresh without trying
-    another revision in that run.
+  - Refreshes run serially. `SHA256SUMS` names each target's current build, and
+    a refresh works only on the targets that are not at the selected revision
+    yet. A macOS target left behind catches up in a later refresh, also when
+    the tag and the Linux targets are already at the selected revision.
+  - Linux builds and publishes as soon as a revision is selected, on the `ci`
+    result the selection has just read. The full hosted macOS suite under
+    `project/instrukt/policy/testing` runs beside it on the same revision,
+    including revisions that change only tests or documentation.
+  - After the suite passes and the Linux publication has ended, the refresh
+    confirms the latest Linux result, `main` ancestry and tag order, builds the
+    macOS target and publishes it. Checks, workspace version, archives and
+    publication refer to the selected commit even if `main` advances. A failed
+    check ends that platform's part of the refresh without trying another
+    revision in that run.
+  - A refresh in which any check, build or publication failed, or never got a
+    runner, ends as a failed run, also when other targets were published.
   - **Nightly selection cost** (`sdlc/policy/outside-call-cost`). Between
     scheduled runs, pushes add zero selection calls. Each preparation
-    observes main and the edge tag once. If main is already published,
-    verifying the tag against the manifest costs one release listing read
-    per page of 100 releases, one asset listing and one manifest download,
+    observes main and the edge tag once. If main is already published for every
+    target, verifying the tag against the manifest costs one release listing
+    read per page of 100 releases, one asset listing and one manifest download,
     with zero Actions reads or builds. A matching tag alone cannot skip
     recovery.
   - Otherwise charge one Actions request per page of up to 100 main push
@@ -215,19 +226,31 @@ the `skills` command installs.
     still costs its pages each night. Confirmation repeats the two Git
     observations and checks the manifest again on tag equality. Reads
     grow with pages inspected, never once per commit, target or host.
-    At most one suite and one three-target build run per nightly selection.
-    Incomplete or over-budget evidence stops selection.
-  - The `edge` tag only moves forward along `main`: a revision behind the tagged
-    commit publishes nothing, and the tagged commit itself only completes a
-    refresh that stopped before `SHA256SUMS` named it. The tag moves by a
-    compare-and-swap from the commit the refresh read; a refused swap ends the
-    refresh before any asset a reader uses has changed.
-  - A refresh uploads its build's archives, moves the tag, replaces
-    `install.sh`, then replaces `SHA256SUMS`, which makes the new build current.
-    During that replacement `SHA256SUMS` is briefly absent and an install
-    refuses. Once `SHA256SUMS` names the new build, archives of every build
-    other than it and the build the replaced `SHA256SUMS` named are removed. A
-    refresh that finds `SHA256SUMS` already naming its build changes nothing.
+    At most one suite, one build of the Linux targets and one build of the
+    macOS target run per nightly selection. While macOS stays behind, each
+    refresh runs its suite again. Incomplete or over-budget evidence stops
+    selection.
+  - The `edge` tag marks the newest revision any target was published from; it
+    does not say where a particular target stands. It only moves forward along
+    `main`: a revision behind the tagged commit publishes nothing, and at the
+    tagged commit itself only the targets `SHA256SUMS` names at another build
+    move. The tag moves by a compare-and-swap from the commit the refresh read;
+    a refused swap ends the publication before any asset a reader uses has
+    changed.
+  - A publication uploads the archives of the targets it moves, moves the tag,
+    replaces `install.sh`, then replaces `SHA256SUMS`, which makes the new
+    builds current. The line and the archives of a target it does not move stay
+    as they were published. `install.sh` comes from the newest published
+    revision, so it installs every archive `SHA256SUMS` names, including those
+    of older revisions.
+  - During the replacement `SHA256SUMS` is briefly absent and an install
+    refuses. A copy, `SHA256SUMS.next`, is on the release for that time, so a
+    publication that stopped there loses no target's line and the next one
+    completes it from the copy.
+  - Once `SHA256SUMS` names the new builds, the archives of each moved target
+    other than its new one and the one it replaced are removed. A publication
+    that finds every target it may move already at its build changes nothing,
+    so a rebuilt archive never replaces a published one.
 - **Identifier:** the release tag.
 - **Lifecycle:** a version tag publishes one `stable` release. The first
   complete `edge` build, nightly or dispatched, creates `edge` and subsequent

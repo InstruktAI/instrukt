@@ -128,7 +128,7 @@ fn remote_ancestry_proof_elides_equality_compares_and_matches_ledger() -> Result
     std::fs::write(&target_bin, stub_binary(&local_id, &env.path("local.log")))?;
     std::fs::set_permissions(&target_bin, std::fs::Permissions::from_mode(0o755))?;
 
-    // Publish equal-commit edge B with main == B: both compares are elided (only 2 ref reads!).
+    // Publish equal-commit edge B with main == B: both compares are elided (only the main ref is read).
     let rejoin_id = format!("0.1.0+edge.{sha_b12}");
     publish_edge_release(
         &fake,
@@ -136,15 +136,6 @@ fn remote_ancestry_proof_elides_equality_compares_and_matches_ledger() -> Result
         sha_b12,
         &stub_binary(&rejoin_id, &env.path("rejoin.log")),
         "2030-01-01T11:30:00Z",
-    )?;
-    fake.respond_once(
-        "GET",
-        &format!("/repos/{RELEASE_REPOSITORY}/git/ref/tags/edge"),
-        CannedResponse {
-            status: 200,
-            headers: vec![],
-            body: serde_json::json!({ "object": { "sha": sha_b, "type": "commit" } }),
-        },
     )?;
     fake.respond_once(
         "GET",
@@ -166,7 +157,7 @@ fn remote_ancestry_proof_elides_equality_compares_and_matches_ledger() -> Result
         .count() as u64;
     let release_reqs = reqs.len() as u64 - ancestry_reqs;
     assert_eq!(
-        ancestry_reqs, 2,
+        ancestry_reqs, 1,
         "equality must elide both compare requests"
     );
     assert_eq!(
@@ -259,15 +250,6 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
     // (local.B vs older edge.A -> settles ETag on A with no downgrade).
     fake.respond_once(
         "GET",
-        &format!("/repos/{RELEASE_REPOSITORY}/git/ref/tags/edge"),
-        CannedResponse {
-            status: 200,
-            headers: vec![],
-            body: serde_json::json!({ "object": { "sha": sha_a, "type": "commit" } }),
-        },
-    )?;
-    fake.respond_once(
-        "GET",
         &format!("/repos/{RELEASE_REPOSITORY}/git/ref/heads/main"),
         CannedResponse {
             status: 200,
@@ -277,11 +259,11 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
     )?;
     fake.respond_once(
         "GET",
-        &format!("/repos/{RELEASE_REPOSITORY}/compare/{sha_a}...{sha_b}"),
+        &format!("/repos/{RELEASE_REPOSITORY}/compare/{sha_a12}...{sha_b}"),
         CannedResponse {
             status: 200,
             headers: vec![],
-            body: serde_json::json!({ "status": "ahead" }),
+            body: serde_json::json!({ "status": "ahead", "base_commit": { "sha": sha_a } }),
         },
     )?;
     fake.respond_once(
@@ -290,7 +272,7 @@ fn local_build_failed_tip_and_multiple_projects_match_independent_ledgers() -> R
         CannedResponse {
             status: 200,
             headers: vec![],
-            body: serde_json::json!({ "status": "behind" }),
+            body: serde_json::json!({ "status": "behind", "base_commit": { "sha": sha_b } }),
         },
     )?;
 

@@ -416,6 +416,22 @@ fn run_package_release(
     elf_output: &str,
     verinfo_output: &str,
 ) -> (TestEnv, std::process::Output) {
+    run_package_release_as(
+        "v0.1.0",
+        archive_target,
+        build_target,
+        elf_output,
+        verinfo_output,
+    )
+}
+
+fn run_package_release_as(
+    label: &str,
+    archive_target: &str,
+    build_target: &str,
+    elf_output: &str,
+    verinfo_output: &str,
+) -> (TestEnv, std::process::Output) {
     let mut env = TestEnv::new();
     let bin = env.path("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -445,7 +461,7 @@ fn run_package_release(
     let output = env
         .command(Path::new("/bin/sh"), env.home())
         .arg(repo_script("package-release.sh"))
-        .args(["v0.1.0", archive_target, build_target])
+        .args([label, archive_target, build_target])
         .output()
         .unwrap();
     (env, output)
@@ -658,6 +674,23 @@ fn package_release_accepts_static_x86_64_musl_binary() {
             .join("instrukt-v0.1.0-x86_64-unknown-linux-gnu.tar.gz")
             .is_file()
     );
+}
+
+#[test]
+fn package_release_rejects_macos_binary_without_the_edge_identity_of_its_label() {
+    let target = "aarch64-apple-darwin";
+    let (_env, stable) = run_package_release(target, target, "", "");
+    assert!(stable.status.success());
+
+    let label = "v0.1.0-edge.0123456789ab";
+    let (env, edge) = run_package_release_as(label, target, target, "", "");
+    assert!(!edge.status.success());
+    assert!(
+        !env.home()
+            .join(format!("instrukt-{label}-{target}.tar.gz"))
+            .exists()
+    );
+    insta::assert_snapshot!(String::from_utf8_lossy(&edge.stderr), @"release binary reports 'instrukt 0.1.0', expected 'instrukt 0.1.0+edge.0123456789ab'");
 }
 
 #[test]
@@ -1097,11 +1130,13 @@ impl EdgeFixture {
         extra: &[(&str, &str)],
     ) -> bool {
         let text = self.github_output(head_sha, args, extra, &[]);
-        text.lines()
-            .find_map(|l| l.strip_prefix("should_publish="))
-            .unwrap()
-            .parse()
-            .unwrap()
+        ["linux=", "macos="].iter().any(|platform| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(platform))
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
     }
 
     fn assert_fails(&self, head_sha: Option<&str>, args: &[&str], extra: &[(&str, &str)]) {
@@ -1137,7 +1172,8 @@ fn nightly_edge_select_and_confirm_publish_green_head_within_three_actions_reads
     insta::assert_snapshot!(
         f.github_output(None, &["--select"], &[], &[(&a, "A")]),
         @r"
-    should_publish=true
+    linux=true
+    macos=true
     head_sha=[SHA_A]
     tag_sha=
     release_label=v0.1.0-edge.[SHA_A12]
@@ -1176,7 +1212,8 @@ fn nightly_edge_select_and_confirm_publish_green_head_within_three_actions_reads
     insta::assert_snapshot!(
         f.github_output(Some(&a), &[], &[], &[(&a, "A")]),
         @r"
-    should_publish=true
+    linux=true
+    macos=true
     head_sha=[SHA_A]
     tag_sha=
     release_label=v0.1.0-edge.[SHA_A12]
@@ -1240,7 +1277,8 @@ fn nightly_edge_select_picks_green_predecessor_past_red_tip_and_derives_selected
     insta::assert_snapshot!(
         f.github_output(None, &["--select"], &[], &[(&a, "A"), (&b, "B")]),
         @r"
-    should_publish=true
+    linux=true
+    macos=true
     head_sha=[SHA_B]
     tag_sha=[SHA_A]
     release_label=v0.2.0-edge.[SHA_B12]
@@ -1291,7 +1329,8 @@ fn nightly_edge_select_excludes_off_main_runs_and_publishes_docs_only_advance() 
     insta::assert_snapshot!(
         f.github_output(None, &["--select"], &[], &[(&a, "A"), (&d, "D")]),
         @r"
-    should_publish=true
+    linux=true
+    macos=true
     head_sha=[SHA_D]
     tag_sha=[SHA_A]
     release_label=v0.1.0-edge.[SHA_D12]
@@ -1326,7 +1365,8 @@ fn nightly_edge_select_skips_published_tip_with_zero_actions_reads_and_counts_re
             &[(&a, "A")],
         ),
         @r"
-    should_publish=false
+    linux=false
+    macos=false
     head_sha=[SHA_A]
     tag_sha=[SHA_A]
     release_label=v0.1.0-edge.[SHA_A12]
@@ -1375,7 +1415,12 @@ fn edge_release_state_counts_empty_release_listing_page() {
         .output()
         .unwrap();
     assert!(state_out.status.success());
-    insta::assert_snapshot!(String::from_utf8_lossy(&state_out.stdout), @"absent -");
+    insta::assert_snapshot!(String::from_utf8_lossy(&state_out.stdout), @r"
+    absent
+    aarch64-apple-darwin -
+    x86_64-unknown-linux-gnu -
+    aarch64-unknown-linux-gnu -
+    ");
     assert_eq!(f.ledger().release_list_pages, 1);
     insta::assert_snapshot!(std::fs::read_to_string(&counts_file).unwrap(), @r"
     release_list_pages=1
@@ -1446,7 +1491,8 @@ fn nightly_edge_select_advances_past_non_first_parent_edge_tag() {
             &[(&tagged, "TAG"), (&merged_main, "MERGED")],
         ),
         @r"
-    should_publish=true
+    linux=true
+    macos=true
     head_sha=[SHA_MERGED]
     tag_sha=[SHA_TAG]
     release_label=v0.1.0-edge.[SHA_MERGED12]
@@ -1526,7 +1572,8 @@ fn nightly_edge_select_advances_past_deep_non_first_parent_edge_tag() {
             &[(&tagged, "TAG"), (&merged_main, "MERGED")],
         ),
         @r"
-    should_publish=true
+    linux=true
+    macos=true
     head_sha=[SHA_MERGED]
     tag_sha=[SHA_TAG]
     release_label=v0.1.0-edge.[SHA_MERGED12]
@@ -1672,7 +1719,8 @@ fn nightly_edge_select_and_confirm_page_second_runs_page_in_four_actions_reads()
     insta::assert_snapshot!(
         f.github_output(None, &["--select"], &[], &[(&a, "A"), (&b, "B")]),
         @r"
-    should_publish=true
+    linux=true
+    macos=true
     head_sha=[SHA_B]
     tag_sha=[SHA_A]
     release_label=v0.1.0-edge.[SHA_B12]
@@ -1763,7 +1811,8 @@ fn nightly_edge_select_reports_no_eligible_change_across_nights_in_p_reads() {
     insta::assert_snapshot!(
         night1,
         @r"
-    should_publish=false
+    linux=false
+    macos=false
     head_sha=
     tag_sha=
     release_label=
@@ -1960,7 +2009,8 @@ fn nightly_edge_confirm_skips_commit_behind_edge_tag() {
     insta::assert_snapshot!(
         f.github_output(Some(&a), &[], &[], &[(&a, "A"), (&b, "B")]),
         @r"
-    should_publish=false
+    linux=false
+    macos=false
     head_sha=[SHA_A]
     tag_sha=[SHA_B]
     release_label=v0.1.0-edge.[SHA_A12]
@@ -2041,6 +2091,375 @@ fn prepare_edge_release_fails_on_invalid_head_sha() {
     let f = EdgeFixture::new();
     let _a = f.commit_main("a");
     f.assert_fails(Some("not-a-sha"), &[], &[]);
+}
+
+#[test]
+fn nightly_edge_select_and_confirm_move_only_macos_when_linux_is_already_at_the_commit() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+    let b = f.commit_main("b");
+    f.tag_edge(&b);
+    f.set_ci_page(
+        1,
+        2,
+        vec![
+            ci_main_run(20, 1, &b, "completed", Some("success")),
+            ci_main_run(10, 1, &a, "completed", Some("success")),
+        ],
+        None,
+    );
+    f.set_ci_exact(
+        &b,
+        1,
+        vec![ci_main_run(20, 1, &b, "completed", Some("success"))],
+        None,
+    );
+    let sums = edge_split_sums(&a, &b);
+    let live = [("GH_RELEASE_STATE", "published"), ("GH_SHA256SUMS", &*sums)];
+
+    let selected = f.github_output(None, &["--select"], &live, &[(&b, "B")]);
+    insta::assert_snapshot!(selected, @r"
+    linux=false
+    macos=true
+    head_sha=[SHA_B]
+    tag_sha=[SHA_B]
+    release_label=v0.1.0-edge.[SHA_B12]
+    ");
+    assert_eq!(
+        f.github_output(Some(&b), &[], &live, &[(&b, "B")]),
+        selected
+    );
+}
+
+#[test]
+fn nightly_edge_select_moves_nothing_when_the_tagged_commit_is_no_longer_green() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+    let b = f.commit_main("b");
+    f.tag_edge(&b);
+    f.set_ci_page(
+        1,
+        1,
+        vec![ci_main_run(20, 2, &b, "completed", Some("failure"))],
+        None,
+    );
+    insta::assert_snapshot!(
+        f.github_output(
+            None,
+            &["--select"],
+            &[
+                ("GH_RELEASE_STATE", "published"),
+                ("GH_SHA256SUMS", &edge_split_sums(&a, &b)),
+            ],
+            &[(&b, "B")],
+        ),
+        @r"
+    linux=false
+    macos=false
+    head_sha=
+    tag_sha=[SHA_B]
+    release_label=
+    "
+    );
+}
+
+#[test]
+fn nightly_edge_select_fails_closed_on_a_manifest_naming_one_target_twice() {
+    let f = EdgeFixture::new();
+    let a = f.commit_main("a");
+    f.tag_edge(&a);
+    let sums = edge_pub_sums(&a).repeat(2);
+    f.assert_fails(
+        None,
+        &["--select"],
+        &[("GH_RELEASE_STATE", "published"), ("GH_SHA256SUMS", &sums)],
+    );
+}
+
+/// The real edge publisher against a real `origin` and a release that keeps its
+/// assets as files, so each publication starts from what the last one left.
+struct EdgePublisher {
+    edge: EdgeFixture,
+    assets: PathBuf,
+}
+
+impl EdgePublisher {
+    fn new() -> Self {
+        let edge = EdgeFixture::new();
+        let assets = edge.env.path("edge-release");
+        std::fs::create_dir_all(&assets).unwrap();
+        script(
+            &edge.env.path("bin").join("gh"),
+            concat!(
+                "#!/bin/sh\nset -eu\n",
+                "state=$EDGE_RELEASE_DIR.state\n",
+                "case \"$1 $2\" in\n",
+                "  'api '*)\n",
+                "    if [ ! -f \"$state\" ]; then echo '[]'\n",
+                "    else printf '[{\"tag_name\":\"edge\",\"draft\":%s}]\\n' \"$(cat \"$state\")\"; fi ;;\n",
+                "  'release view')\n",
+                "    for file in \"$EDGE_RELEASE_DIR\"/*; do\n",
+                "      [ ! -f \"$file\" ] || printf '%s\\n' \"${file##*/}\"\n",
+                "    done ;;\n",
+                "  'release create') echo true > \"$state\" ;;\n",
+                "  'release edit') case \"$*\" in *--draft=false*) echo false > \"$state\" ;; esac ;;\n",
+                "  'release delete-asset') rm \"$EDGE_RELEASE_DIR/$4\" ;;\n",
+                "  'release download')\n",
+                "    while [ \"$#\" -gt 0 ]; do\n",
+                "      case $1 in --pattern) name=$2 ;; --output) out=$2 ;; esac\n",
+                "      shift\n",
+                "    done\n",
+                "    cat \"$EDGE_RELEASE_DIR/$name\" > \"$out\" ;;\n",
+                "  'release upload')\n",
+                "    shift 3\n",
+                "    for file in \"$@\"; do\n",
+                "      case $file in --*) break ;; esac\n",
+                "      name=${file##*/}\n",
+                // `gh release upload --clobber` deletes the old asset first.
+                "      rm -f \"$EDGE_RELEASE_DIR/$name\"\n",
+                "      [ \"$name\" != \"${GH_FAIL_UPLOAD:-}\" ] || exit 1\n",
+                "      cp \"$file\" \"$EDGE_RELEASE_DIR/$name\"\n",
+                "    done ;;\n",
+                "  *) exit 98 ;;\n",
+                "esac\n",
+            ),
+        );
+        Self { edge, assets }
+    }
+
+    /// Commits `name` on main and leaves the archives of `targets` built from it.
+    fn build(&self, name: &str, targets: &[&str]) -> String {
+        let sha = self.edge.commit_main(name);
+        self.archive(&sha, targets, &format!("0.1.0+edge.{}", &sha[..12]));
+        sha
+    }
+
+    fn archive(&self, sha: &str, targets: &[&str], identity: &str) {
+        for target in targets {
+            let name = format!("instrukt-v0.1.0-edge.{}-{target}", &sha[..12]);
+            let stage = self.edge.env.path("stage");
+            std::fs::create_dir_all(stage.join(&name)).unwrap();
+            script(
+                &stage.join(&name).join("instrukt"),
+                &format!("#!/bin/sh\necho 'instrukt {identity}'\n"),
+            );
+            let packed = std::process::Command::new("tar")
+                .arg("-czf")
+                .arg(self.edge.repo.path().join(format!("{name}.tar.gz")))
+                .arg("-C")
+                .arg(&stage)
+                .arg(&name)
+                .status()
+                .unwrap();
+            assert!(packed.success());
+        }
+    }
+
+    fn publish(
+        &self,
+        sha: &str,
+        tag: &str,
+        targets: &str,
+        extra: &[(&str, &str)],
+    ) -> std::process::Output {
+        self.edge
+            .env
+            .command(Path::new("/bin/sh"), self.edge.repo.path())
+            .arg(repo_script("publish-edge-release.sh"))
+            .envs([
+                ("HEAD_SHA", sha),
+                ("TAG_SHA", tag),
+                ("TARGETS", targets),
+                ("RELEASE_LABEL", &*format!("v0.1.0-edge.{}", &sha[..12])),
+                ("GITHUB_REPOSITORY", "fixture/project"),
+                ("GH_TOKEN", "stub"),
+                ("EDGE_RELEASE_DIR", self.assets.to_str().unwrap()),
+            ])
+            .envs(extra.iter().copied())
+            .output()
+            .unwrap()
+    }
+
+    fn publishes(&self, sha: &str, tag: &str, targets: &str) {
+        let out = self.publish(sha, tag, targets, &[]);
+        assert!(
+            out.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn tag(&self) -> String {
+        self.edge
+            .repo
+            .git(["ls-remote", "--tags", "origin", "refs/tags/edge"])
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    /// The release's assets, and the archives its `SHA256SUMS` names. Asserts
+    /// that every named archive is there with exactly the named digest.
+    fn release(&self, shas: &[(&str, &str)]) -> String {
+        let assets = std::fs::read_dir(&self.assets)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sums = std::fs::read_to_string(self.assets.join("SHA256SUMS")).unwrap();
+        let checked = std::process::Command::new("shasum")
+            .args(["-a", "256", "-c", "SHA256SUMS"])
+            .current_dir(&self.assets)
+            .output()
+            .unwrap();
+        assert!(checked.status.success(), "{sums}");
+        // Label before sorting: commit ids order the names differently each run.
+        let list = |text: &str| {
+            let mut text = text.to_owned();
+            for (sha, label) in shas {
+                text = text.replace(&sha[..12], label);
+            }
+            let mut names: Vec<_> = text.lines().filter_map(|l| l.split("  ").last()).collect();
+            names.sort_unstable();
+            names.join("\n")
+        };
+        format!("{}\n\nSHA256SUMS:\n{}", list(&assets), list(&sums))
+    }
+}
+
+const EDGE_LINUX: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
+const EDGE_ALL: [&str; 3] = [
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+];
+
+#[test]
+fn edge_macos_keeps_its_build_and_archives_while_linux_advances_until_macos_passes() {
+    let p = EdgePublisher::new();
+    let z = p.build("z", &EDGE_ALL);
+    p.publishes(&z, "", "all");
+    let a = p.build("a", &EDGE_ALL);
+    p.publishes(&a, &z, "all");
+
+    // Two nights on which only Linux passes.
+    let b = p.build("b", &EDGE_LINUX);
+    p.publishes(&b, &a, "linux");
+    let c = p.build("c", &EDGE_LINUX);
+    p.publishes(&c, &b, "linux");
+    let shas = [(&*z, "Z"), (&*a, "A"), (&*b, "B"), (&*c, "C")];
+    let linux_only = p.release(&shas);
+    insta::assert_snapshot!(linux_only, @"
+    SHA256SUMS
+    install.sh
+    instrukt-v0.1.0-edge.A-aarch64-apple-darwin.tar.gz
+    instrukt-v0.1.0-edge.B-aarch64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.B-x86_64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.C-aarch64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.C-x86_64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.Z-aarch64-apple-darwin.tar.gz
+
+    SHA256SUMS:
+    instrukt-v0.1.0-edge.A-aarch64-apple-darwin.tar.gz
+    instrukt-v0.1.0-edge.C-aarch64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.C-x86_64-unknown-linux-gnu.tar.gz
+    ");
+    assert_eq!(p.tag(), c);
+
+    // The same commit rebuilt has other bytes; what is published stays.
+    p.archive(&c, &EDGE_LINUX, "rebuilt");
+    p.publishes(&c, &c, "linux");
+    assert_eq!(p.release(&shas), linux_only);
+
+    // macOS passes on the commit Linux is already at.
+    p.archive(&c, &["aarch64-apple-darwin"], "macos");
+    p.publishes(&c, &c, "all");
+    insta::assert_snapshot!(p.release(&shas), @"
+    SHA256SUMS
+    install.sh
+    instrukt-v0.1.0-edge.A-aarch64-apple-darwin.tar.gz
+    instrukt-v0.1.0-edge.B-aarch64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.B-x86_64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.C-aarch64-apple-darwin.tar.gz
+    instrukt-v0.1.0-edge.C-aarch64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.C-x86_64-unknown-linux-gnu.tar.gz
+
+    SHA256SUMS:
+    instrukt-v0.1.0-edge.C-aarch64-apple-darwin.tar.gz
+    instrukt-v0.1.0-edge.C-aarch64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.C-x86_64-unknown-linux-gnu.tar.gz
+    ");
+}
+
+#[test]
+fn edge_first_release_waits_for_every_supported_target() {
+    let p = EdgePublisher::new();
+    let a = p.build("a", &EDGE_ALL);
+    p.publishes(&a, "", "linux");
+    assert_eq!(p.tag(), "");
+    assert!(!p.assets.with_extension("state").exists());
+
+    p.publishes(&a, "", "all");
+    insta::assert_snapshot!(p.release(&[(&a, "A")]), @"
+    SHA256SUMS
+    install.sh
+    instrukt-v0.1.0-edge.A-aarch64-apple-darwin.tar.gz
+    instrukt-v0.1.0-edge.A-aarch64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.A-x86_64-unknown-linux-gnu.tar.gz
+
+    SHA256SUMS:
+    instrukt-v0.1.0-edge.A-aarch64-apple-darwin.tar.gz
+    instrukt-v0.1.0-edge.A-aarch64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.A-x86_64-unknown-linux-gnu.tar.gz
+    ");
+}
+
+#[test]
+fn edge_linux_alone_repairs_an_interrupted_checksum_replacement() {
+    let p = EdgePublisher::new();
+    let a = p.build("a", &EDGE_ALL);
+    p.publishes(&a, "", "all");
+    let b = p.build("b", &EDGE_LINUX);
+    let stopped = p.publish(&b, &a, "linux", &[("GH_FAIL_UPLOAD", "SHA256SUMS")]);
+    assert!(!stopped.status.success());
+    assert!(!p.assets.join("SHA256SUMS").exists());
+
+    p.publishes(&b, &b, "linux");
+    insta::assert_snapshot!(p.release(&[(&a, "A"), (&b, "B")]), @"
+    SHA256SUMS
+    install.sh
+    instrukt-v0.1.0-edge.A-aarch64-apple-darwin.tar.gz
+    instrukt-v0.1.0-edge.A-aarch64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.A-x86_64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.B-aarch64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.B-x86_64-unknown-linux-gnu.tar.gz
+
+    SHA256SUMS:
+    instrukt-v0.1.0-edge.A-aarch64-apple-darwin.tar.gz
+    instrukt-v0.1.0-edge.B-aarch64-unknown-linux-gnu.tar.gz
+    instrukt-v0.1.0-edge.B-x86_64-unknown-linux-gnu.tar.gz
+    ");
+}
+
+#[test]
+fn edge_publication_refuses_before_touching_the_release() {
+    let p = EdgePublisher::new();
+    let a = p.build("a", &EDGE_ALL);
+    p.publishes(&a, "", "all");
+    let shas = [(&*a, "A")];
+    let before = p.release(&shas);
+
+    let b = p.build("b", &["x86_64-unknown-linux-gnu"]);
+    let missing = p.publish(&b, &a, "linux", &[]);
+    assert!(!missing.status.success());
+    p.archive(&b, &EDGE_LINUX, "0.1.0");
+    let unidentified = p.publish(&b, &a, "linux", &[]);
+    assert!(!unidentified.status.success());
+
+    assert_eq!(p.release(&shas), before);
+    assert_eq!(p.tag(), a);
 }
 
 struct CiFixture {
@@ -2438,10 +2857,24 @@ fn pr_jobs_vec(
 }
 
 fn edge_pub_sums(sha: &str) -> String {
-    format!(
-        "deadbeef  instrukt-v0.1.0-edge.{}-x86_64-unknown-linux-gnu.tar.gz\n",
-        &sha[..12]
-    )
+    edge_split_sums(sha, sha)
+}
+
+/// A live edge `SHA256SUMS` whose macOS and Linux targets name their own builds.
+fn edge_split_sums(macos: &str, linux: &str) -> String {
+    [
+        ("aarch64-apple-darwin", macos),
+        ("x86_64-unknown-linux-gnu", linux),
+        ("aarch64-unknown-linux-gnu", linux),
+    ]
+    .map(|(target, sha)| {
+        format!(
+            "{}  instrukt-v0.1.0-edge.{}-{target}.tar.gz\n",
+            "d".repeat(64),
+            &sha[..12]
+        )
+    })
+    .concat()
 }
 
 #[test]
