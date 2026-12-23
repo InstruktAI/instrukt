@@ -17,7 +17,6 @@ case "$build_target" in
             echo "Linux release binary requires a dynamic loader or shared library" >&2
             exit 1
         fi
-        "$binary" --version
         ;;
     aarch64-unknown-linux-gnu)
         elf=$(readelf --program-headers --dynamic --wide "$binary")
@@ -153,6 +152,22 @@ case "$build_target" in
                 }
             }
         ' >&2
+        ;;
+esac
+# A build that lost its edge commit must not be packaged under edge names. The
+# publisher can run only the Linux x86-64 binary, and ARM64 Linux is checked in
+# its baseline image (verify-linux-arm64-gnu-archive.sh).
+case "$build_target" in
+    *-linux-musl | *-apple-darwin)
+        expected=${tag#v}
+        case "$expected" in
+            *-edge.*) expected="${expected%-edge.*}+edge.${expected##*-edge.}" ;;
+        esac
+        reported=$("$binary" --version)
+        if [ "$reported" != "instrukt $expected" ]; then
+            echo "release binary reports '$reported', expected 'instrukt $expected'" >&2
+            exit 1
+        fi
         ;;
 esac
 name="instrukt-${tag}-${target}"

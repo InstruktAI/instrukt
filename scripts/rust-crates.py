@@ -116,6 +116,7 @@ CI_OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
     PurePath("scripts/check-release-version.sh"): ("instrukt-cli",),
     PurePath("scripts/workspace-version.sh"): ("instrukt-cli",),
     PurePath("scripts/release-targets.sh"): ("instrukt-cli",),
+    PurePath("scripts/publish-edge-release.sh"): ("instrukt-cli",),
     PurePath("scripts/edge-release-state.sh"): ("instrukt-cli",),
 }
 
