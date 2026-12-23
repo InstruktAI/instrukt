@@ -127,12 +127,7 @@ impl HostBox {
         )?;
         env.set_env(
             "PATH",
-            &format!(
-                "{}:{}:{}",
-                host.display(),
-                env.path("runtime-bin").display(),
-                env.path("system-tools").display()
-            ),
+            &format!("{}:{}", host.display(), env.path("system-tools").display()),
         );
         env.set_env(
             "INSTRUKT_FLEET_STATE",
@@ -339,7 +334,7 @@ fn a_stopped_guest_alerts_the_operator_once_until_it_stops_again() {
     status("paused", "Stopped");
     // The operator's links, and each running guest's own backup standing.
     script(
-        &host.env.path("bin/t3"),
+        &host.env.path("runtime-bin/t3"),
         "#!/bin/sh\necho '[{\"environmentId\":\"environment-acme\",\"status\":\"reachable\"},{\"environmentId\":\"environment-works\",\"status\":\"reachable\"}]'\n",
     ).unwrap();
     script(
