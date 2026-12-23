@@ -93,8 +93,8 @@ pub struct Look {
     pub waits_on_person: bool,
     /// A role attempt of the todo is live, as workflow's assignment states.
     pub role_attempt_live: bool,
-    /// The session's last run ended on a quota that is still out: its work
-    /// goes on as soon as the session has a choice left, or with the reset.
+    /// The session's last run ended on a quota and its work is still to go
+    /// on: as soon as the session has a choice left, or with the reset.
     pub waits_on_quota: bool,
     /// The recovery input sent for the current state ended without being
     /// confirmed.

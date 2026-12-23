@@ -439,7 +439,7 @@ delivery, its watch, and what it lets a turn decide hold for the continuation.
 | None of the role's choices has quota | The session waits. What is addressed to it stays pending, and it goes on once a choice has quota again. |
 | The continued run ends on the next account's quota | The same again, on the choice after it. |
 | The session answers a company conversation | Its own delivery continues the turn, within that attempt (`project/instrukt/spec/feature/company/conversations`). |
-| The session drives a todo | Its execution owes no evidence for that run while the quota is out, and receives no recovery send for it. |
+| The session drives a todo | While that run is still to go on, also in the wake-up in which the quota is back, its execution owes no evidence for it and receives no recovery send. When the runtime does not continue the run, the ordinary recovery applies. |
 
 The runner learns of a run that ended on its quota at once where the runtime
 reports them (`capacity_watch`) and the runner runs as a service. It keeps

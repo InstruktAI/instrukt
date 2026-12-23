@@ -194,7 +194,7 @@ pub(crate) fn discard_in(tx: &Transaction<'_>, session: &SessionRef) -> Result<(
 }
 
 /// Whether a change of `session` waits to be applied.
-fn waits(state: &RunnerState, session: &SessionRef) -> Result<bool, StateError> {
+pub(crate) fn waits(state: &RunnerState, session: &SessionRef) -> Result<bool, StateError> {
     Ok(state
         .read(|conn, path| {
             conn.query_row(

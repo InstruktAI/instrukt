@@ -573,13 +573,16 @@ impl<'c> Sessions<'c> {
         Ok(self.observe(session, now)?.0)
     }
 
-    /// The session's state, and whether it waits for a quota: its last run
-    /// ended on one that is still out, and it runs on nothing else yet.
+    /// The session's state, and whether its last run ended on a quota and is
+    /// still to go on: the change that has it go on waits, or that quota is
+    /// out and the session runs on nothing else yet.
     pub(crate) fn observe(
         &self,
         session: &SessionRef,
         now: Timestamp,
     ) -> Result<(Observation, bool), SessionsError> {
+        // Read before the state: once the change is applied, the run goes on.
+        let waits = crate::reselection::waits(&crate::state::RunnerState::new(self.home), session)?;
         Ok(match self.adapter()?.read_state(session) {
             Ok(thread) => {
                 let ended = matches!(
@@ -588,12 +591,13 @@ impl<'c> Sessions<'c> {
                 )
                 .then(|| self.record_capacity(session, now))
                 .flatten();
-                let out = ended.is_some_and(|ended| {
-                    ended.until > now
-                        && thread.provider.as_deref() == Some(ended.instance.as_str())
-                        && thread.model.as_deref() == Some(ended.model.as_str())
+                let goes_on = ended.is_some_and(|ended| {
+                    waits
+                        || (ended.until > now
+                            && thread.provider.as_deref() == Some(ended.instance.as_str())
+                            && thread.model.as_deref() == Some(ended.model.as_str()))
                 });
-                (Observation::State(thread.state()), out)
+                (Observation::State(thread.state()), goes_on)
             }
             Err(RuntimeError::ThreadNotFound { .. }) => {
                 (Observation::State(SessionState::Gone), false)

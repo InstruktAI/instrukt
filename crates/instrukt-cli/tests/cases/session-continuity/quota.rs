@@ -168,21 +168,42 @@ fn with_no_choice_left_the_session_waits_and_goes_on_before_what_was_sent_meanwh
     assert!(r.runtime.message("s1", 2).contains("event:meanwhile"));
 }
 
-#[test]
-fn a_todos_orchestrator_goes_on_without_being_told_to_recover() {
+/// A todo's orchestrator whose run ended on the quota of the first of its
+/// role's `choices`, and its thread.
+fn orchestrator_run_out(choices: &[[&str; 3]]) -> (Tracked, OperatorClock, String) {
     let mut p = Tracked::new(true);
-    let mut clock = OperatorClock::on(&mut p.env, "2026-11-06T10:05:00Z");
-    choose(&p.env, &["todo-owner"], &[FIRST, OTHER]);
+    let clock = OperatorClock::on(&mut p.env, "2026-11-06T10:05:00Z");
+    choose(&p.env, &["todo-owner"], choices);
     change(&p, "parser");
     p.tick();
     let owner = p.rt.fake().threads().remove(0);
     p.rt.fake().consume(&owner);
     p.rt.fake().run_out(&owner, Some(IN_AN_HOUR));
+    (p, clock, owner)
+}
+
+#[test]
+fn a_todos_orchestrator_goes_on_without_being_told_to_recover() {
+    let (p, mut clock, owner) = orchestrator_run_out(&[FIRST, OTHER]);
     for _ in 0..3 {
         clock.advance(1);
         p.tick();
     }
     insta::assert_snapshot!(continued(p.rt.fake()), @"run 1 on claude-opus-5-5 taken");
+    assert_eq!(p.rt.fake().runs(&owner), 2);
+}
+
+#[test]
+fn a_todos_orchestrator_that_waited_for_its_quota_goes_on_without_being_told_to_recover() {
+    let (p, mut clock, owner) = orchestrator_run_out(&[FIRST]);
+    clock.advance(1);
+    p.tick();
+    assert_eq!(continued(p.rt.fake()), "");
+    for minutes in [60, 1, 1] {
+        clock.advance(minutes);
+        p.tick();
+    }
+    insta::assert_snapshot!(continued(p.rt.fake()), @"run 1 on gpt-6.1-sol taken");
     assert_eq!(p.rt.fake().runs(&owner), 2);
 }
 
