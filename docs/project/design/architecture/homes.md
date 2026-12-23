@@ -76,6 +76,17 @@ consumer for delivery
 (`project/instrukt/spec/feature/runner/host-resource-admission`,
 `project/instrukt/spec/domain/runner`).
 
+<!-- planned:idempotent-guest-bootstrap -->
+**Guests of a host box.** A guest that is stopped cannot report itself, and
+its runner's maintenance attention stops with it. The host box's timed fleet
+check is the home for noticing that, reading the operator's fleet manifest.
+It keeps no store of its own beyond when each present failure was first seen,
+and hands every alert to the retained operator alert consumer
+(`project/instrukt/spec/feature/distribution/company-guests`,
+`project/instrukt/spec/feature/runner/anomaly-notification`). What a running
+guest can observe about itself stays with that guest's runner.
+<!-- /planned:idempotent-guest-bootstrap -->
+
 ### No home yet
 
 A change that needs one of these returns it to its dispatcher as an architecture gap.

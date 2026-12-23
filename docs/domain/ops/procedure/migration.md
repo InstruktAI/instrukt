@@ -23,13 +23,20 @@ Move one hosted company cleanly from a source host box to a destination host box
 ## Steps
 
 1. **Choose the transfer mode and prepare the destination without starting services.**
+   <!-- planned-change:idempotent-guest-bootstrap -->
    - **State-bundle migration (default; works across `arm64` <-> `x86_64` and across Lima/Incus backends):** Provision a fresh Linux guest for `<key>` on the destination host box following `ops/procedure/hosting` (Steps 1–3, including isolation proof, plus installing Docker, `instrukt`, the runtime, and agent CLIs from Step 4). Do **not** run `instrukt install` with company connectors or start the runner/runtime yet.
+   <!-- change:idempotent-guest-bootstrap -->
+   - **State-bundle migration (default; works across `arm64` <-> `x86_64` and across Lima/Incus backends):** Set up a fresh Linux guest for `<key>` on the destination host box following `ops/procedure/hosting` (Steps 1–3) with the source guest's profile. Step 3 installs everything the guest needs, starts none of it and proves its isolation. Do **not** run `instrukt install` with company connectors or start the runner/runtime yet.
+   <!-- /planned-change:idempotent-guest-bootstrap -->
    - **Same-architecture, same-backend image clone (optional shortcut):** Permitted only when both host boxes share the same CPU architecture and guest backend (such as Apple Silicon Lima -> Apple Silicon Lima, or matching-arch Incus -> Incus). Do **not** export or import the image until Step 2 quiesces and disables the source guest, and keep imported guest services stopped until Step 5 verifies the source remains durably inactive.
 
 2. **Quiesce and disable the source guest (mandatory single cut point for both modes).**
    - While still live, do a quick warm check that destination prerequisites and any required backup credentials / age private identity are on hand to keep downtime brief.
    - Stop **and disable** both the source guest's `instrukt` runner service (including its OS boot/wake-up service registrations so reboots or ticks cannot restart it) and its agent runtime service cleanly. Wait for in-flight turns to drain or stop, and verify no `instrukt` runner, connector, or agent runtime process is running inside the source guest (`general/principle/grounding`).
    - Do **not** delete the source guest; keep it stopped and disabled as the pre-cutover rollback point.
+   <!-- planned:idempotent-guest-bootstrap -->
+   - Mark the guest suspended in the host fleet manifest with the move as the reason, so rollouts, notices and the fleet check leave it alone until the cutover (`ops/procedure/fleet-operations`).
+   <!-- /planned:idempotent-guest-bootstrap -->
 
    - **Outbound public ingress quiesce (when `ingress.tunnel` is configured):**
      Before final state capture or image export in either transfer mode, stop
@@ -47,6 +54,9 @@ Move one hosted company cleanly from a source host box to a destination host box
      - *Route A (offsite encrypted backup configured):* Record the source guest's `~/.instrukt/state/machine-id`, run `instrukt backup run` against the quiesced home, and record the published validated generation key printed by the command.
      - *Route B (no offsite backup configured):* Verify SQLite integrity (`PRAGMA integrity_check`) on every `*.db` and `*.sqlite` store under `~/.instrukt/state/` and `~/.instrukt/companies/<key>/.instrukt/`, and stage an encrypted direct transfer (such as `scp`/`rsync` over the private overlay network) of the irreplaceable `~/.instrukt/` files (`instrukt.yaml`, `agents.yaml`, `secrets.env`, `state/`, `workspaces/`, and company home local files `secrets.env` and `.instrukt/` — `company.yaml` travels in the company repository's git commits), omitting regenerable caches and published docs.
    - **State-bundle mode — capture runtime and provider logins from the same quiesced cut point:** Copy the runtime data directory (for example `~/.t3/userdata`) and provider CLI login directories (for example `~/.claude`, `~/.codex`) over an encrypted host-to-host channel preserving owner-only permissions (`0700`/`0600`).
+   <!-- planned:idempotent-guest-bootstrap -->
+   - A planned, quiesced move is the only time the runtime data and logins are copied. The offsite backup leaves them out, so a guest lost without a move starts with fresh threads and sign-ins (`ops/procedure/hosting`, rebuilding a lost guest).
+   <!-- /planned:idempotent-guest-bootstrap -->
 
 4. **Restore the state bundle into the destination guest (state-bundle mode only).**
    - **`~/.instrukt/` on Route A (offsite backup):** On the destination guest (runner still stopped), read `instrukt config -h`, `instrukt secrets -h`, and `instrukt backup restore -h` (`system/policy/context-retrieval`). Configure matching offsite `backup` settings and store the bucket credentials via private secret entry, then run `instrukt backup restore` targeting the recorded source machine ID or exact generation key and supplying the age private identity via its private path/stdin interface. Confirm every restored SQLite database passed integrity verification.
@@ -76,6 +86,9 @@ Move one hosted company cleanly from a source host box to a destination host box
    - Inspect transferred state on the destination guest before retiring the source: confirm prior runtime threads/projects are visible in the runtime UI, `instrukt status` is clean, and repository HEADs match Step 3.
    - Prove at least one live company interaction on the destination guest (connector answer + tool call under a member's own login).
    - Confirm offsite `instrukt backup run` succeeds from the destination guest (when configured).
+   <!-- planned:idempotent-guest-bootstrap -->
+   - Point the guest's entry in the host fleet manifest at the destination host box and its environment id there, and clear the suspension.
+   <!-- /planned:idempotent-guest-bootstrap -->
    - Only after verification and live proof succeed, remove the stopped source guest from the old host box and prune its stale remote link (`general/policy/shared-machine-resources`).
    - **Who administers after the move:** A move changes the host box, not who administers the company. The operator's link continues on the destination guest, on a company owner's own machine too, until the company appoints another administrator. Ending it then means revoking, in the destination guest, the operator's link and everything paired through it (`ops/procedure/hosting`, Step 5).
 
