@@ -286,6 +286,12 @@ impl RuntimeAdapter for T3 {
         crate::_t3_capacity::outcome(value, session)
     }
 
+    fn capacity_watch(&self) -> Option<Box<dyn instrukt_runtime::CapacityWatch>> {
+        Some(Box::new(crate::_t3_capacity_watch::Watch::new(
+            self.env.clone(),
+        )))
+    }
+
     fn runtime_name(&self) -> &'static str {
         crate::T3_DECLARATION.name
     }
@@ -549,7 +555,8 @@ impl RuntimeAdapter for T3 {
             | Capability::ConfiguredRuntimes
             | Capability::WorktreeActivity
             | Capability::BehavioralActivity
-            | Capability::ChangeSelection => true,
+            | Capability::ChangeSelection
+            | Capability::ContinueRun => true,
         }
     }
 
@@ -691,6 +698,44 @@ impl RuntimeAdapter for T3 {
                 "commandId": command_id,
                 "threadId": session.id,
                 "modelSelection": crate::_t3_options::model_selection(selection),
+            }),
+            &[],
+            &mut || Ok(()),
+        )
+        .map_err(DispatchError::into_inner)
+    }
+
+    fn continue_run(
+        &self,
+        session: &SessionRef,
+        run: &str,
+        selection: &AgentSelection,
+    ) -> Result<(), RuntimeError> {
+        if session.runtime.as_str() != "t3" {
+            return Err(RuntimeError::UnknownRuntime(session.runtime.to_string()));
+        }
+        let home = self.operation_home()?;
+        crate::_t3_readiness::admit_selection(&home, &self.env, selection)?;
+        let command_id = instrukt_core::machine::random_hex(16)
+            .map_err(|e| failure("run continuation", e.to_string()))?;
+        // T3 writes what the agent reads itself, so `text` stays empty.
+        crate::_t3_readiness::dispatch(
+            &home,
+            &self.env,
+            "instrukt-run-continuation",
+            "run continuation",
+            serde_json::json!({
+                "type": "message.dispatch",
+                "commandId": command_id,
+                "threadId": session.id,
+                "messageId": command_id,
+                "text": "",
+                "createdBy": "agent",
+                "creationSource": "mcp",
+                "attachments": [],
+                "modelSelection": crate::_t3_options::model_selection(selection),
+                "manualContinuationOfRunId": run,
+                "dispatchMode": {"type": "start_immediately"}
             }),
             &[],
             &mut || Ok(()),

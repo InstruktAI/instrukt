@@ -76,6 +76,7 @@ pub(super) fn set(dir: &Path, payload: &Value) -> Value {
             thread["providerInstanceId"] = selection["instanceId"].clone();
             thread["model"] = selection["model"].clone();
             save_thread_json(&state, id, &thread);
+            super::_quota::announce(&state, id);
             json!({"_tag":"Success","value":{"sequence":1}})
         }
     } else {

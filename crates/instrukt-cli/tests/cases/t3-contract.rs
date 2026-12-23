@@ -75,6 +75,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                 let retention = release::retention(&root.join("project"))?;
                 let projects = release::project_boundary(&adapter, root, &root.join("project"))?;
                 let selection_change = release::selection_change_contract(&adapter)?;
+                let exhausted_run = release::exhausted_run_contract(&adapter)?;
                 let worktree_activity =
                     release::worktree_activity_contract(&adapter, root, &root.join("project"))?;
                 let worktree_activity_controls = release::fake_worktree_activity_controls(
@@ -92,7 +93,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
                 adapter.shutdown();
                 fs::write(
                     root.join("fake.json"),
-                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":steering,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"selection_change":selection_change,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
+                    json!({"authenticated_environment":advertised,"admission_refusals":admission_refusals,"adapter":result,"readiness":readiness,"steering":steering,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"selection_change":selection_change,"exhausted_run":exhausted_run,"worktree_activity":worktree_activity,"worktree_activity_controls":worktree_activity_controls,"behavioral_activity":behavioral_activity}).to_string(),
                 )?;
                 Ok(())
             })(),
@@ -102,7 +103,7 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         return;
     }
     let version = release::VERSION.trim();
-    let mut manifest = json!({"version":version,"instrukt_revision":option_env!("GITHUB_SHA"),"upstream_sha":std::env::var("T3_CONTRACT_UPSTREAM_SHA").ok(),"outcome":"failure","operation":"fixture prerequisites","exclusions":["provider execution and successful CLI start","ready-thread consumption and completed-turn relay","provider-generated assistant/reasoning/tool/diff/subagent payloads","authenticated provider quota/account behavior","worktree launch with an opening model turn"],"fake_operations":{"readiness translation":"not verified","version":"not verified","auth session issue/revoke":"not verified","thread list/show":"not verified","thread send":"not verified","thread start":"provider-dependent success path unverified","consume/finish":"provider-entry/completion fixture control, not live verified","fault flags":"fault injection, not vendor behavior","worktree preparation":"fixture control: a new-worktree launch answers preparing and T3 finishes only at the test's explicit step, never on reads; completed preparation is not live verified"}});
+    let mut manifest = json!({"version":version,"instrukt_revision":option_env!("GITHUB_SHA"),"upstream_sha":std::env::var("T3_CONTRACT_UPSTREAM_SHA").ok(),"outcome":"failure","operation":"fixture prerequisites","exclusions":["provider execution and successful CLI start","ready-thread consumption and completed-turn relay","provider-generated assistant/reasoning/tool/diff/subagent payloads","authenticated provider quota/account behavior","worktree launch with an opening model turn","a thread change that carries a usage limit, and the accepted continuation of its run"],"fake_operations":{"readiness translation":"not verified","version":"not verified","auth session issue/revoke":"not verified","thread list/show":"not verified","thread send":"not verified","thread start":"provider-dependent success path unverified","consume/finish":"provider-entry/completion fixture control, not live verified","fault flags":"fault injection, not vendor behavior","worktree preparation":"fixture control: a new-worktree launch answers preparing and T3 finishes only at the test's explicit step, never on reads; completed preparation is not live verified"}});
     manifest["original_code_revision"] = json!(std::env::var("T3_CONTRACT_ORIGINAL_REVISION").ok());
     manifest["candidate_inputs"] = std::env::var("T3_CONTRACT_CANDIDATE_INPUTS")
         .ok()
@@ -387,6 +388,32 @@ fn a_release_and_its_fake_are_checked_without_a_model_account() {
         manifest["selection_change"] = real["selection_change"].clone();
         manifest["fake_operations"]["thread.model-selection.set"] = json!(
             "compared an idle thread taking another instance, model and options, a change within the instance while a run is active, the refusal of another instance while a run is active and its replay for the same command ID, and the refusals of an unknown instance and a missing thread; the handover of the conversation at the next turn needs a provider and is not live verified"
+        );
+        manifest["operation"] = json!("thread changes and the continuation of a run");
+        assert_eq!(
+            real["exhausted_run"],
+            json!({
+                "missing_family_threads": [],
+                "threads_sent_first": false,
+                "caught_up_before_change": true,
+                "change_after_head": true,
+                "null_failure_class": true,
+                "change_sent_again": false,
+                "watch_reports_gap": [true],
+                "continuation_refused": {
+                    "tag": "Failure",
+                    "name": "OrchestratorDispatchError",
+                    "detail": "This thread can no longer be resumed from that run.",
+                },
+            })
+        );
+        assert_eq!(real["exhausted_run"], emulated["exhausted_run"]);
+        manifest["exhausted_run"] = real["exhausted_run"].clone();
+        manifest["fake_operations"]["orchestration.subscribeShell"] = json!(
+            "compared a subscription after the newest event, which catches up without sending the threads, then sends a thread's change once with its sequence and null failure class; a change that carries a usage limit needs a provider and is not live verified"
+        );
+        manifest["fake_operations"]["message.dispatch continuation"] = json!(
+            "compared the refusal of a run the thread did not execute, with the selection unchanged; an accepted continuation needs a run a provider ended on its usage limit and is not live verified"
         );
         manifest["operation"] = json!("live worktree_activity observation");
         assert_eq!(

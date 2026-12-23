@@ -355,6 +355,7 @@ fn conversation_handler_anchors_retry_scheduled_at_before_committing_retry_pendi
         recent_turns: vec![ObservedTurn {
             run_id: RunId::parse("run-1").unwrap(),
             input_id: Some(InputId::parse(&cmd_id).unwrap()),
+            continues: None,
             state: TurnState::Failed {
                 started_at: Some(t0),
                 completed_at: t0,

@@ -103,11 +103,13 @@ fn a_slow_stop_revocation_is_bounded_and_leaves_no_child() -> anyhow::Result<()>
     // T3 does not answer the revocation the stop attempts.
     fixture.runtime.flag("hold-revoke", true);
     fixture.process.stop();
-    assert_eq!(fixture.runtime.held_revokes(), 1);
-    assert!(
-        !fixture.runtime.held_revoke_running(1),
-        "the stop's revocation ended with the runner"
-    );
+    // The runner's watch holds a token of its own, revoked alike.
+    for revoke in 1..=fixture.runtime.held_revokes() {
+        assert!(
+            !fixture.runtime.held_revoke_running(revoke),
+            "the stop's revocation ended with the runner"
+        );
+    }
     assert_eq!(fixture.runtime.revoke_attempts(&first), 1);
     assert!(!t3_readiness::failing(&fixture.env));
     fixture.runtime.flag("release-revoke", true);

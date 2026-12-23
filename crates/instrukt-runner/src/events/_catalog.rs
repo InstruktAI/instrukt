@@ -47,7 +47,7 @@ macro_rules! field_type {
 }
 field_type!(String: String, instrukt_core::ids::ProjectSlug, instrukt_core::ids::CommitSha,
     instrukt_core::ids::TodoSlug, instrukt_core::ids::SnippetId, super::CiResult, instrukt_core::ids::SessionRef,
-    instrukt_core::ids::RoleName, instrukt_core::ids::TodoId, jiff::Timestamp, super::StalledCause,
+    instrukt_core::ids::RoleName, instrukt_core::ids::ProfileName, instrukt_core::ids::TodoId, jiff::Timestamp, super::StalledCause,
     super::AttentionHoldSource, super::CoreviewSurface, crate::standing::BindingHome);
 field_type!(Integer: i64, u64, u32, usize);
 field_type!(Number: f64);
@@ -336,6 +336,8 @@ impl EventCatalog {
         declarations.push(super::EventLost::declaration());
         declarations.push(super::ReleaseHeld::declaration());
         declarations.push(super::AgentsReconfigured::declaration());
+        declarations.push(super::AgentsExhausted::declaration());
+        declarations.push(super::AgentsRestored::declaration());
         declarations.extend(crate::maintenance::declarations());
         declarations.push(super::OperatorAttentionNeeded::declaration());
         declarations.push(super::OperatorAttentionRequested::declaration());

@@ -1247,6 +1247,7 @@ fn prune_settled_turns_partitions_by_registration_and_only_marks_matching_bindin
                 recent_turns: vec![instrukt_runner::runtime::ObservedTurn {
                     run_id: instrukt_core::ids::RunId::parse("run-1").unwrap(),
                     input_id: Some(instrukt_core::ids::InputId::parse(cmd_id).unwrap()),
+                    continues: None,
                     state: instrukt_runner::runtime::TurnState::Completed {
                         started_at: at,
                         completed_at: at,

@@ -30,6 +30,32 @@ pub trait Readiness: Send {
     fn stopper(&self) -> Box<dyn Fn() + Send + Sync>;
 }
 
+/// What a [`CapacityWatch`] reports.
+#[derive(Debug)]
+pub enum CapacityReport<'a> {
+    /// The runtime reports from here on. With `gap`, runs that ended before
+    /// this may have gone unreported.
+    Watching { gap: bool },
+    /// A run of this session ended on its quota.
+    Exhausted(&'a SessionRef, &'a CapacityOutcome),
+}
+
+/// Runs that end on their quota, of any session of the runtime, reported as
+/// they end. The runner keeps one watch on a thread of its own; what a watch
+/// misses, the runner's reads of its own sessions find on the next wake.
+pub trait CapacityWatch: Send {
+    /// Reports until it is stopped. An error says the report broke off; it can
+    /// be started again.
+    fn watch(
+        &mut self,
+        home: &Home,
+        report: &mut dyn FnMut(CapacityReport<'_>),
+    ) -> Result<(), RuntimeError>;
+
+    /// Stops the watch for good, from any thread.
+    fn stopper(&self) -> Box<dyn Fn() + Send + Sync>;
+}
+
 /// Runtime-neutral live spine and optional capability accessors.
 pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
     fn runtime_name(&self) -> &'static str;
@@ -40,6 +66,11 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         _session: &SessionRef,
     ) -> Result<Option<CapacityOutcome>, RuntimeError> {
         Ok(None)
+    }
+
+    /// The runtime's report of runs that end on their quota, if it has one.
+    fn capacity_watch(&self) -> Option<Box<dyn CapacityWatch>> {
+        None
     }
 
     fn cold_text_source(
@@ -186,6 +217,24 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
         Err(RuntimeError::MissingCapability {
             runtime: self.runtime_name().to_owned(),
             capability: Capability::ChangeSelection,
+        })
+    }
+
+    /// Continues `run`, which ended on its quota, on `selection`: the session
+    /// runs on `selection` from here on, and the work of that run goes on as a
+    /// new run, whose turn names the input it continues. The runtime accepts it
+    /// only while `run` is still the last one the session executed, so a run is
+    /// continued once.
+    /// Errors read as for [`Self::set_selection`].
+    fn continue_run(
+        &self,
+        _session: &SessionRef,
+        _run: &str,
+        _selection: &AgentSelection,
+    ) -> Result<(), RuntimeError> {
+        Err(RuntimeError::MissingCapability {
+            runtime: self.runtime_name().to_owned(),
+            capability: Capability::ContinueRun,
         })
     }
 

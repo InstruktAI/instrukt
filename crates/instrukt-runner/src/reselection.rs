@@ -1,8 +1,9 @@
-//! Moving the sessions of a role to what the role starts on now
-//! (`session-continuity`, "A change of a role's choices"). The event names the
-//! role; each session instrukt runs for it gets one entry in the input log,
-//! which the next delivery applies by setting the session's selection.
-//! instrukt sets the selection only: the runtime hands the conversation over.
+//! Moving sessions to what their role starts on now (`session-continuity`,
+//! "A change of a role's choices"), because the role's choices changed or an
+//! account they name ran out of quota or came back. Each session that follows
+//! the event gets one entry in the input log, which the next delivery applies
+//! by setting the session's selection. The runtime hands the conversation
+//! over; the work of a run that ended on its quota is continued at once.
 
 use instrukt_core::config::{AgentSelection, Agents, Configuration};
 use instrukt_core::home::Home;
@@ -11,11 +12,14 @@ use instrukt_core::state_db::rusqlite::{OptionalExtension, Transaction, params};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::events::{AgentsReconfigured, EventEnvelope, EventHome};
+use crate::events::{
+    AgentsExhausted, AgentsReconfigured, AgentsRestored, EventEnvelope, EventHome,
+    ExhaustedAccount, ReferenceKind,
+};
 use crate::inputs::{self, Entry, InputKind, Intent};
 use crate::interfaces::{AttributionScope, CompanyPorts, RoleSession, SessionBindings};
 use crate::keyed::{KeyGuard, RuntimeInvocation};
-use crate::runtime::{RuntimeAdapter, RuntimeError};
+use crate::runtime::{CapacityResult, RuntimeAdapter, RuntimeError, Thread};
 use crate::sessions::{SessionState, SessionsError};
 use crate::standing::{self, BindingHome};
 use crate::state::{self, RunnerState, StateError};
@@ -33,6 +37,72 @@ struct Change {
     refused_during: Option<String>,
 }
 
+impl Change {
+    /// Whether the session answers a connected conversation, whose own
+    /// delivery goes on with a turn that ended on its quota. Every other
+    /// session of a company holds a standing responsibility.
+    fn conversation(&self) -> bool {
+        self.responsibility.is_none() && matches!(self.home, BindingHome::Company(_))
+    }
+}
+
+/// What an event says changed.
+enum Changed {
+    /// What `role` starts on in the event's home.
+    Role(RoleName),
+    /// Whether this account can run a session.
+    Account(ExhaustedAccount),
+    /// This session's run ended on its quota.
+    Run(SessionRef),
+}
+
+impl Changed {
+    fn read(event: &EventEnvelope) -> anyhow::Result<Self> {
+        let data = serde_json::Value::Object(event.data.clone());
+        Ok(match event.event_type.as_str() {
+            AgentsExhausted::EVENT_TYPE | AgentsRestored::EVENT_TYPE => {
+                let session = event
+                    .related
+                    .iter()
+                    .find(|related| related.kind() == ReferenceKind::Session.as_str());
+                match session {
+                    Some(session) => Self::Run(SessionRef::parse(session.identity())?),
+                    None => Self::Account(serde_json::from_value(data)?),
+                }
+            }
+            _ => Self::Role(serde_json::from_value::<AgentsReconfigured>(data)?.role),
+        })
+    }
+
+    /// Whether `held` starts on what changed.
+    fn concerns(&self, home: &Home, agents: &Agents, at: &EventHome, held: &RoleSession) -> bool {
+        match self {
+            Self::Role(role) => follows(agents, role, at, held),
+            Self::Run(session) => held.session == *session,
+            Self::Account(account) => {
+                let choices = crate::agents::home_order(home, &held.home.key()).and_then(|order| {
+                    Ok(agents.select(Some(held.role.as_str()), order.as_deref())?)
+                });
+                match choices {
+                    Ok(choices) => choices.iter().any(|choice| {
+                        choice.profile == account.profile
+                            && account
+                                .model
+                                .as_ref()
+                                .is_none_or(|model| *model == choice.model)
+                    }),
+                    // Nothing starts in this home until its accounts are
+                    // repaired; the other homes' sessions follow.
+                    Err(error) => {
+                        tracing::warn!(event = "session_choices_unreadable", session = %held.session, %error);
+                        false
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Records one entry for each session that follows `event`; returns how many.
 /// Nothing reaches a runtime here.
 pub(crate) fn retain(
@@ -43,38 +113,42 @@ pub(crate) fn retain(
     event: &EventEnvelope,
     now: Timestamp,
 ) -> anyhow::Result<usize> {
-    let changed: AgentsReconfigured =
-        serde_json::from_value(serde_json::Value::Object(event.data.clone()))?;
+    let changed = Changed::read(event)?;
     let config = Configuration::load_global(home)?;
     let agents = config.agents()?;
     let runtime = config.runner_runtime()?;
-    let mut sessions: Vec<(Option<String>, RoleSession)> = standing::role_sessions(state)?
-        .into_iter()
-        .map(|(responsibility, session)| (Some(responsibility), session))
-        .collect();
+    let change = |held: &RoleSession, responsibility| Change {
+        role: held.role.clone(),
+        home: held.home.clone(),
+        responsibility,
+        refused_during: None,
+    };
+    let mut sessions: Vec<(RoleSession, Change)> = Vec::new();
+    for (responsibility, held) in standing::role_sessions(state)? {
+        let change = change(&held, Some(responsibility));
+        sessions.push((held, change));
+    }
     if let Some(work) = work {
-        sessions.extend(work.role_sessions()?.into_iter().map(|s| (None, s)));
+        for held in work.role_sessions()? {
+            let change = change(&held, None);
+            sessions.push((held, change));
+        }
     }
     if let Some(company) = company {
-        sessions.extend(company.role_sessions(home)?.into_iter().map(|s| (None, s)));
+        for held in company.role_sessions(home)? {
+            let change = change(&held, None);
+            sessions.push((held, change));
+        }
     }
-    sessions.retain(|(_, held)| {
+    sessions.retain(|(held, _)| {
         held.session.runtime.as_str() == runtime.name()
-            && follows(&agents, &changed.role, &event.home, held)
+            && changed.concerns(home, &agents, &event.home, held)
     });
     let id = format!("selection:{}", event.id);
     let source_at = event.time.timestamp().to_string();
     let entries = sessions
         .iter()
-        .map(|(responsibility, held)| {
-            let change = Change {
-                role: held.role.clone(),
-                home: held.home.clone(),
-                responsibility: responsibility.clone(),
-                refused_during: None,
-            };
-            Ok((&held.session, serde_json::to_string(&change)?))
-        })
+        .map(|(held, change)| Ok((&held.session, serde_json::to_string(change)?)))
         .collect::<serde_json::Result<Vec<_>>>()?;
     state.write::<_, StateError>(|tx| {
         for (session, content) in &entries {
@@ -119,10 +193,46 @@ pub(crate) fn discard_in(tx: &Transaction<'_>, session: &SessionRef) -> Result<(
     Ok(())
 }
 
+/// Whether a change of `session` waits to be applied.
+pub(crate) fn waits(state: &RunnerState, session: &SessionRef) -> Result<bool, StateError> {
+    Ok(state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM runtime_inputs
+                 WHERE runtime=?1 AND session=?2 AND kind='selection' AND state='pending')",
+                params![session.runtime.as_str(), session.id.as_str()],
+                |row| row.get(0),
+            )
+            .map_err(state::sql(path))
+        })?
+        .unwrap_or(false))
+}
+
+/// Whether what is addressed to `session` stays back: its last run ended on
+/// its quota and the change that has it go on still waits. A message would
+/// come before that run's work, and end on the same quota.
+pub(crate) fn holds(
+    state: &RunnerState,
+    adapter: &dyn RuntimeAdapter,
+    session: &SessionRef,
+) -> Result<bool, SessionsError> {
+    if !waits(state, session)? {
+        return Ok(false);
+    }
+    match adapter.capacity_outcome(session) {
+        Ok(outcome) => Ok(outcome.is_some_and(|outcome| {
+            matches!(outcome.result, CapacityResult::QuotaExhausted { .. })
+        })),
+        Err(error) if error.is_gone() => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Sets the current choice on every session that has a change waiting.
 pub(crate) fn apply(
     invocation: &RuntimeInvocation,
     adapter: &dyn RuntimeAdapter,
+    work: Option<&dyn SessionBindings>,
     now: Timestamp,
 ) -> Result<(), SessionsError> {
     let state = RunnerState::new(invocation.home());
@@ -143,7 +253,7 @@ pub(crate) fn apply(
     for session in sessions {
         let session =
             SessionRef::parse(&session).map_err(|e| SessionsError::Refused(e.to_string()))?;
-        if let Err(error) = apply_to(invocation, &state, adapter, &session, now) {
+        if let Err(error) = apply_to(invocation, &state, adapter, work, &session, now) {
             tracing::warn!(event = "session_selection_waiting", %session, %error);
         }
     }
@@ -154,6 +264,7 @@ fn apply_to(
     invocation: &RuntimeInvocation,
     state: &RunnerState,
     adapter: &dyn RuntimeAdapter,
+    work: Option<&dyn SessionBindings>,
     session: &SessionRef,
     now: Timestamp,
 ) -> Result<(), SessionsError> {
@@ -182,6 +293,19 @@ fn apply_to(
     if !at_rest && change.refused_during.as_ref() == Some(&run) {
         return Ok(());
     }
+    // The run whose work is to go on: read before the choice, which skips the
+    // account it ended on. A settled session is done with its work.
+    let ended = if change.conversation() || thread.settled || thread.active_turn().is_some() {
+        None
+    } else {
+        match crate::agents::observe_capacity(invocation.home(), adapter, session, now) {
+            Ok(ended) => ended,
+            Err(error) => {
+                waiting.keep(&change, &error.to_string())?;
+                return Err(error);
+            }
+        }
+    };
     let held = RoleSession {
         session: session.clone(),
         role: change.role.clone(),
@@ -195,7 +319,20 @@ fn apply_to(
                 return Err(error);
             }
         };
-    match adapter.set_selection(session, &selection) {
+    let moved = match &ended {
+        Some(ended) => {
+            if let Err(error) =
+                crate::keyed::verify_delivery_project(state, adapter, work, &thread, now)
+            {
+                waiting.keep(&change, &error.to_string())?;
+                return Err(error);
+            }
+            go_on(state, adapter, &thread, &ended.run, &selection)?
+        }
+        None if runs_on(state, &thread, &selection)? => return Ok(waiting.discard()?),
+        None => adapter.set_selection(session, &selection),
+    };
+    match moved {
         Ok(()) => {
             waiting.applied(&selection, now)?;
             crate::interfaces::record_session_attribution(
@@ -228,6 +365,65 @@ fn apply_to(
             Err(error.into())
         }
     }
+}
+
+/// Has the work of `run`, which ended on its quota, go on on `selection`.
+fn go_on(
+    state: &RunnerState,
+    adapter: &dyn RuntimeAdapter,
+    thread: &Thread,
+    run: &str,
+    selection: &AgentSelection,
+) -> Result<Result<(), RuntimeError>, StateError> {
+    let session = &thread.session;
+    inputs::watch_continued(state, thread, run)?;
+    Ok(match adapter.continue_run(session, run, selection) {
+        // The session moves all the same: what comes next starts on it. When
+        // another run has begun since, that one ends first.
+        Err(
+            error @ (RuntimeError::Refused(_)
+            | RuntimeError::MissingCapability { .. }
+            | RuntimeError::Failed { .. }),
+        ) => {
+            tracing::warn!(event = "session_run_not_continued", %session, run, %error);
+            adapter.set_selection(session, selection)
+        }
+        Ok(()) => {
+            tracing::info!(event = "session_run_continued", %session, run, profile = %selection.profile, model = %selection.model);
+            Ok(())
+        }
+        Err(error) => Err(error),
+    })
+}
+
+/// Whether the session runs on `selection` already, by the runtime and by
+/// what its binding records.
+fn runs_on(
+    state: &RunnerState,
+    thread: &Thread,
+    selection: &AgentSelection,
+) -> Result<bool, StateError> {
+    if thread.provider.as_deref() != Some(selection.instance.as_str())
+        || thread.model.as_deref() != Some(selection.model.as_str())
+    {
+        return Ok(false);
+    }
+    let recorded: Option<String> = state
+        .read(|conn, path| {
+            conn.query_row(
+                "SELECT json_extract(request,'$.selection') FROM runtime_bindings
+                 WHERE runtime=?1 AND session=?2 AND request IS NOT NULL",
+                params![thread.session.runtime.as_str(), thread.session.to_string()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(state::sql(path))
+        })?
+        .flatten()
+        .flatten();
+    Ok(recorded.is_some_and(|recorded| {
+        serde_json::from_str::<AgentSelection>(&recorded).is_ok_and(|own| own == *selection)
+    }))
 }
 
 /// What a new session in `held`'s place would start on now.

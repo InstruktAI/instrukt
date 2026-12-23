@@ -89,9 +89,6 @@ pub(crate) fn autostart_admits(
 /// Result of one project's todo dispatch pass.
 pub struct DispatchOutcome {
     pub dispatched: Vec<Dispatched>,
-    /// Number of newly appended co-review events that must be published to NATS
-    /// before delivery runs on this tick.
-    pub events_appended: usize,
     /// True when inbound reflection could not complete (lock busy, error, or
     /// GitHub unavailable) so noticed issue/PR numbers stay owed in memory.
     pub reflection_incomplete: bool,
@@ -109,7 +106,6 @@ pub fn dispatch_project(
         tracing::debug!(event = "dispatch_unavailable", project = %project.slug);
         return DispatchOutcome {
             dispatched: Vec::new(),
-            events_appended: 0,
             reflection_incomplete: false,
         };
     };
@@ -150,7 +146,6 @@ pub fn dispatch_project(
     };
     let pending_mentions = inbound.mentions;
     let pending_coreview = inbound.coreview;
-    let mut events_appended = 0usize;
     if !pending_coreview.is_empty() {
         let log = crate::event_log::DbEventLog::new(cx.state.clone(), cx.now);
         let presence = crate::review::RuntimePresence::new(
@@ -162,9 +157,8 @@ pub fn dispatch_project(
             &project.slug,
             cx.now,
         );
-        let (confirmed, appended) =
+        let (confirmed, _) =
             crate::review::route_coreview_wakes(&project.slug, &log, &presence, pending_coreview);
-        events_appended += appended;
         if let Some(pass) = pass.as_mut()
             && let Err(err) = pass.confirm_coreview_handovers(&confirmed)
         {
@@ -210,7 +204,6 @@ pub fn dispatch_project(
     }
     DispatchOutcome {
         dispatched,
-        events_appended,
         reflection_incomplete,
     }
 }
@@ -719,7 +712,7 @@ fn notify_task_failures(cx: &DispatchContext<'_>, config: &Configuration, projec
         }
         let reference = match &failure.session {
             None => format!("{}/{}", project.slug, failure.todo),
-            Some(session) => match sessions.alive(session) {
+            Some(session) => match sessions.alive(session, cx.now) {
                 Ok(Observation::State(
                     SessionState::Running | SessionState::Waiting | SessionState::NeedsInput,
                 )) => {

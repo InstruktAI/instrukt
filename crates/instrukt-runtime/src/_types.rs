@@ -152,7 +152,13 @@ pub struct ActiveTurn {
     pub run_id: RunId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_id: Option<InputId>,
+    /// The input that began this work, when the turn continues an earlier one
+    /// that ended before it was done, however many times over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<InputId>,
     pub started_at: Timestamp,
+    /// The text of [`Self::origin`]: what a continuation was handed says
+    /// nothing of whose work it does.
     pub opening_input: OpeningInput,
 }
 
@@ -162,7 +168,24 @@ pub struct ObservedTurn {
     pub run_id: RunId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_id: Option<InputId>,
+    /// As [`ActiveTurn::continues`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues: Option<InputId>,
     pub state: TurnState,
+}
+
+impl ActiveTurn {
+    /// The input this turn does the work of.
+    pub fn origin(&self) -> Option<&InputId> {
+        self.continues.as_ref().or(self.input_id.as_ref())
+    }
+}
+
+impl ObservedTurn {
+    /// The input this turn does the work of.
+    pub fn origin(&self) -> Option<&InputId> {
+        self.continues.as_ref().or(self.input_id.as_ref())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +313,7 @@ pub enum Capability {
     WorktreeActivity,
     BehavioralActivity,
     ChangeSelection,
+    ContinueRun,
 }
 
 impl fmt::Display for Capability {
@@ -305,6 +329,7 @@ impl fmt::Display for Capability {
             Self::WorktreeActivity => "worktree-activity",
             Self::BehavioralActivity => "behavioral activity",
             Self::ChangeSelection => "selection change of a live session",
+            Self::ContinueRun => "continuation of a run that ended on its quota",
         })
     }
 }
@@ -504,6 +529,7 @@ mod tests {
         let active = ActiveTurn {
             run_id: RunId::parse("run-1").unwrap(),
             input_id: None,
+            continues: None,
             started_at: "2026-11-28T10:00:00Z".parse().unwrap(),
             opening_input: OpeningInput::Unavailable,
         };

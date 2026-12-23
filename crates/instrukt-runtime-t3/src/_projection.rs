@@ -296,6 +296,14 @@ struct ProjectionRun {
     ordinal: Option<u64>,
     #[serde(default)]
     user_message_id: Option<String>,
+    // T3 names the run a continuation takes over by what started it: a person
+    // or instrukt, its own usage-limit recovery, or its own restart.
+    #[serde(default)]
+    manual_continuation_of_run_id: Option<String>,
+    #[serde(default)]
+    usage_limit_continuation_of_run_id: Option<String>,
+    #[serde(default)]
+    restart_continuation_of_run_id: Option<String>,
     status: RunStatus,
     #[serde(default)]
     requested_at: Option<String>,
@@ -347,7 +355,45 @@ fn parse_input_id(raw: Option<&str>) -> Result<Option<InputId>, RuntimeError> {
         .transpose()
 }
 
-fn decode_observed_turn(run: &ProjectionRun) -> Result<ObservedTurn, RuntimeError> {
+impl ProjectionRun {
+    fn continued_run(&self) -> Option<&str> {
+        self.manual_continuation_of_run_id
+            .as_deref()
+            .or(self.usage_limit_continuation_of_run_id.as_deref())
+            .or(self.restart_continuation_of_run_id.as_deref())
+    }
+}
+
+/// The input of the run at the start of the chain `run` continues; `None`
+/// for a run that continues none.
+fn continued_input(
+    runs: &[ProjectionRun],
+    run: &ProjectionRun,
+) -> Result<Option<InputId>, RuntimeError> {
+    if run.continued_run().is_none() {
+        return Ok(None);
+    }
+    let mut origin = run;
+    // A chain is never longer than the runs it is made of.
+    for _ in runs {
+        let Some(earlier) = origin.continued_run() else {
+            return parse_input_id(origin.user_message_id.as_deref());
+        };
+        origin = runs
+            .iter()
+            .find(|candidate| candidate.id == earlier)
+            .ok_or_else(|| obs("a continued run is missing from the projection"))?;
+    }
+    match origin.continued_run() {
+        None => parse_input_id(origin.user_message_id.as_deref()),
+        Some(_) => Err(obs("a run continues itself")),
+    }
+}
+
+fn decode_observed_turn(
+    runs: &[ProjectionRun],
+    run: &ProjectionRun,
+) -> Result<ObservedTurn, RuntimeError> {
     let run_id =
         RunId::parse(&run.id).map_err(|e| obs(format!("invalid projection run id: {e}")))?;
     let input_id = parse_input_id(run.user_message_id.as_deref())?;
@@ -390,6 +436,7 @@ fn decode_observed_turn(run: &ProjectionRun) -> Result<ObservedTurn, RuntimeErro
     Ok(ObservedTurn {
         run_id,
         input_id,
+        continues: continued_input(runs, run)?,
         state,
     })
 }
@@ -637,7 +684,7 @@ pub(crate) fn decode_projection(
     let ordered_runs = sorted_runs(&env.runs);
     let mut recent_turns = Vec::with_capacity(ordered_runs.len());
     for run in &ordered_runs {
-        recent_turns.push(decode_observed_turn(run)?);
+        recent_turns.push(decode_observed_turn(&env.runs, run)?);
     }
 
     let pending_requests = projection_pending_requests(&env);
@@ -655,10 +702,13 @@ pub(crate) fn decode_projection(
                 let run_id = RunId::parse(&run.id)
                     .map_err(|e| obs(format!("invalid active run id: {e}")))?;
                 let input_id = parse_input_id(run.user_message_id.as_deref())?;
-                let opening_input = opening_input_for(&env.messages, input_id.as_ref());
+                let continues = continued_input(&env.runs, run)?;
+                let origin = continues.as_ref().or(input_id.as_ref());
+                let opening_input = opening_input_for(&env.messages, origin);
                 Some(ActiveTurn {
                     run_id,
                     input_id,
+                    continues,
                     started_at,
                     opening_input,
                 })

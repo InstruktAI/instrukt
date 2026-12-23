@@ -15,8 +15,9 @@ use instrukt_core::{
 };
 use instrukt_runner::process;
 use instrukt_runtime::{
-    Capability, DispatchError, ExecutionRootMode, InputState, NativeLaunch, RuntimeAdapter,
-    RuntimeError, RuntimeStart, SessionState, TurnFile, WorktreeActivity, cold_text::Role,
+    Capability, CapacityReport, DispatchError, ExecutionRootMode, InputState, NativeLaunch,
+    RuntimeAdapter, RuntimeError, RuntimeStart, SessionState, TurnFile, WorktreeActivity,
+    cold_text::Role,
 };
 use instrukt_runtime_t3::T3;
 use serde_json::{Value, json};
@@ -2022,6 +2023,150 @@ pub fn selection_change_contract(adapter: &T3) -> Result<Value> {
     }))
 }
 
+/// A subscription to T3's thread changes after `after`: every item sent until
+/// `last` holds for one.
+fn thread_changes(
+    token: &str,
+    after: u64,
+    begin: &dyn Fn(&Value) -> Result<()>,
+    last: &dyn Fn(&Value) -> bool,
+) -> Result<Vec<Value>> {
+    let mut socket = connect(token)?;
+    let send = |socket: &mut tungstenite::WebSocket<TcpStream>, frame: Value| {
+        socket.send(Message::Text(frame.to_string().into()))
+    };
+    send(
+        &mut socket,
+        json!({"_tag":"Request","id":"contract","tag":"orchestration.subscribeShell","headers":[],
+            "payload":{"afterSequence":after,"httpSnapshotFallback":true,"requestCompletionMarker":true}}),
+    )?;
+    let deadline = Instant::now() + BOUND;
+    let mut items = Vec::new();
+    while Instant::now() < deadline {
+        let Message::Text(text) = socket.read()? else {
+            continue;
+        };
+        let frame: Value = serde_json::from_str(&text)?;
+        for frame in frame.as_array().cloned().unwrap_or_else(|| vec![frame]) {
+            match frame["_tag"].as_str() {
+                Some("Ping") => send(&mut socket, json!({"_tag":"Pong"}))?,
+                Some("Chunk") => {
+                    send(&mut socket, json!({"_tag":"Ack","requestId":"contract"}))?;
+                    for item in frame["values"].as_array().context("stream values")? {
+                        items.push(item.clone());
+                        if last(item) {
+                            return Ok(items);
+                        }
+                        begin(item)?;
+                    }
+                }
+                _ => bail!("the thread change stream ended"),
+            }
+        }
+    }
+    bail!("the thread change stream did not send what was expected: {items:?}")
+}
+
+/// Provider-free agreement on how a run that ended on its quota is noticed and
+/// continued: the stream opens after the newest event without the threads there
+/// are and sends a thread's change once, and a run the thread did not execute is not
+/// continued.
+pub fn exhausted_run_contract(adapter: &T3) -> Result<Value> {
+    ensure!(
+        adapter.supports(Capability::ContinueRun),
+        "T3 adapter must advertise Capability::ContinueRun"
+    );
+    let mut read = Token::scoped(&["orchestration:read"])?;
+    let mut operate = Token::scoped(&["orchestration:operate"])?;
+    let idle = SessionRef::parse(&format!("t3:{WORKTREE_IDLE_THREAD}"))?;
+    let selection = |model: &str| {
+        serde_json::from_value::<AgentSelection>(json!({
+            "profile": "codex", "kind": "codex", "instance": "codex",
+            "model": model, "effort": "high", "options": {},
+        }))
+    };
+    let kind = |item: &Value, name: &str| item["kind"] == name;
+    let changed =
+        |item: &Value| kind(item, "thread.updated") && item["thread"]["id"] == WORKTREE_IDLE_THREAD;
+
+    let family = rpc(
+        &read.secret,
+        "orchestration.getThreadFamily",
+        json!({"threadId": "contract-missing"}),
+    )?;
+    let head = family["snapshotSequence"]
+        .as_u64()
+        .context("a missing thread's family names the newest event")?;
+    let next = selection("default")?;
+    let first = thread_changes(
+        &read.secret,
+        head,
+        &|item| {
+            if kind(item, "synchronized") {
+                adapter.set_selection(&idle, &next)?;
+            }
+            Ok(())
+        },
+        &changed,
+    )?;
+    let change = first.last().context("the thread's change")?;
+    let sequence = change["sequence"].as_u64().context("its sequence")?;
+    let again = thread_changes(&read.secret, sequence, &|_| Ok(()), &|item| {
+        kind(item, "synchronized")
+    })?;
+
+    // The adapter's own watch opens the same stream and ends when stopped.
+    let mut watch = adapter.capacity_watch().context("the adapter's watch")?;
+    let stop = watch.stopper();
+    let mut watching = Vec::new();
+    watch.watch(&Home::from_env()?, &mut |report| {
+        if let CapacityReport::Watching { gap } = report {
+            watching.push(gap);
+            stop();
+        }
+    })?;
+
+    let held = held_selection(&read.secret, WORKTREE_IDLE_THREAD)?;
+    ensure!(
+        adapter
+            .continue_run(&idle, "run:contract-never", &selection("gpt-6.1-sol")?)
+            .is_err(),
+        "a run the thread did not execute must not be continued"
+    );
+    ensure!(
+        held_selection(&read.secret, WORKTREE_IDLE_THREAD)? == held,
+        "a refused continuation must leave the thread on its selection"
+    );
+    let refused = rpc_exit(
+        &operate.secret,
+        "orchestration.dispatchCommand",
+        json!({"type":"message.dispatch","commandId":"contract-continue","threadId":WORKTREE_IDLE_THREAD,
+            "messageId":"contract-continue","text":"","attachments":[],"createdBy":"agent",
+            "creationSource":"mcp","modelSelection":{"instanceId":"codex","model":"default"},
+            "manualContinuationOfRunId":"run:contract-never","dispatchMode":{"type":"start_immediately"}}),
+    )?;
+    read.revoke()?;
+    operate.revoke()?;
+    Ok(json!({
+        "missing_family_threads": family["threads"],
+        "threads_sent_first": first.iter().any(|item| {
+            kind(item, "snapshot-required")
+                || (kind(item, "snapshot") && item["snapshot"]["threads"] != json!([]))
+        }),
+        "caught_up_before_change": first.iter().any(|item| kind(item, "synchronized")),
+        "change_after_head": sequence > head,
+        "null_failure_class": change["thread"].get("lastErrorClass") == Some(&Value::Null),
+        "change_sent_again": again.iter().any(|item| changed(item)
+            && item["sequence"].as_u64().is_some_and(|sent| sent <= sequence)),
+        "watch_reports_gap": watching,
+        "continuation_refused": {
+            "tag": refused["_tag"],
+            "name": refused.pointer("/cause/0/error/cause/name"),
+            "detail": refused.pointer("/cause/0/error/detail"),
+        },
+    }))
+}
+
 /// Provider-free `worktree_activity` agreement across real T3 and its fake:
 /// unregistered checkout -> Idle, idle/other/missing-hint/deleted -> Idle,
 /// active (deferred start -> preparing) -> Active with or without hint_session.
@@ -2480,6 +2625,7 @@ pub fn real(root: &Path) -> Result<()> {
         json!({"type":"message.dispatch","commandId":"contract-wt-active-defer","threadId":WORKTREE_ACTIVE_THREAD,"messageId":"contract-wt-active-input","text":"contract wt active input","attachments":[],"createdBy":"user","creationSource":"web","dispatchMode":{"type":"defer_start"}}),
     )?;
     let selection_change = selection_change_contract(&adapter)?;
+    let exhausted_run = exhausted_run_contract(&adapter)?;
     let worktree_activity = worktree_activity_contract(&adapter, root, &root.join("project"))?;
     retention_fixture(&token.secret, &project, root)?;
     let retention = retention(&root.join("project"))?;
@@ -2584,7 +2730,7 @@ pub fn real(root: &Path) -> Result<()> {
     );
     fs::write(
         root.join("real.json"),
-        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"selection_change":selection_change,"behavioral_activity":behavioral_activity})
+        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"selection_change":selection_change,"exhausted_run":exhausted_run,"behavioral_activity":behavioral_activity})
             .to_string(),
     )?;
     Ok(())

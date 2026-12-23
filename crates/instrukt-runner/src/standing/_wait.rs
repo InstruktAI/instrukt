@@ -406,6 +406,11 @@ fn observe_waiting_with_adapter(
                 continue;
             }
         };
+        if thread.state() == SessionState::EndedFailed
+            && let Err(error) = crate::agents::observe_capacity(home, adapter, &row.session, now)
+        {
+            tracing::warn!(event = "standing_capacity_unobserved", session = %row.session, %error);
+        }
         if thread.state() != SessionState::NeedsInput {
             continue;
         }

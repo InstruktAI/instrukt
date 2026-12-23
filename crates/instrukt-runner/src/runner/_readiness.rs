@@ -107,8 +107,10 @@ impl FailureFile {
         if self.is_stopped() {
             return;
         }
-        if let Err(error) = crate::agents::apply_usage(home, observed) {
-            tracing::warn!(event = "readiness_usage_unapplied", %error);
+        match crate::agents::apply_usage(home, observed) {
+            Ok(0) => {}
+            Ok(_) => crate::transport::announce(home, observed.at),
+            Err(error) => tracing::warn!(event = "readiness_usage_unapplied", %error),
         }
         let mut state = self.lock();
         if state.on_success() == FailureAction::ClearFailure

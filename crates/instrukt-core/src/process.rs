@@ -477,17 +477,28 @@ fn stop_for(signal: i32) {
         Ok(mut hooks) => std::mem::take(&mut *hooks),
         Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
     };
-    // Keep `GROUPS` held across signal re-raise when no stop hooks run, so a
-    // main thread waking from `child.wait()` blocks in `OwnedProcessGroup::stop`
-    // instead of exiting with code 1 before the signal terminates the process.
-    // When stop hooks are registered, release `GROUPS` so they can spawn
-    // bounded cleanup commands without deadlocking.
+    // Keep `GROUPS` held across signal re-raise, so a main thread waking from
+    // `child.wait()` blocks in `OwnedProcessGroup::stop` instead of exiting
+    // with code 1 before the signal terminates the process. Stop hooks run
+    // with it released, so they can spawn bounded cleanup commands without
+    // deadlocking; a command another thread started meanwhile is stopped
+    // after them.
     let _held = if hooks.is_empty() {
-        Some(registry)
+        registry
     } else {
         drop(registry);
         run_stop_hooks(hooks);
-        None
+        let registry = groups();
+        for group in registry.iter() {
+            if let Err(error) = group.stop() {
+                tracing::error!(
+                    event = "interrupted_group_cleanup_failed",
+                    pid = group.pid.as_raw_nonzero().get(),
+                    error = %error,
+                );
+            }
+        }
+        registry
     };
     // Preserve the signal's normal exit semantics after cleanup,
     // including when it arrives between child commands.

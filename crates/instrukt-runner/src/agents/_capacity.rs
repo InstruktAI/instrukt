@@ -1,24 +1,35 @@
 //! Execution evidence and its watermark are independent of snapshot/manual marks.
-use super::QUOTA_DEFAULT_SECONDS;
+use super::{Accounts, QUOTA_DEFAULT_SECONDS};
 use crate::runtime::{CapacityOutcome, CapacityResult, RuntimeAdapter};
 use crate::sessions::SessionsError;
 use crate::state::{self, RunnerState, StateError};
 use instrukt_core::config::{Agents, Configuration};
 use instrukt_core::home::Home;
-use instrukt_core::ids::SessionRef;
+use instrukt_core::ids::{ProviderInstanceId, SessionRef};
 use instrukt_core::state_db::rusqlite::{OptionalExtension, params};
 use jiff::Timestamp;
+
+/// The last run a session executed, when it ended on its quota.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exhausted {
+    pub run: String,
+    pub instance: ProviderInstanceId,
+    pub model: String,
+    /// When that quota is available again.
+    pub until: Timestamp,
+}
 
 /// Observe one managed execution through its runtime's normalized contract.
 pub fn observe(
     home: &Home,
     adapter: &dyn RuntimeAdapter,
     session: &SessionRef,
-) -> Result<(), SessionsError> {
+    now: Timestamp,
+) -> Result<Option<Exhausted>, SessionsError> {
     let Some(outcome) = adapter.capacity_outcome(session)? else {
-        return Ok(());
+        return Ok(None);
     };
-    record(home, adapter.runtime_name(), &outcome)
+    record(home, adapter.runtime_name(), session, &outcome, now)
 }
 
 fn restriction(
@@ -27,8 +38,9 @@ fn restriction(
     match &outcome.result {
         CapacityResult::Succeeded => Ok((None, None)),
         CapacityResult::QuotaExhausted { resets_at } => {
-            let (until, reason) = match resets_at {
-                Some(until) => (*until, "runtime-reported quota exhaustion"),
+            // A reset the failure came after says nothing about the next one.
+            let (until, reason) = match resets_at.filter(|until| *until > outcome.at) {
+                Some(until) => (until, "runtime-reported quota exhaustion"),
                 None => (
                     outcome
                         .at
@@ -44,29 +56,49 @@ fn restriction(
     }
 }
 
-fn record(home: &Home, runtime: &str, outcome: &CapacityOutcome) -> Result<(), SessionsError> {
+/// Records what `outcome`, of a run of `session`, says of its account, and
+/// tells what that changed.
+pub(crate) fn record(
+    home: &Home,
+    runtime: &str,
+    session: &SessionRef,
+    outcome: &CapacityOutcome,
+    now: Timestamp,
+) -> Result<Option<Exhausted>, SessionsError> {
     let (until, reason) = restriction(outcome)?;
+    let accounts = Accounts::load(home)?;
     RunnerState::new(home).write::<_, StateError>(|tx| {
         let path = state::db_path(tx);
         let previous: Option<String> = tx.query_row(
             "SELECT event_at FROM agent_execution_capacity WHERE runtime=?1 AND instance=?2 AND model=?3",
             params![runtime, outcome.instance.as_str(), outcome.model], |row| row.get(0),
         ).optional().map_err(state::sql(&path))?;
-        if let Some(previous) = previous {
-            let previous: Timestamp = previous.parse().map_err(|error| state::invalid(&path, error))?;
-            if outcome.at <= previous {
-                return Ok(());
-            }
-        }
-        tx.execute(
+        let previous = previous
+            .map(|at| at.parse::<Timestamp>())
+            .transpose()
+            .map_err(|error| state::invalid(&path, error))?;
+        if previous.is_none_or(|previous| previous < outcome.at) {
+            tx.execute(
             "INSERT INTO agent_execution_capacity(runtime,instance,model,run_id,event_at,status_until,reason)
              VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(runtime,instance,model) DO UPDATE SET
              run_id=excluded.run_id,event_at=excluded.event_at,status_until=excluded.status_until,reason=excluded.reason",
             params![runtime, outcome.instance.as_str(), outcome.model, outcome.run, outcome.at.to_string(), until.map(|at| at.to_string()), reason],
-        ).map_err(state::sql(&path))?;
+            ).map_err(state::sql(&path))?;
+        }
+        if let Some(accounts) = &accounts {
+            accounts.settle(tx, now)?;
+            if until.is_some() {
+                accounts.run_ended(tx, session, outcome, now)?;
+            }
+        }
         Ok(())
     })?;
-    Ok(())
+    Ok(until.map(|until| Exhausted {
+        run: outcome.run.clone(),
+        instance: outcome.instance.clone(),
+        model: outcome.model.clone(),
+        until,
+    }))
 }
 
 type Mark = (String, String, String, Option<String>, Option<String>);
@@ -105,7 +137,6 @@ pub(super) fn marks(home: &Home) -> Result<Vec<Mark>, SessionsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use instrukt_core::ids::ProviderInstanceId;
 
     #[test]
     fn missing_reset_anchors_the_retry_to_the_failure_instead_of_each_observation() {

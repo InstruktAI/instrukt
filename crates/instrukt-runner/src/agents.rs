@@ -1,8 +1,11 @@
 //! Ordered role/profile selection and expiring local capacity marks.
 mod _capacity;
+mod _exhaustion;
 mod _makers;
 
-pub use _capacity::observe as observe_capacity;
+pub(crate) use _capacity::record as record_capacity;
+pub use _capacity::{Exhausted, observe as observe_capacity};
+pub(crate) use _exhaustion::Accounts;
 pub use _makers::select_native;
 pub(crate) use _makers::{commit_makers, makers_last};
 
@@ -130,6 +133,7 @@ pub fn mark_availability(
     if mark.status == AvailabilityStatus::Available {
         let instance = &profile.instance;
         let runtime = Configuration::load(home, None)?.runner_runtime()?;
+        let accounts = Accounts::load(home)?;
         RunnerState::new(home).write::<_, StateError>(|tx| {
             tx.execute(
                 "DELETE FROM agent_availability WHERE agent=?1 AND model=?2",
@@ -143,6 +147,9 @@ pub fn mark_availability(
                     params![runtime.name, instance.as_str(), model],
                 )
                 .map_err(state::sql(&state::db_path(tx)))?;
+            }
+            if let Some(accounts) = &accounts {
+                accounts.settle(tx, now)?;
             }
             Ok(())
         })?;
@@ -260,15 +267,18 @@ struct ProfileQuota {
 /// Makes `source='quota'` rows in `agent_availability` match a snapshot for
 /// every profile it covers, in one transaction: each exhausted model gets its
 /// quota mark, and the profile's other automatic marks are removed. Manual
-/// restrictions (`source='manual'`) are never touched.
+/// restrictions (`source='manual'`) are never touched. Returns how many
+/// events the accounts that changed took.
 fn match_quota(
     home: &instrukt_core::home::Home,
     profiles: &[ProfileQuota],
-) -> Result<(), crate::sessions::SessionsError> {
+    now: jiff::Timestamp,
+) -> Result<usize, crate::sessions::SessionsError> {
     use crate::state::{self, RunnerState, StateError};
     use instrukt_core::state_db::rusqlite::params;
     let mut cleared = Vec::new();
-    RunnerState::new(home).write::<_, StateError>(|tx| {
+    let accounts = Accounts::load(home)?;
+    let events = RunnerState::new(home).write::<_, StateError>(|tx| {
         cleared.clear();
         for quota in profiles {
             let marked = {
@@ -302,7 +312,9 @@ fn match_quota(
                 .map_err(state::sql(&state::db_path(tx)))?;
             }
         }
-        Ok(())
+        accounts
+            .as_ref()
+            .map_or(Ok(0), |accounts| accounts.settle(tx, now))
     })?;
     for quota in profiles {
         let mut marks: std::collections::BTreeMap<&(jiff::Timestamp, String), usize> =
@@ -317,7 +329,7 @@ fn match_quota(
     for (profile, model) in cleared {
         tracing::info!(event = "agent_quota_cleared", profile = %profile, model = %model);
     }
-    Ok(())
+    Ok(events)
 }
 
 /// Marks the models of each profile whose provider a snapshot reports at a
@@ -325,10 +337,11 @@ fn match_quota(
 /// automatic marks the snapshot no longer supports: once, by the refresh that
 /// read the snapshot. A missing reset defaults to one hour after the
 /// snapshot was observed, so a snapshot read again never moves the expiry.
+/// Returns how many events the accounts that changed took.
 pub(crate) fn apply_usage(
     home: &instrukt_core::home::Home,
     observed: &crate::runtime::ObservedSnapshot,
-) -> Result<(), crate::sessions::SessionsError> {
+) -> Result<usize, crate::sessions::SessionsError> {
     apply_windows(home, &observed.snapshot, observed.at)
 }
 
@@ -347,7 +360,7 @@ fn apply_windows(
     home: &instrukt_core::home::Home,
     snapshot: &crate::runtime::ProviderSnapshot,
     observed_at: jiff::Timestamp,
-) -> Result<(), crate::sessions::SessionsError> {
+) -> Result<usize, crate::sessions::SessionsError> {
     let agents = instrukt_core::config::Agents::load(home)?;
     let mut covered = Vec::new();
     for (name, models) in agents.inventory() {
@@ -413,7 +426,7 @@ fn apply_windows(
             exhausted,
         });
     }
-    match_quota(home, &covered)
+    match_quota(home, &covered, observed_at)
 }
 
 /// Resolve an assignment before recording a new native launch. A retained
@@ -489,6 +502,7 @@ mod tests {
                 profile: profile.clone(),
                 exhausted,
             }],
+            now,
         )
         .unwrap();
 
@@ -507,6 +521,7 @@ mod tests {
                 profile: profile.clone(),
                 exhausted: std::collections::BTreeMap::new(),
             }],
+            now,
         )
         .unwrap();
         let after_quota_clear = availability(&home, now).unwrap();
@@ -523,6 +538,7 @@ mod tests {
                 profile: profile.clone(),
                 exhausted,
             }],
+            now,
         )
         .unwrap();
         assert_eq!(availability(&home, now).unwrap().len(), 2);

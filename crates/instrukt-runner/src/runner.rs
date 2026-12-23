@@ -38,6 +38,7 @@ mod _command;
 pub use _command::{Command, Invocation, LaunchOutcome, Maintenance, WorkerIdentity};
 mod _github_pass;
 pub(crate) use _github_pass::RoundTrigger;
+mod _capacity_watch;
 mod _holder;
 mod _readiness;
 
@@ -490,14 +491,13 @@ fn run(
     crate::state::admission_outcome(cx.home, clock(), crate::state::AdmissionOutcome::Replaced);
     // Readiness is kept on a thread of its own: refreshed now and on each
     // wake, never by a start.
-    let readiness = match current
+    let adapter = current
         .get()
         .global()
         .runner_runtime()
         .ok()
-        .and_then(|runtime| cx.wiring.runtimes.adapter(runtime.name(), cx.env).ok())
-        .and_then(|adapter| adapter.readiness())
-    {
+        .and_then(|runtime| cx.wiring.runtimes.adapter(runtime.name(), cx.env).ok());
+    let readiness = match adapter.as_ref().and_then(|adapter| adapter.readiness()) {
         Some(readiness) => {
             match _readiness::Worker::start(cx.home, readiness, Arc::clone(&clock)) {
                 Ok(worker) => Some(worker),
@@ -509,6 +509,15 @@ fn run(
         }
         None => None,
     };
+    let work = cx.wiring.work.as_ref().map(|w| Arc::clone(&w.bindings));
+    let quota_watch = adapter.and_then(|adapter| {
+        _capacity_watch::Worker::start(cx.home, adapter, work, Arc::clone(&clock)).unwrap_or_else(
+            |error| {
+                tracing::error!(event = "quota_watch_unstarted", %error);
+                None
+            },
+        )
+    });
     let mut platform: Option<EventPlatform> = None;
     // The transport settings the event platform was prepared on.
     let mut platform_transport: Option<serde_yaml_ng::Value> = None;
@@ -647,6 +656,9 @@ fn run(
         );
         if let Some(readiness) = &readiness {
             readiness.wake();
+        }
+        if let Some(watch) = &quota_watch {
+            watch.wake();
         }
         // An event platform holds the transport it was prepared on: a
         // generation admitting other transport settings prepares it again.
@@ -1481,7 +1493,17 @@ fn wake(
     let scheduled_envelopes =
         scheduled_company_procedure_envelopes(cx.home, admitted, previous, now, cx.tz)?;
     let choices = crate::role_choices::RoleChoices::observe(cx.home, admitted)?;
-    ticks::record_wakeup_with_events(state, now, &scheduled_envelopes, choices.as_ref())?;
+    let accounts = crate::agents::Accounts::load(cx.home).unwrap_or_else(|error| {
+        tracing::warn!(event = "account_quota_unread", %error);
+        None
+    });
+    ticks::record_wakeup_with_events(
+        state,
+        now,
+        &scheduled_envelopes,
+        choices.as_ref(),
+        accounts.as_ref(),
+    )?;
     let dispatch_cx = DispatchContext {
         invocation,
         home: cx.home,
@@ -1616,7 +1638,6 @@ fn wake(
                 .sum::<usize>(),
         );
     }
-    let mut todo_events_appended = false;
     std::thread::scope(|threads| -> Result<(), RunnerError> {
         let events = threads.spawn(|| {
             EventWake {
@@ -1664,7 +1685,6 @@ fn wake(
                         owed.put_reflection_sweep(project.slug.clone());
                     }
                 }
-                todo_events_appended |= outcome.events_appended > 0;
             }
         }
         events
@@ -1677,8 +1697,12 @@ fn wake(
     if sweep {
         ticks::record_sweep(state, now)?;
     }
-    if todo_events_appended && let Some(platform) = platform {
-        let log = DbEventLog::new(state.clone(), now);
+    // What was recorded beside the event sources, and so not published with
+    // them, reaches its consumers before this wake delivers.
+    let log = DbEventLog::new(state.clone(), now);
+    if let Some(platform) = platform
+        && !log.unconfirmed().map_err(TransportError::Log)?.is_empty()
+    {
         if platform.runtime.prepare_scope(EventScope::Local) {
             platform.transport.publish_pending(&log)?;
         }
@@ -1796,7 +1820,8 @@ fn deliver(
     let adapter = cx.wiring.runtimes.adapter(runtime.name(), cx.env)?;
     // Before anything is handed over: a message would start a run on what the
     // session is to leave, and a runtime can refuse a change during a run.
-    if let Err(error) = crate::reselection::apply(invocation, adapter.as_ref(), now) {
+    let work = cx.wiring.work.as_ref().map(|work| work.bindings.as_ref());
+    if let Err(error) = crate::reselection::apply(invocation, adapter.as_ref(), work, now) {
         tracing::warn!(event = "session_selection_failed", %error);
     }
     if let Err(error) = standing::deliver_pending(invocation, cx.env, &cx.wiring.runtimes, now) {
@@ -1805,7 +1830,6 @@ fn deliver(
     if let Err(error) = crate::_attention::approvals(invocation, adapter.as_ref(), now) {
         tracing::warn!(event="approval_attention_failed",error=%error);
     }
-    let work = cx.wiring.work.as_ref().map(|work| work.bindings.as_ref());
     let mention_gate = cx
         .wiring
         .work

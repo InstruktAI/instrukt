@@ -6,7 +6,7 @@ use crate::_command_inputs::{
 };
 pub(crate) use crate::_command_inputs::{TaskDeliveryGate, TaskGateOutcome, TaskInputMetadata};
 use crate::keyed::{KeyGuard, RuntimeInvocation};
-use crate::runtime::RuntimeAdapter;
+use crate::runtime::{RuntimeAdapter, Thread};
 use crate::sessions::{SessionState, SessionsError};
 use crate::state::{self, RunnerState, StateError};
 use instrukt_core::ids::SessionRef;
@@ -363,6 +363,7 @@ fn pump_inner(
 ) -> Result<(), SessionsError> {
     let gate = gates.mention;
     let task_gate = gates.task;
+    let dispatch = dispatch && !crate::reselection::holds(state, adapter, target)?;
     // A claim may have moved after approval selection but before handover.
     state.write::<_,StateError>(|tx| {
         tx.execute("UPDATE runtime_inputs SET state='failed',waiting=0,failure='claim released or replaced before delivery' WHERE runtime=?1 AND session=?2 AND kind='approval' AND state='pending' AND group_id IS NULL AND NOT EXISTS (SELECT 1 FROM approval_attention a JOIN todos t ON t.id=a.todo_id WHERE a.input_id=runtime_inputs.input_id AND t.claim_session=(runtime_inputs.runtime || ':' || runtime_inputs.session))",params![target.runtime.as_str(),target.id.as_str()]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
@@ -541,7 +542,16 @@ fn pump_inner(
         return Ok(());
     }
     let thread = adapter.read_state(target)?;
+    let continued = thread
+        .run_id
+        .as_deref()
+        .map(|run| same_work(&thread, run))
+        .filter(|runs| runs.len() > 1)
+        .map(|runs| serde_json::json!(runs).to_string());
     state.write::<_,StateError>(|tx|{
+        if let Some(continued) = &continued {
+            tx.execute("UPDATE runtime_inputs SET entered_run=?3,watch_run=1 WHERE runtime=?1 AND session=?2 AND state='entered' AND entered_run!=?3 AND entered_run IN (SELECT value FROM json_each(?4))",params![target.runtime.as_str(),target.id.as_str(),thread.run_id,continued]).map_err(state::sql(&state::db_path(tx)))?;
+        }
         tx.execute("UPDATE runtime_inputs SET watch_run=0 WHERE runtime=?1 AND session=?2 AND state='entered' AND (entered_run!=?3 OR ?4 OR ?5)",params![target.runtime.as_str(),target.id.as_str(),thread.run_id, matches!(thread.state(),SessionState::Waiting|SessionState::InputReady|SessionState::EndedFailed)&&!thread.interrupted,thread.state()==SessionState::Gone]).map_err(state::sql(&state::db_path(tx)))?;Ok(())
     })?;
     if thread.state() == SessionState::Gone {
@@ -939,6 +949,48 @@ fn revalidate_claims(state: &RunnerState, target: &SessionRef) -> Result<bool, S
     })
 }
 
+/// The runs of `thread` that did the work `run` does: itself and, when it
+/// continues an earlier one, every run of that work.
+fn same_work<'a>(thread: &'a Thread, run: &'a str) -> Vec<&'a str> {
+    let origin = thread
+        .recent_turns
+        .iter()
+        .find(|turn| turn.run_id.as_str() == run)
+        .and_then(|turn| turn.origin());
+    let mut runs = vec![run];
+    if origin.is_some() {
+        runs.extend(
+            thread
+                .recent_turns
+                .iter()
+                .filter(|turn| turn.origin() == origin && turn.run_id.as_str() != run)
+                .map(|turn| turn.run_id.as_str()),
+        );
+    }
+    runs
+}
+
+/// Watches again what entered with the work of `run`, which a run about to
+/// start continues, so that it counts as live from before that run is seen.
+pub(crate) fn watch_continued(
+    state: &RunnerState,
+    thread: &Thread,
+    run: &str,
+) -> Result<(), StateError> {
+    let target = &thread.session;
+    let runs = serde_json::json!(same_work(thread, run)).to_string();
+    state.write(|tx| {
+        tx.execute(
+            "UPDATE runtime_inputs SET watch_run=1
+             WHERE runtime=?1 AND session=?2 AND state='entered'
+               AND entered_run IN (SELECT value FROM json_each(?3))",
+            params![target.runtime.as_str(), target.id.as_str(), runs],
+        )
+        .map_err(state::sql(&state::db_path(tx)))?;
+        Ok(())
+    })
+}
+
 pub(crate) fn accept(
     state: &RunnerState,
     target: &SessionRef,
@@ -1256,8 +1308,9 @@ mod input_adapter;
 mod tests {
     use super::input_adapter::StubAdapter;
     use super::*;
-    use crate::runtime::InputState;
+    use crate::runtime::{InputState, ObservedTurn, TurnState};
     use instrukt_core::home::Home;
+    use instrukt_core::ids::{InputId, RunId};
 
     fn ts(text: &str) -> Timestamp {
         text.parse().unwrap()
@@ -1357,6 +1410,97 @@ mod tests {
             InputOutcome::Failed
         );
         assert!(adapter.sent.lock().unwrap().is_empty());
+    }
+
+    /// Run 1 failed, run 2 continues it and is at work, and run 3 of another
+    /// input is queued behind it.
+    fn continued_with_one_queued_behind() -> StubAdapter {
+        let at = ts("2026-11-27T10:00:00Z");
+        let turn = |run: &str, input: &str, continues: Option<&str>, state| ObservedTurn {
+            run_id: RunId::parse(run).unwrap(),
+            input_id: Some(InputId::parse(input).unwrap()),
+            continues: continues.map(|input| InputId::parse(input).unwrap()),
+            state,
+        };
+        let failed = TurnState::Failed {
+            started_at: Some(at),
+            completed_at: at,
+        };
+        let adapter = StubAdapter::new(SessionState::Running, Ok(InputState::Consumed));
+        *adapter.turns.lock().unwrap() = vec![
+            turn("run-1", "input-1", None, failed),
+            turn(
+                "run-2",
+                "input-2",
+                Some("input-1"),
+                TurnState::Active { started_at: at },
+            ),
+            turn("run-3", "input-3", None, TurnState::Queued),
+        ];
+        adapter
+    }
+
+    #[test]
+    fn what_entered_with_a_run_moves_to_the_run_that_continues_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at_user_home(dir.path().join("home"));
+        let state = RunnerState::new(&home);
+        let target = SessionRef::parse("t3:dev-1").unwrap();
+        let now = ts("2026-11-27T10:00:00Z");
+        let kinds = [
+            InputKind::Event,
+            InputKind::Approval,
+            InputKind::Recovery,
+            InputKind::GitHubMention,
+        ];
+        state
+            .write::<_, StateError>(|tx| {
+                for kind in kinds {
+                    let entry = Entry {
+                        id: kind.name(),
+                        kind,
+                        assignment: None,
+                        source_at: None,
+                        arrived_at: now,
+                        intent: Intent::Asap,
+                        content: "{}",
+                    };
+                    retain(tx, &target, &entry)?;
+                }
+                tx.execute(
+                    "UPDATE runtime_inputs SET state='entered',entered_run='run-1',watch_run=0",
+                    [],
+                )
+                .map_err(state::sql(&state::db_path(tx)))?;
+                Ok(())
+            })
+            .unwrap();
+
+        let invocation =
+            RuntimeInvocation::acquire(&home, std::time::Duration::from_secs(5)).unwrap();
+        let adapter = continued_with_one_queued_behind();
+        pump(
+            &invocation,
+            &adapter,
+            None,
+            PumpGates::default(),
+            &target,
+            now,
+        )
+        .unwrap();
+
+        let watched: i64 = state
+            .read(|conn, path| {
+                conn.query_row(
+                    "SELECT count(*) FROM runtime_inputs WHERE entered_run='run-2' AND watch_run=1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(state::sql(path))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(watched, 4);
     }
 
     #[test]

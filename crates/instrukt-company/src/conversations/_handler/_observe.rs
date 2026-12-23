@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 
 use instrukt_connector::{Attachment, Incoming, VoiceTranscript};
 use instrukt_core::config::Admitted;
+use instrukt_core::ids::RunId;
 use instrukt_runner::consumers::{CONVERSATION_MAX_DELIVER, KeyedDelivery, KeyedOutcome};
-use instrukt_runner::runtime::Presence;
+use instrukt_runner::runtime::{Presence, RuntimeAdapter, Thread};
 use instrukt_runner::state::RunnerState;
 use tokio::sync::watch;
 
@@ -14,7 +15,9 @@ use super::super::_attachments::{
     AttachmentPrepUnavailable, PreparedAttachment, prepare_attachments,
 };
 use super::super::_binding::ValidatedIncoming;
-use super::super::_delivery::{HealthyWait, presence_finding_text, retry_delay};
+use super::super::_delivery::{
+    HealthyWait, continue_on_next_choice, presence_finding_text, retry_delay,
+};
 use super::super::_outbound::split;
 use super::super::_store::{
     AttemptStatus, Conversation, TurnKey, TurnRecord, clear_rejected_dispatch, load_turn,
@@ -24,7 +27,7 @@ use super::super::_store::{
 use super::super::_turns::{
     EVICTED_WITHOUT_REPLY_CAUSE, FAILED_TURN_CAUSE, IDLE_WITHOUT_REPLY_CAUSE,
     RETRY_EXHAUSTED_CAUSE, STANDARD_ERROR_REPLY, TurnObservation, UNOBSERVED_GRACE_EXPIRED_CAUSE,
-    classify_turn,
+    classify_turn, find_recent_turn,
 };
 use super::super::{ConversationError, LOG_TARGET};
 use super::{
@@ -448,6 +451,18 @@ impl ConversationHandler {
                     if self.settle_if_replied(&state, &k, &turn) {
                         return ObserveOutcome::Finish(KeyedOutcome::Ack);
                     }
+                    let failed =
+                        find_recent_turn(&turn, &thread.recent_turns).map(|run| run.run_id.clone());
+                    if let Some(run) = failed
+                        && self
+                            .goes_on_elsewhere(&admitted_gen, &adapter, &binding, thread, run)
+                            .await
+                    {
+                        if sleep_or_stop(Instant::now() + TURN_POLL, shutdown).await {
+                            return ObserveOutcome::Finish(KeyedOutcome::Interrupted);
+                        }
+                        continue;
+                    }
                     if delivery.delivered < u64::from(CONVERSATION_MAX_DELIVER) {
                         let delay = retry_delay(
                             u32::try_from(delivery.delivered.saturating_sub(1)).unwrap_or(u32::MAX),
@@ -465,6 +480,55 @@ impl ConversationHandler {
                         .await;
                     return ObserveOutcome::Finish(KeyedOutcome::DeadLetter { failure });
                 }
+            }
+        }
+    }
+
+    /// Whether `run`, the member's failed turn, goes on on the role's next
+    /// choice because it ended on the quota of the one it had. The turn is
+    /// the same one: no delivery is spent on it.
+    async fn goes_on_elsewhere(
+        &self,
+        admitted: &Arc<Admitted>,
+        adapter: &Arc<dyn RuntimeAdapter>,
+        binding: &Conversation,
+        thread: Thread,
+        run: RunId,
+    ) -> bool {
+        let session = thread.session.clone();
+        let key = binding.semantic_key.clone();
+        let (home, admitted, adapter, binding, now) = (
+            self.home.clone(),
+            Arc::clone(admitted),
+            Arc::clone(adapter),
+            binding.clone(),
+            self.now(),
+        );
+        let moved = tokio::task::spawn_blocking(move || {
+            continue_on_next_choice(
+                &home,
+                &admitted,
+                adapter.as_ref(),
+                &binding,
+                &thread,
+                &run,
+                now,
+            )
+        })
+        .await;
+        match moved {
+            Ok(Ok(Some(selection))) => {
+                tracing::info!(target: LOG_TARGET, event = "conversation_turn_continued", key, %session, profile = %selection.profile, model = %selection.model);
+                true
+            }
+            Ok(Ok(None)) => false,
+            Ok(Err(error)) => {
+                tracing::warn!(target: LOG_TARGET, event = "conversation_turn_not_continued", key, %session, %error);
+                false
+            }
+            Err(error) => {
+                tracing::error!(target: LOG_TARGET, event = "conversation_turn_not_continued", key, %session, %error);
+                false
             }
         }
     }

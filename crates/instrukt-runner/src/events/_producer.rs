@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::standing::BindingHome;
-use instrukt_core::ids::{ProjectSlug, RoleName, SessionRef, SnippetId};
+use instrukt_core::ids::{ProfileName, ProjectSlug, RoleName, SessionRef, SnippetId};
 use jiff::Timestamp;
 
 use serde::{Deserialize, Serialize};
@@ -437,6 +437,156 @@ impl AgentsReconfigured {
             &entry,
             &context.time.to_string(),
         ]));
+        producer.emit(context, String::new)
+    }
+}
+
+/// An account a role can start on, or one model of it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ExhaustedAccount {
+    pub profile: ProfileName,
+    /// The one model that is out; `None` when no configured model is left.
+    pub model: Option<String>,
+}
+
+impl ExhaustedAccount {
+    fn subject(&self) -> Result<EventRef, EnvelopeError> {
+        // A profile's name is free text: a `/` of its own is written encoded.
+        let profile = self
+            .profile
+            .as_str()
+            .replace('%', "%25")
+            .replace('/', "%2F");
+        let identity = match &self.model {
+            Some(model) => format!("{profile}/{model}"),
+            None => profile,
+        };
+        EventRef::new(ReferenceKind::Account, &identity)
+    }
+}
+
+fn account_declaration(
+    name: &str,
+    description: &str,
+    facts: Vec<DataField>,
+    related_kinds: Vec<ReferenceKind>,
+) -> EventDeclaration {
+    let mut data_fields = vec![
+        DataField::of::<ProfileName>("profile"),
+        DataField::of::<Option<String>>("model"),
+    ];
+    data_fields.extend(facts);
+    EventDeclaration {
+        name: name.into(),
+        delivery_kind: instrukt_core::event_type::DeliveryKind::State,
+        version: 1,
+        description: description.into(),
+        subject_kind: Some(ReferenceKind::Account),
+        home_kinds: Vec::new(),
+        data_fields,
+        related_kinds,
+        state: None,
+    }
+}
+
+/// An account, or one model of it, is out of quota. A consumer reads what a
+/// role starts on instead when it reacts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentsExhausted {
+    #[serde(flatten)]
+    pub account: ExhaustedAccount,
+    /// When the first of it is available again.
+    pub resets_at: Timestamp,
+    pub cause: String,
+    /// The run that ended on it: such a run is an occurrence of its own, and
+    /// concerns its session alone.
+    #[serde(skip)]
+    pub run: Option<(SessionRef, String)>,
+}
+
+impl AgentsExhausted {
+    pub const EVENT_TYPE: &'static str = "instrukt.agents.exhausted";
+
+    pub fn declaration() -> EventDeclaration {
+        account_declaration(
+            Self::EVENT_TYPE,
+            "An account, or one model of it, is out of quota; a related session had a run end on it.",
+            vec![
+                DataField::of::<Timestamp>("resets_at"),
+                DataField::of::<String>("cause"),
+            ],
+            vec![ReferenceKind::Session],
+        )
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "agents exhausted facts must be an object".into(),
+            ));
+        };
+        let subject = self.account.subject()?;
+        let id = match &self.run {
+            Some((session, run)) => occurrence_id(&[
+                Self::EVENT_TYPE,
+                &context.source,
+                self.account.profile.as_str(),
+                &session.to_string(),
+                run,
+            ]),
+            None => occurrence_id(&[
+                Self::EVENT_TYPE,
+                &context.source,
+                subject.identity(),
+                &context.time.to_string(),
+            ]),
+        };
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, EventHome::None, data);
+        if let Some((session, _)) = &self.run {
+            producer
+                .related
+                .push(EventRef::new(ReferenceKind::Session, &session.to_string())?);
+        }
+        producer.id = Some(id);
+        producer.emit(context, String::new)
+    }
+}
+
+/// An account, or one model of it, has quota again after
+/// [`AgentsExhausted`] said it had none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentsRestored {
+    #[serde(flatten)]
+    pub account: ExhaustedAccount,
+}
+
+impl AgentsRestored {
+    pub const EVENT_TYPE: &'static str = "instrukt.agents.restored";
+
+    pub fn declaration() -> EventDeclaration {
+        account_declaration(
+            Self::EVENT_TYPE,
+            "An account, or one model of it, has quota again.",
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    pub fn envelope(&self, context: &EmissionContext) -> Result<EventEnvelope, EnvelopeError> {
+        let Value::Object(data) = serde_json::to_value(self)? else {
+            return Err(EnvelopeError::Declaration(
+                "agents restored facts must be an object".into(),
+            ));
+        };
+        let subject = self.account.subject()?;
+        let id = occurrence_id(&[
+            Self::EVENT_TYPE,
+            &context.source,
+            subject.identity(),
+            &context.time.to_string(),
+        ]);
+        let mut producer = ProducerEvent::new(Self::declaration(), subject, EventHome::None, data);
+        producer.id = Some(id);
         producer.emit(context, String::new)
     }
 }

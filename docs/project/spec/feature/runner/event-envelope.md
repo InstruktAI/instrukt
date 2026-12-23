@@ -75,6 +75,12 @@ readers retain unfamiliar kinds and identities unchanged.
 | `pull_request` | Project and pull-request number, e.g. `acme/108` |
 | `project` | Registered project slug, e.g. `acme` |
 
+
+| Kind | Identity |
+| --- | --- |
+| `account` | A profile sessions run on, or `<profile>/<model>` for one model of it; a `/` or `%` in the profile's name is percent-encoded |
+
+
 Vocabulary support creates no subsystem for signals, companies, people,
 operations, channels or memory. A relayed subject names its declaring source,
 including domain. The `inbound_source` kind is reserved to facts the ingress

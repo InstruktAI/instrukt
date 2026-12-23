@@ -41,18 +41,20 @@ pub fn last_wakeup(state: &RunnerState) -> Result<Option<Timestamp>, StateError>
 
 /// Records a wake-up at `now`, leaving the rest of the row as it is.
 pub fn record_wakeup(state: &RunnerState, now: Timestamp) -> Result<(), StateError> {
-    record_wakeup_with_events(state, now, &[], None).map(|_| ())
+    record_wakeup_with_events(state, now, &[], None, None).map(|_| ())
 }
 
 /// Records a wake-up at `now` and appends every event in `envelopes` to the
 /// local event log inside the same write transaction, with one more for each
-/// role whose choices differ from those `choices` finds recorded. Returns the
+/// role whose choices differ from those `choices` finds recorded, and one for
+/// each of `accounts` whose quota ran out or came back by itself. Returns the
 /// number of newly appended events.
 pub(crate) fn record_wakeup_with_events(
     state: &RunnerState,
     now: Timestamp,
     envelopes: &[crate::events::EventEnvelope],
     choices: Option<&RoleChoices>,
+    accounts: Option<&crate::agents::Accounts>,
 ) -> Result<usize, StateError> {
     state.write(|tx| {
         let path = state::db_path(tx);
@@ -85,6 +87,9 @@ pub(crate) fn record_wakeup_with_events(
             {
                 appended += 1;
             }
+        }
+        if let Some(accounts) = accounts {
+            appended += accounts.settle(tx, now)?;
         }
         Ok(appended)
     })
