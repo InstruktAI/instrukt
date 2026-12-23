@@ -22,9 +22,11 @@ each company VM's own messaging command after operator preview approval.
 
 ## Preconditions
 
-- Operator access on the host box holding the host fleet manifest (listing each
-  VM's `slug`, `environmentId`, `ring: canary | customer`, `host`, and profile)
-  and one-way T3 environment links into the target company VMs.
+- Operator access on the host box holding the host fleet manifest and one-way T3
+  environment links into the target company VMs. `hosting/fleet.schema.json` in
+  the `instrukt` repository is the manifest's shape: each company VM's slug,
+  environment id, ring, host box, profile and backup key reference
+  (`project/instrukt/spec/feature/distribution/company-guests`).
 - Every target company VM is running its own isolated `instrukt` home and
   connectors (`ops/procedure/hosting`).
 
@@ -81,6 +83,14 @@ each company VM's own messaging command after operator preview approval.
 - **Unreachable T3 environment link:** Confirm the VM is running on its host
   box and re-link one-way with a fresh pairing code from the guest
   (`ops/procedure/hosting`) before retrying that single target.
+- **The fleet check raised an alert for a VM:** Read the named condition on the
+  VM's host box. A stopped VM is started, and its kernel and host logs read for
+  the cause before it is trusted again. Short disk space is freed or the VM's
+  disk grown. A backup that is not current is read from the guest's own
+  `instrukt status`. A T3 link that does not answer is handled as above. A VM
+  that is meant to be down is marked suspended
+  (`ops/procedure/suspend-and-offboard`). The alert repeats only after the
+  condition has passed and returned.
 - **Notice rejected by a company's connector:** Record that company as failed
   with the connector error, continue or pause per failure scope (stop on
   shared-cause failure), and report undelivered companies to the operator.

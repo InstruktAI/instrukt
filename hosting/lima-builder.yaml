@@ -1,0 +1,6 @@
+# A builder guest: software building or stranger-facing jailed procedures, with
+# its own Docker daemon and build tools.
+base: lima-guest.yaml
+cpus: 4
+memory: 12GiB
+disk: 150GiB

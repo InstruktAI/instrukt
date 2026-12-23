@@ -1,5 +1,5 @@
 ---
-source_sha256: 12dcadc5a2c1d1aeedf4b2226edbd9a17d1023bf69c1485d9bfe681e69412ad9
+source_sha256: 470c5e23008854e43f8414be305bb073352ab478435c2e94a58ebeed6b8e7199
 model: claude-opus-5-6
 ---
 - fill = `project/<project>/spec/verification-substrate` extension point declared by `sdlc/procedure/lifecycle/work/verify` (`sdlc/policy/live-verification`); defines `instrukt` archetypes, real observable surfaces, execution host, isolation primitive, concurrency cap and declared blind spots.
@@ -30,6 +30,10 @@ model: claude-opus-5-6
 ### Website chat widget connector
 - MUST use isolated local slot with candidate `instrukt run` hosting synthetic company `website` connector (`allowed_origins`, loopback `listen_port`), ephemeral local NATS and optional loopback TLS SMTP sink; exercise `/chat/<key>/widget.js`, CORS preflight/refusal, `POST /messages` lazy sessions, `GET /stream` SSE framing/keepalives/`Last-Event-ID`, `GET`/`POST /verify/<token>` SafeLinks-safe handoff and disconnected late-reply email.
 - blind spots = live Cloudflare Tunnel edge caching/rate limiting and cross-browser Shadow DOM rendering across third-party host sites unless exercised in a real browser against loopback slot.
+### Company guests on a hypervisor
+- `project/instrukt/spec/feature/distribution/company-guests` = observed on real disposable guests: run `hosting/provision-guest.sh` against a Lima of its own selected with `LIMA_HOME`; keep that path short -- guest's control socket has to fit operating system's limit; Linux half runs on Incus inside such a guest = disposable Linux host box with own bridge, access rules and siblings.
+- development binary for guest's architecture stands in for release not holding the change yet; refuses default home inside guest as anywhere -> give it another one there. Listener on every address of host box = control that has to make proof fail. Fleet check runs against same guests with recording substitute for `instrukt events alert` -- no operator alerted.
+- MUST keep disk floor (`general/policy/shared-machine-resources`), use at most one Lima guest per slot, delete guests and their `LIMA_HOME` at teardown -- guests are large.
 ### Execution host, isolation primitive, and concurrency
 - execution host = `local` by default for local CLI, daemon, hook, relocatable-runtime, and loopback webhook/NATS surfaces (Docker-free isolated-root execution on verification host; runs on workstations and containerized company workspaces without container privileges).
 - MUST build `cargo build -p instrukt-cli` once per candidate HEAD and invoke `./target/debug/instrukt` explicitly, NEVER `PATH`-resolved installed binary.
@@ -44,3 +48,4 @@ model: claude-opus-5-6
 - non-relocatable default-only runtime homes (`Antigravity`, `Cursor`, `Grok`) have no home-relocation env var (`project/instrukt/spec/feature/publication/agent-entrypoints`) and are NEVER exercised as live filesystem deliveries against a real user home (`project/instrukt/policy/testing`); verify rendered format and byte/token budgets via pure rendering checks and isolated test fixtures; relocated Claude/fx filesystem checks do not by themselves prove runtime context receipt.
 - remote external delivery (real GitHub webhook delivery, live Slack API round-trips) requires org-level sandbox credentials; absent those credentials on execution host, live verification covers up to signed loopback webhook boundary and reports remote-delivery blind spot.
 - hosted macOS timing and environment: failure appearing only on GitHub-hosted `macos-latest` runners (e.g. serial test exceeding nextest deadline on slower shared runner) = declared blind spot of live verification before merge -- pull requests stay independent of hosted macOS capacity (`project/instrukt/policy/testing`). After merge, nightly `edge-release` and tagged `release` run full hosted macOS suite; failure there is reported as bug and fixed forward. Its escape assessment (`sdlc/policy/live-verification`) records `escape-unmodelable` naming this caveat | `regression-graduated` with a test that fails without hosted macOS runner; `project/instrukt/policy/reliability-checklist` carries no check needing hosted macOS runner.
+- hosting beyond disposable guests: joining real private network, its access rules, provider sign-ins, bare-metal Linux host box with KVM, operator's own launchd session = declared blind spots of company-guest surface.

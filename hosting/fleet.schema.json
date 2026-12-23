@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Host fleet manifest",
+  "description": "The company guests this operator hosts. A machine absent from it is not a company guest: no rollout, notice or check touches it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["guests"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "guests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["slug", "environmentId", "ring", "host", "profile", "backupKey"],
+        "properties": {
+          "slug": {
+            "description": "The company's slug, which is also the guest's name on its host box.",
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]*$"
+          },
+          "environmentId": {
+            "description": "The guest's T3 environment id, as `t3 environment list --json` shows it on the linked host.",
+            "type": "string",
+            "minLength": 1
+          },
+          "ring": {
+            "description": "Rollouts reach canary guests first.",
+            "enum": ["canary", "customer"]
+          },
+          "host": {
+            "description": "The host box the guest runs on, as `hostname -s` prints it there.",
+            "type": "string",
+            "minLength": 1
+          },
+          "profile": { "enum": ["assistant", "builder"] },
+          "backupKey": {
+            "description": "Where the guest's age decryption key is escrowed off the guest: the vault's own reference, never the key.",
+            "type": "string",
+            "minLength": 1
+          },
+          "suspended": {
+            "description": "Why the guest is suspended. Present while it is; rollouts, notices and checks skip it.",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

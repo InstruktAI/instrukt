@@ -133,6 +133,26 @@ edge rate limiting, or cross-browser Shadow DOM rendering across third-party
 host sites; those remain declared blind spots unless exercised in a real
 browser against the loopback slot.
 
+### Company guests on a hypervisor
+
+`project/instrukt/spec/feature/distribution/company-guests` is observed on real
+disposable guests. Run `hosting/provision-guest.sh` against a Lima of its own,
+selected with `LIMA_HOME`. Keep that path short, because a guest's control
+socket has to fit the operating system's limit. The Linux half runs on Incus
+inside such a guest, which gives the script a disposable Linux host box with
+its own bridge, access rules and siblings.
+
+A development binary for the guest's architecture stands in for a release that
+does not hold the change yet. It refuses the default home inside a guest as it
+does anywhere, so it is given another one there. A listener opened on every
+address of the host box is the control that has to make the proof fail. The
+fleet check runs against the same guests with a recording substitute for
+`instrukt events alert`, so no operator is alerted.
+
+Guests are large. Keep the disk floor (`general/policy/shared-machine-resources`),
+use at most one Lima guest per slot, and delete the guests and their
+`LIMA_HOME` at teardown.
+
 ### Execution host, isolation primitive, and concurrency
 
 - **Execution host:** `local` by default for local CLI, daemon, hook,
@@ -203,6 +223,11 @@ browser against the loopback slot.
   test that fails without a hosted macOS runner.
   `project/instrukt/policy/reliability-checklist` carries no check that needs
   a hosted macOS runner.
+
+- **Hosting beyond disposable guests:** Joining a real private network, its
+  access rules, provider sign-ins, a bare-metal Linux host box with KVM and an
+  operator's own launchd session are declared blind spots of the company-guest
+  surface.
 
 ## See Also
 

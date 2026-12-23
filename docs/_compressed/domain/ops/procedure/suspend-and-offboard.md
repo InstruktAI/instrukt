@@ -1,13 +1,13 @@
 ---
-source_sha256: 14c4821a4e6073dccace364da551631dac4c1e44fc4852b0a46aa85e6f68ecbf
-model: gemini-4-neon
+source_sha256: 071d951dbd415c7d62f636eff5c0285b99acfd40cb185121c5b1990331b47773
+model: claude-opus-5-6
 ---
 - goal = handle end-of-service transitions for hosted company VM cleanly: suspend without data loss (billing pause | incident containment) OR execute complete right-to-erasure offboarding leaving no VM disk, offsite backup, decryption key, public tunnel, runtime link, or active credential behind.
 - preconditions = operator access to host box, host fleet manifest, off-guest backup key vault, offsite S3 bucket, operator Cloudflare API creds (when public ingress provisioned); exact `<key>` confirmed in host fleet manifest before state change; irreversible offboarding -> explicit human operator confirmation naming `<key>`, final export destination, and authorization to destroy VM and erase backups (`general/policy/human-contract`).
 ## Route A -- Suspend (lossless)
 1. MUST stop live traffic without deleting state: inside guest stop+disable `instrukt` runner (incl. OS boot/wake-up registrations), agent runtime service, managed `cloudflared` tunnel; cleanly stop VM on host box keeping virtual disks, `~/.instrukt/`, offsite S3 backups, escrowed `age` decryption key, and customer git repos intact.
-2. MUST mark `<key>` as `suspended` in host fleet manifest with reason so rollouts, notices, and smoke checks skip it (`ops/procedure/fleet-operations`).
-3. MUST to resume: start VM, re-enable/start runtime, `instrukt` runner, tunnel via `instrukt install`, verify `instrukt status` and `instrukt events status`, restore active ring in host fleet manifest.
+2. MUST set `suspended` on `<key>`'s entry in host fleet manifest to suspension reason, leaving rest of entry, so automated rollouts, notices, and fleet check skip it (`ops/procedure/fleet-operations`).
+3. MUST to resume: start VM, re-enable/start runtime, `instrukt` runner, tunnel via `instrukt install`, verify `instrukt status` and `instrukt events status`, remove `suspended` from entry so rollouts, notices, and fleet check include company again.
 ## Route B -- Offboard / Right-to-Erasure (irreversible)
 1. MUST verify explicit operator authorization for `<key>` (`general/policy/human-contract`); quiesce guest `instrukt` runner, agent runtime, tunnel; deliver final export of customer git repos and required data exports (incl. `instrukt helpdesk export` where help-desk records exist) via agreed handoff channel; confirm receipt BEFORE deletion.
 2. MUST destroy company VM and all local virtual disks, snapshots, and host-side staging files (`general/policy/shared-machine-resources`); confirm no local guest instance or volume remains for `<key>`.

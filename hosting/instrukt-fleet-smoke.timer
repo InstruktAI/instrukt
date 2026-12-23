@@ -1,0 +1,9 @@
+[Unit]
+Description=Check this host box's company guests every ten minutes
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

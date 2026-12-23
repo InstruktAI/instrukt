@@ -28,7 +28,7 @@ repos:
         require_serial: true
       - id: shellcheck
         name: shellcheck
-        files: &shell ^(scripts/[^/]+\.sh|scripts/dev-instrukt|scripts/instrukt-for-checks|\.githooks/[^/]+)$
+        files: &shell ^((scripts|hosting)/[^/]+\.sh|scripts/dev-instrukt|scripts/instrukt-for-checks|\.githooks/[^/]+)$
         entry: scripts/commit-check.py
         args: [--pattern, *shell, --run, shellcheck -x, --takes-files, --]
         language: system

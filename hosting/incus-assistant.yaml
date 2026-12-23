@@ -1,0 +1,12 @@
+# An assistant guest: company chat and connected services, without Docker.
+# The disk is a cap; it stays above the free space instrukt's runner keeps
+# (runner.disk_headroom_floor).
+config:
+  limits.cpu: "2"
+  limits.memory: 4GiB
+devices:
+  root:
+    type: disk
+    path: /
+    pool: instrukt
+    size: 60GiB

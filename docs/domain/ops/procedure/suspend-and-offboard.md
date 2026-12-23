@@ -42,14 +42,14 @@ credential remains behind.
      disks, `~/.instrukt/`, offsite S3 backups, escrowed `age` decryption key,
      and customer git repositories intact.
 2. **Update the host fleet manifest.**
-   - Mark `<key>` as `suspended` in the host fleet manifest with the suspension
-     reason so automated rollouts, notices, and dead-VM smoke checks skip it
-     (`ops/procedure/fleet-operations`).
+   - Set `suspended` on `<key>`'s entry in the host fleet manifest to the
+     suspension reason, leaving the rest of the entry, so automated rollouts,
+     notices, and the fleet check skip it (`ops/procedure/fleet-operations`).
 3. **Resume (when lifted).**
    - Start the VM, re-enable and start the agent runtime, `instrukt` runner,
      and tunnel via `instrukt install`, verify `instrukt status` and
-     `instrukt events status`, and restore the company's active ring in the
-     host fleet manifest.
+     `instrukt events status`, and remove `suspended` from the entry so
+     rollouts, notices, and the fleet check include the company again.
 
 ### Route B — Offboard / Right-to-Erasure (irreversible)
 
