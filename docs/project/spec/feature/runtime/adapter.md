@@ -122,6 +122,14 @@ its features require.
 | --- | --- |
 | Behavioral activity (non-live) | Optional non-live read-only source of compact runtime acts. Takes the checkouts of this home's registered projects and companies and an opaque incremental position; returns, for each session of those checkouts whose execution content changed since that position, its session reference, which of the given checkouts it belongs to, the source incarnation, the provider and model the runtime reports for that session, the execution revision it examined — the same revision the purge observation reports for that session — and whether every act in that revision has settled, with each act's native identity, neutral kind (command execution, file change, file search, web search or tool call), compact target, status, a command's exit code and its time; and the next position. A compact target is a command's program, followed by its first argument only when that is a plain word; the paths a file act touched or searched; a tool call's server and tool name; nothing for a web search. No argument text, output, diff, file content, search query, tool input or result, or conversation text crosses this boundary. Which acts are kept, and completion for retention, belong to the consumer (`project/instrukt/spec/feature/work/runtime-activity`). |
 
+<!-- planned:reselect-sessions-on-agents-change -->
+
+| Capability | Neutral contract |
+| --- | --- |
+| Changing a live session's selection (`change_selection`) | Optional live capability (`Capability::ChangeSelection`; default `RuntimeAdapter::set_selection` returns `Err(RuntimeError::MissingCapability)`). Takes a session reference and a complete selection: provider instance, model and options. Sets them together on the session, keeping its identity and conversation; the runtime decides from which turn they apply and hands the conversation over, between providers too. A selection that this session can never take is `RuntimeError::Refused`. Any other failure, such as a runtime that refuses another provider while a run is active, leaves the session as it was, and the same selection can be set again later. The adapter starts no turn and retries nothing (`project/instrukt/spec/feature/runner/session-continuity`). |
+
+<!-- /planned:reselect-sessions-on-agents-change -->
+
 ## Use cases
 
 This specification defines the lower-level runtime-neutral adapter contract and

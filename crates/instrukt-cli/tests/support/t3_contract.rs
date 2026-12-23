@@ -9,7 +9,7 @@ use crate::common::{self, TestEnv};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use instrukt_core::{
-    config::company_repository,
+    config::{AgentSelection, company_repository},
     home::Home,
     ids::{ProjectSlug, SessionId, SessionRef},
 };
@@ -1931,6 +1931,97 @@ pub fn project_boundary(adapter: &T3, root: &Path, project: &Path) -> Result<Val
     }))
 }
 
+/// What a thread runs on, as the runtime holds it.
+fn held_selection(token: &str, id: &str) -> Result<Value> {
+    let projection = rpc(
+        token,
+        "orchestration.getThreadProjection",
+        json!({"threadId": id}),
+    )?;
+    Ok(projection["thread"]["modelSelection"].clone())
+}
+
+/// Provider-free agreement on changing what a live thread runs on: an idle
+/// thread takes another provider instance, model and options and keeps its
+/// place; a thread with an active run takes a change within its instance and
+/// refuses another instance until that run ends. The native names of the
+/// refusals are compared as T3 answers them, a repeated command ID included.
+pub fn selection_change_contract(adapter: &T3) -> Result<Value> {
+    ensure!(
+        adapter.supports(Capability::ChangeSelection),
+        "T3 adapter must advertise Capability::ChangeSelection"
+    );
+    let mut read = Token::scoped(&["orchestration:read"])?;
+    let mut operate = Token::scoped(&["orchestration:operate"])?;
+    let idle = SessionRef::parse(&format!("t3:{WORKTREE_IDLE_THREAD}"))?;
+    let active = SessionRef::parse(&format!("t3:{WORKTREE_ACTIVE_THREAD}"))?;
+    let missing = SessionRef::parse("t3:contract-missing")?;
+    let selection = |instance: &str, kind: &str, model: &str, effort: &str| {
+        serde_json::from_value::<AgentSelection>(json!({
+            "profile": instance, "kind": kind, "instance": instance,
+            "model": model, "effort": effort, "options": {},
+        }))
+    };
+    let codex = selection("codex", "codex", "default", "high")?;
+    let claude = selection("claudeAgent", "claude", "claude-sonnet-5-6", "low")?;
+    let refusal = |id: &str, command: &str, instance: &str| -> Result<Value> {
+        let exit = rpc_exit(
+            &operate.secret,
+            "orchestration.dispatchCommand",
+            json!({"type":"thread.model-selection.set","commandId":command,"threadId":id,
+                "modelSelection":{"instanceId":instance,"model":"default"}}),
+        )?;
+        ensure!(
+            exit["_tag"] == "Failure",
+            "selection change {command} was not refused"
+        );
+        Ok(json!({
+            "name": exit.pointer("/cause/0/error/cause/name"),
+            "detail": exit.pointer("/cause/0/error/detail"),
+        }))
+    };
+
+    adapter.set_selection(&idle, &codex)?;
+    let first = held_selection(&read.secret, WORKTREE_IDLE_THREAD)?;
+    adapter.set_selection(&idle, &claude)?;
+    let other_instance = held_selection(&read.secret, WORKTREE_IDLE_THREAD)?;
+
+    adapter.set_selection(&active, &codex)?;
+    let same_instance_while_active = held_selection(&read.secret, WORKTREE_ACTIVE_THREAD)?;
+    ensure!(
+        matches!(
+            adapter.set_selection(&active, &claude),
+            Err(RuntimeError::Failed { .. })
+        ),
+        "another instance must be refused while a run is active, and stay possible later"
+    );
+    ensure!(
+        held_selection(&read.secret, WORKTREE_ACTIVE_THREAD)? == same_instance_while_active,
+        "a refused change must leave the thread on its selection"
+    );
+    ensure!(
+        matches!(
+            adapter.set_selection(&missing, &codex),
+            Err(RuntimeError::ThreadNotFound { .. })
+        ),
+        "a change on a missing thread must say the thread is missing"
+    );
+    let refusals = json!({
+        "unknown_instance": refusal(WORKTREE_IDLE_THREAD, "contract-sel-unknown", "nowhere")?,
+        "active_run": refusal(WORKTREE_ACTIVE_THREAD, "contract-sel-active", "claudeAgent")?,
+        "active_run_repeated": refusal(WORKTREE_ACTIVE_THREAD, "contract-sel-active", "claudeAgent")?,
+        "missing_thread": refusal("contract-missing", "contract-sel-missing", "claudeAgent")?,
+    });
+    read.revoke()?;
+    operate.revoke()?;
+    Ok(json!({
+        "idle_first": first,
+        "idle_other_instance": other_instance,
+        "active_same_instance": same_instance_while_active,
+        "refusals": refusals,
+    }))
+}
+
 /// Provider-free `worktree_activity` agreement across real T3 and its fake:
 /// unregistered checkout -> Idle, idle/other/missing-hint/deleted -> Idle,
 /// active (deferred start -> preparing) -> Active with or without hint_session.
@@ -2388,6 +2479,7 @@ pub fn real(root: &Path) -> Result<()> {
         "orchestration.dispatchCommand",
         json!({"type":"message.dispatch","commandId":"contract-wt-active-defer","threadId":WORKTREE_ACTIVE_THREAD,"messageId":"contract-wt-active-input","text":"contract wt active input","attachments":[],"createdBy":"user","creationSource":"web","dispatchMode":{"type":"defer_start"}}),
     )?;
+    let selection_change = selection_change_contract(&adapter)?;
     let worktree_activity = worktree_activity_contract(&adapter, root, &root.join("project"))?;
     retention_fixture(&token.secret, &project, root)?;
     let retention = retention(&root.join("project"))?;
@@ -2492,7 +2584,7 @@ pub fn real(root: &Path) -> Result<()> {
     );
     fs::write(
         root.join("real.json"),
-        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"behavioral_activity":behavioral_activity})
+        json!({"authenticated_environment":advertised,"adapter":result,"fixture":shown,"readiness":readiness,"configured":configured,"websocket_dispatch":websocket,"turn_files":turn_files,"native_launch":native_launch,"retention":retention,"projects":projects,"worktree_activity":worktree_activity,"selection_change":selection_change,"behavioral_activity":behavioral_activity})
             .to_string(),
     )?;
     Ok(())

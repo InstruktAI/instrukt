@@ -289,6 +289,7 @@ pub enum Capability {
     Purge,
     WorktreeActivity,
     BehavioralActivity,
+    ChangeSelection,
 }
 
 impl fmt::Display for Capability {
@@ -303,6 +304,7 @@ impl fmt::Display for Capability {
             Self::Purge => "guarded thread content purge",
             Self::WorktreeActivity => "worktree-activity",
             Self::BehavioralActivity => "behavioral activity",
+            Self::ChangeSelection => "selection change of a live session",
         })
     }
 }

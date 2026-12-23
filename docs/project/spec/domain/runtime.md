@@ -105,6 +105,15 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
     (both failing closed, with confirmed archived or deleted/purged sessions
     non-active and zero live reads against any runtime internal database).
 
+<!-- planned:reselect-sessions-on-agents-change -->
+
+- **Changing a live session's selection** (`change_selection`) is a further
+  declared optional capability: provider instance, model and options set
+  together on a session that keeps its identity and conversation
+  (`project/instrukt/spec/feature/runtime/adapter`).
+
+<!-- /planned:reselect-sessions-on-agents-change -->
+
 ### Runtime declarations and composition-root wiring
 
 #### Cold-source observations and guarded purge

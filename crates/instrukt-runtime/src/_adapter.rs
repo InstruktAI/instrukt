@@ -172,6 +172,23 @@ pub trait RuntimeAdapter: CallerIdentityLookup + Send + Sync {
 
     fn send(&self, session: &SessionRef, text: &str) -> Result<(), RuntimeError>;
 
+    /// Sets what a live session runs on, its conversation kept: provider
+    /// instance, model and options together. The runtime decides when it takes
+    /// effect and hands the conversation over. [`RuntimeError::Refused`] says
+    /// this selection cannot be set on this session; any other error leaves the
+    /// session as it is and the same selection can be set again later, such as
+    /// after its run ended.
+    fn set_selection(
+        &self,
+        _session: &SessionRef,
+        _selection: &AgentSelection,
+    ) -> Result<(), RuntimeError> {
+        Err(RuntimeError::MissingCapability {
+            runtime: self.runtime_name().to_owned(),
+            capability: Capability::ChangeSelection,
+        })
+    }
+
     fn read_state(&self, session: &SessionRef) -> Result<Thread, RuntimeError>;
 
     /// Like [`Self::read_state`], bounded to `timeout` for caller wait budgets.
