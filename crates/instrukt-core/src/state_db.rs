@@ -1073,6 +1073,28 @@ mod tests {
 
     use super::*;
 
+    /// A database as the build of schema `version` left it.
+    fn at_version(version: u32) -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(_schema::SCHEMA.create).unwrap();
+        let baseline = _schema::SCHEMA.baseline.get();
+        for (step, reached) in _schema::SCHEMA
+            .migrations
+            .iter()
+            .zip(baseline + 1..=version)
+        {
+            let tx = conn.transaction().unwrap();
+            match step {
+                Migration::Sql(sql) => tx.execute_batch(sql).unwrap(),
+                Migration::Step(run) => run(&tx).unwrap(),
+            }
+            tx.pragma_update(None, "user_version", reached).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), version);
+        conn
+    }
+
     #[test]
     fn the_baseline_creates_an_empty_database_at_the_current_version() {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -1874,20 +1896,7 @@ mod tests {
     }
     #[test]
     fn version_69_adds_nullable_scopes_column_to_mcp_registrations() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        let target_v68 = 68usize - _schema::SCHEMA.baseline.get() as usize;
-        conn.execute_batch(_schema::SCHEMA.create).unwrap();
-        for (i, step) in _schema::SCHEMA.migrations[..target_v68].iter().enumerate() {
-            let version = _schema::SCHEMA.baseline.get() + i as u32 + 1;
-            let tx = conn.transaction().unwrap();
-            match step {
-                Migration::Sql(sql) => tx.execute_batch(sql).unwrap(),
-                Migration::Step(run) => run(&tx).unwrap(),
-            }
-            tx.pragma_update(None, "user_version", version).unwrap();
-            tx.commit().unwrap();
-        }
-        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 68);
+        let mut conn = at_version(68);
 
         conn.execute_batch(
             "INSERT INTO mcp_registrations (return_id, company, server, host_client, issuer, declared, client_id, client_secret, secret_digest, return_address, registered_at, retired_at, signed_return)
@@ -1933,20 +1942,7 @@ mod tests {
 
     #[test]
     fn migration_v70_adds_nullable_voice_echo_attempted_at_to_conversation_turns() {
-        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-        let target = 69usize - _schema::SCHEMA.baseline.get() as usize;
-        conn.execute_batch(_schema::SCHEMA.create).unwrap();
-        for (i, step) in _schema::SCHEMA.migrations[..target].iter().enumerate() {
-            let version = _schema::SCHEMA.baseline.get() + i as u32 + 1;
-            let tx = conn.transaction().unwrap();
-            match step {
-                _schema::Migration::Sql(sql) => tx.execute_batch(sql).unwrap(),
-                _schema::Migration::Step(f) => f(&tx).unwrap(),
-            }
-            tx.pragma_update(None, "user_version", version).unwrap();
-            tx.commit().unwrap();
-        }
-        assert_eq!(user_version(&conn, Path::new(":memory:")).unwrap(), 69);
+        let mut conn = at_version(69);
 
         conn.execute(
             "INSERT INTO conversation_turns(company,connector,conversation,message,sender,is_direct,attempt_status,retry_count,updated_at)
@@ -1983,5 +1979,34 @@ mod tests {
             )
             .unwrap();
         assert_eq!(recorded.as_deref(), Some("2026-12-21T00:01:00Z"));
+    }
+
+    #[test]
+    fn version_71_adds_unrecorded_role_choices_to_the_wake_up_row() {
+        let mut conn = at_version(70);
+        conn.execute(
+            "INSERT INTO wakeups(last_at,last_sweep_at) VALUES ('2030-01-01T10:01:00Z','2030-01-01T10:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+
+        let row = |conn: &Connection| -> (String, String, Option<String>) {
+            conn.query_row(
+                "SELECT last_at,last_sweep_at,role_choices FROM wakeups",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        let kept = (
+            "2030-01-01T10:01:00Z".to_owned(),
+            "2030-01-01T10:00:00Z".to_owned(),
+        );
+        assert_eq!(row(&conn), (kept.0.clone(), kept.1.clone(), None));
+        conn.execute("UPDATE wakeups SET role_choices='{}'", [])
+            .unwrap();
+        assert_eq!(row(&conn), (kept.0, kept.1, Some("{}".into())));
     }
 }
