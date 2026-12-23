@@ -3299,33 +3299,20 @@ fn ci_packages_falls_back_to_workspace_on_invalid_package_selection() {
 }
 
 #[test]
-fn ci_macos_staged_candidate_verification_ignores_selected_packages_without_ci_packages() {
+fn ci_macos_runs_the_full_workspace_despite_selected_packages() {
     let f = CiFixture::new();
-    let head = f.edge.commit_main("README.md");
-    let staged = f.edge.env.path("staged-dir/ci-macos-trusted.sh");
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::copy(repo_script("ci-macos.sh"), &staged).unwrap();
-    let out = f
-        .edge
-        .env
-        .command(Path::new("/bin/sh"), f.edge.repo.path())
-        .arg(&staged)
-        .envs([
-            ("CI_MACOS_CANDIDATE_SHA", head.as_str()),
+    f.stdout_of(
+        "ci-macos.sh",
+        &[],
+        &[
             ("CI_RUST_MODE", "selected"),
             ("CI_RUST_PACKAGES", "instrukt-cli"),
-            ("CARGO_CALLS", f.cargo_calls.to_str().unwrap()),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+        ],
+        None,
     );
     insta::assert_snapshot!(std::fs::read_to_string(&f.cargo_calls).unwrap(), @r"
     clippy --workspace --all-targets --locked -- -D warnings
-    nextest run --workspace --locked --profile ci --status-level all --final-status-level all
+    nextest run --workspace --locked --profile ci
     test --workspace --locked --doc
     ");
 }
@@ -3415,7 +3402,6 @@ fn ci_macos_with_edge_verified_sha_runs_full_workspace_and_rejects_head_mismatch
 #[test]
 fn ci_test_runners_inject_signing_hostile_global_git_config_and_clean_up() {
     let f = CiFixture::new();
-    let head = f.edge.commit_main("README.md");
     let bin = f.edge.env.path("bin");
     let probe_log = f.edge.env.path("probe-log");
     let probe_repo = f.edge.env.path("probe-repo");
@@ -3501,45 +3487,21 @@ fn ci_test_runners_inject_signing_hostile_global_git_config_and_clean_up() {
     f.stdout_of("ci-packages.sh", &["doctest"], &base_env, None);
     f.stdout_of("ci-packages.sh", &["nextest-run"], &base_env, None);
 
-    // 3. Staged standalone macOS runner (normal + failing filtered run).
-    let staged = f.edge.env.path("staged-dir/ci-macos-trusted.sh");
-    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-    std::fs::copy(repo_script("ci-macos.sh"), &staged).unwrap();
-    let macos_ok = f
-        .edge
-        .env
-        .command(Path::new("/bin/sh"), f.edge.repo.path())
-        .arg(&staged)
-        .envs([
-            ("CI_MACOS_CANDIDATE_SHA", head.as_str()),
-            ("PROBE_LOG", probe_log.to_str().unwrap()),
-            ("PROBE_REPO", probe_repo.to_str().unwrap()),
-            ("RUNNER_TEMP", runner_temp.to_str().unwrap()),
-            ("GIT_CONFIG_SYSTEM", "/etc/gitconfig"),
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        macos_ok.status.success(),
-        "{}",
-        String::from_utf8_lossy(&macos_ok.stderr)
-    );
-    let macos_fail = f
-        .edge
-        .env
-        .command(Path::new("/bin/sh"), f.edge.repo.path())
-        .arg(&staged)
-        .envs([
-            ("CI_MACOS_CANDIDATE_SHA", head.as_str()),
+    // 3. macOS runner (normal + failing filtered run).
+    f.stdout_of("ci-macos.sh", &[], &base_env, None);
+    let macos_fail = f.run_script(
+        "ci-macos.sh",
+        &[],
+        &[
             ("CI_MACOS_TEST_FILTER", "test(foo)"),
             ("PROBE_LOG", probe_log.to_str().unwrap()),
             ("PROBE_REPO", probe_repo.to_str().unwrap()),
             ("RUNNER_TEMP", runner_temp.to_str().unwrap()),
             ("GIT_CONFIG_SYSTEM", "/etc/gitconfig"),
             ("PROBE_FAIL", "1"),
-        ])
-        .output()
-        .unwrap();
+        ],
+        None,
+    );
     assert!(!macos_fail.status.success());
 
     let log = std::fs::read_to_string(&probe_log).unwrap();
