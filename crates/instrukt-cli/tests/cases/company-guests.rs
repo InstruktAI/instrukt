@@ -125,7 +125,7 @@ impl HostBox {
         write(
             &guest,
             "ip",
-            "#!/bin/sh\necho '2: eth0 inet 192.168.5.15/24 scope global'\necho '3: docker0 inet 172.17.0.1/16 scope global'\n[ \"$GUEST\" != sibling ] || echo '4: overlay0 inet 198.51.100.7/32 scope global'\n",
+            "#!/bin/sh\ncase \"$*\" in 'route get 192.168.5.15' | 'route get 172.17.0.1') echo local ;; esac\n[ \"$1\" = -o ] || exit 0\necho '2: eth0 inet 192.168.5.15/24 scope global'\necho '3: docker0 inet 172.17.0.1/16 scope global'\n[ \"$GUEST\" != sibling ] || echo '4: overlay0 inet 198.51.100.7/32 scope global'\n",
         )?;
         // The guest's network: `timeout 5 bash -c CONNECT ADDRESS PORT`. The
         // internet answers, and whatever the test opened.
@@ -221,6 +221,10 @@ fn a_repeated_guest_setup_keeps_what_the_company_changed() {
     pass: no host socket is exposed
     pass: 192.0.2.10:3773 does not answer
     pass: host.lima.internal:3773 does not answer
+    skip: 172.17.0.1:22 is this guest's own address
+    skip: 172.17.0.1:3773 is this guest's own address
+    skip: 192.168.5.15:22 is this guest's own address
+    skip: 192.168.5.15:3773 is this guest's own address
     pass: 198.51.100.7:22 does not answer
     pass: 198.51.100.7:3773 does not answer
     pass: systemd is running
@@ -269,6 +273,10 @@ fn a_repeated_guest_setup_keeps_what_the_company_changed() {
     pass: no host socket is exposed
     pass: 192.0.2.10:3773 does not answer
     pass: host.lima.internal:3773 does not answer
+    skip: 172.17.0.1:22 is this guest's own address
+    skip: 172.17.0.1:3773 is this guest's own address
+    skip: 192.168.5.15:22 is this guest's own address
+    skip: 192.168.5.15:3773 is this guest's own address
     pass: 198.51.100.7:22 does not answer
     pass: 198.51.100.7:3773 does not answer
     pass: systemd is running

@@ -58,7 +58,8 @@ either one failing fails the command:
 - **The guest tries.** Every mounted filesystem is a kernel filesystem or the
   guest's own disk; what the proof does not recognize fails. No host socket or
   agent is forwarded. Every address the host box holds, at each port its
-  runtime listens on, and every running sibling guest is unreachable. An
+  runtime listens on, and every running sibling guest is unreachable. An address
+  the guest holds itself leads to no one else and is reported as skipped. An
   `assistant` guest has no Docker daemon, and a `builder` guest runs a
   container on its own.
 

@@ -155,7 +155,10 @@ prove_egress() {
         return
     fi
     for target in "${blocked[@]}"; do
-        if reaches "${target%:*}" "${target##*:}"; then flunk "$target answers from this guest"
+        # A container bridge, and Lima's own network, have the same address on
+        # every guest. Trying it would only reach this one.
+        if [[ $(ip route get "${target%:*}" 2>/dev/null) == local* ]]; then say "skip: $target is this guest's own address"
+        elif reaches "${target%:*}" "${target##*:}"; then flunk "$target answers from this guest"
         else pass "$target does not answer"; fi
     done
 }

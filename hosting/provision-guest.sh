@@ -90,17 +90,14 @@ running_guests() {
     else incus list status=running -f csv -c n; fi
 }
 
-# What every other running guest holds, less what this guest holds itself: a
-# container bridge, and Lima's own network, have the same address on each.
 sibling_addresses() {
-    local names name own held=''
+    local names name held=''
     names=$(running_guests) || fail 'cannot list the running guests'
-    own=$(guest_addresses "$slug") || fail "cannot read the addresses of $slug"
     for name in $names; do
         [[ $name != "$slug" ]] || continue
         held+=$(guest_addresses "$name")$'\n' || fail "cannot read the addresses of $name, so it cannot be tried"
     done
-    grep -vxF -e "$own" -e '' <<<"$held" | sort -u || true
+    sort -u <<<"$held"
 }
 
 # answers ADDRESS PORT. On macOS only -G limits the time to connect.
