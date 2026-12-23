@@ -1,0 +1,24 @@
+# What every company guest on a Linux host shares; incus-assistant.yaml and
+# incus-builder.yaml add its size. hosting/provision-guest.sh creates the
+# profiles and the network they name.
+config:
+  # No API of the host inside the guest.
+  security.guestapi: "false"
+  cloud-init.user-data: |
+    #cloud-config
+    users:
+    - name: company
+      gecos: company
+      shell: /bin/bash
+      sudo: ALL=(ALL) NOPASSWD:ALL
+      lock_passwd: true
+    packages: [ca-certificates, curl, sudo]
+devices:
+  eth0:
+    type: nic
+    name: eth0
+    network: instrukt0
+    # The network's access rules stop at the host; this separates siblings.
+    security.port_isolation: "true"
+    security.mac_filtering: "true"
+    security.ipv4_filtering: "true"

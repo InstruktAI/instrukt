@@ -1,0 +1,7 @@
+# An assistant guest: company chat and connected services, without Docker.
+# The disk is a cap, not a reservation; it stays above the free space
+# instrukt's runner keeps (runner.disk_headroom_floor).
+base: lima-guest.yaml
+cpus: 2
+memory: 4GiB
+disk: 60GiB

@@ -1,0 +1,11 @@
+# A builder guest: software building or stranger-facing jailed procedures, with
+# its own Docker daemon and build tools.
+config:
+  limits.cpu: "4"
+  limits.memory: 12GiB
+devices:
+  root:
+    type: disk
+    path: /
+    pool: instrukt
+    size: 150GiB

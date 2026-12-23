@@ -8,11 +8,12 @@ description: Distribution owns tagged release publication and its assets, with b
 The distribution context owns how instrukt gets onto a computer and into the
 agents that use it: release publication across the `stable` (immutable SemVer)
 and `edge` (rolling green-`main`) channels, the installer that puts the binary
-on a computer and updates it, and the cockpit skill that installs with one
-sentence into every agent CLI on the computer and is the one way in. Nothing in
-it is part of the `instrukt` binary or one of its modules. It adds no daemon,
-no plugin, no hook and no agent configuration beyond the skill the `skills`
-command installs.
+on a computer and updates it, the cockpit skill that installs with one
+sentence into every agent CLI on the computer and is the one way in, and the
+hosting scripts that set up a company's guest and check the guests of a host
+box. Nothing in it is part of the `instrukt` binary or one of its modules. It
+adds no daemon, no plugin, no hook and no agent configuration beyond the skill
+the `skills` command installs.
 
 ## Ubiquitous language
 
@@ -67,12 +68,22 @@ command installs.
   the `skills` command (`skills.sh`) installing the cockpit of one release
   into every agent CLI on the computer.
 
+**Hosting scripts**
+: The scripts and profiles in `hosting/`, run from a checkout on a host box:
+  they set up one company's guest, prove its isolation and check the guests
+  the fleet manifest lists.
+
+**Fleet manifest**
+: The operator's own list of the company guests they host, in the shape
+  `hosting/fleet.schema.json` gives it.
+
 ## Ownership boundary
 
 - **Owns:** the `stable` and `edge` release workflows, the build and packaging
   workflow they share, and their published assets; the order and retention of
   `edge` refreshes; the installer's channel and version selection, platform
-  selection, verification, install directory and upgrade; the cockpit skill.
+  selection, verification, install directory and upgrade; the cockpit skill;
+  the hosting scripts, the guest profiles and the fleet manifest's shape.
 - **Does not own:** any command of the binary or what it embeds at compile
   time, including `instrukt --version` (the CLI composition root),
   `instrukt status` (publication) and `instrukt -h`; the configuration the
@@ -113,7 +124,7 @@ command installs.
   `scripts/publish-release.sh`, `scripts/prepare-edge-release.sh`,
   `scripts/publish-edge-release.sh`, `scripts/edge-release-state.sh`,
   `scripts/release-targets.sh`, `scripts/workspace-version.sh`,
-  `scripts/install.sh`, `skills/instrukt/`.
+  `scripts/install.sh`, `skills/instrukt/`, `hosting/`.
 
 ## Canonical fields
 
@@ -260,6 +271,7 @@ This context emits no events.
 
 - **release-installer** — `project/instrukt/spec/feature/distribution/release-installer` — publish release assets; install, upgrade or pin the instrukt binary with one verified command.
 - **agent-skill** — `project/instrukt/spec/feature/distribution/agent-skill` — install instrukt into every agent CLI with one sentence, and set it up or change it through the cockpit.
+- **company-guests** — `project/instrukt/spec/feature/distribution/company-guests` — set up a company's isolated guest, prove its isolation, and learn when a hosted guest stops working.
 
 ## Governing designs and decisions
 
@@ -276,7 +288,11 @@ This context emits no events.
   (and the CLI's `-h`) is the state the cockpit reads.
 - **configuration, repository, runner → distribution — Published language:**
   `instrukt config`, `instrukt init` and `instrukt install` are the commands
-  the cockpit runs; it writes no instrukt file itself.
+  the cockpit runs; it writes no instrukt file itself. The hosting scripts mark
+  a guest through `instrukt config`, and the fleet check records its alerts
+  through `instrukt events alert`
+  (`project/instrukt/spec/feature/runner/anomaly-notification`) and reads a
+  guest's backup standing from `instrukt status`.
 - **Agent Skills and `skills` → distribution — Conformist:** the cockpit
   follows the Agent Skills format, and is installed by the `skills` command
   as published.

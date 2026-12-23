@@ -1,9 +1,9 @@
 ---
-source_sha256: 5db5f0b93a2ab99bbffb84e1121d810f376a99bf7f1b3fd050c033b398a3e833
-model: gemini-4-neon
+source_sha256: fb6036963e98c1b7264dce71251d440e3b0750162d3b6f5cdfa7c41fd07e6f2e
+model: claude-opus-5-6
 ---
 - goal = operate fleet of isolated company VMs from host box with minimal blast radius and zero shared company credentials: filter customer VMs apart from canary and personal/test machines via host fleet manifest and `instrukt company list`, run rollouts sequentially (canary -> 1h soak -> one customer VM at a time, halt on first failure), and deliver cross-company operator notices one way through each VM's messaging command after operator preview confirmation.
-- preconditions = operator access on host box holding host fleet manifest (`slug`, `environmentId`, `ring: canary | customer`, `host`, profile) and one-way T3 environment links into target VMs; every target VM runs isolated `instrukt` home and connectors (`ops/procedure/hosting`).
+- preconditions = operator access on host box holding host fleet manifest and one-way T3 environment links into target VMs; manifest shape = `hosting/fleet.schema.json` in `instrukt` repository: per company VM slug, environment id, ring, host box, profile, backup key reference (`project/instrukt/spec/feature/distribution/company-guests`); every target VM runs isolated `instrukt` home and connectors (`ops/procedure/hosting`).
 ## Steps
 1. MUST resolve exact target set: read host fleet manifest, filter strictly by requested `ring` (`canary` | `customer`), exclude `suspended` entries and every personal/dev/test machine absent from manifest; confirm exact company slug and connector names inside each target guest (or local single-host) via `instrukt company list`, never guess from titles (`general/principle/grounding`).
 2. MUST run upgrades/maintenance as staggered rollout:
@@ -20,4 +20,5 @@ model: gemini-4-neon
 ## Recovery
 - canary/customer VM fails during rollout -> halt immediately leaving remaining VMs untouched, preserve failed VM logs/status, report failure and untouched VMs to operator.
 - unreachable T3 link -> confirm VM running on host box, re-link one-way with fresh guest pairing code (`ops/procedure/hosting`), retry single target.
+- fleet check raised alert for VM -> read named condition on VM's host box: stopped -> start it and read kernel and host logs for cause before trusting it again; short disk -> free space | grow VM's disk; backup not current -> read guest's own `instrukt status`; T3 link not answering -> as above; VM meant to be down -> mark suspended (`ops/procedure/suspend-and-offboard`). Alert repeats only after condition passed and returned.
 - connector rejects notice -> record failed with connector error, continue or pause per failure scope (stop on shared-cause failure), report undelivered companies to operator.

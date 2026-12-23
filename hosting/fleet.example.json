@@ -1,0 +1,22 @@
+{
+  "$schema": "./fleet.schema.json",
+  "guests": [
+    {
+      "slug": "acme-canary",
+      "environmentId": "00000000-0000-4000-8000-000000000001",
+      "ring": "canary",
+      "host": "host-box",
+      "profile": "assistant",
+      "backupKey": "vault item: acme-canary backup key"
+    },
+    {
+      "slug": "acme",
+      "environmentId": "00000000-0000-4000-8000-000000000002",
+      "ring": "customer",
+      "host": "host-box",
+      "profile": "builder",
+      "backupKey": "vault item: acme backup key",
+      "suspended": "billing pause"
+    }
+  ]
+}

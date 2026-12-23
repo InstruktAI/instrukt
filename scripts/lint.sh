@@ -4,7 +4,7 @@
 # and suppression ratchet (scripts/check-ratchet.py). It stops at the first
 # that fails.
 set -eu
-shellcheck -x scripts/*.sh scripts/dev-instrukt scripts/instrukt-for-checks .githooks/*
+shellcheck -x scripts/*.sh hosting/*.sh scripts/dev-instrukt scripts/instrukt-for-checks .githooks/*
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 scripts/check-ratchet.py
