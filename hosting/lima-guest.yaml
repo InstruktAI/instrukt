@@ -1,0 +1,19 @@
+# What every company guest on an Apple Silicon Mac shares; lima-assistant.yaml
+# and lima-builder.yaml add its size. hosting/provision-guest.sh starts them.
+minimumLimaVersion: 2.3.0
+base:
+- template:_images/debian-13
+vmType: vz
+# Plain mode has no mounts, automatic port forwards or guest agent. It is
+# fixed when the guest is created.
+plain: true
+mounts: []
+networkOpts:
+  # Host services on loopback are out of reach. One listening on every address
+  # is not, so the host's runtime listens on loopback only.
+  hostLoopback: false
+user:
+  name: company
+  comment: company
+  uid: 1000
+  home: /home/company

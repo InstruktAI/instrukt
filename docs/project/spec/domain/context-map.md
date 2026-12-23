@@ -160,6 +160,19 @@ Two-channel release distribution adds one crossing from the CLI composition root
 | --- | --- | --- |
 | CLI binary (`instrukt-cli`) → distribution | Published language | `instrukt --version`, the version or edge build identity the installer compares with the release |
 
+<!-- planned:idempotent-guest-bootstrap -->
+Distribution also owns the hosting scripts, which set up company guests and
+check them from their host box
+(`project/instrukt/spec/feature/distribution/company-guests`). They use these
+commands as published:
+
+| Supplier → customer | Relationship | Contract crossing the boundary |
+| --- | --- | --- |
+| configuration → distribution | Published language | `instrukt config`, through which a guest is marked and given its release channel |
+| publication → distribution | Published language | The backup standing in `instrukt status`, which the fleet check reads on each guest |
+| runner → distribution | Published language | `instrukt events alert`, which records each failure the fleet check finds for the operator |
+<!-- /planned:idempotent-guest-bootstrap -->
+
 Company outbound transactional email adds one crossing inside the existing
 configuration → company relationship (`project/instrukt/spec/feature/company/mail-delivery`):
 

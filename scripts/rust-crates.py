@@ -100,6 +100,8 @@ CI_OUTSIDE_INPUTS: dict[PurePath, tuple[str, ...]] = {
     # crates/instrukt-company/tests/inbound-mail-answering.rs
     PurePath("docs/domain/company/procedure/email-answering.md"): ("instrukt-company",),
     PurePath("docs/domain/company/procedure/email-reviewing.md"): ("instrukt-company",),
+    # crates/instrukt-cli/tests/cases/company-guests.rs
+    PurePath("hosting"): ("instrukt-cli",),
     # crates/instrukt-cli/tests/cases/owned-files.rs
     PurePath("scripts/dev-instrukt"): ("instrukt-cli",),
     PurePath("scripts/with-build-lock.sh"): ("instrukt-cli",),
