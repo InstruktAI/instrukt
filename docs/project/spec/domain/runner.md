@@ -1727,8 +1727,9 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
   - For any comparison involving a local build, order the full commits by
     ancestry on canonical `main`. Resolve a published build from the exact
     target entry in `SHA256SUMS`. Its short ID must resolve unambiguously
-    in canonical history. A tag alone cannot identify what is published
-    during a refresh. An active stable build on a machine switched to `edge`
+    in canonical history. The `edge` tag cannot identify what is published:
+    targets can stand at different commits, and a refresh moves the tag before
+    the manifest. An active stable build on a machine switched to `edge`
     is anchored by its release tag. Keep the SemVer core floor throughout.
   - A publication at the active local commit or a descendant takes priority,
     even if `main` has advanced again. An ancestor leaves the local binary
@@ -1867,9 +1868,11 @@ listener, a local `instrukt` git checkout, or a local Rust toolchain
     once if due, using the same budget. Neither projects nor commits
     multiply these reads.
   - **Remote ancestry.** Zero on an unchanged settled response. Each
-    publication needing remote proof costs one edge tag read, one main
-    ref read and at most two comparisons. Equality skips the corresponding
-    comparison. Cost grows with publications needing proof, independent
+    publication needing remote proof costs one main ref read and at most two
+    comparisons, the first of which also resolves the published commit from its
+    short ID. Equality skips the corresponding comparison. Each asks for a page
+    without the changed files, so an answer stays small however far apart the
+    commits are. Cost grows with publications needing proof, independent
     of the distance between commits. Incomplete evidence can incur this
     cost again on a later due poll.
   - **Linux CI.** At most one metered workflow-runs read per due pass

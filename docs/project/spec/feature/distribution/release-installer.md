@@ -8,8 +8,9 @@ description: Tagged release assets, version validation and publication, with ver
 Instrukt distributes binaries through two release channels. The default,
 `stable`, carries SemVer releases. The rolling `edge` channel follows the
 verified builds selected by `project/instrukt/spec/domain/distribution`.
-Each publication supplies the complete verified set of assets for every
-supported target as a GitHub release.
+Each GitHub release carries a verified archive for every supported target. A
+`stable` release takes them all from one commit; on `edge` each target's archive
+comes from the newest commit published for that target.
 
 A developer, an operator, or an agent acting for one gets the `instrukt` binary
 onto a computer with one command, and updates it the same way, from `stable`
@@ -35,8 +36,8 @@ all three supported targets (`aarch64-apple-darwin`,
 | Asset | Content |
 | --- | --- |
 | per-target `.tar.gz` archive | per supported target, a folder holding the `instrukt` binary and `README.md` (`instrukt-v<version>-<target>.tar.gz` for `stable`; rolling `edge` archives packaged the same way) |
-| `SHA256SUMS` | one line per archive of the release's current build, `<sha256 hex>  <archive name>`, in the format `sha256sum -c` reads |
-| `install.sh` | the POSIX release installer from the published commit |
+| `SHA256SUMS` | one line per supported target, for the archive of its current build, `<sha256 hex>  <archive name>`, in the format `sha256sum -c` reads |
+| `install.sh` | the POSIX release installer from the published commit; on `edge`, from the newest one |
 
 - **`stable` channel (default):** a push of a tag `v<version>` builds and
   publishes the GitHub release of that tag. Publication is refused, and nothing
@@ -45,11 +46,13 @@ all three supported targets (`aarch64-apple-darwin`,
   tagged commit. A published `stable` release is never changed; a fix is a new
   version, and the latest `stable` release is always the repository's default
   (`latest`) release.
-- **Rolling `edge` channel.** The installer offers the last complete build
-  from the nightly refresh (`project/instrukt/spec/domain/distribution`).
+- **Rolling `edge` channel.** The installer offers the last verified build of
+  the computer's target from the nightly refresh
+  (`project/instrukt/spec/domain/distribution`).
   Each published build has a distinct verifiable identity even when the
-  workspace version stays the same. A failed check or missing target archive
-  leaves the previous build current. The default release stays on `stable`.
+  workspace version stays the same. A failed check or missing archive leaves
+  the target it belongs to at its previous build, while other targets move on.
+  The default release stays on `stable`.
 
 ### Where it gets binaries
 

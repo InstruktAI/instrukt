@@ -10,7 +10,7 @@ use super::_conversation_routes::https_ingress_url_admitted;
 use super::_error::{ConfigError, Finding, FindingKind};
 use super::_interpolate::{join, key_text};
 use super::_layer::{Layer, inspected, read};
-use super::_schema::{KeyFinding, NON_BLANK_PATTERN, global_secret_field, schema_for};
+use super::_schema::{KeyFinding, global_secret_field, schema_for};
 use super::_secrets::{SecretSnapshot, SecretSource, SecretValue, reference};
 use crate::home::Home;
 use crate::machine::MachineId;
@@ -18,14 +18,11 @@ use crate::machine::MachineId;
 /// Dotted key of the global outbound tunnel declaration.
 pub const INGRESS_TUNNEL_KEY: &str = "ingress.tunnel";
 
-/// Default pinned multi-architecture `cloudflared` image tag.
-pub const DEFAULT_TUNNEL_IMAGE: &str = "cloudflare/cloudflared:2026.12.2";
-
-/// Default loopback metrics/readiness port bound inside the guest (`127.0.0.1`).
+/// Default loopback metrics/readiness port bound inside the machine (`127.0.0.1`).
 pub const DEFAULT_TUNNEL_METRICS_PORT: u16 = 20241;
 
 const REQUIRED_FIELDS: [&str; 1] = ["token"];
-const OPTIONAL_FIELDS: [&str; 2] = ["image", "metrics_port"];
+const OPTIONAL_FIELDS: [&str; 1] = ["metrics_port"];
 
 /// Validated, admitted global outbound Cloudflare Tunnel configuration with its
 /// resolved protected token held solely for tunnel execution. Never implements
@@ -36,7 +33,6 @@ pub struct TunnelConfig {
     pub port: u16,
     pub url: String,
     pub token: SecretValue,
-    pub image: String,
     pub metrics_port: u16,
 }
 
@@ -47,7 +43,6 @@ impl fmt::Debug for TunnelConfig {
             .field("port", &self.port)
             .field("url", &self.url)
             .field("token", &self.token)
-            .field("image", &self.image)
             .field("metrics_port", &self.metrics_port)
             .finish()
     }
@@ -167,13 +162,6 @@ pub(super) fn check(value: &Value, path: &str, out: &mut Vec<KeyFinding>) {
                     "tunnel token must be an exact `${NAME}` secret reference into `~/.instrukt/secrets.env`; store the value with `instrukt secrets set <NAME> --from-file <path>`",
                 ));
             }
-            "image" if !field_value.as_str().is_some_and(valid_pinned_image) => {
-                out.push(KeyFinding::new(
-                    &child,
-                    FindingKind::InvalidValue,
-                    "expected a non-empty pinned container image reference with an explicit tag or digest (never `:latest` or whitespace)",
-                ));
-            }
             "metrics_port"
                 if field_value
                     .as_u64()
@@ -253,32 +241,13 @@ pub(super) fn check_prerequisites(
     }
 }
 
-fn valid_pinned_image(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed != raw || raw.chars().any(char::is_whitespace) {
-        return false;
-    }
-    if let Some((name, digest)) = raw.split_once('@') {
-        return !name.is_empty() && digest.starts_with("sha256:") && digest.len() > 7;
-    }
-    let last_segment = raw.rsplit('/').next().unwrap_or(raw);
-    let Some((name, tag)) = last_segment.split_once(':') else {
-        return false;
-    };
-    !name.is_empty() && !tag.is_empty() && !tag.eq_ignore_ascii_case("latest")
-}
-
-/// Outbound-only Cloudflare Tunnel settings for an isolated ingress computer (global layer only).
+/// Outbound-only Cloudflare Tunnel settings for a designated ingress computer (global layer only).
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TunnelWire {
     /// Scoped per-company Cloudflare Tunnel token
     #[schemars(transform = global_secret_field)]
     token: String,
-    /// Optional pinned multi-architecture `cloudflared` container image (never `:latest`).
-    #[serde(default)]
-    #[schemars(regex(pattern = NON_BLANK_PATTERN), extend("default" = DEFAULT_TUNNEL_IMAGE))]
-    image: Option<String>,
     /// Optional loopback-only (`127.0.0.1`) `cloudflared` metrics and `/ready` health port.
     #[serde(default)]
     #[schemars(range(min = 1, max = 65535), extend("default" = DEFAULT_TUNNEL_METRICS_PORT))]
@@ -338,16 +307,12 @@ fn parse_with_secrets(
         });
     }
     let token = SecretValue::new(trimmed_token.to_owned());
-    let image = wire
-        .image
-        .unwrap_or_else(|| DEFAULT_TUNNEL_IMAGE.to_owned());
     let metrics_port = wire.metrics_port.unwrap_or(DEFAULT_TUNNEL_METRICS_PORT);
     Ok(TunnelConfig {
         computer,
         port,
         url,
         token,
-        image,
         metrics_port,
     })
 }
@@ -372,19 +337,6 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
-    }
-
-    #[test]
-    fn valid_pinned_image_requires_explicit_non_latest_tag_or_digest() {
-        assert!(valid_pinned_image(DEFAULT_TUNNEL_IMAGE));
-        assert!(valid_pinned_image(
-            "cloudflare/cloudflared@sha256:0123456789abcdef"
-        ));
-        assert!(!valid_pinned_image("cloudflare/cloudflared"));
-        assert!(!valid_pinned_image("cloudflare/cloudflared:latest"));
-        assert!(!valid_pinned_image("cloudflare/cloudflared:LATEST"));
-        assert!(!valid_pinned_image(""));
-        assert!(!valid_pinned_image("cloudflare/cloudflared:2026.12.2 "));
     }
 
     #[test]
@@ -441,7 +393,6 @@ mod tests {
         assert_eq!(cfg.port, 8787);
         assert_eq!(cfg.url, "https://in-acme.example.com");
         assert_eq!(cfg.token.expose(), "secret-tunnel-token-xyz");
-        assert_eq!(cfg.image, DEFAULT_TUNNEL_IMAGE);
         assert_eq!(cfg.metrics_port, DEFAULT_TUNNEL_METRICS_PORT);
         let debug = format!("{cfg:?}");
         assert!(!debug.contains("secret-tunnel-token-xyz"));
@@ -462,7 +413,12 @@ mod tests {
             panic!("expected withheld tunnel config");
         };
         let keys: Vec<&str> = findings.iter().map(|f| f.key.as_str()).collect();
-        assert!(keys.contains(&"ingress.tunnel.image"), "keys: {keys:?}");
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.key == "ingress.tunnel.image" && f.kind == FindingKind::UnknownKey),
+            "retired image key must fail as unknown key: {findings:?}"
+        );
         assert!(
             keys.contains(&"ingress.tunnel.metrics_port"),
             "keys: {keys:?}"

@@ -12,7 +12,7 @@ fn focused_reviewer() -> TestEnv {
         .success();
     std::fs::write(
         env.instrukt_home().join("instrukt.yaml"),
-        "schema_version: 18\nrunner: {runtime: t3}\n",
+        "schema_version: 19\nrunner: {runtime: t3}\n",
     )
     .unwrap();
     let home = instrukt_core::home::Home::at_user_home(env.home().to_path_buf());
@@ -920,7 +920,7 @@ fn on_a_home_left_behind_the_upgrade_boundary_admits_its_caller_by_its_own_grant
     assert!(help_behind.status.success());
     let validated = run("author", &["config", "validate", "--global"]);
     assert!(validated.status.success());
-    insta::assert_snapshot!(shown(&validated.stderr), @"instrukt: [GLOBAL]: schema_version 17 inspected as 18; `instrukt install` converts it");
+    insta::assert_snapshot!(shown(&validated.stderr), @"instrukt: [GLOBAL]: schema_version 17 inspected as 19; `instrukt install` converts it");
 
     // A focused agent holding installation-write is admitted.
     let admitted = run("assessor", &["install", "--module", "conversations"]);

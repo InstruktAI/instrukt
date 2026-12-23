@@ -6,12 +6,15 @@ description: Per-company outbound-only Cloudflare Tunnel ingress — operator pr
 
 ## What it is
 
-An isolated company Linux guest reaches public HTTPS callers without opening any
-inbound network port on the host box or inside the guest. Each company guest
-runs its own outbound-only Cloudflare Tunnel (`cloudflared` inside the guest's
-Docker runtime) dialing out with a per-company tunnel credential. Shared
-operator host boxes and dedicated company hosts use the exact same topology, so
-no public-facing capability requires splitting a company onto its own machine.
+An isolated company Linux guest (or a host box) reaches public HTTPS callers
+without opening any inbound network port on the host box or inside the guest.
+Each designated machine runs its own native outbound-only Cloudflare Tunnel
+(`cloudflared` supervised through `instrukt install`'s service manager:
+`systemd --user` on Linux and `launchd` on macOS) dialing out with a scoped
+tunnel credential. Lean non-Docker company guests, builder guests, and shared
+operator host boxes all share the exact same supervision model, so no
+public-facing capability requires Docker or splitting a company onto its own
+machine.
 
 The platform operator provisions, updates routes on, and revokes each company's
 tunnel through the Cloudflare API under the operator's account while keeping
@@ -85,19 +88,26 @@ accounting boundary (`project/instrukt/design/architecture/outside-gate`).
 
 Inside the company guest:
 
-- `cloudflared` runs inside the guest's native Docker runtime dialing outward
-  only, with zero inbound ports opened on the host box or guest and zero host
-  socket or host-agent forwarding (`project/instrukt/adr/0005-per-company-linux-guest-isolation`).
-- The guest holds only its own scoped tunnel credential (never Cloudflare
-  account API credentials), and the credential is never exposed in process
-  arguments, command output, logs, or diagnostics.
-- An operator can inspect whether the guest's outbound tunnel is active and
+- Native `cloudflared` runs under the machine's OS service manager
+  (`systemd --user` on Linux with portable unprivileged hardening:
+  `NoNewPrivileges=yes`, `UMask=0077`, `UnsetEnvironment=TUNNEL_TOKEN
+  TUNNEL_TOKEN_FILE`, and `Restart=always`; `launchd` on macOS with
+  `KeepAlive` and `Umask`), dialing outward only with zero inbound ports opened
+  on the host box or guest and zero host socket or host-agent forwarding
+  (`project/instrukt/adr/0005-per-company-linux-guest-isolation`). Within one
+  company guest, same-user filesystem boundaries stay governed by the guest
+  isolation model (`project/instrukt/design/architecture/company-hosting`).
+- The machine holds only its own scoped tunnel credential (never Cloudflare
+  account API credentials), passed exclusively through an owner-only `0600`
+  token file via `--token-file` and never exposed in process arguments,
+  environment variables, command output, logs, or diagnostics.
+- An operator can inspect whether the outbound tunnel service is active and
   healthy alongside ingress diagnostics without exposing the tunnel credential.
 - During a quiesced host-to-host guest migration
-  (`ops/procedure/migration`), stopping the source guest stops its tunnel
-  so source and destination guests never attach concurrently, and starting the
-  destination guest restores the same public hostname without DNS or
-  host-level ingress changes.
+  (`ops/procedure/migration`), stopping and disabling the source guest's
+  tunnel service stops its tunnel so source and destination guests never attach
+  concurrently, and converging the destination guest restores the same public
+  hostname without DNS or host-level ingress changes.
 
 ## Use cases
 

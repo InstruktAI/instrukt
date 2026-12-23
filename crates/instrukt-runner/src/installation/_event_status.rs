@@ -288,7 +288,10 @@ pub fn events_status(request: &Request<'_>) -> Result<serde_json::Value, Install
             .and_then(serde_yaml_ng::Value::as_str)
             .map(str::to_owned)
     };
-    let tunnel = super::_tunnel::events_status_json(request.home, request.env);
+    let tunnel = infrastructure
+        .tunnel_status
+        .clone()
+        .unwrap_or(serde_json::Value::Null);
     let ingress_json = if tunnel.is_null() {
         serde_json::json!({"computer": setting("computer"), "reactions": setting("reactions")})
     } else {

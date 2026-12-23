@@ -111,12 +111,14 @@ allowances in `instrukt-coverage-baseline.json` only shrink. A distinct internal
   For a pull request from a pre-fold todo branch `<slug>/work` with a valid
   todo slug, units and budget evaluate that todo as delivered. All other
   runs evaluate the current contract.
-- For each revision selected by the nightly `edge` refresh, run the full
-  hosted macOS suite, including clippy and doctests, before building.
-  A skipped, failed or cancelled suite supplies no verification. If no hosted
-  runner was available and the job was cancelled before it started, rerun
-  `edge-release` when capacity returns, with selection and eligibility
-  checked afresh under `project/instrukt/spec/domain/distribution`.
+- For each revision the nightly `edge` refresh selects while the macOS target is
+  at another build, run the full hosted macOS suite, including clippy and
+  doctests, before building that target. A skipped, failed or cancelled suite
+  supplies no verification and leaves the macOS target at its last verified
+  build. The Linux targets build on the revision's `ci` result alone. The next
+  refresh tries macOS again, with selection and eligibility checked afresh
+  under `project/instrukt/spec/domain/distribution`; rerun `edge-release` by
+  hand when macOS should catch up sooner.
   Pull requests and individual pushes to `main` stay independent of hosted
   macOS capacity.
 - Local edge self-update builds the exact canonical `main` revision after
@@ -256,7 +258,9 @@ again would answer the same question twice. Reusing verification and selecting p
 by their readers keeps unrelated edits off the test runners. A document
 compiled into a test matters as much as the test source.
 
-Hosted macOS capacity limits publication. Checking the whole selected
+Hosted macOS capacity limits publication of the macOS target only. It can be
+missing for longer than a night, and a Linux host has nothing to gain from
+waiting for it. Checking the whole selected
 revision covers changes across intervening pushes even when an earlier
 run never started. A macOS-only fault can wait until that check to surface
 in CI. A development host can take a green Linux revision before hosted

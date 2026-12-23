@@ -347,6 +347,7 @@ pub(super) fn report_unknown(request: &Request<'_>, report: &mut Report) -> anyh
         ResourceKind::Runner,
         ResourceKind::Receiver,
         ResourceKind::Transcription,
+        ResourceKind::Tunnel,
     ] {
         // A crontab line names its home itself; only a manager's report of a
         // registration can be unreadable.
@@ -406,6 +407,7 @@ fn discover_under(
             ResourceKind::BackupTimer => vec![super::_backup::identity(&request)],
             ResourceKind::Runner => vec![runner(&request)],
             ResourceKind::Nats => vec![native(&request, NATS, &[], None, None)],
+            ResourceKind::Tunnel => vec![native(&request, TUNNEL, &[], None, None)],
             ResourceKind::Transcription => {
                 if scheduler == Scheduler::Launchd {
                     vec![native(&request, TRANSCRIPTION, &[], None, None)]
@@ -418,10 +420,7 @@ fn discover_under(
                 .map(|port| receiver_unit(&request, port))
                 .collect(),
             // Graphify, runtime projects, and platform docs are no services of any scheduler.
-            ResourceKind::Graphify
-            | ResourceKind::RuntimeProject
-            | ResourceKind::PlatformDocs
-            | ResourceKind::Tunnel => {
+            ResourceKind::Graphify | ResourceKind::RuntimeProject | ResourceKind::PlatformDocs => {
                 vec![]
             }
         };
@@ -699,9 +698,13 @@ fn reconcile_unit(
     } else if desired.name == ResourceKind::BackupTimer && desired.scheduler == Scheduler::Crontab {
         crate::install::register_crontab_line(None, marker(&desired.unit), &desired.unit)?;
     } else {
-        // A changed NATS server, speech-to-text server, runner, or backup timer
-        // registration reloads so the written configuration is the one active.
-        if active {
+        // A changed NATS server, speech-to-text server, tunnel, runner, or
+        // backup timer registration reloads so the written configuration is
+        // the one active.
+        let needs_stop = active
+            || (desired.name == ResourceKind::Tunnel
+                && service_process(desired).is_ok_and(|p| p.loaded || p.pid.is_some()));
+        if needs_stop {
             stop(desired)?;
         }
         start(desired)?;
@@ -1362,9 +1365,9 @@ fn native(
             .iter()
             .map(|s| format!("<string>{}</string>", xml(s)))
             .collect::<String>();
-        // The runner is started again after every exit, at most once per
-        // RETRY_SECONDS; launchd never gives up on a KeepAlive job.
-        let keep = if name == RUNNER {
+        // The runner and outbound tunnel are started again after every exit,
+        // at most once per RETRY_SECONDS; launchd never gives up on a KeepAlive job.
+        let keep = if name == RUNNER || name == TUNNEL {
             format!(
                 "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>{RETRY_SECONDS}</integer>"
             )
@@ -1401,20 +1404,29 @@ fn native(
         let dir = &request.wake.locations.systemd;
         let extra = if socket.is_some() {
             format!("Requires={stem}.socket\nAfter={stem}.socket\n")
-        } else if name == RUNNER {
-            // No start limit: the runner is retried for as long as it takes.
+        } else if name == RUNNER || name == TUNNEL {
+            // No start limit: the runner and outbound tunnel are retried for as long as it takes.
             "StartLimitIntervalSec=0\n".into()
         } else {
             String::new()
         };
-        // The runner is started again after every exit, RETRY_SECONDS
-        // apart; other services restart after a failure.
-        let restart = if name == RUNNER {
+        // The runner and outbound tunnel are started again after every exit,
+        // RETRY_SECONDS apart; other services restart after a failure.
+        let restart = if name == RUNNER || name == TUNNEL {
             format!("always\nRestartSec={RETRY_SECONDS}")
         } else {
             "on-failure".into()
         };
-        files.insert(dir.join(format!("{stem}.service")),format!("[Unit]\nDescription=instrukt {name}\n{extra}\n[Service]\nExecStart={}\nEnvironment={}\nEnvironment={}\nEnvironment={}\nEnvironment={}\nUMask=0077\nRestart={restart}\n\n[Install]\nWantedBy=default.target\n",args.iter().map(|s|quote(s)).collect::<Vec<_>>().join(" "),quote(&format!("HOME={}",request.home.machine_user_home().display())),quote(&format!("PATH={}",request.wake.path_env)),quote(&format!("INSTRUKT_HOME={}",request.home.root().display())),quote(&format!("INSTRUKT_DEVELOPMENT={}",u8::from(request.home.is_development())))));
+        // Portable unprivileged `systemd --user` hardening for `cloudflared`:
+        // block privilege acquisition and prevent inherited `TUNNEL_TOKEN` from
+        // shadowing `--token-file` without requiring mount/user namespaces that
+        // fail on AppArmor-restricted Ubuntu 24.04 or unprivileged containers.
+        let hardening = if name == TUNNEL {
+            "NoNewPrivileges=yes\nUnsetEnvironment=TUNNEL_TOKEN TUNNEL_TOKEN_FILE\n"
+        } else {
+            ""
+        };
+        files.insert(dir.join(format!("{stem}.service")),format!("[Unit]\nDescription=instrukt {name}\n{extra}\n[Service]\nExecStart={}\nEnvironment={}\nEnvironment={}\nEnvironment={}\nEnvironment={}\nUMask=0077\n{hardening}Restart={restart}\n\n[Install]\nWantedBy=default.target\n",args.iter().map(|s|quote(s)).collect::<Vec<_>>().join(" "),quote(&format!("HOME={}",request.home.machine_user_home().display())),quote(&format!("PATH={}",request.wake.path_env)),quote(&format!("INSTRUKT_HOME={}",request.home.root().display())),quote(&format!("INSTRUKT_DEVELOPMENT={}",u8::from(request.home.is_development())))));
         unit = if let Some(port) = socket {
             files.insert(dir.join(format!("{stem}.socket")),format!("[Socket]\nListenStream=127.0.0.1:{port}\nFileDescriptorName=instrukt\n\n[Install]\nWantedBy=sockets.target\n"));
             format!("{stem}.socket")
@@ -1451,6 +1463,8 @@ fn native(
             ResourceKind::Runner
         } else if name == TRANSCRIPTION {
             ResourceKind::Transcription
+        } else if name == TUNNEL {
+            ResourceKind::Tunnel
         } else {
             ResourceKind::Nats
         },
@@ -1475,6 +1489,11 @@ const NATS: &str = "nats";
 /// `ai.instrukt.transcription` under launchd, with the home's suffix for a
 /// home other than `~/.instrukt`.
 const TRANSCRIPTION: &str = "transcription";
+
+/// The outbound Cloudflare Tunnel service's name in its unit:
+/// `ai.instrukt.tunnel` under launchd, `instrukt-tunnel.service` under
+/// systemd, with the home's suffix for a home other than `~/.instrukt`.
+const TUNNEL: &str = "tunnel";
 
 /// The seconds between two starts of a runner service that exited.
 const RETRY_SECONDS: u32 = 5;
@@ -1582,6 +1601,91 @@ pub(super) fn nats(request: &Request<'_>, executable: &Path, config: &Path) -> D
         None,
         None,
     )
+}
+
+/// The outbound Cloudflare Tunnel service running `cloudflared` with its
+/// loopback metrics endpoint and owner-only `--token-file`.
+pub(super) fn tunnel(request: &Request<'_>, executable: &Path, metrics_port: u16) -> Definition {
+    native(
+        request,
+        TUNNEL,
+        &[
+            executable.display().to_string(),
+            "tunnel".into(),
+            "--no-autoupdate".into(),
+            "--metrics".into(),
+            format!("127.0.0.1:{metrics_port}"),
+            "run".into(),
+            "--token-file".into(),
+            request.home.tunnel_token_file().display().to_string(),
+        ],
+        None,
+        None,
+    )
+}
+
+/// The identity-only outbound tunnel definition under `request.scheduler`
+/// (used for unit-name diagnostics without a resolved binary).
+pub(super) fn tunnel_identity(request: &Request<'_>) -> Definition {
+    native(request, TUNNEL, &[], None, None)
+}
+
+/// Observed ownership and live-process state of a native managed unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum UnitState {
+    Missing,
+    Foreign(String),
+    UnknownOwner(String),
+    Stopped { manager_active: bool },
+    Running,
+}
+
+/// Inspects a native unit's ownership, presence, enablement, and live process
+/// state through its service manager.
+pub(super) fn inspect_unit(
+    request: &Request<'_>,
+    desired: &Definition,
+) -> anyhow::Result<UnitState> {
+    match desired.owner(request.home)? {
+        Owner::This => {}
+        Owner::Other(other) => return Ok(UnitState::Foreign(other)),
+        Owner::Unknown(why) => return Ok(UnitState::UnknownOwner(why)),
+    }
+    if !desired.present()? {
+        return Ok(UnitState::Missing);
+    }
+    let active = running(desired)?;
+    let process = service_process(desired)?;
+    if active && process.pid.is_some() {
+        Ok(UnitState::Running)
+    } else {
+        Ok(UnitState::Stopped {
+            manager_active: active,
+        })
+    }
+}
+
+/// Stops an owned unit before replacing credentials it reads at startup,
+/// refusing to touch units belonging to another or unknown home.
+pub(super) fn stop_owned(request: &Request<'_>, desired: &Definition) -> anyhow::Result<()> {
+    match desired.owner(request.home)? {
+        Owner::This => {}
+        Owner::Other(other) => anyhow::bail!(
+            "{} runs the instrukt home {other}; nothing was changed. Install from that home moves it to that home's own name",
+            desired.label()
+        ),
+        Owner::Unknown(why) => anyhow::bail!(
+            "{} is left in place: {why}, so whose it is cannot be established; nothing was changed",
+            desired.label()
+        ),
+    }
+    if desired.present()?
+        && (running(desired)?
+            || service_process(desired).is_ok_and(|p| p.loaded || p.pid.is_some()))
+    {
+        stop(desired)?;
+    }
+    Ok(())
 }
 
 /// The local speech-to-text server running `executable` on loopback `port`
@@ -1887,6 +1991,56 @@ mod tests {
         insta::assert_snapshot!(
             runner_def.files.values().next().unwrap(),
             @r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>ai.instrukt.runner</string><key>ProgramArguments</key><array><string>/tmp/instrukt-unit-fixture/instrukt</string><string>run</string><string>--service</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/tmp/instrukt-unit-fixture</string><key>INSTRUKT_HOME</key><string>/tmp/instrukt-unit-fixture/.instrukt</string><key>INSTRUKT_DEVELOPMENT</key><string>0</string><key>PATH</key><string>/usr/bin:/bin</string></dict><key>Umask</key><integer>63</integer><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer></dict></plist>"#
+        );
+
+        let token_file = home.tunnel_token_file().display().to_string();
+        let tunnel_launchd = tunnel(&request, Path::new("/opt/homebrew/bin/cloudflared"), 20241);
+        assert_eq!(tunnel_launchd.name, ResourceKind::Tunnel);
+        assert_eq!(tunnel_launchd.unit, "ai.instrukt.tunnel");
+        insta::assert_snapshot!(
+            tunnel_launchd
+                .files
+                .values()
+                .next()
+                .unwrap()
+                .replace(&token_file, "[TOKEN_FILE]"),
+            @r#"<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>ai.instrukt.tunnel</string><key>ProgramArguments</key><array><string>/opt/homebrew/bin/cloudflared</string><string>tunnel</string><string>--no-autoupdate</string><string>--metrics</string><string>127.0.0.1:20241</string><string>run</string><string>--token-file</string><string>[TOKEN_FILE]</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>/tmp/instrukt-unit-fixture</string><key>INSTRUKT_HOME</key><string>/tmp/instrukt-unit-fixture/.instrukt</string><key>INSTRUKT_DEVELOPMENT</key><string>0</string><key>PATH</key><string>/usr/bin:/bin</string></dict><key>Umask</key><integer>63</integer><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>5</integer></dict></plist>"#
+        );
+
+        let systemd_request = Request {
+            scheduler: Scheduler::SystemdUser,
+            ..request
+        };
+        let tunnel_systemd = tunnel(&systemd_request, Path::new("/usr/bin/cloudflared"), 20241);
+        assert_eq!(tunnel_systemd.name, ResourceKind::Tunnel);
+        assert_eq!(tunnel_systemd.unit, "instrukt-tunnel.service");
+        insta::assert_snapshot!(
+            tunnel_systemd
+                .files
+                .values()
+                .next()
+                .unwrap()
+                .replace(&token_file, "[TOKEN_FILE]"),
+            @r#"
+        [Unit]
+        Description=instrukt tunnel
+        StartLimitIntervalSec=0
+
+        [Service]
+        ExecStart="/usr/bin/cloudflared" "tunnel" "--no-autoupdate" "--metrics" "127.0.0.1:20241" "run" "--token-file" "[TOKEN_FILE]"
+        Environment="HOME=/tmp/instrukt-unit-fixture"
+        Environment="PATH=/usr/bin:/bin"
+        Environment="INSTRUKT_HOME=/tmp/instrukt-unit-fixture/.instrukt"
+        Environment="INSTRUKT_DEVELOPMENT=0"
+        UMask=0077
+        NoNewPrivileges=yes
+        UnsetEnvironment=TUNNEL_TOKEN TUNNEL_TOKEN_FILE
+        Restart=always
+        RestartSec=5
+
+        [Install]
+        WantedBy=default.target
+        "#
         );
     }
 

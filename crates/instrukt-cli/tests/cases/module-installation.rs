@@ -2858,7 +2858,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     let report: serde_json::Value = serde_json::from_slice(&check.get_output().stdout).unwrap();
     insta::assert_snapshot!(shown(serde_json::to_string_pretty(&report["findings"]).unwrap().as_bytes()), @r#"
 [
-  "configuration [GLOBAL]: schema_version 17 is older than this build's 18; run `instrukt install` to back it up and migrate it",
+  "configuration [GLOBAL]: schema_version 17 is older than this build's 19; run `instrukt install` to back it up and migrate it",
   "the state database ([DB]): schema version 62 is older than this build's 71; run `instrukt install` to back it up and migrate it",
   "the history store ([HISTORY]): schema version 2 is older than this build's 5; run `instrukt install` to back it up and migrate it",
   "runner service: no live service process; run instrukt install"
@@ -2879,7 +2879,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
             vec!["history", "extract"],
         ] {
             let refused = c.env.run(&home, args).failure();
-            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 17, older than the current 18; migrate it with `instrukt install`");
+            insta::assert_snapshot!(shown(&refused.get_output().stderr), @"instrukt: [GLOBAL] has schema_version 17, older than the current 19; migrate it with `instrukt install`");
         }
     }
     assert!(
@@ -2949,7 +2949,7 @@ fn an_upgrade_backs_the_home_up_then_migrates_it_and_only_then_restarts_the_runn
     };
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[GLOBAL]"), @r#"
     [
-      "migrated [GLOBAL] from schema_version 17 to 18"
+      "migrated [GLOBAL] from schema_version 17 to 19"
     ]
     "#);
     insta::assert_json_snapshot!(filter_shown(&install_report["notices"], "[DB]"), @r#"
@@ -4988,7 +4988,7 @@ llm:
     insta::assert_json_snapshot!(normalize_notices(&first_report), @r#"
     [
       "pre-migration backup written to [BACKUP]",
-      "migrated [HOME]/instrukt.yaml from schema_version 17 to 18"
+      "migrated [HOME]/instrukt.yaml from schema_version 17 to 19"
     ]
     "#);
     assert_eq!(
@@ -4996,11 +4996,11 @@ llm:
         v17_yaml
     );
 
-    // Persisted global config is now v18 with a 1-entry screening list, preserved disk_headroom_floor,
+    // Persisted global config is now v19 with a 1-entry screening list, preserved disk_headroom_floor,
     // and untouched transcription.
     let migrated_text = std::fs::read_to_string(&global).unwrap();
     let migrated: serde_yaml_ng::Value = serde_yaml_ng::from_str(&migrated_text).unwrap();
-    assert_eq!(migrated["schema_version"].as_u64(), Some(18));
+    assert_eq!(migrated["schema_version"].as_u64(), Some(19));
     assert_eq!(migrated["runner"]["disk_headroom_floor"].as_u64(), Some(42));
     let list = migrated["llm"]["screening"].as_sequence().unwrap();
     assert_eq!(list.len(), 1);
