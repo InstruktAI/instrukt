@@ -3,7 +3,7 @@
 //!
 //! Provides:
 //! - Exact Linux CI evidence before acquiring canonical source.
-//! - Remote GitHub ref + compare proofs when no local canonical Git graph is
+//! - Remote GitHub ref and compare proofs when no local canonical Git graph is
 //!   fetched (e.g., an active local build after checkout removal).
 //! - Local private-repository Git graph checks used by the host build path.
 
@@ -71,6 +71,12 @@ struct GitRefObject {
 #[derive(Debug, Deserialize)]
 struct GitCompareResponse {
     status: String,
+    base_commit: GitCommit,
+}
+
+#[derive(Debug, Deserialize)]
+struct GitCommit {
+    sha: String,
 }
 
 #[derive(Deserialize)]
@@ -186,10 +192,18 @@ fn fetch_main_ci(
     Ok((runs.confirms(tip), deadline))
 }
 
-/// Proves whether the published `edge` release (`published_sha12`) sits on
-/// canonical `main` and how it orders against `active_sha40`, using only
-/// bounded metered GitHub ref and compare endpoints (skipping any compare
-/// where both sides are already equal).
+/// Compares `head` with `base` on GitHub. GitHub lists a comparison's changed
+/// files, patches included, on its first page only; the second page carries the
+/// same status and base commit within [`MAX_EVIDENCE_JSON_BYTES`].
+fn compare_url(api_base: &str, base: &str, head: &Sha1Commit) -> String {
+    format!("{api_base}/repos/{RELEASE_REPOSITORY}/compare/{base}...{head}?per_page=1&page=2")
+}
+
+/// Proves whether the published `edge` build of this host's target
+/// (`published_sha12`, from its `SHA256SUMS` line) sits on canonical `main` and
+/// how it orders against `active_sha40`, using only bounded metered GitHub ref
+/// and compare endpoints (skipping any compare where both sides are already
+/// equal). The `edge` tag is not evidence here: it can be ahead of this target.
 pub(crate) fn prove_published_against_local_remote(
     api_base: &str,
     active_sha40: &Sha1Commit,
@@ -217,61 +231,7 @@ pub(crate) fn prove_published_against_local_remote(
     let res = instrukt_outside::runtime::block_on(async {
         let mut next_poll_at = now + MIN_POLL_CADENCE;
 
-        // 1. Resolve lightweight (or annotated) `tags/edge` ref and confirm
-        //    its full 40-char commit SHA matches the manifest's 12-char prefix.
-        let edge_ref_url = format!("{api_base}/repos/{RELEASE_REPOSITORY}/git/ref/tags/edge");
-        let (edge_ref, deadline) =
-            get_json::<GitRefResponse>(&client, &edge_ref_url, &call_key, now, meter).await?;
-        next_poll_at = next_poll_at.max(deadline);
-
-        let published_raw = match edge_ref.object.object_type.as_str() {
-            "commit" => edge_ref.object.sha,
-            "tag" => {
-                let tag_sha = Sha1Commit::parse(&edge_ref.object.sha).map_err(|_| {
-                    RemoteAncestryError::Defect {
-                        reason: "GitHub edge tag ref carries malformed object SHA".into(),
-                        next_poll_at,
-                    }
-                })?;
-                let tag_url = format!("{api_base}/repos/{RELEASE_REPOSITORY}/git/tags/{tag_sha}");
-                let (tag_obj, tag_deadline) =
-                    get_json::<GitRefResponse>(&client, &tag_url, &call_key, now, meter).await?;
-                next_poll_at = next_poll_at.max(tag_deadline);
-                if tag_obj.object.object_type != "commit" {
-                    return Err(RemoteAncestryError::Defect {
-                        reason: format!(
-                            "GitHub edge tag peeled to non-commit object `{}`",
-                            tag_obj.object.object_type
-                        ),
-                        next_poll_at,
-                    });
-                }
-                tag_obj.object.sha
-            }
-            other => {
-                return Err(RemoteAncestryError::Defect {
-                    reason: format!("GitHub edge ref points to non-commit type `{other}`"),
-                    next_poll_at,
-                });
-            }
-        };
-        let published_sha40 =
-            Sha1Commit::parse(&published_raw).map_err(|_| RemoteAncestryError::Defect {
-                reason: "GitHub edge ref commit SHA is malformed".into(),
-                next_poll_at,
-            })?;
-        if !published_sha40.as_str().starts_with(published_sha12) {
-            // Tag and release asset updates are not atomic on GitHub; treat a
-            // prefix mismatch as transient unavailability without caching ETag.
-            return Err(RemoteAncestryError::TemporaryUnavailable {
-                reason: format!(
-                    "edge tag commit does not match SHA256SUMS prefix `{published_sha12}`"
-                ),
-                next_poll_at,
-            });
-        }
-
-        // 2. Resolve canonical `heads/main` ref.
+        // 1. Resolve canonical `heads/main` ref.
         let main_ref_url = format!("{api_base}/repos/{RELEASE_REPOSITORY}/git/ref/heads/main");
         let (main_ref, main_deadline) =
             get_json::<GitRefResponse>(&client, &main_ref_url, &call_key, now, meter).await?;
@@ -288,30 +248,40 @@ pub(crate) fn prove_published_against_local_remote(
                 next_poll_at,
             })?;
 
-        // 3. Prove positive membership of published commit on canonical `main`
-        //    (eliding the compare when `published == main`).
-        let published_on_main = if published_sha40 == main_sha40 {
-            true
+        // 2. Resolve the published commit and prove its membership of canonical
+        //    `main` (eliding the compare when it is the tip of `main`).
+        let (published_sha40, published_on_main) = if main_sha40
+            .as_str()
+            .starts_with(published_sha12)
+        {
+            (main_sha40, true)
         } else {
-            let cmp_url = format!(
-                "{api_base}/repos/{RELEASE_REPOSITORY}/compare/{published_sha40}...{main_sha40}?per_page=1"
-            );
+            let cmp_url = compare_url(api_base, published_sha12, &main_sha40);
             let (cmp, cmp_deadline) =
                 get_json::<GitCompareResponse>(&client, &cmp_url, &call_key, now, meter).await?;
             next_poll_at = next_poll_at.max(cmp_deadline);
-            compare_status_on_main(&cmp.status).ok_or_else(|| RemoteAncestryError::Defect {
-                reason: format!("unexpected GitHub compare status `{}`", cmp.status),
-                next_poll_at,
-            })?
+            let published = Sha1Commit::parse(&cmp.base_commit.sha)
+                .ok()
+                .filter(|sha| sha.as_str().starts_with(published_sha12))
+                .ok_or_else(|| RemoteAncestryError::Defect {
+                    reason: format!(
+                        "GitHub resolved published commit `{published_sha12}` to another commit"
+                    ),
+                    next_poll_at,
+                })?;
+            let on_main =
+                compare_status_on_main(&cmp.status).ok_or_else(|| RemoteAncestryError::Defect {
+                    reason: format!("unexpected GitHub compare status `{}`", cmp.status),
+                    next_poll_at,
+                })?;
+            (published, on_main)
         };
 
-        // 4. Compare active local commit against published commit (eliding when equal).
+        // 3. Compare active local commit against published commit (eliding when equal).
         let published_vs_active = if published_sha40 == *active_sha40 {
             Ancestry::Equal
         } else {
-            let cmp_url = format!(
-                "{api_base}/repos/{RELEASE_REPOSITORY}/compare/{active_sha40}...{published_sha40}?per_page=1"
-            );
+            let cmp_url = compare_url(api_base, active_sha40.as_str(), &published_sha40);
             let (cmp, cmp_deadline) =
                 get_json::<GitCompareResponse>(&client, &cmp_url, &call_key, now, meter).await?;
             next_poll_at = next_poll_at.max(cmp_deadline);

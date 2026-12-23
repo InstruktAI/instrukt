@@ -1090,16 +1090,7 @@ fn local_build_survives_older_edge_then_rejoins_at_equality() -> Result<()> {
         &stub_binary(&format!("0.1.0+edge.{sha_a12}"), &older_log),
         "2030-01-05T12:00:00Z",
     )?;
-    // Remote ancestry responses: edge tag = A, main = B, compare(A...B) = ahead, compare(B...A) = behind.
-    fake.respond_once(
-        "GET",
-        &format!("/repos/{RELEASE_REPOSITORY}/git/ref/tags/edge"),
-        CannedResponse {
-            status: 200,
-            headers: vec![],
-            body: serde_json::json!({ "object": { "sha": sha_a, "type": "commit" } }),
-        },
-    )?;
+    // Remote ancestry responses: main = B, compare(A...B) = ahead, compare(B...A) = behind.
     fake.respond_once(
         "GET",
         &format!("/repos/{RELEASE_REPOSITORY}/git/ref/heads/main"),
@@ -1111,12 +1102,13 @@ fn local_build_survives_older_edge_then_rejoins_at_equality() -> Result<()> {
     )?;
     fake.respond_once(
         "GET",
-        &format!("/repos/{RELEASE_REPOSITORY}/compare/{sha_a}...{sha_b}"),
+        &format!("/repos/{RELEASE_REPOSITORY}/compare/{sha_a12}...{sha_b}"),
         CannedResponse {
             status: 200,
             headers: vec![],
             body: serde_json::json!({
                 "status": "ahead",
+                "base_commit": { "sha": sha_a },
                 "ahead_by": 1,
                 "behind_by": 0,
                 "merge_base_commit": { "sha": sha_a }
@@ -1131,6 +1123,7 @@ fn local_build_survives_older_edge_then_rejoins_at_equality() -> Result<()> {
             headers: vec![],
             body: serde_json::json!({
                 "status": "behind",
+                "base_commit": { "sha": sha_b },
                 "ahead_by": 0,
                 "behind_by": 1,
                 "merge_base_commit": { "sha": sha_a }
@@ -1156,15 +1149,6 @@ fn local_build_survives_older_edge_then_rejoins_at_equality() -> Result<()> {
         sha_b12,
         &stub_binary(&rejoin_identity, &rejoin_log),
         "2030-01-06T12:00:00Z",
-    )?;
-    fake.respond_once(
-        "GET",
-        &format!("/repos/{RELEASE_REPOSITORY}/git/ref/tags/edge"),
-        CannedResponse {
-            status: 200,
-            headers: vec![],
-            body: serde_json::json!({ "object": { "sha": sha_b, "type": "commit" } }),
-        },
     )?;
     fake.respond_once(
         "GET",

@@ -297,6 +297,21 @@ fn edge_release_payload(base: &str, sums_path: &str, sha12: &str, target: &str) 
     .to_string()
 }
 
+/// Answers a comparison as GitHub does: the first page also lists the changed
+/// files with their patches, which for a day of commits is over a megabyte.
+fn respond_compare(
+    stream: &mut std::net::TcpStream,
+    path: &str,
+    base: &str,
+    status: &str,
+) -> std::io::Result<()> {
+    let mut body = serde_json::json!({"status": status, "base_commit": {"sha": base}});
+    if !path.contains("&page=2") {
+        body["files"] = serde_json::json!([{"patch": "x".repeat(1_100_000)}]);
+    }
+    respond_http(stream, "200 OK", "", &body.to_string())
+}
+
 fn setup_edge_poll_home(base: &str) -> TestResult<(tempfile::TempDir, Home, Configuration, Env)> {
     let dir = fsx::temp_dir(tempfile::Builder::new().prefix("self-update-poll-"))?;
     let home = Home::at_user_home(dir.path().to_path_buf());
@@ -328,10 +343,10 @@ fn local_edge_poll_rejects_older_caches_etag_then_rejoins_at_equality_with_newer
     let sha_c_bg = sha_c.clone();
     let server = std::thread::spawn(move || {
         let mut phase = 0usize;
-        // Phase 1: release(edge.A) + SHA256SUMS + ref/tags/edge(A) + ref/heads/main(B) + compare(A..B=ahead) + compare(B..A=behind) = 6 reqs
+        // Phase 1: release(edge.A) + SHA256SUMS + ref/heads/main(B) + compare(A..B=ahead) + compare(B..A=behind) = 5 reqs
         // Phase 2: conditional 304 on edge.A = 1 req (0 ancestry calls)
-        // Phase 3: release(edge.B) + SHA256SUMS + ref/tags/edge(B) + ref/heads/main(C) + compare(B..C=ahead) [active==B elides 2nd compare] = 5 reqs
-        for _ in 0..12 {
+        // Phase 3: release(edge.B) + SHA256SUMS + ref/heads/main(C) + compare(B..C=ahead) [active==B elides 2nd compare] = 4 reqs
+        for _ in 0..10 {
             let (mut s, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
             let n = s.read(&mut buf).unwrap();
@@ -374,32 +389,16 @@ fn local_edge_poll_rejects_older_caches_etag_then_rejoins_at_equality_with_newer
                     &sha_b_bg[..12]
                 );
                 respond_http(&mut s, "200 OK", "", &text).unwrap();
-            } else if path == "/repos/InstruktAI/instrukt/git/ref/tags/edge" {
-                let sha = if phase == 1 { &sha_a_bg } else { &sha_b_bg };
-                let body = serde_json::json!({"object":{"sha": sha, "type": "commit"}}).to_string();
-                respond_http(&mut s, "200 OK", "", &body).unwrap();
             } else if path == "/repos/InstruktAI/instrukt/git/ref/heads/main" {
                 let sha = if phase == 1 { &sha_b_bg } else { &sha_c_bg };
                 let body = serde_json::json!({"object":{"sha": sha, "type": "commit"}}).to_string();
                 respond_http(&mut s, "200 OK", "", &body).unwrap();
-            } else if path.contains(&format!("{sha_a_bg}...{sha_b_bg}"))
-                || path.contains(&format!("{sha_b_bg}...{sha_c_bg}"))
-            {
-                respond_http(
-                    &mut s,
-                    "200 OK",
-                    "",
-                    &serde_json::json!({"status": "ahead"}).to_string(),
-                )
-                .unwrap();
-            } else if path.contains(&format!("{sha_b_bg}...{sha_a_bg}")) {
-                respond_http(
-                    &mut s,
-                    "200 OK",
-                    "",
-                    &serde_json::json!({"status": "behind"}).to_string(),
-                )
-                .unwrap();
+            } else if path.contains(&format!("/compare/{}...{sha_b_bg}", &sha_a_bg[..12])) {
+                respond_compare(&mut s, path, &sha_a_bg, "ahead").unwrap();
+            } else if path.contains(&format!("/compare/{}...{sha_c_bg}", &sha_b_bg[..12])) {
+                respond_compare(&mut s, path, &sha_b_bg, "ahead").unwrap();
+            } else if path.contains(&format!("/compare/{sha_b_bg}...{sha_a_bg}")) {
+                respond_compare(&mut s, path, &sha_b_bg, "behind").unwrap();
             } else {
                 panic!("unexpected loopback request path: {path}");
             }
@@ -461,7 +460,7 @@ fn local_edge_poll_rejects_older_caches_etag_then_rejoins_at_equality_with_newer
         .map(|r| r.count)
         .sum();
     assert_eq!(release_calls, 5);
-    assert_eq!(ancestry_calls, 7);
+    assert_eq!(ancestry_calls, 5);
     Ok(())
 }
 
@@ -479,8 +478,8 @@ fn local_edge_poll_rejoins_when_published_edge_supersedes_active_local() -> Test
     let sha_active_bg = sha_active.clone();
     let sha_pub_bg = sha_published.clone();
     let server = std::thread::spawn(move || {
-        // release + SHA256SUMS + ref/tags/edge(C) + ref/heads/main(C) [elides main compare] + compare(B..C=ahead) = 5 reqs
-        for _ in 0..5 {
+        // release + SHA256SUMS + ref/heads/main(C) [elides main compare] + compare(B..C=ahead) = 4 reqs
+        for _ in 0..4 {
             let (mut s, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
             let n = s.read(&mut buf).unwrap();
@@ -499,20 +498,12 @@ fn local_edge_poll_rejoins_when_published_edge_supersedes_active_local() -> Test
                     &sha_pub_bg[..12]
                 );
                 respond_http(&mut s, "200 OK", "", &text).unwrap();
-            } else if path == "/repos/InstruktAI/instrukt/git/ref/tags/edge"
-                || path == "/repos/InstruktAI/instrukt/git/ref/heads/main"
-            {
+            } else if path == "/repos/InstruktAI/instrukt/git/ref/heads/main" {
                 let body =
                     serde_json::json!({"object":{"sha": sha_pub_bg, "type": "commit"}}).to_string();
                 respond_http(&mut s, "200 OK", "", &body).unwrap();
             } else if path.contains(&format!("{sha_active_bg}...{sha_pub_bg}")) {
-                respond_http(
-                    &mut s,
-                    "200 OK",
-                    "",
-                    &serde_json::json!({"status": "ahead"}).to_string(),
-                )
-                .unwrap();
+                respond_compare(&mut s, path, &sha_active_bg, "ahead").unwrap();
             } else {
                 panic!("unexpected loopback request path: {path}");
             }
@@ -540,77 +531,6 @@ fn local_edge_poll_rejoins_when_published_edge_supersedes_active_local() -> Test
         format!("0.1.0+edge.{}", &sha_published[..12])
     );
     assert!(state.etag.is_none());
-
-    server.join().unwrap();
-    Ok(())
-}
-
-#[test]
-fn local_edge_poll_treats_edge_tag_prefix_mismatch_as_temporary_unavailable() -> TestResult {
-    let target = host_target_triple()?;
-    let sha_active = "2".repeat(40);
-    let sha_manifest = "3".repeat(40);
-    let sha_tag_other = "4".repeat(40);
-    let sum = "c".repeat(64);
-    let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let addr = listener.local_addr()?;
-    let base = format!("http://{addr}");
-
-    let base_bg = base.clone();
-    let sha_manifest_bg = sha_manifest.clone();
-    let sha_tag_bg = sha_tag_other.clone();
-    let server = std::thread::spawn(move || {
-        for _ in 0..3 {
-            let (mut s, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = s.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
-            let path = req
-                .lines()
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .unwrap_or("");
-            if path == "/repos/InstruktAI/instrukt/releases/tags/edge" {
-                let body =
-                    edge_release_payload(&base_bg, "/dl/sums", &sha_manifest_bg[..12], target);
-                respond_http(&mut s, "200 OK", "ETag: \"etag-m\"\r\n", &body).unwrap();
-            } else if path == "/dl/sums" {
-                let text = format!(
-                    "{sum}  instrukt-v0.1.0-edge.{}-{target}.tar.gz\n",
-                    &sha_manifest_bg[..12]
-                );
-                respond_http(&mut s, "200 OK", "", &text).unwrap();
-            } else if path == "/repos/InstruktAI/instrukt/git/ref/tags/edge" {
-                let body =
-                    serde_json::json!({"object":{"sha": sha_tag_bg, "type": "commit"}}).to_string();
-                respond_http(&mut s, "200 OK", "", &body).unwrap();
-            } else {
-                panic!("unexpected loopback request path: {path}");
-            }
-        }
-    });
-
-    let (_dir, home, config, env) = setup_edge_poll_home(&base)?;
-    let mut state = SelfUpdateState::default();
-    let active = format!("0.1.0+local.{sha_active}");
-    let now: Timestamp = "2030-01-01T12:00:00Z".parse()?;
-    let cx = PassContext {
-        home: &home,
-        config: &config,
-        env: &env,
-        company: None,
-        meter: None,
-        now,
-    };
-
-    assert!(matches!(
-        poll_channel(&cx, &mut state, &active, None),
-        PollAction::TemporaryUnavailable(_)
-    ));
-    assert!(
-        state.etag.is_none(),
-        "transient tag mismatch must not cache release ETag"
-    );
 
     server.join().unwrap();
     Ok(())
@@ -649,7 +569,7 @@ fn local_edge_poll_preserves_retry_after_on_ancestry_429() -> TestResult {
                     &sha_manifest_bg[..12]
                 );
                 respond_http(&mut s, "200 OK", "", &text).unwrap();
-            } else if path == "/repos/InstruktAI/instrukt/git/ref/tags/edge" {
+            } else if path == "/repos/InstruktAI/instrukt/git/ref/heads/main" {
                 respond_http(&mut s, "429 Too Many Requests", "Retry-After: 900\r\n", "").unwrap();
             } else {
                 panic!("unexpected loopback request path: {path}");

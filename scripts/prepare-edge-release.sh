@@ -1,22 +1,25 @@
 #!/bin/sh
 # Decide which canonical main revision proceeds through the nightly rolling
 # edge refresh, or confirm one selected revision after hosted macOS checks pass
-# (project/instrukt/spec/domain/distribution).
+# (project/instrukt/spec/domain/distribution), and which platforms' targets
+# still have to move to it.
 #
 #   --select (nightly prepare):
 #     Observes origin/main and refs/tags/edge once. If they match and the live
-#     edge release manifest already names that commit, skips with zero Actions
-#     reads. Otherwise selects the newest canonical first-parent main commit
-#     through refs/tags/edge (inclusive) whose latest ci.yml push run on main
-#     succeeded via bounded BudgetTracker reads (scripts/ci-evidence.sh).
+#     edge release manifest already names that commit for every target, skips
+#     with zero Actions reads. Otherwise selects the newest canonical
+#     first-parent main commit through refs/tags/edge (inclusive) whose latest
+#     ci.yml push run on main succeeded via bounded BudgetTracker reads
+#     (scripts/ci-evidence.sh).
 #   default (confirm, requires HEAD_SHA):
 #     Re-checks origin/main ancestry, edge-tag forward order, live manifest
 #     state on tag equality, and the exact commit's latest ci.yml push run via
 #     scripts/ci-evidence.sh --edge-confirm.
 #
 # Always derives the workspace version from the selected commit's Cargo.toml
-# via scripts/workspace-version.sh, appends should_publish, head_sha, tag_sha,
-# and release_label to $GITHUB_OUTPUT, and reports Git and release read counts
+# via scripts/workspace-version.sh, appends linux, macos (whether that
+# platform's targets move to the commit), head_sha, tag_sha, and release_label
+# to $GITHUB_OUTPUT, and reports Git and release read counts
 # to $GITHUB_STEP_SUMMARY when set.
 # Usage:
 #   GITHUB_OUTPUT=<file> GITHUB_REPOSITORY=<owner/name> GH_TOKEN=<token> \
@@ -72,6 +75,9 @@ release_list_pages=0
 release_asset_reads=0
 release_manifest_downloads=0
 release_state=
+# Every target moves to a commit the tag is not at yet; decide_at_tag narrows it.
+linux=true
+macos=true
 
 accumulate_release_counts() {
     [ -f "$1" ] || return 0
@@ -93,6 +99,41 @@ read_release_state() {
         fail 'cannot read the edge release'
     fi
     accumulate_release_counts "$counts_file"
+}
+
+# The tag is at the selected commit $1: set linux, macos, publish and reason
+# from the targets that the release read into release_state has at another build.
+decide_at_tag() {
+    at=$(printf '%s' "$1" | cut -c1-12)
+    linux=false
+    macos=false
+    for target in $("$script_dir/release-targets.sh" linux); do
+        printf '%s\n' "$release_state" | grep -qx "$target $at" || linux=true
+    done
+    for target in $("$script_dir/release-targets.sh" macos); do
+        printf '%s\n' "$release_state" | grep -qx "$target $at" || macos=true
+    done
+    case $linux$macos in
+        falsefalse) publish=false; reason='already current' ;;
+        falsetrue) publish=true; reason='edge tag already here; macOS still has to move' ;;
+        *) publish=true; reason='edge tag already here; finish the refresh' ;;
+    esac
+}
+
+# Append the decision to $GITHUB_OUTPUT.
+write_decision() {
+    if [ "$publish" != true ]; then
+        linux=false
+        macos=false
+    fi
+    printf 'edge %s: linux=%s macos=%s (%s)\n' "${head_sha:-none}" "$linux" "$macos" "$reason"
+    {
+        printf 'linux=%s\n' "$linux"
+        printf 'macos=%s\n' "$macos"
+        printf 'head_sha=%s\n' "$head_sha"
+        printf 'tag_sha=%s\n' "$tag_sha"
+        printf 'release_label=%s\n' "$label"
+    } >> "$output"
 }
 
 write_observation_summary() {
@@ -136,7 +177,6 @@ if [ "$mode" = select ]; then
     head_sha=
     publish=false
     reason=
-    cached_release=
 
     if [ -n "$tag_sha" ] && ! is_ancestor "$tag_sha" "$main_sha"; then
         publish=false
@@ -145,17 +185,13 @@ if [ "$mode" = select ]; then
         already_checked_same_tag=false
         if [ -n "$tag_sha" ] && [ "$main_sha" = "$tag_sha" ]; then
             already_checked_same_tag=true
-            main_short=$(printf '%s' "$main_sha" | cut -c1-12)
             read_release_state edge_prepare
-            cached_release=$release_state
-            if [ "$cached_release" = "published $main_short" ]; then
-                head_sha=$main_sha
-                publish=false
-                reason='already current'
-            fi
+            decide_at_tag "$main_sha"
+            if [ "$publish" = false ]; then head_sha=$main_sha; fi
         fi
 
-        if [ "$reason" != 'already current' ]; then
+        if [ -z "$head_sha" ]; then
+            publish=false
             if [ -n "$tag_sha" ]; then
                 ev=$("$script_dir/ci-evidence.sh" --edge-select "$main_sha" "$tag_sha") || {
                     write_observation_summary edge_prepare 'evidence-error'
@@ -175,24 +211,12 @@ if [ "$mode" = select ]; then
             else
                 is_sha "$selected" || fail "unexpected selected_sha from ci-evidence: $selected"
                 head_sha=$selected
-                selected_short=$(printf '%s' "$selected" | cut -c1-12)
                 if [ -z "$tag_sha" ]; then
                     publish=true
                     reason='no edge tag yet'
                 elif [ "$selected" = "$tag_sha" ]; then
-                    if [ "$already_checked_same_tag" = true ]; then
-                        release=$cached_release
-                    else
-                        read_release_state edge_prepare
-                        release=$release_state
-                    fi
-                    if [ "$release" = "published $selected_short" ]; then
-                        publish=false
-                        reason='already current'
-                    else
-                        publish=true
-                        reason='edge tag already here; finish the refresh'
-                    fi
+                    [ "$already_checked_same_tag" = true ] || read_release_state edge_prepare
+                    decide_at_tag "$selected"
                 elif is_ancestor "$tag_sha" "$selected"; then
                     publish=true
                     reason="descends from edge $tag_sha"
@@ -215,13 +239,7 @@ if [ "$mode" = select ]; then
         fi
     fi
     write_observation_summary edge_prepare "$reason"
-    printf 'edge %s: should_publish=%s (%s)\n' "${head_sha:-none}" "$publish" "$reason"
-    {
-        printf 'should_publish=%s\n' "$publish"
-        printf 'head_sha=%s\n' "$head_sha"
-        printf 'tag_sha=%s\n' "$tag_sha"
-        printf 'release_label=%s\n' "$label"
-    } >> "$output"
+    write_decision
     exit 0
 fi
 
@@ -248,14 +266,7 @@ elif [ -z "$tag_sha" ]; then
     reason='no edge tag yet'
 elif [ "$head_sha" = "$tag_sha" ]; then
     read_release_state edge_confirm
-    release=$release_state
-    if [ "$release" = "published $short" ]; then
-        publish=false
-        reason='already current'
-    else
-        publish=true
-        reason='edge tag already here; finish the refresh'
-    fi
+    decide_at_tag "$head_sha"
 elif is_ancestor "$tag_sha" "$head_sha"; then
     publish=true
     reason="descends from edge $tag_sha"
@@ -272,10 +283,4 @@ elif [ "$publish" = true ]; then
     fail "no [workspace.package] version in Cargo.toml at $head_sha"
 fi
 write_observation_summary edge_confirm "$reason"
-printf 'edge %s: should_publish=%s (%s)\n' "$head_sha" "$publish" "$reason"
-{
-    printf 'should_publish=%s\n' "$publish"
-    printf 'head_sha=%s\n' "$head_sha"
-    printf 'tag_sha=%s\n' "$tag_sha"
-    printf 'release_label=%s\n' "$label"
-} >> "$output"
+write_decision
