@@ -363,7 +363,7 @@ fn pump_inner(
 ) -> Result<(), SessionsError> {
     let gate = gates.mention;
     let task_gate = gates.task;
-    let dispatch = dispatch && !crate::reselection::holds(state, target)?;
+    let dispatch = dispatch && !crate::reselection::holds(state, adapter, target)?;
     // A claim may have moved after approval selection but before handover.
     state.write::<_,StateError>(|tx| {
         tx.execute("UPDATE runtime_inputs SET state='failed',waiting=0,failure='claim released or replaced before delivery' WHERE runtime=?1 AND session=?2 AND kind='approval' AND state='pending' AND group_id IS NULL AND NOT EXISTS (SELECT 1 FROM approval_attention a JOIN todos t ON t.id=a.todo_id WHERE a.input_id=runtime_inputs.input_id AND t.claim_session=(runtime_inputs.runtime || ':' || runtime_inputs.session))",params![target.runtime.as_str(),target.id.as_str()]).map_err(state::sql(&state::db_path(tx)))?;Ok(())

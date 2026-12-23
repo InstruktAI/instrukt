@@ -186,6 +186,20 @@ fn a_todos_orchestrator_goes_on_without_being_told_to_recover() {
     assert_eq!(p.rt.fake().runs(&owner), 2);
 }
 
+/// `what` the company recorded of its one conversation turn, empty before.
+fn turn(c: &Company, what: &str) -> String {
+    instrukt_core::state_db::rusqlite::Connection::open(
+        c.env.instrukt_home().join("state/instrukt.db"),
+    )
+    .unwrap()
+    .query_row(
+        &format!("SELECT coalesce(max({what}),'') FROM conversation_turns"),
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
 #[test]
 fn a_members_question_is_answered_on_the_next_choice_as_the_same_turn() {
     let env = TestEnv::new();
@@ -200,18 +214,7 @@ fn a_members_question_is_answered_on_the_next_choice_as_the_same_turn() {
     // The one who asked is still the one this turn answers.
     c.reply(&session, None, "It is ready.");
     c.runtime.finish(&session, "completed", "Done.");
-    let attempt = || -> String {
-        instrukt_core::state_db::rusqlite::Connection::open(
-            c.env.instrukt_home().join("state/instrukt.db"),
-        )
-        .unwrap()
-        .query_row(
-            "SELECT attempt_status || ', ' || retry_count || ' retries' FROM conversation_turns",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
-    };
+    let attempt = || turn(&c, "attempt_status || ', ' || retry_count || ' retries'");
     wait("the turn to be settled", || {
         attempt().starts_with("settled")
     });
@@ -219,4 +222,27 @@ fn a_members_question_is_answered_on_the_next_choice_as_the_same_turn() {
     insta::assert_snapshot!(continued(&c.runtime), @"run 1 on claude-opus-5-5 taken");
     insta::assert_snapshot!(c.answer_bodies().join("\n"), @"It is ready.");
     assert_eq!(c.runtime.runs(&session), 2);
+}
+
+#[test]
+fn a_members_turn_is_left_to_its_own_delivery_when_the_roles_choices_change() {
+    let env = TestEnv::new();
+    choose(&env, &["company-agent"], &[FIRST]);
+    let mut c = Company::on(env, "", "", "");
+    c.run();
+    c.slack.direct("D30", "USTEVEN", "Is the report ready?");
+    let session = c.session();
+    c.runtime.consume(&session);
+    wait("the turn's run", || !turn(&c, "observed_run_id").is_empty());
+    c.stop_runner();
+    c.runtime.run_out(&session, Some("2099-01-01T00:00:00Z"));
+    let tick = |c: &Company| {
+        c.env.run(c.env.home(), ["tick"]).success();
+        c.env.run(c.env.home(), ["tick"]).success();
+    };
+    tick(&c);
+    choose(&c.env, &["company-agent"], &[OTHER]);
+    tick(&c);
+    assert_eq!(c.runtime.model(&session), OTHER[1]);
+    assert_eq!(continued(&c.runtime), "");
 }

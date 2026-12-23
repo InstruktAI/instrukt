@@ -19,7 +19,7 @@ use crate::events::{
 use crate::inputs::{self, Entry, InputKind, Intent};
 use crate::interfaces::{AttributionScope, CompanyPorts, RoleSession, SessionBindings};
 use crate::keyed::{KeyGuard, RuntimeInvocation};
-use crate::runtime::{RuntimeAdapter, RuntimeError, Thread};
+use crate::runtime::{CapacityResult, RuntimeAdapter, RuntimeError, Thread};
 use crate::sessions::{SessionState, SessionsError};
 use crate::standing::{self, BindingHome};
 use crate::state::{self, RunnerState, StateError};
@@ -35,14 +35,15 @@ struct Change {
     /// again once that run is over.
     #[serde(default)]
     refused_during: Option<String>,
-    /// The session answers a connected conversation, whose own delivery goes
-    /// on with a turn that ended on its quota.
-    #[serde(default)]
-    conversation: bool,
-    /// The session's last run ended on its quota and its role has no choice
-    /// left: a message would end the same way, so none is handed over.
-    #[serde(default)]
-    holds: bool,
+}
+
+impl Change {
+    /// Whether the session answers a connected conversation, whose own
+    /// delivery goes on with a turn that ended on its quota. Every other
+    /// session of a company holds a standing responsibility.
+    fn conversation(&self) -> bool {
+        self.responsibility.is_none() && matches!(self.home, BindingHome::Company(_))
+    }
 }
 
 /// What an event says changed.
@@ -116,28 +117,26 @@ pub(crate) fn retain(
     let config = Configuration::load_global(home)?;
     let agents = config.agents()?;
     let runtime = config.runner_runtime()?;
-    let change = |held: &RoleSession, responsibility, conversation| Change {
+    let change = |held: &RoleSession, responsibility| Change {
         role: held.role.clone(),
         home: held.home.clone(),
         responsibility,
         refused_during: None,
-        conversation,
-        holds: false,
     };
     let mut sessions: Vec<(RoleSession, Change)> = Vec::new();
     for (responsibility, held) in standing::role_sessions(state)? {
-        let change = change(&held, Some(responsibility), false);
+        let change = change(&held, Some(responsibility));
         sessions.push((held, change));
     }
     if let Some(work) = work {
         for held in work.role_sessions()? {
-            let change = change(&held, None, false);
+            let change = change(&held, None);
             sessions.push((held, change));
         }
     }
     if let Some(company) = company {
         for held in company.role_sessions(home)? {
-            let change = change(&held, None, true);
+            let change = change(&held, None);
             sessions.push((held, change));
         }
     }
@@ -194,20 +193,39 @@ pub(crate) fn discard_in(tx: &Transaction<'_>, session: &SessionRef) -> Result<(
     Ok(())
 }
 
-/// Whether what waits for `session` stays until it has a choice left.
-pub(crate) fn holds(state: &RunnerState, session: &SessionRef) -> Result<bool, StateError> {
+/// Whether a change of `session` waits to be applied.
+fn waits(state: &RunnerState, session: &SessionRef) -> Result<bool, StateError> {
     Ok(state
         .read(|conn, path| {
             conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM runtime_inputs
-                 WHERE runtime=?1 AND session=?2 AND kind='selection' AND state='pending'
-                   AND json_extract(content,'$.holds'))",
+                 WHERE runtime=?1 AND session=?2 AND kind='selection' AND state='pending')",
                 params![session.runtime.as_str(), session.id.as_str()],
                 |row| row.get(0),
             )
             .map_err(state::sql(path))
         })?
         .unwrap_or(false))
+}
+
+/// Whether what is addressed to `session` stays back: its last run ended on
+/// its quota and the change that has it go on still waits. A message would
+/// come before that run's work, and end on the same quota.
+pub(crate) fn holds(
+    state: &RunnerState,
+    adapter: &dyn RuntimeAdapter,
+    session: &SessionRef,
+) -> Result<bool, SessionsError> {
+    if !waits(state, session)? {
+        return Ok(false);
+    }
+    match adapter.capacity_outcome(session) {
+        Ok(outcome) => Ok(outcome.is_some_and(|outcome| {
+            matches!(outcome.result, CapacityResult::QuotaExhausted { .. })
+        })),
+        Err(error) if error.is_gone() => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Sets the current choice on every session that has a change waiting.
@@ -277,7 +295,7 @@ fn apply_to(
     }
     // The run whose work is to go on: read before the choice, which skips the
     // account it ended on. A settled session is done with its work.
-    let ended = if change.conversation || thread.settled || thread.active_turn().is_some() {
+    let ended = if change.conversation() || thread.settled || thread.active_turn().is_some() {
         None
     } else {
         match crate::agents::observe_capacity(invocation.home(), adapter, session, now) {
@@ -297,10 +315,6 @@ fn apply_to(
         match current_choice(state, adapter, change.responsibility.as_deref(), &held, now) {
             Ok(selection) => selection,
             Err(error) => {
-                let change = Change {
-                    holds: ended.is_some(),
-                    ..change
-                };
                 waiting.keep(&change, &error.to_string())?;
                 return Err(error);
             }
