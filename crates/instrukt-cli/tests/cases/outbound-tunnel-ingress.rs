@@ -3,15 +3,16 @@
 
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt as _;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use instrukt_core::config::GLOBAL_SCHEMA_VERSION;
+use sha2::{Digest as _, Sha256};
 
-use crate::common::{TestEnv, stderr, stdout};
+use crate::common::{TestEnv, stderr, stdout, wait_until};
 
 #[derive(Default)]
 struct MockCloudflareState {
@@ -257,49 +258,235 @@ impl Drop for MockCloudflare {
     }
 }
 
-struct MockReadyServer {
-    port: u16,
-    status: Arc<AtomicU16>,
-    stop: Arc<AtomicBool>,
+struct TunnelServiceManager {
+    child: std::process::Child,
+    socket: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+    unit: String,
+    unit_file: std::path::PathBuf,
+    scheduler_name: &'static str,
 }
 
-impl MockReadyServer {
-    fn start(initial_status: u16) -> Result<Self> {
-        let server = tiny_http::Server::http("127.0.0.1:0")
-            .map_err(|e| anyhow::anyhow!("failed to start mock readiness server: {e}"))?;
-        let port = server
-            .server_addr()
-            .to_ip()
-            .context("mock readiness server address is not IP")?
-            .port();
-        let status = Arc::new(AtomicU16::new(initial_status));
-        let stop = Arc::new(AtomicBool::new(false));
-        let status_clone = status.clone();
-        let stop_clone = stop.clone();
+impl TunnelServiceManager {
+    fn new(env: &mut TestEnv) -> Result<Self> {
+        let python = env
+            .command(std::path::Path::new("/usr/bin/which"), env.home())
+            .arg("python3")
+            .output()
+            .context("locating python3")?;
+        let python = String::from_utf8(python.stdout)?.trim().to_owned();
+        let (script, unit_base, commands, scheduler_name): (&str, &str, &[&str], &str) =
+            if cfg!(target_os = "macos") {
+                (
+                    "launchd.py",
+                    "ai.instrukt.tunnel.plist",
+                    &["launchctl"],
+                    "launchd",
+                )
+            } else {
+                (
+                    "systemd.py",
+                    "instrukt-tunnel.service",
+                    &["systemctl", "loginctl"],
+                    "systemd",
+                )
+            };
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/support")
+            .join(script);
+        let dir = tempfile::Builder::new()
+            .prefix("instrukt-tunnel-mgr-")
+            .tempdir_in("/tmp")?;
+        let socket = dir.path().join("control");
+        let units = std::path::PathBuf::from(
+            env.injected("SYSTEMD_UNIT_PATH")
+                .context("missing SYSTEMD_UNIT_PATH")?,
+        );
+        let mut command = env.command(std::path::Path::new(&python), env.home());
+        command
+            .arg(&script)
+            .arg("serve")
+            .arg(&socket)
+            .arg(&units)
+            .stdout(std::process::Stdio::null());
+        let child = command
+            .spawn()
+            .context("spawning stand-in service manager")?;
+        wait_until(
+            "the tunnel service manager's socket",
+            Duration::from_secs(5),
+            || socket.exists(),
+        );
+        for cmd in commands {
+            let wrapper = env.path("runtime-bin").join(cmd);
+            std::fs::write(
+                &wrapper,
+                format!(
+                    "#!/bin/sh\nexec '{python}' '{}' call '{}' \"$@\"\n",
+                    script.display(),
+                    socket.display()
+                ),
+            )?;
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
+        }
+        let unit_file_name = env.service_name(unit_base);
+        let (unit, unit_file) = if cfg!(target_os = "macos") {
+            let agents = std::path::PathBuf::from(
+                env.injected("INSTRUKT_LAUNCH_AGENTS_DIR")
+                    .context("missing INSTRUKT_LAUNCH_AGENTS_DIR")?,
+            );
+            (
+                unit_file_name.trim_end_matches(".plist").to_owned(),
+                agents.join(&unit_file_name),
+            )
+        } else {
+            (unit_file_name.clone(), units.join(&unit_file_name))
+        };
+        let mgr = Self {
+            child,
+            socket,
+            _dir: dir,
+            unit,
+            unit_file,
+            scheduler_name,
+        };
+        if !cfg!(target_os = "macos") {
+            mgr.request(&["linger", "yes"])?;
+        }
+        Ok(mgr)
+    }
 
-        thread::spawn(move || {
-            while !stop_clone.load(Ordering::Relaxed) {
-                let Ok(Some(req)) = server.recv_timeout(Duration::from_millis(20)) else {
-                    continue;
-                };
-                let code = status_clone.load(Ordering::Relaxed);
-                let body = if code == 200 {
-                    "{\"status\":200,\"readyConnections\":4}\n"
-                } else {
-                    "{\"status\":503,\"readyConnections\":0}\n"
-                };
-                let _ = req.respond(tiny_http::Response::from_string(body).with_status_code(code));
-            }
-        });
+    fn request(&self, args: &[&str]) -> Result<serde_json::Value> {
+        use std::io::{BufRead as _, Write as _};
+        let mut socket = std::os::unix::net::UnixStream::connect(&self.socket)?;
+        serde_json::to_writer(&mut socket, args)?;
+        socket.write_all(b"\n")?;
+        let mut line = String::new();
+        std::io::BufReader::new(socket).read_line(&mut line)?;
+        Ok(serde_json::from_str(&line)?)
+    }
 
-        Ok(Self { port, status, stop })
+    fn launches(&self) -> Result<usize> {
+        let reply = self.request(&["inspect", &self.unit])?;
+        Ok(reply["launches"].as_array().map_or(0, Vec::len))
+    }
+
+    fn stop_unit(&self) -> Result<()> {
+        if cfg!(target_os = "macos") {
+            self.request(&["hold", &self.unit])?;
+        } else {
+            self.request(&["disable", "--now", &self.unit])?;
+        }
+        Ok(())
     }
 }
 
-impl Drop for MockReadyServer {
+impl Drop for TunnelServiceManager {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        use std::io::Write as _;
+        if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&self.socket) {
+            let _ = stream.write_all(b"[\"shutdown\"]\n");
+        } else {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
     }
+}
+
+fn install_synthetic_cloudflared(
+    env: &TestEnv,
+    log_path: &std::path::Path,
+    ready_file: &std::path::Path,
+) -> Result<std::path::PathBuf> {
+    let python = env
+        .command(std::path::Path::new("/usr/bin/which"), env.home())
+        .arg("python3")
+        .output()
+        .context("locating python3")?;
+    let python = String::from_utf8(python.stdout)?.trim().to_owned();
+    let script = env.path("synthetic-cloudflared.py");
+    std::fs::write(
+        &script,
+        format!(
+            r#"import hashlib, http.server, json, os, signal, socketserver, sys
+
+LOG = {log:?}
+READY_FILE = {ready:?}
+
+argv = sys.argv[1:]
+metrics = None
+token_file = None
+for i, arg in enumerate(argv):
+    if arg == "--metrics" and i + 1 < len(argv):
+        metrics = argv[i + 1]
+    elif arg == "--token-file" and i + 1 < len(argv):
+        token_file = argv[i + 1]
+
+token_sha256 = None
+if token_file and os.path.isfile(token_file):
+    with open(token_file, "rb") as f:
+        token_sha256 = hashlib.sha256(f.read().strip()).hexdigest()
+
+entry = {{
+    "argv": argv,
+    "token_sha256": token_sha256,
+    "has_tunnel_token_env": "TUNNEL_TOKEN" in os.environ,
+    "has_tunnel_token_file_env": "TUNNEL_TOKEN_FILE" in os.environ,
+}}
+with open(LOG, "a") as f:
+    f.write(json.dumps(entry) + "\n")
+
+host, port_s = metrics.rsplit(":", 1)
+port = int(port_s)
+
+class ReusableServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        code = 200
+        try:
+            with open(READY_FILE) as f:
+                code = int(f.read().strip())
+        except Exception:
+            code = 503
+        body = b'{{"status":200,"readyConnections":4}}\n' if code == 200 else b'{{"status":503,"readyConnections":0}}\n'
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, format, *args):
+        pass
+
+server = ReusableServer((host, port), Handler)
+def handle_term(signum, frame):
+    os._exit(0)
+signal.signal(signal.SIGTERM, handle_term)
+signal.signal(signal.SIGINT, handle_term)
+server.serve_forever()
+"#,
+            log = log_path.display().to_string(),
+            ready = ready_file.display().to_string(),
+        ),
+    )?;
+    let bin = env.path("runtime-bin/cloudflared");
+    std::fs::write(
+        &bin,
+        format!("#!/bin/sh\nexec '{python}' '{}' \"$@\"\n", script.display()),
+    )?;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
+    Ok(bin)
+}
+
+fn free_loopback_port() -> Result<u16> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    Ok(listener.local_addr()?.port())
+}
+
+fn token_sha256(token: &str) -> String {
+    hex::encode(Sha256::digest(token.trim().as_bytes()))
 }
 
 fn configure_cf_env(env: &mut TestEnv, cf: &MockCloudflare) {
@@ -603,87 +790,12 @@ fn revoking_one_company_removes_its_dns_and_tunnel_without_touching_siblings() -
 // spec: project/instrukt/spec/feature/runner/outbound-tunnel-ingress UC-OTI4
 #[test]
 fn guest_tunnel_install_check_and_status_report_health_without_disclosing_token() -> Result<()> {
-    let ready = MockReadyServer::start(200)?;
     let mut env = TestEnv::new();
-
-    let state_dir = env.path("docker-stub-state");
-    std::fs::create_dir_all(&state_dir)?;
-    let docker_log = state_dir.join("docker.log");
-    let container_json = state_dir.join("container.json");
-    let docker_stub = env.path("fake-docker");
-
-    let stub_script = format!(
-        r#"#!/bin/sh
-set -eu
-LOG="{log}"
-STATE="{state}"
-printf '%s\n' "$*" >> "$LOG"
-cmd="${{1:-}}"
-shift || true
-case "$cmd" in
-  inspect)
-    if [ ! -f "$STATE" ]; then
-      echo "Error: No such object: ${{1:-}}" >&2
-      exit 1
-    fi
-    cat "$STATE"
-    ;;
-  run)
-    img=""
-    port=""
-    hash=""
-    home=""
-    while [ "$#" -gt 0 ]; do
-      case "$1" in
-        --label)
-          shift
-          case "$1" in
-            instrukt.home=*) home="${{1#instrukt.home=}}" ;;
-            instrukt.tunnel.image=*) img="${{1#instrukt.tunnel.image=}}" ;;
-            instrukt.tunnel.metrics_port=*) port="${{1#instrukt.tunnel.metrics_port=}}" ;;
-            instrukt.tunnel.token_sha256=*) hash="${{1#instrukt.tunnel.token_sha256=}}" ;;
-          esac
-          ;;
-        -*)
-          if [ "$1" = "--name" ] || [ "$1" = "--restart" ] || [ "$1" = "--network" ] || [ "$1" = "--user" ] || [ "$1" = "--cap-drop" ] || [ "$1" = "--security-opt" ] || [ "$1" = "--mount" ]; then
-            shift
-          fi
-          ;;
-        *)
-          break
-          ;;
-      esac
-      shift || true
-    done
-    cat > "$STATE" <<EOF
-[{{"State":{{"Running":true}},"Config":{{"Labels":{{"instrukt.managed":"true","instrukt.resource":"tunnel","instrukt.home":"$home","instrukt.tunnel.image":"$img","instrukt.tunnel.metrics_port":"$port","instrukt.tunnel.token_sha256":"$hash"}}}}}}]
-EOF
-    ;;
-  rm)
-    rm -f "$STATE"
-    ;;
-  start)
-    if [ ! -f "$STATE" ]; then
-      echo "Error: No such container" >&2
-      exit 1
-    fi
-    sed 's/"Running":false/"Running":true/g' "$STATE" > "$STATE.tmp" && mv "$STATE.tmp" "$STATE"
-    ;;
-  *)
-    echo "unsupported stub command: $cmd" >&2
-    exit 1
-    ;;
-esac
-"#,
-        log = docker_log.display(),
-        state = container_json.display()
-    );
-    std::fs::write(&docker_stub, stub_script)?;
-    std::fs::set_permissions(&docker_stub, std::fs::Permissions::from_mode(0o700))?;
-    env.set_env(
-        "INSTRUKT_DOCKER_BIN",
-        docker_stub.to_str().context("non-utf8 docker stub path")?,
-    );
+    let manager = TunnelServiceManager::new(&mut env)?;
+    let metrics_port = free_loopback_port()?;
+    let log_path = env.path("cloudflared.log");
+    let ready_file = env.path("ready-status.txt");
+    std::fs::write(&ready_file, "200\n")?;
 
     let home_dir = env.instrukt_home();
     std::fs::create_dir_all(home_dir.join("state"))?;
@@ -710,33 +822,42 @@ esac
     .success();
 
     let global_yaml = format!(
-        "schema_version: {GLOBAL_SCHEMA_VERSION}\ningress:\n  computer: {machine_id}\n  port: 8787\n  url: https://in-acme.example.com\n  tunnel:\n    token: ${{CLOUDFLARE_TUNNEL_TOKEN}}\n    metrics_port: {}\n",
-        ready.port
+        "schema_version: {GLOBAL_SCHEMA_VERSION}\ningress:\n  computer: {machine_id}\n  port: 8787\n  url: https://in-acme.example.com\n  tunnel:\n    token: ${{CLOUDFLARE_TUNNEL_TOKEN}}\n    metrics_port: {metrics_port}\n"
     );
     std::fs::write(home_dir.join("instrukt.yaml"), &global_yaml)?;
 
-    // 1. Converge tunnel container with `instrukt install --module events`.
+    // 0. Missing `cloudflared` on PATH fails closed with an actionable diagnostic and leaks no token.
+    let missing_out = env
+        .run(env.home(), ["install", "--module", "events", "--json"])
+        .failure();
+    let missing_stdout = stdout(&missing_out);
+    let missing_stderr = stderr(&missing_out);
+    assert!(!missing_stdout.contains(token_v1));
+    assert!(!missing_stderr.contains(token_v1));
+    let missing_report: serde_json::Value = serde_json::from_str(&missing_stdout)?;
+    insta::assert_json_snapshot!(missing_report["findings"], @r#"
+    [
+      "outbound tunnel: `cloudflared` binary not found on PATH; install `cloudflared` (2025.4.0 or later for `--token-file` support) onto PATH and rerun `instrukt install`"
+    ]
+    "#);
+    assert!(
+        !home_dir.join("state/tunnel.token").exists(),
+        "token file must not be written before cloudflared is present"
+    );
+
+    // Install synthetic `cloudflared` on PATH.
+    let _cloudflared_bin = install_synthetic_cloudflared(&env, &log_path, &ready_file)?;
+
+    // 1. Converge native tunnel service with `instrukt install --module events`.
     let install_out = env
         .run(env.home(), ["install", "--module", "events"])
         .success();
     assert!(!stdout(&install_out).contains(token_v1));
     assert!(!stderr(&install_out).contains(token_v1));
 
-    // Verify Docker invocation never carried token in args or env and opened zero ports.
-    let log_text = std::fs::read_to_string(&docker_log)?;
-    assert!(
-        !log_text.contains(token_v1),
-        "token leaked into docker args"
-    );
-    assert!(log_text.contains("--restart unless-stopped"));
-    assert!(log_text.contains("--network host"));
-    assert!(log_text.contains("--read-only"));
-    assert!(log_text.contains("--cap-drop ALL"));
-    assert!(log_text.contains("--security-opt no-new-privileges:true"));
-    assert!(log_text.contains("--token-file /run/cloudflared/token"));
-    assert!(log_text.contains(&format!("--metrics 127.0.0.1:{}", ready.port)));
-    assert!(!log_text.contains("--publish"));
-    assert!(!log_text.contains("--env-file"));
+    // Verify native unit file exists and never discloses the token.
+    let unit_text = std::fs::read_to_string(&manager.unit_file)?;
+    assert!(!unit_text.contains(token_v1), "token leaked into unit file");
 
     // Verify 0600 single-token file exists inside state/.
     let token_file = home_dir.join("state/tunnel.token");
@@ -746,15 +867,47 @@ esac
         0o600
     );
 
-    // 2. Check healthy status, idempotent repeat `install` (no recreation), and `install --check`.
+    // Wait for the managed synthetic `cloudflared` process to log launch and bind `/ready`.
+    wait_until(
+        "managed cloudflared process ready",
+        Duration::from_secs(5),
+        || {
+            std::fs::read_to_string(&log_path)
+                .ok()
+                .is_some_and(|s| !s.trim().is_empty())
+                && std::net::TcpStream::connect(("127.0.0.1", metrics_port)).is_ok()
+        },
+    );
+    let first_log = std::fs::read_to_string(&log_path)?;
+    assert!(!first_log.contains(token_v1), "token leaked into args/log");
+    let first_entry: serde_json::Value =
+        serde_json::from_str(first_log.lines().next().context("missing launch log")?)?;
+    assert_eq!(
+        first_entry["argv"],
+        serde_json::json!([
+            "tunnel",
+            "--no-autoupdate",
+            "--metrics",
+            format!("127.0.0.1:{metrics_port}"),
+            "run",
+            "--token-file",
+            token_file.display().to_string(),
+        ])
+    );
+    assert_eq!(first_entry["token_sha256"], token_sha256(token_v1));
+    assert_eq!(first_entry["has_tunnel_token_env"], false);
+    assert_eq!(first_entry["has_tunnel_token_file_env"], false);
+    assert_eq!(manager.launches()?, 1);
+
+    // 2. Check healthy status, idempotent repeat `install` (no restart), and `install --check`.
     env.run(env.home(), ["install", "--module", "events", "--check"])
         .success();
     env.run(env.home(), ["install", "--module", "events"])
         .success();
-    let log_after_repeat = std::fs::read_to_string(&docker_log)?;
-    assert!(
-        !log_after_repeat.contains("rm -f"),
-        "repeat install must reuse running tunnel container without recreation"
+    assert_eq!(
+        manager.launches()?,
+        1,
+        "repeat install must reuse healthy native tunnel service without restarting"
     );
     let status_ok = env
         .run(env.home(), ["events", "status", "--json"])
@@ -764,6 +917,12 @@ esac
     let status_json: serde_json::Value = serde_json::from_str(&status_text)?;
     assert_eq!(status_json["ingress"]["tunnel"]["state"], "ready");
     assert_eq!(status_json["ingress"]["tunnel"]["ready"], true);
+    assert_eq!(status_json["ingress"]["tunnel"]["service_running"], true);
+    assert_eq!(status_json["ingress"]["tunnel"]["service"], manager.unit);
+    assert_eq!(
+        status_json["ingress"]["tunnel"]["scheduler"],
+        manager.scheduler_name
+    );
     assert_eq!(
         status_json["ingress"]["tunnel"]["url"],
         "https://in-acme.example.com"
@@ -775,7 +934,7 @@ esac
     assert_eq!(tunnel_resource["disposition"], "reused");
 
     // 3. Simulate edge disconnect (`/ready` returns 503): check fails and status reports unhealthy.
-    ready.status.store(503, Ordering::Relaxed);
+    std::fs::write(&ready_file, "503\n")?;
     let unhealthy_check = env
         .run(env.home(), ["install", "--module", "events", "--check"])
         .failure();
@@ -789,23 +948,42 @@ esac
     assert!(!bad_text.contains(token_v1));
     let bad_json: serde_json::Value = serde_json::from_str(&bad_text)?;
     assert_eq!(bad_json["ingress"]["tunnel"]["state"], "unhealthy");
+    assert_eq!(bad_json["ingress"]["tunnel"]["service_running"], true);
     assert_eq!(bad_json["ingress"]["tunnel"]["ready"], false);
 
-    // 4. Simulate stopped container (e.g. quiesced migration).
-    let stopped_json =
-        std::fs::read_to_string(&container_json)?.replace("\"Running\":true", "\"Running\":false");
-    std::fs::write(&container_json, stopped_json)?;
+    // 4. Simulate stopped service (e.g. quiesced migration): check fails, status reports stopped,
+    //    and `install` restarts it cleanly.
+    manager.stop_unit()?;
+    let stopped_check = env
+        .run(env.home(), ["install", "--module", "events", "--check"])
+        .failure();
+    assert!(!stdout(&stopped_check).contains(token_v1));
     let status_stopped = env
         .run(env.home(), ["events", "status", "--json"])
         .success();
     let stopped_json_val: serde_json::Value = serde_json::from_str(&stdout(&status_stopped))?;
     assert_eq!(stopped_json_val["ingress"]["tunnel"]["state"], "stopped");
     assert_eq!(
-        stopped_json_val["ingress"]["tunnel"]["container_running"],
+        stopped_json_val["ingress"]["tunnel"]["service_running"],
         false
     );
 
-    // 4b. Rotate token (simulating graduation or key rotation): `install` recreates container.
+    // Recover the stopped service before rotating while running.
+    std::fs::write(&ready_file, "200\n")?;
+    env.run(env.home(), ["install", "--module", "events"])
+        .success();
+    wait_until(
+        "restarted cloudflared ready",
+        Duration::from_secs(5),
+        || {
+            manager.launches().unwrap_or(0) >= 2
+                && std::net::TcpStream::connect(("127.0.0.1", metrics_port)).is_ok()
+        },
+    );
+    let launches_before_rotate = manager.launches()?;
+
+    // 4b. Rotate token WHILE RUNNING (simulating graduation or key rotation):
+    //     `install` stops owned service, updates 0600 token file, and starts a new process.
     let token_v2 = "TUNNEL-SECRET-VALUE-V2-GRADUATED";
     std::fs::write(
         home_dir.join("secrets.env"),
@@ -815,16 +993,29 @@ esac
         home_dir.join("secrets.env"),
         std::fs::Permissions::from_mode(0o600),
     )?;
-    ready.status.store(200, Ordering::Relaxed);
     let rotated = env
         .run(env.home(), ["install", "--module", "events"])
         .success();
     assert!(!stdout(&rotated).contains(token_v2));
     assert!(!stderr(&rotated).contains(token_v2));
     assert_eq!(std::fs::read_to_string(&token_file)?.trim(), token_v2);
-    let log_after_rotate = std::fs::read_to_string(&docker_log)?;
+    wait_until(
+        "rotated cloudflared process launched with v2 token",
+        Duration::from_secs(5),
+        || {
+            manager.launches().unwrap_or(0) > launches_before_rotate
+                && std::fs::read_to_string(&log_path)
+                    .ok()
+                    .and_then(|s| s.lines().last().map(str::to_owned))
+                    .and_then(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
+                    .is_some_and(|v| v["token_sha256"] == token_sha256(token_v2))
+                && std::net::TcpStream::connect(("127.0.0.1", metrics_port)).is_ok()
+        },
+    );
+    let log_after_rotate = std::fs::read_to_string(&log_path)?;
     assert!(!log_after_rotate.contains(token_v2));
-    assert!(log_after_rotate.contains("rm -f instrukt-tunnel-"));
+    env.run(env.home(), ["install", "--module", "events", "--check"])
+        .success();
 
     // Verify `config validate --global` and `config get --global` stay clean and secret-free.
     env.run(env.home(), ["config", "validate", "--global"])
@@ -833,14 +1024,22 @@ esac
     assert!(!stdout(&shown).contains(token_v2));
     assert!(stdout(&shown).contains("${CLOUDFLARE_TUNNEL_TOKEN}"));
 
-    // 5. Removing `ingress.tunnel` withdraws container and token file cleanly.
+    // 5. Removing `ingress.tunnel` withdraws native unit and token file cleanly.
     std::fs::write(
         home_dir.join("instrukt.yaml"),
         format!("schema_version: {GLOBAL_SCHEMA_VERSION}\ningress:\n  computer: {machine_id}\n"),
     )?;
     env.run(env.home(), ["install", "--module", "events"])
         .success();
-    assert!(!container_json.exists(), "container should be withdrawn");
+    assert!(!manager.unit_file.exists(), "unit file should be withdrawn");
     assert!(!token_file.exists(), "tunnel.token should be withdrawn");
+    let status_after = env
+        .run(env.home(), ["events", "status", "--json"])
+        .success();
+    let after_json: serde_json::Value = serde_json::from_str(&stdout(&status_after))?;
+    assert!(
+        after_json["ingress"].get("tunnel").is_none(),
+        "tunnel key must be omitted once unconfigured: {after_json}"
+    );
     Ok(())
 }

@@ -33,12 +33,12 @@ Move one hosted company cleanly from a source host box to a destination host box
 
    - **Outbound public ingress quiesce (when `ingress.tunnel` is configured):**
      Before final state capture or image export in either transfer mode, stop
-     the source guest's `cloudflared` tunnel container (`docker stop
-     <instrukt-tunnel-container>`) and verify it is stopped (`docker ps` shows
-     no running tunnel container) so source and destination guests never attach
-     concurrently to the same Cloudflare Tunnel. Because the tunnel runs under
-     Docker `--restart unless-stopped`, a stopped container stays stopped across
-     daemon or guest restarts until explicitly started again on rollback.
+     and disable the source guest's owned `cloudflared` service
+     (`systemctl --user disable --now instrukt-tunnel.service` on Linux, or
+     `launchctl unload` on macOS) and verify it is inactive (`systemctl --user
+     is-active instrukt-tunnel.service` reports inactive and no `cloudflared`
+     process runs) so source and destination guests never attach concurrently
+     to the same Cloudflare Tunnel and reboots cannot restart the source tunnel.
 
 3. **Finalize git work and capture the quiesced source state (from the single cut point).**
    - **Final git check (both modes):** With the source guest stopped from making new writes, inspect `~/.instrukt/companies/<key>/` and every repository under `projects/`. Commit and push any wanted work (or confirm with the company owner what uncommitted work may be discarded), and record all repository remote URLs and HEAD commits.
@@ -62,13 +62,15 @@ Move one hosted company cleanly from a source host box to a destination host box
 
    - **Outbound public ingress cutover (when `ingress.tunnel` is configured):**
      Before running `instrukt install` on the destination guest, confirm the
-     source guest's tunnel container remains stopped. Running `instrukt install`
-     on the destination restores the tunnel container from the backed-up
-     `CLOUDFLARE_TUNNEL_TOKEN` and `ingress.url` with zero Cloudflare DNS or
-     host-level ingress changes; verify `instrukt events status` reports
+     source guest's owned tunnel service remains stopped and disabled and native
+     `cloudflared` is on `PATH` on the destination. Running `instrukt install`
+     on the destination converges the native `cloudflared` service from the
+     backed-up `CLOUDFLARE_TUNNEL_TOKEN` and `ingress.url` with zero Cloudflare
+     DNS or host-level ingress changes; verify `instrukt events status` reports
      `ingress.tunnel.ready: true` and confirm public HTTPS reachability before
-     retiring the source guest. On pre-traffic rollback, stop the destination's
-     tunnel container first before restarting the source guest's tunnel.
+     retiring the source guest. On pre-traffic rollback, stop and disable the
+     destination's tunnel service first before re-enabling the source guest's
+     tunnel service.
 
 6. **Verify transferred state and live operation, then retire the source guest.**
    - Inspect transferred state on the destination guest before retiring the source: confirm prior runtime threads/projects are visible in the runtime UI, `instrukt status` is clean, and repository HEADs match Step 3.

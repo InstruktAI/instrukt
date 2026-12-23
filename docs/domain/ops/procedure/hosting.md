@@ -84,18 +84,19 @@ without opening any inbound port on the host box or guest:
    `instrukt secrets set CLOUDFLARE_TUNNEL_TOKEN --from-file <path>`, and
    delete the staging file on both host and guest. Never print or log the token
    and never store Cloudflare account API credentials inside the guest.
-3. **Configure and converge inside the guest:** Set global `ingress.computer`
-   (the guest's `machine-id`), `ingress.port` (matching the `--receiver-port`
-   passed to `instrukt ingress provision`, default `8787`, so the loopback
-   webhook receiver listens on the exact port the tunnel routes `/hooks/inbound/*`
-   to), `ingress.url` (`https://<hostname>`), and `ingress.tunnel.token:
+3. **Install `cloudflared` and converge inside the guest:** Ensure the native
+   `cloudflared` binary (`2025.4.0` or later for `--token-file` support) is on
+   `PATH` inside the guest (no Docker daemon is required for public ingress).
+   Set global `ingress.computer` (the guest's `machine-id`), `ingress.port`
+   (matching the `--receiver-port` passed to `instrukt ingress provision`,
+   default `8787`, so the loopback webhook receiver listens on the exact port
+   the tunnel routes `/hooks/inbound/*` to), `ingress.url`
+   (`https://<hostname>`), and `ingress.tunnel.token:
    ${CLOUDFLARE_TUNNEL_TOKEN}` via `instrukt config patch --global`, validate
    with `instrukt config validate --global`, run `instrukt install`, and
    confirm `instrukt install --check` and `instrukt events status` report both
-   the loopback receiver and the tunnel container running and ready
-   (`ready: true`) while disclosing no credentials. On non-nested Linux VPS
-   hosts, verify `--network host` loopback reachability from a test container
-   before admitting public ingress.
+   the loopback receiver and the native tunnel service running and ready
+   (`ready: true`) while disclosing no credentials.
 4. **Revocation and graduation:** Revoke a company's public ingress off-guest
    with `instrukt ingress revoke --company <key> --zone <zone>` (removes only
    that company's DNS record and tunnel). When a company graduates to its own

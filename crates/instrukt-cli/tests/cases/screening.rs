@@ -421,7 +421,7 @@ fn is_safe_refuses_older_v17_global_config_with_zero_wire_activity() -> anyhow::
         .replace(env.instrukt_home().to_str().unwrap(), "[HOME]");
     insta::assert_snapshot!(
         stderr,
-        @"instrukt: [HOME]/instrukt.yaml has schema_version 17, older than the current 18; migrate it with `instrukt install`"
+        @"instrukt: [HOME]/instrukt.yaml has schema_version 17, older than the current 19; migrate it with `instrukt install`"
     );
     assert!(
         stub.requests().is_empty(),

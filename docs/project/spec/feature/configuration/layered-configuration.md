@@ -637,15 +637,13 @@ the destination and provider registration in
 that request only. Event reaction placement is independent. A connector
 that opens its own connection requires no route.
 
-Global-only `ingress.tunnel` configures an isolated Linux ingress guest's
-outbound-only Cloudflare Tunnel
+Global-only `ingress.tunnel` configures a designated computer's native
+outbound-only Cloudflare Tunnel service
 (`project/instrukt/spec/feature/runner/outbound-tunnel-ingress`):
 
 - `ingress.tunnel.token` (required): exact `${NAME}` reference resolved from
   the machine's owner-only `~/.instrukt/secrets.env` (never a literal value;
   literal values are rejected by validation and redacted in effective display).
-- `ingress.tunnel.image` (optional): pinned multi-architecture `cloudflared`
-  container image reference with an explicit non-`:latest` tag or digest.
 - `ingress.tunnel.metrics_port` (optional): non-zero loopback (`127.0.0.1`)
   port for `cloudflared` readiness checks (`GET /ready`).
 
@@ -952,6 +950,15 @@ in memory on diagnostic reads (`instrukt config validate`). On the current
 global schema, a bare single-endpoint mapping for a capability-free
 `llm.<purpose>` fails validation and atomic configuration writes as an invalid
 value.
+
+The global schema's forward conversion (advancing `GLOBAL_SCHEMA_VERSION` in
+`crates/instrukt-core/src/config/_schema.rs`, with the conversion step in
+`crates/instrukt-core/src/config/_migrate.rs`; project and company schema
+versions are unchanged) strips the retired `ingress.tunnel.image` key when
+present while preserving `ingress.tunnel.token`, `ingress.tunnel.metrics_port`,
+and every unrelated setting (`sdlc/policy/backward-compatibility-hygiene`). On
+the current global schema, `ingress.tunnel.image` fails validation and atomic
+configuration writes as an unknown key.
 
 ### Environment
 
