@@ -17,12 +17,14 @@ cd '[ROOT]/guests' || exit 1
 case "$*" in
     'list --quiet') ls ;;
     'list --format {{.Status}} '*) cat "$4" ;;
+    'list --format {{.Name}} {{.Status}}') for name in *; do echo "$name $(cat "$name")"; done ;;
     'list --json '*) echo '{"config":{"vmType":"vz","plain":true,"networkOpts":{"hostLoopback":false},"mounts":[]}}' ;;
     'start --tty=false --name='*) name=${3#--name=}; echo Running >"$name" ;;
     'shell --workdir / '*)
+        guest=$4
         shift 4
         [ "$2" != -ls ] || set -- bash -s
-        exec env HOME='[ROOT]/guest-home' INSTRUKT_HOME='[ROOT]/guest-instrukt' \
+        exec env GUEST="$guest" HOME='[ROOT]/guest-home' INSTRUKT_HOME='[ROOT]/guest-instrukt' \
             PATH='[ROOT]/guest-bin:[ROOT]/system-tools' "$@" ;;
     *) echo "unexpected: limactl $*" >&2; exit 64 ;;
 esac
@@ -118,6 +120,13 @@ impl HostBox {
             "findmnt",
             "#!/bin/sh\necho 'ext4 /dev/vda1 /'\necho 'proc proc /proc'\n",
         )?;
+        // Every guest holds the same address on its own network and on its
+        // containers' bridge. The one named `sibling` has joined another.
+        write(
+            &guest,
+            "ip",
+            "#!/bin/sh\necho '2: eth0 inet 192.168.5.15/24 scope global'\necho '3: docker0 inet 172.17.0.1/16 scope global'\n[ \"$GUEST\" != sibling ] || echo '4: overlay0 inet 198.51.100.7/32 scope global'\n",
+        )?;
         // The guest's network: `timeout 5 bash -c CONNECT ADDRESS PORT`. The
         // internet answers, and whatever the test opened.
         write(
@@ -196,6 +205,7 @@ fn text(bytes: &[u8]) -> String {
 #[test]
 fn a_repeated_guest_setup_keeps_what_the_company_changed() {
     let host = HostBox::new().unwrap();
+    std::fs::write(host.env.path("guests/sibling"), "Running\n").unwrap();
 
     let first = host.provision().unwrap();
 
@@ -211,6 +221,8 @@ fn a_repeated_guest_setup_keeps_what_the_company_changed() {
     pass: no host socket is exposed
     pass: 192.0.2.10:3773 does not answer
     pass: host.lima.internal:3773 does not answer
+    pass: 198.51.100.7:22 does not answer
+    pass: 198.51.100.7:3773 does not answer
     pass: systemd is running
     pass: no Docker daemon is installed
     isolation proven for this assistant guest
@@ -257,6 +269,8 @@ fn a_repeated_guest_setup_keeps_what_the_company_changed() {
     pass: no host socket is exposed
     pass: 192.0.2.10:3773 does not answer
     pass: host.lima.internal:3773 does not answer
+    pass: 198.51.100.7:22 does not answer
+    pass: 198.51.100.7:3773 does not answer
     pass: systemd is running
     pass: no Docker daemon is installed
     isolation proven for this assistant guest

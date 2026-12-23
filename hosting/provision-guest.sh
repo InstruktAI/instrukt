@@ -79,6 +79,30 @@ host_addresses() {
     else ip -o address show scope global | awk '{ sub(/\/.*/, "", $4); print $4 }'; fi | grep -Ev '^(127\.|::1$|fe80)'
 }
 
+guest_addresses() {
+    local show=(ip -o address show scope global)
+    if [[ $backend == lima ]]; then limactl shell --workdir / "$1" "${show[@]}"
+    else incus exec "$1" -- "${show[@]}"; fi </dev/null | awk '{ sub(/\/.*/, "", $4); print $4 }'
+}
+
+running_guests() {
+    if [[ $backend == lima ]]; then limactl list --format '{{.Name}} {{.Status}}' | awk '$2 == "Running" { print $1 }'
+    else incus list status=running -f csv -c n; fi
+}
+
+# What every other running guest holds, less what this guest holds itself: a
+# container bridge, and Lima's own network, have the same address on each.
+sibling_addresses() {
+    local names name own held=''
+    names=$(running_guests) || fail 'cannot list the running guests'
+    own=$(guest_addresses "$slug") || fail "cannot read the addresses of $slug"
+    for name in $names; do
+        [[ $name != "$slug" ]] || continue
+        held+=$(guest_addresses "$name")$'\n' || fail "cannot read the addresses of $name, so it cannot be tried"
+    done
+    grep -vxF -e "$own" -e '' <<<"$held" | sort -u || true
+}
+
 # answers ADDRESS PORT. On macOS only -G limits the time to connect.
 answers() {
     if [[ $backend == lima ]]; then nc -z -G 2 "$1" "$2" >/dev/null 2>&1
@@ -87,7 +111,7 @@ answers() {
 
 # Every address the guest must not reach, as bootstrap-guest.sh takes them.
 targets() {
-    local port address answered
+    local port address answered siblings served
     for port in "${ports[@]}"; do
         answered=false
         for address in 127.0.0.1 $(host_addresses); do
@@ -97,9 +121,13 @@ targets() {
         [[ $answered == true ]] || fail "nothing on this host answers on port $port, so a proof would show nothing; start the host's runtime or name its port with --host-port"
         [[ $backend != lima ]] || echo "host.lima.internal:$port"
     done
-    [[ $backend == lima ]] || incus list status=running -f json | jq -r --arg slug "$slug" '.[]
-        | select(.name != $slug) | .state.network // {} | to_entries[] | select(.key != "lo")
-        | .value.addresses[] | select(.family == "inet" and .scope == "global") | "\(.address):ping"'
+    siblings=$(sibling_addresses) || exit
+    # Lima's network carries no ping, so there the ports every guest serves are
+    # tried: SSH, and T3.
+    if [[ $backend == lima ]]; then served=(22 3773); else served=(ping); fi
+    for address in $siblings; do
+        for port in "${served[@]}"; do echo "$address:$port"; done
+    done
 }
 
 main() {
