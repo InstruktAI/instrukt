@@ -177,15 +177,15 @@ impl HostBox {
         common::stdout(&output)
     }
 
-    /// Every alert recorded for the operator, in order.
-    fn alerts(&self) -> rusqlite::Result<Vec<String>> {
-        rusqlite::Connection::open(self.env.instrukt_home().join("state/instrukt.db"))?
-            .prepare("SELECT json_extract(payload,'$.summary') FROM events WHERE name='instrukt.operator.attention_requested' ORDER BY rowid")?
-            .query_map([], |row| row.get(0))?
-            .collect()
+    fn recorded_alerts(&self) -> rusqlite::Result<i64> {
+        rusqlite::Connection::open(self.env.instrukt_home().join("state/instrukt.db"))?.query_row(
+            "SELECT COUNT(*) FROM events WHERE name='instrukt.operator.attention_requested'",
+            [],
+            |row| row.get(0),
+        )
     }
 
-    fn check_fleet(&self) -> std::io::Result<()> {
+    fn check_fleet(&self) -> std::io::Result<String> {
         let output = self.run("fleet-smoke.sh", &[])?;
         assert!(
             output.status.success(),
@@ -193,7 +193,7 @@ impl HostBox {
             text(&output.stdout),
             text(&output.stderr)
         );
-        Ok(())
+        Ok(text(&output.stdout))
     }
 }
 
@@ -369,18 +369,15 @@ fn a_stopped_guest_alerts_the_operator_once_until_it_stops_again() {
     .unwrap();
 
     status("acme", "Stopped");
+    insta::assert_snapshot!(host.check_fleet().unwrap(), @"Fleet check: guest acme is not running");
     host.check_fleet().unwrap();
-    host.check_fleet().unwrap();
-    assert_eq!(
-        host.alerts().unwrap(),
-        ["Fleet check: guest acme is not running"]
-    );
+    assert_eq!(host.recorded_alerts().unwrap(), 1);
 
     status("acme", "Running");
-    host.check_fleet().unwrap();
-    assert_eq!(host.alerts().unwrap().len(), 1);
+    insta::assert_snapshot!(host.check_fleet().unwrap(), @"");
+    assert_eq!(host.recorded_alerts().unwrap(), 1);
 
     status("acme", "Stopped");
     host.check_fleet().unwrap();
-    assert_eq!(host.alerts().unwrap().len(), 2);
+    assert_eq!(host.recorded_alerts().unwrap(), 2);
 }
