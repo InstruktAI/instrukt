@@ -439,7 +439,10 @@ with open(LOG, "a") as f:
 host, port_s = metrics.rsplit(":", 1)
 port = int(port_s)
 
-class ReusableServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+# Use ThreadingTCPServer rather than http.server.HTTPServer to avoid
+# HTTPServer.server_bind's socket.getfqdn reverse lookup on loopback, which
+# holds the port bound but not listening for 35 s on hosted macOS runners.
+class ReusableServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
 
