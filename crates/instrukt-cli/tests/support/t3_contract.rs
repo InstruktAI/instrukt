@@ -89,16 +89,21 @@ pub fn download(env: &TestEnv, version: &str) -> Result<PathBuf> {
     ensure!(matches.len() == 1, "checksum entry is missing or ambiguous");
     let digest = hex::encode(Sha256::digest(fs::read(env.path(&asset))?));
     ensure!(digest == matches[0].0, "release checksum mismatch");
+    // The archive's top-level directory name varies between releases, so its
+    // contents go into a directory named here, as T3's own installer does.
+    let release_dir = env.home().join(format!("t3-{version}-{platform}"));
+    fs::create_dir(&release_dir)?;
     let mut tar = env.command(&common::tool_executable("tar"), env.home());
-    tar.args(["-xzf"])
+    tar.arg("-xzf")
         .arg(env.path(&asset))
         .arg("-C")
-        .arg(env.home());
+        .arg(&release_dir)
+        .arg("--strip-components=1");
     ensure!(
         process::output(&mut tar, None, BOUND)?.status.success(),
         "release extraction failed"
     );
-    let binary = env.home().join(format!("t3-{version}-{platform}/t3"));
+    let binary = release_dir.join("t3");
     ensure!(binary.is_file(), "release executable is missing");
     fs::write(
         env.path("release.json"),
