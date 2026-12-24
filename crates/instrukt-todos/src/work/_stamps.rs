@@ -33,7 +33,8 @@ pub enum StampRequest {
         commit: Option<CommitSha>,
     },
     /// `--prd-approved|--task-approved --by human [--session
-    /// <runtime:id>]`: a human's approval, which states no reason.
+    /// <runtime:id>] [--reason <text>]`: a human's approval, with the words
+    /// they gave it in and when they said them.
     Approval {
         gate: ApprovalGate,
         session: Option<SessionRef>,
@@ -189,11 +190,6 @@ pub(crate) fn resolve(
         } => {
             let target = approval_target(record, *gate)?;
             let session = session.clone().or_else(|| inputs.session.cloned());
-            if reasoning.as_deref().is_some_and(|r| !r.trim().is_empty()) {
-                return Err(WorkError::refused(
-                    "an approval is a human's decision and states no reason",
-                ));
-            }
             if *gate == ApprovalGate::Prd {
                 require_prd_review_for_approval(record, &target)?;
             }
@@ -203,7 +199,7 @@ pub(crate) fn resolve(
                     by: ApprovedBy::Human,
                     target,
                     carried_from: None,
-                    reasoning: None,
+                    reasoning: reasoning.clone(),
                     decision_words: None,
                     source_comment_url: None,
                     writers: None,

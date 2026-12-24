@@ -109,7 +109,9 @@ Use `instrukt <command> -h` for individual commands.
    A human authorizes every task plan. There is no separate reviewer verdict.
    In a local human conversation (outside a GitHub-mention turn), record the
    human's authorization through
-   `instrukt todo stamp {slug} --task-approved --by human [--session <runtime:id>]`.
+   `instrukt todo stamp {slug} --task-approved --by human [--session <runtime:id>] --reason "<text>"`,
+   where the reason is their approving words quoted verbatim with the timestamp
+   of their message.
    When an owner approves or requests changes in an addressed GitHub mention on
    the task's reflected issue (a `[GitHub Mention]` turn,
    `system/policy/message-identity-headers`), verify that `owners_only=true`

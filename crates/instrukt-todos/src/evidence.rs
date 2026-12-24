@@ -522,7 +522,8 @@ pub enum StampFact {
         by: ApprovedBy,
         target: ContentDigest,
         carried_from: Option<ContentDigest>,
-        /// An earlier peer approval's reasoning.
+        /// The human's exact words and when they said them, as the recording
+        /// agent quoted them; an earlier peer approval's reasoning.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning: Option<String>,
         /// Visible HTML-comment-stripped words from a GitHub approval comment.

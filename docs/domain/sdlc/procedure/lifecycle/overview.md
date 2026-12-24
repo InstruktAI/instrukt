@@ -276,10 +276,12 @@ building, reviewing and fixing keeps its output.
 
 An approval stamp (PRD approval, task-plan approval, or irreversibility
 sign-off) recorded through `instrukt todo stamp` records the human's decision
-as state. When the human approves or signs off in your own local conversation
-(outside a GitHub-mention turn), record the human approval with the
-originating conversation session through `instrukt todo stamp` (see its help
-for exact flags; `general/policy/command-contract-read`):
+as state. Give every `--by human` stamp, as its `--reason`, the human's
+approving words quoted verbatim with the timestamp of their message. When the
+human approves or signs off in your own local conversation (outside a
+GitHub-mention turn), record the human approval with the originating
+conversation session through `instrukt todo stamp` (see its help for exact
+flags; `general/policy/command-contract-read`):
 - **Repository work (PRD approval, irreversibility sign-off):** inspect the
   ledger with `instrukt todo show`; if `runner.autostart.work` placed an
   automatic build-entry hold after sign-off, stop cleanly — otherwise reclaim

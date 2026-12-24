@@ -1,9 +1,8 @@
 ---
 source: crates/instrukt-cli/tests/cases/approvals.rs
-assertion_line: 366
 expression: "redact(&format!(\"{approved}---\\n{shown}\"))"
 ---
-stamped nested-lists: prd approved by a human — <digest 1>
+stamped nested-lists: prd approved by a human — <digest 1> — reason: "Yes, build it." (2026-07-14 09:12)
 reflection: pending: not yet reflected
 ---
 nested-lists · feature · active
@@ -26,4 +25,4 @@ artifacts:
     <digest 4> by Test Developer at <time>
 stamps:
   #4 <time> prd_review verdict approve — target <digest 1>, report <digest 4> — by session t3:prd-reviewer-1, model unknown
-  #5 <time> prd approved by a human — <digest 1> — by session thread-host:thread-7, model unknown
+  #5 <time> prd approved by a human — <digest 1> — reason: "Yes, build it." (2026-07-14 09:12) — by session thread-host:thread-7, model unknown

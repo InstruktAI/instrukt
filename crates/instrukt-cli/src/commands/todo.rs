@@ -384,7 +384,8 @@ struct StampArgs {
     #[arg(long, requires = "reason")]
     kickback: bool,
     /// The reason a kickback, unresolved diagnosis or failed outcome
-    /// records.
+    /// records; with `--by human`, the human's exact words and when they
+    /// said them.
     #[arg(long)]
     reason: Option<String>,
     /// Architecture is skipped for this reason.

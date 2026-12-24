@@ -83,9 +83,12 @@ rows of the state database's `stamps` table with `fact` `approval` or
 the source attribution above even when an agent records the decision.
 
 Local-session approval commands are `instrukt todo stamp <slug> --prd-approved
---by human [--session <runtime:id>]`, `instrukt todo stamp <slug>
---task-approved --by human [--session <runtime:id>]`, and
-`instrukt todo stamp <slug> --irreversible-sign-off --by human [--session <runtime:id>]`.
+--by human [--session <runtime:id>] [--reason <text>]`, `instrukt todo stamp <slug>
+--task-approved --by human [--session <runtime:id>] [--reason <text>]`, and
+`instrukt todo stamp <slug> --irreversible-sign-off --by human [--session <runtime:id>] [--reason <text>]`.
+The reason holds the human's exact words and when they said them. It is
+stored as given, unchecked, and shown by `instrukt todo show`; an approval
+without one is recorded all the same.
 GitHub-attributed comment decisions are recorded by the todo's orchestrator
 through `instrukt todo stamp <slug> --prd-approved|--task-approved|--irreversible-sign-off|--request-changes <prd|task|irreversibility> --github-comment <comment-key> [--digest <prefix-or-full>] [--comment-digest <prefix>]`
 instead of by the runner's reflection pass. Recording `--prd-approved` — whether
@@ -102,9 +105,9 @@ irreversibility sign-off (project-owner removal of `needs-sign-off` under
 runner's reflection pass as an `approval` stamp binding the current preparation
 digest with `Actor::GitHub { login }`, the GitHub label action identity in
 `source_action`, `source_comment_key: NULL`, no words, and no
-`approval_attention` row. No command records a peer approval, and an approval
-states no reason (a GitHub comment approval retains the owner's
-HTML-comment-stripped comment words from GitHub, never agent-authored text).
+`approval_attention` row. No command records a peer approval. A GitHub comment
+approval retains the owner's HTML-comment-stripped comment words from GitHub,
+never agent-authored text.
 
 Code enforces two turn-origin boundaries at `instrukt todo stamp`:
 

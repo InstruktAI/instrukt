@@ -182,6 +182,8 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         "human",
         "--session",
         "thread-host:thread-7",
+        "--reason",
+        "\"Yes, build it.\" (2026-07-14 09:12)",
     ]);
     project.ok([
         "artifacts",
