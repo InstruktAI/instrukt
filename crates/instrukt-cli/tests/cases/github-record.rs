@@ -2979,15 +2979,7 @@ fn developer_follows_work_on_an_automatically_maintained_board() {
     project.tick();
     assert!(marked_needs_you(&project, 2, 1));
     insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
-    project.ok([
-        "stamp",
-        "person-wait",
-        "--prd-approved",
-        "--by",
-        "human",
-        "--session",
-        "thread-host:person-1",
-    ]);
+    project.ok(["stamp", "person-wait", "--prd-approved", "--by", "human"]);
     project.tick();
     assert!(!marked_needs_you(&project, 2, 1));
     insta::assert_snapshot!(record_status_on_board(github, "acme", 2, &issue_node(&project, 1)), @"held");
@@ -4499,15 +4491,7 @@ fn github_mentions_hand_over_across_surfaces_reply_as_author_and_enforce_standin
         "--approved",
     ]);
     project.todo(["artifacts", "write", "gr17-task", "task-plan", "# Plan"]);
-    project.todo([
-        "stamp",
-        "gr17-task",
-        "--task-approved",
-        "--by",
-        "human",
-        "--session",
-        "t3:human-local",
-    ]);
+    project.todo(["stamp", "gr17-task", "--task-approved", "--by", "human"]);
     // 6e. Structural holder (parent with a grouped child)
     project.todo([
         "create",

@@ -32,12 +32,11 @@ pub enum StampRequest {
         verdict: BuildVerdict,
         commit: Option<CommitSha>,
     },
-    /// `--prd-approved|--task-approved --by human [--session
-    /// <runtime:id>] [--reason <text>]`: a human's approval, with the words
-    /// they gave it in and when they said them.
+    /// `--prd-approved|--task-approved --by human [--reason <text>]`: a
+    /// human's approval, with the words they gave it in and when they said
+    /// them. The stamp names the caller that records it.
     Approval {
         gate: ApprovalGate,
-        session: Option<SessionRef>,
         reasoning: Option<String>,
     },
     /// `--prd-approved|--task-approved --carry-from <stamp-id>`: an earlier
@@ -183,13 +182,8 @@ pub(crate) fn resolve(
                 report: current(record, artifact_names::REVIEW_FINDINGS)?,
             })
         }
-        StampRequest::Approval {
-            gate,
-            session,
-            reasoning,
-        } => {
+        StampRequest::Approval { gate, reasoning } => {
             let target = approval_target(record, *gate)?;
-            let session = session.clone().or_else(|| inputs.session.cloned());
             if *gate == ApprovalGate::Prd {
                 require_prd_review_for_approval(record, &target)?;
             }
@@ -206,7 +200,7 @@ pub(crate) fn resolve(
                     source_action: None,
                 },
                 branch: None,
-                actor: session.map(Actor::Session),
+                actor: None,
                 already_recorded: false,
                 releases_claim: false,
                 delivers_task: false,
@@ -1210,7 +1204,6 @@ mod tests {
         assert!(refused(run(
             &StampRequest::Approval {
                 gate: ApprovalGate::Irreversibility,
-                session: None,
                 reasoning: None,
             },
             &rec,
@@ -1239,7 +1232,6 @@ mod tests {
         let approved = run(
             &StampRequest::Approval {
                 gate: ApprovalGate::Irreversibility,
-                session: None,
                 reasoning: None,
             },
             &rec,
@@ -1269,7 +1261,6 @@ mod tests {
         assert!(refused(run(
             &StampRequest::Approval {
                 gate: ApprovalGate::Irreversibility,
-                session: None,
                 reasoning: None,
             },
             &rec,

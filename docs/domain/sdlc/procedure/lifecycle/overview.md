@@ -220,8 +220,9 @@ clears a stale finalize-ready state on a same-head revision).
      carry` conclusion once `prd_review` is `approve`:
      - **Verified prior human authorization** (or **`carries`** from an earlier
        `prd_approved` stamp) — record `prd_approved` directly against the
-       reviewed digest (citing the authorizing session or `--carry-from`), keep
-       your claim, and continue immediately into the repository-work flow above
+       reviewed digest (naming the authorizing session in its reason, or with
+       `--carry-from`), keep your claim, and continue immediately into the
+       repository-work flow above
        (reusing the grounding already established at intake) without re-asking
        the human.
      - **Awaiting human authorization** — present the reviewed PRD clearly once
@@ -279,9 +280,8 @@ sign-off) recorded through `instrukt todo stamp` records the human's decision
 as state. Give every `--by human` stamp, as its `--reason`, the human's
 approving words quoted verbatim with the timestamp of their message. When the
 human approves or signs off in your own local conversation (outside a
-GitHub-mention turn), record the human approval with the originating
-conversation session through `instrukt todo stamp` (see its help for exact
-flags; `general/policy/command-contract-read`):
+GitHub-mention turn), record the human approval through `instrukt todo stamp`
+(see its help for exact flags; `general/policy/command-contract-read`):
 - **Repository work (PRD approval, irreversibility sign-off):** inspect the
   ledger with `instrukt todo show`; if `runner.autostart.work` placed an
   automatic build-entry hold after sign-off, stop cleanly — otherwise reclaim

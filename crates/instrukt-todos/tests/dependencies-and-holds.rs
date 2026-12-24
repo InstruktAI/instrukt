@@ -436,7 +436,6 @@ impl Fixture {
             &task.slug,
             &StampRequest::Approval {
                 gate: ApprovalGate::Task,
-                session: None,
                 reasoning: None,
             },
             &self.project.root,

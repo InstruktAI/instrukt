@@ -83,10 +83,11 @@ rows of the state database's `stamps` table with `fact` `approval` or
 the source attribution above even when an agent records the decision.
 
 Local-session approval commands are `instrukt todo stamp <slug> --prd-approved
---by human [--session <runtime:id>] [--reason <text>]`, `instrukt todo stamp <slug>
---task-approved --by human [--session <runtime:id>] [--reason <text>]`, and
-`instrukt todo stamp <slug> --irreversible-sign-off --by human [--session <runtime:id>] [--reason <text>]`.
-The reason holds the human's exact words and when they said them. It is
+--by human [--reason <text>]`, `instrukt todo stamp <slug>
+--task-approved --by human [--reason <text>]`, and
+`instrukt todo stamp <slug> --irreversible-sign-off --by human [--reason <text>]`.
+The stamp names the session that records it; no option names another. The
+reason holds the human's exact words and when they said them. It is
 stored as given, unchecked, and shown by `instrukt todo show`; an approval
 without one is recorded all the same.
 GitHub-attributed comment decisions are recorded by the todo's orchestrator

@@ -3493,7 +3493,6 @@ mod tests {
             &slug,
             &StampRequest::Approval {
                 gate: crate::evidence::ApprovalGate::Task,
-                session: None,
                 reasoning: None,
             },
             &repo_dir,
@@ -3675,7 +3674,6 @@ mod tests {
             &slug,
             &StampRequest::Approval {
                 gate: crate::evidence::ApprovalGate::Task,
-                session: None,
                 reasoning: None,
             },
             &repo_dir,
@@ -4007,7 +4005,6 @@ mod tests {
             &slug,
             &StampRequest::Approval {
                 gate: crate::evidence::ApprovalGate::Task,
-                session: None,
                 reasoning: None,
             },
             &repo_dir,

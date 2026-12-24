@@ -484,9 +484,9 @@ and the reviewer stamps the digest-bound `prd_review` verdict.
     `prd_approved` stamp) — the reviewer verified that the human already
     settled and released this exact outcome in the authorizing conversation (or
     that an earlier approval carries cleanly). Record `prd_approved` directly
-    against the reviewed digest (citing the authorizing session or
-    `--carry-from`) without presenting the same settled decisions a second
-    time, and proceed straight into continuing-owner design and build.
+    against the reviewed digest (naming the authorizing session in
+    its reason, or with `--carry-from`) without presenting the same settled
+    decisions a second time, and proceed straight into continuing-owner design and build.
   - **Awaiting human authorization** — no verified human intake release covers
     the drafted PRD yet (for example, an unattended draft from `input` alone,
     or a newly surfaced human-owned decision). Present the reviewed PRD, its

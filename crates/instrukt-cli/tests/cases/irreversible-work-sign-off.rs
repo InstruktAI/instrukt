@@ -328,8 +328,6 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
         "--irreversible-sign-off",
         "--by",
         "human",
-        "--session",
-        "thread-host:thread-9",
     ]);
 
     let ledger_signed = show_json(&tracked, "drop-legacy")?;
@@ -369,7 +367,7 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
       #4 <time> plan_review verdict approve — target <digest 2>, report <digest 3> — by session t3:plan-reviewer, model unknown, eval <digest 4>
       #5 <time> irreversible: true — drops legacy billing table permanently — by Test Developer, eval <digest 4>
       #6 <time> irreversibility wait — preparation <digest 5> — by Test Developer, eval <digest 4>
-      #7 <time> irreversibility approved by a human — <digest 5> — by session thread-host:thread-9, model unknown, eval <digest 4>
+      #7 <time> irreversibility approved by a human — <digest 5> — by Test Developer, eval <digest 4>
     workspace:
       branch: drop-legacy/work
       worktree: [TMP]/native-drop-legacy (clean)
@@ -496,7 +494,7 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
       #4 <time> plan_review verdict approve — target <digest 2>, report <digest 4> — by session t3:plan-reviewer, model unknown, eval <digest 8>
       #5 <time> irreversible: true — drops legacy billing table permanently — by Test Developer, eval <digest 8>
       #6 <time> irreversibility wait — preparation <digest 9> — by Test Developer, eval <digest 8>
-      #7 <time> irreversibility approved by a human — <digest 9> — by session thread-host:thread-9, model unknown, eval <digest 8>
+      #7 <time> irreversibility approved by a human — <digest 9> — by Test Developer, eval <digest 8>
       #8 <time> build started — base <commit 1>, plan <digest 2> — by session t3:b1 as builder, model codex gpt-test, eval <digest 8>
       #9 <time> build complete — head <commit 2> — by session t3:b1 as builder, model codex gpt-test, eval <digest 8>
       #11 <time> build_review verdict approve — commit <commit 2>, report <digest 6> — by session t3:r1 as build-reviewer, model codex gpt-test, eval <digest 8>
@@ -557,8 +555,6 @@ fn irreversible_work_waits_for_human_sign_off_and_re_gates_on_prep_revision() ->
         "--irreversible-sign-off",
         "--by",
         "human",
-        "--session",
-        "thread-host:thread-10",
     ]);
     tracked
         .env
@@ -711,8 +707,6 @@ fn late_post_build_classification_blocks_handoff_until_human_sign_off() -> Resul
         "--irreversible-sign-off",
         "--by",
         "human",
-        "--session",
-        "thread-host:thread-12",
     ]);
     tracked
         .env
@@ -1118,8 +1112,6 @@ fn build_entry_irreversibility_wait_defers_work_gate_hold_until_sign_off_or_recl
         "--irreversible-sign-off",
         "--by",
         "human",
-        "--session",
-        "thread-host:thread-21",
     ]);
     assert!(!show_json(&tracked, "signed-gate")?["ledger"]["hold_reason"].is_null());
     assert_eq!(work_gate_held_for("signed-gate")?, 1);
@@ -1550,8 +1542,6 @@ fn continuing_owner_plan_free_build_entry_and_native_sign_off_dispatch_without_p
         "--irreversible-sign-off",
         "--by",
         "human",
-        "--session",
-        "thread-host:thread-99",
     ]);
     tracked
         .env

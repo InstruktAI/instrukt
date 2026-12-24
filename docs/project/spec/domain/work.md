@@ -193,8 +193,8 @@ person.
   for author-App orchestrator replies on GitHub, `instrukt todo stamp <slug> --build-started`,
   `--finalize-ready`, verdict stamps, verification disposition stamps
   (`--verification`), `--irreversible <true|false> --reason <text>`,
-  `--prd-approved` / `--task-approved` / `--irreversible-sign-off` with `--by human
-  [--session <runtime:id>]` (refused during GitHub-mention turns), and
+  `--prd-approved` / `--task-approved` / `--irreversible-sign-off` with `--by human`
+  (refused during GitHub-mention turns), and
   `--prd-approved` / `--task-approved` / `--irreversible-sign-off` /
   `--request-changes <prd|task|irreversibility>` with
   `--github-comment <comment-key>`; evidence read capabilities for workflow, and
