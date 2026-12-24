@@ -1,8 +1,8 @@
 ---
-source_sha256: 29804bf9154bbcc3612240e5062d212a7d89896d784494300247786e0bf57d3d
-model: gemini-4-neon
+source_sha256: 189ac80baa3c8e57472d5bc36dba7c8d2a8c386359304dfdb018fddfbf0c21eb
+model: claude-opus-5-6
 ---
-- goal = trustworthy minimal `prd` product contract honoring existing ownership boundaries; judge whether verified human authorization covers it (attended intake or carried `prd_approved`) or is still owed before `prd_approved` is recorded; audit authority, feasibility premises, standing principles, retained reasoning; independently probe supported omissions; architecture decomposition, implementation mechanism, concrete proof downstream.
+- goal = trustworthy minimal `prd` product contract honoring existing ownership boundaries; judge whether an earlier approval carries to it; audit authority, feasibility premises, standing principles, retained reasoning; independently probe supported omissions; architecture decomposition, implementation mechanism, concrete proof downstream.
 - preconditions = `feature` todo, drafted `prd`, current digest not yet recorded as `prd_approved`, independent dispatch from drafting context.
 ### Configured runtime operations
 - MUST apply configured action values to identified assignment/session.
@@ -29,14 +29,11 @@ model: gemini-4-neon
 - MUST for repository todos independently judge whether PRD outcome crosses a one-way door `git revert` cannot undo (`general/principle/intelligence-boundaries`); missing or contradicted classification -> record/revise irreversibility classification and evidence directly via `instrukt todo stamp` (help for exact flags; no PRD edit; `general/policy/command-contract-read`); classified PRD omitting one-way door, mitigation factors or rollback/recovery posture -> finding (`general/policy/leadership`).
 ## 5. Separation
 - MUST write findings citing violated preparation contract and what intake must reconsider; never rewrite PRD, decide product intent or convert evidence to requirements.
-## 6. Authorization and approval carry
-- MUST record `## Authorization and approval carry` on every pass (not finding, not verdict input), distinguishing three states:
-  1. `verified prior human authorization`: locate authorizing conversation from `input` amendment provenance, `log` or todo's recorded `todo-owner` session in `instrukt todo show {slug}` and read relevant turns directly via `runtime.read_thread`; attended intake human settled all consequential choices and explicitly released execution in that verified authorizing conversation, PRD + pending feature-spec add no unratified default/widened exposure/scope -> name authorizing session, `todo-owner` may record `prd_approved` directly without re-asking human.
-  2. `carries` | `returns to the approval gate`: when earlier `approved_digest` exists (`instrukt todo show {slug}`), compare `instrukt todo artifacts diff {slug} prd <approved-digest> <current-digest>` under `sdlc/procedure/lifecycle/overview`; state carry ground per change or why returns; uncertain change returns; carry preserves attribution/evidence.
-  3. `awaiting human authorization`: faithful to `input` and technically sound, but no verified human intake release or valid carry covers drafted scope yet (unattended draft, newly surfaced human-owned trade-off, uncertain carry) -> `todo-owner` presents reviewed PRD for human approval before recording `prd_approved`.
+## 6. Approval carry
+- MUST when any recorded approval binds an earlier PRD digest (`approved_digest` in `instrukt todo show {slug}`) record `## Approval carry` every pass (not finding, not verdict input): compare `instrukt todo artifacts diff {slug} prd <approved-digest> <current-digest>`, state per change why it carries or returns under `sdlc/policy/prd-approval`, conclude `carries` | `returns to the human`.
 ## 7. Report and stamp
-- MUST write complete `prd-review-findings` every pass incl clean, all review sections, `## Authorization and approval carry` conclusion and verdict; apply finding validity, citation, severity and arithmetic of `sdlc/procedure/lifecycle/review`.
-- MUST stamp `needs_work` | `approve` for `prd_review`, binding current PRD + report digests; `todo-owner` reads updated factual ledger, handles `needs_work` as PRD author, and on `approve` records `prd_approved` directly (verified prior human authorization or `carries`) or presents reviewed PRD for approval (`awaiting human authorization`).
+- MUST write complete `prd-review-findings` every pass incl clean, all review sections, `## Approval carry` conclusion when an earlier approval exists, and verdict; apply finding validity, citation, severity and arithmetic of `sdlc/procedure/lifecycle/review`.
+- MUST stamp `needs_work` | `approve` for `prd_review`, binding current PRD + report digests; `todo-owner` reads updated factual ledger, handles `needs_work` as PRD author, and on `approve` settles human approval under `sdlc/policy/prd-approval`.
 - NEVER edit PRD/downstream artifacts; semantic outcome not ritual; recommendations never product authority.
 ## Recovery
 - MUST insufficient source intent -> record unresolved human-owned decision, never invent; authorized outcome omitted/contradicted = finding under shared validity rules; optional proposal needing fresh judgment = open decision not finding; shared verdict arithmetic.

@@ -522,6 +522,9 @@ pub enum StampFact {
         by: ApprovedBy,
         target: ContentDigest,
         carried_from: Option<ContentDigest>,
+        /// The original approval's stamp number, on a carried approval.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        carried_stamp: Option<u64>,
         /// The human's exact words and when they said them, as the recording
         /// agent quoted them; an earlier peer approval's reasoning.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1204,6 +1207,7 @@ mod tests {
             by: ApprovedBy::Human,
             target: ContentDigest::of("prep"),
             carried_from: None,
+            carried_stamp: None,
             reasoning: None,
             decision_words: None,
             source_comment_url: None,
@@ -1228,6 +1232,7 @@ mod tests {
             by: ApprovedBy::Human,
             target: ContentDigest::of("prep"),
             carried_from: None,
+            carried_stamp: None,
             reasoning: None,
             decision_words: None,
             source_comment_url: None,

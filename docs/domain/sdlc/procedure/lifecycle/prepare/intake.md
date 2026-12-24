@@ -12,6 +12,7 @@ visibility: local
 - [sdlc/concept/intake-frameworks](../../../concept/intake-frameworks.md)
 - [sdlc/principle/architectural-defaults](../../../principle/architectural-defaults.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
+- [sdlc/policy/prd-approval](../../../policy/prd-approval.md)
 - [sdlc/procedure/feature-spec-authoring](../../feature-spec-authoring.md)
 - [general/policy/command-contract-read](../../../../general/policy/command-contract-read.md)
 - [general/principle/trust-and-guardrails](../../../../general/principle/trust-and-guardrails.md)
@@ -185,20 +186,19 @@ Two cases determine where the PRD's basis comes from:
   remaining human-owned product decisions.
   - When the human is present in this conversation, present the grounded scope
     and only those remaining product choices once, with grounded defaults and
-    reasoning. If the human settles them and releases execution, amend `input`
-    only when product intent materially changed (retaining original provenance
-    and constraints and identifying this authorizing conversation per
+    reasoning. When the human settles them, amend `input` only when product
+    intent materially changed (retaining original provenance and constraints
+    and identifying this authorizing conversation per
     `sdlc/policy/todo-creation-discipline`; unchanged intent leaves `input`
     unchanged and records a concise `log` breadcrumb identifying this
-    authorizing conversation session so `prd-reviewer` can verify the release
-    directly).
+    authorizing conversation session so `prd-reviewer` can check the PRD
+    against it).
   - If the human is unavailable and a genuine human-owned product choice
     remains open, name the gap against `@input`, place a hold through
     `instrukt todo update` whose reason states the open product question and
     which waits on a person (`sdlc/policy/todo-creation-discipline`), and stop
     before drafting. If `input` already settles all product choices, proceed to
-    drafting; independent review will mark the draft as awaiting human
-    authorization.
+    drafting.
 - **No `input` artifact, human is present.** The human is the PO. Ground in
   existing owners and capabilities first, then conduct elicitation directly in
   conversation and settle the product choices once before drafting.
@@ -478,58 +478,43 @@ and the reviewer stamps the digest-bound `prd_review` verdict.
   reflection before advancing. A demand for product intent the input does not
   carry returns to its owner rather than becoming remediation. A revised PRD
   invalidates the prior review and goes through independent review again.
-- **`approve`** — read the report's `## Authorization and approval carry`
-  conclusion (`sdlc/procedure/lifecycle/overview`):
-  - **Verified prior human authorization** (or **carries** from an earlier
-    `prd_approved` stamp) — the reviewer verified that the human already
-    settled and released this exact outcome in the authorizing conversation (or
-    that an earlier approval carries cleanly). Record `prd_approved` directly
-    against the reviewed digest (naming the authorizing session in
-    its reason, or with `--carry-from`) without presenting the same settled
-    decisions a second time, and proceed straight into continuing-owner design and build.
-  - **Awaiting human authorization** — no verified human intake release covers
-    the drafted PRD yet (for example, an unattended draft from `input` alone,
-    or a newly surfaced human-owned decision). Present the reviewed PRD, its
-    authorized-horizon sentence, and any unresolved human-owned choice once.
-    The human approves or refines product intent; a human refinement rewrites
-    the PRD (and amends `input` when intent materially changed) and therefore
-    re-runs independent review.
+- **`approve`** — settle the human's approval under
+  `sdlc/policy/prd-approval`. When the report concludes that an earlier
+  approval `carries`, record it with `--carry-from`. Otherwise present the
+  reviewed PRD, its authorized-horizon sentence, and any unresolved
+  human-owned choice, or what differs from the PRD the human approved earlier.
+  The human approves or refines product intent; a human refinement rewrites
+  the PRD (and amends `input` when intent materially changed) and therefore
+  re-runs independent review.
 
 An agent may shape a draft but never reviews or approves its own output. The
-human remains the sole authority for the intent `prd_approved` records;
-recording verified intake authorization or a carried approval records only
-intent the human has already decided.
+human remains the sole authority for the intent `prd_approved` records.
 
 ### 7. Final step — continue the feature route
 
 When the PRD is written and its independent review approves, continue under
 `sdlc/procedure/lifecycle/overview`:
-- When the review confirms verified prior human authorization (or carry),
-  record `prd_approved` and advance immediately into continuing-owner design
-  and build in this session, carrying forward the grounding already established
-  at intake.
-- When the review concludes the PRD is still awaiting human authorization,
-  present the reviewed PRD once for the human's approval (unclaiming while
-  waiting so the runner wakes you when approval arrives), and advance into
-  continuing-owner design and build (or optional specialist preparation when
-  warranted) once approved.
+- When an earlier approval carries, advance immediately into continuing-owner
+  design and build in this session, carrying forward the grounding already
+  established at intake.
+- Otherwise unclaim while the reviewed PRD waits for the human's approval, so
+  the runner wakes you when it arrives, and then advance the same way (or into
+  optional specialist preparation when warranted).
 
 ## Outputs
 
 - **`prd_review` verdict** — independent verdict bound to the current PRD
   digest before `prd_approved` is recorded.
 - **`prd-review-findings`** — a complete report accompanying every verdict,
-  including clean passes and the `## Authorization and approval carry`
-  conclusion.
+  including clean passes, with its `## Approval carry` conclusion when an
+  earlier approval exists.
 
 - **`prd` artifact** — written via `instrukt todo artifacts write {slug} prd <content>`, following the PRD template structure for every confirmed feature.
 - **Feature spec snippet** at `docs/project/spec/feature/<context>/<concept-name>.md` — produced for human-facing and agent/operator-facing behavioral features alike. Concept-named, never slug-named. Its new or changed material is pending under this slug.
 - **Domain spec / CLI-surface spec / architecture doc touchpoints noted in PRD** — when the behavioral feature also changes domain or cross-cutting design. The continuing owner (or an optional architecture specialist) authors the pending updates; intake names the affected docs in the PRD's "Docs to author or update" section.
 - **Kind mismatch** — a kind decision under `sdlc/procedure/lifecycle/overview` instead of feature-lane artifacts.
 - **`prd_approved` stamp** — recorded once independent review approves and the
-  human has authorized the intent (through verified attended intake release,
-  post-review confirmation, or a verified carry from an earlier approval). The
-  human always owns the intent it records.
+  human has approved the reviewed PRD, or their earlier approval carries.
 - **Grouped child todos** when a grounded split under the scope-and-increments gate of `sdlc/policy/definition-of-ready` is executed — partitioned under `sdlc/policy/todo-creation-discipline`, with each child carrying its own slice and prepare/work track while the parent becomes a stateless structural holder.
 - **Dependency edges + overlap reconciliation** (step 1.6) — an undeclared
   dependency is recorded through `instrukt todo update`, preserving every

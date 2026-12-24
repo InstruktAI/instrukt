@@ -3426,6 +3426,7 @@ mod tests {
                 by: crate::evidence::ApprovedBy::Human,
                 target: prep_digest,
                 carried_from: None,
+                carried_stamp: None,
                 reasoning: None,
                 decision_words: None,
                 source_comment_url: None,

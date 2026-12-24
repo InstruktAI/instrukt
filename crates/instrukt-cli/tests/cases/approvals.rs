@@ -62,13 +62,16 @@ fn an_earlier_approval_carries_to_the_revised_outcome_only_under_a_current_revie
             "prd_review",
         ],
     );
-    let carried = project.ok([
-        "stamp",
-        "nested-lists",
-        "--prd-approved",
-        "--carry-from",
-        "5",
-    ]);
+    let carried = project.ok_as(
+        "thread-9",
+        [
+            "stamp",
+            "nested-lists",
+            "--prd-approved",
+            "--carry-from",
+            "5",
+        ],
+    );
     let shown = project.ok(["show", "nested-lists"]);
 
     insta::assert_snapshot!(

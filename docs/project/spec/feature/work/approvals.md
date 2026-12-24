@@ -48,14 +48,15 @@ to `project/instrukt/spec/feature/work/github-record`.
 
 Every recorded PRD or task-plan approval is eligible for carry only on a
 current independent reviewer's conclusion, under
-`project/instrukt/spec/feature/workflow/preparation`. Carry retains the
-earlier source, identity and evidence and binds the current target. Only a
+`project/instrukt/spec/feature/workflow/preparation`. Carry points to the
+earlier approval, whose source, identity and evidence stay as recorded, and
+binds the current target. Only a
 human's approval is carried; carrying a peer approval recorded earlier is
 refused. A carry is recorded with
 `instrukt todo stamp <slug> --prd-approved --carry-from <stamp-id>` (or
 `--task-approved`), accepted only when a current review verdict `approve` binds
-the new digest; the new stamp records `carried_from`, so the original approver
-stays attributed. Without that verdict the carry is refused, naming the missing
+the new digest; the new stamp names the session that carries it, and records
+the approved digest and the number of the original approval's stamp. Without that verdict the carry is refused, naming the missing
 verdict. An irreversibility sign-off is never carried.
 
 Pull-request owner approvals (direct native approving review, verbal approval
@@ -179,7 +180,7 @@ Then the record identifies the checked digest, the checking actor and the suppli
   Given a developer approved an outcome that was later revised
   When an agent carries that approval to the revised outcome
   Then the carry is accepted only when a current review approves the revised outcome
-  And the approval remains attributed to the developer who gave it
+  And the record names the agent that carried it and the developer's original approval
   But when no current review approves the revised outcome
   Then the carry is refused and names the missing review
 ```

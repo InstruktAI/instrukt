@@ -2580,6 +2580,7 @@ mod tests {
                 by: crate::evidence::ApprovedBy::Human,
                 target: ContentDigest::of("prd-v2"),
                 carried_from: None,
+                carried_stamp: None,
                 reasoning: None,
                 decision_words: Some("Looks good, approved".into()),
                 source_comment_url: Some(

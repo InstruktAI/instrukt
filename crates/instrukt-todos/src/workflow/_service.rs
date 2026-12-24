@@ -865,6 +865,7 @@ mod tests {
                 target: digest("prd-v1"),
                 by: ApprovedBy::Human,
                 carried_from: None,
+                carried_stamp: None,
                 reasoning: None,
                 decision_words: None,
                 source_comment_url: None,

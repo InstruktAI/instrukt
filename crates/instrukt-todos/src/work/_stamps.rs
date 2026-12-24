@@ -193,6 +193,7 @@ pub(crate) fn resolve(
                     by: ApprovedBy::Human,
                     target,
                     carried_from: None,
+                    carried_stamp: None,
                     reasoning: reasoning.clone(),
                     decision_words: None,
                     source_comment_url: None,
@@ -226,6 +227,7 @@ pub(crate) fn resolve(
                 gate: earlier_gate,
                 by,
                 target: earlier_target,
+                carried_stamp: original,
                 ..
             } = &earlier.fact
             else {
@@ -281,6 +283,7 @@ pub(crate) fn resolve(
                     by: ApprovedBy::Human,
                     target,
                     carried_from: Some(earlier_target.clone()),
+                    carried_stamp: Some(original.unwrap_or(earlier.sequence)),
                     reasoning: None,
                     decision_words: None,
                     source_comment_url: None,
@@ -288,8 +291,7 @@ pub(crate) fn resolve(
                     source_action: None,
                 },
                 branch: None,
-                // The original approver stays attributed.
-                actor: Some(earlier.actor.clone()),
+                actor: None,
                 already_recorded: false,
                 releases_claim: false,
                 delivers_task: false,
@@ -967,6 +969,7 @@ mod tests {
             by,
             target: earlier.clone(),
             carried_from: None,
+            carried_stamp: None,
             reasoning: None,
             decision_words: None,
             source_comment_url: None,
@@ -992,7 +995,7 @@ mod tests {
             sequence: 6,
             model_provenance: Default::default(),
         });
-        let carry = |from| {
+        let carry = |record: &TodoRecord, from| {
             let request = StampRequest::CarriedApproval {
                 gate: ApprovalGate::Prd,
                 from,
@@ -1007,24 +1010,34 @@ mod tests {
                 workspace_head: None,
                 task_start: None,
             };
-            resolve(&request, &record, &inputs).map(|resolved| resolved.fact)
+            resolve(&request, record, &inputs).map(|resolved| resolved.fact)
         };
 
-        assert_eq!(
-            carry(4).ok(),
-            Some(StampFact::Approval {
-                gate: ApprovalGate::Prd,
-                by: ApprovedBy::Human,
-                target: prd,
-                carried_from: Some(earlier.clone()),
-                reasoning: None,
-                decision_words: None,
-                source_comment_url: None,
-                writers: None,
-                source_action: None,
-            })
-        );
-        assert!(refused(carry(5)));
+        let carried = StampFact::Approval {
+            gate: ApprovalGate::Prd,
+            by: ApprovedBy::Human,
+            target: prd,
+            carried_from: Some(earlier.clone()),
+            carried_stamp: Some(4),
+            reasoning: None,
+            decision_words: None,
+            source_comment_url: None,
+            writers: None,
+            source_action: None,
+        };
+        assert_eq!(carry(&record, 4).ok(), Some(carried.clone()));
+        assert!(refused(carry(&record, 5)));
+
+        // Carrying a carried approval still points to the original.
+        stamp(&mut record, 7, carried);
+        let again = carry(&record, 7).unwrap();
+        assert!(matches!(
+            again,
+            StampFact::Approval {
+                carried_stamp: Some(4),
+                ..
+            }
+        ));
     }
 
     #[test]

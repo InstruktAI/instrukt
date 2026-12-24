@@ -1708,6 +1708,7 @@ fn fact(fact: &StampFact) -> String {
             by,
             target,
             carried_from,
+            carried_stamp,
             reasoning,
             decision_words,
             source_comment_url,
@@ -1726,7 +1727,10 @@ fn fact(fact: &StampFact) -> String {
             },
             carried_from
                 .as_ref()
-                .map(|c| format!(", carried from {c}"))
+                .map(|digest| match carried_stamp {
+                    Some(stamp) => format!(", carried from approval #{stamp} of {digest}"),
+                    None => format!(", carried from {digest}"),
+                })
                 .unwrap_or_default(),
             source_comment_url
                 .as_ref()

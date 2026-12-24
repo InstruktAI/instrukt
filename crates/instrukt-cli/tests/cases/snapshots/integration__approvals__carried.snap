@@ -4,7 +4,7 @@ expression: "redact(&format!(\"{}---\\n{carried}---\\n{shown}\",\nString::from_u
 ---
 instrukt: carrying an approval needs a standing `prd_review` verdict `approve` of the current prd (<digest 1>): the latest review judged other evidence
 ---
-stamped nested-lists: prd approved by a human — <digest 1>, carried from <digest 2>
+stamped nested-lists: prd approved by a human — <digest 1>, carried from approval #5 of <digest 2>
 reflection: pending: not yet reflected
 ---
 nested-lists · feature · active
@@ -30,4 +30,4 @@ stamps:
   #4 <time> prd_review verdict approve — target <digest 2>, report <digest 4> — by session t3:prd-reviewer-1, model unknown
   #5 <time> prd approved by a human — <digest 2> — by session t3:thread-7, model unknown
   #8 <time> prd_review verdict approve — target <digest 1>, report <digest 5> — by session t3:prd-reviewer-1, model unknown
-  #9 <time> prd approved by a human — <digest 1>, carried from <digest 2> — by session t3:thread-7, model unknown
+  #9 <time> prd approved by a human — <digest 1>, carried from approval #5 of <digest 2> — by session t3:thread-9, model unknown
