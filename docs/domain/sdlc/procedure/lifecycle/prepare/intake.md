@@ -480,7 +480,7 @@ and the reviewer stamps the digest-bound `prd_review` verdict.
   invalidates the prior review and goes through independent review again.
 - **`approve`** — settle the human's approval under
   `sdlc/policy/prd-approval`. When the report concludes that an earlier
-  approval `carries`, record it with `--carry-from`. Otherwise present the
+  approval `carries`, carry it through `instrukt todo stamp`. Otherwise present the
   reviewed PRD, its authorized-horizon sentence, and any unresolved
   human-owned choice, or what differs from the PRD the human approved earlier.
   The human approves or refines product intent; a human refinement rewrites

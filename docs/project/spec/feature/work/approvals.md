@@ -56,13 +56,16 @@ refused. A carry is recorded with
 `instrukt todo stamp <slug> --prd-approved --carry-from <stamp-id>` (or
 `--task-approved`), accepted only when a current review verdict `approve` binds
 the new digest; the new stamp names the session that carries it, and records
-the approved digest and the number of the original approval's stamp. Without that verdict the carry is refused, naming the missing
-verdict. An irreversibility sign-off is never carried.
+the number of the original approval's stamp with the digest that stamp
+approved, also when the approval was carried before. Without that verdict the
+carry is refused, naming the missing verdict. An irreversibility sign-off is
+never carried.
 
 Pull-request owner approvals (direct native approving review, verbal approval
 on an owner's own pull request, or reviewer-carried approval to a later head)
-follow this same original-owner attribution and current-independent-approval
-carry discipline in `review_owner_approvals` via `instrukt review
+are recorded in `review_owner_approvals`, where a carried approval keeps the
+approving owner beside the session that carries it and needs the same current
+independent approval, via `instrukt review
 owner-approve` (`project/instrukt/spec/feature/work/review-conversation`,
 `project/instrukt/spec/feature/work/github-apps`).
 

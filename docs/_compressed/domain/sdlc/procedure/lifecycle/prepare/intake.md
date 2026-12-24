@@ -1,5 +1,5 @@
 ---
-source_sha256: 538a662db30205f175f6fb383508fabee8f178150a40dc96735f1069dcd97153
+source_sha256: 6afb4761d760533deaee0819593c96be09f6e9eebc7799c4d70e4c98bd0a8277
 model: claude-opus-5-6
 ---
 - MUST derive reviewable product target from authorized `input`, explicit horizon, situation-specific domain intelligence, smallest coherent present outcome and choosing reasons in natural PRD sections; NEVER inflate derived requirements into unsupported intent.
@@ -77,7 +77,7 @@ model: claude-opus-5-6
 - MUST once PRD written confirm it in `instrukt todo show {slug}`, dispatch independent `sdlc/procedure/lifecycle/prepare/review-prd` before recording `prd_approved`; reviewer works independently from todo record and authorizing conversation, never trusting author's summary.
 - MUST reviewer read `input`/PRD/pending feature-spec/governing contracts, check minimal scope within authorized intent and existing owners/homes, rerun shaping questions for omissions, complete `prd-review-findings` report every verdict incl clean, stamp digest-bound `prd_review`.
 - `needs_work` -> read `prd-review-findings`, apply validation/disposition/evidence-recording per `sdlc/procedure/lifecycle/fix-review-findings` yourself as author; retain authoring/advancement, established fixes only, preserve unaffected intent, recheck PRD/feature reflection; unsupported product intent demand -> owner not remediation; revision invalidates review and reruns independent review.
-- `approve` -> settle human approval under `sdlc/policy/prd-approval`: report concludes earlier approval `carries` -> record with `--carry-from`; otherwise present reviewed PRD/horizon sentence/any unresolved human-owned choice, or what differs from the PRD human approved earlier; human approves/refines, refinement rewrites PRD (and amends `input` if intent materially changed) and reruns independent review.
+- `approve` -> settle human approval under `sdlc/policy/prd-approval`: report concludes earlier approval `carries` -> carry it through `instrukt todo stamp`; otherwise present reviewed PRD/horizon sentence/any unresolved human-owned choice, or what differs from the PRD human approved earlier; human approves/refines, refinement rewrites PRD (and amends `input` if intent materially changed) and reruns independent review.
 - NEVER agent reviews/approves own draft; human sole authority for intent `prd_approved` records.
 ### 7. Final step -- continue the feature route
 - MUST after PRD written and independent review approves continue under `sdlc/procedure/lifecycle/overview`: earlier approval carries -> advance immediately into continuing-owner design/build reusing intake grounding; otherwise unclaim while reviewed PRD waits for human approval (runner wakes on approval), then advance the same way (or optional specialist prep when warranted).

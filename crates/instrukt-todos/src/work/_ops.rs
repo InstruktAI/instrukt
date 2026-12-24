@@ -864,10 +864,7 @@ impl Work {
                 task_start: task_start.as_ref(),
             },
         )?;
-        let actor = match resolved.actor {
-            Some(actor) => actor,
-            None => s.actor()?,
-        };
+        let actor = s.actor()?;
         if let StampFact::BuildVerdict {
             verdict,
             target: commit,

@@ -219,12 +219,12 @@ clears a stale finalize-ready state on a same-head revision).
      `prd_approved`. Handle any `prd-review-findings` directly as PRD author.
   2. Once `prd_review` is `approve`, settle the human's approval under
      `sdlc/policy/prd-approval`:
-     - **The report concludes that an earlier approval `carries`** — record
-       `prd_approved` with `--carry-from`, keep your claim, and continue
+     - **The report concludes that an earlier approval `carries`** — carry it
+       through `instrukt todo stamp`, keep your claim, and continue
        directly into the repository-work flow above.
      - **Otherwise** — present the reviewed PRD clearly for the human's
        approval, or what differs from the PRD they approved earlier. Release
-       your claim (`instrukt todo update <slug> --unclaim`) and stop — the
+       your claim through `instrukt todo update` and stop — the
        runner wakes you automatically once approval arrives. Then continue
        directly into the repository-work flow above, reusing the grounding
        established at intake.

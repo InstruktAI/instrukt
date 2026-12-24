@@ -1,5 +1,5 @@
 ---
-source_sha256: ffb11657d76469fd1706f45b25efd904a3df6ff94f5385558192e471e6b48de2
+source_sha256: c0eab205cc7bd63c37e0c086ae15748073cb1642cf4da3955a595b8033ffd43b
 model: claude-opus-5-6
 ---
 - goal = drive todo end-to-end as continuing engineering owner (`todo-owner`), one `<slug>/work` (repository work), facts-only ledger `instrukt todo show <slug>` / `instrukt todo work <slug>`; give frontier intelligence repository truth, end-to-end engineering ownership from discovery through remediation, early independent challenge and executable evidence, and hard mechanical boundaries (`sdlc/policy/code-quality`).
@@ -26,7 +26,7 @@ model: claude-opus-5-6
 
 ### Feature intake (kind: feature, before repository work step 1)
 1. MUST perform intake yourself in conversation with human: read `sdlc/procedure/lifecycle/prepare/intake`, ground in `homes`, governing contracts, bounded-context owners, nearest working sibling and active todos BEFORE eliciting or drafting scope, settle only remaining human-owned product choices once (amending `input` only when product intent materially changed, leaving `input` unchanged otherwise), author `prd` and applicable pending feature-spec material in `<slug>/work` while no workspace attempt is open, dispatch independent `prd-reviewer` (`sdlc/procedure/lifecycle/prepare/review-prd`) before recording `prd_approved`, handle `prd-review-findings` directly as PRD author.
-2. MUST once `prd_review` is `approve` settle human approval under `sdlc/policy/prd-approval`: report concludes earlier approval `carries` -> record `prd_approved` with `--carry-from`, keep claim, continue directly into repository work above; otherwise -> present reviewed PRD clearly for human approval, or what differs from the PRD they approved earlier, `instrukt todo update <slug> --unclaim`, stop -- runner wakes automatically on approval, then continue directly into repository work above reusing intake grounding.
+2. MUST once `prd_review` is `approve` settle human approval under `sdlc/policy/prd-approval`: report concludes earlier approval `carries` -> carry it through `instrukt todo stamp`, keep claim, continue directly into repository work above; otherwise -> present reviewed PRD clearly for human approval, or what differs from the PRD they approved earlier, release claim through `instrukt todo update`, stop -- runner wakes automatically on approval, then continue directly into repository work above reusing intake grounding.
 
 ### Task (kind: task)
 - NEVER git worktree; draft `task-plan` directly | delegate `task-preparer` (`sdlc/procedure/lifecycle/task/prepare-task`) worktree-less `instrukt todo attempt` / `bind` sans `--worktree`, `--branch`, `--base`, complete `--role-complete`; keep child's plan as written; present plan, unclaim/wait human approval. Writer MAY settle, keeps execution; NEVER start executor. Runner occurrence addressed to you as writer -> MUST read `sdlc/procedure/lifecycle/task/run-task` and follow here, NEVER restart preparation.

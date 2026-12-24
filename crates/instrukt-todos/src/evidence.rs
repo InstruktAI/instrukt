@@ -515,8 +515,9 @@ pub enum StampFact {
     },
     /// `--prd-approved` / `--task-approved` / `--irreversible-sign-off`
     /// (`--by human`, `--github-comment`, or owner removal of `needs-sign-off`).
-    /// A carried approval retains its earlier source in the envelope and names
-    /// the target it was carried from.
+    /// A carried approval's envelope names the session that carried it;
+    /// `carried_stamp` and `carried_from` name the original approval and the
+    /// target it approved.
     Approval {
         gate: ApprovalGate,
         by: ApprovedBy,
