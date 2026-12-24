@@ -100,6 +100,20 @@ An explicit alert in the same session and run suppresses the automatic
 repeat. An alert grants no approval. The underlying decision stays in
 the conversation (`project/instrukt/spec/domain/runner`).
 
+<!-- planned:company-mcp-oauth -->
+
+### Company login attention
+
+When a company's own signed-in MCP login needs consent, as
+`project/instrukt/spec/feature/runner/mcp-access` decides, the runner records a
+session-less `OperatorAttentionRequested` occurrence on the local stream with
+`home` set to the company. Its episode names the company, the server and that
+login's current generation, so every session that meets the same need shares
+one occurrence. The summary holds the company, the server and the command to
+run. Delivery follows explicit operator attention.
+
+<!-- /planned:company-mcp-oauth -->
+
 ### Feedback digest attention
 
 For its own digest the focused curator uses the reference-only form

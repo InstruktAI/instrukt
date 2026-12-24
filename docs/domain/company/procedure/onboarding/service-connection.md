@@ -156,6 +156,8 @@ gitignored, owner-only `secrets.env` on this computer.
       **(platform operator only)**.
    3. Open server for a server that needs no login.
 
+<!-- planned-change:company-mcp-oauth -->
+
    **Caller patch boundaries:**
    - **Company-bound admin caller:** keep patches to plain YAML (no YAML tags, no
      `${NAME}` secret references) under `mcp.<server>` (setting only `url`,
@@ -167,6 +169,23 @@ gitignored, owner-only `secrets.env` on this computer.
      `sign_in.identity` (even as `null`), and never change `url` on an existing
      server that carries any of those fields — route those operator-only
      changes to the platform operator.
+
+<!-- change:company-mcp-oauth -->
+
+   **Caller patch boundaries:**
+   - **Company-bound admin caller:** keep patches to plain YAML (no YAML tags, no
+     `${NAME}` secret references) under `mcp.<server>` (setting only `url`,
+     `description`, `speaker_login: sign-in`, and
+     `sign_in.{mode, scopes, client_ref, accept_return_without_issuer}`, or
+     `null` to remove a server), `timezone`, and `procedures.<key>` (for chosen
+     out-of-the-box or company-owned routines in Step 11). Never set `login`,
+     `credential`, `speaker_login: stored`, `sign_in.client`,
+     `sign_in.identity`, or `sign_in.company_account` (even as `null`), and
+     never change `url` on an existing server that carries any of those fields —
+     route those operator-only changes to the platform operator.
+
+<!-- /planned-change:company-mcp-oauth -->
+
    - **Platform operator:** where a server is already declared under another
      choice, the patch also removes the keys the new choice does not take with
      a `null`.
@@ -175,6 +194,8 @@ gitignored, owner-only `secrets.env` on this computer.
    sign-in that requires accepting an exposure (`accept_return_without_issuer:
    true`) is declared only once the operator/admin, told what the exposure is,
    accepts it (`general/policy/leadership`).
+<!-- planned-change:company-mcp-oauth -->
+
 7. **Complete one-time vendor admin approval and any host/company secrets.**
    - **Host/company secrets (platform operator only):** store values only via
      `instrukt secrets set` (without `--company` for host `mcp_clients`, or
@@ -186,6 +207,31 @@ gitignored, owner-only `secrets.env` on this computer.
      one-time vendor administrator approval it names (such as trusting a shared
      OAuth Client ID in the company's workspace admin console) so people do not
      hit unverified-app or policy blocks on their one-time sign-in.
+
+<!-- change:company-mcp-oauth -->
+
+   **The company's own login (platform operator only):** work that runs with
+   nobody asking needs one. For a service with OAuth sign-in, declare
+   `sign_in.company_account` with the operational account the company
+   designated, beside `speaker_login: sign-in` where people use the service
+   too. Who that account is and what it may reach at the service is the
+   company owner's decision, taken before it is declared. Give it the rights
+   the routines need and no more. For a service without OAuth sign-in,
+   declare a company `login`.
+7. **Complete one-time vendor admin approval and any host/company secrets.**
+   - **Host/company secrets (platform operator only):** store values only via
+     `instrukt secrets set` (without `--company` for host `mcp_clients`, or
+     with `--company <name>` for company-only secrets) from `--from-file` or
+     redirected stdin; never ask for secrets in conversation, commit them, or
+     print them.
+   - **Vendor-specific admin approval:** where a service has a guide under
+     `company/procedure/onboarding/services/overview`, complete any
+     one-time vendor administrator approval it names (such as trusting a shared
+     OAuth Client ID in the company's workspace admin console) so people do not
+     hit unverified-app or policy blocks on their one-time sign-in.
+
+<!-- /planned-change:company-mcp-oauth -->
+
 8. **Validate the home.** In the authoring worktree, run `instrukt config
    validate --company <name>`. Validation checks the worktree's configuration
    and rendered `AGENTS.md` against this computer's company secrets; it never
@@ -201,6 +247,8 @@ gitignored, owner-only `secrets.env` on this computer.
    serving checkout. The runner admits company configuration strictly from
    committed `main`; wait for integration (or report the open PR to the admin
    for merge) before running live proof.
+<!-- planned-change:company-mcp-oauth -->
+
 10. **Prove what can be proven.** Once the declaration is integrated on `main`:
     - **Platform operator (outside any session):** run
       `instrukt mcp list --company <name>` and, where a company login or open
@@ -208,6 +256,23 @@ gitignored, owner-only `secrets.env` on this computer.
       returned catalog proves the address and non-speaker login; a server whose
       calls carry only a speaker's login is proven by that person's first
       request to the company's agent.
+
+<!-- change:company-mcp-oauth -->
+
+10. **Prove what can be proven.** Once the declaration is integrated on `main`:
+    - **Platform operator (outside any session):** run
+      `instrukt mcp list --company <name>` and, where a company login or open
+      access exists, `instrukt mcp list-tools <server> --company <name>`. A
+      returned catalog proves the address and non-speaker login. For a server
+      with `sign_in.company_account`, first request the company's link with
+      `instrukt mcp sign-in` (`-h` for its company form) and pass it to the
+      person holding that account, or have it sent to them; `instrukt mcp
+      list --company <name>` shows when the company is signed in. A server whose
+      calls carry only a speaker's login is proven by that person's first
+      request to the company's agent.
+
+<!-- /planned-change:company-mcp-oauth -->
+
     - **Company-bound admin caller:** run `instrukt mcp list`. Running
       `instrukt mcp list-tools <server>` inside that conversation carries the
       admin's own speaker login (starting a one-time sign-in for the admin on a
@@ -216,6 +281,8 @@ gitignored, owner-only `secrets.env` on this computer.
 
     Call a declaration connected only on a returned catalog or proven tool call
     (`general/principle/grounding`).
+<!-- planned-change:company-mcp-oauth -->
+
 11. **Offer ready-to-enable service routines.** After connecting a service
     whose domain is published on this computer, query the deterministic
     published procedure catalog with
@@ -235,6 +302,31 @@ gitignored, owner-only `secrets.env` on this computer.
     the box, or layering a `visibility: local` override under
     `docs/project/procedure/` when custom rules are requested), validate, and
     commit the change through Step 8–9's worktree flow.
+
+<!-- change:company-mcp-oauth -->
+
+11. **Offer ready-to-enable service routines.** After connecting a service
+    whose domain is published on this computer, query the deterministic
+    published procedure catalog with
+    `instrukt docs index --areas procedure --domain <service-domain>` (or
+    `instrukt docs index --areas procedure` to check available domains). When
+    ready-to-enable routines exist (including any carrying advisory
+    `default_schedule` / `default_catch_up` or `default_subscriptions`
+    metadata), present them in plain business words with their safe default
+    cadences or event triggers and note clearly that unattended automated
+    routines use the company's own login (step 6) rather than a person's
+    sign-in (`speaker_login: sign-in`). Never pre-activate routines
+    automatically; if the operator or verified administrator chooses any
+    routines, inspect `instrukt config schema --company <name> procedures`,
+    patch `timezone` (when needed) and the chosen `procedures.<key>` entries
+    via `instrukt config patch --company <name>` (pointing
+    `procedures.<key>.procedure` directly at the shared domain procedure out of
+    the box, or layering a `visibility: local` override under
+    `docs/project/procedure/` when custom rules are requested), validate, and
+    commit the change through Step 8–9's worktree flow.
+
+<!-- /planned-change:company-mcp-oauth -->
+
 12. **Report.** Give each service with its outcome: connected, with the
     server's name and the number of tools listed; declared and awaiting a
     person's first request (or awaiting one-time vendor admin trust), with how
@@ -274,6 +366,18 @@ gitignored, owner-only `secrets.env` on this computer.
   --company <name> --email <address> <server>` (`instrukt mcp sign-out -h`),
   and the person's next request signs them in again. What a login may do is
   the service's to grant.
+<!-- planned:company-mcp-oauth -->
+
+- **The company's own sign-in is needed again.** The operator is asked for
+  attention with the command to run. Request a new link with it and have the
+  designated account sign in. Where the last attempt used another account,
+  `instrukt mcp list --company <name>` says so.
+- **The company's designated account changes.** Declare the new account through
+  steps 5 to 9 and request a link for it. The earlier account's login is no
+  longer used.
+
+<!-- /planned:company-mcp-oauth -->
+
 - **A service no longer answers as the company.** Run steps 3 to 10 for that
   service: its documentation may name a new address or way to log in.
 

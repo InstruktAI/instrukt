@@ -215,6 +215,19 @@ a longer wait ends with a new client (Recovery).
    not yet proven with instrukt; step 12 proves it. Apply any further
    requirement `discover` reports, run `instrukt mcp check-ingress`, and
    validate the home.
+<!-- planned:company-mcp-oauth -->
+
+   **Work that runs with nobody asking.** Where the agreement includes such
+   work for a service, also declare `sign_in.company_account` with the
+   Workspace account the company owner designated for it. It is an account of
+   the company's organization used for operations, so that the work depends on
+   no colleague's account. The same client, scopes and return address serve
+   it. Request its link per
+   `company/procedure/onboarding/service-connection` once steps 10 and 11 are
+   done, one per server.
+
+<!-- /planned:company-mcp-oauth -->
+
 10. **Have the return addresses registered.** Run `instrukt mcp clients
     --company <company>`, which gives one return address for each declared
     server. Give the person from step 6 each address and lead them to add all
@@ -336,6 +349,15 @@ a longer wait ends with a new client (Recovery).
   `company/procedure/onboarding/service-connection` (`instrukt mcp sign-out`)
   and have them sign in again with the account matching their canonical
   messaging workspace email.
+<!-- planned:company-mcp-oauth -->
+
+- **The company's own login ended at Google.** Google can end every sign-in an
+  account gave the company's Cloud project at once, for example when its holder
+  removes the app from the account. Request the company's link again for each
+  server that `instrukt mcp list --company <company>` shows as needing one.
+
+<!-- /planned:company-mcp-oauth -->
+
 - **A person can sign in but cannot view or change a file, event or space.**
   Google enforces per-account sharing permissions; route the adjustment to the
   area owner recorded in company knowledge.
