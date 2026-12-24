@@ -161,6 +161,18 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         ],
     );
 
+    // An approval is recorded only under the session that records it.
+    let before_foreign = project.ok(["show", "nested-lists"]);
+    project
+        .env
+        .instrukt(project.repo.path())
+        .env("T3CODE_THREAD_ID", "thread-7")
+        .args(["todo", "stamp", "nested-lists", "--prd-approved"])
+        .args(["--by", "human", "--session", "t3:thread-8"])
+        .assert()
+        .failure();
+    assert_eq!(project.ok(["show", "nested-lists"]), before_foreign);
+
     let approved = project.ok_as(
         "thread-7",
         [

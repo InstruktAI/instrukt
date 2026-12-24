@@ -71,7 +71,7 @@ the report names no commit and shows the order as unknown. Missing evidence and 
 on a comparison.
 
 Human acts stand outside the model dimension: each window has a row of its
-own for them. A human approval given with `--session` is attributed to the
+own for them. A human approval recorded from a session is attributed to the
 human, not to that session's model, and adds no unknown-model limitation.
 
 The flavor’s activatable `sdlc/procedure/eval-report` runs the command, opens
