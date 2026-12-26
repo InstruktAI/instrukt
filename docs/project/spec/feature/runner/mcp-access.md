@@ -17,6 +17,13 @@ obtained once in the person's or operator's own browser when a call first needs
 it; instrukt keeps that login encrypted at rest and renews it itself for as
 long as the server lets it.
 
+
+A company's own login is a stored value or a signed-in login. For a signed-in
+one an administrator requests a link once, the company's designated account
+signs in through it, and work that runs with nobody asking uses that login and
+keeps it renewed.
+
+
 ## Canonical fields
 
 ### Declaration
@@ -40,23 +47,26 @@ mcp:
         email_field: message
 ```
 
+
 | Field | Contract |
 | --- | --- |
 | `mcp.<name>` | The server's name, following the grammar of a project slug. Declared in the global layer for the computer, or in a company home for work done for that company. |
 | `url` | The server's network address. Required. It is an `https` address, or an `http` address on this computer's loopback; any other address is a validation finding, because a login would cross the network unprotected. |
 | `description` | One line saying what the server is for; `list` shows it. Required. A description that spans lines is a validation finding. |
-| `allow_in_jail` | Company home only, optional, `true` or `false` (the default): explicit opt-in permitting jailed stranger-facing procedures to invoke tools on this server through the guest command proxy (`project/instrukt/spec/feature/runner/procedure-isolation`). Servers omitting `allow_in_jail` or setting `false` are refused in jailed turns. Setting `allow_in_jail: true` requires a company `login` or an open server (never `credential` or `speaker_login: sign-in` without `login`). |
+| `allow_in_jail` | Company home only, optional, `true` or `false` (the default): explicit opt-in permitting jailed stranger-facing procedures to invoke tools on this server through the guest command proxy (`project/instrukt/spec/feature/runner/procedure-isolation`). Servers omitting `allow_in_jail` or setting `false` are refused in jailed turns. Setting `allow_in_jail: true` requires a company `login` or an open server (never `credential`, `speaker_login: sign-in` or `sign_in.company_account` without `login`). |
 | `speaker_login` | Company home only: how a speaker's login is obtained. `stored`, the default: the value stored for the speaker's member entry under `credential`. `sign-in`: the speaker signs in to the server once, and instrukt keeps that login (see Sign-in). |
 | `credential` | Company home only, with `speaker_login: stored`: the name under `members.<member>.credentials` whose value a speaker's call carries (`project/instrukt/spec/feature/configuration/company-homes`). |
-| `login` | A `${NAME}` reference, never a literal value. In a company home it is the company's own service login, references that home's secrets file, may stand alone for host-side company capabilities (such as `email_responders` or `helpdesk.customer_lookup`) without setting `credential`, `speaker_login: sign-in`, or `allow_in_jail: true`, and is carried only by a call with no speaker (or by an admitted jailed turn when `allow_in_jail: true`); it is a stored value whatever `speaker_login` says. In the global layer it is the machine's own static login, references the machine's secrets file, and is mutually exclusive with `sign_in`. |
-| `sign_in` | In a company home with `speaker_login: sign-in`, or directly in the global layer (mutually exclusive with `login`): enables and configures interactive OAuth browser sign-in (see Sign-in). Declaring `sign_in` on a global server marks it authenticated (not open), so it is never offered to company sessions. |
+| `login` | A `${NAME}` reference, never a literal value. In a company home it is the company's own service login, references that home's secrets file, may stand alone for host-side company capabilities (such as `email_responders` or `helpdesk.customer_lookup`) without setting `credential`, `speaker_login: sign-in`, or `allow_in_jail: true`, and is carried only by a call with no speaker (or by an admitted jailed turn when `allow_in_jail: true`); it is a stored value whatever `speaker_login` says, and is mutually exclusive with `sign_in.company_account`. In the global layer it is the machine's own static login, references the machine's secrets file, and is mutually exclusive with `sign_in`. |
+| `sign_in` | In a company home with `speaker_login: sign-in`, `sign_in.company_account` or both, or directly in the global layer (mutually exclusive with `login`): enables and configures interactive OAuth browser sign-in (see Sign-in). Declaring `sign_in` on a global server marks it authenticated (not open), so it is never offered to company sessions. |
 | `sign_in.mode` | Under `sign_in`, optional: `authorization-code`, the default and only mode: interactive browser sign-in. |
+| `sign_in.company_account` | Company home only, optional: the email address of the account that signs in for the company itself. Declaring it makes the company's own login a signed-in one (see A company's own sign-in). It stands with or without `speaker_login: sign-in`, which decides how members sign in. |
 | `sign_in.scopes` | Under `sign_in`, optional: the scopes a sign-in asks for. Without it the scopes follow the MCP authorization specification's scope selection: those the server names when it refuses a call without a login, otherwise those its resource metadata lists, otherwise none. |
 | `sign_in.client_ref` | Required for global `sign_in`, optional for company sign-in: the key name of a reusable host-level OAuth client declared under global `mcp_clients.<name>` (`~/.instrukt/instrukt.yaml`). Mutually exclusive with `sign_in.client`. Shares one host-level registration and return address across the host and every company that references it, without exposing the host's secrets to any company home. |
-| `sign_in.client.id`, `sign_in.client.secret` | Company home only, with `speaker_login: sign-in`, optional: references into the company home's secrets file to a client registered with the authorization server beforehand. `id` is required when `client` is declared; `secret` only for a client that has one. Mutually exclusive with `sign_in.client_ref`. Without `client_ref` or `client`, instrukt registers its own client dynamically where the server offers registration (see Registrations). |
+| `sign_in.client.id`, `sign_in.client.secret` | Company home only, optional: references into the company home's secrets file to a client registered with the authorization server beforehand. `id` is required when `client` is declared; `secret` only for a client that has one. Mutually exclusive with `sign_in.client_ref`. Without `client_ref` or `client`, instrukt registers its own client dynamically where the server offers registration (see Registrations). |
 | `sign_in.client.signed_return` | With `sign_in.client`, optional, `true` or `false` (the default): the operator's statement that the declared client is registered with the authorization server for the `code id_token` response type, so that its registration permits the signed return (see The signed return). instrukt cannot read a client's registration at the authorization server; it relies on this statement. |
 | `sign_in.accept_return_without_issuer` | Under `sign_in`, optional, `true` or `false` (the default): the operator's acceptance of a return that does not name its issuer, for a server whose authorization server does not announce that it names itself on the return (see The return path and the issuer). |
-| `sign_in.identity.url`, `sign_in.identity.email_field` | Company home only, with `speaker_login: sign-in`, optional, together: a request that answers who signed in, for a server whose authorization server is no OpenID Provider. `url` is an absolute `https` address without credentials or fragment, which the operator trusts to receive this server's tokens; instrukt sends a `GET` to it with the new access token and reads the email address from `email_field`, a dot-separated path into the JSON answer. |
+| `sign_in.identity.url`, `sign_in.identity.email_field` | Company home only, optional, together: a request that answers who signed in, for a server whose authorization server is no OpenID Provider. `url` is an absolute `https` address without credentials or fragment, which the operator trusts to receive this server's tokens; instrukt sends a `GET` to it with the new access token and reads the email address from `email_field`, a dot-separated path into the JSON answer. |
+
 
 Global `mcp_clients.<name>` (declared only in `~/.instrukt/instrukt.yaml`) holds
 reusable host-level OAuth clients whose `issuer` (required authorization server
@@ -89,16 +99,19 @@ name for that company's work.
 A shared company API key impersonating arbitrary users is not supported;
 `speaker_login` takes only `stored` or `sign-in`.
 
+
 These are validation findings naming the server and the field: an unknown
 field; a literal `login`, `mcp_clients` or client value; `allow_in_jail`,
-`speaker_login`, `credential`, `sign_in.client` or `sign_in.identity` outside
-a company home; a non-boolean `allow_in_jail`; `allow_in_jail: true` combined
-with `credential` or `speaker_login: sign-in` without a company `login`;
+`speaker_login`, `credential`, `sign_in.client`, `sign_in.identity` or
+`sign_in.company_account` outside a company home; a non-boolean `allow_in_jail`; `allow_in_jail: true` combined
+with `credential`, `speaker_login: sign-in` or `sign_in.company_account`
+without a company `login`; `sign_in.company_account` together with `login`; a
+`sign_in.company_account` that is not one email address;
 global `sign_in` without `client_ref`;
 `login` and `sign_in` set together in the global layer; `mcp_clients` outside
 the global layer; `speaker_login: stored` without `credential`;
-`speaker_login: sign-in` together with `credential`; `sign_in` without
-`speaker_login: sign-in` in a company home; both `sign_in.client` and
+`speaker_login: sign-in` together with `credential`; `sign_in` with neither
+`speaker_login: sign-in` nor `sign_in.company_account` in a company home; both `sign_in.client` and
 `sign_in.client_ref` set together; `sign_in.client_ref` naming no declared
 global `mcp_clients.<name>` key (in either a company home or the global layer);
 `sign_in.mode` other than `authorization-code`; `sign_in.client` without `id`;
@@ -107,6 +120,7 @@ an `accept_return_without_issuer`, a client's `signed_return` or a
 the two `sign_in.identity` fields without the other; an identity `url` that is
 not an absolute `https` address or carries credentials or a fragment; and a
 missing `url` or `description`.
+
 
 ### Whose declarations a call sees
 
@@ -127,6 +141,13 @@ access nor gives a session a company, a role or a login
 conversation whose runtime binding is already recorded before its conversation
 record settles still fails closed through the company speaker lookup before
 any secret is read or any server contacted (`project/instrukt/spec/domain/company`).
+
+
+Three commands also take `--company` from a session without a company
+assignment: `list`, and the request and the removal of a company's own login
+(see A company's own sign-in). They show or settle that company's connection
+and carry no login to a server.
+
 
 ### The login a call carries
 
@@ -158,19 +179,23 @@ address no member lists, has no member entry. A speaker's signed-in login is
 kept for the company, the speaker's address and the server; no member entry is
 needed for it.
 
+
 | Declaration | Speaker | Login |
 | --- | --- | --- |
 | Open, machine-wide or a company's | Any, or none | None. |
 | A company's, `stored` with `credential` | A speaker whose member entry holds that credential | That member's credential. |
 | A company's, `stored` with `credential` | A speaker with no member entry, or whose entry lacks it | The call is refused naming the speaker and the missing credential. |
-| A company's, with `login` only (no `credential`, no `sign-in`) | Any speaker | The call is refused naming the server because it carries no speaker login. |
+| A company's, with only a login of the company's own (no `credential`, no `speaker_login: sign-in`) | Any speaker | The call is refused naming the server because it carries no speaker login. |
 | A company's, `sign-in` | A speaker with a usable login for the server | That login, renewed first when it runs out. |
 | A company's, `sign-in` | A speaker with no usable login for the server | A sign-in starts, and the call waits for it. |
 | A company's, `sign-in` | A speaker recorded without an email address | The call is refused naming the speaker and the missing address. |
 | A company's, with `login` | None | The company's `login`. |
-| A company's, without `login` | None | The call is refused naming the server and the missing company login. |
+| A company's, with `sign_in.company_account` and a usable company login | None | That login, renewed first when it runs out. |
+| A company's, with `sign_in.company_account` and no usable company login | None | The call is refused naming the company, the server and the command that requests a sign-in. No sign-in starts. |
+| A company's, with neither `login` nor `sign_in.company_account` | None | The call is refused naming the server and the missing company login. |
 | Machine-wide, with `login` | None: it is offered to no session that has a speaker | The machine's `login`. |
 | Machine-wide, with `sign_in` | None: it is offered to no session that has a speaker | The machine operator's signed-in login, renewed first when it runs out; when none is usable, a sign-in starts and its link is presented directly on the command surface. |
+
 
 A call that has a speaker never carries a company's or the machine's login. A
 stored value is sent as the request's `Authorization` header; a signed-in login
@@ -408,6 +433,89 @@ never read or messaged by any company connector worker):
   If the state key is unavailable or cannot decrypt the login, access
   fails closed. The operator can clear the affected server's login even when
   unreadable and sign in again with a working key.
+
+
+#### A company's own sign-in
+
+A server that declares `sign_in.company_account` has a login that belongs to
+the company itself. It is kept for the company and the server, apart from the
+machine operator's login and from every member's, that of a member with the
+same address included. Only a call with no speaker carries it. What this
+document says of a company's sign-ins and logins holds for it, with the
+company in the place of the person, except as follows. Installation counts the
+server as one declared with sign-in
+(`project/instrukt/spec/feature/runner/module-installation`).
+
+**Requesting.** `instrukt mcp sign-in <name> --company <company>
+--company-login` presents a single-use link where the command was given and
+returns. With `--connector <connector> --to <email>` the link goes to that
+member's direct messages instead, and the command says only that it was sent.
+Whoever requests the link, receives it or opens it, the account that signs in
+decides whether the login is kept. The link works for one day, and a new
+request replaces one still open. When the company is signed in, or a return is
+being completed, the command says so and makes no link.
+
+**Who requests, ends and inspects it.** The administrator of the environment
+that holds the company home: outside any session, in a session without a
+company assignment, or in a session of that company while it serves no speaker.
+While a member is being served, the request and the removal are refused,
+workspace administrators included, naming this door; a failed speaker lookup
+refuses them too. `list` then shows the member's servers without the state of
+the company's own login. A session of another company is refused.
+
+**The account.** At an OpenID Provider the link names the declared account
+(`login_hint`) and asks for consent (`prompt=consent`), so that the right
+account is offered and signing in again yields a renewable login. The login is
+kept only when the address established under Exchange and who signed in equals
+the declared account, without regard to case. Another account closes the
+sign-in as `refused` and nothing of it is kept. An answer that limits the
+access token's life and carries no refresh token closes it as `failed`, naming
+the missing offline access: such a login could not serve unattended work. A
+link answers to the account it was made for. When another account is declared
+before its return is exchanged, the sign-in closes as `cancelled` and its code
+is never exchanged.
+
+**Completion.** No call waits for this sign-in. The computer's runner
+completes it after the command has returned; a later command that needs the
+login completes a return it finds waiting.
+
+**Use and renewal.** Where a member's call starts a sign-in because a login is
+missing, was removed or can no longer be renewed, a call for the company is
+refused. It uses no other credential and makes no link. A login accepted for
+another account than the one now declared is unusable, as one issued for
+another `url` is.
+
+**Asking for consent.** When a session's call is refused because the company
+has no usable login, the runner asks for operator attention once
+(`project/instrukt/spec/feature/runner/anomaly-notification`), naming the
+company, the server and the command. One need lasts from the last completed
+sign-in until the next one: further refused calls, new links and links that
+were given up ask nothing more. A renewal that fails while the login is kept
+asks for nothing.
+
+**Status.** For such a server `instrukt mcp list` shows one of: signed in, with
+the account, when it signed in and when it was last renewed; a sign-in
+pending, with when its link expires; or a sign-in needed, with the command. It
+also shows how the latest sign-in ended when that one did not complete.
+
+**Ending.** `instrukt mcp sign-out --company <company> --company-login
+[<name>]` removes the company's own login and open sign-in for one server, or
+for all, whether or not the server is still declared. Members' logins stay.
+
+A sign-in sent with `--to` is told to its recipient, `<account>` being the
+declared account:
+
+| When | Text |
+| --- | --- |
+| The sign-in starts | `Connect <company> to <name> here. Sign in with <account>. The link works for one day: <link>` |
+| It completes | `<company> is now connected to <name>.` |
+| Another account signed in | `That sign-in to <name> was not with <account> and was not kept.` |
+| It closed as `declined` or `failed` | `Connecting <company> to <name> did not complete: <error code>.` |
+
+Jailed turns, `email_responders` and `helpdesk.customer_lookup` take a stored
+company `login` or, where their own contract admits one, an open server. They
+never use this login.
+
 
 #### The link
 
@@ -671,6 +779,23 @@ A revocation request names the kind of token it carries (`token_type_hint`:
 successful answer is not taken as proof that the token no longer works, and a
 failed one does not keep a removed login.
 
+
+An authorization server can answer one revocation by ending everything the
+same account granted, for other clients of the same provider project too. No
+client identifier shows which clients share a project. So two logins on this
+computer count as sharing a grant when they have the same authorization server
+and the same account, whatever their clients are. An unknown account counts as
+the same, as the machine operator's is. A sign-in whose return is being
+exchanged counts as a login. What was obtained for a company's own login, kept
+or rejected, is discarded without a revocation request while it shares a grant
+with any other login kept here, and so is any other login while it shares one
+with a company's own. A rejected token is judged by the account it was found to
+belong to, not by the account expected. When the other logins cannot be read,
+no request is sent. A command that ends a login this way says that the
+authorization server was not asked and that the account's holder can end the
+access there.
+
+
 #### Ending a login
 
 | Who | Does |
@@ -720,6 +845,7 @@ otherwise; it is sent as plain text.
 
 ### What the caller identity establishes
 
+
 The caller identity is the runtime's statement of which session a process
 belongs to, and instrukt does not authenticate a caller beyond it. Every
 process of the same operating-system user is trusted: a caller presenting
@@ -730,7 +856,9 @@ confinement between companies is provided by hosting each company in its own
 isolated Linux guest holding no other company's home, logins, or sessions
 (`project/instrukt/design/architecture/company-hosting`). Inside one
 company's environment, every process is trusted alike. The `--company` path is
-the local operator's.
+the local operator's, and for a company's own login that of the environment's
+administrative sessions too (see A company's own sign-in).
+
 
 ### Commands
 
@@ -746,6 +874,16 @@ the local operator's.
 | `instrukt mcp sign-out [<name>]` in a company session | Removes the speaker's signed-in login for that server, or for every server of the company. Refused when the company session has no speaker. |
 | `instrukt mcp sign-out <name>` in machine scope, without company or email selectors | Clears the operator's login and pending sign-in for that machine-wide server, whether invoked directly or through a session. A server name is required. |
 | `instrukt mcp sign-out --company <company> --email <address> [<name>]` | The local operator's, outside any session: removes that person's signed-in logins and open sign-ins for the company, for one server or all. |
+
+
+For a company's own login (see A company's own sign-in):
+
+| Command | Does |
+| --- | --- |
+| `instrukt mcp list --company <company>` | Also shows the state of each signed-in company login and the command that settles it. |
+| `instrukt mcp sign-in <name> --company <company> --company-login [--connector <connector> --to <email>]` | Requests a link for the company's designated account and presents it, or sends it to that member. |
+| `instrukt mcp sign-out --company <company> --company-login [<name>]` | Removes the company's own signed-in login and open sign-in, for one server or all. |
+
 
 - `list` and `list-tools` accept `--json`.
 - `list-tools` carries the login a call to that server would carry and is
@@ -1011,6 +1149,46 @@ But when the member lost the link and it is sent again
 Then a fresh link arrives and the earlier one no longer signs them in
 ```
 
+
+### UC-MA24: Connect a company to a service for work nobody asks for
+
+```gherkin
+Given an administrator has declared the account that signs in to a service for a company
+When the administrator requests the company's sign-in link for that service
+Then a single-use link is presented to them, or reaches the member they name in a direct message
+When someone signs in through it with the declared account after the command has ended
+Then the service shows as signed in for the company, with that account
+And the company's unattended work reaches the service under that login
+But when another account signs in through the link
+Then nothing is kept, and the status says that the account was not the declared one
+And the account's own sign-in to the company's services keeps working
+```
+
+### UC-MA25: Keep a company's unattended work connected
+
+```gherkin
+Given a company's designated account has signed in to a service
+When the login runs out and unattended work calls a tool of that service
+Then instrukt renews the login and the call reaches the service with nobody involved
+But when the login can no longer be renewed
+Then the call is refused and no other login is used
+And the operator is asked for attention once, with the command that requests a new link
+When the designated account signs in through the new link
+Then unattended work reaches the service again
+```
+
+### UC-MA26: End a company's own login and leave the others
+
+```gherkin
+Given a company's designated account has signed in to two services
+And a member with that same address has signed in to them personally
+When the administrator ends the company's own login for one service
+Then the company's unattended work is refused at that service
+And the company's other login and the member's logins keep working
+And no other company's login is touched
+```
+
+
 ## Known caveats
 
 - Only servers reached over the network are supported. A server that runs as a
@@ -1090,6 +1268,17 @@ Then a fresh link arrives and the earlier one no longer signs them in
   `project/instrukt/spec/feature/configuration/roles-and-capabilities`
   use the operator's scopes until sign-out or revocation. The machine home
   has one operator, so there is no speaker email to match.
+
+
+- instrukt knows only the logins kept on its own computer. Where an
+  authorization server ends all of an account's grants at once, ending a
+  company's own login can end one the same account gave the same client, or
+  another client of the same provider project, elsewhere. An operational
+  account and client used by one environment avoid it.
+- A company's own login discarded without a revocation request stays valid at
+  the authorization server until it lapses there or the account's holder ends
+  it.
+
 
 ## See Also
 

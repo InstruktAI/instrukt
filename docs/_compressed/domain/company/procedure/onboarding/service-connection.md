@@ -1,6 +1,6 @@
 ---
-source_sha256: e37a138a43a4054ec9ecf1b42b787d95e3279790dd2feb621ee648bbeebc332f
-model: gemini-4-neon
+source_sha256: d1e1989f0a72149e6f8ee2de220e4c66761d73ba25a11fe88b7f9af6e37d51bb
+model: claude-opus-5-6
 ---
 ## Required reads
 - [general/policy/commits](../../../general/policy/commits.md)
@@ -42,9 +42,12 @@ model: gemini-4-neon
   2. `speaker_login: stored` only without OAuth sign-in, operator only.
   3. Open server if no login needed.
 - MUST company-bound admin caller patch only plain YAML (no YAML tags, no `${NAME}` secret references) under `mcp.<server>` (`url`, `description`, `speaker_login: sign-in`, `sign_in.{mode, scopes, client_ref, accept_return_without_issuer}` | `null` to remove server), `timezone`, and `procedures.<key>` (for chosen routines in step 11).
-- NEVER company-bound admin caller set `login`, `credential`, `speaker_login: stored`, `sign_in.client`, `sign_in.identity` even as `null`, nor change `url` of existing server carrying any of these fields; operator-only -> route to platform operator.
+- NEVER company-bound admin caller set `login`, `credential`, `speaker_login: stored`, `sign_in.client`, `sign_in.identity`, `sign_in.company_account` even as `null`, nor change `url` of existing server carrying any of these fields; operator-only -> route to platform operator.
 - MUST operator changing existing choice remove keys new choice does not take via `null`.
 - MUST apply `instrukt config patch --company <name> --revision <rev>`; declare exposure `accept_return_without_issuer: true` only after operator/admin informed of exposure accepts it (`general/policy/leadership`).
+- company's own login (platform operator only) = what work that runs with nobody asking needs.
+- MUST for service with OAuth sign-in declare `sign_in.company_account` with operational account the company designated, beside `speaker_login: sign-in` where people use the service too; without OAuth sign-in declare company `login`.
+- who that account is and what it may reach at service = company owner's decision, taken before it is declared; MUST give it the rights routines need and no more.
 7. Complete one-time vendor admin approval and secrets
 - MUST operator only store host/company values via `instrukt secrets set` (without `--company` for host `mcp_clients`, with `--company <name>` for company-only) from `--from-file` or redirected stdin; NEVER ask in conversation, commit or print.
 - MUST complete any one-time vendor admin approval named in service guide under `company/procedure/onboarding/services/overview` -- avoid unverified-app/policy blocks on one-time sign-in.
@@ -54,11 +57,11 @@ model: gemini-4-neon
 - `instrukt config patch --company <name>` writes config only and runs no git commands.
 - MUST once validation (step 8) succeeds stage and commit worktree changes via `instrukt repo commit` (`pre-commit` renders/stages `AGENTS.md`; use `--exempt` for validated config-only commits per `general/policy/commits`, normal review when paired with `docs/`), push branch, and open PR for integration onto `main` -- NEVER commit or push directly to `main` in serving checkout; runner admits company config strictly from committed `main`, wait for integration (or report open PR to admin for merge) before live proof.
 10. Prove
-- MUST once integrated on `main`: operator outside session runs `instrukt mcp list --company <name>` and if company login or open access exists `instrukt mcp list-tools <server> --company <name>`; returned catalog proves address and non-speaker login; speaker-only server proven by person's first request to company agent.
+- MUST once integrated on `main`: operator outside session runs `instrukt mcp list --company <name>` and if company login or open access exists `instrukt mcp list-tools <server> --company <name>`; returned catalog proves address and non-speaker login; server with `sign_in.company_account` -> first request company's link with `instrukt mcp sign-in` (`-h` for its company form), pass it to person holding that account | have it sent to them, `instrukt mcp list` for that company shows when it is signed in; speaker-only server proven by person's first request to company agent.
 - MUST company-bound admin caller run `instrukt mcp list`; `instrukt mcp list-tools <server>` in that conversation carries admin's own speaker login (one-time sign-in for admin on `speaker_login: sign-in`), proves address and admin access, never company login.
 - MUST call declaration connected only on returned catalog or proven tool call (`general/principle/grounding`).
 11. Offer ready-to-enable service routines
-- MUST after connecting service whose domain is published on this computer query deterministic catalog via `instrukt docs index --areas procedure --domain <service-domain>` (or `instrukt docs index --areas procedure` to check available domains); when ready-to-enable routines exist (including advisory `default_schedule` / `default_catch_up` or `default_subscriptions` metadata), present in plain business words with safe default cadences or event triggers and note clearly unattended automated routines require company-scoped service credentials rather than personal browser sign-in (`speaker_login: sign-in`).
+- MUST after connecting service whose domain is published on this computer query deterministic catalog via `instrukt docs index --areas procedure --domain <service-domain>` (or `instrukt docs index --areas procedure` to check available domains); when ready-to-enable routines exist (including advisory `default_schedule` / `default_catch_up` or `default_subscriptions` metadata), present in plain business words with safe default cadences or event triggers and note clearly unattended automated routines use company's own login (step 6) rather than a person's sign-in (`speaker_login: sign-in`).
 - NEVER pre-activate routines automatically; if operator or verified admin chooses any routines, inspect `instrukt config schema --company <name> procedures`, patch `timezone` (when needed) and chosen `procedures.<key>` entries via `instrukt config patch --company <name>` (pointing `procedures.<key>.procedure` directly at shared domain procedure out of box or layering `visibility: local` override under `docs/project/procedure/` when custom rules requested), validate, and commit via step 8-9 worktree flow.
 12. Report
 - MUST give each service outcome: connected with server name and tool count | declared awaiting person's first request (or one-time vendor admin trust), with how login obtained | declared unproven with failure as given | not connectable with why, along with any out-of-the-box routines offered or enabled in step 11.
@@ -71,4 +74,6 @@ model: gemini-4-neon
 - MUST call refusal naming missing value/client/acceptance -> store value (step 7) | correct declaration from schema and service docs (steps 4 to 6) | put acceptance to operator (step 6), have operator list again.
 - MUST stored login refusal -> holder gives operator new value (step 7); wrong, expired or insufficient rights.
 - MUST signed-in login refusal -> report service reason as given; never store signed-in login value; person signs out in company agent conversation | operator at own terminal uses `instrukt mcp sign-out --company <name> --email <address> <server>` (`instrukt mcp sign-out -h`); next request signs person in again; login rights granted by service.
+- MUST company's own sign-in needed again (operator is asked for attention with command to run) -> request new link with it, designated account signs in; last attempt used another account -> `instrukt mcp list` for that company says so.
+- MUST company's designated account changes -> declare new account through steps 5 to 9 and request link for it; earlier account's login no longer used.
 - MUST service no longer answers as company -> rerun steps 3 to 10 for service -- docs may name new address/login mode.

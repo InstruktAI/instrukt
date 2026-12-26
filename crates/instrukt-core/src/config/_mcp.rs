@@ -68,6 +68,9 @@ pub struct McpSignIn {
     pub client: Option<SignInClient>,
     pub accept_return_without_issuer: bool,
     pub identity: Option<SignInIdentity>,
+    /// Company home only: the lower-case address of the account that signs in
+    /// for the company itself.
+    pub company_account: Option<String>,
 }
 
 /// One declared MCP server.
@@ -87,7 +90,8 @@ pub struct McpServer {
     /// A `${NAME}` reference: the company's own login in a company home, the
     /// machine's own login in the global layer.
     pub login: Option<String>,
-    /// The operator's sign-in options or those of the company's speakers.
+    /// The sign-in options of the operator, of the company's speakers or of
+    /// the company itself.
     pub sign_in: Option<McpSignIn>,
     /// Company home only: explicit opt-in allowing jailed stranger-facing
     /// procedures to invoke tools on this server through the guest command proxy.
@@ -101,6 +105,11 @@ impl McpServer {
             && self.credential.is_none()
             && self.login.is_none()
             && self.sign_in.is_none()
+    }
+
+    /// The account that signs in for the company itself, where one is declared.
+    pub fn company_account(&self) -> Option<&str> {
+        self.sign_in.as_ref()?.company_account.as_deref()
     }
 }
 
@@ -291,6 +300,10 @@ pub(super) fn check(value: &Value, path: &str, layer: LayerKind, out: &mut Vec<K
         let raw_speaker_login = fields.get("speaker_login").and_then(Value::as_str);
         let is_sign_in = raw_speaker_login == Some("sign-in");
         let is_explicit_stored = raw_speaker_login == Some("stored");
+        let has_company_account = fields
+            .get("sign_in")
+            .and_then(Value::as_mapping)
+            .is_some_and(|sign_in| sign_in.contains_key("company_account"));
 
         if layer == LayerKind::Company && is_explicit_stored && !has_credential {
             out.push(finding(
@@ -376,15 +389,24 @@ pub(super) fn check(value: &Value, path: &str, layer: LayerKind, out: &mut Vec<K
                     format!("server `{name}`: `sign_in` requires the global layer or a company home"),
                 )),
                 "sign_in" => {
-                    if layer == LayerKind::Company && !is_sign_in {
+                    if layer == LayerKind::Company && !is_sign_in && !has_company_account {
                         out.push(finding(
                             &field_at,
                             FindingKind::InvalidValue,
                             format!(
-                                "server `{name}`: `sign_in` requires `speaker_login: sign-in`"
+                                "server `{name}`: `sign_in` requires `speaker_login: sign-in` or `sign_in.company_account`"
                             ),
                         ));
                     } else {
+                        if layer == LayerKind::Company && has_company_account && has_login {
+                            out.push(finding(
+                                &join(&field_at, "company_account"),
+                                FindingKind::InvalidValue,
+                                format!(
+                                    "server `{name}`: the company's own login is either `login` or `sign_in.company_account`"
+                                ),
+                            ));
+                        }
                         if layer == LayerKind::Global && fields.contains_key("login") {
                             out.push(finding(&field_at, FindingKind::InvalidValue, format!("server `{name}`: choose either `login` or `sign_in`")));
                         }
@@ -399,12 +421,14 @@ pub(super) fn check(value: &Value, path: &str, layer: LayerKind, out: &mut Vec<K
                     ),
                 )),
                 "allow_in_jail" => match value.as_bool() {
-                    Some(true) if !has_login && (is_sign_in || has_credential) => {
+                    Some(true)
+                        if !has_login && (is_sign_in || has_credential || has_company_account) =>
+                    {
                         out.push(finding(
                             &field_at,
                             FindingKind::InvalidValue,
                             format!(
-                                "server `{name}`: `allow_in_jail: true` requires a company `login` or an open server; jailed turns cannot use `credential` or `speaker_login: sign-in` without `login`"
+                                "server `{name}`: `allow_in_jail: true` requires a company `login` or an open server; jailed turns cannot use `credential`, `speaker_login: sign-in` or `sign_in.company_account` without `login`"
                             ),
                         ));
                     }
@@ -510,7 +534,7 @@ fn check_sign_in(
                     ));
                 }
             }
-            "client" | "identity" if layer == LayerKind::Global => out.push(finding(
+            "client" | "identity" | "company_account" if layer == LayerKind::Global => out.push(finding(
                 &field_at, FindingKind::NotPermittedInLayer, format!("server `{server}`: `sign_in.{field}` is only available in a company home"),
             )),
             "client" => check_sign_in_client(server, value, &field_at, out),
@@ -526,11 +550,22 @@ fn check_sign_in(
                 }
             }
             "identity" => check_sign_in_identity(server, value, &field_at, out),
+            "company_account" => {
+                if !value.as_str().is_some_and(super::_helpdesk::is_valid_email_addr) {
+                    out.push(finding(
+                        &field_at,
+                        FindingKind::InvalidValue,
+                        format!(
+                            "server `{server}`: `sign_in.company_account` expects the email address of the account that signs in for the company"
+                        ),
+                    ));
+                }
+            }
             _ => out.push(finding(
                 &field_at,
                 FindingKind::UnknownKey,
                 format!(
-                    "server `{server}`: unknown `sign_in` field; `sign_in` takes mode, scopes, client_ref, client, accept_return_without_issuer and identity"
+                    "server `{server}`: unknown `sign_in` field; `sign_in` takes mode, scopes, client_ref, client, accept_return_without_issuer, identity and company_account"
                 ),
             )),
         }
@@ -691,7 +726,7 @@ pub(super) fn check_client_refs(
     }
 }
 
-/// Sign-in options when `speaker_login: sign-in`.
+/// Sign-in options with `speaker_login: sign-in`, `company_account` or both.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CompanySignInWire {
@@ -716,6 +751,9 @@ struct CompanySignInWire {
     /// Identity lookup request for non-OpenID Provider authorization servers.
     #[serde(default)]
     identity: Option<SignInIdentity>,
+    /// Email address of the account that signs in for the company itself, for work nobody is asking for. Mutually exclusive with `login`.
+    #[serde(default)]
+    company_account: Option<String>,
 }
 
 /// Sign in as the machine operator with a host client.
@@ -765,7 +803,7 @@ struct CompanyMcpServerWire {
     /// With `speaker_login: stored`, the credential key under `members.<member>.credentials`.
     #[serde(default)]
     credential: Option<String>,
-    /// Sign-in options when `speaker_login: sign-in`.
+    /// Sign-in options with `speaker_login: sign-in`, `company_account` or both.
     #[serde(default)]
     sign_in: Option<CompanySignInWire>,
     /// Explicit opt-in allowing jailed stranger-facing procedures to reach this server through the guest command proxy.
@@ -831,6 +869,9 @@ impl From<CompanySignInWire> for McpSignIn {
                 url: id.url.trim().to_owned(),
                 email_field: id.email_field.trim().to_owned(),
             }),
+            company_account: wire
+                .company_account
+                .map(|account| account.trim().to_lowercase()),
         }
     }
 }
@@ -847,6 +888,7 @@ impl From<GlobalSignInWire> for McpSignIn {
             client: None,
             accept_return_without_issuer: wire.accept_return_without_issuer,
             identity: None,
+            company_account: None,
         }
     }
 }
@@ -1143,6 +1185,51 @@ mod tests {
                 .is_some_and(crate::config::is_secret_reference)
         );
         assert!(servers[&ProjectSlug::parse("wiki").unwrap()].is_open());
+    }
+
+    #[test]
+    fn a_company_account_stands_with_or_without_member_sign_in() {
+        let yaml = "\
+unattended: {url: 'https://a.example/mcp', description: A, sign_in: {company_account: Ops@Acme.test}}
+both: {url: 'https://b.example/mcp', description: B, speaker_login: sign-in, sign_in: {company_account: ops@acme.test}}
+members: {url: 'https://c.example/mcp', description: C, credential: crm, sign_in: {company_account: ops@acme.test}}
+";
+        assert_eq!(judged(yaml, LayerKind::Company), []);
+        let parsed = servers(
+            Some(&serde_yaml_ng::from_str(yaml).unwrap()),
+            LayerKind::Company,
+        )
+        .unwrap();
+        let unattended = &parsed[&ProjectSlug::parse("unattended").unwrap()];
+        assert_eq!(unattended.company_account(), Some("ops@acme.test"));
+        assert!(!unattended.is_open());
+    }
+
+    #[test]
+    fn a_company_account_is_one_address_in_a_company_home_in_place_of_a_login() {
+        use FindingKind::{InvalidValue, NotPermittedInLayer};
+        assert_eq!(
+            judged(
+                "a: {url: 'https://a.example/mcp', description: A, sign_in: {company_account: ops}}\nb: {url: 'https://b.example/mcp', description: B, login: '${B}', sign_in: {company_account: ops@acme.test}}\nc: {url: 'https://c.example/mcp', description: C, sign_in: {company_account: ops@acme.test}, allow_in_jail: true}\nd: {url: 'https://d.example/mcp', description: D, sign_in: {scopes: [read]}}\n",
+                LayerKind::Company
+            ),
+            [
+                ("mcp.a.sign_in.company_account".to_owned(), InvalidValue),
+                ("mcp.b.sign_in.company_account".to_owned(), InvalidValue),
+                ("mcp.c.allow_in_jail".to_owned(), InvalidValue),
+                ("mcp.d.sign_in".to_owned(), InvalidValue),
+            ]
+        );
+        assert_eq!(
+            judged(
+                "g: {url: 'https://g.example/mcp', description: G, sign_in: {client_ref: g, company_account: ops@acme.test}}\n",
+                LayerKind::Global
+            ),
+            [(
+                "mcp.g.sign_in.company_account".to_owned(),
+                NotPermittedInLayer
+            )]
+        );
     }
 
     #[test]

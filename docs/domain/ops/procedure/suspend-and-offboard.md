@@ -62,6 +62,13 @@ credential remains behind.
      required data exports (including `instrukt helpdesk export` where help-desk
      records exist) through the agreed customer handoff channel, and confirm
      receipt before deletion begins.
+
+   - End the company's own signed-in service logins from its environment with
+     `instrukt mcp sign-out` (`-h` for its company form), and pass on to the
+     customer any account whose access the command says must be ended at the
+     service.
+
+
 2. **Destroy the company VM and local storage.**
    - Delete the company VM and all of its local virtual disks, snapshots, and
      host-side staging files (`general/policy/shared-machine-resources`).

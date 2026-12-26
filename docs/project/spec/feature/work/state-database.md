@@ -813,13 +813,16 @@ is a retired row so its earliest surviving member (`event`, `approval`,
 `waiting` slot, `retry_blocked` flag, acceptance/entry evidence, and `group_id`
 without violating `runtime_input_waiting` or stranding surviving active inputs.
 
+
 **MCP sign-in tables** — The login owner in
 `project/instrukt/spec/domain/runner` supplies the same `(company, person)`
 pair for generations, logins and pending sign-ins. Both fields are empty
-strings for the machine operator. For a company speaker they hold the
-company slug and the lower-case email address. Token encryption authenticates
+strings for the machine operator. For a company's own login they hold the
+company slug and an empty person, and for a company speaker the company slug and
+the lower-case email address. Token encryption authenticates
 that pair together with the server. Sharing a client registration never
 merges those keys.
+
 
 These tables hold credentials. They are written to no file other than this
 database, and their values appear in no log, status or recorded cause.
@@ -863,10 +866,12 @@ advances on removal and survives deletion of the login.
 
 **`mcp_logins`** — one signed-in login. Key: `(company, person, server)`.
 
+
 | Column | Meaning |
 | --- | --- |
 | `resource` | The server's `url` the login was issued for. |
 | `subject` | The verified OpenID Connect `sub` when available, otherwise `NULL`. It identifies the provider account independently of the local login key. |
+| `account` | For a company's own login, the lower-case address of the account it was accepted for; `NULL` for every other login, whose key already names its account or which has none on record. |
 | `return_id` | The registration it was issued to (`mcp_registrations.return_id`, naming its authorization server and client). |
 | `access_token`, `expires_at` | The access token encrypted at rest (`enc:v1:...`, AAD bound to `(company, person, server)`) and when it runs out; `expires_at` is `NULL` when the server gave no lifetime, which means unknown. |
 | `checked` | `1` when the token has passed the checks for its login owner under `project/instrukt/spec/feature/runner/mcp-access`. An accepted machine token has this value on storage. `0` keeps a renewed company token unusable pending its identity check. |
@@ -875,16 +880,19 @@ advances on removal and survives deletion of the login.
 | `signed_in_at`, `renewed_at` | When the person signed in, and when instrukt last renewed it. |
 | `renewing_until` | While a renewal runs, when its claim lapses; `NULL` otherwise. |
 
+
 **`mcp_sign_ins`** — one sign-in. Key: `state_digest`, the SHA-256 digest of
 the state. At most one row per company, person and server is `open` or
 `exchanging`.
+
 
 | Column | Meaning |
 | --- | --- |
 | `company`, `person`, `server` | Whose sign-in it is, and to which server. |
 | `return_id`, `resource`, `scopes` | The registration it uses, and what the link asked for. |
 | `generation` | The generation of that company, person and server when it was made. |
-| `connector`, `conversation`, `message`, `recipient` | The originating company message and the connector identity of the person signing in. `conversation` and `message` are empty strings for a sign-in sent with `--to`, which no message of that person started; all four are for the machine operator. |
+| `connector`, `conversation`, `message`, `recipient` | The originating company message and the connector identity of the person signing in. `conversation` and `message` are empty strings for a sign-in sent with `--to`, which no message of that person started; all four are for the machine operator and for a company's own sign-in presented where it was requested. |
+| `account` | For a company's own sign-in, the lower-case address of the account its link was made for; `NULL` for every other sign-in. |
 | `issuer_proof`, `issuer` | How a return of the sign-in must show the authorization server that issued its code, decided when it started (`project/instrukt/spec/feature/runner/mcp-access`, The return path and the issuer): `named_return` (`iss` on the return, the query), `accepted` (the operator's acceptance, the query) or `signed_return` (the signed return, the fragment); and that authorization server's issuer. Set on every sign-in that is open or being exchanged. |
 | `key_set`, `id_token_algorithms` | For a sign-in that takes a signed return, the address of the key set its issuer's metadata named when it started and the space-separated algorithms that metadata listed for ID tokens that qualify under `project/instrukt/spec/feature/runner/mcp-access` (The signed return); `NULL` otherwise. |
 | `code_verifier`, `nonce` | The PKCE verifier encrypted at rest (`enc:v1:...`, AAD bound to `state_digest`) and, for an OpenID Connect sign-in or one that takes a signed return, the nonce; `NULL` once it is closed. |
@@ -892,6 +900,7 @@ the state. At most one row per company, person and server is `open` or
 | `state` | `open`; `exchanging`, its return claimed; or closed: `completed`, `declined`, `refused`, `failed`, `undelivered`, `expired` or `cancelled`. |
 | `closed_at` | When it closed; `NULL` while `open` or `exchanging`. |
 | `failure` | The cause of its last failed step, without any value of the sign-in; `NULL` once that step succeeds. |
+
 
 **`mcp_sign_in_waiters`** — Only company calls wait. Each owns one
 `(state_digest, waiter)` row with its deadline in `waiting_until` and

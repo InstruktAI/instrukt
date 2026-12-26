@@ -339,6 +339,8 @@ pub(crate) struct PendingSignIn {
     pub connector: String,
     pub conversation: String,
     pub recipient: String,
+    /// The account a company's own link was made for.
+    pub account: Option<String>,
     pub code_verifier: Option<String>,
     pub nonce: Option<String>,
     pub created_at: Timestamp,
@@ -366,6 +368,8 @@ pub(crate) struct NewSignInRow<'a> {
     pub scopes: &'a str,
     pub generation: i64,
     pub speaker: Option<&'a super::Speaker>,
+    /// The account a company's own link is for.
+    pub account: Option<&'a str>,
     pub code_verifier: &'a str,
     pub encrypted_code_verifier: &'a str,
     pub nonce: Option<&'a str>,
@@ -405,8 +409,8 @@ impl PendingSignIn {
             "INSERT INTO mcp_sign_ins
              (state_digest, company, person, server, return_id, resource, scopes, generation,
               connector, conversation, message, recipient, code_verifier, nonce,
-              created_at, expires_at, state, issuer_proof, issuer, key_set, id_token_algorithms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 'open', ?17, ?18, ?19, ?20)",
+              created_at, expires_at, state, issuer_proof, issuer, key_set, id_token_algorithms, account)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 'open', ?17, ?18, ?19, ?20, ?21)",
             params![
                 row.state_digest,
                 row.company,
@@ -428,6 +432,7 @@ impl PendingSignIn {
                 row.pin.issuer(),
                 row.pin.key_set(),
                 row.pin.algorithms_column(),
+                row.account,
             ],
         )
         .map_err(StateDbError::sqlite(path))?;
@@ -440,6 +445,7 @@ impl PendingSignIn {
             connector: connector.to_owned(),
             conversation: conversation.to_owned(),
             recipient: recipient.to_owned(),
+            account: row.account.map(str::to_owned),
             code_verifier: Some(row.code_verifier.to_owned()),
             nonce: row.nonce.map(str::to_owned),
             created_at: row.created_at,
@@ -477,12 +483,13 @@ impl PendingSignIn {
             Option<String>,
             String,
             bool,
+            Option<String>,
         );
         let row: Option<Row> = tx
             .query_row(
                 "SELECT state_digest, return_id, generation, connector, conversation, recipient,
                         code_verifier, nonce, created_at,
-                        issuer_proof, issuer, key_set, id_token_algorithms, resource, state = 'exchanging'
+                        issuer_proof, issuer, key_set, id_token_algorithms, resource, state = 'exchanging', account
                  FROM mcp_sign_ins
                  WHERE company = ?1 AND person = ?2 AND server = ?3 AND state IN ('open', 'exchanging')
                  LIMIT 1",
@@ -504,6 +511,7 @@ impl PendingSignIn {
                         r.get(12)?,
                         r.get(13)?,
                         r.get(14)?,
+                        r.get(15)?,
                     ))
                 },
             )
@@ -526,6 +534,7 @@ impl PendingSignIn {
             algorithms_raw,
             resource,
             exchanging,
+            account,
         )) = row
         else {
             return Ok(None);
@@ -560,6 +569,7 @@ impl PendingSignIn {
                 connector,
                 conversation,
                 recipient,
+                account,
                 code_verifier,
                 nonce,
                 created_at,
@@ -881,6 +891,7 @@ mod tests {
             connector: String::new(),
             conversation: String::new(),
             recipient: String::new(),
+            account: None,
             code_verifier: Some("verifier".into()),
             nonce: Some("nonce-1".into()),
             created_at: Timestamp::now(),

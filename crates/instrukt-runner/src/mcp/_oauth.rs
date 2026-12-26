@@ -6,6 +6,8 @@
 //! exchange, RFC 9207 `iss` verification, and refresh-token renewal delegate
 //! to `rmcp::transport::auth::AuthorizationManager`.
 
+mod _company;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -43,10 +45,16 @@ use super::_registrations::{
 use super::_sign_in_store::{SignInReturnEntry, SignInStore};
 use super::_tokens::{bearer_logins, cached_login_usable, is_token_fresh};
 use super::{CallLogin, Consent, Login, McpError, ReadyLogin, Scrub, Speaker};
+pub use _company::{CompanyLoginState, CompanyLoginStatus, UnfinishedSignIn};
+pub(super) use _company::{
+    company_login_status, request_company_sign_in_attention, sign_in_command,
+};
 
 const SIGN_IN_WAIT_SECS: u64 = 90;
 const COMPANY_SIGN_IN_LIFETIME_SECS: i64 = 86_400;
 const OPERATOR_SIGN_IN_LIFETIME_SECS: i64 = 600;
+/// The key's person for a login that belongs to the company itself.
+const COMPANY_ITSELF: &str = "";
 /// How long an open link is waited on before a call replaces it with a fresh one.
 const FRESH_LINK_AFTER_SECS: i64 = 600;
 /// How long a claimed return may take to exchange before a new sign-in may start.
@@ -70,11 +78,14 @@ struct RawStoredLogin {
     checked: i32,
     raw_refresh_token: Option<String>,
     renewing_until: Option<String>,
+    account: Option<String>,
 }
 
 struct StoredLogin {
     resource: String,
     subject: Option<String>,
+    /// The address this login was accepted for, where one is on record.
+    account: Option<String>,
     return_id: String,
     access_token: String,
     raw_access_token: String,
@@ -140,7 +151,8 @@ impl<'a> LoginKey<'a> {
         path: &Path,
     ) -> Result<Option<RawStoredLogin>, StateDbError> {
         conn.query_row(
-            "SELECT resource, subject, return_id, access_token, expires_at, checked, refresh_token, renewing_until
+            "SELECT resource, subject, return_id, access_token, expires_at, checked, refresh_token, renewing_until,
+                    COALESCE(account, NULLIF(person, ''))
              FROM mcp_logins
              WHERE company = ?1 AND person = ?2 AND server = ?3",
             params![self.company, self.person, self.server],
@@ -154,6 +166,7 @@ impl<'a> LoginKey<'a> {
                     checked: r.get(5)?,
                     raw_refresh_token: r.get(6)?,
                     renewing_until: r.get(7)?,
+                    account: r.get(8)?,
                 })
             },
         )
@@ -175,6 +188,7 @@ impl<'a> LoginKey<'a> {
         Ok(StoredLogin {
             resource: raw.resource,
             subject: raw.subject,
+            account: raw.account,
             return_id: raw.return_id,
             access_token,
             raw_access_token: raw.raw_access_token,
@@ -285,6 +299,19 @@ pub enum SignOut<'a> {
         email: &'a str,
         server: Option<&'a ProjectSlug>,
     },
+    /// The company's own login, whoever signed in for it.
+    CompanyItself {
+        company: &'a ProjectSlug,
+        server: Option<&'a ProjectSlug>,
+    },
+}
+
+/// What a sign-out removed on this computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignedOut {
+    /// Servers whose authorization server was not asked to end the access,
+    /// because that could have ended another login kept here.
+    pub access_kept_at_provider: Vec<String>,
 }
 
 /// Cancel local access first, then attempt revocation outside the writer.
@@ -293,7 +320,7 @@ pub fn sign_out(
     target: SignOut<'_>,
     now: Timestamp,
     meter: Option<&instrukt_outside::CallMeter>,
-) -> Result<usize, McpError> {
+) -> Result<SignedOut, McpError> {
     let (company, person, server) = match target {
         SignOut::Operator(name) => (None, String::new(), Some(name)),
         SignOut::Speaker {
@@ -310,12 +337,15 @@ pub fn sign_out(
             }
             (Some(company), person, server)
         }
+        SignOut::CompanyItself { company, server } => {
+            (Some(company), COMPANY_ITSELF.to_owned(), server)
+        }
     };
     let owner = match company {
         Some(company) => (company.as_str(), person.as_str()),
         None => OPERATOR,
     };
-    let (affected, to_revoke) = {
+    let to_revoke = {
         let mut db = StateDb::open(home)?;
         let path = db.path().to_path_buf();
         db.write::<_, StateDbError>(|tx| {
@@ -340,19 +370,19 @@ pub fn sign_out(
             };
 
             let mut revoke_list: Vec<(String, RawStoredLogin)> = Vec::new();
-            let mut affected = 0usize;
             for srv in &servers {
                 let login_key = LoginKey { company: owner.0, person: owner.1, server: srv };
                 if let Some(login) = login_key.query_raw_login(tx, &path)? {
                     revoke_list.push((srv.clone(), login));
                 }
-                affected += login_key.clear(tx, &path, now)?;
+                login_key.clear(tx, &path, now)?;
             }
-            Ok((affected, revoke_list))
+            Ok(revoke_list)
         })
         .map_err(McpError::State)?
     };
 
+    let mut signed_out = SignedOut::default();
     if !to_revoke.is_empty() {
         match StateCredentialKey::load(home) {
             Ok(key) => {
@@ -363,17 +393,19 @@ pub fn sign_out(
                         server: &server_name,
                     };
                     match login_key.decrypt_login(raw_item, &key) {
-                        Ok(item) => best_effort_revoke_token(RevokeTokenRequest {
-                            home,
-                            company,
-                            server_name: &server_name,
-                            caller: "mcp.sign-out",
-                            resource: &item.resource,
-                            return_id: &item.return_id,
-                            refresh_token: item.refresh_token.as_deref(),
-                            access_token: &item.access_token,
-                            meter,
-                        }),
+                        Ok(item) => {
+                            let ending = best_effort_revoke_token(RevokeTokenRequest {
+                                home,
+                                company,
+                                login_key,
+                                caller: "mcp.sign-out",
+                                login: &item,
+                                meter,
+                            });
+                            if ending == Ending::KeptForAnother {
+                                signed_out.access_kept_at_provider.push(server_name.clone());
+                            }
+                        }
                         Err(error) => {
                             tracing::warn!(
                                 event = "mcp_sign_out_revocation_skipped",
@@ -396,36 +428,41 @@ pub fn sign_out(
             }
         }
     }
-    Ok(affected)
+    Ok(signed_out)
 }
 
 struct RevokeTokenRequest<'a> {
     home: &'a Home,
     company: Option<&'a ProjectSlug>,
-    server_name: &'a str,
+    login_key: LoginKey<'a>,
     caller: &'a str,
-    resource: &'a str,
-    return_id: &'a str,
-    refresh_token: Option<&'a str>,
-    access_token: &'a str,
+    login: &'a StoredLogin,
     meter: Option<&'a instrukt_outside::CallMeter>,
 }
 
-fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
+/// Whether the authorization server was left out of the end of a grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    /// Asked where it could be; a revocation request is best effort.
+    BestEffort,
+    /// Not asked: another login kept here could have ended with it.
+    KeptForAnother,
+}
+
+fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) -> Ending {
     let RevokeTokenRequest {
         home,
         company,
-        server_name,
+        login_key,
         caller,
-        resource,
-        return_id,
-        refresh_token,
-        access_token,
+        login,
         meter,
     } = req;
+    let server_name = login_key.server;
+    let return_id = login.return_id.as_str();
     let inspection = home.clone();
     let Ok(Some(read)) = StateRead::open(&inspection) else {
-        return;
+        return Ending::BestEffort;
     };
     struct RevokeReg {
         host_client: Option<String>,
@@ -465,37 +502,42 @@ fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
         secret_digest,
     }) = reg_row
     else {
-        return;
+        return Ending::BestEffort;
     };
-    let Ok(auth) = discover_auth(resource, server_name, caller, meter) else {
-        return;
+    if login_key.shares_grant(home, &pinned_issuer, login.account.as_deref()) {
+        return Ending::KeptForAnother;
+    }
+    let Ok(auth) = discover_auth(&login.resource, server_name, caller, meter) else {
+        return Ending::BestEffort;
     };
     if !pinned_issuer.is_empty() && auth.issuer != pinned_issuer {
-        return;
+        return Ending::BestEffort;
     }
 
     let client_secret = if let Some(ref host_name) = host_client {
         let Ok(slug) = ProjectSlug::parse(host_name) else {
-            return;
+            return Ending::BestEffort;
         };
         let Ok(clients) = Configuration::load_global(home).and_then(|cfg| cfg.mcp_clients()) else {
-            return;
+            return Ending::BestEffort;
         };
         let Some(client) = clients.get(&slug) else {
-            return;
+            return Ending::BestEffort;
         };
         if client.issuer != pinned_issuer || pinned_issuer != auth.issuer {
-            return;
+            return Ending::BestEffort;
         }
         let Ok((id, secret)) = super::_registrations::host_credentials(home, client) else {
-            return;
+            return Ending::BestEffort;
         };
         if id != client_id || secret.as_deref().map(|s| sha256_hex(s.as_bytes())) != secret_digest {
-            return;
+            return Ending::BestEffort;
         }
         secret
     } else {
-        let Some(company) = company else { return };
+        let Some(company) = company else {
+            return Ending::BestEffort;
+        };
         let declared = reg_server.as_deref().and_then(|srv_name| {
             ProjectSlug::parse(srv_name).ok().and_then(|slug| {
                 Configuration::load_company(&inspection, company)
@@ -533,7 +575,7 @@ fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
                         reason = %error,
                         "skipping best-effort OAuth revocation because dynamic client_secret could not be decrypted"
                     );
-                    return;
+                    return Ending::BestEffort;
                 }
             },
         }
@@ -543,9 +585,10 @@ fn best_effort_revoke_token(req: RevokeTokenRequest<'_>) {
         &auth,
         &client_id,
         client_secret.as_deref(),
-        refresh_token,
-        access_token,
+        login.refresh_token.as_deref(),
+        &login.access_token,
     );
+    Ending::BestEffort
 }
 
 fn oauth_client_config(
@@ -570,7 +613,7 @@ fn start_oauth_authorization(
     registration: &Registration,
     client_secret: Option<&str>,
     scopes: &[String],
-    nonce: Option<&str>,
+    extra: &[(&str, &str)],
     signed_return: bool,
 ) -> Result<(String, String, String), McpError> {
     let state_store = InMemoryStateStore::new();
@@ -616,8 +659,8 @@ fn start_oauth_authorization(
         Ok::<_, McpError>((parsed, state, stored.pkce_verifier))
     })??;
 
-    if let Some(nonce) = nonce {
-        auth_url.query_pairs_mut().append_pair("nonce", nonce);
+    if !extra.is_empty() {
+        auth_url.query_pairs_mut().extend_pairs(extra);
     }
     if signed_return {
         _issuer_proof::rewrite_response_type_for_signed_return(&mut auth_url).map_err(|cause| {
@@ -630,9 +673,13 @@ fn start_oauth_authorization(
     Ok((auth_url.into(), state, pkce_verifier))
 }
 
+/// Whose login it is. The account that signs in may be another party's.
 pub(super) enum Owner<'a> {
     Operator,
-    Company(&'a ProjectSlug, &'a Speaker),
+    Member(&'a ProjectSlug, &'a Speaker),
+    /// The company itself. Its link goes to the given person, or without one
+    /// to the output of the command that asked for it.
+    Company(&'a ProjectSlug, Option<&'a Speaker>),
 }
 
 /// A signed-in request must still belong to the same login at dispatch.
@@ -731,6 +778,66 @@ impl<'a> LoginKey<'a> {
 
     fn is_operator(self) -> bool {
         (self.company, self.person) == OPERATOR
+    }
+
+    fn is_company_itself(self) -> bool {
+        !self.company.is_empty() && self.person == COMPANY_ITSELF
+    }
+
+    fn sign_in_needed(self) -> McpError {
+        McpError::CompanySignInNeeded {
+            server: self.server.to_owned(),
+            company: self.company.to_owned(),
+        }
+    }
+
+    /// Whether ending a grant of `account` at `issuer` could end another login
+    /// kept here. An authorization server may end everything an account granted
+    /// to one project, whichever of its clients asked, and nothing on this
+    /// computer tells which clients share a project. So the issuer and the
+    /// account decide, and an unknown one counts as the same. It matters where
+    /// a company's own login is on either side.
+    fn shares_grant(self, home: &Home, issuer: &str, account: Option<&str>) -> bool {
+        let shared = StateRead::open(home).and_then(|read| {
+            let Some(read) = read else { return Ok(false) };
+            read.conn()
+                .query_row(
+                    "SELECT EXISTS(
+                       SELECT 1 FROM (
+                         SELECT company, person, server, return_id, account FROM mcp_logins
+                         UNION ALL
+                         SELECT company, person, server, return_id, account FROM mcp_sign_ins
+                         WHERE state = 'exchanging'
+                       ) kept LEFT JOIN mcp_registrations r ON r.return_id = kept.return_id
+                       WHERE NOT (kept.company = ?1 AND kept.person = ?2 AND kept.server = ?3)
+                         AND (?4 = '' OR COALESCE(r.issuer, '') IN ('', ?4))
+                         AND (?5 IS NULL OR COALESCE(kept.account, NULLIF(kept.person, ''), ?5) = ?5)
+                         AND (?6 OR (kept.company != '' AND kept.person = '')))",
+                    params![
+                        self.company,
+                        self.person,
+                        self.server,
+                        issuer,
+                        account,
+                        self.is_company_itself()
+                    ],
+                    |r| r.get(0),
+                )
+                .map_err(StateDbError::sqlite(read.path()))
+        });
+        match shared {
+            Ok(shared) => shared,
+            Err(error) => {
+                tracing::warn!(
+                    event = "mcp_revocation_withheld",
+                    company = self.company,
+                    server = self.server,
+                    reason = %error,
+                    "not asking for revocation because the other logins could not be read"
+                );
+                true
+            }
+        }
     }
 
     fn error(self, cause: &str) -> McpError {
@@ -856,7 +963,7 @@ impl<'a> LoginKey<'a> {
 pub(super) enum SignInPurpose {
     /// A login for a call, which waits for the person to sign in.
     Call,
-    /// A fresh link in the person's direct messages, without waiting for it.
+    /// A fresh link where the owner receives it, without waiting for it.
     SendLink,
 }
 
@@ -886,7 +993,8 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
     } = req;
     let (company, speaker, person) = match owner {
         Owner::Operator => (None, None, String::new()),
-        Owner::Company(company, speaker) => {
+        Owner::Company(company, recipient) => (Some(company), recipient, COMPANY_ITSELF.to_owned()),
+        Owner::Member(company, speaker) => {
             let email = speaker
                 .email
                 .as_deref()
@@ -905,6 +1013,16 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         Some(company) => LoginKey::new(company, &person, server.name.as_str()),
         None => LoginKey::operator(server.name.as_str()),
     };
+    // The account the company designates; the login answers to it and to nothing else.
+    let designated = if login_key.is_company_itself() {
+        Some(server.company_account().ok_or_else(|| {
+            login_key.error("the company declares no `sign_in.company_account` for it")
+        })?)
+    } else {
+        None
+    };
+    // A company's call is served or refused; only an administrator starts its sign-in.
+    let unattended = designated.is_some() && purpose == SignInPurpose::Call;
     let require_company =
         || company.ok_or_else(|| login_key.error("machine sign-in requires a host client"));
     let sign_in_cfg = server.sign_in.clone().unwrap_or_default();
@@ -998,9 +1116,17 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         None => None,
     };
 
+    if unattended && cached.is_none() && !login_key.has_pending(home)? {
+        return Err(login_key.sign_in_needed());
+    }
+
+    let issued_for_declaration = |row: &StoredLogin| {
+        row.resource == server.url
+            && designated.is_none_or(|account| row.account.as_deref() == Some(account))
+    };
     let desired_dcr_scopes = canonical_dcr_scopes(&sign_in_cfg.scopes);
     if let Some(ref row) = cached
-        && row.resource == server.url
+        && issued_for_declaration(row)
         && prechecked_reg
             .as_ref()
             .is_none_or(|reg| reg.return_id == row.return_id)
@@ -1153,7 +1279,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
 
     // Refresh before opening the interactive return path.
     if let Some(ref row) = cached {
-        if row.resource != server.url || row.return_id != registration.return_id {
+        if !issued_for_declaration(row) || row.return_id != registration.return_id {
             // Retiring a dynamic registration already deletes all its logins.
             let retired_here = retired_id.as_deref() == Some(row.return_id.as_str());
             if !retired_here {
@@ -1175,16 +1301,13 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
                     login_key.current_generation(tx, &path)
                 })?;
             }
-            if row.resource != server.url || !retired_here {
+            if !issued_for_declaration(row) || !retired_here {
                 best_effort_revoke_token(RevokeTokenRequest {
                     home,
                     company,
-                    server_name: server.name.as_str(),
+                    login_key,
                     caller,
-                    resource: &row.resource,
-                    return_id: &row.return_id,
-                    refresh_token: row.refresh_token.as_deref(),
-                    access_token: &row.access_token,
+                    login: row,
                     meter,
                 });
             }
@@ -1207,11 +1330,26 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         }
     }
 
+    // An unattended call may complete a return that has arrived, and starts nothing.
+    if unattended && !login_key.has_pending(home)? {
+        return Err(login_key.sign_in_needed());
+    }
     if ingress_url_opt.is_none() {
         return Err(login_key.error("global `ingress.url` must be configured for MCP sign-in"));
     }
     let store = SignInStore::open(&global)
         .map_err(|_| login_key.error("the cluster NATS endpoint is unavailable for MCP sign-in"))?;
+    let claimed = ClaimedReturn {
+        login_key,
+        server,
+        auth: &auth,
+        registration: &registration,
+        client_secret: client_secret.as_deref(),
+        sign_in_dm,
+    };
+    if unattended {
+        return _company::complete_waiting_return(home, &store, generation, claimed);
+    }
     let pin = _issuer_proof::finalize_pin(
         server.name.as_str(),
         &auth.issuer,
@@ -1245,13 +1383,24 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
     let nonce = (sign_in_cfg.identity.is_none() || is_signed_return)
         .then(random_base64url_256)
         .transpose()?;
+    let mut extra: Vec<(&str, &str)> = Vec::new();
+    if let Some(nonce) = nonce.as_deref() {
+        extra.push(("nonce", nonce));
+    }
+    if let Some(account) = designated
+        && auth.report.openid_provider
+    {
+        // Offer the right account, and ask again: a provider may give a
+        // renewable login only when it asks for consent.
+        extra.extend([("login_hint", account), ("prompt", "consent")]);
+    }
     let (auth_link, state, code_verifier) = start_oauth_authorization(
         &server.url,
         &auth,
         &registration,
         client_secret.as_deref(),
         &scopes,
-        nonce.as_deref(),
+        &extra,
         is_signed_return,
     )?;
     let state_digest = sha256_hex(state.as_bytes());
@@ -1341,6 +1490,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
                         scopes: &scope_param,
                         generation: current_gen,
                         speaker,
+                        account: designated,
                         code_verifier: &code_verifier,
                         encrypted_code_verifier: &encrypted_code_verifier,
                         nonce: nonce.as_deref(),
@@ -1385,18 +1535,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
         let Some(entry) = entry else {
             return Ok(CallLogin::Consent(Consent::Pending));
         };
-        let login = complete_claimed_return(
-            home,
-            login_key,
-            server,
-            &auth,
-            &registration,
-            client_secret.as_deref(),
-            None,
-            &pending,
-            entry,
-            sign_in_dm,
-        )?;
+        let login = complete_claimed_return(home, claimed, &pending, entry)?;
         return Ok(login_key.ready(generation, &registration.return_id, login, false));
     };
 
@@ -1404,11 +1543,20 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
     // its freshly generated authorization link directly through the connector
     // outside any database lock (no DB outbox / 250ms polling worker).
     let created_new = pending.state_digest == state_digest;
+    if created_new && speaker.is_none() {
+        return Ok(CallLogin::Consent(Consent::Authorize(auth_link)));
+    }
     if created_new {
-        let message = format!(
-            "Sign in to {} here. The link works for one day: {}",
-            server.name, auth_link
-        );
+        let message = match designated {
+            Some(account) => format!(
+                "Connect {company} to {} here. Sign in with {account}. The link works for one day: {auth_link}",
+                server.name
+            ),
+            None => format!(
+                "Sign in to {} here. The link works for one day: {auth_link}",
+                server.name
+            ),
+        };
         if let Err(cause) = (sign_in_dm)(super::SignInDirectMessage {
             company,
             connector: &pending.connector,
@@ -1452,20 +1600,7 @@ pub(super) fn resolve_sign_in_login(req: ResolveSignInRequest<'_>) -> Result<Cal
 
     // Company callers wait for a direct message and can share completion.
     let deadline = Instant::now() + Duration::from_secs(SIGN_IN_WAIT_SECS);
-    let result = wait_and_complete(
-        home,
-        &store,
-        company,
-        server,
-        &person,
-        &auth,
-        &registration,
-        client_secret.as_deref(),
-        sign_in_cfg.identity.as_ref(),
-        &pending,
-        deadline,
-        sign_in_dm,
-    );
+    let result = wait_and_complete(home, &store, claimed, &pending, deadline);
 
     if let Ok(mut db) = StateDb::open(home) {
         let path = db.path().to_path_buf();
@@ -1525,36 +1660,19 @@ fn replaceable_link(
     Ok((!returned).then_some(digest))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn wait_and_complete(
     home: &Home,
     store: &SignInStore,
-    company: &ProjectSlug,
-    server: &McpServer,
-    person: &str,
-    auth: &DiscoveredAuth,
-    registration: &Registration,
-    client_secret: Option<&str>,
-    identity_cfg: Option<&SignInIdentity>,
+    claimed: ClaimedReturn<'_>,
     pending: &PendingSignIn,
     deadline: Instant,
-    sign_in_dm: &dyn Fn(super::SignInDirectMessage<'_>) -> Result<(), String>,
 ) -> Result<(Login, Vec<Login>), McpError> {
-    let login_key = LoginKey::new(company, person, server.name.as_str());
+    let ClaimedReturn {
+        login_key, server, ..
+    } = claimed;
     loop {
         if let Ok(Some(entry)) = store.claim(&pending.state_digest) {
-            return complete_claimed_return(
-                home,
-                login_key,
-                server,
-                auth,
-                registration,
-                client_secret,
-                identity_cfg,
-                pending,
-                entry,
-                sign_in_dm,
-            );
+            return complete_claimed_return(home, claimed, pending, entry);
         }
 
         let (status, completed_raw_token) = {
@@ -1663,6 +1781,17 @@ fn send_outcome_dm(
         return;
     };
     let text = match state_name {
+        "completed" if login_key.is_company_itself() => {
+            format!("{company} is now connected to {server_name}.")
+        }
+        "refused" if login_key.is_company_itself() => format!(
+            "That sign-in to {server_name} was not with {} and was not kept.",
+            pending.account.as_deref().unwrap_or("the declared account")
+        ),
+        "declined" | "failed" if login_key.is_company_itself() => {
+            let code = super::sanitize_oauth_error_code(failure);
+            format!("Connecting {company} to {server_name} did not complete: {code}.")
+        }
         "completed" => {
             format!("You're signed in to {server_name}. Say \"done\" and I'll carry on.")
         }
@@ -2172,18 +2301,15 @@ pub fn complete_pending_company_sign_ins(
             scopes: None,
         };
         let login_key = LoginKey::new(&company, &person, server.name.as_str());
-        if let Err(error) = complete_claimed_return(
-            home,
+        let claimed = ClaimedReturn {
             login_key,
             server,
-            &auth,
-            &registration,
-            client_secret.as_deref(),
-            sign_in_cfg.identity.as_ref(),
-            &pending,
-            entry,
-            &sign_in_dm,
-        ) {
+            auth: &auth,
+            registration: &registration,
+            client_secret: client_secret.as_deref(),
+            sign_in_dm: &sign_in_dm,
+        };
+        if let Err(error) = complete_claimed_return(home, claimed, &pending, entry) {
             tracing::warn!(
                 target: "instrukt_runner::mcp",
                 event = "late_sign_in_completion_failed",
@@ -2195,20 +2321,38 @@ pub fn complete_pending_company_sign_ins(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Whose return is completed, and with which client.
+#[derive(Clone, Copy)]
+struct ClaimedReturn<'a> {
+    login_key: LoginKey<'a>,
+    server: &'a McpServer,
+    auth: &'a DiscoveredAuth,
+    registration: &'a Registration,
+    client_secret: Option<&'a str>,
+    sign_in_dm: &'a dyn Fn(super::SignInDirectMessage<'_>) -> Result<(), String>,
+}
+
 fn complete_claimed_return(
     home: &Home,
-    login_key: LoginKey<'_>,
-    server: &McpServer,
-    auth: &DiscoveredAuth,
-    registration: &Registration,
-    client_secret: Option<&str>,
-    identity_cfg: Option<&SignInIdentity>,
+    claimed: ClaimedReturn<'_>,
     pending: &PendingSignIn,
     entry: SignInReturnEntry,
-    sign_in_dm: &dyn Fn(super::SignInDirectMessage<'_>) -> Result<(), String>,
 ) -> Result<(Login, Vec<Login>), McpError> {
+    let ClaimedReturn {
+        login_key,
+        server,
+        auth,
+        registration,
+        client_secret,
+        sign_in_dm,
+    } = claimed;
     let person = login_key.person;
+    // A link answers to the account it was made for, also after the declaration changed.
+    let expected = if login_key.is_company_itself() {
+        pending.account.as_deref().unwrap_or_default()
+    } else {
+        person
+    };
     let state_digest = pending.state_digest.as_str();
     let now = Timestamp::now();
     // An exchange that never finishes must not hold up the next sign-in for a day.
@@ -2220,6 +2364,16 @@ fn complete_claimed_return(
         let path = db.path().to_path_buf();
         db.write::<_, StateDbError>(|tx| {
             if login_key.current_generation(tx, &path)? != pending.generation || !registration.active(tx, &path)? {
+                return Ok(false);
+            }
+            if login_key.is_company_itself() && server.company_account() != Some(expected) {
+                tx.execute(
+                    "UPDATE mcp_sign_ins SET state = 'cancelled', closed_at = ?2, code_verifier = NULL, nonce = NULL,
+                            failure = 'the designated account changed after the link was made'
+                     WHERE state_digest = ?1 AND state = 'open'",
+                    params![state_digest, now.to_string()],
+                )
+                .map_err(StateDbError::sqlite(&path))?;
                 return Ok(false);
             }
             let changed = tx
@@ -2320,7 +2474,11 @@ fn complete_claimed_return(
     let access_token = parsed.access_token;
     let refresh_token = parsed.refresh_token;
 
-    let revoke_and_close = |state_name: &str, cause: String| {
+    // `account` is who these tokens are known to belong to, not who was expected.
+    let discard = |account: Option<&str>| {
+        if login_key.shares_grant(home, &auth.issuer, account) {
+            return;
+        }
         revoke_direct(
             auth,
             &registration.client_id,
@@ -2328,6 +2486,9 @@ fn complete_claimed_return(
             refresh_token.as_deref(),
             &access_token,
         );
+    };
+    let revoke_and_close = |state_name: &str, cause: String| {
+        discard(None);
         fail(state_name, cause)
     };
 
@@ -2343,15 +2504,16 @@ fn complete_claimed_return(
         None => None,
     };
 
-    let subject = if login_key.is_operator() {
+    let (account, subject) = if login_key.is_operator() {
         if front_verified.is_some() && post_id.is_none() {
             return Err(revoke_and_close(
                 "refused",
                 "signed return requires a token endpoint ID token".into(),
             ));
         }
-        post_id.map(|verified| verified.sub)
+        (None, post_id.map(|verified| verified.sub))
     } else {
+        let identity_cfg = server.sign_in.as_ref().and_then(|s| s.identity.as_ref());
         let (verified_email, subject) = match identity_cfg {
             Some(identity) => {
                 let email = verify_declared_identity(identity, &access_token, auth)
@@ -2389,14 +2551,27 @@ fn complete_claimed_return(
             }
         };
 
-        if verified_email.trim().to_lowercase() != person {
-            return Err(revoke_and_close(
+        let verified_email = verified_email.trim().to_lowercase();
+        if verified_email != expected {
+            discard(Some(&verified_email));
+            return Err(fail(
                 "refused",
-                "sign-in account email did not match the speaker's email address".into(),
+                if login_key.is_company_itself() {
+                    format!("the account that signed in is not {expected}")
+                } else {
+                    "sign-in account email did not match the speaker's email address".into()
+                },
+            ));
+        }
+        if login_key.is_company_itself() && parsed.expires_at.is_some() && refresh_token.is_none() {
+            discard(Some(&verified_email));
+            return Err(fail(
+                "failed",
+                "the login runs out and cannot be renewed: the authorization server granted no offline access".into(),
             ));
         }
 
-        subject
+        (Some(verified_email), subject)
     };
 
     let state_key = StateCredentialKey::load(home).map_err(|_| {
@@ -2434,8 +2609,8 @@ fn complete_claimed_return(
             }
             tx.execute(
                 "INSERT INTO mcp_logins
-                 (company, person, server, resource, subject, return_id, access_token, expires_at, checked, refresh_token, scopes, signed_in_at, renewed_at, renewing_until)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11, NULL, NULL)
+                 (company, person, server, resource, subject, return_id, access_token, expires_at, checked, refresh_token, scopes, signed_in_at, renewed_at, renewing_until, account)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11, NULL, NULL, ?12)
                  ON CONFLICT(company, person, server) DO UPDATE SET
                    resource = excluded.resource,
                    subject = excluded.subject,
@@ -2447,7 +2622,8 @@ fn complete_claimed_return(
                    scopes = excluded.scopes,
                    signed_in_at = excluded.signed_in_at,
                    renewed_at = NULL,
-                   renewing_until = NULL",
+                   renewing_until = NULL,
+                   account = excluded.account",
                 params![
                     login_key.company,
                     person,
@@ -2460,6 +2636,7 @@ fn complete_claimed_return(
                     encrypted_refresh_token,
                     parsed.granted_scopes,
                     settle_now_str,
+                    login_key.is_company_itself().then_some(expected),
                 ],
             )
             .map_err(StateDbError::sqlite(&path))?;
@@ -2499,13 +2676,7 @@ fn complete_claimed_return(
         Settlement::Expired => "sign-in expired",
         Settlement::Cancelled => "sign-in was cancelled by a sign-out",
     };
-    revoke_direct(
-        auth,
-        &registration.client_id,
-        client_secret,
-        refresh_token.as_deref(),
-        &access_token,
-    );
+    discard(account.as_deref());
     Err(login_key.error(cause))
 }
 
@@ -2987,6 +3158,20 @@ impl Renewal<'_> {
         })
     }
 
+    /// Discard tokens this renewal obtained and cannot keep.
+    fn discard(&self, refresh_token: Option<&str>, access_token: &str, account: Option<&str>) {
+        if self.key.shares_grant(self.home, &self.auth.issuer, account) {
+            return;
+        }
+        revoke_direct(
+            self.auth,
+            &self.registration.client_id,
+            self.client_secret,
+            refresh_token,
+            access_token,
+        );
+    }
+
     fn try_refresh_login(self) -> Result<RenewalResult, McpError> {
         let cipher = StateCredentialKey::load(self.home)
             .map_err(|error| self.key.credential_error(error))?;
@@ -3068,13 +3253,7 @@ impl Renewal<'_> {
             });
             if let Err(error) = saved {
                 if parsed.refresh_token.is_some() && rotated != token {
-                    revoke_direct(
-                        self.auth,
-                        &self.registration.client_id,
-                        self.client_secret,
-                        Some(rotated),
-                        &access,
-                    );
+                    self.discard(Some(rotated), &access, row.account.as_deref());
                 }
                 return Err(error);
             }
@@ -3099,7 +3278,7 @@ impl Renewal<'_> {
             self.auth,
             identity,
             &row.access_token,
-            key.person,
+            row.account.as_deref().unwrap_or_default(),
             row.subject.as_deref(),
         ) {
             IdentityRecheckOutcome::Matched => {
@@ -3109,13 +3288,8 @@ impl Renewal<'_> {
             IdentityRecheckOutcome::Mismatch(cause) => {
                 tracing::warn!(event="mcp_renewal_identity_mismatch",company=key.company,server=key.server,%cause);
                 let result = self.remove(&row)?;
-                revoke_direct(
-                    self.auth,
-                    &self.registration.client_id,
-                    self.client_secret,
-                    row.refresh_token.as_deref(),
-                    &row.access_token,
-                );
+                // Who the renewed tokens belong to is no longer established.
+                self.discard(row.refresh_token.as_deref(), &row.access_token, None);
                 Ok(result)
             }
             IdentityRecheckOutcome::RequestFailed(cause) => {

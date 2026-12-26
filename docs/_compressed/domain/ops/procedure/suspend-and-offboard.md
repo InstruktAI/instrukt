@@ -1,5 +1,5 @@
 ---
-source_sha256: 071d951dbd415c7d62f636eff5c0285b99acfd40cb185121c5b1990331b47773
+source_sha256: 1e9ad516ec68f80b6727e5c25f03de1952cb594dad01e43803bf9298dff24ec3
 model: claude-opus-5-6
 ---
 - goal = handle end-of-service transitions for hosted company VM cleanly: suspend without data loss (billing pause | incident containment) OR execute complete right-to-erasure offboarding leaving no VM disk, offsite backup, decryption key, public tunnel, runtime link, or active credential behind.
@@ -9,7 +9,7 @@ model: claude-opus-5-6
 2. MUST set `suspended` on `<key>`'s entry in host fleet manifest to suspension reason, leaving rest of entry, so automated rollouts, notices, and fleet check skip it (`ops/procedure/fleet-operations`).
 3. MUST to resume: start VM, re-enable/start runtime, `instrukt` runner, tunnel via `instrukt install`, verify `instrukt status` and `instrukt events status`, remove `suspended` from entry so rollouts, notices, and fleet check include company again.
 ## Route B -- Offboard / Right-to-Erasure (irreversible)
-1. MUST verify explicit operator authorization for `<key>` (`general/policy/human-contract`); quiesce guest `instrukt` runner, agent runtime, tunnel; deliver final export of customer git repos and required data exports (incl. `instrukt helpdesk export` where help-desk records exist) via agreed handoff channel; confirm receipt BEFORE deletion.
+1. MUST verify explicit operator authorization for `<key>` (`general/policy/human-contract`); quiesce guest `instrukt` runner, agent runtime, tunnel; deliver final export of customer git repos and required data exports (incl. `instrukt helpdesk export` where help-desk records exist) via agreed handoff channel; confirm receipt BEFORE deletion. MUST end company's own signed-in service logins from its environment with `instrukt mcp sign-out` (`-h` for its company form) and pass on to customer any account whose access the command says must be ended at the service.
 2. MUST destroy company VM and all local virtual disks, snapshots, and host-side staging files (`general/policy/shared-machine-resources`); confirm no local guest instance or volume remains for `<key>`.
 3. MUST delete company's offsite S3 backup prefix (matching recorded `machine-id` / `backup.prefix`) from backup bucket and destroy company's off-guest escrowed `age` backup decryption key in operator vault.
 4. MUST when outbound Cloudflare Tunnel ingress provisioned run off-guest `instrukt ingress revoke` for `<key>` and its zone (check `instrukt ingress revoke -h`, `system/policy/context-retrieval`) removing only that company's tunnel and DNS record.

@@ -183,6 +183,14 @@ pub(super) const SCHEMA: Schema = Schema {
         // role counts as changed once, because nothing records what the
         // earlier version started its sessions on.
         Migration::Sql("ALTER TABLE wakeups ADD COLUMN role_choices TEXT;"),
+        // Version 72: the account a company's own sign-in was made for and its
+        // login was accepted for, in lower case. NULL on every other row: a
+        // member's key is their address, and the machine operator's has none
+        // on record.
+        Migration::Sql(
+            "ALTER TABLE mcp_logins ADD COLUMN account TEXT;
+             ALTER TABLE mcp_sign_ins ADD COLUMN account TEXT;",
+        ),
     ],
 };
 

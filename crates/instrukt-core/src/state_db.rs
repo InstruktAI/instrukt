@@ -2009,4 +2009,24 @@ mod tests {
             .unwrap();
         assert_eq!(row(&conn), (kept.0, kept.1, Some("{}".into())));
     }
+
+    #[test]
+    fn version_72_records_no_account_for_the_logins_already_kept() {
+        let mut conn = at_version(71);
+        conn.execute(
+            "INSERT INTO mcp_logins(company,person,server,resource,return_id,access_token,signed_in_at)
+             VALUES ('acme','ada@example.com','archive','https://mcp.example.com','r1','enc:v1:a','2030-01-01T10:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        migrate(&mut conn, Path::new(":memory:")).unwrap();
+
+        let kept: (String, Option<String>) = conn
+            .query_row("SELECT person,account FROM mcp_logins", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(kept, ("ada@example.com".into(), None));
+    }
 }

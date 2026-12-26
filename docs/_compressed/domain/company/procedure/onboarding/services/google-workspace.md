@@ -1,6 +1,6 @@
 ---
-source_sha256: 809b0f46f55a3df91a2888c97e2a99f1adbf0292d4e0af469e939605e60e925a
-model: gemini-4-neon
+source_sha256: 741e2cce756959c520f33d08aae682f7b178f937e6ea9db242c191ee47ebbf62
+model: claude-opus-5-6
 ---
 - Required reads = [company/procedure/onboarding/services/overview](overview.md).
 - goal = Google Workspace services the platform operator and company owner agreed, over Google's hosted MCP servers via `company/procedure/onboarding/service-connection`, each person own Google Workspace account matching canonical messaging email, `speaker_login: sign-in`.
@@ -48,6 +48,7 @@ gcloud model-armor floorsettings update \
 7. MUST platform operator store id and secret at own terminal as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` with `instrukt secrets --company <company> set <NAME>` (`instrukt secrets set -h`), each from redirected stdin or `--from-file`, as service-connection step 7 directs.
 8. MUST per service-connection probe each step-1 address with `instrukt mcp discover <url> --json` -- Google offers no dynamic client registration, requires static client with PKCE S256.
 9. MUST once Goal's encryption confirmed declare each server with `speaker_login: sign-in`, `sign_in.client` whose `id` and `secret` reference step-7 values (`${GOOGLE_CLIENT_ID}`, `${GOOGLE_CLIENT_SECRET}`), `sign_in.scopes` = that server's step-5 scopes plus `offline_access` -- Web application client gets refresh token only when sign-in asks for offline access; without it person signs in again when access token ends, about hourly (https://developers.google.com/workspace/guides/configure-mcp-servers#hourly-sign-in); `offline_access` = how instrukt can ask, not a `Data Access` scope; taken from Google's guide, not yet proven with instrukt, step 12 proves it. Apply further requirements `discover` reports, run `instrukt mcp check-ingress`, validate the home.
+- MUST where agreement includes work that runs with nobody asking for a service, also declare `sign_in.company_account` with Workspace account the company owner designated for it = account of company's organization used for operations -- work depends on no colleague's account; same client, scopes and return address serve it; request its link per `company/procedure/onboarding/service-connection` once steps 10 and 11 are done, one per server.
 10. MUST run `instrukt mcp clients --company <company>` (one return address per declared server); give person from step 6 each address, lead them to add all as authorized redirect URIs on client, removing any placeholder; done when `Google Auth Platform > Clients` shows client saved with every address.
 11. MUST give step-6 client ID (not secret) to company Workspace administrators, lead them one action at a time:
 - Service Settings administrator: `Security > Access and data control > API controls > Manage App Access` -> `Configure new app`, find client by ID (not yet tried for client no one has signed in with; search does not find it -> report), `Access to Google data` = Trusted for organizational units whose people use the agent (https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data).
@@ -68,4 +69,5 @@ gcloud model-armor floorsettings update \
 - Model Armor blocks ordinary work -> read which filter matched with person who saw it; filter confidence level changed only with company owner's agreement; NEVER switch screening off (step 4).
 - calls refused for quota -> Google quota per project and product (https://developers.google.com/workspace/guides/quota-usage-tiers); company project owner asks Google for more, no other company affected.
 - wrong Google account -> end sign-in per service-connection (`instrukt mcp sign-out`), sign in again with account matching canonical messaging email.
+- company's own login ended at Google -> Google can end every sign-in an account gave company's Cloud project at once (e.g. holder removes app from account): request company's link again for each server `instrukt mcp list` for that company shows as needing one.
 - signed in but cannot view or change file, event or space -> Google enforces per-account sharing; route adjustment to area owner in company knowledge.

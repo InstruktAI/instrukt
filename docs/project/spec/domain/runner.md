@@ -107,14 +107,16 @@ authorization and derived workflow state.
 **Anomaly**
 : A failure requiring attention that waits in no agent thread.
 
+
 **Sign-in**
-: Browser authorization by the person whose login an MCP call needs.
+: Browser authorization by the account whose login an MCP call needs.
   The computer that started the sign-in claims the browser return from
   the receiver through the cluster messaging endpoint.
 
 **Login owner**
-: The machine operator in the issuing home, or a person identified by
-  their canonical email address within a particular company.
+: The machine operator in the issuing home, a company itself, or a person
+  identified by their canonical email address within a particular company.
+
 
 **Signed-in login**
 : The authorization the runner keeps and renews for one login owner and
@@ -349,10 +351,13 @@ selected declaration and the caller's effective view
 in a company view can only be open. Absence of a speaker in that view
 never selects the operator.
 
+
 The login owner and server together identify the login, its renewal claim
 and its cancellation generation. In the runner's state rows the empty
-company and person pair denotes the operator. A company speaker has a
-valid, nonempty company slug and a nonempty address. The same owner and
+company and person pair denotes the operator. A company itself has a valid,
+nonempty company slug and an empty person, and a company speaker has that slug
+and a nonempty address. A company's own login also records the account it was
+accepted for, since its owner does not name one. The same owner and
 server identify the login for credential encryption
 (`project/instrukt/spec/feature/work/state-database`). A pending sign-in
 binds its state digest to this owner and server. Sharing a return address
@@ -360,12 +365,15 @@ shares neither a login nor authority to cancel one. A return can complete
 only the original, still current sign-in for that owner, resource,
 registration and generation.
 
-Only a company sign-in has a message destination and waiting calls. For
-the operator the initiating command returns the link and ends. A subsequent
-request for the same login can claim the return through the existing
-ingress path. Each invocation authorizes and executes only its own request.
+Only a speaker's sign-in has waiting calls. A speaker's sign-in has a message
+destination, and a company's own has one when its link is sent to a member. For
+the operator and for a company itself the initiating command returns and ends.
+The runner's maintenance pass completes every company sign-in without a waiting
+call, and a subsequent request for the operator's login or the company's own can
+claim its return through the existing ingress path. Each invocation authorizes and executes only its own request.
 The pending sign-in retains the proof needed to finish authorization,
 without retaining the link or a tool invocation to replay.
+
 
 Fleet attention is the runner's: which facts of a project's active work are
 attention conditions, the `runner.attention.*` vocabulary, each condition's

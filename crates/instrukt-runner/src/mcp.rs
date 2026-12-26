@@ -14,7 +14,7 @@ mod _issuer_proof;
 mod _logins;
 mod _oauth;
 mod _operation;
-pub use _operation::{Access, Operation};
+pub use _operation::{Access, Listed, Operation};
 mod _registrations;
 mod _sign_in_store;
 mod _tokens;
@@ -33,7 +33,8 @@ pub use _client::{CALL_TOOL, INITIALIZE, INITIALIZED, LIST_TOOLS, PROTOCOL_VERSI
 pub use _discover::{DiscoveryReport, JWT_BEARER_GRANT_TYPE, discover, discover_metered};
 pub use _issuer_proof::sanitize_oauth_error_code;
 pub use _oauth::{
-    IngressCheckReport, SignOut, check_ingress, complete_pending_company_sign_ins, sign_out,
+    CompanyLoginState, CompanyLoginStatus, IngressCheckReport, SignOut, SignedOut,
+    UnfinishedSignIn, check_ingress, complete_pending_company_sign_ins, sign_out,
 };
 pub use _registrations::{
     HostClientView, ServerRegistrationHint, list_company_clients, list_host_clients,
@@ -73,6 +74,11 @@ pub enum McpError {
         "the call is refused: company {company} declares no login of its own for MCP server `{server}`, and nobody is asking"
     )]
     MissingCompanyLogin { server: String, company: String },
+    #[error(
+        "the call is refused: company {company} is not signed in to MCP server `{server}`, and nobody is asking; an administrator requests a sign-in link with `{}`",
+        _oauth::sign_in_command(.company, .server)
+    )]
+    CompanySignInNeeded { server: String, company: String },
     #[error(
         "the call is refused: MCP server `{server}` in company {company} declares a company login for jailed or unattended turns only and no speaker login"
     )]
@@ -307,10 +313,12 @@ pub enum Consent {
 }
 
 /// What came of sending a person their sign-in link.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignInLink {
     /// The link is in their direct messages.
     Sent,
+    /// The link to present where a company's own sign-in was requested.
+    Presented(String),
     /// They have just signed in; their login is being stored.
     Completing,
     /// They were signed in already, so no link was sent.
@@ -393,7 +401,7 @@ impl View {
                 }
             }
             (Origin::Company(company), SpeakerLogin::Stored, None, Some(_))
-                if server.login.is_some() =>
+                if server.login.is_some() || server.company_account().is_some() =>
             {
                 return Err(McpError::NoSpeakerLogin {
                     server: server.name.to_string(),
@@ -457,7 +465,10 @@ impl View {
             (Origin::Company(company), Some(speaker))
                 if visible.server.speaker_login == SpeakerLogin::SignIn =>
             {
-                Some(_oauth::Owner::Company(company, speaker))
+                Some(_oauth::Owner::Member(company, speaker))
+            }
+            (Origin::Company(company), None) if visible.server.company_account().is_some() => {
+                Some(_oauth::Owner::Company(company, None))
             }
             (Origin::Machine, None)
                 if visible.server.sign_in.is_some() && self.company.is_none() =>
@@ -511,10 +522,56 @@ impl View {
                     .into(),
             )
         })?;
+        self.make_link(
+            home,
+            _oauth::Owner::Member(company, speaker),
+            server,
+            sign_in_dm,
+            now,
+        )
+    }
+
+    /// Make a link for the account `visible` designates for its company, sent
+    /// to `recipient` or without one returned to the caller.
+    fn make_company_sign_in_link(
+        &self,
+        home: &Home,
+        visible: &Visible,
+        recipient: Option<&Speaker>,
+        sign_in_dm: &dyn Fn(SignInDirectMessage<'_>) -> Result<(), String>,
+        now: Timestamp,
+    ) -> Result<SignInLink, McpError> {
+        let server = &visible.server;
+        let company = match &visible.origin {
+            Origin::Company(company) if server.company_account().is_some() => company,
+            _ => {
+                return Err(McpError::Operation(format!(
+                    "no company signs in to `{}` itself; `sign_in.company_account` in the company's home names the account that does",
+                    server.name
+                )));
+            }
+        };
+        self.make_link(
+            home,
+            _oauth::Owner::Company(company, recipient),
+            server,
+            sign_in_dm,
+            now,
+        )
+    }
+
+    fn make_link(
+        &self,
+        home: &Home,
+        owner: _oauth::Owner<'_>,
+        server: &McpServer,
+        sign_in_dm: &dyn Fn(SignInDirectMessage<'_>) -> Result<(), String>,
+        now: Timestamp,
+    ) -> Result<SignInLink, McpError> {
         let login = _oauth::resolve_sign_in_login(_oauth::ResolveSignInRequest {
             purpose: _oauth::SignInPurpose::SendLink,
             home,
-            owner: _oauth::Owner::Company(company, speaker),
+            owner,
             server,
             rejected: None,
             now,
@@ -525,7 +582,8 @@ impl View {
         Ok(match login {
             CallLogin::Ready(_) => SignInLink::AlreadySignedIn,
             CallLogin::Consent(Consent::Exchanging) => SignInLink::Completing,
-            CallLogin::Consent(Consent::Pending | Consent::Authorize(_)) => SignInLink::Sent,
+            CallLogin::Consent(Consent::Authorize(link)) => SignInLink::Presented(link),
+            CallLogin::Consent(Consent::Pending) => SignInLink::Sent,
         })
     }
 }

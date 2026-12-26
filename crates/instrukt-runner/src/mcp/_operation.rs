@@ -30,16 +30,126 @@ pub struct Access<'a> {
     pub sign_in_dm: &'a dyn Fn(mcp::SignInDirectMessage<'_>) -> Result<(), String>,
 }
 
+/// A server as `instrukt mcp list` shows it.
+pub struct Listed {
+    pub visible: Visible,
+    pub registration: Option<ServerRegistrationHint>,
+    /// The company's own login, shown to a caller who may settle it.
+    pub company_login: Option<mcp::CompanyLoginStatus>,
+}
+
 impl Access<'_> {
-    pub fn servers(&self) -> Result<Vec<(Visible, Option<ServerRegistrationHint>)>, McpError> {
-        mcp::view(self.home, self.caller, self.company)?
-            .servers
+    pub fn servers(&self) -> Result<Vec<Listed>, McpError> {
+        let administered = self.assigned_or_asked().is_some();
+        let view = if administered {
+            self.company_view()?
+        } else {
+            mcp::view(self.home, self.caller, self.company)?
+        };
+        let company = view.company.clone().filter(|_| {
+            view.servers
+                .values()
+                .any(|visible| visible.server.company_account().is_some())
+                && self.administered_company().is_ok()
+        });
+        view.servers
             .into_values()
             .map(|visible| {
-                let hint = mcp::server_registration_hint(self.home, &visible)?;
-                Ok((visible, hint))
+                Ok(Listed {
+                    registration: mcp::server_registration_hint(self.home, &visible)?,
+                    company_login: match (&company, &visible.origin) {
+                        (Some(company), mcp::Origin::Company(_)) => {
+                            mcp::_oauth::company_login_status(
+                                self.home,
+                                company,
+                                &visible.server,
+                                Timestamp::now(),
+                            )?
+                        }
+                        _ => None,
+                    },
+                    visible,
+                })
             })
             .collect()
+    }
+
+    fn assigned_or_asked(&self) -> Option<&ProjectSlug> {
+        self.caller.company.as_ref().or(self.company)
+    }
+
+    /// The servers of the company this caller works for or, without a company
+    /// assignment, names. Grants no login: a call resolves its own view.
+    fn company_view(&self) -> Result<View, McpError> {
+        let unassigned = Caller::default();
+        let caller = match &self.caller.company {
+            Some(_) => self.caller,
+            None => &unassigned,
+        };
+        mcp::view(self.home, caller, self.company)
+    }
+
+    /// The company whose own login this caller requests and ends: the
+    /// administrator of this environment, never on behalf of a member.
+    fn administered_company(&self) -> Result<&ProjectSlug, McpError> {
+        if let (Some(own), Some(asked)) = (&self.caller.company, self.company)
+            && own != asked
+        {
+            return Err(McpError::OtherCompany {
+                asked: asked.to_string(),
+                own: own.to_string(),
+            });
+        }
+        let company = self.assigned_or_asked().ok_or_else(|| {
+            McpError::Operation(
+                "name the company whose own login it is with --company <name>".into(),
+            )
+        })?;
+        if let Some(session) = &self.caller.session
+            && let Some(speaker) = (self.speaker)(session)?
+        {
+            return Err(McpError::Operation(format!(
+                "this session is serving {speaker}; company {company}'s own login is requested and ended by the administrator of this computer, outside a member's conversation"
+            )));
+        }
+        Ok(company)
+    }
+
+    /// Make a link for the account a company designates for `name`. `recipient`
+    /// is looked up only once the caller is known to administer the company.
+    pub fn company_sign_in<E: From<McpError>>(
+        &self,
+        name: &str,
+        recipient: impl FnOnce(&ProjectSlug) -> Result<Option<Speaker>, E>,
+    ) -> Result<(ProjectSlug, SignInLink), E> {
+        let company = self.administered_company()?;
+        let view = self
+            .company_view()?
+            .with_meter(self.meter.clone(), "mcp.sign-in");
+        let visible = view.server(name)?;
+        let recipient = recipient(company)?;
+        let link = view.make_company_sign_in_link(
+            self.home,
+            visible,
+            recipient.as_ref(),
+            self.sign_in_dm,
+            Timestamp::now(),
+        )?;
+        Ok((company.clone(), link))
+    }
+
+    /// End a company's own login, for one server or all, declared or not.
+    pub fn company_sign_out(
+        &self,
+        server: Option<&ProjectSlug>,
+    ) -> Result<mcp::SignedOut, McpError> {
+        let company = self.administered_company()?;
+        mcp::sign_out(
+            self.home,
+            mcp::SignOut::CompanyItself { company, server },
+            Timestamp::now(),
+            Some(self.meter),
+        )
     }
 
     fn active_view(&self) -> Result<View, McpError> {
@@ -72,7 +182,7 @@ impl Access<'_> {
         &self,
         server: Option<&ProjectSlug>,
         email: Option<String>,
-    ) -> Result<(), McpError> {
+    ) -> Result<mcp::SignedOut, McpError> {
         if self.caller.session.is_some() && email.is_some() {
             return Err(McpError::Operation(
                 "only the local operator outside a session can use --email".into(),
@@ -130,8 +240,7 @@ impl Access<'_> {
                 }
             }
         };
-        mcp::sign_out(self.home, target, Timestamp::now(), Some(self.meter))?;
-        Ok(())
+        mcp::sign_out(self.home, target, Timestamp::now(), Some(self.meter))
     }
 
     pub fn list_tools(&self, name: &str) -> Result<Operation<(Scrub, Vec<Tool>)>, McpError> {
@@ -149,6 +258,28 @@ impl Access<'_> {
         })? {
             Operation::Done((scrub, result)) => Ok(Operation::Done(scrub.json(result))),
             Operation::Consent(consent) => Ok(Operation::Consent(consent)),
+        }
+    }
+
+    /// Nobody is present to act on this refusal, so the operator hears of it.
+    fn report_needed_sign_in(&self, view: &View, error: &McpError) {
+        let (McpError::CompanySignInNeeded { server, .. }, Some(company), Some(_)) =
+            (error, &view.company, &self.caller.session)
+        else {
+            return;
+        };
+        if let Err(error) = mcp::_oauth::request_company_sign_in_attention(
+            self.home,
+            company,
+            server,
+            Timestamp::now(),
+        ) {
+            tracing::warn!(target: AUDIT_TARGET,
+                event = "mcp_company_sign_in_attention_failed",
+                %company,
+                server,
+                %error,
+            );
         }
     }
 
@@ -185,7 +316,8 @@ impl Access<'_> {
                     caller,
                 })
             },
-        )?;
+        )
+        .inspect_err(|error| self.report_needed_sign_in(&view, error))?;
         let (scrub, outcome) = match attempt {
             Operation::Done(value) => value,
             Operation::Consent(consent) => return Ok(Operation::Consent(consent)),

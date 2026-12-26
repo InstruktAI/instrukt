@@ -140,7 +140,7 @@ fn is_valid_single_line_text(text: &str) -> bool {
     !text.trim().is_empty() && !text.chars().any(char::is_control)
 }
 
-fn is_valid_email_addr(raw: &str) -> bool {
+pub(super) fn is_valid_email_addr(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;

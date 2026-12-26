@@ -389,7 +389,10 @@ fn companies(home: &Home, demand: &mut Demand, report: &mut Report) -> anyhow::R
             if config
                 .mcp_servers(instrukt_core::config::LayerKind::Company)?
                 .values()
-                .any(|server| server.speaker_login == instrukt_core::config::SpeakerLogin::SignIn)
+                .any(|server| {
+                    server.speaker_login == instrukt_core::config::SpeakerLogin::SignIn
+                        || server.company_account().is_some()
+                })
             {
                 demand.sign_in.push(label.clone());
             }
