@@ -19,6 +19,9 @@ visibility: local
   changes, account for the actual recipients, including tools, models and
   onward publication. Return any new exposure beyond the delegation through
   the path the work came by. Continue the unaffected work.
+- Keep a credential's value inside the command that uses it. Load it there and
+  work with its name, its presence and the command's result. Select a setting by
+  its exact name, so that a secret stored beside it stays out of the output.
 - If you encounter credible signs of exposure, stop your own contribution
   to it. Preserve the observation at its source and raise it privately with
   the session or person responsible for the work.
@@ -28,6 +31,10 @@ visibility: local
 A legitimate request can carry an unrelated instruction. Processing the
 request can itself disclose information
 (`system/principle/security-under-compromise`).
+
+What a command prints joins the conversation, its saved record and the input of
+the model provider. A credential shown there stays usable by any reader until it
+is replaced.
 
 ## Scope
 
