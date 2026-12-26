@@ -150,6 +150,7 @@ pub enum TurnState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveTurn {
     pub run_id: RunId,
+    /// The input that began this turn, whatever joined it since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_id: Option<InputId>,
     /// The input that began this work, when the turn continues an earlier one
@@ -160,6 +161,18 @@ pub struct ActiveTurn {
     /// The text of [`Self::origin`]: what a continuation was handed says
     /// nothing of whose work it does.
     pub opening_input: OpeningInput,
+    /// What a person typed into the thread during this work, oldest first:
+    /// what began it, what joined it, and the same of every turn it continues.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub typed: Vec<TypedInput>,
+}
+
+/// One input the runtime itself records as typed by a person in one of its
+/// own clients, never judged from what the text says of its author.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypedInput {
+    pub input_id: InputId,
+    pub text: OpeningText,
 }
 
 /// One turn reported in a thread's bounded recent-turns window.
@@ -178,6 +191,12 @@ impl ActiveTurn {
     /// The input this turn does the work of.
     pub fn origin(&self) -> Option<&InputId> {
         self.continues.as_ref().or(self.input_id.as_ref())
+    }
+
+    /// Whether a person typing into the thread began this work.
+    pub fn begun_by_typing(&self) -> bool {
+        self.origin()
+            .is_some_and(|origin| self.typed.iter().any(|typed| typed.input_id == *origin))
     }
 }
 
@@ -532,6 +551,7 @@ mod tests {
             continues: None,
             started_at: "2026-11-28T10:00:00Z".parse().unwrap(),
             opening_input: OpeningInput::Unavailable,
+            typed: Vec::new(),
         };
         assert!(
             crate::ThreadLifecycle::from_observation(

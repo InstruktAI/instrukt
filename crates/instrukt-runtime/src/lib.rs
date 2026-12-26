@@ -20,5 +20,5 @@ pub use _types::{
     LaunchRuntimeMode, NativeActivity, NativeLaunch, ObservedSnapshot, ObservedTurn, OpeningInput,
     OpeningText, Presence, ProviderFacts, ProviderSnapshot, RUNTIME_COMMAND_TIMEOUT, ReportedModel,
     ResolvedLaunchModes, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread,
-    TurnFile, TurnState, UsageWindow, WorktreeActivity, WorktreeRequest,
+    TurnFile, TurnState, TypedInput, UsageWindow, WorktreeActivity, WorktreeRequest,
 };

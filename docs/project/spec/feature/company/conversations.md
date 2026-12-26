@@ -457,6 +457,45 @@ left, or when the runtime does not continue the turn, it is a failed turn and
 follows the bounded retry above.
 
 
+<!-- planned:environment-administrative-access -->
+
+### Administrative requests typed into the thread
+
+A person who types into a conversation's thread in the runtime administers the
+environment that runs it, and may ask there for work that needs that access.
+The company conversation keeps its assignment and its members' logins
+throughout; the request is carried out in a private thread of its own.
+
+- **What a typed message changes.** Nothing in the turn it joins. The turn
+  stays that of the input that began it, also when the message makes the
+  runtime start the turn over and when a later run continues its work, so a
+  member's work keeps that member's login. A turn that a typed message began
+  has no member speaker, whatever envelope the message quotes.
+- **Handing over.** `instrukt company administer` sends every message a person
+  typed during the running turn to the conversation's private administrative
+  thread, one by one and word for word. It takes no text, name or role from
+  its caller: only the runtime's own record that a person typed the message
+  counts (`project/instrukt/spec/feature/runtime/adapter`). The same message
+  is handed over once, however often the command runs.
+- **What is refused.** A turn without a typed message and a turn that cannot
+  be observed are refused, and nothing starts. Input of a schedule, another
+  thread, a linked environment, a guest or the runtime itself is no typed
+  message; its work keeps the authority it has.
+- **The private thread.** Each conversation thread has one, in the company's
+  home and under a key of its own
+  (`project/instrukt/spec/feature/runner/session-continuity`). It opens with
+  an assignment that names `company/procedure/administration`, the company and
+  the thread the request came from, and carries no company role. It therefore
+  reaches the servers any session outside a company reaches
+  (`project/instrukt/spec/feature/runner/mcp-access`), under the login of
+  whoever administers this environment and no other. After its deletion or
+  archival, the next request opens a successor that repeats no earlier one.
+- **What comes back.** The command answers with the private thread's address.
+  Its work and results stay there: they reach neither the company
+  conversation's context nor its connector.
+
+<!-- /planned:environment-administrative-access -->
+
 ### Direct outreach and target discovery
 
 Alongside `instrukt company reply` and `instrukt company status` (which remain
@@ -937,6 +976,24 @@ But an ordinary message to the colleague names no waiting conversation
 And a question that no conversation waits for, or that is scheduled for later, is refused and nothing is sent
 ```
 
+<!-- planned:environment-administrative-access -->
+
+### UC-CV34: Ask for administrative work inside a company conversation
+
+```gherkin
+Given a member's request is being worked on in a company conversation
+And the administrator of the environment types a request into that conversation's thread, even one that makes the running work start over
+When the agent hands the request over
+Then a private thread has the request word for word, once, and works on it with the administrator's own access
+And the member's work, and what continues it, still uses that member's access and sees none of the administrator's services
+And the outcome stays in the private thread, and no member is sent it or the request
+And a request that the administrator types while nothing else runs is handed over the same way
+And work that a schedule or another conversation starts there is not handed over, and keeps the company's access
+And the member who writes next is served under their own access
+```
+
+<!-- /planned:environment-administrative-access -->
+
 ## Known caveats
 
 - If a session is deleted after the relay checks readiness and before it
@@ -976,6 +1033,15 @@ And a question that no conversation waits for, or that is scheduled for later, i
   among it) and nothing of another company or the host. Neither mode is
   confinement enough for an agent that answers people outside the company, and
   no such agent exists here.
+
+<!-- planned:environment-administrative-access -->
+
+- The runtime records which client an input came through, not which person
+  used it. Whoever can type into the runtime of an environment counts as its
+  administrator, as everywhere else in it
+  (`project/instrukt/design/architecture/company-hosting`).
+
+<!-- /planned:environment-administrative-access -->
 
 ## See Also
 

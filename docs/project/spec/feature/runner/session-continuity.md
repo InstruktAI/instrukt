@@ -152,6 +152,8 @@ files of the call making it. A successor generation, a rollover and a re-sent
 legacy brief carry no turn files; a turn's text and files reach a successor
 only through a send, which carries that turn's files.
 
+<!-- planned-change:environment-administrative-access -->
+
 | Assignment | Semantic key |
 | --- | --- |
 | Standing procedure | `instrukt:standing:<encoded-procedure>@<encoded-home>[:subject:<encoded-subject>][:generation:<n>]` |
@@ -161,6 +163,21 @@ only through a send, which carries that turn's files.
 | Other unattended starts | `instrukt:run:<encoded-project>:<request-id>` |
 | Conversation session (per conversation) | `instrukt:conversation:<encoded-company>:<connector>:<encoded-conversation>` |
 | Conversation session (company-scoped) | `instrukt:conversation:<encoded-company>:<connector>` |
+
+<!-- change:environment-administrative-access -->
+
+| Assignment | Semantic key |
+| --- | --- |
+| Standing procedure | `instrukt:standing:<encoded-procedure>@<encoded-home>[:subject:<encoded-subject>][:generation:<n>]` |
+| Runner-owned todo orchestrator | `instrukt:todo:<encoded-project>/<todo-id>:<encoded-role>:<attempt>` |
+| Native child assignment | The same role-attempt semantic key supplied to native delegation and retained by work; not an adapter-discovery key. |
+| Task occurrence (input identity only) | `instrukt:task:<encoded-project>/<todo-id>:<encoded-occurrence>` |
+| Other unattended starts | `instrukt:run:<encoded-project>:<request-id>` |
+| Conversation session (per conversation) | `instrukt:conversation:<encoded-company>:<connector>:<encoded-conversation>` |
+| Conversation session (company-scoped) | `instrukt:conversation:<encoded-company>:<connector>` |
+| Private administrative thread of a conversation session | `instrukt:administration:<encoded-session>` |
+
+<!-- /planned-change:environment-administrative-access -->
 
 For standing keys, the canonical home token is `project:<slug>`,
 `company:<name>`, or `platform`; a person token retains its kind and cannot

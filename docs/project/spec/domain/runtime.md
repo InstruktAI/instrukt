@@ -112,6 +112,16 @@ optional progressive capabilities (`project/instrukt/spec/feature/runtime/adapte
   (`project/instrukt/spec/feature/runtime/adapter`).
 
 
+<!-- planned:environment-administrative-access -->
+
+- **Origin and typed inputs of a turn:** an active turn's `InputId` is that of
+  the input that began it, whatever joined it since, and `typed` lists what a
+  person typed into the session over the turn and the turns it continues
+  (`project/instrukt/spec/feature/runtime/adapter`). The runtime's own record
+  of authorship decides; consumers decide what follows from it.
+
+<!-- /planned:environment-administrative-access -->
+
 ### Runtime declarations and composition-root wiring
 
 #### Cold-source observations and guarded purge

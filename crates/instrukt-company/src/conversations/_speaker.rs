@@ -399,6 +399,11 @@ pub(super) fn resolve_active_turn_within(
     };
     let Some((target_conversation, message, identity, name, email, is_admin, is_direct)) = row
     else {
+        // Whoever types into the runtime quotes a member's envelope at most;
+        // the words never make the turn that member's.
+        if active_turn.begun_by_typing() {
+            return Ok(None);
+        }
         return match &active_turn.opening_input {
             OpeningInput::Unavailable => Err(SpeakerError::OpeningInputUnavailable),
             OpeningInput::Text(text) => {

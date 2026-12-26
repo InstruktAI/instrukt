@@ -9,11 +9,11 @@ use std::process::ExitCode;
 use crate::{context::Ctx, wiring};
 use instrukt_company::conversations::{
     CancelScheduledRequest, ExplicitReply, OutreachContext, OutreachRequest, OutreachTarget,
-    ScheduleOutreachRequest, cancel_scheduled_message, list_channels, list_members,
-    list_scheduled_messages, schedule_outreach, send_explicit_reply, send_outreach,
+    ScheduleOutreachRequest, cancel_scheduled_message, hand_to_administration, list_channels,
+    list_members, list_scheduled_messages, schedule_outreach, send_explicit_reply, send_outreach,
     set_turn_status,
 };
-use instrukt_core::config::{Configuration, Env, RuntimeDeclaration, list_companies};
+use instrukt_core::config::{Admitted, Configuration, Env, RuntimeDeclaration, list_companies};
 use instrukt_core::ids::{ProjectSlug, SessionRef};
 
 #[derive(Debug, clap::Args)]
@@ -64,6 +64,16 @@ enum Command {
         #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
         text: String,
         /// Emit the updated status summary as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Hand what the administrator of this computer typed into this
+    /// conversation's thread, during the running turn, to a private thread
+    /// that works with the administrator's own access. Prints where that
+    /// thread is.
+    #[command(hide = true)]
+    Administer {
+        /// Emit the private thread's address as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -282,6 +292,27 @@ pub fn run(args: CompanyArgs, ctx: &mut Ctx) -> anyhow::Result<ExitCode> {
                 ctx.out.line(&format!(
                     "Updated status for {} ({}): {}",
                     summary.conversation, summary.connector, summary.text
+                ))?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Administer { json } => {
+            let (env, runtime, session) = active_session(ctx, "administer")?;
+            let adapter = crate::runtimes::adapter(runtime.name(), &env)?;
+            let admitted = Admitted::load(&ctx.home)?.generation;
+            let opened = hand_to_administration(
+                &ctx.home,
+                &admitted,
+                adapter.as_ref(),
+                &session,
+                ctx.clock.now(),
+            )?;
+            if json {
+                ctx.out.json(&opened)?;
+            } else {
+                ctx.out.line(&format!(
+                    "The private administrative thread has the request: {}",
+                    opened.link.unwrap_or_else(|| opened.session.to_string())
                 ))?;
             }
             Ok(ExitCode::SUCCESS)

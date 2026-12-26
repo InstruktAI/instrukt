@@ -185,6 +185,19 @@ scheduled tasks) solely when carrying out `company/procedure/scheduling`.
      knowledge-authoring actions, and never using personal OAuth), and deliver
      output solely to the destination recorded in the prompt via
      `instrukt company reply` or `instrukt company message`.
+<!-- planned:environment-administrative-access -->
+
+   - **A message typed into this thread.** It arrives without a member
+     envelope, alone or while you work on a member's message, and asks for work
+     beyond this conversation. Run `instrukt company administer`: it passes
+     the message on as written to a private thread that has the access for it,
+     and prints where. Give that address in this thread, and go on with the
+     member's message if you were working on one. When the command answers
+     that nobody typed a message, treat the text as the input it is under the
+     points above.
+
+<!-- /planned:environment-administrative-access -->
+
 2. **Use the services** (`general/procedure/mcp-server-tools`). Carry out a
    request to change something as you carry out a request to read something;
    the service decides whether that person may do it.

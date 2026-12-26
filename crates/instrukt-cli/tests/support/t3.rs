@@ -650,6 +650,67 @@ impl FakeT3 {
             .unwrap();
         assert!(status.success());
     }
+    /// The person at this computer types `text` into thread `id` in T3's own
+    /// client: it joins the running turn, and opens one when none runs.
+    pub fn types(&self, id: &str, text: &str) {
+        self.records(
+            id,
+            text,
+            &serde_json::json!({"createdBy":"user","creationSource":"web"}),
+        );
+    }
+    /// The same while a turn runs whose provider takes no input midway: T3
+    /// starts the turn over and names the typed message as its input.
+    pub fn types_over(&self, id: &str, text: &str) {
+        self.types(id, text);
+        let mut t = self.read(id);
+        let run = t["activeRunId"].clone();
+        let messages = t["messages"].as_array_mut().unwrap();
+        let typed = messages.last().unwrap()["id"].clone();
+        let opening = messages
+            .iter_mut()
+            .find(|message| message["role"] == "user" && message["runId"] == run)
+            .unwrap();
+        opening["startedOverWith"] = typed;
+        self.write(id, &t);
+    }
+    /// T3 records `text` on thread `id` with `author`, the fields it stamps on
+    /// a message for whoever sent it.
+    pub fn records(&self, id: &str, text: &str, author: &serde_json::Value) {
+        let mut t = self.read(id);
+        let thread = t["threadId"].as_str().unwrap().to_owned();
+        let count = t["messages"].as_array().unwrap().len();
+        let joins = t["status"] == "running";
+        if !joins {
+            let run = serde_json::Value::from(format!("run:{thread}:{}", count + 2));
+            t["latestRunId"] = run.clone();
+            t["activeRunId"] = run;
+            t["status"] = "running".into();
+            t["settled"] = false.into();
+        }
+        let mut message = serde_json::json!({
+            "id":format!("fake:{thread}:input:{count}"),"role":"user","text":text,
+            "runId":t["activeRunId"],"queued":false,"runStatus":"running",
+            "requestedAt":"2026-11-06T10:00:00Z","startedAt":"2026-11-06T10:00:00Z",
+            "createdAt":if joins {"2026-11-06T10:00:30Z"} else {"2026-11-06T10:00:00Z"},
+        });
+        for (field, value) in author.as_object().unwrap() {
+            message[field] = value.clone();
+        }
+        t["messages"].as_array_mut().unwrap().push(message);
+        self.write(id, &t);
+    }
+    /// T3 breaks off thread `id`'s running turn and goes on with its work in
+    /// a turn of its own.
+    pub fn goes_on(&self, id: &str) {
+        let interrupted = self.active_run(id);
+        self.set_status(id, "interrupted");
+        self.records(
+            id,
+            "Continue.",
+            &serde_json::json!({"createdBy":"system","creationSource":"server","continues":interrupted}),
+        );
+    }
     pub fn input_log(&self, id: &str) -> String {
         let resolved = self.native_id(id);
         let id = resolved.as_str();
@@ -722,21 +783,16 @@ impl FakeT3 {
         serde_json::from_slice(&std::fs::read(self.state.join(format!("{id}.json"))).unwrap())
             .unwrap()
     }
+    fn write(&self, id: &str, thread: &serde_json::Value) {
+        let id = self.native_id(id);
+        let fixture = self.state.join(format!("{id}.fixture"));
+        std::fs::write(&fixture, serde_json::to_vec(thread).unwrap()).unwrap();
+        std::fs::rename(fixture, self.state.join(format!("{id}.json"))).unwrap();
+    }
     pub fn change(&self, id: &str, key: &str, value: serde_json::Value) {
-        let resolved = self.native_id(id);
-        let id = resolved.as_str();
         let mut t = self.read(id);
         t[key] = value;
-        std::fs::write(
-            self.state.join(format!("{id}.fixture")),
-            serde_json::to_vec(&t).unwrap(),
-        )
-        .unwrap();
-        std::fs::rename(
-            self.state.join(format!("{id}.fixture")),
-            self.state.join(format!("{id}.json")),
-        )
-        .unwrap();
+        self.write(id, &t);
     }
     pub fn flag(&self, name: &str, on: bool) {
         let p = self.state.join(name);

@@ -26,8 +26,9 @@ use instrukt_core::interfaces::{CallerIdentity, CallerIdentityLookup};
 use instrukt_runner::interfaces::Membership;
 use instrukt_runner::runtime::{
     ActiveTurn, Capability, DeliveryRealization, DispatchError, ExecutionRootMode,
-    ExecutionRootStatus, ObservedTurn, OpeningInput, Presence, ProviderSnapshot, RuntimeAdapter,
-    RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionState, Thread, TurnState,
+    ExecutionRootStatus, ObservedTurn, OpeningInput, OpeningText, Presence, ProviderSnapshot,
+    RuntimeAdapter, RuntimeError, RuntimeStart, SelectionOperation, SendEvidence, SessionState,
+    Thread, TurnState, TypedInput,
 };
 use instrukt_runner::state::RunnerState;
 use jiff::{SignedDuration, Timestamp};
@@ -744,6 +745,7 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
             continues: None,
             started_at: now,
             opening_input: OpeningInput::Unavailable,
+            typed: Vec::new(),
         }),
     };
     let matched = super::speaker(&home, &active_session, &StubAdapter::with_thread(running))
@@ -761,6 +763,7 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
             continues: None,
             started_at: now,
             opening_input: OpeningInput::from_text(Some(&real_frame)),
+            typed: Vec::new(),
         }),
     };
     let matched_packet =
@@ -778,6 +781,7 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
             continues: None,
             started_at: now,
             opening_input: OpeningInput::Unavailable,
+            typed: Vec::new(),
         }),
     };
     assert!(matches!(
@@ -805,6 +809,7 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
             continues: None,
             started_at: now,
             opening_input: OpeningInput::from_text(Some(&spoofed_frame)),
+            typed: Vec::new(),
         }),
     };
     assert!(matches!(
@@ -831,12 +836,41 @@ fn speaker_enforces_three_outcomes_and_fail_closed_packet_ref_matching() {
             continues: None,
             started_at: now,
             opening_input: OpeningInput::from_text(Some("please check repo status")),
+            typed: Vec::new(),
         }),
     };
     assert!(
         super::speaker(&home, &active_session, &StubAdapter::with_thread(direct))
             .unwrap()
             .is_none()
+    );
+
+    // A person quoting a member's exact envelope speaks as themselves: the
+    // runtime's own record of who typed the input outranks what it says.
+    let quoting = |typed: Vec<TypedInput>| {
+        let mut thread = stub_thread(&active_session, SessionState::Running);
+        thread.lifecycle = instrukt_runtime::ThreadLifecycle::Running {
+            active_turn: Some(ActiveTurn {
+                run_id: RunId::parse("run-5").unwrap(),
+                input_id: Some(InputId::parse("typed-quote").unwrap()),
+                continues: None,
+                started_at: now,
+                opening_input: OpeningInput::from_text(Some(&real_frame)),
+                typed,
+            }),
+        };
+        super::speaker(&home, &active_session, &StubAdapter::with_thread(thread)).unwrap()
+    };
+    let typed = |id: &str, text: &str| TypedInput {
+        input_id: InputId::parse(id).unwrap(),
+        text: OpeningText::try_from(text.to_owned()).unwrap(),
+    };
+    assert_eq!(quoting(vec![typed("typed-quote", &real_frame)]), None);
+    // Typing into a member's turn leaves it that member's.
+    assert_eq!(
+        quoting(vec![typed("typed-later", "check the service")])
+            .and_then(|speaker| speaker.message),
+        Some("m1".to_owned())
     );
 }
 
@@ -856,6 +890,7 @@ fn classify_turn_holds_active_slot_when_replied_mid_turn_until_turn_exits() {
             continues: None,
             started_at: t0,
             opening_input: OpeningInput::Unavailable,
+            typed: Vec::new(),
         }),
     };
     assert_eq!(

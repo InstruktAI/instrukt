@@ -259,6 +259,22 @@ gitignored, owner-only `secrets.env` on this computer.
     commit the change through Step 8–9's worktree flow.
 
 
+<!-- planned:environment-administrative-access -->
+
+    **Access for administering a service (platform operator only).** When the
+    operator also administers the service itself, beyond what a member's or
+    the company's own login may do, declare it once more in the global layer
+    of the computer that is to hold that access: `instrukt config schema
+    --global mcp`, then `instrukt config patch --global`. Whose account that
+    is and what it may reach is for its holder to decide before you declare
+    it; a company with a computer of its own keeps it there. The first call
+    from a session outside the company presents the sign-in link where the
+    service has OAuth sign-in. No company conversation is offered this
+    declaration or its login
+    (`company/procedure/administration`).
+
+<!-- /planned:environment-administrative-access -->
+
 12. **Report.** Give each service with its outcome: connected, with the
     server's name and the number of tools listed; declared and awaiting a
     person's first request (or awaiting one-time vendor admin trust), with how

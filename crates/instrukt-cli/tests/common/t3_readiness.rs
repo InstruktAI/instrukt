@@ -786,12 +786,27 @@ fn get_thread_projection(dir: &Path, id: &str) -> Value {
             let run_id = msg.get("runId").and_then(Value::as_str).map(str::to_owned);
             let text = msg["text"].as_str().unwrap_or("");
             if role != "user" || !inputs_hidden {
-                messages.push(json!({
+                let requested = msg.get("requestedAt").and_then(Value::as_str);
+                let mut message = json!({
                     "id": msg_id,
                     "role": role,
                     "text": text,
                     "runId": run_id,
-                }));
+                    "createdAt": msg.get("createdAt").and_then(Value::as_str).or(requested).unwrap_or(at),
+                });
+                // T3 stamps who wrote a message; a fixture that leaves that
+                // out has a message of unknown authorship.
+                for field in [
+                    "createdBy",
+                    "creationSource",
+                    "scheduledTaskId",
+                    "senderThreadId",
+                ] {
+                    if let Some(value) = msg.get(field) {
+                        message[field] = value.clone();
+                    }
+                }
+                messages.push(message);
             }
             if role == "user"
                 && let Some(ref run) = run_id
@@ -855,7 +870,7 @@ fn get_thread_projection(dir: &Path, id: &str) -> Value {
                 runs.push(json!({
                     "id": run,
                     "ordinal": ordinal,
-                    "userMessageId": msg_id,
+                    "userMessageId": msg.get("startedOverWith").and_then(Value::as_str).unwrap_or(&msg_id),
                     "status": status,
                     "requestedAt": requested_at,
                     "startedAt": started_at,

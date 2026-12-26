@@ -79,6 +79,24 @@ refusal, never a transient failure, and never drops one
 - **Native project identity:** Optional metadata distinct from instrukt project
   identity and the scoped session reference.
 
+<!-- planned:environment-administrative-access -->
+
+### Who began a turn, and what was typed into it
+
+- **Opening input:** an observed turn names the input that began it. An input
+  that joins the turn later, also one that makes the runtime start the turn
+  over, leaves it so. When the runtime's answer no longer shows what began the
+  turn, the turn names no input, never the one that joined.
+- **Typed inputs:** an active turn also lists, oldest first, what a person
+  typed into the session during it and during every turn it continues. The
+  runtime's own record of an input's author and origin decides, never the
+  text. An input whose record is missing or unknown, that a schedule, another
+  session, a linked environment or the runtime itself sent, or that a guest
+  wrote, is left out. The list establishes that somebody typed, and says
+  nothing of who that is or what they may do.
+
+<!-- /planned:environment-administrative-access -->
+
 ### Zero live runtime-database reads
 
 All live operational paths — work dispatch, standing-agent activation and input
