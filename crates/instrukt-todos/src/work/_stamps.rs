@@ -32,11 +32,11 @@ pub enum StampRequest {
         verdict: BuildVerdict,
         commit: Option<CommitSha>,
     },
-    /// `--prd-approved|--task-approved --by human [--session
-    /// <runtime:id>]`: a human's approval, which states no reason.
+    /// `--prd-approved|--task-approved --by human [--reason <text>]`: a
+    /// human's approval, with the words they gave it in and when they said
+    /// them. The stamp names the caller that records it.
     Approval {
         gate: ApprovalGate,
-        session: Option<SessionRef>,
         reasoning: Option<String>,
     },
     /// `--prd-approved|--task-approved --carry-from <stamp-id>`: an earlier
@@ -116,8 +116,6 @@ pub(crate) struct Resolved {
     pub fact: StampFact,
     /// The work branch a build-start stamp records.
     pub branch: Option<String>,
-    /// The actor an approval is attributed to, when not the caller.
-    pub actor: Option<Actor>,
     /// The fact is already recorded (a start the runner stamped for the
     /// caller's run): nothing new is written.
     pub already_recorded: bool,
@@ -145,7 +143,6 @@ pub(crate) fn resolve(
     let plain = |fact| Resolved {
         fact,
         branch: None,
-        actor: None,
         already_recorded: false,
         releases_claim: false,
         delivers_task: false,
@@ -182,18 +179,8 @@ pub(crate) fn resolve(
                 report: current(record, artifact_names::REVIEW_FINDINGS)?,
             })
         }
-        StampRequest::Approval {
-            gate,
-            session,
-            reasoning,
-        } => {
+        StampRequest::Approval { gate, reasoning } => {
             let target = approval_target(record, *gate)?;
-            let session = session.clone().or_else(|| inputs.session.cloned());
-            if reasoning.as_deref().is_some_and(|r| !r.trim().is_empty()) {
-                return Err(WorkError::refused(
-                    "an approval is a human's decision and states no reason",
-                ));
-            }
             if *gate == ApprovalGate::Prd {
                 require_prd_review_for_approval(record, &target)?;
             }
@@ -203,14 +190,14 @@ pub(crate) fn resolve(
                     by: ApprovedBy::Human,
                     target,
                     carried_from: None,
-                    reasoning: None,
+                    carried_stamp: None,
+                    reasoning: reasoning.clone(),
                     decision_words: None,
                     source_comment_url: None,
                     writers: None,
                     source_action: None,
                 },
                 branch: None,
-                actor: session.map(Actor::Session),
                 already_recorded: false,
                 releases_claim: false,
                 delivers_task: false,
@@ -236,6 +223,8 @@ pub(crate) fn resolve(
                 gate: earlier_gate,
                 by,
                 target: earlier_target,
+                carried_from: original_target,
+                carried_stamp: original,
                 ..
             } = &earlier.fact
             else {
@@ -285,12 +274,19 @@ pub(crate) fn resolve(
                     }
                 )));
             }
+            // The number and the digest name one approval: the original when
+            // the carried approval records it, else the carried stamp itself.
+            let (carried_stamp, carried_from) = match (original, original_target) {
+                (Some(stamp), Some(digest)) => (*stamp, digest),
+                _ => (earlier.sequence, earlier_target),
+            };
             Resolved {
                 fact: StampFact::Approval {
                     gate: *gate,
                     by: ApprovedBy::Human,
                     target,
-                    carried_from: Some(earlier_target.clone()),
+                    carried_from: Some(carried_from.clone()),
+                    carried_stamp: Some(carried_stamp),
                     reasoning: None,
                     decision_words: None,
                     source_comment_url: None,
@@ -298,8 +294,6 @@ pub(crate) fn resolve(
                     source_action: None,
                 },
                 branch: None,
-                // The original approver stays attributed.
-                actor: Some(earlier.actor.clone()),
                 already_recorded: false,
                 releases_claim: false,
                 delivers_task: false,
@@ -365,7 +359,6 @@ pub(crate) fn resolve(
                 already_recorded: false,
                 releases_claim: false,
                 delivers_task: false,
-                actor: None,
             }
         }
         StampRequest::RoleComplete => {
@@ -891,23 +884,28 @@ mod tests {
         matches!(result, Err(WorkError::Refused(_)))
     }
 
-    /// One version of `name` holding `text`, pushed onto `record`.
+    /// The next version of `name`, holding `text`, on `record`.
     fn artifact(record: &mut TodoRecord, name: &str, text: &str, sequence: u64) -> ContentDigest {
         let digest = ContentDigest::of(text);
-        record.artifacts.push(Artifact {
-            name: ArtifactName::new(name),
-            address: None,
-            versions: vec![Version {
-                digest: digest.clone(),
-                writer: Actor::Person { name: "dev".into() },
-                created: Timestamp::from_second(6).unwrap(),
-                derived_from: Vec::new(),
-                sequence,
-                grounding: Grounding::default(),
-                remote: None,
-                content: None,
-            }],
-        });
+        let version = Version {
+            digest: digest.clone(),
+            writer: Actor::Person { name: "dev".into() },
+            created: Timestamp::from_second(6).unwrap(),
+            derived_from: Vec::new(),
+            sequence,
+            grounding: Grounding::default(),
+            remote: None,
+            content: None,
+        };
+        let name = ArtifactName::new(name);
+        match record.artifacts.iter_mut().find(|a| a.name == name) {
+            Some(artifact) => artifact.versions.push(version),
+            None => record.artifacts.push(Artifact {
+                name,
+                address: None,
+                versions: vec![version],
+            }),
+        }
         digest
     }
 
@@ -977,6 +975,7 @@ mod tests {
             by,
             target: earlier.clone(),
             carried_from: None,
+            carried_stamp: None,
             reasoning: None,
             decision_words: None,
             source_comment_url: None,
@@ -985,24 +984,22 @@ mod tests {
         };
         stamp(&mut record, 4, approval(ApprovedBy::Human));
         stamp(&mut record, 5, approval(ApprovedBy::Peer));
-        record.stamps.push(crate::evidence::StampRecord {
-            source_comment_key: None,
-            fact: StampFact::PreparationVerdict {
-                phase: PreparationReview::PrdReview,
-                verdict: ReviewVerdict::Approve,
-                target: prd.clone(),
-                report: findings,
-            },
-            at: Timestamp::from_second(7).unwrap(),
-            actor: Actor::Session(SessionRef::parse("cli:prd-reviewer-1").unwrap()),
-            model: None,
-            eval_fingerprint: None,
-            role: None,
-            human_involved: None,
-            sequence: 6,
-            model_provenance: Default::default(),
-        });
-        let carry = |from| {
+        let reviewed = |record: &mut TodoRecord, sequence, target, report| {
+            stamp(
+                record,
+                sequence,
+                StampFact::PreparationVerdict {
+                    phase: PreparationReview::PrdReview,
+                    verdict: ReviewVerdict::Approve,
+                    target,
+                    report,
+                },
+            );
+            record.stamps.last_mut().unwrap().actor =
+                Actor::Session(SessionRef::parse("cli:prd-reviewer-1").unwrap());
+        };
+        reviewed(&mut record, 6, prd.clone(), findings);
+        let carry = |record: &TodoRecord, from| {
             let request = StampRequest::CarriedApproval {
                 gate: ApprovalGate::Prd,
                 from,
@@ -1017,24 +1014,53 @@ mod tests {
                 workspace_head: None,
                 task_start: None,
             };
-            resolve(&request, &record, &inputs).map(|resolved| resolved.fact)
+            resolve(&request, record, &inputs).map(|resolved| resolved.fact)
         };
 
-        assert_eq!(
-            carry(4).ok(),
-            Some(StampFact::Approval {
-                gate: ApprovalGate::Prd,
-                by: ApprovedBy::Human,
-                target: prd,
-                carried_from: Some(earlier.clone()),
-                reasoning: None,
-                decision_words: None,
-                source_comment_url: None,
-                writers: None,
-                source_action: None,
-            })
+        let carried = StampFact::Approval {
+            gate: ApprovalGate::Prd,
+            by: ApprovedBy::Human,
+            target: prd,
+            carried_from: Some(earlier.clone()),
+            carried_stamp: Some(4),
+            reasoning: None,
+            decision_words: None,
+            source_comment_url: None,
+            writers: None,
+            source_action: None,
+        };
+        assert_eq!(carry(&record, 4).ok(), Some(carried.clone()));
+        assert!(refused(carry(&record, 5)));
+
+        // Carrying that carried approval to a further revision still names the
+        // original: its stamp number with the digest that stamp approved.
+        stamp(&mut record, 7, carried);
+        let prd = artifact(
+            &mut record,
+            artifact_names::PRD,
+            "The PRD revised again.",
+            8,
         );
-        assert!(refused(carry(5)));
+        let findings = artifact(
+            &mut record,
+            artifact_names::PRD_REVIEW_FINDINGS,
+            "No findings on the second revision.",
+            9,
+        );
+        reviewed(&mut record, 10, prd.clone(), findings);
+        let again = StampFact::Approval {
+            gate: ApprovalGate::Prd,
+            by: ApprovedBy::Human,
+            target: prd,
+            carried_from: Some(earlier),
+            carried_stamp: Some(4),
+            reasoning: None,
+            decision_words: None,
+            source_comment_url: None,
+            writers: None,
+            source_action: None,
+        };
+        assert_eq!(carry(&record, 7).ok(), Some(again));
     }
 
     #[test]
@@ -1214,7 +1240,6 @@ mod tests {
         assert!(refused(run(
             &StampRequest::Approval {
                 gate: ApprovalGate::Irreversibility,
-                session: None,
                 reasoning: None,
             },
             &rec,
@@ -1243,7 +1268,6 @@ mod tests {
         let approved = run(
             &StampRequest::Approval {
                 gate: ApprovalGate::Irreversibility,
-                session: None,
                 reasoning: None,
             },
             &rec,
@@ -1273,7 +1297,6 @@ mod tests {
         assert!(refused(run(
             &StampRequest::Approval {
                 gate: ApprovalGate::Irreversibility,
-                session: None,
                 reasoning: None,
             },
             &rec,

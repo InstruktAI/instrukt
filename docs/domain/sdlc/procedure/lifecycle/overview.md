@@ -18,6 +18,7 @@ parameters:
 - [sdlc/procedure/orchestration](../orchestration.md)
 - [general/policy/commits](../../../general/policy/commits.md)
 - [sdlc/concept/defect-evidence](../../concept/defect-evidence.md)
+- [sdlc/policy/prd-approval](../../policy/prd-approval.md)
 
 ## Goal
 
@@ -46,9 +47,9 @@ be left to judgment (`sdlc/policy/code-quality`).
    once its CI is green.
 3. **Human-owned approval gates:** a human approves the PRD (required for
    `feature` todos and any todo carrying a `prd` artifact before build or
-   finalization, with independent `prd-reviewer` verifying fidelity and
-   authorization coverage before `prd_approved` is recorded), the task plan
-   (required before its preparer executes a `task` todo), and — when
+   finalization, after independent `prd-reviewer` verified its fidelity;
+   `sdlc/policy/prd-approval`), the task plan (required before its preparer
+   executes a `task` todo), and — when
    `workflow.irreversible_sign_off` is enabled for the project and a repository
    todo is classified irreversible — the todo's current preparation before
    build start and finalize hand-off (never carried). Each approval is a
@@ -216,18 +217,17 @@ clears a stale finalize-ready state on a same-head revision).
      no workspace attempt is open, and dispatch an independent `prd-reviewer`
      (`sdlc/procedure/lifecycle/prepare/review-prd`) before recording
      `prd_approved`. Handle any `prd-review-findings` directly as PRD author.
-  2. Act on the independent `prd-reviewer`'s `## Authorization and approval
-     carry` conclusion once `prd_review` is `approve`:
-     - **Verified prior human authorization** (or **`carries`** from an earlier
-       `prd_approved` stamp) — record `prd_approved` directly against the
-       reviewed digest (citing the authorizing session or `--carry-from`), keep
-       your claim, and continue immediately into the repository-work flow above
-       (reusing the grounding already established at intake) without re-asking
-       the human.
-     - **Awaiting human authorization** — present the reviewed PRD clearly once
-       for human approval, release your claim (`instrukt todo update <slug>
-       --unclaim`), and stop — the runner wakes you automatically once approval
-       arrives. Then continue directly into the repository-work flow above.
+  2. Once `prd_review` is `approve`, settle the human's approval under
+     `sdlc/policy/prd-approval`:
+     - **The report concludes that an earlier approval `carries`** — carry it
+       through `instrukt todo stamp`, keep your claim, and continue
+       directly into the repository-work flow above.
+     - **Otherwise** — present the reviewed PRD clearly for the human's
+       approval, or what differs from the PRD they approved earlier. Release
+       your claim through `instrukt todo update` and stop — the
+       runner wakes you automatically once approval arrives. Then continue
+       directly into the repository-work flow above, reusing the grounding
+       established at intake.
 
 - **Task (`kind: task`):** Use
   `sdlc/procedure/lifecycle/task/prepare-task` directly or delegate to
@@ -276,10 +276,11 @@ building, reviewing and fixing keeps its output.
 
 An approval stamp (PRD approval, task-plan approval, or irreversibility
 sign-off) recorded through `instrukt todo stamp` records the human's decision
-as state. When the human approves or signs off in your own local conversation
-(outside a GitHub-mention turn), record the human approval with the
-originating conversation session through `instrukt todo stamp` (see its help
-for exact flags; `general/policy/command-contract-read`):
+as state. Give every `--by human` stamp, as its `--reason`, the human's
+approving words quoted verbatim with the timestamp of their message. When the
+human approves or signs off in your own local conversation (outside a
+GitHub-mention turn), record the human approval through `instrukt todo stamp`
+(see its help for exact flags; `general/policy/command-contract-read`):
 - **Repository work (PRD approval, irreversibility sign-off):** inspect the
   ledger with `instrukt todo show`; if `runner.autostart.work` placed an
   automatic build-entry hold after sign-off, stop cleanly — otherwise reclaim

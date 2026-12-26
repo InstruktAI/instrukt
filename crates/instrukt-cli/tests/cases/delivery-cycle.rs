@@ -885,10 +885,7 @@ fn feature_blocks_finalize_ready_until_configured_prd_approval_is_recorded() {
 
     // Once human PRD approval is stamped after the independent review,
     // --build-started succeeds and the builder reservation is admitted.
-    crew.stamp(
-        slug,
-        &["--prd-approved", "--by", "human", "--session", "t3:lead-1"],
-    );
+    crew.stamp(slug, &["--prd-approved", "--by", "human"]);
     crew.todo_in(&wt, ["stamp", slug, "--build-started"]);
     let builder_assignment = crew.worker(slug, "builder", Some("crew/procedure/build"));
     assert_eq!(builder_assignment["role"], "builder");
@@ -930,10 +927,7 @@ fn feature_blocks_finalize_ready_until_configured_prd_approval_is_recorded() {
         change_slug,
         &["--verdict", "approve", "--phase", "prd_review"],
     );
-    crew2.stamp(
-        change_slug,
-        &["--prd-approved", "--by", "human", "--session", "t3:lead-1"],
-    );
+    crew2.stamp(change_slug, &["--prd-approved", "--by", "human"]);
     crew2.todo_in(&wt2, ["stamp", change_slug, "--build-started"]);
 }
 

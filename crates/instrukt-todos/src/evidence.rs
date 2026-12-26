@@ -515,14 +515,19 @@ pub enum StampFact {
     },
     /// `--prd-approved` / `--task-approved` / `--irreversible-sign-off`
     /// (`--by human`, `--github-comment`, or owner removal of `needs-sign-off`).
-    /// A carried approval retains its earlier source in the envelope and names
-    /// the target it was carried from.
+    /// A carried approval's envelope names the session that carried it;
+    /// `carried_stamp` and `carried_from` name the original approval and the
+    /// target it approved.
     Approval {
         gate: ApprovalGate,
         by: ApprovedBy,
         target: ContentDigest,
         carried_from: Option<ContentDigest>,
-        /// An earlier peer approval's reasoning.
+        /// The original approval's stamp number, on a carried approval.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        carried_stamp: Option<u64>,
+        /// The human's exact words and when they said them, as the recording
+        /// agent quoted them; an earlier peer approval's reasoning.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reasoning: Option<String>,
         /// Visible HTML-comment-stripped words from a GitHub approval comment.
@@ -1203,6 +1208,7 @@ mod tests {
             by: ApprovedBy::Human,
             target: ContentDigest::of("prep"),
             carried_from: None,
+            carried_stamp: None,
             reasoning: None,
             decision_words: None,
             source_comment_url: None,
@@ -1227,6 +1233,7 @@ mod tests {
             by: ApprovedBy::Human,
             target: ContentDigest::of("prep"),
             carried_from: None,
+            carried_stamp: None,
             reasoning: None,
             decision_words: None,
             source_comment_url: None,

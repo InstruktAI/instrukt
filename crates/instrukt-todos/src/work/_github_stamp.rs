@@ -459,6 +459,7 @@ impl Work {
                 by: ApprovedBy::Human,
                 target,
                 carried_from: None,
+                carried_stamp: None,
                 reasoning: None,
                 decision_words: Some(decision_words),
                 source_comment_url: Some(source_comment_url),

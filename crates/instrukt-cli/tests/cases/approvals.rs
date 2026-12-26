@@ -21,15 +21,10 @@ fn an_earlier_approval_carries_to_the_revised_outcome_only_under_a_current_revie
     );
     reviewed_prd(&project, "Lists keep their depth through parse and render.");
     // Stamp #5: the developer's approval of that outcome.
-    project.ok([
-        "stamp",
-        "nested-lists",
-        "--prd-approved",
-        "--by",
-        "human",
-        "--session",
-        "thread-host:thread-7",
-    ]);
+    project.ok_as(
+        "thread-7",
+        ["stamp", "nested-lists", "--prd-approved", "--by", "human"],
+    );
     project.ok([
         "artifacts",
         "write",
@@ -67,13 +62,16 @@ fn an_earlier_approval_carries_to_the_revised_outcome_only_under_a_current_revie
             "prd_review",
         ],
     );
-    let carried = project.ok([
-        "stamp",
-        "nested-lists",
-        "--prd-approved",
-        "--carry-from",
-        "5",
-    ]);
+    let carried = project.ok_as(
+        "thread-9",
+        [
+            "stamp",
+            "nested-lists",
+            "--prd-approved",
+            "--carry-from",
+            "5",
+        ],
+    );
     let shown = project.ok(["show", "nested-lists"]);
 
     insta::assert_snapshot!(
@@ -132,15 +130,7 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
     // Premature human PRD approval before an independent prd_review verdict is refused without mutating the record.
     let before_premature = project.ok(["show", "nested-lists"]);
     project
-        .todo([
-            "stamp",
-            "nested-lists",
-            "--prd-approved",
-            "--by",
-            "human",
-            "--session",
-            "thread-host:thread-7",
-        ])
+        .todo(["stamp", "nested-lists", "--prd-approved", "--by", "human"])
         .failure();
     assert_eq!(project.ok(["show", "nested-lists"]), before_premature);
 
@@ -174,15 +164,30 @@ fn an_approval_names_its_source_and_stays_bound_to_the_approved_evidence() {
         ],
     );
 
-    let approved = project.ok([
-        "stamp",
-        "nested-lists",
-        "--prd-approved",
-        "--by",
-        "human",
-        "--session",
-        "thread-host:thread-7",
-    ]);
+    // An approval is recorded only under the session that records it.
+    let before_foreign = project.ok(["show", "nested-lists"]);
+    project
+        .env
+        .instrukt(project.repo.path())
+        .env("T3CODE_THREAD_ID", "thread-7")
+        .args(["todo", "stamp", "nested-lists", "--prd-approved"])
+        .args(["--by", "human", "--session", "t3:thread-8"])
+        .assert()
+        .failure();
+    assert_eq!(project.ok(["show", "nested-lists"]), before_foreign);
+
+    let approved = project.ok_as(
+        "thread-7",
+        [
+            "stamp",
+            "nested-lists",
+            "--prd-approved",
+            "--by",
+            "human",
+            "--reason",
+            "\"Yes, build it.\" (2026-07-14 09:12)",
+        ],
+    );
     project.ok([
         "artifacts",
         "write",

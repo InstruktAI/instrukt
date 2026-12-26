@@ -864,10 +864,7 @@ impl Work {
                 task_start: task_start.as_ref(),
             },
         )?;
-        let actor = match resolved.actor {
-            Some(actor) => actor,
-            None => s.actor()?,
-        };
+        let actor = s.actor()?;
         if let StampFact::BuildVerdict {
             verdict,
             target: commit,
@@ -3426,6 +3423,7 @@ mod tests {
                 by: crate::evidence::ApprovedBy::Human,
                 target: prep_digest,
                 carried_from: None,
+                carried_stamp: None,
                 reasoning: None,
                 decision_words: None,
                 source_comment_url: None,
@@ -3493,7 +3491,6 @@ mod tests {
             &slug,
             &StampRequest::Approval {
                 gate: crate::evidence::ApprovalGate::Task,
-                session: None,
                 reasoning: None,
             },
             &repo_dir,
@@ -3675,7 +3672,6 @@ mod tests {
             &slug,
             &StampRequest::Approval {
                 gate: crate::evidence::ApprovalGate::Task,
-                session: None,
                 reasoning: None,
             },
             &repo_dir,
@@ -4007,7 +4003,6 @@ mod tests {
             &slug,
             &StampRequest::Approval {
                 gate: crate::evidence::ApprovalGate::Task,
-                session: None,
                 reasoning: None,
             },
             &repo_dir,

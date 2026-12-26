@@ -86,8 +86,8 @@ Rigor is preserved by:
   elicitation and carrying that grounding forward in the continuing
   `todo-owner` session into design and build (orienting in full on cold entry)
 - keeping acceptance scenarios close to intent while context is hot
-- independent `prd-reviewer` verification of fidelity, ownership boundaries,
-  and authorization coverage before `prd_approved` is recorded on features
+- independent `prd-reviewer` verification of fidelity and ownership boundaries
+  before the human approves the PRD on features (`sdlc/policy/prd-approval`)
 - adversarial peer challenge (`sdlc/policy/peer-invocation`) of every written
   `diagnosis`, and of consequential architectural choices for substantial,
   cross-cutting, or external-boundary work before committing broad code (a
@@ -142,7 +142,7 @@ The lifecycle separates **continuing engineering ownership** from
 
 | Lifecycle boundary          | Owner                                                | Independent check                                        |
 | --------------------------- | ---------------------------------------------------- | -------------------------------------------------------- |
-| Feature `prd` & scenarios   | `todo-owner` (grounds first, settles once with human) | `prd-reviewer` verifies fidelity & authorization before `prd_approved` |
+| Feature `prd` & scenarios   | `todo-owner` (grounds first, settles once with human) | `prd-reviewer` verifies fidelity before the human approves |
 | Bug `diagnosis`             | `todo-owner`                                         | adversarial peer challenges every written diagnosis before a fix (`sdlc/policy/peer-invocation`) |
 | Discovery, design & build   | `todo-owner` (or optional specialists)        | adversarial peer (`sdlc/policy/peer-invocation`, on consequential architectural work) |
 | Candidate static review     | —                                                    | independent `build-reviewer` (whole-change, exact HEAD)  |

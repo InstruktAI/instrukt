@@ -344,15 +344,12 @@ struct StampArgs {
     /// Who approved: a human, the only approver of any human gate.
     #[arg(long, value_name = "human")]
     by: Option<ByArg>,
-    /// The session the approval was stated in (`<runtime>:<id>`).
-    #[arg(long, value_name = "RUNTIME:ID")]
-    session: Option<SessionRef>,
     /// Record a GitHub owner's decision from a live-verified mention comment
     /// (`issue-comment:<id>`, `pr-review:<id>`, or `pr-review-comment:<id>`).
     #[arg(
         long,
         value_name = "COMMENT_KEY",
-        conflicts_with_all = ["by", "session", "carry_from"]
+        conflicts_with_all = ["by", "carry_from"]
     )]
     github_comment: Option<String>,
     /// Record changes requested on a human approval gate (`prd`, `task`, or
@@ -361,7 +358,7 @@ struct StampArgs {
         long,
         value_name = "prd|task|irreversibility",
         requires = "github_comment",
-        conflicts_with_all = ["prd_approved", "task_approved", "irreversible_sign_off", "by", "session", "carry_from"]
+        conflicts_with_all = ["prd_approved", "task_approved", "irreversible_sign_off", "by", "carry_from"]
     )]
     request_changes: Option<GateArg>,
     /// Optional evidence digest (or prefix) currency guard for `--github-comment`.
@@ -384,7 +381,8 @@ struct StampArgs {
     #[arg(long, requires = "reason")]
     kickback: bool,
     /// The reason a kickback, unresolved diagnosis or failed outcome
-    /// records.
+    /// records; with `--by human`, the human's exact words and when they
+    /// said them.
     #[arg(long)]
     reason: Option<String>,
     /// Architecture is skipped for this reason.
@@ -1038,11 +1036,6 @@ fn parse_stamp(args: &StampArgs) -> anyhow::Result<ParsedStamp> {
             "`--by` and `--carry-from` go with `--prd-approved`, `--task-approved`, or `--irreversible-sign-off`"
         );
     }
-    if args.session.is_some() && !any_approval {
-        bail!(
-            "`--session` names the session an approval was stated in; it goes with `--prd-approved`, `--task-approved`, or `--irreversible-sign-off`"
-        );
-    }
 
     let mut forms: Vec<ParsedStamp> = Vec::new();
     let reason = || args.reason.clone().unwrap_or_default();
@@ -1078,7 +1071,6 @@ fn parse_stamp(args: &StampArgs) -> anyhow::Result<ParsedStamp> {
         } else if matches!(args.by, Some(ByArg::Human)) {
             forms.push(ParsedStamp::Local(StampRequest::Approval {
                 gate,
-                session: args.session.clone(),
                 reasoning: args.reason.clone(),
             }));
         } else {
@@ -1716,6 +1708,7 @@ fn fact(fact: &StampFact) -> String {
             by,
             target,
             carried_from,
+            carried_stamp,
             reasoning,
             decision_words,
             source_comment_url,
@@ -1734,7 +1727,10 @@ fn fact(fact: &StampFact) -> String {
             },
             carried_from
                 .as_ref()
-                .map(|c| format!(", carried from {c}"))
+                .map(|digest| match carried_stamp {
+                    Some(stamp) => format!(", carried from approval #{stamp} of {digest}"),
+                    None => format!(", carried from {digest}"),
+                })
                 .unwrap_or_default(),
             source_comment_url
                 .as_ref()

@@ -55,8 +55,8 @@ status of the human approval gates.
 `--carry-from <stamp-id>` applies to PRD and task-plan approvals only,
 requires a standing preparation approval verdict with matching current
 artifact and findings digests, and is refused during a GitHub-mention turn
-(`project/instrukt/spec/feature/work/approvals`). It retains the original
-approver and approval source; an irreversibility sign-off is never carried.
+(`project/instrukt/spec/feature/work/approvals`). It points to the original
+approval, which keeps its approver and source; an irreversibility sign-off is never carried.
 GitHub comment gate approvals and change requests are recorded by
 `todo-owner` through `instrukt todo stamp --github-comment` under
 `work`'s owner-only admission rules; a project owner's one-click

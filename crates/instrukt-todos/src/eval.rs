@@ -1099,6 +1099,7 @@ mod tests {
                 by: ApprovedBy::Human,
                 target: ContentDigest::new("prd"),
                 carried_from: None,
+                carried_stamp: None,
                 reasoning: None,
                 decision_words: None,
                 source_comment_url: None,

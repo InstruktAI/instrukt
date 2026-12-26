@@ -225,18 +225,7 @@ impl Evaluated {
 
     /// A human approves `slug`'s prd, stating it in a conversation.
     fn approved_by_human(&self, repo: &Path, slug: &str) {
-        self.todo(
-            repo,
-            &[
-                "stamp",
-                slug,
-                "--prd-approved",
-                "--by",
-                "human",
-                "--session",
-                "thread-host:thread-7",
-            ],
-        );
+        self.todo(repo, &["stamp", slug, "--prd-approved", "--by", "human"]);
     }
 
     /// `instrukt eval report` with `args`: what it printed, and the HTML

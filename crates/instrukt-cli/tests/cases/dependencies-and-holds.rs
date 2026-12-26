@@ -503,17 +503,13 @@ fn an_orchestrator_approved_in_its_own_conversation_continues_there() {
         ],
     );
     let (native, worktree) = released_orchestrator(&p, &fake, "parser");
-    let session = format!("t3:{native}");
     // The developer approves in the orchestrator's own conversation.
-    p.todo([
-        "stamp",
-        "parser",
-        "--prd-approved",
-        "--by",
-        "human",
-        "--session",
-        &session,
-    ]);
+    p.env
+        .instrukt(&worktree)
+        .env("T3CODE_THREAD_ID", &native)
+        .args(["todo", "stamp", "parser", "--prd-approved", "--by", "human"])
+        .assert()
+        .success();
     let approved = fake.message_count("s1");
     p.env
         .instrukt(&worktree)

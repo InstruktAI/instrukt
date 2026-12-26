@@ -1,8 +1,8 @@
 ---
 eval: true
 description: Independently review a drafted PRD's horizon, ownership boundaries,
-  minimal specification, scope reasoning, assumptions, observable outcomes, and
-  authorization coverage before `prd_approved` is recorded.
+  minimal specification, scope reasoning, assumptions and observable outcomes,
+  and whether an earlier approval carries, before `prd_approved` is recorded.
 role: prd-reviewer
 parameters:
   - name: slug
@@ -16,18 +16,17 @@ parameters:
 - general
 - [sdlc/procedure/lifecycle/review](../review.md)
 - [sdlc/policy/preparation-artifact-quality](../../../policy/preparation-artifact-quality.md)
+- [sdlc/policy/prd-approval](../../../policy/prd-approval.md)
 - [sdlc/policy/definition-of-ready](../../../policy/definition-of-ready.md)
 - [general/policy/command-contract-read](../../../../general/policy/command-contract-read.md)
 
 ## Goal
 
 Decide whether a drafted `prd` is a trustworthy, minimal product contract that
-honors existing ownership boundaries, and whether verified human authorization
-already covers it (from attended intake or an earlier carried `prd_approved`
-stamp) or is still owed before `prd_approved` is recorded. Review the
-authority, feasibility premises, standing-principle compliance, and reasoning
-that survived into the PRD, then independently probe for supported outcomes the
-draft may have omitted. Leave architectural decomposition, implementation
+honors existing ownership boundaries, and whether an earlier approval carries
+to it. Review the authority, feasibility premises, standing-principle
+compliance, and reasoning that survived into the PRD, then independently probe
+for supported outcomes the draft may have omitted. Leave architectural decomposition, implementation
 mechanism, and concrete proof to downstream phases.
 
 ## Preconditions
@@ -125,52 +124,30 @@ Apply these configured action values to the identified assignment and session.
    decide product intent, or turn evidence into requirements. Every finding
    cites the preparation contract it violates and states what the intake pass
    must reconsider.
-6. Record an `## Authorization and approval carry` section on every pass (this
-   judgment is not a finding and does not enter the verdict). Distinguish
-   clearly between three states:
-   - **Verified prior human authorization:** locate the authorizing
-     conversation from `input`'s amendment provenance, `log`, or the todo's
-     recorded `todo-owner` session in `instrukt todo show {slug}`, and read
-     the relevant turns directly through `runtime.read_thread`. When during
-     attended intake the human settled every consequential product choice and
-     explicitly released execution in that verified authorizing conversation,
-     and this PRD (with its pending feature-spec scenarios) adds no unratified
-     default, widened exposure, or scope beyond what the human authorized,
-     state the authorizing session and conclude **`verified prior human
-     authorization`** so `todo-owner` may record `prd_approved` directly
-     without re-asking the human.
-   - **Earlier `prd_approved` carries:** when any recorded approval binds an
-     earlier digest of this PRD (`approved_digest` in `instrukt todo show
-     {slug}`), compare the two versions with `instrukt todo artifacts diff
-     {slug} prd <approved-digest> <current-digest>` under the carry rule owned
-     by `sdlc/procedure/lifecycle/overview`. State for each change the ground
-     it carries on or why it returns to the human, and conclude **`carries`**
-     or **`returns to the approval gate`**; an uncertain change returns. Carry
-     preserves the approval's attribution and evidence.
-   - **Awaiting human authorization:** the PRD is faithful to `input` and
-     technically sound, but no verified human intake release (or valid carry)
-     covers this drafted scope yet (for example, an unattended draft from
-     `input` alone, or a revision introducing a choice the human has not yet
-     decided). Conclude **`awaiting human authorization`** so `todo-owner`
-     presents the reviewed PRD for human approval before recording
-     `prd_approved`.
+6. When any recorded approval binds an earlier digest of this PRD
+   (`approved_digest` in `instrukt todo show {slug}`), record an
+   `## Approval carry` section on every pass. This judgment is not a finding
+   and does not enter the verdict. Compare the two versions with
+   `instrukt todo artifacts diff {slug} prd <approved-digest>
+   <current-digest>`, state for each change why it carries or returns under
+   `sdlc/policy/prd-approval`, and conclude **`carries`** or **`returns to the
+   human`**.
 7. Write the complete `prd-review-findings` report for this pass, including all
-   review sections, `## Authorization and approval carry`, and the verdict even
-   when no findings remain. Classify and cite every finding under the severity
-   schema and citation requirement the shared review procedure defines, and
-   derive the verdict arithmetically from the unresolved findings in those
-   tiers. Then stamp `needs_work` or `approve` for `prd_review`. The stamp
+   review sections, `## Approval carry` when step 6 applies, and the verdict
+   even when no findings remain. Classify and cite every finding under the
+   severity schema and citation requirement the shared review procedure
+   defines, and derive the verdict arithmetically from the unresolved findings
+   in those tiers. Then stamp `needs_work` or `approve` for `prd_review`. The stamp
    binds the current PRD digest and the current report digest. `todo-owner`
    reads the updated factual ledger, handles `needs_work` as the PRD's author,
-   and on `approve` either records `prd_approved` directly (when the report
-   concludes verified prior human authorization or `carries`) or presents the
-   reviewed PRD for human approval (when `awaiting human authorization`).
+   and on `approve` settles the human's approval under
+   `sdlc/policy/prd-approval`.
 
 ## Outputs
 
-- A complete `prd-review-findings` report for every pass, including an
-  `## Authorization and approval carry` conclusion (`verified prior human
-  authorization`, `carries`, or `awaiting human authorization`).
+- A complete `prd-review-findings` report for every pass, with an
+  `## Approval carry` conclusion (`carries` or `returns to the human`) when an
+  earlier approval exists.
 - A `prd_review` verdict bound to the current PRD and report digests.
 - No edit to the PRD or any downstream artifact.
 

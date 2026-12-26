@@ -48,20 +48,24 @@ to `project/instrukt/spec/feature/work/github-record`.
 
 Every recorded PRD or task-plan approval is eligible for carry only on a
 current independent reviewer's conclusion, under
-`project/instrukt/spec/feature/workflow/preparation`. Carry retains the
-earlier source, identity and evidence and binds the current target. Only a
+`project/instrukt/spec/feature/workflow/preparation`. Carry points to the
+earlier approval, whose source, identity and evidence stay as recorded, and
+binds the current target. Only a
 human's approval is carried; carrying a peer approval recorded earlier is
 refused. A carry is recorded with
 `instrukt todo stamp <slug> --prd-approved --carry-from <stamp-id>` (or
 `--task-approved`), accepted only when a current review verdict `approve` binds
-the new digest; the new stamp records `carried_from`, so the original approver
-stays attributed. Without that verdict the carry is refused, naming the missing
-verdict. An irreversibility sign-off is never carried.
+the new digest; the new stamp names the session that carries it, and records
+the number of the original approval's stamp with the digest that stamp
+approved, also when the approval was carried before. Without that verdict the
+carry is refused, naming the missing verdict. An irreversibility sign-off is
+never carried.
 
 Pull-request owner approvals (direct native approving review, verbal approval
 on an owner's own pull request, or reviewer-carried approval to a later head)
-follow this same original-owner attribution and current-independent-approval
-carry discipline in `review_owner_approvals` via `instrukt review
+are recorded in `review_owner_approvals`, where a carried approval keeps the
+approving owner beside the session that carries it and needs the same current
+independent approval, via `instrukt review
 owner-approve` (`project/instrukt/spec/feature/work/review-conversation`,
 `project/instrukt/spec/feature/work/github-apps`).
 
@@ -83,9 +87,13 @@ rows of the state database's `stamps` table with `fact` `approval` or
 the source attribution above even when an agent records the decision.
 
 Local-session approval commands are `instrukt todo stamp <slug> --prd-approved
---by human [--session <runtime:id>]`, `instrukt todo stamp <slug>
---task-approved --by human [--session <runtime:id>]`, and
-`instrukt todo stamp <slug> --irreversible-sign-off --by human [--session <runtime:id>]`.
+--by human [--reason <text>]`, `instrukt todo stamp <slug>
+--task-approved --by human [--reason <text>]`, and
+`instrukt todo stamp <slug> --irreversible-sign-off --by human [--reason <text>]`.
+The stamp names the session that records it; no option names another. The
+reason holds the human's exact words and when they said them. It is
+stored as given, unchecked, and shown by `instrukt todo show`; an approval
+without one is recorded all the same.
 GitHub-attributed comment decisions are recorded by the todo's orchestrator
 through `instrukt todo stamp <slug> --prd-approved|--task-approved|--irreversible-sign-off|--request-changes <prd|task|irreversibility> --github-comment <comment-key> [--digest <prefix-or-full>] [--comment-digest <prefix>]`
 instead of by the runner's reflection pass. Recording `--prd-approved` — whether
@@ -102,9 +110,9 @@ irreversibility sign-off (project-owner removal of `needs-sign-off` under
 runner's reflection pass as an `approval` stamp binding the current preparation
 digest with `Actor::GitHub { login }`, the GitHub label action identity in
 `source_action`, `source_comment_key: NULL`, no words, and no
-`approval_attention` row. No command records a peer approval, and an approval
-states no reason (a GitHub comment approval retains the owner's
-HTML-comment-stripped comment words from GitHub, never agent-authored text).
+`approval_attention` row. No command records a peer approval. A GitHub comment
+approval retains the owner's HTML-comment-stripped comment words from GitHub,
+never agent-authored text.
 
 Code enforces two turn-origin boundaries at `instrukt todo stamp`:
 
@@ -175,7 +183,7 @@ Then the record identifies the checked digest, the checking actor and the suppli
   Given a developer approved an outcome that was later revised
   When an agent carries that approval to the revised outcome
   Then the carry is accepted only when a current review approves the revised outcome
-  And the approval remains attributed to the developer who gave it
+  And the record names the agent that carried it and the developer's original approval
   But when no current review approves the revised outcome
   Then the carry is refused and names the missing review
 ```
